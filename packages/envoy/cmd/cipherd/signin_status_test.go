@@ -19,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -104,12 +104,12 @@ func TestClientCheckWritesWhatTheProviderAnsweredAboutTheClient(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		signIn approval.SignIn
-		want   oidc.ClientCheck
+		want   idtoken.ClientCheck
 	}{
-		{"the provider serving the broker's client", signIn, oidc.ClientCheckReady},
-		{"the provider refusing the client's secret", rejected, oidc.ClientCheckRejected},
-		{"a provider nothing answers for", unreachable, oidc.ClientCheckIssuerUnreachable},
-		{"the provider again, once it is serving", signIn, oidc.ClientCheckReady},
+		{"the provider serving the broker's client", signIn, idtoken.ClientCheckReady},
+		{"the provider refusing the client's secret", rejected, idtoken.ClientCheckRejected},
+		{"a provider nothing answers for", unreachable, idtoken.ClientCheckIssuerUnreachable},
+		{"the provider again, once it is serving", signIn, idtoken.ClientCheckReady},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			before := time.Now().Add(-time.Second)
@@ -197,11 +197,11 @@ func TestClientCheckLogsAChangeOfStateNotEachPass(t *testing.T) {
 	failed := "WARN " + clientCheckFailedMessage + " state="
 	passClientChecks(t, []clientCheckPass{
 		{"a first pass that finds the client ready", signIn, st, nil},
-		{"the provider refusing the client", rejected, st, []string{failed + string(oidc.ClientCheckRejected)}},
+		{"the provider refusing the client", rejected, st, []string{failed + string(idtoken.ClientCheckRejected)}},
 		{"the provider refusing it again", rejected, st, nil},
-		{"a provider nothing answers for", unreachable, st, []string{failed + string(oidc.ClientCheckIssuerUnreachable)}},
+		{"a provider nothing answers for", unreachable, st, []string{failed + string(idtoken.ClientCheckIssuerUnreachable)}},
 		{"that provider answering nothing again", unreachable, st, nil},
-		{"the provider serving the client again", signIn, st, []string{"INFO " + clientCheckReadyMessage + " was=" + string(oidc.ClientCheckIssuerUnreachable)}},
+		{"the provider serving the client again", signIn, st, []string{"INFO " + clientCheckReadyMessage + " was=" + string(idtoken.ClientCheckIssuerUnreachable)}},
 		{"the provider serving it still", signIn, st, nil},
 	})
 }
@@ -261,7 +261,7 @@ func TestClientCheckLogsAFailedWriteOnceUntilItWritesAgain(t *testing.T) {
 	closed.Close()
 	down := &store.Store{Pool: closed}
 
-	ready := string(oidc.ClientCheckReady)
+	ready := string(idtoken.ClientCheckReady)
 	passClientChecks(t, []clientCheckPass{
 		{"a pass whose write fails", signIn, down, []string{"WARN " + clientCheckUnwrittenMessage + " state=" + ready}},
 		{"a second pass whose write fails", signIn, down, nil},
@@ -289,7 +289,7 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 
 	status, body := awaitClientCheck(t, base)
 	t.Logf("the first broker's boot client check: %s", body)
-	if *status.ClientCheck != string(oidc.ClientCheckReady) {
+	if *status.ClientCheck != string(idtoken.ClientCheckReady) {
 		t.Fatalf("the boot client check against the fixture's provider = %s, want ready", body)
 	}
 	if status.LastSignInAt != nil || status.LastFailedSignInAt != nil || status.LastDecisionAt != nil {
@@ -343,7 +343,7 @@ func TestTheBinaryAnswersSignInStatusFromPostgres(t *testing.T) {
 	switch {
 	case !status.LastSignInAt.Equal(signedIn) || !status.LastDecisionAt.Equal(decided):
 		t.Fatalf("after the restart the status = %s, want ada's sign-in at %s and her decision at %s", body, signedIn, decided)
-	case status.ClientCheck == nil || *status.ClientCheck != string(oidc.ClientCheckReady):
+	case status.ClientCheck == nil || *status.ClientCheck != string(idtoken.ClientCheckReady):
 		t.Fatalf("after the restart the client check = %s, want ready", body)
 	}
 }

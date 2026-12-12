@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -97,7 +97,7 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 	first, second := oidctest.New(t), oidctest.New(t)
 	firstKey, secondKey := first.PublishKey(t, "first-key"), second.PublishKey(t, "second-key")
 	provider, err := kubernetes.New(kubernetes.Config{
-		Issuers:   []oidc.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}},
+		Issuers:   []idtoken.NamedIssuer{{Name: "first", URL: first.URL()}, {Name: "second", URL: second.URL()}},
 		Audiences: []string{"broker-pods"},
 	})
 	require.NoError(t, err)
@@ -117,9 +117,9 @@ func TestPlatformTokensVerifyWithTheIssuersVerifier(t *testing.T) {
 // TestNATSPicksTheVerifierByTheTokensExactIssuer: the token's own iss, read before it is verified,
 // picks the one verifier whose issuer is exactly that string. A token naming neither verifier's
 // issuer is refused naming the issuer, and neither verifier is asked, so no token is judged by a
-// verifier of another kind; a Google token is verified by the Google verifier alone (Review focus
-// 1: Google's tokens name accounts.google.com both with and without a scheme, and the auth service
-// takes only the spelling its verifier holds).
+// verifier of another kind; a Google token is verified by the Google verifier alone. Google's
+// tokens name accounts.google.com both with and without a scheme, and the auth service takes
+// only the spelling its verifier holds.
 func TestNATSPicksTheVerifierByTheTokensExactIssuer(t *testing.T) {
 	t.Parallel()
 	k8s := &stubVerifier{kind: kubernetes.Kind, issuers: []string{"https://cluster.example"}}
@@ -150,7 +150,7 @@ func TestAGoogleTokenNamingNoVerifiedEmailIsRefusedInTodaysWords(t *testing.T) {
 	ctx := context.Background()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(ctx, issuer.URL())
+	keys, err := idtoken.NewKeys(ctx, issuer.URL())
 	require.NoError(t, err)
 	provider, err := google.New(google.Config{Issuer: issuer.URL(), Keys: keys, Audience: "envoy-nats-google"})
 	require.NoError(t, err)

@@ -1108,6 +1108,7 @@ filegroup(
         "//packages/envoy/internal/nettimeout:all_files",
         "//packages/envoy/internal/oauthrefusal:all_files",
         "//packages/envoy/internal/oidc:all_files",
+        "//packages/envoy/internal/oidc/idtoken:all_files",
         "//packages/envoy/internal/oidc/oidctest:all_files",
         "//packages/envoy/internal/ordertest:all_files",
         "//packages/envoy/internal/pglisten:all_files",

@@ -59,7 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -437,16 +437,16 @@ type Machine struct {
 	// no tagged secret (policy.Loader.ProjectChecks).
 	Projects projectaccess.Access
 	// Exchange is the broker's token exchange configuration, read for the project an operator's
-	// entry maps a pod's account to (exchange.Set.Listed, oidc.NamesIssuer and MappedProjects, for
+	// entry maps a pod's account to (exchange.Set.Listed, idtoken.NamesIssuer and MappedProjects, for
 	// the issuer the pod's enrollment recorded) or a machine's account to
 	// (exchange.Set.MappedProjects), which is the project such a credential names. nil names none.
 	Exchange *exchange.Set
 	// Issuers is BROKER_K8S_OIDC_ISSUER, the issuers whose tokens a pod enrolls with, in the
 	// setting's order: the value enroll.Service.Issuers takes. A pod's enrollment records the URL
 	// of the issuer whose token enrolled it, and credentialProjects reads that URL as its name
-	// here (oidc.IssuerName): a service's pod names the project its account's Exchange entry maps
+	// here (idtoken.IssuerName): a service's pod names the project its account's Exchange entry maps
 	// only while that entry names the issuer.
-	Issuers []oidc.NamedIssuer
+	Issuers []idtoken.NamedIssuer
 	// SignInOff is BROKER_SIGNIN=off: the broker signs nobody in and serves no approval page, so
 	// no person can ever decide a request. Create then denies at once every name whose answer
 	// would be an approval, policy.ReasonSignInOff, and writes no pending request, no record and

@@ -24,13 +24,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/cipherclient"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // unreadableRetryAfter is the Retry-After an answer through an unreadable key set carries at the
-// default spacing of a key set's failed reads (oidc.DefaultKeysFailureSpacing, 5 s), which every
+// default spacing of a key set's failed reads (idtoken.DefaultKeysFailureSpacing, 5 s), which every
 // rig here keeps.
 const unreadableRetryAfter = "5"
 
@@ -115,7 +115,7 @@ func TestEveryRouteThatChecksATokenAnswersAnUnreadableKeySet503(t *testing.T) {
 }
 
 // TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound: every row of api.KeySetRoutes that
-// carries a bound (bounded), each below a key-set read's own oidc.DefaultKeysFetchTimeout, 10 s.
+// carries a bound (bounded), each below a key-set read's own idtoken.DefaultKeysFetchTimeout, 10 s.
 // The server has never read its key set, and the issuer's key-set endpoint holds its answer past
 // the route's bound (oidctest.Issuer.HoldKeys), so no key can check the caller's token: the check
 // stops waiting for the set before the bound ends the request, and the route answers 503
@@ -160,7 +160,7 @@ func TestABoundedRouteAnswersAnUnreadableKeySet503BeforeItsBound(t *testing.T) {
 
 // TestATokenExchangeThroughAnUnreadableKeySetAnswers503BeforeItsBound: a pod's RFC 8693 exchange at
 // POST /v1/oauth/token, on the server api.Register mounts, so the route's own bound applies
-// (wire.OAuthDeadline, 8 s, below a key-set read's own oidc.DefaultKeysFetchTimeout, 10 s). The
+// (wire.OAuthDeadline, 8 s, below a key-set read's own idtoken.DefaultKeysFetchTimeout, 10 s). The
 // exchange's key set has never been read, and the issuer's key-set endpoint holds its answer past
 // that bound (oidctest.Issuer.HoldKeys), so no key can check the pod's subject token: the exchange
 // stops waiting for the set at its keys deadline, inside the bound, and answers 503
@@ -227,7 +227,7 @@ type bodyTokenRow struct {
 // setup (the daemon's token login, the pod's enrolment, the registrar's bearer), so their body's
 // token is signed by a key the issuer starts publishing after that read, as a rotation does,
 // while the set fails: the cached set answers every other token of the request, and the body's
-// is the one whose check must read the set and cannot (oidc.Keys.Key). With the set failing
+// is the one whose check must read the set and cannot (idtoken.Keys.Key). With the set failing
 // alone, the registration's bearer would fail first, and the row would prove only the service
 // class. The token exchange's actor row runs on a provider with a Google issuer
 // (ciphertest.WithGoogleIssuer) whose set fails from the start: the library checks the actor
@@ -486,7 +486,7 @@ func TestAGoogleAccountTokenThroughAnUnreadableKeySetIsAnswered503(t *testing.T)
 // address request it spent before its token was checked. "unreadable": eleven logins from one
 // address, one more than its bucket holds (api.DefaultLauncherLimits), are each answered 503
 // ISSUER_UNAVAILABLE with Retry-After 5 and none 429; once the set answers again and
-// oidc.DefaultKeysFailureSpacing has passed since its last failed read, the next login from that
+// idtoken.DefaultKeysFailureSpacing has passed since its last failed read, the next login from that
 // address is answered 200. "refused": a token signed by a key the issuer never published, the set
 // readable, is 401 TOKEN_INVALID and keeps its address request: once the bucket's ten are spent,
 // the eleventh such login is 429.
@@ -504,7 +504,7 @@ func TestTokenLoginsThroughAnUnreadableKeySetSpendNoAddressRequest(t *testing.T)
 		}
 		ts.podIssuer.FailKeys(0)
 		testwait.Eventually(t, "the key set's FailureSpacing to pass since the last login's answer", func() bool {
-			return time.Since(answeredAt) >= oidc.DefaultKeysFailureSpacing
+			return time.Since(answeredAt) >= idtoken.DefaultKeysFailureSpacing
 		})
 		if got := ts.tokenLoginCall(t, ts.accountToken(t, daemonAccount, "", time.Hour)); got.status != http.StatusOK {
 			t.Fatalf("the daemon's token login once the key set answers again = %d %s, want 200: the %d logins the outage answered 503 spent none of the address's bucket of %d",

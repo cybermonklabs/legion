@@ -14,8 +14,8 @@ import (
 // after the bind and before it serves): an issuer that accepts the connection and never answers
 // has to refuse the boot rather than hang it, since a hung boot serves no health endpoint and
 // reports nothing. Dispatch and the Envoy listener read nothing at boot, and the broker's cluster
-// issuers refuse no boot (IssuerSet.Boot): each is discovered in the background instead
-// (LazyVerifier, discovery.go).
+// issuers refuse no boot (idtoken.IssuerSet.Boot): each is discovered in the background instead
+// (idtoken.LazyVerifier, internal/oidc/idtoken/discovery.go).
 const DiscoveryTimeout = 30 * time.Second
 
 // ConfigFromEnv reads the both-or-neither issuer/audience pair named by

@@ -54,7 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // issueKeyShape is a Dispatch issue key, `INFRA-431`, unanchored. Go's regular expressions and
@@ -75,10 +75,10 @@ func projectKeyProblem(field, value string) string {
 }
 
 // ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token.
-// *oidc.LazyVerifier is the one Dispatch serves with: until its issuer is discovered every Verify
-// fails with an error matching oidc.ErrIssuerUnavailable.
+// *idtoken.LazyVerifier is the one Dispatch serves with: until its issuer is discovered every Verify
+// fails with an error matching idtoken.ErrIssuerUnavailable.
 type ServiceTokenVerifier interface {
-	Verify(ctx context.Context, raw string) (oidc.Claims, error)
+	Verify(ctx context.Context, raw string) (idtoken.Claims, error)
 }
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
@@ -119,12 +119,12 @@ type Deps struct {
 	// dispatch command reads the list the page reads and the API keeps no copy of the settings it
 	// is built from. nil, where neither list is set or no router built the API, names none.
 	WhoamiOrigins []string
-	// Embedder embeds a search request's query for meaning search (LEGION-549), and its Identity
-	// is the only one search compares queries with (INFRA-393); nil means Dispatch has no
+	// Embedder embeds a search request's query for meaning search. Its Identity
+	// is the only one search compares queries with. nil means Dispatch has no
 	// embedder, and search answers keyword-only on every request, always setting
 	// SearchResponse.Degraded.
 	Embedder embed.Embedder
-	// Answerer answers one question from what Dispatch holds (INFRA-1279), for the three going
+	// Answerer answers one question from what Dispatch holds, for the three going
 	// routes; nil means the deployment configured no model, where a run is still recorded and
 	// its stream carries the error frame contracts.GoingErrorNoModelConfigured, and the
 	// capability route says no model is configured.
@@ -373,7 +373,7 @@ type Deps struct {
 	// (server.clock); a test passes a clocktest.Fake and moves it.
 	Clock clock.Clock
 	// ParentStatusRule is DISPATCH_PARENT_STATUS_RULE: while it is on, a write that would leave
-	// a parent's status out of line with its children's (R24) is refused 409
+	// a parent's status out of line with its children's is refused 409
 	// PARENT_STATUS_CONFLICT. The zero value is off.
 	ParentStatusRule ParentStatusRule
 }
@@ -429,9 +429,9 @@ type DepsInput struct {
 	// nothing would hold a service it built to shut it down, and that service's compaction worker
 	// (startCompactionQueue) would run for the rest of the process.
 	Docs docs.API
-	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
+	// Embedder embeds a search request's query for meaning search. nil turns it off.
 	Embedder embed.Embedder
-	// Answerer answers a going request's question (INFRA-1279); nil means no model is
+	// Answerer answers a going request's question. nil means no model is
 	// configured. See Deps.Answerer; cmd/dispatch builds it (newAnswerer).
 	Answerer Answerer
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
@@ -741,13 +741,13 @@ type RouteMux interface {
 // its handler runs (refuseUnstorableParameters), as decodeJSON refuses a U+0000 in a body.
 //
 // Of the routes not declared with NoRequestKey, every POST and PATCH route, and every PUT and
-// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row of the
-// INFRA-979 tree), takes an Idempotency-Key, and a repeat under one is answered from the key
-// rather than run again (keyedWrites, keyedMethod, request_keys.go). Every write route - a POST,
-// PATCH, PUT or DELETE - that names its presser in Dispatch-Login runs only as that person
+// DELETE route the rules of /api/v2 bind (apiRoute.v2Bound: neither a test hook nor a row marked
+// OfINFRA979), takes an Idempotency-Key, and a repeat under one is answered from the key rather
+// than run again (keyedWrites, keyedMethod, request_keys.go). Every write route - a POST, PATCH,
+// PUT or DELETE - that names its presser in Dispatch-Login runs only as that person
 // (refuseChangedLogin).
 //
-// Every route apiRoute.decoded names - a routeRow's mount outside the INFRA-979 tree, at /api/v2
+// Every route apiRoute.decoded names - a routeRow's mount with OfINFRA979 unset, at /api/v2
 // and, for a row served in both versions, at /api/v1 too - reads its query and its body through
 // one decoder, from the types its row declares, and holds each value its row gives an authority to
 // that authority before its handler runs (decode_v2.go, authorities_v2.go).
@@ -761,11 +761,11 @@ type RouteMux interface {
 // answers a results token 403 RESULTS_ONLY_TOKEN.
 // These refusals come before anything else the route does (refuseLimitedToken).
 //
-// The server holds the delivery hub (LEGION-690), which starts its goroutines on the first
+// The server holds the delivery hub, which starts its goroutines on the first
 // subscription and runs them until lifetime ends, and mounts GET /ws/live beside the document
 // websocket. The live socket takes a bearer as well as a cookie, so it runs under
 // decideBrokerToken; the document websocket takes a cookie alone and does not. It also holds the
-// event stream relay (INFRA-66), which every events subscription reads and which starts its own
+// event stream relay, which every events subscription reads and which starts its own
 // listening connection on the first of them, also on lifetime. lifetime is the process's own
 // context, cancelled when the server is shutting down (server.lifetime says what else it ends).
 // With Deps.TestHooksEnabled and a Store, the server also holds the test hooks' listening
@@ -1151,7 +1151,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	//
 	// The decoder and the authority gate hold every route apiRoute.decoded names, a row served
 	// in both versions at its /api/v1 path as at its /api/v2 path, so that path reads, gates and
-	// answers the row's one declaration as /api/v2 does (R2). The keyed layer does not follow
+	// answers the row's one declaration as /api/v2 does. The keyed layer does not follow
 	// them: keyedMethod keys a PUT and a DELETE on a route the rules of /api/v2 bind alone
 	// (apiRoute.v2Bound), since on /api/v1 neither takes an Idempotency-Key
 	// (packages/envoy/cmd/dispatch/README.md, "Keyed writes").
@@ -1230,7 +1230,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	handler = s.refuseUnstorableParameters(route.Pattern, handler)
 	if decoder != nil {
 		// Just inside the route's scope gate, so a query key the route does not declare is
-		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write (R4).
+		// refused 400 QUERY_KEY_UNKNOWN before any lookup or write.
 		handler = s.readV2Query(decoder, handler)
 	}
 	if len(route.OAuthScopes) > 0 {
@@ -1400,7 +1400,7 @@ func TagGitHubCalls(handler http.HandlerFunc) http.HandlerFunc {
 //
 // Under DISPATCH_IDENTITY=iap a websocket is the one request whose assertion ages. IAP signs a
 // fresh assertion for every request it passes. Google gives an assertion at most ten minutes.
-// The verifier also allows oidc.IAPClockSkew past its expiry. A heartbeat returns
+// The verifier also allows idtoken.IAPClockSkew past its expiry. A heartbeat returns
 // identity.ErrCredentialExpired only for an expired assertion whose other checks still pass:
 // IAP's key set verifies it and its person is still admitted. The first heartbeat check that
 // observes this error cancels the context with errCredentialExpired to rotate the socket.
@@ -1701,7 +1701,7 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 		return credentialNoBearer, ""
 	case auth.MatchesSharedAgentToken(r, token, s.deps.AgentTokens):
 		return credentialSharedToken, ""
-	case s.deps.OIDC != nil && oidc.LooksLikeJWT(token):
+	case s.deps.OIDC != nil && idtoken.LooksLikeJWT(token):
 		return credentialServiceToken, token
 	}
 	return credentialPersonalToken, token
@@ -1727,12 +1727,12 @@ var (
 // reads its token as refused.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	claims, err := s.deps.OIDC.Verify(r.Context(), token)
-	if errors.Is(err, oidc.ErrIssuerUnavailable) {
+	if errors.Is(err, idtoken.ErrIssuerUnavailable) {
 		return model.Actor{}, false, errorf(apicode.OIDCIssuerUnavailable,
 			"the service-account token issuer cannot be reached; try again in a minute")
 	}
 	if err != nil {
-		reason := oidc.Reason(err)
+		reason := idtoken.Reason(err)
 		// The class only. The error carries the token's own unverified iss and
 		// aud, which an unauthenticated caller chooses: optionalActor runs
 		// before any authorization, so logging them lets anyone write what they
@@ -1838,8 +1838,8 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		}
 		// The credential itself proved this session, and for a token the broker scoped to a
 		// person it proved whose session it is too (brokerTokenActor sets Owner from the token
-		// and never from a body). That pair is what R14 calls "a session the server itself
-		// proved theirs", and the store ties the two with an alias_of tuple on the next write
+		// and never from a body). So the credential proves that the session is the owner's,
+		// and the store ties the session to the owner with an alias_of tuple on the next write
 		// (graphstore.aliases). The act names the session the credential proved, exactly as
 		// actingPerson names the agent that acted for a person, and is SessionProven for the same
 		// reason actingPerson's is: the credential, not the request, named that session. The
@@ -1849,7 +1849,7 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		// A session named in a request body earns none of this: the branch below, which every
 		// credential that proves no session of its own takes, records the session the caller
 		// asked for, no act and no Proven mark, because an actor that merely claims a session
-		// proves nothing about whose it is (R14).
+		// proves nothing about whose it is.
 		if actor.Owner != nil && *actor.Owner != "" && authenticated.Credential != nil &&
 			authenticated.Credential.Session == authenticated.ID {
 			actor.Act = &model.ActorAct{
@@ -2216,11 +2216,10 @@ func (s *server) withResolvedCaller(r *http.Request) *http.Request {
 // The caller is already resolved: only a broker-issued token carries a cut, and decideBrokerToken
 // resolves it before the limited-token gate.
 //
-// A row whose query the decoder reads (apiRoute.decoded: a /api/v2 row outside the INFRA-979
-// tree) declares its query keys, and as_of is none of them: /api/v2 stands at main's freeze,
-// which answered no read at a past time (dispatch://INFRA-4071/spec R2). So the layer reads no
+// A row whose query the decoder reads (apiRoute.decoded) declares its query keys, and as_of is
+// none of them. /api/v2 does not answer reads at a past time, so the layer reads no
 // as_of of such a row's query, and the decoder refuses one 400 QUERY_KEY_UNKNOWN as it refuses
-// every key the row does not declare (R4). For every other caller on every other row:
+// every key the row does not declare. For every other caller on every other row:
 //
 //   - A request sends as_of when a pair of its query names as_of: the pair's key, as sent or
 //     decoded, is as_of. That holds for a pair that url.ParseQuery cannot decode, which it and
@@ -2368,7 +2367,7 @@ func queryNamesAsOf(raw string) bool {
 // parameter names where the caller gives it, the convention messages.go already reads; one that
 // proved a session is refused a parameter naming another, 403 ACTOR_SESSION_MISMATCH, which is
 // what bearerSessionActor answers the same disagreement in a body. On a /api/v2 route the
-// parameter is the one the decoder read (requestSession, R4); on every other route it is read off
+// parameter is the one the decoder read (requestSession); on every other route it is read off
 // the raw query, as it always was.
 func (s *server) actingPerson(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
 	actor, _, err := s.optionalActor(r)

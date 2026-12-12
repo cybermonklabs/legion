@@ -36,7 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -69,7 +69,7 @@ type startupState struct {
 	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
 	searchIndexesInBackground bool
 
-	signIn          *oidc.CodeFlow
+	signIn          *idtoken.CodeFlow
 	people          *store.PgPeopleStore
 	signingKey      auth.SigningKeys
 	sessions        *store.PgSessionStore
@@ -78,7 +78,7 @@ type startupState struct {
 	documentService *docs.Service
 	specForm        api.SpecForm
 	decisionStep    *docs.DecisionStep
-	serviceTokens   *oidc.LazyVerifier
+	serviceTokens   *idtoken.LazyVerifier
 	embedder        embed.Embedder
 	gitHubCalls     *githubrate.Counter
 	answersLatency  *sessionanswers.Latency

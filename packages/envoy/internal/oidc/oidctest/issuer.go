@@ -244,9 +244,9 @@ const (
 	userCodeAlphabet = "BCDFGHJKLMNPQRSTVWXZ"
 )
 
-// googleTokenAuthMethods is the token_endpoint_auth_methods_supported of Google's discovery
-// document, in its order, as https://accounts.google.com/.well-known/openid-configuration read
-// on 2026-11-20: the issuer lists it until AdvertiseTokenAuthMethods says otherwise.
+// googleTokenAuthMethods lists the token authentication methods from Google's discovery
+// document, in their advertised order. The issuer uses this list until
+// AdvertiseTokenAuthMethods supplies another list.
 var googleTokenAuthMethods = []string{"client_secret_post", "client_secret_basic"}
 
 // New starts an issuer on a random loopback port, serving no keys yet, whose moments are the wall
@@ -260,7 +260,7 @@ func New(t TB) *Issuer {
 // it is approved and when the token endpoint is polled for it, the iat and exp of each ID token the
 // token endpoint issues, the moment ExpireDeviceCodes ends the grants at, and the iat and exp of
 // Claims. A test that hands it a clocktest.Fake and verifies the tokens on that fake
-// (oidc.NewOn) reads no moment of the wall clock. The waits before
+// (idtoken.NewOn) reads no moment of the wall clock. The waits before
 // an answer are not moments and stay on the wall clock (DelayDiscovery, DelayKeys,
 // DelayRevocation), but the token endpoint's, which runs on the clock DelayTokenOn names and
 // DelayToken makes the wall clock: a test whose issuer runs on a fake and holds the token endpoint

@@ -248,7 +248,7 @@ go_test(
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/idtoken",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",

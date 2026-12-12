@@ -751,7 +751,7 @@ type Introspection struct {
 	// so this is the name a reader can act on.
 	Machine string `json:"machine,omitempty"`
 	// AccountIssuer is the issuer of the Google account the credential behind a token naming a
-	// person records, as oidc.CanonicalIssuer spells it, which the token's trade wrote onto the
+	// person records, as idtoken.CanonicalIssuer spells it, which the token's trade wrote onto the
 	// token when it minted it: for a token a person's sign-in on a machine minted, the issuer of
 	// the person's own identity token that made the trade; for a token a machine login's own token
 	// was exchanged for, the issuer of the account that approved that login. It is set with

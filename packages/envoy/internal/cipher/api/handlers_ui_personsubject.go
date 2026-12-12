@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // revokePersonSubjectBody is POST /v1/person-subjects/revoke's body:
@@ -43,7 +43,7 @@ type personSubjectRevokedResponse = wire.PersonSubjectRevokedResponse
 // recorded beside the replaced account, so an approval Dispatch checked at an earlier generation is
 // refused (machine.Service.ApplyDecision), and decides whether a later replacement superseded the
 // revoke. The route and the field came in one change, so no caller sends the route without it. The
-// issuer is compared as oidc.CanonicalIssuer spells it, so Google's two spellings are one. The
+// issuer is compared as idtoken.CanonicalIssuer spells it, so Google's two spellings are one. The
 // address and the accounts are the caller's word, as every relayed revoke takes its person. That
 // word does more than take power away: naming the holder lifts the refusal an earlier revoke
 // recorded for that account under the address, so it signs in and approves there again. It lifts
@@ -78,7 +78,7 @@ func (s *server) revokePersonSubject(w http.ResponseWriter, r *http.Request, cal
 		return
 	}
 	person := record.CanonicalLogin(body.Person)
-	issuer := oidc.CanonicalIssuer(body.Issuer)
+	issuer := idtoken.CanonicalIssuer(body.Issuer)
 	revoked, err := s.deps.Enroll.RevokePersonSubject(r.Context(), person, issuer, body.Subject, body.HolderSubject, *body.SessionGeneration)
 	if err != nil {
 		writeInternal(w, "revoke person subject", err)

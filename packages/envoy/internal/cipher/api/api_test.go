@@ -50,7 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -176,7 +176,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	// The kubernetes identity provider over the issuer's IssuerSet, as cmd/cipherd's registry
 	// holds it: its pod verifiers at the enrolment and the registration audiences and its API
 	// caller verifier.
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}}})
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []idtoken.NamedIssuer{{URL: issuer.URL()}}})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
@@ -186,7 +186,7 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 	// outside it is a pod no login here launches (POD_NOT_LAUNCHED).
 	servicesByAccount := map[string]string{workerAccount: "legion-daemon", otherAccount: "legion-daemon"}
 	subjects := identities(t)
-	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: pods.PodVerifier([]string{podAudience}), Issuers: []oidc.NamedIssuer{{URL: issuer.URL()}},
+	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: pods.PodVerifier([]string{podAudience}), Issuers: []idtoken.NamedIssuer{{URL: issuer.URL()}},
 		ServiceLogins: serviceLogins, ServicesByAccount: servicesByAccount, Subjects: subjects, Policy: subjects.Policy()}
 	enr.Chain = enroll.NewChainVerifier(st, srv.URL, time.Minute)
 	// Wired as cmd/cipherd/main.go wires the enrollment route, so the route refuses a name another
@@ -401,7 +401,7 @@ type wireDecided struct {
 	CredentialID *string   `json:"credential_id"`
 }
 
-// wireSession is a record's or a pending entry's "session" field (LEGION-587): the request's own
+// wireSession is a record's or a pending entry's "session" field: the request's own
 // override and its requesting enrollment's id, read independently.
 type wireSession struct {
 	Request    *string `json:"request"`
@@ -1294,8 +1294,8 @@ func TestCreateRequestWithAnotherLifetimeWhilePendingIs409RequestPending(t *test
 }
 
 // TestCreateRequestWithInvalidSessionIDIs400SessionIDInput pins, over real HTTP, that a
-// session_id override that is too long is refused 400 SESSION_ID_INPUT at record time
-// (LEGION-587's hardening). requests.TestCreateRefusesAnInvalidSessionID (machine_test.go)
+// session_id override that is too long is refused 400 SESSION_ID_INPUT at record time.
+// requests.TestCreateRefusesAnInvalidSessionID (machine_test.go)
 // already exercises Machine.Create's validSessionID bound directly (too-long, whitespace,
 // control-character, and the exact-128 boundary); this pins the same bound at the HTTP handler
 // boundary, the way UNKNOWN_SECRET and MIXED_APPROVERS are already covered above.

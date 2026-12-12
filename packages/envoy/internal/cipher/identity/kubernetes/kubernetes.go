@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // Kind is this provider's kind.
@@ -58,7 +58,7 @@ type Config struct {
 	// setting alone. Set it with BROKER_K8S_OIDC_AUDIENCE, which lists the audiences of its
 	// issuers' tokens the broker takes, or neither, in which case no pod can enroll. Held in the
 	// order given.
-	Issuers []oidc.NamedIssuer
+	Issuers []idtoken.NamedIssuer
 	// BROKER_K8S_OIDC_AUDIENCE: the audiences a projected service-account token of a cluster
 	// BROKER_K8S_OIDC_ISSUER names may carry for the broker to take it, one or more, separated by
 	// white space (spaces, tabs or line feeds), such as agent-secrets, or example-pod-new
@@ -85,7 +85,7 @@ type Config struct {
 	// nil with neither setting.
 	Audiences []string
 	// Clock is the present the tokens of PodVerifier and CallerVerifier are judged against for
-	// exp (oidc.NewWithKeysForOn): nil, the real clock, as LoadConfig leaves it for every
+	// exp (idtoken.NewWithKeysForOn): nil, the real clock, as LoadConfig leaves it for every
 	// deployment, and a test's clocktest.Fake where the issuer stamps its tokens on that fake. The
 	// exchange's subject token (TokenTypes) is not judged on it: the RFC 8693 exchange judges that
 	// token's lifetime itself. It is no setting.
@@ -112,7 +112,7 @@ type Config struct {
 	// and this left out; this naming an issuer the list does not hold, any issuer while the list
 	// is one bare URL, an empty name or one issuer twice; and this set without
 	// BROKER_EXCHANGE_K8S_AUDIENCE. Held in this setting's order; empty with no exchange audience.
-	ExchangeIssuers []oidc.NamedIssuer
+	ExchangeIssuers []idtoken.NamedIssuer
 	// BROKER_EXCHANGE_ACCOUNTS: the Kubernetes service accounts whose pods exchange their projected
 	// token, whitespace-separated <service account>=<project>=<person>[=<session>] entries, such as
 	// system:serviceaccount:example-ns:example-worker=EXAMPLE=ada@example.com, or
@@ -239,7 +239,7 @@ func New(c Config) (*Provider, error) {
 		// The token login gives a token answered 503 its address's request back, so while an
 		// issuer's key set cannot be read, this spacing and not that bucket is what holds a flood
 		// of the issuer's tokens to one read of its key set in 5 seconds.
-		p.issuers = newIssuerReads(oidc.NewIssuerSet(c.Issuers, oidc.DefaultKeysFailureSpacing), c.Issuers)
+		p.issuers = newIssuerReads(idtoken.NewIssuerSet(c.Issuers, idtoken.DefaultKeysFailureSpacing), c.Issuers)
 	}
 	for _, issuer := range c.ExchangeIssuers {
 		if !slices.Contains(c.Issuers, issuer) {

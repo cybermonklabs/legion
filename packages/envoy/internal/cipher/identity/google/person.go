@@ -6,7 +6,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // person answers the claims for a person's own Google identity token, presented with the
@@ -14,7 +14,7 @@ import (
 // on that machine, where the person is the subject and the machine is only acting for them.
 //
 // The two tokens are read by the two rules that belong to them. The person's is held to the
-// Workspace rule the broker's own approval sign-in is held to (oidc.WorkspaceLogin): a subject, an
+// Workspace rule the broker's own approval sign-in is held to (idtoken.WorkspaceLogin): a subject, an
 // email of an address's shape that Google has verified, and the `hd` claim equal to the
 // configured domain, which an empty configured domain can never match. The domain comes from `hd`
 // alone, never from the address's suffix, because a personal Google account can hold an address
@@ -53,15 +53,15 @@ func (p *Provider) person(token, actor map[string]any, session string, projects 
 	if err := allowedMachine(entry, machine); err != nil {
 		return exchange.Claims{}, err
 	}
-	login, err := oidc.WorkspaceLogin(personClaims(token), p.config.SignInDomain)
+	login, err := idtoken.WorkspaceLogin(personClaims(token), p.config.SignInDomain)
 	switch {
-	case errors.Is(err, oidc.ErrNoSubject):
+	case errors.Is(err, idtoken.ErrNoSubject):
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token carries no sub claim, so it names no person", exchange.ErrClaimMissing)
-	case errors.Is(err, oidc.ErrNoEmail):
+	case errors.Is(err, idtoken.ErrNoEmail):
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token carries no email claim of an address's shape, so it names no person", exchange.ErrClaimMissing)
-	case errors.Is(err, oidc.ErrNotInDomain):
+	case errors.Is(err, idtoken.ErrNotInDomain):
 		return exchange.Claims{}, fmt.Errorf("%w: %s signed in, and this broker takes the Google Workspace domain BROKER_SIGNIN_DOMAIN names; sign in again with `agent-secrets login` as an account of that domain", exchange.ErrNotInDomain, login)
-	case errors.Is(err, oidc.ErrEmailNotVerified):
+	case errors.Is(err, idtoken.ErrEmailNotVerified):
 		return exchange.Claims{}, fmt.Errorf("%w: %s presented a token whose email_verified is not true", exchange.ErrEmailNotVerified, login)
 	case err != nil:
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token is not a person's Google identity token (%v)", exchange.ErrClaimMissing, err)
@@ -84,16 +84,16 @@ func (p *Provider) person(token, actor map[string]any, session string, projects 
 	}, nil
 }
 
-// personClaims is the reading of a person's Google identity token that oidc.WorkspaceLogin
+// personClaims is the reading of a person's Google identity token that idtoken.WorkspaceLogin
 // judges: the four claims its rule names, out of the claim map of a token the exchange's own
 // verifier has already checked. It is the one place those claim names are spelled for a person,
 // as ReadIdentity is for a machine; `email_verified` is read through the same isVerified, since
 // Google writes it as a boolean on some of its tokens and as the string "true" on others.
-func personClaims(token map[string]any) oidc.Claims {
+func personClaims(token map[string]any) idtoken.Claims {
 	subject, _ := token["sub"].(string)
 	email, _ := token["email"].(string)
 	domain, _ := token["hd"].(string)
-	return oidc.Claims{
+	return idtoken.Claims{
 		Subject:       subject,
 		Email:         email,
 		EmailVerified: isVerified(token["email_verified"]),

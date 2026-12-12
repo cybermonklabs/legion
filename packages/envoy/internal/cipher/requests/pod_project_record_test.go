@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // TestAPrivateProjectsPodRequestIsDecidedListedAndShownOnlyToItsPeople: the production path of a
@@ -103,8 +103,8 @@ func recordIssuer(t *testing.T, m *Machine, enrollmentID string, issuer *string)
 
 // firstIssuer and secondIssuer are the two issuers the broker trusts in the tests of a pod's issuer.
 var (
-	firstIssuer  = oidc.NamedIssuer{Name: "first", URL: "https://kubernetes.first.example"}
-	secondIssuer = oidc.NamedIssuer{Name: "second", URL: "https://kubernetes.second.example"}
+	firstIssuer  = idtoken.NamedIssuer{Name: "first", URL: "https://kubernetes.first.example"}
+	secondIssuer = idtoken.NamedIssuer{Name: "second", URL: "https://kubernetes.second.example"}
 )
 
 // TestAServicesPodNamesItsEntrysProjectOnlyForAnIssuerTheEntryNames: a service's pod names the
@@ -120,7 +120,7 @@ var (
 func TestAServicesPodNamesItsEntrysProjectOnlyForAnIssuerTheEntryNames(t *testing.T) {
 	t.Parallel()
 	m, _, _, _ := newProjectFixture(t, proxyrules.Rules{}, publicTeam)
-	m.Issuers = []oidc.NamedIssuer{firstIssuer, secondIssuer}
+	m.Issuers = []idtoken.NamedIssuer{firstIssuer, secondIssuer}
 	for i, c := range []struct {
 		name string
 		// enrolledWith is the URL the pod's enrollment records, nil for none.

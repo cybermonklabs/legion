@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/pgdsn"
 )
@@ -106,7 +107,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		if !iapAudienceShape.MatchString(iapAudience) {
 			return bootConfig{}, fmt.Errorf("DISPATCH_IAP_AUDIENCE=%q must be the audience IAP signs its assertions for, which begins /projects/<project number>/, such as /projects/<project number>/global/backendServices/<backend service id>", iapAudience)
 		}
-		boot.IAPAudience, boot.IAPKeySetURL = iapAudience, oidc.IAPKeySetURL
+		boot.IAPAudience, boot.IAPKeySetURL = iapAudience, idtoken.IAPKeySetURL
 	case strings.HasPrefix(mode, "header:"):
 		boot.IdentityHeader = strings.TrimSpace(strings.TrimPrefix(mode, "header:"))
 		if boot.IdentityHeader == "" {
@@ -135,7 +136,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	}
 
 	// The pair's both-or-neither rule lives in internal/oidc so the listener
-	// applies the same one; oidc.New stays out of this function, which reads
+	// applies the same one; idtoken.New stays out of this function, which reads
 	// the environment and returns errors and nothing else.
 	boot.OIDCIssuer, boot.OIDCAudience, err = oidc.ConfigFromEnv(env.get,
 		"DISPATCH_OIDC_ISSUER", "DISPATCH_OIDC_AUDIENCE")

@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/testpool"
 )
 
@@ -709,7 +709,7 @@ func TestNewRefusesAConfigurationItCouldNotServe(t *testing.T) {
 		// (identity.TokenType.Validate, TestTokenTypesAreTheConfiguredOnes); what oauth.New holds
 		// is a configured type it could not serve.
 		"a machine's type with nothing to mint its credential": func(c *oauth.Config) {
-			c.Exchange.Registry = identities{googleIssuer: issuer{URL: "https://accounts.example", Audience: "broker-machines", Keys: oidc.NewKeysAt("https://accounts.example/keys")}}.registry(t)
+			c.Exchange.Registry = identities{googleIssuer: issuer{URL: "https://accounts.example", Audience: "broker-machines", Keys: idtoken.NewKeysAt("https://accounts.example/keys")}}.registry(t)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {

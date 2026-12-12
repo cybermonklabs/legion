@@ -77,6 +77,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -181,14 +182,14 @@ func main() {
 
 	ctx, stopNotify := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopNotify()
-	// again carries this process's signals, registered here before any boot work rather than
-	// inside the drain where it used to be, and held for the life of the process: so "stop it
-	// now" works throughout. signal.NotifyContext's own relay goroutine returns as soon as it has
-	// cancelled ctx, while its channel stays registered, so without this registration every
-	// signal after the first was swallowed instead of taking SIGTERM's default disposition -
-	// kill -TERM twice did nothing at all until the boot had finished. Room for two, because
-	// "stop it now" is two signals in quick succession and signal.Notify drops what a full
-	// channel cannot take.
+	// again is the channel a second signal arrives on. It carries this process's signals,
+	// is registered here, before any boot work, and is held for the life of the process, so
+	// "stop it now" works throughout. signal.NotifyContext's own relay goroutine returns as
+	// soon as it has cancelled ctx, while its channel stays registered. Without this
+	// registration, every signal after the first is lost instead of taking SIGTERM's default
+	// disposition, so a second kill -TERM does nothing until the boot ends. Room for two,
+	// because "stop it now" is two signals in quick succession and signal.Notify drops what
+	// a full channel cannot take.
 	again := make(chan os.Signal, 2)
 	signal.Notify(again, os.Interrupt, syscall.SIGTERM)
 	defer signal.Stop(again)
@@ -447,13 +448,13 @@ func main() {
 		// The policy and its five-minute reload, on serving rather than on ctx so the backstop
 		// the fan-out leans on goes on reloading while the pod drains: stopped at the signal it
 		// would leave the one pod the load balancer is still choosing with neither the fan-out
-		// nor the reload to narrow the tags it serves. One thing about boot changes with it: the
-		// first load no longer ends early on a signal that arrives while it is running, so a pod
-		// signalled mid-boot finishes that load and then returns without draining at all, there
-		// being nothing bound to drain. NewCurrent's own contract is untouched — its
-		// loop logs no failed-load line once its context has ended, which is now the end of the
-		// shutdown rather than the signal, so the failed-load line still reports only loads that
-		// failed while the broker was meant to be serving.
+		// nor the reload to narrow the tags it serves. No signal cancels serving: it ends once
+		// srv.Shutdown has returned. So the first load does not end early on a signal that
+		// arrives while it is running: a pod signalled mid-boot finishes that load and then
+		// returns without draining at all, since nothing is bound to drain. NewCurrent's loop
+		// logs no failed-load line once its context has ended, which is the end of the shutdown
+		// rather than the signal, so the failed-load line reports only loads that failed while
+		// the broker was meant to be serving.
 		//
 		// Written down so nobody rediscovers it as a hang: one signal does not interrupt this
 		// call. A store that never answers the first load leaves it running - it runs on serving,
@@ -1862,10 +1863,10 @@ const issuerRecordedMessage = "broker: kubernetes issuer recorded on rows that r
 // into each Kubernetes row of st that records no issuer (store.Store.RecordFirstIssuer), and logs
 // issuerRecordedMessage. Such a row was written by a broker from before migration 0058: before
 // this build's first boot, or by an older pod still serving while this build rolls out. It is read
-// as the first issuer's (oidc.IssuerName), so writing that issuer's URL into it keeps the issuer
+// as the first issuer's (idtoken.IssuerName), so writing that issuer's URL into it keeps the issuer
 // it is read as when the list is later reordered. A broker told about no cluster writes nothing
 // and logs nothing.
-func recordFirstIssuer(ctx context.Context, st *store.Store, issuers []oidc.NamedIssuer) error {
+func recordFirstIssuer(ctx context.Context, st *store.Store, issuers []idtoken.NamedIssuer) error {
 	if len(issuers) == 0 {
 		return nil
 	}
@@ -1898,10 +1899,10 @@ func serviceNames(cfg config.Config) []string {
 // the boot rather than hanging it with no health endpoint serving. No key is fetched here; the
 // first token read reads the set. The Kubernetes provider reads the issuers BROKER_K8S_OIDC_ISSUER
 // names itself, in the background, so none of them refuses the boot.
-func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
+func issuerKeys(ctx context.Context, issuer string) (*idtoken.Keys, error) {
 	discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
 	defer cancel()
-	return oidc.NewKeys(discovery, issuer)
+	return idtoken.NewKeys(discovery, issuer)
 }
 
 // typeMinters is the broker's minter for each type. Its arguments are the production minters in
@@ -1952,7 +1953,7 @@ const (
 type clientCheckLog struct {
 	// notReady is the state clientCheckFailedMessage last named, and empty when it has named none
 	// since the client was last ready.
-	notReady oidc.ClientCheck
+	notReady idtoken.ClientCheck
 	// unwritten is whether the last pass's write failed.
 	unwritten bool
 }
@@ -1987,17 +1988,17 @@ func runClientChecks(ctx context.Context, signIn approval.SignIn, st *store.Stor
 // clientCheckUnwrittenMessage when it fails after one that did not, and clientCheckWrittenMessage
 // when it succeeds after one that failed.
 func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.Store, logged *clientCheckLog) {
-	check, err := oidc.CheckClient(ctx, signIn.Issuer, signIn.ClientID, signIn.ClientSecret)
+	check, err := idtoken.CheckClient(ctx, signIn.Issuer, signIn.ClientID, signIn.ClientSecret)
 	if ctx.Err() != nil {
 		// The process is stopping: this answer is the end of the context, not the provider's,
 		// so it is neither logged nor written, and what logged holds stands.
 		return
 	}
 	switch {
-	case check == oidc.ClientCheckReady && logged.notReady != "":
+	case check == idtoken.ClientCheckReady && logged.notReady != "":
 		slog.Info(clientCheckReadyMessage, "issuer", redact.URL(signIn.Issuer), "was", logged.notReady)
 		logged.notReady = ""
-	case check != oidc.ClientCheckReady && check != logged.notReady:
+	case check != idtoken.ClientCheckReady && check != logged.notReady:
 		slog.Warn(clientCheckFailedMessage, "state", check, "issuer", redact.URL(signIn.Issuer), "error", redact.Error(err, signIn.Issuer))
 		logged.notReady = check
 	}
@@ -2116,7 +2117,7 @@ func versions(ctx context.Context, stdout, stderr io.Writer) int {
 // say why: each of them exists to work on a schema it brings up to date first).
 func endSessions(ctx context.Context, login string, stdout, stderr io.Writer) int {
 	// The form every login comparison in the module is made in (record.CanonicalLogin), and the
-	// form oidc.WorkspaceLogin stores a session under: a login typed in another case ends the
+	// form idtoken.WorkspaceLogin stores a session under: a login typed in another case ends the
 	// person's sessions here as surely as the one they signed in with.
 	login = record.CanonicalLogin(login)
 	cfg, err := config.Load(os.Getenv)

@@ -58,7 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -139,7 +139,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 	// credential and a pod's enrollment record, as cmd/cipherd wires it.
 	enr := &enroll.Service{
 		Store: brokerStore, Lease: pastTheRun, Pod: ciphertest.ClusterPods(t, issuer.URL(), contractTokenAudience),
-		Issuers:       []oidc.NamedIssuer{{URL: issuer.URL()}},
+		Issuers:       []idtoken.NamedIssuer{{URL: issuer.URL()}},
 		ServiceLogins: map[string]enroll.ServiceLogin{contractDaemonAccount: {Service: "legion-daemon"}},
 		Subjects:      subjects, Policy: subjects.Policy(),
 	}

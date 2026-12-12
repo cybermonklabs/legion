@@ -7,7 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // signInStatusReasons are the eleven coded reasons a failed sign-in may be written with, as
@@ -43,7 +43,7 @@ func TestEachSignInStatusWriterTouchesOnlyItsOwnFact(t *testing.T) {
 	failed := time.Now().Add(-2 * time.Hour).Truncate(time.Microsecond)
 	decided := time.Now().Add(-time.Hour).Truncate(time.Microsecond)
 
-	if err := st.RecordClientCheck(ctx, string(oidc.ClientCheckReady), checked); err != nil {
+	if err := st.RecordClientCheck(ctx, string(idtoken.ClientCheckReady), checked); err != nil {
 		t.Fatalf("RecordClientCheck: %v", err)
 	}
 	if err := st.RecordSignIn(ctx, signedIn); err != nil {
@@ -56,18 +56,18 @@ func TestEachSignInStatusWriterTouchesOnlyItsOwnFact(t *testing.T) {
 		t.Fatalf("RecordDecision: %v", err)
 	}
 	requireStatus(t, st, store.SignInStatus{
-		ClientCheckState: new(string(oidc.ClientCheckReady)), ClientCheckedAt: &checked,
+		ClientCheckState: new(string(idtoken.ClientCheckReady)), ClientCheckedAt: &checked,
 		LastSignInAt: &signedIn, LastFailedSignInAt: &failed, LastFailedSignInReason: new("bad_nonce"),
 		LastDecisionAt: &decided,
 	})
 
 	// One later check: its own two columns move and nothing else does.
 	rechecked := time.Now().Truncate(time.Microsecond)
-	if err := st.RecordClientCheck(ctx, string(oidc.ClientCheckIssuerUnreachable), rechecked); err != nil {
+	if err := st.RecordClientCheck(ctx, string(idtoken.ClientCheckIssuerUnreachable), rechecked); err != nil {
 		t.Fatalf("RecordClientCheck again: %v", err)
 	}
 	requireStatus(t, st, store.SignInStatus{
-		ClientCheckState: new(string(oidc.ClientCheckIssuerUnreachable)), ClientCheckedAt: &rechecked,
+		ClientCheckState: new(string(idtoken.ClientCheckIssuerUnreachable)), ClientCheckedAt: &rechecked,
 		LastSignInAt: &signedIn, LastFailedSignInAt: &failed, LastFailedSignInReason: new("bad_nonce"),
 		LastDecisionAt: &decided,
 	})
@@ -107,7 +107,7 @@ func TestSignInStatusHoldsOneRowAndOnlyOne(t *testing.T) {
 func TestSignInStatusRefusesAWordOutsideItsVocabulary(t *testing.T) {
 	st := storetest.Open(t)
 	ctx := context.Background()
-	for _, state := range []oidc.ClientCheck{oidc.ClientCheckReady, oidc.ClientCheckRejected, oidc.ClientCheckIssuerUnreachable} {
+	for _, state := range []idtoken.ClientCheck{idtoken.ClientCheckReady, idtoken.ClientCheckRejected, idtoken.ClientCheckIssuerUnreachable} {
 		if err := st.RecordClientCheck(ctx, string(state), time.Now()); err != nil {
 			t.Fatalf("RecordClientCheck(%q): %v", state, err)
 		}

@@ -25,6 +25,7 @@ go_library(
         "//packages/envoy/internal/cipher/secrets",
         "//packages/envoy/internal/cipher/settingsfields",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/idtoken",
         "//packages/envoy/internal/redact",
         "@com_github_go_jose_go_jose_v4//jwt",
     ],
@@ -44,7 +45,7 @@ go_test(
         "//packages/envoy/internal/cipher/exchange",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/identitytest",
-        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/idtoken",
         "//packages/envoy/internal/oidc/oidctest",
     ],
 )

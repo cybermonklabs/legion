@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -35,7 +35,7 @@ func newIAPRig(t *testing.T) iapRig {
 	people := newTestPeopleStore(nil)
 	fake := clocktest.New(time.Date(2026, 10, 2, 12, 0, 0, 0, time.UTC))
 	return iapRig{keys: keys, signing: signing, people: people, clock: fake, identity: IAPIdentity{
-		Verifier: oidc.NewIAPVerifierOn(iapAudience, oidc.NewKeysAt(keys.URL()+"/keys"), fake),
+		Verifier: idtoken.NewIAPVerifierOn(iapAudience, idtoken.NewKeysAt(keys.URL()+"/keys"), fake),
 		Rule:     DomainRule{Domain: "example.com"},
 		People:   people,
 	}}
@@ -47,7 +47,7 @@ func (r iapRig) assertion(t *testing.T, key *oidctest.Key, hd string, change fun
 	t.Helper()
 	now := r.clock.Now()
 	claims := map[string]any{
-		"iss":   oidc.IAPIssuer,
+		"iss":   idtoken.IAPIssuer,
 		"aud":   iapAudience,
 		"sub":   "accounts.google.com:118000000000000000001",
 		"email": "A.Person@" + hd,

@@ -900,7 +900,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && inputs.only != 'bazel'
     runs-on: ubuntu-24.04
     # One build of a release on a miss: 107 s at the median, 118 s at the 90th percentile, in
-    # dispatch-two-builds (2026-11-22), and 84 s for the base release (job 149133679547 of run
+    # dispatch-two-builds, and 84 s for the base release (job 149133679547 of run
     # 48539021097). Three misses at most per run: about 320 s by those times, which no run measured.
     timeout-minutes: 30
     outputs:

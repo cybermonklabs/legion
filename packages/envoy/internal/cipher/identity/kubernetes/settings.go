@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // The broker's questions this configuration answers (identity.ProviderConfig and the optional
@@ -159,18 +160,18 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 // its account too. LoadConfig asks it before audienceClash, so a configuration that also names one
 // audience in two settings is refused for the issuer, the mistake that reaches beyond the broker.
 func (c Config) issuerAudience() error {
-	issuerOf := func(audience string) (oidc.NamedIssuer, bool) {
+	issuerOf := func(audience string) (idtoken.NamedIssuer, bool) {
 		if audience == "" {
-			return oidc.NamedIssuer{}, false
+			return idtoken.NamedIssuer{}, false
 		}
 		for _, issuer := range c.Issuers {
 			if strings.TrimRight(issuer.URL, "/") == strings.TrimRight(audience, "/") {
 				return issuer, true
 			}
 		}
-		return oidc.NamedIssuer{}, false
+		return idtoken.NamedIssuer{}, false
 	}
-	refusal := func(setting string, issuer oidc.NamedIssuer) error {
+	refusal := func(setting string, issuer idtoken.NamedIssuer) error {
 		named := "the issuer BROKER_K8S_OIDC_ISSUER names"
 		if issuer.Name != "" {
 			named += " " + strconv.Quote(issuer.Name)
@@ -405,7 +406,7 @@ func (c Config) ExchangeListings() ([]exchange.Listing, error) {
 // account (podAccountRefusal); an account listed twice, since one account writes as one identity;
 // and what exchangeEntryIssuers refuses. New is the second gate, and the session name's own form
 // is its to refuse.
-func parseAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIssuer) ([]AccountEntry, error) {
+func parseAccounts(setting, value string, issuers, exchangeTakes []idtoken.NamedIssuer) ([]AccountEntry, error) {
 	var entries []AccountEntry
 	seen := map[string]bool{}
 	for _, text := range strings.Fields(value) {
@@ -444,7 +445,7 @@ func parseAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIss
 // not a service's name, or is policy.OwnerShared; an account listed twice, since one account reads
 // as one identity; and what exchangeAccountIssuers refuses. An account BROKER_EXCHANGE_ACCOUNTS
 // lists too is listingRefusal's to refuse, since it reads both settings.
-func parseReadAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIssuer) ([]ReadEntry, error) {
+func parseReadAccounts(setting, value string, issuers, exchangeTakes []idtoken.NamedIssuer) ([]ReadEntry, error) {
 	var entries []ReadEntry
 	seen := map[string]bool{}
 	for _, text := range strings.Fields(value) {
@@ -486,7 +487,7 @@ func parseReadAccounts(setting, value string, issuers, exchangeTakes []oidc.Name
 // exchangeEntryIssuers refuses. An account another exchange setting lists too is listingRefusal's
 // to refuse, since it reads them all. New is the second gate, and the session name's own form is
 // its to refuse.
-func parseJobAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIssuer) ([]AccountEntry, error) {
+func parseJobAccounts(setting, value string, issuers, exchangeTakes []idtoken.NamedIssuer) ([]AccountEntry, error) {
 	parsed, err := exchange.ParseJobEntriesSplitBy(setting, value, podAccountRefusal,
 		func(text string) ([]string, []string, bool) { return exchangeEntryFields(text, 3, issuers) },
 		func(text string) error { return jobIssuerForm.notOfForm(setting, text, issuers) })
@@ -557,7 +558,7 @@ func parseAudienceList(setting, value string) ([]string, error) {
 // Open builds the Kubernetes provider from this configuration: the clusters BROKER_K8S_OIDC_ISSUER
 // names, the exchange's account and read entries, the pod verifiers at BROKER_K8S_OIDC_AUDIENCE
 // and BROKER_POD_REGISTRATION_AUDIENCE, and the API's and the NATS auth service's callers at
-// their audiences, every one of them on one oidc.IssuerSet, and the issuers themselves, which a
+// their audiences, every one of them on one idtoken.IssuerSet, and the issuers themselves, which a
 // row that records one is read against. It tries every issuer at once and logs a line for each
 // (issuerReads.boot), and reads each one it could not in the background until ctx ends
 // (issuerReads.run): an issuer it cannot read refuses no boot, and keys reads none of them. A

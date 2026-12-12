@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // Shared is what the broker's own settings know and no provider's variables say: the kinds of
@@ -40,7 +40,7 @@ type NATSService struct {
 // refuses the boot. The broker reads an issuer through it once a boot, however many providers or
 // verifiers that issuer's tokens serve. A provider whose issuers must not stop the boot reads
 // them itself, in the background, and asks Keys for none of them.
-type Keys func(issuer string) (*oidc.Keys, error)
+type Keys func(issuer string) (*idtoken.Keys, error)
 
 // Opened is what one provider's configuration built: the provider itself, its caller verifier for
 // each use its settings give it an audience for, its own fields of GET /v1/settings
@@ -57,9 +57,9 @@ type Opened struct {
 	// BROKER_POD_REGISTRATION_AUDIENCE names; nil where no setting names one.
 	PodRegistration PodVerifier
 	// Issuers is the pod provider's issuers, in its settings' order, by which a row that records
-	// the URL of the issuer whose token made it is read as that issuer's name (oidc.IssuerName);
+	// the URL of the issuer whose token made it is read as that issuer's name (idtoken.IssuerName);
 	// nil from every other provider and from one told about no cluster.
-	Issuers []oidc.NamedIssuer
+	Issuers []idtoken.NamedIssuer
 }
 
 // ProviderConfig is one provider's own parsed configuration, as the provider's package read it

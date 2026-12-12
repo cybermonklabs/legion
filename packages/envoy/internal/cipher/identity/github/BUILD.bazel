@@ -16,6 +16,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/idtoken",
     ],
 )
 
@@ -33,6 +34,6 @@ go_test(
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/identity/identitytest",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/idtoken",
     ],
 )

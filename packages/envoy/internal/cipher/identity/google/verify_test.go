@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -23,9 +23,9 @@ func newGoogleVerifier(t *testing.T) (tokens, *oidctest.Issuer, *oidctest.Key) {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-signing-key")
-	verifier, err := oidc.New(context.Background(), issuer.URL(), googleTokenAudience)
+	verifier, err := idtoken.New(context.Background(), issuer.URL(), googleTokenAudience)
 	if err != nil {
-		t.Fatalf("oidc.New: %v", err)
+		t.Fatalf("idtoken.New: %v", err)
 	}
 	return tokens{verifier: verifier}, issuer, key
 }
@@ -120,7 +120,7 @@ func TestTokensVerifyRefusesATokenOfAnotherAudience(t *testing.T) {
 	verifier, issuer, key := newGoogleVerifier(t)
 
 	_, err := verifier.verify(context.Background(), issuer.Mint(t, key, googleTokenClaims(issuer, "other-audience")))
-	if !errors.Is(err, oidc.ErrAudience) {
-		t.Fatalf("tokens.verify error = %v, want %v", err, oidc.ErrAudience)
+	if !errors.Is(err, idtoken.ErrAudience) {
+		t.Fatalf("tokens.verify error = %v, want %v", err, idtoken.ErrAudience)
 	}
 }

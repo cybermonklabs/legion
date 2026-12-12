@@ -4,7 +4,7 @@
 // and a listed caller's ordinary traffic across the class fits inside it. That bucket is keyed on
 // one address, so the file also drives what bounds a flood spread over many addresses, which every
 // address's own bucket admits in full: the key cache the verifier reads through
-// (internal/oidc.Keys), whose MinRefresh costs the issuer one read of its key set per window
+// (internal/oidc/idtoken.Keys), whose MinRefresh costs the issuer one read of its key set per window
 // however many tokens naming keys it never published arrive. The approval page's own routes and
 // GET /signin/status spend that same bucket, and each refuses in its own shape.
 package api_test
@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/approval"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -159,7 +159,7 @@ func TestAListedCallersOrdinaryTrafficIsNotRefused(t *testing.T) {
 // floodTokens is how many forged tokens a flood below sends, one from each source address. It is
 // well past the burst any one address's bucket holds at the tight size the per-address test uses,
 // and past floodKeys, so neither the bucket nor a single key id can be what bounds the reads
-// counted; sixty loopback requests take a small fraction of oidc.DefaultKeysMinRefresh.
+// counted; sixty loopback requests take a small fraction of idtoken.DefaultKeysMinRefresh.
 const floodTokens = 60
 
 // floodKeys is how many distinct key ids a flood's tokens name, none of them ever published. More
@@ -172,7 +172,7 @@ const floodKeys = 4
 // expensive, and these keys are never published: the verifier never checks a signature with their
 // private halves, since a forgery misses on its key id first. The keys stay RS256, the algorithm
 // of every key the issuers publish, so a forgery reaches the key cache's key-id comparison
-// (internal/oidc/keys.go selectKey) rather than missing on its algorithm.
+// (internal/oidc/idtoken/keys.go selectKey) rather than missing on its algorithm.
 var floodSigningKeys = newFloodSigningKeys()
 
 func newFloodSigningKeys() []*oidctest.Key {
@@ -219,7 +219,7 @@ func forgedFlood(t *testing.T, issuer *oidctest.Issuer, claims map[string]any, c
 // TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute: the bucket above bounds one
 // address, and a flood spread over many defeats it — each address gets its own burst, so every
 // forgery passes the limit and is verified. What bounds the issuer's cost then is the key cache
-// the account verifier reads through (internal/oidc.Keys): sixty tokens signed by keys the issuer
+// the account verifier reads through (internal/oidc/idtoken.Keys): sixty tokens signed by keys the issuer
 // never published, every one from a different address through the trusted proxy header, are each
 // refused 401 ACCOUNT_TOKEN_INVALID — so the flood really did reach the verification this counts —
 // and together cost the issuer one read of its key set, not one per request.
@@ -250,15 +250,15 @@ func TestAForgedAccountTokenFloodFromManyAddressesCostsOneFetchPerMinute(t *test
 		t.Fatalf("verifications for the flood = %d, want %d: one address per token, so every address's own bucket admits its one request and every forgery reaches the verifier", got, floodTokens)
 	}
 	// One read, and the arithmetic is this. The set the request above cached is younger than
-	// oidc.DefaultKeysLifetime (fifteen minutes), so no verification here re-reads the issuer for
+	// idtoken.DefaultKeysLifetime (fifteen minutes), so no verification here re-reads the issuer for
 	// staleness. Each forgery names a key id that set does not hold, which is a miss, and
-	// oidc.DefaultKeysMinRefresh (a minute) lets a miss prompt a read once per minute: the first
+	// idtoken.DefaultKeysMinRefresh (a minute) lets a miss prompt a read once per minute: the first
 	// forgery opens that window and costs the one read, and the other floodTokens-1 arrive inside
 	// the same window — sixty loopback requests take milliseconds, and the elapsed time is in the
 	// failure below if it ever does not — and cost nothing. 1 + 0 = 1. Without the window it would
 	// be floodTokens, which is what the sibling test below measures.
 	if got := ts.podIssuer.JWKSFetches() - fetchesBefore; got != 1 {
-		t.Fatalf("the issuer's key set was read %d times for %d forged tokens from %d addresses in %s, want exactly 1: oidc.DefaultKeysMinRefresh is %s, so the first miss costs one read and the rest fall inside its window", got, floodTokens, floodTokens, elapsed, oidc.DefaultKeysMinRefresh)
+		t.Fatalf("the issuer's key set was read %d times for %d forged tokens from %d addresses in %s, want exactly 1: idtoken.DefaultKeysMinRefresh is %s, so the first miss costs one read and the rest fall inside its window", got, floodTokens, floodTokens, elapsed, idtoken.DefaultKeysMinRefresh)
 	}
 }
 
@@ -272,9 +272,9 @@ func TestAForgedAccountTokenFloodCostsAFetchEachWithoutTheKeyCachesMinimumRefres
 	t.Parallel()
 	issuer := oidctest.New(t)
 	published := issuer.PublishKey(t, "google-signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := idtoken.NewKeys(context.Background(), issuer.URL())
 	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
+		t.Fatalf("idtoken.NewKeys: %v", err)
 	}
 	keys.MinRefresh = 0
 

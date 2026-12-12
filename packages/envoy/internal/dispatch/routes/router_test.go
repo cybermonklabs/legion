@@ -35,7 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -289,7 +289,7 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	}
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), rigClientID, "dispatch-secret", callback)
-	flow := oidc.NewCodeFlow(issuer.URL(), rigClientID, "dispatch-secret", hostedDomain, oidc.WithWaitArm(testwait.BoundArm(t)))
+	flow := idtoken.NewCodeFlow(issuer.URL(), rigClientID, "dispatch-secret", hostedDomain, idtoken.WithWaitArm(testwait.BoundArm(t)))
 	rig := &signInRig{
 		issuer: issuer, people: newMemoryPeople(),
 		sessions: &memorySessionStore{generations: map[string]int64{}},
@@ -540,7 +540,7 @@ func TestSignInAgainstAnUndiscoveredIssuerAnswers503(t *testing.T) {
 
 	rig.issuer.FailDiscovery(http.StatusServiceUnavailable)
 	options := rig.options
-	options.SignIn = oidc.NewCodeFlow(rig.issuer.URL(), rigClientID, "dispatch-secret", "", oidc.WithWaitArm(testwait.BoundArm(t)))
+	options.SignIn = idtoken.NewCodeFlow(rig.issuer.URL(), rigClientID, "dispatch-secret", "", idtoken.WithWaitArm(testwait.BoundArm(t)))
 	ctx, err := BuildAppContext(withDocuments(t, options))
 	if err != nil {
 		t.Fatalf("build the undiscovered process's context: %v", err)
@@ -1021,7 +1021,7 @@ func TestWhoamiUsesHeaderIdentity(t *testing.T) {
 	}
 }
 
-// The GitHub proxy serves people only, reads only, and the GraphQL proxy no longer exists.
+// The GitHub proxy serves people only and reads only, and /api/github/graphql answers 404.
 func TestGitHubProxyServesPeopleOnlyAndOnlyReads(t *testing.T) {
 	t.Parallel()
 	handler, _ := newTestRouter(t)
@@ -2568,7 +2568,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		People:     people,
 		Sessions:   &memorySessionStore{generations: map[string]int64{}},
 		Identity: identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifierOn(audience, oidc.NewKeysAt(keys.URL()+"/keys"), fake),
+			Verifier: idtoken.NewIAPVerifierOn(audience, idtoken.NewKeysAt(keys.URL()+"/keys"), fake),
 			Rule:     identity.DomainRule{Domain: "d.example"},
 			People:   people,
 		},
@@ -2584,7 +2584,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 	cleanupRouterBackground(t, background)
 	now := fake.Now()
 	assertion := keys.Mint(t, signing, map[string]any{
-		"iss": oidc.IAPIssuer, "aud": audience, "sub": "accounts.google.com:118000000000000000001",
+		"iss": idtoken.IAPIssuer, "aud": audience, "sub": "accounts.google.com:118000000000000000001",
 		"email": "sami@d.example", "hd": "d.example", "iat": now.Add(-time.Minute).Unix(), "exp": now.Add(9 * time.Minute).Unix(),
 	})
 	logout := func(origin string) *httptest.ResponseRecorder {
@@ -2601,7 +2601,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 	if response := logout("https://dispatch.example"); response.Code != http.StatusOK {
 		t.Errorf("a member's write from Dispatch's origin: %d %s, want 200", response.Code, response.Body.String())
 	}
-	fake.Advance(9*time.Minute + oidc.IAPClockSkew + time.Second)
+	fake.Advance(9*time.Minute + idtoken.IAPClockSkew + time.Second)
 	if response := logout("https://dispatch.example"); response.Code != http.StatusUnauthorized {
 		t.Errorf("a same-origin write with an expired assertion: %d %s, want 401", response.Code, response.Body.String())
 	}

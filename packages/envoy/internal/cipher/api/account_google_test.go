@@ -16,7 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -39,7 +39,7 @@ type googleCallers struct {
 	*testServer
 	issuer *oidctest.Issuer
 	key    *oidctest.Key
-	keys   *oidc.Keys
+	keys   *idtoken.Keys
 }
 
 // newGoogleCallerServer wires that broker. Google's issuer is one of its own, distinct from the
@@ -48,9 +48,9 @@ func newGoogleCallerServer(t *testing.T) *googleCallers {
 	t.Helper()
 	google := oidctest.New(t)
 	key := google.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(context.Background(), google.URL())
+	keys, err := idtoken.NewKeys(context.Background(), google.URL())
 	if err != nil {
-		t.Fatalf("oidc.NewKeys for Google: %v", err)
+		t.Fatalf("idtoken.NewKeys for Google: %v", err)
 	}
 	ts := newTestServerWith(t, func(d *api.Deps) {
 		d.APIAccounts[ofGoogle(listenerGoogleAccount)] = ciphertest.Caller(t, "listener")

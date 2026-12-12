@@ -11,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 const (
@@ -23,12 +23,12 @@ const (
 	refreshTimeout = 15 * time.Second
 )
 
-// Refresher renews a sign-in with its refresh token; *oidc.CodeFlow is the one Dispatch uses. Its
-// error matches oidc.ErrGrantRefused when the issuer refused the refresh token, and
-// oidc.ErrIssuerUnavailable when the issuer could not be asked or did not answer with a verified
+// Refresher renews a sign-in with its refresh token; *idtoken.CodeFlow is the one Dispatch uses. Its
+// error matches idtoken.ErrGrantRefused when the issuer refused the refresh token, and
+// idtoken.ErrIssuerUnavailable when the issuer could not be asked or did not answer with a verified
 // ID token.
 type Refresher interface {
-	Refresh(ctx context.Context, refreshToken string) (oidc.Session, error)
+	Refresh(ctx context.Context, refreshToken string) (idtoken.Session, error)
 }
 
 // Membership confirms that a person signed in through the sign-in issuer may still use Dispatch:
@@ -36,12 +36,12 @@ type Refresher interface {
 // the person's sign-in. The confirmation's age is the people store's (the database's clock, as
 // auth.PersonMembership.ConfirmedAge says), never this process's clock, so server processes whose
 // clocks disagree still agree on when a confirmation lapses. A refresh the issuer refuses
-// (oidc.ErrGrantRefused), or one whose ID token no longer names this person under Rule, ends
+// (idtoken.ErrGrantRefused), or one whose ID token no longer names this person under Rule, ends
 // every session the person holds: it advances their session generation and forgets their refresh
 // token, so they sign in again or not at all. Under a domain the refreshed token must also name the
 // Google account the address's row records (Subject): an address Google gave to another account,
 // or a row no domain sign-in recorded, ends the same way. A refresh that fails for any other
-// reason (the issuer is down, slow or answers what does not verify: oidc.ErrIssuerUnavailable)
+// reason (the issuer is down, slow or answers what does not verify: idtoken.ErrIssuerUnavailable)
 // ends nothing: the request that found the confirmation lapsed is refused with
 // ErrSignInUnavailable, since no one is served on a lapsed confirmation, and the session
 // generation and refresh token stay, so the first request after the issuer answers again
@@ -106,7 +106,7 @@ func (m *Membership) refresh(ctx context.Context, email string) error {
 		return m.end(ctx, email, membership.Subject, "the address's sign-in recorded no Google account to confirm")
 	}
 	session, err := m.SignIn.Refresh(ctx, membership.RefreshToken)
-	if errors.Is(err, oidc.ErrGrantRefused) {
+	if errors.Is(err, idtoken.ErrGrantRefused) {
 		return m.end(ctx, email, membership.Subject, err.Error())
 	}
 	if err != nil {

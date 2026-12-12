@@ -109,7 +109,7 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 	return boot, nil
 }
 
-// oidcDiscoveryRetryBound is the most DISPATCH_TEST_OIDC_DISCOVERY_RETRY may set: oidc's first
+// oidcDiscoveryRetryBound is the most DISPATCH_TEST_OIDC_DISCOVERY_RETRY may set: idtoken's first
 // background wait after a failed discovery (1 s), the shorter of the two waits the setting
 // replaces, so a test shortens both and lengthens neither.
 const oidcDiscoveryRetryBound = time.Second

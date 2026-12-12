@@ -5,7 +5,7 @@ import (
 	"errors"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 var (
@@ -34,13 +34,13 @@ type SignInRule interface {
 	// Person names the person a verified ID token signs in under this rule, and checks they may
 	// use Dispatch; it reads only the claims of the rule's own issuer. The email is lowercased,
 	// and a refusal that has one returns it so the refusal can name them.
-	Person(claims oidc.Claims) (string, error)
+	Person(claims idtoken.Claims) (string, error)
 	// RefusalLogFields names the slog fields a sign-in refusal's log line carries. Callers append
 	// "reason", err to what this returns.
-	RefusalLogFields(claims oidc.Claims) []any
+	RefusalLogFields(claims idtoken.Claims) []any
 	// Subject is the account a sign-in under this rule records with the person
 	// (auth.PeopleStore.SignInSubject's subject); empty for a rule that records none.
-	Subject(claims oidc.Claims) string
+	Subject(claims idtoken.Claims) string
 	// BootLog logs that boot is signing people in under this rule through issuer as clientID.
 	BootLog(issuer, clientID string)
 	// CanRefresh says whether stored, the subject a membership's row records
@@ -49,7 +49,7 @@ type SignInRule interface {
 	CanRefresh(stored string) bool
 	// ConfirmSubject is the subject Membership.Confirm should record for a refresh whose verified
 	// claims, and whose membership's stored subject, are given.
-	ConfirmSubject(claims oidc.Claims, stored string) (string, error)
+	ConfirmSubject(claims idtoken.Claims, stored string) (string, error)
 	// End ends email's sign-in under this rule, returning ErrNoIdentity once it no longer stands.
 	End(ctx context.Context, people auth.PeopleStore, sessions auth.SessionStore, email, subject, reason string) error
 	// WriteSignIn records a sign-in under this rule (auth.PeopleStore.SignIn or .SignInSubject),

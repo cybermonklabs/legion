@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -36,7 +36,7 @@ const iapSocketAudience = "/projects/123456789012/global/backendServices/9876543
 
 // iapSocketKeys is a key set served on this machine in IAP's place, so no test calls Google, and
 // the identity a Dispatch behind IAP names its people with: the people of example.com, recorded in
-// database. Its verifier judges an assertion's times on clock (oidc.NewIAPVerifierOn), and every
+// database. Its verifier judges an assertion's times on clock (idtoken.NewIAPVerifierOn), and every
 // assertion it mints is stamped from that clock's present too.
 type iapSocketKeys struct {
 	keys     *oidctest.Issuer
@@ -54,21 +54,21 @@ func newIAPSocketKeys(t *testing.T, database *store.Store, judged clock.Clock) i
 	signing := oidctest.NewES256Key(t, "iap-key")
 	keys.Publish(signing)
 	return iapSocketKeys{keys: keys, signing: signing, clock: judged, identity: identity.IAPIdentity{
-		Verifier: oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(keys.URL()+"/keys"), judged),
+		Verifier: idtoken.NewIAPVerifierOn(iapSocketAudience, idtoken.NewKeysAt(keys.URL()+"/keys"), judged),
 		Rule:     identity.DomainRule{Domain: "example.com"},
 		People:   store.NewPgPeopleStore(database.Pool, testSigningKey, nil),
 	}}
 }
 
 // assertion is the header of a request IAP passed for a.person@example.com, carrying an assertion
-// IAP signed that expires at exp. Google allows 30 seconds of skew past it (oidc.IAPClockSkew).
+// IAP signed that expires at exp. Google allows 30 seconds of skew past it (idtoken.IAPClockSkew).
 // Set writes the name in its canonical form, which is what a request read off the wire carries
 // and what Header.Get looks up.
 func (k iapSocketKeys) assertion(t *testing.T, exp time.Time) http.Header {
 	t.Helper()
 	header := http.Header{}
 	header.Set(identity.IAPAssertionHeader, k.keys.Mint(t, k.signing, map[string]any{
-		"iss": oidc.IAPIssuer, "aud": iapSocketAudience, "sub": "accounts.google.com:118000000000000000001",
+		"iss": idtoken.IAPIssuer, "aud": iapSocketAudience, "sub": "accounts.google.com:118000000000000000001",
 		"email": "a.person@example.com", "hd": "example.com",
 		"iat": k.clock.Now().Add(-10 * time.Minute).Unix(), "exp": exp.Unix(),
 	}))
@@ -83,13 +83,13 @@ func (k iapSocketKeys) assertion(t *testing.T, exp time.Time) http.Header {
 // 401.
 func (k iapSocketKeys) expiring(t *testing.T, lifetime time.Duration) http.Header {
 	t.Helper()
-	exp := k.clock.Now().Add(-oidc.IAPClockSkew + lifetime).Truncate(time.Second).Add(time.Second)
+	exp := k.clock.Now().Add(-idtoken.IAPClockSkew + lifetime).Truncate(time.Second).Add(time.Second)
 	return k.assertion(t, exp)
 }
 
 // pastExpiry is a second past the last moment the verifier admits header's assertion: the
 // assertion's own exp, as the verifier reads it (Claims.Expiry, the whole second the assertion
-// carries), plus oidc.IAPClockSkew, the skew the verifier allows. The verifier still admits the
+// carries), plus idtoken.IAPClockSkew, the skew the verifier allows. The verifier still admits the
 // assertion at exactly that exp plus the skew (its check is a strict Before), so a row that moves
 // the verifier's fake here has the assertion expired by the exp it carries, whatever moment the row
 // started at. It asks the verifier while the verifier still admits the assertion, on a context the
@@ -100,7 +100,7 @@ func (k iapSocketKeys) pastExpiry(t *testing.T, header http.Header) time.Time {
 	if err != nil {
 		t.Fatalf("the verifier refused the assertion whose expiry the row reads: %v", err)
 	}
-	return claims.Expiry.Add(oidc.IAPClockSkew + time.Second)
+	return claims.Expiry.Add(idtoken.IAPClockSkew + time.Second)
 }
 
 // IAP signs an assertion for every request and Google gives one at most ten minutes, but a live
@@ -112,7 +112,7 @@ func (k iapSocketKeys) pastExpiry(t *testing.T, header http.Header) time.Time {
 //
 // The heartbeats are the server's, on its clock (whileCallerResolves), a fake the row moves to each
 // one. The assertion's expiry is the IAP verifier's, judged on a fake of its own
-// (oidc.NewIAPVerifierOn) that stands still while the sockets open, so no upgrade comes after the
+// (idtoken.NewIAPVerifierOn) that stands still while the sockets open, so no upgrade comes after the
 // short assertion expired however slow the machine is. The row moves that fake a second past the
 // short assertion's exp, read from the assertion itself (pastExpiry), and the skew, before it moves
 // the heartbeats' fake to the heartbeat that re-checks it, and no wall clock decides when the
@@ -193,7 +193,7 @@ var iapChanges = []iapChange{
 		rotated := oidctest.New(t)
 		rotated.Publish(oidctest.NewES256Key(t, iap.signing.KeyID()))
 		changed := iap.identity
-		changed.Verifier = oidc.NewIAPVerifierOn(iapSocketAudience, oidc.NewKeysAt(rotated.URL()+"/keys"), iap.clock)
+		changed.Verifier = idtoken.NewIAPVerifierOn(iapSocketAudience, idtoken.NewKeysAt(rotated.URL()+"/keys"), iap.clock)
 		return changed
 	}},
 	{"the person no longer admitted", func(t *testing.T, iap iapSocketKeys) identity.IAPIdentity {

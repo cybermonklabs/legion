@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -105,7 +105,7 @@ func newSignInFixtureAtWith(t *testing.T, iss string, adjust func(*oauth.Config)
 	t.Helper()
 	issuerOf := oidctest.New(t)
 	googleKey := issuerOf.PublishKey(t, "google-key")
-	googleKeys, err := oidc.NewKeys(context.Background(), issuerOf.URL())
+	googleKeys, err := idtoken.NewKeys(context.Background(), issuerOf.URL())
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
 	}
@@ -268,7 +268,7 @@ func TestAPersonSignedInOnAMachineExchangesForATokenNamingBoth(t *testing.T) {
 // A person's token whose `iss` is Google's scheme-less spelling, accounts.google.com, which Google
 // documents beside https://accounts.google.com and a broker configured with that spelling takes,
 // records its sign-in under the one spelling Dispatch names a replaced account by
-// (oidc.CanonicalIssuer): a revoke naming https://accounts.google.com must find it, and a sign-in
+// (idtoken.CanonicalIssuer): a revoke naming https://accounts.google.com must find it, and a sign-in
 // recorded under the raw spelling would be found by no revoke and refused by no record of a
 // replaced account.
 func TestASignInUnderGooglesSchemelessIssuerIsRecordedUnderTheCanonicalOne(t *testing.T) {
@@ -279,10 +279,10 @@ func TestASignInUnderGooglesSchemelessIssuerIsRecordedUnderTheCanonicalOne(t *te
 		f.personToken(t, person, deviceAudience, true, signInDomain),
 		f.machineToken(t, signInMachine, machineAudience, true),
 		"ada-box-1"), key)
-	want := oauth.PersonSignIn{Person: person, Thumbprint: thumbprint(t, key), Machine: signInMachine, Issuer: oidc.GoogleIssuer, Subject: "109" + person,
+	want := oauth.PersonSignIn{Person: person, Thumbprint: thumbprint(t, key), Machine: signInMachine, Issuer: idtoken.GoogleIssuer, Subject: "109" + person,
 		CredentialSubject: google.PersonSubject(person, signInMachine, thumbprint(t, key))}
 	if got := f.signIns(); len(got) != 1 || got[0] != want {
-		t.Fatalf("a trade of a token issued by accounts.google.com recorded %+v, want %+v: the issuer as oidc.CanonicalIssuer spells it", got, want)
+		t.Fatalf("a trade of a token issued by accounts.google.com recorded %+v, want %+v: the issuer as idtoken.CanonicalIssuer spells it", got, want)
 	}
 }
 
@@ -1312,7 +1312,7 @@ func buildRefusal(t *testing.T, change func(*identities), adjust func(*oauth.Exc
 	t.Helper()
 	issuerOf := oidctest.New(t)
 	issuerOf.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(context.Background(), issuerOf.URL())
+	keys, err := idtoken.NewKeys(context.Background(), issuerOf.URL())
 	if err != nil {
 		t.Fatalf("Google keys: %v", err)
 	}

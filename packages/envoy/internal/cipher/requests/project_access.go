@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // ErrProjectAccessUnavailable is a request, release, decision or airlock connection that holds a
@@ -138,9 +138,9 @@ func anyProjectTagged(set *policy.Set, granted []requestedSecret) bool {
 // (enroll.Service.Create); a pod of no person names the one project its operator's entry maps its
 // service account to, checked against that entry's person, and so does a person's pod the setting
 // no longer maps, which acts for no person — but only while that entry names the issuer whose
-// token enrolled the pod (exchange.Set.Listed, oidc.NamesIssuer), since the same account name in
+// token enrolled the pod (exchange.Set.Listed, idtoken.NamesIssuer), since the same account name in
 // another cluster is another ServiceAccount, whose token the exchange refuses too. The enrollment
-// records that issuer's URL, read as its name in BROKER_K8S_OIDC_ISSUER (Issuers, oidc.IssuerName):
+// records that issuer's URL, read as its name in BROKER_K8S_OIDC_ISSUER (Issuers, idtoken.IssuerName):
 // one recording none was enrolled before enrollments recorded one, under the first issuer, and a
 // URL the setting no longer holds is no issuer's, so such a pod names no project. A machine's own
 // session names the one its fleet's Google account maps to; anything else names none. A job entry
@@ -158,12 +158,12 @@ func (m *Machine) credentialProjects(e enrollmentRow) (person string, projects [
 	case m.Exchange == nil || e.Subject == nil:
 		return "", nil
 	case e.Kind == "pod":
-		issuer, known := oidc.IssuerName(m.Issuers, e.Issuer)
+		issuer, known := idtoken.IssuerName(m.Issuers, e.Issuer)
 		if !known {
 			return "", nil
 		}
 		principal := m.Subjects.PodPrincipal(*e.Subject)
-		if listing, listed := m.Exchange.Listed(principal); !listed || !oidc.NamesIssuer(listing.Issuers, issuer) {
+		if listing, listed := m.Exchange.Listed(principal); !listed || !idtoken.NamesIssuer(listing.Issuers, issuer) {
 			return "", nil
 		}
 		person, projects, _ := m.Exchange.MappedProjects(principal)

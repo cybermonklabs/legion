@@ -30,7 +30,7 @@ const (
 type oauthState struct {
 	// State is the value the issuer returns in the callback's URL.
 	State string `json:"state"`
-	// Nonce is the value the issuer's ID token must carry (oidc.CodeFlow.Exchange).
+	// Nonce is the value the issuer's ID token must carry (idtoken.CodeFlow.Exchange).
 	Nonce string `json:"nonce"`
 	// Next is the local page the sign-in returns to (sanitizeNext).
 	Next string `json:"next"`

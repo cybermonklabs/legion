@@ -60,7 +60,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -142,7 +142,7 @@ func iapAssertion(t *testing.T, keys *oidctest.Issuer, key *oidctest.Key, audien
 	t.Helper()
 	now := time.Now()
 	return keys.Mint(t, key, map[string]any{
-		"iss": oidc.IAPIssuer, "aud": audience, "sub": "accounts.google.com:118000000000000000001",
+		"iss": idtoken.IAPIssuer, "aud": audience, "sub": "accounts.google.com:118000000000000000001",
 		"email": "A.Person@" + hd, "hd": hd, "iat": now.Add(-time.Minute).Unix(), "exp": now.Add(9 * time.Minute).Unix(),
 	})
 }
@@ -168,7 +168,7 @@ func TestResolveBootConfigReadsIAPIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve boot config: %v", err)
 	}
-	if boot.IAPAudience != testIAPAudience || boot.IAPKeySetURL != oidc.IAPKeySetURL || boot.SignInDomain != "example.com" ||
+	if boot.IAPAudience != testIAPAudience || boot.IAPKeySetURL != idtoken.IAPKeySetURL || boot.SignInDomain != "example.com" ||
 		boot.IdentityHeader != "" || boot.SignInIssuer != "" {
 		t.Fatalf("boot = %#v, want IAP identity for %s over IAP's own key set, admitting example.com", boot, testIAPAudience)
 	}
@@ -1116,8 +1116,8 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	signInIssuer.EnableCodeFlow(signInIssuer.PublishKey(t, "signing-key"), "dispatch-client", "client-secret")
 	serviceTokenIssuer.PublishKey(t, "signing-key")
 	configured := issuers{
-		signIn:        oidc.NewCodeFlow(signInIssuer.URL(), "dispatch-client", "client-secret", "", oidc.WithWaitArm(testwait.BoundArm(t))),
-		serviceTokens: oidc.NewLazyVerifier(serviceTokenIssuer.URL(), "dispatch", oidc.WithWaitArm(testwait.BoundArm(t))),
+		signIn:        idtoken.NewCodeFlow(signInIssuer.URL(), "dispatch-client", "client-secret", "", idtoken.WithWaitArm(testwait.BoundArm(t))),
+		serviceTokens: idtoken.NewLazyVerifier(serviceTokenIssuer.URL(), "dispatch", idtoken.WithWaitArm(testwait.BoundArm(t))),
 	}
 	if status, health := probe(configured); status != http.StatusOK || health["ok"] != true || health["signin"] != false || health["service_tokens"] != false {
 		t.Fatalf("healthz before either issuer is discovered: %d %v, want 200 ok with signin and service_tokens false", status, health)
@@ -1420,7 +1420,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	})
 }
 
-// /healthz says this build judges a write's Idempotency-Key (INFRA-258), which the deploy check
+// /healthz says this build judges a write's Idempotency-Key, which the deploy check
 // reads (scripts/e2e/lib/dispatch-keyed-comment.ts): an earlier Dispatch ignores the header and
 // would run a retried write again. It is the binary's fact, so a probe that answers 503 - its
 // database down, closed or never configured - carries it in its body as a 200 does, and the check
@@ -1789,8 +1789,8 @@ func slowPostgresFirstMessage(message []byte) postgresFirstAction {
 // slowPostgresFirstMessage returns postgresDelay for the health pool's startup and
 // postgresForward for another application's startup or a CancelRequest. It returns
 // postgresRejectSSL for an SSLRequest.
-// The fixtures come from pgx v5.13.0 through a recording proxy (INFRA-6336's plan, "The fixtures of
-// the slow proxy"). The other application's message is the health message with dispatch-health
+// The fixtures come from pgx v5.13.0 through a recording proxy.
+// The other application's message is the health message with dispatch-health
 // replaced by dispatch and its length field rewritten. Dispatch's shared pool sets no
 // application_name of its own.
 func TestTheSlowPostgresProxyReadsEachFirstMessagePgxWrites(t *testing.T) {

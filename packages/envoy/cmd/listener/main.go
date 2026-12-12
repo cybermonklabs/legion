@@ -31,7 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -273,14 +273,13 @@ func roleHolderMayBeLive(logger *logging.Logger, clk clock.Timeouts, sessions *s
 const defaultSessionReapInterval = time.Minute
 
 // defaultRoleClaimReapInterval is how often the role claim reaper runs when
-// ENVOY_ROLE_CLAIM_REAP_INTERVAL names no other period: the five minutes the fixed pass this
-// change replaces ran at, which the deployment keeps.
+// ENVOY_ROLE_CLAIM_REAP_INTERVAL names no other period: the five minutes the deployment keeps.
 //
 // It is not the session reaper's period, short though that is. A session's record reads gone
 // when the session bucket expires its key as well as when its last registration passes the gone
 // horizon. A bucket this listener creates keeps a record for 2 hours (session.BucketMaxAge, a
 // constant: the default gone horizon plus one hour). A bucket an older build created keeps one
-// five minutes until ENVOY_SESSION_MAX_AGE raises it (dispatch://INFRA-3590), so there a stalled
+// five minutes until ENVOY_SESSION_MAX_AGE raises it, so there a stalled
 // session's key is gone five minutes after its last heartbeat and the reaper then finds its holder
 // gone. Judged every minute, such a stalled holder would lose its role up to five times sooner
 // than at five minutes, the period the deployment keeps for it. The
@@ -755,8 +754,8 @@ type healthAnswer struct {
 // "ci_cache": "not_applicable".
 //
 // A rewatch of the KV caches that keeps failing after a reconnect ends no watcher and clears no
-// cache, so every other check still passes while the caches follow buckets they no longer watch
-// (INFRA-743). The handler therefore reads the client's HookStall, how long the bus's reconnect
+// cache, so every other check still passes while the caches follow buckets they no longer watch.
+// The handler therefore reads the client's HookStall, how long the bus's reconnect
 // hooks have been due without a run that succeeded, and reports the dependency "KV watch rebuild"
 // once it reaches bus.RepairGrace. It reads it last, below every 503 check and immediately before
 // the healthy answer, so a stall never stands in for a worse fault: a durable consumer that is
@@ -1417,7 +1416,7 @@ func main() {
 		log.Fatal(err)
 	}
 	// Neither issuer is read here. Each verifier reads its issuer's discovery document in the
-	// background from now on (oidc.LazyVerifier.Run: at once, then again 5 to 30 s after each
+	// background from now on (idtoken.LazyVerifier.Run: at once, then again 5 to 30 s after each
 	// failure, logging a failure at most once a minute) and when a token needs it, the request
 	// waiting for it and then for the key set within identityBudget. So a listener started while
 	// the cluster's issuer or Google's cannot be read serves everything that does not need that
@@ -1429,15 +1428,15 @@ func main() {
 	// listener of one replica restarted during either outage then served nobody. Each Run ends
 	// once its issuer is read; while it is not, it runs until the process ends, holding nothing
 	// a shutdown has to stop.
-	var apiVerifier *oidc.LazyVerifier
+	var apiVerifier *idtoken.LazyVerifier
 	if oidcIssuer != "" {
-		apiVerifier = oidc.NewLazyVerifier(oidcIssuer, oidcAudience, listenerDiscoveryOptions...)
+		apiVerifier = idtoken.NewLazyVerifier(oidcIssuer, oidcAudience, listenerDiscoveryOptions...)
 		go apiVerifier.Run(context.Background())
 	}
 	// A Google identity token's issuer is Google itself, so only its audience is a setting.
 	var googleCallers *googleIdentities
 	if googleAudience != "" {
-		googleVerifier := oidc.NewLazyVerifier(oidc.GoogleIssuer, googleAudience, listenerDiscoveryOptions...)
+		googleVerifier := idtoken.NewLazyVerifier(idtoken.GoogleIssuer, googleAudience, listenerDiscoveryOptions...)
 		go googleVerifier.Run(context.Background())
 		googleCallers = &googleIdentities{audience: googleAudience, verifier: googleVerifier, accounts: googleAccounts}
 	}

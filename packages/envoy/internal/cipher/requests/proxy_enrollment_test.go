@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // TestProxyGrantsOfEnrollmentAnswersEveryLiveGrantOfTheEnrollment: the proxy reads the live grants
@@ -426,7 +426,7 @@ func TestAPodsOtherGrantIsJudgedUnderTheIssuerItEnrolledUnder(t *testing.T) {
 	both := []string{"PRIV_KEY", "PRIV_SECOND"}
 	for _, c := range []struct {
 		name   string
-		issuer oidc.NamedIssuer
+		issuer idtoken.NamedIssuer
 	}{
 		{"the first issuer's pod", firstIssuer},
 		{"the second issuer's pod", secondIssuer},
@@ -434,7 +434,7 @@ func TestAPodsOtherGrantIsJudgedUnderTheIssuerItEnrolledUnder(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			m, _, _, _ := newProjectFixture(t, bound(rule("PRIV_KEY", "example"), rule("PRIV_SECOND", "example")), publicTeam)
 			retag(t, m, taggedSecret("PRIV_SECOND", policy.OwnerShared, policy.TierAgent, privProject, "priv-second-v1"))
-			m.Issuers = []oidc.NamedIssuer{firstIssuer, secondIssuer}
+			m.Issuers = []idtoken.NamedIssuer{firstIssuer, secondIssuer}
 			set, err := kubernetesPolicy([]kubernetes.AccountEntry{{Account: fixtureSubject, Project: privProject, Person: insider, Issuers: []string{c.issuer.Name}}})
 			if err != nil {
 				t.Fatalf("the exchange's listed identities: %v", err)

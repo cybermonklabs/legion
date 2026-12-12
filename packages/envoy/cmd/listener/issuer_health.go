@@ -2,12 +2,12 @@ package main
 
 import (
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // A listener starts and serves while an identity token issuer cannot be read, and answers each
-// token of that issuer 503 until it has read the issuer's discovery document (oidc.LazyVerifier),
+// token of that issuer 503 until it has read the issuer's discovery document (idtoken.LazyVerifier),
 // so a roll completes while an issuer is unreadable: a wrong ENVOY_OIDC_ISSUER, an issuer that is
 // down, or a pod with no egress to it. Nothing in the pod's readiness shows that state, since a
 // listener in it serves everything else. The two reports below are what show it: /healthz's "oidc"
@@ -32,14 +32,14 @@ const (
 
 // registerIssuerGauge registers envoy_listener_oidc_issuer_discovered: for each identity token
 // issuer the listener is configured for, 1 once it has read the issuer's discovery document
-// (oidc.LazyVerifier.Discovered) and 0 until then, read at each scrape. A listener configured for
+// (idtoken.LazyVerifier.Discovered) and 0 until then, read at each scrape. A listener configured for
 // neither writes no sample.
 func registerIssuerGauge(met *metrics.Registry, auth listenerAPIAuth) {
 	met.NewGaugeSetFunc("envoy_listener_oidc_issuer_discovered",
 		"1 once the listener has read the identity token issuer's discovery document, 0 while it has not and answers that issuer's tokens 503, by issuer (cluster, google)",
 		func() []metrics.GaugeSample {
 			var samples []metrics.GaugeSample
-			add := func(issuer string, verifier *oidc.LazyVerifier) {
+			add := func(issuer string, verifier *idtoken.LazyVerifier) {
 				var value int64
 				if verifier.Discovered() {
 					value = 1

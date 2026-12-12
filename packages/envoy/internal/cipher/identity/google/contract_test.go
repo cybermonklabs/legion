@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/identitytest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -22,7 +22,7 @@ func TestGoogleRunsTheIdentityContract(t *testing.T) {
 		}},
 	}
 	identitytest.Contract(t, identitytest.Fixture{
-		New: func(t *testing.T, issuer string, keys *oidc.Keys, audience string) identity.Provider {
+		New: func(t *testing.T, issuer string, keys *idtoken.Keys, audience string) identity.Provider {
 			p, err := google.New(google.Config{
 				Issuer: issuer, Keys: keys, Audience: audience, PersonAudience: audience, SignInDomain: "example.com",
 				Machines: []google.GoogleEntry{{Account: contractAccount, Service: "example-fleet"}},
@@ -88,13 +88,13 @@ func TestThePersonTypesAreConfiguredOnlyWithAPersonAudience(t *testing.T) {
 
 // TestACallerTokenNamingNoVerifiedAccountNamesNoCaller: a sound Google identity token is a
 // caller only by its verified email address; one naming none, or an unverified one, is refused
-// with the API's own sentence, and a token of another issuer is oidc.ErrIssuer,
+// with the API's own sentence, and a token of another issuer is idtoken.ErrIssuer,
 // which a reader of several verifiers takes as "not mine".
 func TestACallerTokenNamingNoVerifiedAccountNamesNoCaller(t *testing.T) {
 	ctx := context.Background()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-key")
-	keys, err := oidc.NewKeys(ctx, issuer.URL())
+	keys, err := idtoken.NewKeys(ctx, issuer.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -122,8 +122,8 @@ func TestACallerTokenNamingNoVerifiedAccountNamesNoCaller(t *testing.T) {
 	}
 	other := oidctest.New(t)
 	otherKey := other.PublishKey(t, "google-key")
-	if _, err := verifier.VerifyCaller(ctx, other.Mint(t, otherKey, other.Claims("1234567890", "broker-machines"))); !errors.Is(err, oidc.ErrIssuer) {
-		t.Errorf("VerifyCaller(another issuer's token) = %v, want oidc.ErrIssuer", err)
+	if _, err := verifier.VerifyCaller(ctx, other.Mint(t, otherKey, other.Claims("1234567890", "broker-machines"))); !errors.Is(err, idtoken.ErrIssuer) {
+		t.Errorf("VerifyCaller(another issuer's token) = %v, want idtoken.ErrIssuer", err)
 	}
 }
 

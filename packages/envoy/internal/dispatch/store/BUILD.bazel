@@ -279,7 +279,7 @@ go_test(
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/legionclaim",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/idtoken",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",

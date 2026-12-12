@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -93,8 +93,8 @@ func TestTheEnrollmentServiceReadsTheMachineServicesFromThePolicy(t *testing.T) 
 // and GitHub issuers' key sets named and never read.
 func openIdentities(t *testing.T, cfg config.Config) *identity.Registry {
 	t.Helper()
-	identities, err := identityboot.Open(t.Context(), cfg.Identity, func(_ context.Context, issuer string) (*oidc.Keys, error) {
-		return oidc.NewKeysAt(issuer + "/keys"), nil
+	identities, err := identityboot.Open(t.Context(), cfg.Identity, func(_ context.Context, issuer string) (*idtoken.Keys, error) {
+		return idtoken.NewKeysAt(issuer + "/keys"), nil
 	})
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)

@@ -68,7 +68,7 @@ go_test(
         "//packages/envoy/internal/cipher/store/storetest",
         "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/logtest",
-        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/idtoken",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/pgmigrate/pgmigratetest",
         "//packages/envoy/internal/testpg/testdb",

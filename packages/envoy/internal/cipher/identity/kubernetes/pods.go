@@ -12,21 +12,21 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
-// podVerifier verifies a projected service-account token with the shared internal/oidc verifier
-// of the issuer its iss names (issuer, audience, signature, expiry, subject) and reads the pod UID
-// claim from the payload that verification's signature covers (oidc.Verifier.VerifyClaims), never
-// from the token's text — the check Hawk's token broker makes (_is_pod_bound). A pod's enrollment
-// needs the token bound to its pod (Verify); a service's token login reads the account and, when
-// the token has one, its pod (VerifyAccount).
+// podVerifier verifies a projected service-account token with the shared internal/oidc/idtoken
+// verifier of the issuer its iss names (issuer, audience, signature, expiry, subject) and reads the
+// pod UID claim from the payload that verification's signature covers
+// (idtoken.Verifier.VerifyClaims), never from the token's text — the check Hawk's token broker
+// makes (_is_pod_bound). A pod's enrollment needs the token bound to its pod (Verify); a service's
+// token login reads the account and, when the token has one, its pod (VerifyAccount).
 type podVerifier struct{ issuers issuerVerifiers }
 
 // PodVerifier verifies the projected tokens of any audience audiences lists, each against the
 // issuer it names, over that issuer's one key set; nil on a provider that trusts no cluster and on
 // an empty list, since a verifier of no audience takes no token. A pod presents a token of one
-// listed audience and is judged as at a verifier of that audience alone (oidc.NewWithKeysFor).
+// listed audience and is judged as at a verifier of that audience alone (idtoken.NewWithKeysFor).
 func (p *Provider) PodVerifier(audiences []string) identity.PodVerifier {
 	issuers := p.verifier(audiences)
 	if issuers == nil {
@@ -36,7 +36,8 @@ func (p *Provider) PodVerifier(audiences []string) identity.PodVerifier {
 }
 
 // VerifyAccount verifies raw as Verify does but accepts a token bound to no pod. Every error wraps
-// one of the oidc sentinels (oidc.ErrExpired for an expired token), or is a malformed private claim.
+// one of the idtoken sentinels (idtoken.ErrExpired for an expired token), or is a malformed private
+// claim.
 func (v podVerifier) VerifyAccount(ctx context.Context, raw string) (identity.AccountClaims, error) {
 	var registered jwt.Claims
 	var private struct {
@@ -160,7 +161,7 @@ func (p *Provider) pod(token map[string]any, session string, projects []string) 
 		return exchange.Claims{}, err
 	}
 	issuer, taken := p.tradeIssuer(token)
-	if issuers := listing.issuers(); !taken || !oidc.NamesIssuer(issuers, issuer) {
+	if issuers := listing.issuers(); !taken || !idtoken.NamesIssuer(issuers, issuer) {
 		return exchange.Claims{}, fmt.Errorf("%w: the entry of %s names the issuers %q, and its token is of %q", exchange.ErrIssuerNotNamed, account, issuers, issuer)
 	}
 	name, err := exchange.ResolveSession(listing.fixed(), session, account)
@@ -200,7 +201,7 @@ func (p *Provider) tradeIssuer(token map[string]any) (string, bool) {
 		return issuers[0].Name, true
 	}
 	iss, _ := token["iss"].(string)
-	if name, ok := oidc.IssuerName(issuers, &iss); ok {
+	if name, ok := idtoken.IssuerName(issuers, &iss); ok {
 		return name, true
 	}
 	return iss, false

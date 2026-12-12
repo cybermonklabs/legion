@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -377,7 +377,7 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			wantReason: "not_a_session",
 		},
 		{
-			// R4: the listener serves a read-only token on no route, and its code does not
+			// The listener serves a read-only token on no route, and its code does not
 			// change for that: its verifier is built without the read-only switch, so the token
 			// is refused as a build before the switch refuses it. The row "admits a job's named
 			// token" sends the same request under a token of the same kind — a session and a
@@ -391,9 +391,9 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			wantReason: "not_a_session",
 		},
 		{
-			// R9: with none of the broker variables set the listener takes no such credential,
+			// With none of the broker variables set the listener takes no such credential,
 			// so the header is one it does not know and the open listener serves the request
-			// as it served every unauthenticated one before this credential existed. Refusing
+			// as it serves every unauthenticated one. Refusing
 			// it would lock out every client that holds a broker route of its own — the
 			// no-bearer listeners a GCP VM and the clustered hub run, one on loopback and one
 			// off it behind its NetworkPolicy, are called by exactly those clients.
@@ -799,8 +799,8 @@ func TestAPIAuthReadsOnlyTheDPoPSchemeAsABrokerToken(t *testing.T) {
 	}
 }
 
-// R9, the whole of it for this credential: with none of the broker variables set the listener
-// admits and refuses as it did before this credential existed, whatever a client presents. A
+// With none of the broker variables set the listener admits and refuses each request as if it
+// carried no broker token, whatever a client presents. A
 // client sends `Authorization: DPoP` whenever it has a broker and an identity to trade and no Envoy
 // bearer is set (packages/envoy-client/src/envoy-settings.ts), so it presents one to every
 // listener it is pointed at — including the no-bearer listeners a GCP VM and the clustered hub
@@ -818,7 +818,7 @@ func TestAPIAuthWithNoBrokerSettingIsTheListenerItAlwaysWas(t *testing.T) {
 	broker.Says(token, sessionAnswer("ses_elsewhere", "ada@example.com", caller.JKT()))
 
 	issuer := oidctest.New(t)
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience)
+	verifier := idtoken.NewLazyVerifier(issuer.URL(), listenerTestAudience)
 
 	bound := false
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -829,7 +829,7 @@ func TestAPIAuthWithNoBrokerSettingIsTheListenerItAlwaysWas(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		shared     string
-		verifier   *oidc.LazyVerifier
+		verifier   *idtoken.LazyVerifier
 		wantStatus int
 	}{
 		{

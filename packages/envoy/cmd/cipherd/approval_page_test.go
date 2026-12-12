@@ -727,7 +727,7 @@ func TestTheBinaryApprovesASecretOnItsOwnPage(t *testing.T) {
 
 // TestTheBinaryEndSessionsEndsAMixedCaseLogin drives the REAL compiled broker's subcommand, the
 // immediate offboarding control: a sign-in is kept under the lowercased email
-// (oidc.WorkspaceLogin) and store.DeleteBrowserSessionsForLogin matches the login exactly, so an
+// (idtoken.WorkspaceLogin) and store.DeleteBrowserSessionsForLogin matches the login exactly, so an
 // argument typed in another case must go through record.CanonicalLogin. `broker end-sessions
 // Ada@Example.COM` ends ada's session and says so, and her cookie then signs nobody in; a
 // subcommand that only trimmed its argument would print "ended 0 sessions" and leave her able to

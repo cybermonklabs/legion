@@ -52,7 +52,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // AppContext holds shared dependencies for the HTTP handlers. All fields are
@@ -70,7 +70,7 @@ type AppContext struct {
 	// members of a Cognito pool's group, or the people of a Google Workspace domain. A nil SignIn
 	// is a test/local header-identity or dev sign-in server, whose /auth/start and /auth/callback
 	// answer 503.
-	SignIn     *oidc.CodeFlow
+	SignIn     *idtoken.CodeFlow
 	SignInRule identity.SignInRule
 	// InsecureCookie drops the Secure attribute from every cookie the router sets, for browsers
 	// reaching Dispatch over plain http (cmd/dispatch: DISPATCH_INSECURE_COOKIE).
@@ -135,7 +135,7 @@ type AppContextOptions struct {
 	Sessions    auth.SessionStore
 	People      auth.PeopleStore
 	Identity    identity.Identity
-	SignIn      *oidc.CodeFlow
+	SignIn      *idtoken.CodeFlow
 	SignInRule  identity.SignInRule
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
@@ -172,9 +172,9 @@ type AppContextOptions struct {
 	// Docs is the document service, which BuildAppContext requires (api.NewDeps refuses none):
 	// its caller builds it and shuts it down once the router is done with it. See api.DepsInput.
 	Docs docs.API
-	// Embedder embeds a search request's query for meaning search (LEGION-549); nil turns it off.
+	// Embedder embeds a search request's query for meaning search. nil turns it off.
 	Embedder embed.Embedder
-	// Answerer answers a going request's question (INFRA-1279); nil means no model is configured.
+	// Answerer answers a going request's question. nil means no model is configured.
 	// cmd/dispatch builds it (newAnswerer). See api.DepsInput.
 	Answerer api.Answerer
 	// RewriteDefine is a person's Rewrite and Define (cmd/dispatch:
@@ -470,7 +470,7 @@ func (ctx *AppContext) Architecture() *architecture.Importer {
 }
 
 // GitHub is the shared GitHub App client the HTTP routes use (the architecture importer, the
-// REST proxy and the Settings access checks), so LEGION-567's delivery intake and reconcile sign
+// REST proxy and the Settings access checks), so the delivery intake and reconcile sign
 // their own calls as the same App rather than loading credentials a second time.
 func (ctx *AppContext) GitHub() *githubapp.Client {
 	return ctx.apiDeps.GitHub
@@ -597,7 +597,7 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 	}
 	authURL, err := r.ctx.SignIn.AuthURL(req.Context(), r.ctx.hosts.callbackURL(req), state, nonce)
 	if err != nil {
-		// AuthURL fails only while the issuer is not discovered (oidc.ErrIssuerUnavailable).
+		// AuthURL fails only while the issuer is not discovered (idtoken.ErrIssuerUnavailable).
 		slog.Warn("dispatch: sign-in not started: the sign-in issuer is not discovered", "error", err)
 		identity.WriteError(w, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
@@ -632,7 +632,7 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 // carrying the nonce the cookie bound the sign-in to. An exchange that meets an issuer this
 // process has not discovered (another process started the sign-in), a token endpoint that
 // cannot answer it (a 5xx, a 408 or a 429, an answer whose body was cut off, or no answer), or a
-// key set of the issuer that cannot be read to check the ID token (each oidc.ErrIssuerUnavailable)
+// key set of the issuer that cannot be read to check the ID token (each idtoken.ErrIssuerUnavailable)
 // is answered 503 SIGNIN_UNAVAILABLE. Every other answer of the token endpoint - a 4xx with or
 // without an OAuth error, a 2xx that names an error or holds no token, a 3xx - and every other
 // failure of the sign-in is answered 502.
@@ -658,7 +658,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
-	if errors.Is(err, oidc.ErrIssuerUnavailable) {
+	if errors.Is(err, idtoken.ErrIssuerUnavailable) {
 		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered, could not answer, or its key set could not be read", "error", err)
 		identity.WriteError(w, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
@@ -1509,12 +1509,10 @@ func writeAPIRefusal(w http.ResponseWriter, req *http.Request, code apicode.Code
 	writeCodeError(w, status, message, name)
 }
 
-// apiV1DeprecatedAt dates the Deprecation header of every /api/v1 answer (RFC 9745; R3.1 of
-// dispatch://INFRA-4071/spec): 00:00Z of the day the change that added /api/v2 wrote its last
-// implementing head, which its implementer sets in that round. It is a date in code because no
-// build can know the day it is released: the Envoy image is built before the release job decides
-// its legion-envoy version, and the server knows the commit it was built from (main's
-// buildCommit), so the date can be some days before the release that carries it.
+// apiV1DeprecatedAt dates the Deprecation header of every /api/v1 answer (RFC 9745).
+// It is a date in code because no build can know the day it is released: the Envoy image is built
+// before the release job decides its legion-envoy version, and the server knows the commit it was
+// built from (main's buildCommit), so the date can be some days before the release that carries it.
 var apiV1DeprecatedAt = time.Date(2026, time.November, 28, 0, 0, 0, 0, time.UTC)
 
 // apiV1Deprecation is the Deprecation header's value, `@` and the date's Unix seconds.
@@ -1529,7 +1527,7 @@ var apiV1Roots = []string{"/api/v1"}
 const apiV1Index = `</api/v2>; rel="successor-version"`
 
 // endAPIV1 holds every path under /api/v1 - a route's, an unknown one, a test hook's - to the
-// version's deprecation and to its end, in front of next, which serves mux (R3.1, R3.4): each
+// version's deprecation and to its end, in front of next, which serves mux: each
 // answer carries Deprecation and the Link to /api/v2, and, while the instant AppContext.apiV1End
 // names is ahead, Sunset (RFC 8594) naming it; once it has passed, the path is answered 410
 // API_V1_ENDED, pointing to GET /api/v2, and no route runs. The clock is read on each request, so

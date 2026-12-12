@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -87,7 +87,7 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 	issuerURL := awaitListening(t, &stderr)
 	// The broker's own verifier of a projected token, the kubernetes identity provider's, judging
 	// exp on the row's fake, the clock the issuer stamps its tokens on.
-	pods, err := kubernetes.New(kubernetes.Config{Issuers: []oidc.NamedIssuer{{URL: issuerURL}}, Clock: fake})
+	pods, err := kubernetes.New(kubernetes.Config{Issuers: []idtoken.NamedIssuer{{URL: issuerURL}}, Clock: fake})
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
@@ -401,11 +401,11 @@ func TestOneIssuerServesTwoClients(t *testing.T) {
 		if err := json.Unmarshal(body, &tokens); status != http.StatusOK || err != nil {
 			t.Fatalf("%s's token exchange: status %d, body %s, want 200 with an ID token", clientID, status, body)
 		}
-		keys, err := oidc.NewKeys(ctx, issuerURL, oidc.WithWaitArm(testwait.BoundArm(t)))
+		keys, err := idtoken.NewKeys(ctx, issuerURL, idtoken.WithWaitArm(testwait.BoundArm(t)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		verifier := oidc.NewWithKeysOn(issuerURL, clientID, keys, fake)
+		verifier := idtoken.NewWithKeysOn(issuerURL, clientID, keys, fake)
 		verified, err := verifier.Verify(ctx, tokens.IDToken)
 		if err != nil || verified.Nonce != nonce {
 			t.Fatalf("%s's ID token verifies %v with nonce %q, want verified with nonce %q", clientID, err, verified.Nonce, nonce)
@@ -552,11 +552,11 @@ func TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved(t *testing.T) {
 	issuerURL := startRun(t, fake, "--device-flow", deviceClientID+"="+secretFile(t, deviceClientSecret+"\n"), "--sign-in-as", "Alice@D.example")
 	_, tokenEndpoint := discoveryEndpoints(t, issuerURL)
 	endpoint := deviceEndpoint(t, issuerURL)
-	keys, err := oidc.NewKeys(ctx, issuerURL, oidc.WithWaitArm(testwait.BoundArm(t)))
+	keys, err := idtoken.NewKeys(ctx, issuerURL, idtoken.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	verifier := oidc.NewWithKeysOn(issuerURL, deviceClientID, keys, fake)
+	verifier := idtoken.NewWithKeysOn(issuerURL, deviceClientID, keys, fake)
 
 	ask := func() deviceAuthorization {
 		t.Helper()
@@ -783,11 +783,11 @@ func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 		if len(answer) != 1 || !isString || value == "" {
 			t.Fatalf("the token request for %q answered %s, want the key value alone, holding a token", audience, body)
 		}
-		keys, err := oidc.NewKeys(ctx, issuerURL, oidc.WithWaitArm(testwait.BoundArm(t)))
+		keys, err := idtoken.NewKeys(ctx, issuerURL, idtoken.WithWaitArm(testwait.BoundArm(t)))
 		if err != nil {
 			t.Fatal(err)
 		}
-		verifier := oidc.NewWithKeysOn(issuerURL, verifiedFor, keys, fake)
+		verifier := idtoken.NewWithKeysOn(issuerURL, verifiedFor, keys, fake)
 		if _, err := verifier.Verify(ctx, value); err != nil {
 			t.Fatalf("the token asked for %q does not verify against the issuer for %s: %v", audience, verifiedFor, err)
 		}

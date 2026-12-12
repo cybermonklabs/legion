@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -39,7 +39,7 @@ import (
 func withNamedIssuers(t *testing.T, second *oidctest.Issuer, names []string) func(*api.Deps) {
 	return func(d *api.Deps) {
 		t.Helper()
-		issuers := []oidc.NamedIssuer{{Name: "first", URL: d.Enroll.Issuers[0].URL}, {Name: "second", URL: second.URL()}}
+		issuers := []idtoken.NamedIssuer{{Name: "first", URL: d.Enroll.Issuers[0].URL}, {Name: "second", URL: second.URL()}}
 		pods, err := kubernetes.New(kubernetes.Config{Issuers: issuers, Audiences: []string{podAudience}})
 		if err != nil {
 			t.Fatalf("kubernetes.New: %v", err)
@@ -64,7 +64,7 @@ func withNamedIssuers(t *testing.T, second *oidctest.Issuer, names []string) fun
 // namedEdgeListeners is the edge listeners of services, a BROKER_NATS_SERVICES value whose entries
 // may name issuers, read as the broker's start reads them beside a BROKER_K8S_OIDC_ISSUER of
 // issuers.
-func namedEdgeListeners(t *testing.T, services string, issuers []oidc.NamedIssuer) []api.EdgeListener {
+func namedEdgeListeners(t *testing.T, services string, issuers []idtoken.NamedIssuer) []api.EdgeListener {
 	t.Helper()
 	var named []string
 	for _, issuer := range issuers {
@@ -329,7 +329,7 @@ func TestTheOperatorIsTakenOnlyFromTheIssuersItsEntryNames(t *testing.T) {
 func (r *holdRig) withNamedIssuers(t *testing.T, second *oidctest.Issuer, operatorIssuers []string) {
 	t.Helper()
 	pods, err := kubernetes.New(kubernetes.Config{
-		Issuers:   []oidc.NamedIssuer{{Name: "first", URL: r.issuer.URL()}, {Name: "second", URL: second.URL()}},
+		Issuers:   []idtoken.NamedIssuer{{Name: "first", URL: r.issuer.URL()}, {Name: "second", URL: second.URL()}},
 		Audiences: []string{holdNATSAudience},
 	})
 	if err != nil {
@@ -345,7 +345,7 @@ func (r *holdRig) withNamedIssuers(t *testing.T, second *oidctest.Issuer, operat
 // answered 503, a Google identity token reaches Google's verifier and is taken by a listed Google
 // caller (accountCaller), by a Google edge listener (edgeListenerCaller) and by the NATS auth
 // service (natscallout.PlatformTokens), and no Kubernetes issuer is read for it: the Kubernetes
-// verifier answers a token of an issuer it does not name oidc.ErrIssuer, reading nothing.
+// verifier answers a token of an issuer it does not name idtoken.ErrIssuer, reading nothing.
 func TestAGoogleTokenReachesGoogleWhileAKubernetesIssuerIsUnread(t *testing.T) {
 	t.Parallel()
 	second := oidctest.New(t)
@@ -353,7 +353,7 @@ func TestAGoogleTokenReachesGoogleWhileAKubernetesIssuerIsUnread(t *testing.T) {
 	second.FailDiscovery(http.StatusServiceUnavailable)
 	google := oidctest.New(t)
 	googleKey := google.PublishKey(t, "google-key")
-	googleKeys, err := oidc.NewKeys(context.Background(), google.URL())
+	googleKeys, err := idtoken.NewKeys(context.Background(), google.URL())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -384,7 +384,7 @@ func TestAGoogleTokenReachesGoogleWhileAKubernetesIssuerIsUnread(t *testing.T) {
 	t.Run("the NATS auth service", func(t *testing.T) {
 		const natsGoogleAudience = "envoy-nats-google"
 		pods, err := kubernetes.New(kubernetes.Config{
-			Issuers:   []oidc.NamedIssuer{{Name: "first", URL: ts.podIssuer.URL()}, {Name: "second", URL: second.URL()}},
+			Issuers:   []idtoken.NamedIssuer{{Name: "first", URL: ts.podIssuer.URL()}, {Name: "second", URL: second.URL()}},
 			Audiences: []string{podAudience},
 		})
 		if err != nil {

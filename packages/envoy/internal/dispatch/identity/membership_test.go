@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -74,7 +74,7 @@ func newMembershipRigFor(t *testing.T, rule SignInRule, hostedDomain string, cla
 	t.Helper()
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), "dispatch-client", "dispatch-secret", memberRedirect)
-	flow := oidc.NewCodeFlow(issuer.URL(), "dispatch-client", "dispatch-secret", hostedDomain, oidc.WithWaitArm(testwait.BoundArm(t)))
+	flow := idtoken.NewCodeFlow(issuer.URL(), "dispatch-client", "dispatch-secret", hostedDomain, idtoken.WithWaitArm(testwait.BoundArm(t)))
 	issuer.SignInAs(claims)
 	authURL, err := flow.AuthURL(context.Background(), memberRedirect, "state", "nonce")
 	if err != nil {
@@ -169,13 +169,13 @@ const slowAnswer = 7600 * time.Millisecond
 // guessing client asks by HTTP Basic, then retries in the form after the refusal. The test moves
 // one clock for the issuer and both bounds: one answer fits, but a retry runs out of time.
 func TestDomainMembershipEndsTheSignInASlowTokenEndpointRefusesAfterARestart(t *testing.T) {
-	if slowAnswer >= oidc.TokenTimeout || slowAnswer >= refreshTimeout || 2*slowAnswer <= refreshTimeout {
-		t.Fatalf("slowAnswer is %s, refreshTimeout %s and oidc.TokenTimeout %s: this row needs one answer under both bounds and two answers over refreshTimeout", slowAnswer, refreshTimeout, oidc.TokenTimeout)
+	if slowAnswer >= idtoken.TokenTimeout || slowAnswer >= refreshTimeout || 2*slowAnswer <= refreshTimeout {
+		t.Fatalf("slowAnswer is %s, refreshTimeout %s and idtoken.TokenTimeout %s: this row needs one answer under both bounds and two answers over refreshTimeout", slowAnswer, refreshTimeout, idtoken.TokenTimeout)
 	}
 	rig := newDomainMembershipRig(t)
 	start := rig.now
 	fake := clocktest.New(start)
-	rig.membership.SignIn = oidc.NewCodeFlowOn(rig.issuer.URL(), "dispatch-client", "dispatch-secret", memberDomain, fake)
+	rig.membership.SignIn = idtoken.NewCodeFlowOn(rig.issuer.URL(), "dispatch-client", "dispatch-secret", memberDomain, fake)
 	rig.membership.Clock = fake
 	rig.issuer.RevokeGrants()
 	rig.issuer.DelayTokenOn(fake, slowAnswer)
@@ -188,7 +188,7 @@ func TestDomainMembershipEndsTheSignInASlowTokenEndpointRefusesAfterARestart(t *
 	result := make(chan error, 1)
 	go func() { result <- rig.membership.Confirm(t.Context(), memberEmail) }()
 	fake.AwaitArmedAt(t, "the membership refresh bound", start.Add(refreshTimeout))
-	fake.AwaitArmedAt(t, "the token request bound", start.Add(oidc.TokenTimeout))
+	fake.AwaitArmedAt(t, "the token request bound", start.Add(idtoken.TokenTimeout))
 	fake.AwaitArmedAt(t, "the issuer's answer", start.Add(slowAnswer))
 	fake.Advance(slowAnswer)
 
@@ -278,7 +278,7 @@ func TestMembershipEndsTheSessionWhenTheRefreshFails(t *testing.T) {
 
 // A refresh the issuer cannot answer now (an outage, a 5xx, a 429, the client refused, a broken
 // connection) ends nothing: Confirm refuses the request with ErrSignInUnavailable, the issuer's
-// oidc.ErrIssuerUnavailable kept in its chain, which every caller answers 503, and leaves the
+// idtoken.ErrIssuerUnavailable kept in its chain, which every caller answers 503, and leaves the
 // session generation, the refresh token and the lapsed confirmation as they were, so the first
 // request after the issuer answers again refreshes and is served. Only the issuer's invalid_grant
 // ends the sign-in.
@@ -299,8 +299,8 @@ func TestMembershipKeepsTheSignInWhenTheIssuerCannotAnswerTheRefresh(t *testing.
 			tc.fail(rig.issuer)
 			rig.now = rig.now.Add(2 * time.Hour)
 			for range 2 {
-				if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrSignInUnavailable) || !errors.Is(err, oidc.ErrIssuerUnavailable) || errors.Is(err, ErrNoIdentity) {
-					t.Fatalf("Confirm while the issuer answers %s: err = %v, want ErrSignInUnavailable carrying oidc.ErrIssuerUnavailable and not ErrNoIdentity", tc.name, err)
+				if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrSignInUnavailable) || !errors.Is(err, idtoken.ErrIssuerUnavailable) || errors.Is(err, ErrNoIdentity) {
+					t.Fatalf("Confirm while the issuer answers %s: err = %v, want ErrSignInUnavailable carrying idtoken.ErrIssuerUnavailable and not ErrNoIdentity", tc.name, err)
 				}
 			}
 			if generation := rig.sessions.generation(memberEmail); generation != 0 {
@@ -431,9 +431,9 @@ func assertSessionEnded(t *testing.T, rig *membershipRig) {
 }
 
 // refresherFunc is a Refresher a test writes inline.
-type refresherFunc func(ctx context.Context, refreshToken string) (oidc.Session, error)
+type refresherFunc func(ctx context.Context, refreshToken string) (idtoken.Session, error)
 
-func (f refresherFunc) Refresh(ctx context.Context, refreshToken string) (oidc.Session, error) {
+func (f refresherFunc) Refresh(ctx context.Context, refreshToken string) (idtoken.Session, error) {
 	return f(ctx, refreshToken)
 }
 
@@ -444,7 +444,7 @@ func TestDomainMembershipWhoseRefreshFailsAfterAnotherAccountSignedInLeavesThatA
 	rig := newDomainMembershipRig(t)
 	rig.now = rig.now.Add(2 * time.Hour)
 	var newGeneration int64
-	rig.membership.SignIn = refresherFunc(func(ctx context.Context, _ string) (oidc.Session, error) {
+	rig.membership.SignIn = refresherFunc(func(ctx context.Context, _ string) (idtoken.Session, error) {
 		if err := rig.people.SignInSubject(ctx, memberEmail, "google-subject-B", "refresh-B", ""); err != nil {
 			t.Errorf("the new account's sign-in: %v", err)
 		}
@@ -453,7 +453,7 @@ func TestDomainMembershipWhoseRefreshFailsAfterAnotherAccountSignedInLeavesThatA
 			t.Errorf("the new account's session: %v", err)
 		}
 		newGeneration = generation
-		return oidc.Session{}, fmt.Errorf(`oidc: refresh: %w: oauth2: "invalid_grant"`, oidc.ErrGrantRefused)
+		return idtoken.Session{}, fmt.Errorf(`oidc: refresh: %w: oauth2: "invalid_grant"`, idtoken.ErrGrantRefused)
 	})
 	if err := rig.membership.Confirm(context.Background(), memberEmail); !errors.Is(err, ErrNoIdentity) {
 		t.Fatalf("the old account's failed confirmation: err = %v, want ErrNoIdentity", err)

@@ -68,13 +68,13 @@ const RelayedDeadline = 4 * time.Second
 
 // OAuthDeadline is how long the broker lets its OAuth provider's device authorization (POST
 // /v1/oauth/device_authorization), token endpoint (POST /v1/oauth/token) and revocation (POST
-// /v1/oauth/revoke) work. The shortest of their callers' timeouts is internal/oidc's TokenTimeout,
-// 10 seconds, which bounds each call of Dispatch's sign-in code flow to a broker that is its
-// issuer; the TypeScript cipher-client gives a device login's calls 15 seconds and a trade more,
-// and the Go clients 30 seconds (leasetime.RenewClientTimeout, internal/cipherclient's
-// HTTPClient). It is below the shortest for the reason ReleaseDeadline is below its callers': a
-// store that stalls ends the request as the broker's own context.DeadlineExceeded, with its
-// failure line, before the caller gives up.
+// /v1/oauth/revoke) work. The shortest of their callers' timeouts is internal/oidc/idtoken's
+// TokenTimeout, 10 seconds, which bounds each call of Dispatch's sign-in code flow to a broker
+// that is its issuer; the TypeScript cipher-client gives a device login's calls 15 seconds and a
+// trade more, and the Go clients 30 seconds (leasetime.RenewClientTimeout,
+// internal/cipherclient's HTTPClient). It is below the shortest for the reason ReleaseDeadline is
+// below its callers': a store that stalls ends the request as the broker's own
+// context.DeadlineExceeded, with its failure line, before the caller gives up.
 const OAuthDeadline = 8 * time.Second
 
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still
@@ -89,7 +89,7 @@ type PendingEntry struct {
 	Identifiers []string `json:"identifiers"`
 	// When it was asked.
 	RequestedAt time.Time `json:"requested_at"`
-	// The session this request names, read independently of each other (LEGION-587); see
+	// The session this request names, read independently of each other. See
 	// RecordSessionResp, this row's exact shape here too.
 	Session RecordSessionResp `json:"session"`
 	// A secret request's page on the broker, <BROKER_PUBLIC_URL>/approve/<record>, where a person
@@ -281,7 +281,7 @@ type PersonSignInRevokedResponse struct {
 type RevokePersonSubjectRequest struct {
 	// The address, a login as record.CanonicalLogin spells it.
 	Person string `json:"person"`
-	// The identity provider both accounts are of, as oidc.CanonicalIssuer spells it.
+	// The identity provider both accounts are of, as idtoken.CanonicalIssuer spells it.
 	Issuer string `json:"issuer"`
 	// The `sub` of the account that no longer holds the address: every credential it holds under
 	// the address ends, and the broker refuses it any new one.
@@ -333,7 +333,7 @@ const (
 )
 
 // RecordSessionResp is a credential request's two possibly-differing session ids, read
-// independently (LEGION-587): Enrollment is the id the requesting session's own enrollment
+// independently: Enrollment is the id the requesting session's own enrollment
 // stated when it enrolled, Request is the id the request itself stated as an unsigned override
 // in its body. Either is null when that id was never set; a machine login (which has no request
 // row and no requesting enrollment) always answers both null, so every record POST
@@ -403,7 +403,7 @@ type RecordResponse struct {
 	// The session asking; null for a machine login or box-approve request.
 	Enrollment *RecordEnrollmentResp `json:"enrollment"`
 	// The session this record names, read independently of each other; null fields where that id
-	// was never set (LEGION-587).
+	// was never set.
 	Session RecordSessionResp `json:"session"`
 	// The secrets asked for, or the machine logging in. Empty for a box-approve request.
 	Identifiers []string `json:"identifiers"`

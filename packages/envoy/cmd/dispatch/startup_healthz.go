@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // dispatchHandler mounts the three probes the process serves - /healthz, /livez and /metrics -
@@ -82,8 +82,8 @@ func refuseContentSniffing(next http.Handler) http.Handler {
 // them: the sign-in issuer's code flow and the service-account token verifier, each nil when boot
 // configures none.
 type issuers struct {
-	signIn        *oidc.CodeFlow
-	serviceTokens *oidc.LazyVerifier
+	signIn        *idtoken.CodeFlow
+	serviceTokens *idtoken.LazyVerifier
 }
 
 // gitHubReads is what /healthz names the GitHub reads from (githubreads): which of the four this
@@ -204,7 +204,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // read, and where a service-account token issuer is, `service_tokens` reports the same of that
 // one; each is null when not configured. Neither decides `ok`: a process whose issuer is down
 // serves agents and the people whose confirmation stands, answers only what needs the issuer 503,
-// and discovers it in the background (oidc.CodeFlow.Run, oidc.LazyVerifier.Run), so failing the
+// and discovers it in the background (idtoken.CodeFlow.Run, idtoken.LazyVerifier.Run), so failing the
 // probe would take that service away for an outage it serves through. A deploy check that needs
 // sign-in asserts `signin: true` itself.
 //
@@ -240,8 +240,8 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // by, lost the hold, or runs with NATS disabled (publisher nil). One process of a deployment
 // publishes at a time, so a healthy process may well report false, and it never decides `ok`.
 //
-// `idempotency_keys` is true on every build that judges a write's Idempotency-Key (INFRA-258,
-// api/request_keys.go): the deploy check reads it (scripts/e2e/lib/dispatch-keyed-comment.ts), since
+// `idempotency_keys` is true on every build that judges a write's Idempotency-Key
+// (api/request_keys.go): the deploy check reads it (scripts/e2e/lib/dispatch-keyed-comment.ts), since
 // an earlier Dispatch ignores the header and would run a retried write again. It is a fact of the
 // binary, never of the probe, so it is true whatever the database or NATS answer.
 //

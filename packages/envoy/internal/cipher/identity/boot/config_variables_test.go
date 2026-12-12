@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -173,7 +173,7 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 			variable: "BROKER_K8S_OIDC_ISSUER",
 			good:     cluster(map[string]string{}),
 			read: func(t *testing.T, cfg config.Config) {
-				if pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind); !reflect.DeepEqual(pods.Issuers, []oidc.NamedIssuer{{URL: varIssuer}}) {
+				if pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind); !reflect.DeepEqual(pods.Issuers, []idtoken.NamedIssuer{{URL: varIssuer}}) {
 					t.Errorf("the pod provider's issuers = %+v, want the one bare URL %q", pods.Issuers, varIssuer)
 				}
 			},
@@ -485,8 +485,8 @@ func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
 		"BROKER_EXCHANGE_JOB_WORKFLOWS":    varRepository + "=.github/workflows/job.yaml=" + varRef + "=" + varProject,
 		"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=.github/workflows/ci-results.yaml=refs/heads/main=refs/heads/*=" + varProject + "=" + varPerson,
 	})
-	if _, err := boot.Open(context.Background(), settings, func(context.Context, string) (*oidc.Keys, error) {
-		return oidc.NewKeysAt(varGitHubIssuer), nil
+	if _, err := boot.Open(context.Background(), settings, func(context.Context, string) (*idtoken.Keys, error) {
+		return idtoken.NewKeysAt(varGitHubIssuer), nil
 	}); err != nil {
 		t.Fatalf("Open: %v", err)
 	}

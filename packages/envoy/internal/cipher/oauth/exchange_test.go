@@ -34,7 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -98,7 +98,7 @@ const (
 // told about, whose token type is then registered unconfigured.
 type issuer struct {
 	URL, Audience string
-	Keys          *oidc.Keys
+	Keys          *idtoken.Keys
 }
 
 // identities is the identity configuration a test's exchange registers, as cmd/cipherd's
@@ -109,7 +109,7 @@ type identities struct {
 	// clusters, where set, are the named issuers BROKER_K8S_OIDC_ISSUER and
 	// BROKER_EXCHANGE_K8S_ISSUER name in place of cluster's one, which the kubernetes provider
 	// reads itself, each for cluster's audience (namedClusters).
-	clusters       []oidc.NamedIssuer
+	clusters       []idtoken.NamedIssuer
 	personAudience string
 	accounts       []kubernetes.AccountEntry
 	reads          []kubernetes.ReadEntry
@@ -138,7 +138,7 @@ func (id identities) build() (*identity.Registry, error) {
 	case id.clusters != nil:
 		config.Issuers, config.ExchangeIssuers, config.Audiences = id.clusters, id.clusters, []string{podAudience + "/pods"}
 	case id.cluster.URL != "":
-		clusters := []oidc.NamedIssuer{{URL: id.cluster.URL}}
+		clusters := []idtoken.NamedIssuer{{URL: id.cluster.URL}}
 		config.Issuers, config.ExchangeIssuers = clusters, clusters
 	}
 	pods, err := kubernetes.New(config)
@@ -200,7 +200,7 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 	t.Helper()
 	cluster, ghIssuer := oidctest.New(t), oidctest.New(t)
 	clusterKey, githubKey := cluster.PublishKey(t, "cluster-key"), ghIssuer.PublishKey(t, "github-key")
-	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL())
+	githubKeys, err := idtoken.NewKeys(context.Background(), ghIssuer.URL())
 	if err != nil {
 		t.Fatalf("GitHub keys: %v", err)
 	}
@@ -1108,7 +1108,7 @@ func TestAnUnregisteredPodSessionIsRetryable(t *testing.T) {
 	f.introspectsAs(t, f.exchanged(t, exchangeForm(f.podToken(t, uid, nil), oauthwire.SubjectTokenTypeKubernetes, role), key), role, person, project)
 }
 
-// TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses: the review's reproduction. A pod
+// TestAnotherPrincipalIsRefusedANameAfterItsHoldersTokenLapses: a pod
 // writes under a Legion role's session name and its token lapses; a pod of another account, listed
 // for another project and another person, then names the same session and is refused, because the
 // lapse of a token hands no name over. The first pod's next renewal is answered under its own

@@ -26,7 +26,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -219,11 +219,11 @@ func startCopyIssuer(t *testing.T, subjects ...string) (string, minted) {
 }
 
 // TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder: the listener's own verifier
-// (internal/oidc, the one cmd/listener builds from ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE)
-// discovers the issuer oidc-issuer.yaml serves and verifies both tokens one oidc-mint run wrote,
-// each as its own subject, under the one key set served; it refuses a token of another run's key
-// and a verifier of another audience, so the pass is the served key's and the tokens' claims', not
-// a verifier that takes anything.
+// (internal/oidc/idtoken, the one cmd/listener builds from ENVOY_OIDC_ISSUER and
+// ENVOY_OIDC_AUDIENCE) discovers the issuer oidc-issuer.yaml serves and verifies both tokens one
+// oidc-mint run wrote, each as its own subject, under the one key set served; it refuses a token of
+// another run's key and a verifier of another audience, so the pass is the served key's and the
+// tokens' claims', not a verifier that takes anything.
 func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T) {
 	issuer, run := startCopyIssuer(t, testDispatchSubject, testRunnerSubject)
 	// Every read below - the discovery, each verify, the refusals and the 404 - carries the shared
@@ -232,11 +232,11 @@ func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T)
 	ctx := testwait.Context(t)
 
 	// Built as cmd/listener builds it from ENVOY_OIDC_ISSUER and ENVOY_OIDC_AUDIENCE
-	// (oidc.NewLazyVerifier), with the discovery its background run makes done here first.
-	verifier := oidc.NewLazyVerifier(issuer, testMintAudience)
+	// (idtoken.NewLazyVerifier), with the discovery its background run makes done here first.
+	verifier := idtoken.NewLazyVerifier(issuer, testMintAudience)
 	issuerRead(t, "the listener's verifier to discover the copy's issuer", func() error { return verifier.Discover(ctx) })
 	for _, subject := range []string{testDispatchSubject, testRunnerSubject} {
-		claims, err := issuerAnswered(t, "the copy's issuer to answer the verify of "+subject+"'s token", func() (oidc.Claims, error) {
+		claims, err := issuerAnswered(t, "the copy's issuer to answer the verify of "+subject+"'s token", func() (idtoken.Claims, error) {
 			return verifier.Verify(ctx, run.tokens[subject])
 		})
 		if err != nil {
@@ -248,16 +248,16 @@ func TestTheCopysIssuerServesTheKeyEveryMintedSubjectVerifiesUnder(t *testing.T)
 	}
 
 	other := mintSubjects(t, issuer, testDispatchSubject)
-	if _, err := issuerAnswered(t, "the copy's issuer to answer the verify of a token of another run's key", func() (oidc.Claims, error) {
+	if _, err := issuerAnswered(t, "the copy's issuer to answer the verify of a token of another run's key", func() (idtoken.Claims, error) {
 		return verifier.Verify(ctx, other.tokens[testDispatchSubject])
-	}); !errors.Is(err, oidc.ErrSignature) {
+	}); !errors.Is(err, idtoken.ErrSignature) {
 		t.Errorf("a token of a key the issuer does not serve was answered %v, not a signature failure", err)
 	}
-	elsewhere := oidc.NewLazyVerifier(issuer, "another-audience")
+	elsewhere := idtoken.NewLazyVerifier(issuer, "another-audience")
 	issuerRead(t, "a verifier of another audience to discover the copy's issuer", func() error { return elsewhere.Discover(ctx) })
-	if _, err := issuerAnswered(t, "the copy's issuer to answer the verify at a verifier of another audience", func() (oidc.Claims, error) {
+	if _, err := issuerAnswered(t, "the copy's issuer to answer the verify at a verifier of another audience", func() (idtoken.Claims, error) {
 		return elsewhere.Verify(ctx, run.tokens[testDispatchSubject])
-	}); !errors.Is(err, oidc.ErrAudience) {
+	}); !errors.Is(err, idtoken.ErrAudience) {
 		t.Errorf("a minted token at a verifier of another audience was answered %v, not an audience failure", err)
 	}
 
@@ -295,13 +295,13 @@ type issuerAnswer[T any] struct {
 
 // issuerAnswered asks read until the copy's issuer has answered it, and returns that answer. A read
 // the issuer did not answer ended in a transport error, a *url.Error somewhere in its chain: the
-// connection was refused, or the verifier's own attempt bound ended it (internal/oidc:
+// connection was refused, or the verifier's own attempt bound ended it (internal/oidc/idtoken:
 // discoveryAttemptTimeout 10 s, no second discovery within discoveryRetrySpacing 5 s, the key
 // read's FetchTimeout; go-oidc returns the request's error as it is, and Keys.read wraps it with
 // %w). Such a read is no verdict, since a loaded machine can end it, and the row asks again. Every
 // other answer is the issuer answering and is returned at once: the refusals this row reads, and a
 // fault the issuer answered, such as a discovery document or a key set served at the wrong path,
-// that does not parse, or that names another issuer. oidc.ErrIssuerUnavailable is not the class to
+// that does not parse, or that names another issuer. idtoken.ErrIssuerUnavailable is not the class to
 // ask again on, because discovery wraps every one of those answered faults in it as well. The wait's
 // one bound is the test binary's deadline.
 func issuerAnswered[T any](t *testing.T, what string, read func() (T, error)) (T, error) {
@@ -408,11 +408,11 @@ func healthyAt(t *testing.T, what string, p *cmdtest.Process, base string) map[s
 // the runner's token as the runner, not as Dispatch (403 naming it), and the token whose subject
 // ENVOY_OIDC_ACCOUNTS does not list refused (401, logged not_listed). A token signed by the served
 // key with the right key id, subject and audience but another issuer is refused 401, logged
-// reason issuer: the key alone admits no token. The control is the copy's fault before the fix:
-// the same listener given an issuer it cannot reach takes no role mark from Dispatch's token. An
-// older listener exits when it cannot read its issuer; this one, built from this tree, starts,
-// reports "oidc": false on /healthz, answers that issuer's tokens 503 with Retry-After: 1 until it
-// can read it, and logs that it retries.
+// reason issuer: the key alone admits no token. The control is the same listener given an
+// issuer it cannot reach, which takes no role mark from Dispatch's token. A listener that cannot
+// read its issuer still starts and does not exit: it reports "oidc": false on /healthz, answers
+// that issuer's tokens 503 with Retry-After: 1 until it can read it, and logs that it
+// retries.
 //
 // The two listeners start together and run side by side: each has a NATS of its own and an issuer
 // of its own, and nothing either reads or answers is the other's, so the control proves the same
@@ -424,7 +424,7 @@ func TestTheCopysListenerTakesTheSubjectsItListsUnderTheMintedKeyAndRefusesTheRe
 	// The control: an issuer the listener cannot reach, as the cluster's own is from the fenced
 	// namespace (there a connection that never answers, here one refused). The listener starts and
 	// serves, but answers Dispatch's token for that issuer 503, not the 400 that says it took the
-	// mark: the copy's fault before the fix, a token whose issuer the listener cannot read. The
+	// mark, because the listener cannot read the issuer of that token. The
 	// port is one the test holds and nothing listens on: a closed listener's port is any process's
 	// to take, and an issuer that takes it is reached.
 	strandedIssuer := "http://" + testport.Refused(t)

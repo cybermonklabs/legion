@@ -28,7 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -99,7 +99,7 @@ const (
 	// ClaimAccountIssuer and ClaimAccountSubject are the Google account the credential behind a
 	// token naming a person records, written onto the token's own session when it is minted and
 	// read nowhere else (Provider.Introspect): for a person's sign-in on a machine, the `iss` (as
-	// oidc.CanonicalIssuer spells it) and `sub` of the person token that made the trade
+	// idtoken.CanonicalIssuer spells it) and `sub` of the person token that made the trade
 	// (personSignIn); for a token exchanged from a machine login's own, the account that approved
 	// that login (launcher_credentials' approver columns, read once in the exchange's transaction,
 	// approverAccount). Both are absent for a token recording none: one naming no person, one of a
@@ -275,7 +275,7 @@ type PersonSignIn struct {
 	// named it and BROKER_VM_SERVICES lists it.
 	Machine string
 	// Issuer and Subject are the account the person's own Google identity token was minted for:
-	// its `iss`, as oidc.CanonicalIssuer spells it, and its `sub`. An address is held by one
+	// its `iss`, as idtoken.CanonicalIssuer spells it, and its `sub`. An address is held by one
 	// account at a time, and Dispatch names the account an address no longer belongs to by
 	// these two, which is what the broker ends that account's sign-ins by.
 	Issuer  string
@@ -397,7 +397,7 @@ func (c ExchangeConfig) tokenTypes(ctx context.Context) map[string]oauth2.RFC869
 // again, and while the issuer does not answer by the keys deadline it answers the key it holds,
 // so the wait ends inside the token route's bound rather than at the key source's own fetch
 // timeout. The wait for the discovery document of an issuer the broker has not read yet ends at
-// the same keys deadline, as oidc.ErrIssuerUnavailable (keySetUnreadable's 503), rather than at
+// the same keys deadline, as idtoken.ErrIssuerUnavailable (keySetUnreadable's 503), rather than at
 // the route's bound.
 func keyFunc(ctx context.Context, keys identity.KeySource) jwt.Keyfunc {
 	return func(token *jwt.Token) (any, error) {
@@ -447,12 +447,12 @@ func issuerNotTakenRefusal(err error) error {
 // keySetUnreadable is the answer to err, NewAccessRequest's failure on ctx, when a subject or actor
 // token's check reached no verdict because its issuer's key set could not be read, or, for an
 // issuer the broker reads in the background, its discovery document has not been read: keyFunc's
-// error wrapping oidc.ErrKeySet or oidc.ErrIssuerUnavailable, which the library keeps as the Inner
+// error wrapping idtoken.ErrKeySet or idtoken.ErrIssuerUnavailable, which the library keeps as the Inner
 // of a *jwt.ValidationError inside its own invalid_request. A ValidationError unwraps to nothing,
 // so the Inner is read from it rather than through errors.Is on err. The answer is 503
 // temporarily_unavailable ISSUER_UNAVAILABLE, never the invalid_request the library wrote, with
 // Retry-After the key set's FailureSpacing that the error carries, or
-// oidc.DefaultKeysFailureSpacing for one that carries none (oidc.RetryAfterOrDefault), rounded up
+// idtoken.DefaultKeysFailureSpacing for one that carries none (idtoken.RetryAfterOrDefault), rounded up
 // to whole seconds (ratelimit.RetryAfterSeconds). It writes the ERROR line writeError writes for a
 // server error of the token endpoint, and as writeError does, it writes none for a request whose
 // caller went away (context.Canceled on ctx): keyFunc's wait for the key set ends when the caller
@@ -461,7 +461,7 @@ func issuerNotTakenRefusal(err error) error {
 // library's refusal stands.
 func keySetUnreadable(ctx context.Context, err error) *Refusal {
 	var validation *jwt.ValidationError
-	if !errors.As(err, &validation) || !errors.Is(validation.Inner, oidc.ErrKeySet) && !errors.Is(validation.Inner, oidc.ErrIssuerUnavailable) {
+	if !errors.As(err, &validation) || !errors.Is(validation.Inner, idtoken.ErrKeySet) && !errors.Is(validation.Inner, idtoken.ErrIssuerUnavailable) {
 		return nil
 	}
 	if errors.Is(ctx.Err(), context.Canceled) {
@@ -472,12 +472,12 @@ func keySetUnreadable(ctx context.Context, err error) *Refusal {
 	return &Refusal{
 		Status: http.StatusServiceUnavailable, OAuthError: "temporarily_unavailable", Code: "ISSUER_UNAVAILABLE",
 		Message:    "the broker could not check the subject or actor token, because its issuer's discovery document or key set could not be read: send it again after Retry-After",
-		RetryAfter: ratelimit.RetryAfterSeconds(oidc.RetryAfterOrDefault(validation.Inner)),
+		RetryAfter: ratelimit.RetryAfterSeconds(idtoken.RetryAfterOrDefault(validation.Inner)),
 	}
 }
 
 // exchangeKeysContext is ctx, an exchange's, carrying the keys deadline every key lookup of its
-// JWT types waits by (oidc.WithKeysDeadline): a context that ends exchangeReadLimit from now, or
+// JWT types waits by (idtoken.WithKeysDeadline): a context that ends exchangeReadLimit from now, or
 // exchangeReadReserve before ctx's own deadline, whichever comes first, as a read of Dispatch's
 // does (projectaccess.ReadContext). The library reads the token types in its request step and
 // again in its response step, so it runs twice per exchange; the actor and subject tokens' key
@@ -489,7 +489,7 @@ func keySetUnreadable(ctx context.Context, err error) *Refusal {
 func exchangeKeysContext(ctx context.Context) context.Context {
 	deadline, cancel := projectaccess.ReadContext(ctx, exchangeReadLimit, exchangeReadReserve)
 	context.AfterFunc(ctx, cancel)
-	return oidc.WithKeysDeadline(ctx, deadline)
+	return idtoken.WithKeysDeadline(ctx, deadline)
 }
 
 // exchangeTypes is the RFC 8693 configuration the library's handler that checks a JWT subject or
@@ -1840,7 +1840,7 @@ func (p *Provider) personSignIn(ctx context.Context, subjectTokenType string, se
 	}
 	state, err := p.exchange.PersonSignIns(ctx, PersonSignIn{
 		Person: person, Thumbprint: thumbprint, Machine: machine,
-		Issuer: oidc.CanonicalIssuer(issuer), Subject: subject, AskApprove: askApprove,
+		Issuer: idtoken.CanonicalIssuer(issuer), Subject: subject, AskApprove: askApprove,
 		CredentialSubject: credentialSubject,
 	})
 	switch {
@@ -1864,7 +1864,7 @@ func (p *Provider) personSignIn(ctx context.Context, subjectTokenType string, se
 	// the session the token is stored with, so an introspection answers both from the token's own
 	// row and never from the sign-in's. A pre-0047 sign-in can record no account when EndUnrecorded
 	// is false; its newly minted token still records this trade's identity account.
-	session.Extra[ClaimAccountIssuer] = oidc.CanonicalIssuer(issuer)
+	session.Extra[ClaimAccountIssuer] = idtoken.CanonicalIssuer(issuer)
 	session.Extra[ClaimAccountSubject] = subject
 	createdAt, err := p.store.SignInCreatedAt(ctx, person, thumbprint)
 	if err != nil {

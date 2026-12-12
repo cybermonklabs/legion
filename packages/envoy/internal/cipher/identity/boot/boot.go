@@ -19,12 +19,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // KeysFunc reads an issuer's published key set at boot, a failed read refusing the boot:
-// oidc.NewKeys in production, a seam for a test that must not reach a real issuer.
-type KeysFunc func(ctx context.Context, issuer string) (*oidc.Keys, error)
+// idtoken.NewKeys in production, a seam for a test that must not reach a real issuer.
+type KeysFunc func(ctx context.Context, issuer string) (*idtoken.Keys, error)
 
 // Boot is what Open built: the registry, the pod verifiers enrollment and the pod-session
 // registration route read, and the providers' fields of GET /v1/settings.
@@ -39,8 +39,8 @@ type Boot struct {
 	PodRegistration identity.PodVerifier
 	// Issuers is the pod provider's issuers, BROKER_K8S_OIDC_ISSUER's in its order: what the
 	// enrollment service and the request machine read the issuer a credential or an enrollment
-	// records against (oidc.IssuerName); nil on a broker told about no cluster.
-	Issuers []oidc.NamedIssuer
+	// records against (idtoken.IssuerName); nil on a broker told about no cluster.
+	Issuers []idtoken.NamedIssuer
 	// SettingsFields are the providers' own fields of GET /v1/settings, by JSON name, which the
 	// broker merges with its store's (settingsfields.Merge); never nil.
 	SettingsFields map[string]string
@@ -430,8 +430,8 @@ func ParsePodPrincipal(setting, text, principal string) (string, error) {
 // of different providers that fix one session name are refused for the one built first
 // (TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst).
 func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
-	read := map[string]*oidc.Keys{}
-	keys := func(issuer string) (*oidc.Keys, error) {
+	read := map[string]*idtoken.Keys{}
+	keys := func(issuer string) (*idtoken.Keys, error) {
 		if k, ok := read[issuer]; ok {
 			return k, nil
 		}

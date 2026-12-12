@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/aws"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -2104,9 +2104,9 @@ func TestThePodTokenAudienceSettingIsAList(t *testing.T) {
 			// reflect.DeepEqual tells a nil list from an empty one: with neither setting the
 			// broker holds no list at all. The issuer is the one bare URL, with no name.
 			pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
-			var issuers []oidc.NamedIssuer
+			var issuers []idtoken.NamedIssuer
 			if row.issuer != "" {
-				issuers = []oidc.NamedIssuer{{URL: row.issuer}}
+				issuers = []idtoken.NamedIssuer{{URL: row.issuer}}
 			}
 			if !reflect.DeepEqual(pods.Issuers, issuers) || !reflect.DeepEqual(pods.Audiences, row.audiences) {
 				t.Fatalf("Load read the issuers %+v and the audiences %#v, want exactly %+v and %#v", pods.Issuers, pods.Audiences, issuers, row.audiences)
@@ -2889,8 +2889,8 @@ func TestLoadRefusesACallerTheBrokerDoesNotKnow(t *testing.T) {
 // The two cluster issuers the named-issuer tests list, as namedIssuersEnv names them: placeholders,
 // as every host in a test is.
 var (
-	firstIssuer  = oidc.NamedIssuer{Name: "first", URL: "https://oidc.first.example"}
-	secondIssuer = oidc.NamedIssuer{Name: "second", URL: "https://oidc.second.example"}
+	firstIssuer  = idtoken.NamedIssuer{Name: "first", URL: "https://oidc.first.example"}
+	secondIssuer = idtoken.NamedIssuer{Name: "second", URL: "https://oidc.second.example"}
 )
 
 // namedIssuersEnv is validEnv with the cluster issuers firstIssuer and secondIssuer, in that order,
@@ -2951,14 +2951,14 @@ func TestTheK8sIssuerSettingTakesNamedIssuers(t *testing.T) {
 		// audiences, the dispatch caller for its subject and legion-daemon for its login. Each
 		// entry takes the list's one issuer, which has no name.
 		pods := podsOf(cfg)
-		bare := oidc.NamedIssuer{URL: "https://oidc.eks.example.invalid/id/EXAMPLE"}
-		if want := []oidc.NamedIssuer{bare}; !slices.Equal(pods.Issuers, want) {
+		bare := idtoken.NamedIssuer{URL: "https://oidc.eks.example.invalid/id/EXAMPLE"}
+		if want := []idtoken.NamedIssuer{bare}; !slices.Equal(pods.Issuers, want) {
 			t.Errorf("Issuers = %+v, want %+v", pods.Issuers, want)
 		}
 		if want := []string{"agent-secrets"}; !slices.Equal(pods.Audiences, want) {
 			t.Errorf("Audiences = %q, want %q", pods.Audiences, want)
 		}
-		if !slices.Equal(pods.ExchangeIssuers, []oidc.NamedIssuer{bare}) || pods.ExchangeAudience != "dispatch-exchange" {
+		if !slices.Equal(pods.ExchangeIssuers, []idtoken.NamedIssuer{bare}) || pods.ExchangeAudience != "dispatch-exchange" {
 			t.Errorf("the exchange's issuers and audience = %+v and %q, want %+v and dispatch-exchange", pods.ExchangeIssuers, pods.ExchangeAudience, bare)
 		}
 		dispatch, _ := api.AccountFor("dispatch")
@@ -2984,10 +2984,10 @@ func TestTheK8sIssuerSettingTakesNamedIssuers(t *testing.T) {
 			t.Fatal(err)
 		}
 		pods := podsOf(cfg)
-		if want := []oidc.NamedIssuer{secondIssuer, firstIssuer}; !slices.Equal(pods.Issuers, want) {
+		if want := []idtoken.NamedIssuer{secondIssuer, firstIssuer}; !slices.Equal(pods.Issuers, want) {
 			t.Errorf("Issuers = %+v, want %+v", pods.Issuers, want)
 		}
-		if want := []oidc.NamedIssuer{firstIssuer}; !slices.Equal(pods.ExchangeIssuers, want) {
+		if want := []idtoken.NamedIssuer{firstIssuer}; !slices.Equal(pods.ExchangeIssuers, want) {
 			t.Errorf("ExchangeIssuers = %+v, want the issuer BROKER_EXCHANGE_K8S_ISSUER names, %+v", pods.ExchangeIssuers, want)
 		}
 	})
@@ -3002,7 +3002,7 @@ func TestTheK8sIssuerSettingTakesNamedIssuers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := []oidc.NamedIssuer{secondIssuer, firstIssuer}; !slices.Equal(podsOf(cfg).ExchangeIssuers, want) {
+		if want := []idtoken.NamedIssuer{secondIssuer, firstIssuer}; !slices.Equal(podsOf(cfg).ExchangeIssuers, want) {
 			t.Errorf("ExchangeIssuers = %+v, want %+v", podsOf(cfg).ExchangeIssuers, want)
 		}
 	})
@@ -3018,7 +3018,7 @@ func TestTheK8sIssuerSettingTakesNamedIssuers(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if pods := podsOf(cfg); !slices.Equal(pods.Issuers, []oidc.NamedIssuer{firstIssuer}) || !slices.Equal(pods.ExchangeIssuers, []oidc.NamedIssuer{firstIssuer}) {
+		if pods := podsOf(cfg); !slices.Equal(pods.Issuers, []idtoken.NamedIssuer{firstIssuer}) || !slices.Equal(pods.ExchangeIssuers, []idtoken.NamedIssuer{firstIssuer}) {
 			t.Errorf("Issuers = %+v and ExchangeIssuers = %+v, want %+v as both", pods.Issuers, pods.ExchangeIssuers, firstIssuer)
 		}
 	})

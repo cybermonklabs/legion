@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/id"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -609,7 +609,7 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		}
 
 		// Dispatch's own client and token source, calling a listener of the row's own whose
-		// verifier judges a token's exp on a clock the row moves (oidc.NewWithKeysOn). The first
+		// verifier judges a token's exp on a clock the row moves (idtoken.NewWithKeysOn). The first
 		// send presents the token the file holds. The file is then rewritten with a new token, as
 		// the kubelet rewrites a projected token before it expires, and the verifier's clock is
 		// moved past the first token's exp, so the listener refuses that token (checked). The next
@@ -618,13 +618,13 @@ func TestADispatchMessageForARoleReachesTheSessionThatTakesTheRole(t *testing.T)
 		// other credential (dispatchenvoy.Client.do). The rig's listener keeps the wall clock, so
 		// the tokens the other rows present stay live.
 		verifierClock := clocktest.New(time.Now())
-		keys, err := oidc.NewKeys(testwait.Context(t), rig.issuer.issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
+		keys, err := idtoken.NewKeys(testwait.Context(t), rig.issuer.issuer.URL(), idtoken.WithWaitArm(testwait.BoundArm(t)))
 		if err != nil {
 			t.Fatalf("read the issuer's discovery document: %v", err)
 		}
 		expiring := apiAuth(listenerAPIAuth{
 			token:    rigSharedToken,
-			verifier: oidc.DiscoveredVerifier(oidc.NewWithKeysOn(rig.issuer.issuer.URL(), listenerTestAudience, keys, verifierClock), oidc.WithWaitArm(testwait.BoundArm(t))),
+			verifier: idtoken.DiscoveredVerifier(idtoken.NewWithKeysOn(rig.issuer.issuer.URL(), listenerTestAudience, keys, verifierClock), idtoken.WithWaitArm(testwait.BoundArm(t))),
 			accounts: []string{rigDispatchPrincipal},
 			logger:   listenerRigLogger(t, "listener auth on the row's clock"),
 		}, v1Routes(t, rig.cold))

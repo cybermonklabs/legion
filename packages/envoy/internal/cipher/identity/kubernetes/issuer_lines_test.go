@@ -1,6 +1,6 @@
 // issuer_lines_test.go pins the lines the provider writes about an issuer whose tokens it cannot
 // verify for want of a read (issuerReads): one when its tokens start to be answered
-// oidc.ErrIssuerUnavailable, however many arrive, and one when it can be read again, written once
+// idtoken.ErrIssuerUnavailable, however many arrive, and one when it can be read again, written once
 // by whichever path finds it first, a token of it that verifies or the background read of an
 // issuer the boot could not read.
 package kubernetes
@@ -17,7 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -46,8 +46,8 @@ func logLines(logged *logtest.Buffer, message string) []string {
 // readsOf is the pod verifier of a provider over issuers, at linesAudience, and the reads it
 // verifies through, with no spacing: every token of an issuer whose key set fails reads that set
 // again, so the one line of a burst is the log's doing and not the spacing's.
-func readsOf(issuers []oidc.NamedIssuer) (identity.PodVerifier, *issuerReads) {
-	reads := newIssuerReads(oidc.NewIssuerSet(issuers, 0), issuers)
+func readsOf(issuers []idtoken.NamedIssuer) (identity.PodVerifier, *issuerReads) {
+	reads := newIssuerReads(idtoken.NewIssuerSet(issuers, 0), issuers)
 	p := &Provider{config: Config{Issuers: issuers, Audiences: []string{linesAudience}}, issuers: reads}
 	return p.PodVerifier([]string{linesAudience}), reads
 }
@@ -63,7 +63,7 @@ func TestAnIssuerTheBrokerCannotReadIsLoggedOnceAndOnceWhenReadAgain(t *testing.
 	logged := captureLog(t)
 	a, b, c := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	aKey, bKey, cKey := a.PublishKey(t, "a-key"), b.PublishKey(t, "b-key"), c.PublishKey(t, "c-key")
-	verifier, _ := readsOf([]oidc.NamedIssuer{{Name: "a", URL: a.URL()}, {Name: "b", URL: b.URL()}, {Name: "c", URL: c.URL()}})
+	verifier, _ := readsOf([]idtoken.NamedIssuer{{Name: "a", URL: a.URL()}, {Name: "b", URL: b.URL()}, {Name: "c", URL: c.URL()}})
 	token := func(issuer *oidctest.Issuer, key *oidctest.Key) string {
 		return issuer.Mint(t, key, issuer.Claims("system:serviceaccount:example-ns:example-worker", linesAudience))
 	}
@@ -79,8 +79,8 @@ func TestAnIssuerTheBrokerCannotReadIsLoggedOnceAndOnceWhenReadAgain(t *testing.
 		}
 		wg.Wait()
 		for i, err := range errs {
-			if !errors.Is(err, oidc.ErrIssuerUnavailable) {
-				t.Fatalf("token %d of B = %v, want oidc.ErrIssuerUnavailable", i, err)
+			if !errors.Is(err, idtoken.ErrIssuerUnavailable) {
+				t.Fatalf("token %d of B = %v, want idtoken.ErrIssuerUnavailable", i, err)
 			}
 		}
 		found := lines(issuerUnreadableMessage)
@@ -132,8 +132,8 @@ func TestAnIssuerTheBrokerCannotReadIsLoggedOnceAndOnceWhenReadAgain(t *testing.
 		c.FailDiscovery(http.StatusServiceUnavailable)
 		hungUp, cancel := context.WithCancel(context.Background())
 		cancel()
-		if _, err := verifier.VerifyAccount(hungUp, token(c, cKey)); !errors.Is(err, oidc.ErrCancelled) {
-			t.Fatalf("a token of C on an ended request, C's discovery document failing = %v, want oidc.ErrCancelled", err)
+		if _, err := verifier.VerifyAccount(hungUp, token(c, cKey)); !errors.Is(err, idtoken.ErrCancelled) {
+			t.Fatalf("a token of C on an ended request, C's discovery document failing = %v, want idtoken.ErrCancelled", err)
 		}
 		if found := lines(issuerUnreadableMessage); len(found) != 1 || !strings.Contains(found[0], "name=b") {
 			t.Fatalf("the token of C changed the %q lines to %v, want B's one: a caller that hung up says nothing of the issuer", issuerUnreadableMessage, found)
@@ -151,7 +151,7 @@ func TestAnIssuerTheBootCouldNotReadWritesOneLineWhenRead(t *testing.T) {
 	a, b := oidctest.New(t), oidctest.New(t)
 	a.PublishKey(t, "a-key")
 	bKey := b.PublishKey(t, "b-key")
-	verifier, reads := readsOf([]oidc.NamedIssuer{{Name: "a", URL: a.URL()}, {Name: "b", URL: b.URL()}})
+	verifier, reads := readsOf([]idtoken.NamedIssuer{{Name: "a", URL: a.URL()}, {Name: "b", URL: b.URL()}})
 	tokenOfB := b.Mint(t, bKey, b.Claims("system:serviceaccount:example-ns:example-worker", linesAudience))
 	lines := func(message string) []string { return logLines(logged, message) }
 
@@ -162,8 +162,8 @@ func TestAnIssuerTheBootCouldNotReadWritesOneLineWhenRead(t *testing.T) {
 		!strings.Contains(booted[1], "name=b") || !strings.Contains(booted[1], "url="+b.URL()) || !strings.Contains(booted[1], "read=false") {
 		t.Fatalf("the boot wrote %v, want one line for each issuer, naming it and its URL, A's saying it was read and B's that it was not:\n%s", booted, logged)
 	}
-	if _, err := verifier.VerifyAccount(context.Background(), tokenOfB); !errors.Is(err, oidc.ErrIssuerUnavailable) {
-		t.Fatalf("a token of B while B's discovery document fails = %v, want oidc.ErrIssuerUnavailable", err)
+	if _, err := verifier.VerifyAccount(context.Background(), tokenOfB); !errors.Is(err, idtoken.ErrIssuerUnavailable) {
+		t.Fatalf("a token of B while B's discovery document fails = %v, want idtoken.ErrIssuerUnavailable", err)
 	}
 	if found := lines(issuerUnreadableMessage); len(found) != 0 {
 		t.Fatalf("a token of B after the boot's line said B was not read wrote %v, want no %q line", found, issuerUnreadableMessage)

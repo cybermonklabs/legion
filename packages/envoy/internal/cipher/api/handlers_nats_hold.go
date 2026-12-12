@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natshold"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/holdrecord"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // NATSHold is what the NATS writer hold's routes need: the tables they write
@@ -79,7 +79,7 @@ func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller,
 	}
 	verified, err := hold.OperatorToken(r.Context(), bearer(r))
 	switch {
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
+	case errors.Is(err, idtoken.ErrIssuerUnavailable):
 		noteIssuerUnavailable(w, "verify the operator's platform token", err)
 		writeHoldRefusal(w, http.StatusServiceUnavailable, "issuer_unavailable", "the broker could not check the caller's token, because its issuer's discovery document or key set could not be read: send it again after Retry-After", nil)
 		return caller{}, false
@@ -92,7 +92,7 @@ func (s *server) operatorCaller(w http.ResponseWriter, r *http.Request) (caller,
 	case !verified.Expiry.After(time.Now()):
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token has expired", nil)
 		return caller{}, false
-	case verified.Account != hold.OperatorAccount || !oidc.NamesIssuer(hold.OperatorIssuers, verified.Issuer):
+	case verified.Account != hold.OperatorAccount || !idtoken.NamesIssuer(hold.OperatorIssuers, verified.Issuer):
 		writeHoldRefusal(w, http.StatusForbidden, "not_operator", "the caller's token names an account other than the operator entry's", nil)
 		return caller{}, false
 	}

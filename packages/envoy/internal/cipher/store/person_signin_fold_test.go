@@ -11,7 +11,7 @@ import (
 )
 
 // A sign-in's login is stored as its caller folded it, and the writer folds nothing more: every
-// caller passes a login the one ASCII fold made (oidc.WorkspaceLogin for the trade,
+// caller passes a login the one ASCII fold made (idtoken.WorkspaceLogin for the trade,
 // record.CanonicalLogin for the list and the revoke). Postgres's lower() folds Unicode, so a
 // writer that lowered U+212A KELVIN SIGN would record "\u212aate@example.com" as kate@example.com,
 // a person that sign-in does not name. The table's own check (person = lower(person)) refuses the

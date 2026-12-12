@@ -6,7 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
 	"github.com/sjawhar/envoy/internal/cipher/identity/identitytest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 const contractRun = "example-org/example-repo/.github/workflows/release.yaml@refs/heads/main"
@@ -16,7 +16,7 @@ func TestGitHubRunsTheIdentityContract(t *testing.T) {
 		"repository": "example-org/example-repo", "workflow_ref": contractRun, "job_workflow_ref": contractRun, "ref": "refs/heads/main",
 	}
 	identitytest.Contract(t, identitytest.Fixture{
-		New: func(t *testing.T, issuer string, keys *oidc.Keys, audience string) identity.Provider {
+		New: func(t *testing.T, issuer string, keys *idtoken.Keys, audience string) identity.Provider {
 			p, err := github.New(github.Config{
 				Issuer: issuer, Audience: audience, Keys: keys,
 				Workflows: []github.WorkflowEntry{{

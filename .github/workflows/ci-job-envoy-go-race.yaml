@@ -208,6 +208,7 @@ jobs:
         //packages/envoy/internal/testnats:testnats_test
         //packages/envoy/internal/cipher/natscallout:natscallout_test
         //packages/envoy/internal/oidc:oidc_test
+        //packages/envoy/internal/oidc/idtoken:idtoken_test
         //packages/envoy/internal/dispatch/delivery/...
         //packages/envoy/internal/dispatch/store/...
         -//packages/envoy/internal/dispatch/store:all

@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // MaxTokenLoginLifetime bounds a token login twice: the token it presents lives at most this long
@@ -82,8 +82,8 @@ type TokenCredential struct {
 // ErrTokenLoginsOff. The other refusals are ErrTokenExpired, ErrTokenInvalid,
 // ErrTokenTooLongLived and ErrAccountNotListed; none repeats the token. A token whose check
 // reached no verdict because the issuer's discovery document or key set could not be read is
-// none of them: its error is the verifier's, matching oidc.ErrIssuerUnavailable and carrying the
-// key set's wait where a read of the key set failed (oidc.RetryAfter), since the token may be
+// none of them: its error is the verifier's, matching idtoken.ErrIssuerUnavailable and carrying the
+// key set's wait where a read of the key set failed (idtoken.RetryAfter), since the token may be
 // sound and its caller sends it again.
 //
 // The answer also names the person that BROKER_POD_OPERATORS maps the account to
@@ -104,14 +104,14 @@ func (s *Service) VerifyServiceToken(ctx context.Context, token string) (Service
 
 // tokenRefusal is a ServiceAccount token that did not verify: ErrTokenExpired for one past its
 // expiry, else ErrTokenInvalid, each naming why. A check that reached no verdict because the
-// issuer's discovery document or key set could not be read (oidc.ErrIssuerUnavailable) is no
+// issuer's discovery document or key set could not be read (idtoken.ErrIssuerUnavailable) is no
 // refusal: err comes back as it came, with the key set's wait where it carries one, never as
 // ErrTokenInvalid.
 func tokenRefusal(err error) error {
 	switch {
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
+	case errors.Is(err, idtoken.ErrIssuerUnavailable):
 		return err
-	case errors.Is(err, oidc.ErrExpired):
+	case errors.Is(err, idtoken.ErrExpired):
 		return fmt.Errorf("%w (%v)", ErrTokenExpired, err)
 	}
 	return fmt.Errorf("%w (%v)", ErrTokenInvalid, err)
@@ -132,7 +132,7 @@ func (s *Service) lifetimeProblem(claims identity.AccountClaims) string {
 // verifyKubernetes maps a verified ServiceAccount token through BROKER_SERVICE_LOGINS to the
 // service it logs in as, and through BROKER_POD_OPERATORS to the person it acts for
 // (ServiceAccount.Person, "" for an account that the setting does not map). A listed subject's
-// token is taken only from an issuer its entry names (oidc.NamesIssuer): the same account name in
+// token is taken only from an issuer its entry names (idtoken.NamesIssuer): the same account name in
 // another cluster is another ServiceAccount, which the entry does not list, so it is
 // ErrAccountNotListed as an unlisted subject is, mapped account or not. It reads both settings at
 // each login, so a removed or moved entry takes effect at the pod's next login.
@@ -144,7 +144,7 @@ func (s *Service) verifyKubernetes(claims identity.AccountClaims) (ServiceAccoun
 	if !listed {
 		return ServiceAccount{}, fmt.Errorf("%w: %s is not in BROKER_SERVICE_LOGINS", ErrAccountNotListed, claims.Subject)
 	}
-	if !oidc.NamesIssuer(login.Issuers, claims.Issuer) {
+	if !idtoken.NamesIssuer(login.Issuers, claims.Issuer) {
 		return ServiceAccount{}, fmt.Errorf("%w: %s's BROKER_SERVICE_LOGINS entry does not name the issuer %q, which signed this token", ErrAccountNotListed, claims.Subject, claims.Issuer)
 	}
 	namespace, name, _ := strings.Cut(strings.TrimPrefix(claims.Subject, "system:serviceaccount:"), ":")

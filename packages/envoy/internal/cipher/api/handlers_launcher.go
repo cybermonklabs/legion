@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // launcherLoginKey is the per-login bucket a person's machine login spends on the broker's own
@@ -52,7 +52,7 @@ type tokenLoginResponse struct {
 // daemon retries such logins through the outage, and the broker decided nothing about their
 // requests, so there is nothing to slow, and spent, those retries would leave the daemon's first
 // login after the outage refused 429. A key set that cannot be read is read at most once per its
-// FailureSpacing however many tokens arrive (oidc.Keys), so the request given back costs the
+// FailureSpacing however many tokens arrive (idtoken.Keys), so the request given back costs the
 // issuer no extra read. Every other answer keeps what its login spent: a refused credential (any
 // 4xx), since the limits exist to slow guessing, and any other 5xx before the token verified,
 // since the address's bucket is what guards the verifier's fetches of the issuer's keys. So a
@@ -83,7 +83,7 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 	account, err := login.VerifyServiceToken(r.Context(), body.Token)
 	if err != nil {
 		writeTokenLoginRefusal(w, err)
-		if errors.Is(err, oidc.ErrIssuerUnavailable) {
+		if errors.Is(err, idtoken.ErrIssuerUnavailable) {
 			giveBackAddress()
 		}
 		return
@@ -110,11 +110,11 @@ func (s *server) tokenLogin(w http.ResponseWriter, r *http.Request) {
 // document or key set could not be read (refuseIssuerUnavailable), and 500 for a refusal that is
 // none of the documented ones, such as the database being away. tokenLogin gives back both of
 // the login's buckets on that report only once the token has verified. Before then it reads no
-// report: it gives back the address's request for oidc.ErrIssuerUnavailable alone, and any other
+// report: it gives back the address's request for idtoken.ErrIssuerUnavailable alone, and any other
 // 5xx keeps it.
 func writeTokenLoginRefusal(w http.ResponseWriter, err error) (couldNotComplete bool) {
 	switch {
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
+	case errors.Is(err, idtoken.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the token login's ServiceAccount token", err)
 		return true
 	case errors.Is(err, machine.ErrTokenLoginsOff):

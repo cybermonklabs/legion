@@ -47,7 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -679,7 +679,7 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer)
 		env["BROKER_VM_SERVICES"] = googleFleet + "=" + GoogleMachineAccount
 	}
 	identities, err := identityboot.Open(context.Background(), identitySettings(t, env),
-		func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
+		func(ctx context.Context, url string) (*idtoken.Keys, error) { return idtoken.NewKeys(ctx, url) })
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
 	}
@@ -692,8 +692,8 @@ func newIdentities(t *testing.T, issuer, google, secondCluster *oidctest.Issuer)
 // (Subjects) of another package's rig need, so such a rig names no provider package itself.
 func Identities(t testing.TB) *identity.Registry {
 	t.Helper()
-	identities, err := identityboot.Open(context.Background(), identitySettings(t, nil), func(ctx context.Context, url string) (*oidc.Keys, error) {
-		return oidc.NewKeys(ctx, url)
+	identities, err := identityboot.Open(context.Background(), identitySettings(t, nil), func(ctx context.Context, url string) (*idtoken.Keys, error) {
+		return idtoken.NewKeys(ctx, url)
 	})
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
@@ -723,7 +723,7 @@ func clusterBoot(t testing.TB, issuer, audience string) identityboot.Boot {
 	t.Helper()
 	b, err := identityboot.Open(context.Background(), identitySettings(t, map[string]string{
 		"BROKER_K8S_OIDC_ISSUER": issuer, "BROKER_K8S_OIDC_AUDIENCE": audience,
-	}), func(ctx context.Context, url string) (*oidc.Keys, error) { return oidc.NewKeys(ctx, url) })
+	}), func(ctx context.Context, url string) (*idtoken.Keys, error) { return idtoken.NewKeys(ctx, url) })
 	if err != nil {
 		t.Fatalf("identityboot.Open: %v", err)
 	}
@@ -1129,7 +1129,7 @@ func (r *Rig) DropServiceLogin(account string) {
 // service's token login, a pod's enrolment and its renewal, a listed caller's token, a token
 // exchange's subject) reaches no verdict, and the broker answers 503 ISSUER_UNAVAILABLE with
 // Retry-After. The broker reads a failed set again only once the FailureSpacing of its last failed
-// read has passed (oidc.DefaultKeysFailureSpacing, 5 s), so a set served again answers from then.
+// read has passed (idtoken.DefaultKeysFailureSpacing, 5 s), so a set served again answers from then.
 func (r *Rig) FailPodKeys(status int) {
 	r.podIssuer.FailKeys(status)
 }

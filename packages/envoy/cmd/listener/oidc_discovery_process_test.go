@@ -13,14 +13,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // discoveryFailedLine is the line the listener logs for an issuer whose discovery failed, at most
-// once a minute for each issuer however often it tries again (oidc.LazyVerifier.Run).
+// once a minute for each issuer however often it tries again (idtoken.LazyVerifier.Run).
 const discoveryFailedLine = "oidc: discover the issuer; retrying in the background"
 
 // The listener reads neither issuer's discovery document at its start: started while the cluster's
@@ -44,7 +44,7 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 	cluster.FailDiscovery(http.StatusServiceUnavailable)
 	projected := cluster.Mint(t, key, cluster.Claims(listenerListedSubject, listenerTestAudience))
 	googleClaims := cluster.Claims(listenerGoogleAccount, listenerGoogleAudience)
-	googleClaims["iss"] = oidc.GoogleIssuer
+	googleClaims["iss"] = idtoken.GoogleIssuer
 	google := cluster.Mint(t, key, googleClaims)
 	proxy, googleAttempts := refusingProxy(t)
 
@@ -105,7 +105,7 @@ func TestTheListenerServesWhileItsIssuersCannotBeDiscovered(t *testing.T) {
 	// The listener's own stamps say when it wrote each line (the log package's, which keep whole
 	// seconds), so two lines of one issuer are at least a minute apart less that second.
 	output := listener.Output.String()
-	for _, issuer := range []string{cluster.URL(), oidc.GoogleIssuer} {
+	for _, issuer := range []string{cluster.URL(), idtoken.GoogleIssuer} {
 		stamps := lineStamps(t, output, discoveryFailedLine, "issuer="+issuer)
 		if len(stamps) == 0 {
 			t.Fatalf("the listener logged no failed discovery of %s:\n%s", issuer, output)

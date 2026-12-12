@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-// RefreshTokenRevoker revokes a refresh token at the sign-in pool that issued it; *oidc.CodeFlow
+// RefreshTokenRevoker revokes a refresh token at the sign-in pool that issued it; *idtoken.CodeFlow
 // is the one Dispatch uses. Its error never carries the token.
 type RefreshTokenRevoker interface {
 	Revoke(ctx context.Context, refreshToken string) error

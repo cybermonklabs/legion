@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -22,7 +22,7 @@ import (
 // accepts the connection and never answers delays the start by the bound, not by each token's own
 // timeout, and the start goes on, every token left in its row for the next boot and the counts
 // logged without a token. The retirement's bound (plainRefreshTokenRetireTimeout, 30 s) and each
-// revocation's own (oidc.TokenTimeout, 10 s) run on one fake clock, which the test moves to each
+// revocation's own (idtoken.TokenTimeout, 10 s) run on one fake clock, which the test moves to each
 // bound once it is armed, as production's clock reaches them: each revocation the pool holds ends
 // at its own bound and the next token goes, so the pool gets the second token at 10 s and the third
 // at 20 s, and at 30 s the retirement's bound ends the retirement with the third held, so the
@@ -66,11 +66,11 @@ func TestRetirePlainRefreshTokensAtBootStopsAtItsBound(t *testing.T) {
 			sent := len(pool.RevocationRequests())
 			return sent, sent >= held
 		})
-		ends, armedThere := fake.Now().Add(oidc.TokenTimeout), 1
+		ends, armedThere := fake.Now().Add(idtoken.TokenTimeout), 1
 		if ends.Equal(bound) {
 			armedThere = 2
 		}
-		fake.AwaitArmedCountAt(t, fmt.Sprintf("the bound of revocation %d, oidc.TokenTimeout on the code flow's clock", held), ends, armedThere)
+		fake.AwaitArmedCountAt(t, fmt.Sprintf("the bound of revocation %d, idtoken.TokenTimeout on the code flow's clock", held), ends, armedThere)
 		if sent := len(pool.RevocationRequests()); sent != held {
 			t.Fatalf("the pool received %d revocations while it held revocation %d, before its bound; want %d", sent, held, held)
 		}
@@ -79,7 +79,7 @@ func TestRetirePlainRefreshTokensAtBootStopsAtItsBound(t *testing.T) {
 			t.Fatalf("the retirement returned while the pool held revocation %d, before its bound", held)
 		default:
 		}
-		fake.Advance(oidc.TokenTimeout)
+		fake.Advance(idtoken.TokenTimeout)
 	}
 	testwait.Receive(t, "the retirement to return at its bound", retired)
 	// The bound ends the retirement on the context the revocations run on, so the token after the

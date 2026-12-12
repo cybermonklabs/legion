@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // The claim list under "The Dispatch identity the broker can issue" in docs/kubernetes.md is what a
@@ -148,8 +148,8 @@ func claimsDecider(t *testing.T) (*Provider, []claimsSubject) {
 	// The keys are never read: decide verifies no signature. It checks a token's audience against
 	// the configured issuer's (audience, hasAudience), and the library, which is what resolves a
 	// token's key, is not in this call at all.
-	unread := oidc.NewKeysAt("https://keys.example/unread")
-	cluster := []oidc.NamedIssuer{{URL: claimsIssuer}}
+	unread := idtoken.NewKeysAt("https://keys.example/unread")
+	cluster := []idtoken.NamedIssuer{{URL: claimsIssuer}}
 	pods, err := kubernetes.New(kubernetes.Config{
 		Issuers: cluster, ExchangeIssuers: cluster, ExchangeAudience: claimsAudience,
 		Accounts: []kubernetes.AccountEntry{{Account: claimsPodAccount, Project: claimsProject, Person: claimsPerson}},

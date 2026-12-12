@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
@@ -302,21 +303,21 @@ func signInRule(boot bootConfig) identity.SignInRule {
 // Google for boot's Workspace domain in domain mode; nil when boot configures no sign-in (header
 // identity, dev sign-in, or a cookie server with no DISPATCH_SIGNIN_* setting, which signs nobody
 // in). It reads nothing: the issuer's discovery document is read when first needed
-// (oidc.CodeFlow.Run, which main starts at boot, or the first request), so a sign-in issuer that
+// (idtoken.CodeFlow.Run, which main starts at boot, or the first request), so a sign-in issuer that
 // is down at boot delays sign-ins and nothing else.
-func signInFlow(boot bootConfig) *oidc.CodeFlow {
+func signInFlow(boot bootConfig) *idtoken.CodeFlow {
 	return signInFlowOn(boot, clock.Real())
 }
 
-// signInFlowOn is signInFlow with each refresh request's and revocation's bound, oidc.TokenTimeout,
-// armed on c (oidc.NewCodeFlowOn). signInFlow uses clock.Real. A test that passes a clocktest.Fake
+// signInFlowOn is signInFlow with each refresh request's and revocation's bound, idtoken.TokenTimeout,
+// armed on c (idtoken.NewCodeFlowOn). signInFlow uses clock.Real. A test that passes a clocktest.Fake
 // must move it to time out a request the pool holds.
-func signInFlowOn(boot bootConfig, c clock.Clock) *oidc.CodeFlow {
+func signInFlowOn(boot bootConfig, c clock.Clock) *idtoken.CodeFlow {
 	if boot.SignInIssuer == "" {
 		return nil
 	}
 	// A zero OIDCDiscoveryRetry, every deployment's, leaves discovery's waits as they are.
-	return oidc.NewCodeFlowOn(boot.SignInIssuer, boot.SignInClientID, boot.SignInClientSecret, boot.SignInDomain, c,
+	return idtoken.NewCodeFlowOn(boot.SignInIssuer, boot.SignInClientID, boot.SignInClientSecret, boot.SignInDomain, c,
 		oidcDiscoveryRetry(boot)...)
 }
 
@@ -325,7 +326,7 @@ func signInFlowOn(boot bootConfig, c clock.Clock) *oidc.CodeFlow {
 // opens one sealed under any of them, and revokes a token stored in plain text at signIn's pool,
 // nil when boot configures none. A revocation the undiscovered issuer cannot take fails that one
 // token, which stays for the next boot.
-func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.CodeFlow) (*store.PgPeopleStore, auth.SigningKeys, error) {
+func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *idtoken.CodeFlow) (*store.PgPeopleStore, auth.SigningKeys, error) {
 	signingKey, err := sessionSigningKey(boot, dataDir)
 	if err != nil {
 		return nil, auth.SigningKeys{}, err
@@ -361,13 +362,13 @@ func retirePlainRefreshTokens(ctx context.Context, people *store.PgPeopleStore, 
 // DISPATCH_SIGNING_KEY and confirmed by nobody. Dev sign-in has no issuer either and keeps its
 // cookie: it mints that cookie itself. That case is read from boot, which says what the
 // deployment configured, and not from signIn.
-func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow) identity.Identity {
+func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *idtoken.CodeFlow) identity.Identity {
 	if boot.IdentityHeader != "" {
 		return identity.HeaderIdentity{People: people}
 	}
 	if boot.IAPAudience != "" {
 		return identity.IAPIdentity{
-			Verifier: oidc.NewIAPVerifier(boot.IAPAudience, oidc.NewKeysAt(boot.IAPKeySetURL)),
+			Verifier: idtoken.NewIAPVerifier(boot.IAPAudience, idtoken.NewKeysAt(boot.IAPKeySetURL)),
 			Rule:     signInRule(boot),
 			People:   people,
 		}

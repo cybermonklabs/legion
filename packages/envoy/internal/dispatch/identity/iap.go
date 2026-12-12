@@ -7,7 +7,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // IAPAssertionHeader is the header Identity-Aware Proxy puts its signed assertion in, on each
@@ -21,7 +21,7 @@ func HasIAPAssertion(r *http.Request) bool {
 }
 
 // IAPIdentity resolves the person Identity-Aware Proxy signed in, from the assertion IAP signs for
-// each request (IAPAssertionHeader, oidc.IAPVerifier). It never reads
+// each request (IAPAssertionHeader, idtoken.IAPVerifier). It never reads
 // X-Goog-Authenticated-User-Email, or any other header IAP writes unsigned: a request that reached
 // Dispatch around IAP can carry any of them, and only the signature tells IAP's word from a
 // caller's. Rule decides who may use Dispatch, as it decides for a sign-in (DomainRule: an account
@@ -29,7 +29,7 @@ func HasIAPAssertion(r *http.Request) bool {
 // so each request is decided on its own, and no session or refresh token is kept. Every person it
 // admits is recorded as having signed in.
 type IAPIdentity struct {
-	Verifier *oidc.IAPVerifier
+	Verifier *idtoken.IAPVerifier
 	Rule     SignInRule
 	People   auth.PeopleStore
 }
@@ -37,7 +37,7 @@ type IAPIdentity struct {
 // Login returns the lowercased email of the person a valid assertion names, when Rule admits
 // them; ErrNoIdentity for a request with no assertion, one that does not verify, or a person Rule
 // refuses; ErrCredentialExpired, which is ErrNoIdentity too, for an assertion that is past its exp
-// and sound in every other respect (oidc.IAPExpiredError: IAP's key set verifies its signature, it
+// and sound in every other respect (idtoken.IAPExpiredError: IAP's key set verifies its signature, it
 // is IAP's to this audience, its iat holds) and whose person Rule still admits; an error matching
 // ErrSignInUnavailable when IAP's key set could not be read, so no verdict was reached; or the
 // people store's own error. An expired assertion that is wrong in any other way is refused for
@@ -49,9 +49,9 @@ type IAPIdentity struct {
 // are up (api.whileCallerResolves), at every socket of every person. Its error is logged whole,
 // since it is built only from a verified assertion and names only the exp IAP signed.
 //
-// A refused assertion is logged by its class alone (oidc.Reason), never its error: for an
+// A refused assertion is logged by its class alone (idtoken.Reason), never its error: for an
 // assertion whose signature failed, the error quotes the token's own unverified iss or aud
-// (oidc.Verifier's classify), and Login runs before any authorization, so anyone who reaches
+// (idtoken.Verifier's classify), and Login runs before any authorization, so anyone who reaches
 // Dispatch around IAP would choose that text on every request. The person refusals log the email
 // and hd of a verified assertion, which IAP wrote.
 func (i IAPIdentity) Login(r *http.Request) (string, error) {
@@ -60,14 +60,14 @@ func (i IAPIdentity) Login(r *http.Request) (string, error) {
 		return "", ErrNoIdentity
 	}
 	claims, err := i.Verifier.Verify(r.Context(), raw)
-	var expired *oidc.IAPExpiredError
+	var expired *idtoken.IAPExpiredError
 	switch {
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
+	case errors.Is(err, idtoken.ErrIssuerUnavailable):
 		return "", fmt.Errorf("%w: %w", ErrSignInUnavailable, err)
 	case errors.As(err, &expired):
 		claims = expired.Claims
 	case err != nil:
-		slog.Warn("dispatch: IAP assertion refused", "reason", oidc.Reason(err))
+		slog.Warn("dispatch: IAP assertion refused", "reason", idtoken.Reason(err))
 		return "", ErrNoIdentity
 	}
 	email, refused := i.Rule.Person(claims)

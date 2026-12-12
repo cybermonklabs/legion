@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -72,7 +73,7 @@ type listenerAPIAuth struct {
 	token string
 	// verifier is the ENVOY_OIDC_ISSUER/ENVOY_OIDC_AUDIENCE pair's, nil when the pair is unset. It
 	// reads its issuer when first needed, so until it has, a projected token is answered 503.
-	verifier *oidc.LazyVerifier
+	verifier *idtoken.LazyVerifier
 	// accounts is ENVOY_OIDC_ACCOUNTS, the subjects the projected-token branch admits. Empty admits
 	// every subject verifier verifies, as the branch did before the list existed.
 	accounts []string
@@ -126,10 +127,10 @@ func (a listenerAPIAuth) requiresBearer() bool {
 type googleIdentities struct {
 	// audience is ENVOY_OIDC_GOOGLE_AUDIENCE, the audience the caller asks its metadata server for.
 	audience string
-	// verifier verifies a token Google (oidc.GoogleIssuer) signed for audience; apiAuth refuses
+	// verifier verifies a token Google (idtoken.GoogleIssuer) signed for audience; apiAuth refuses
 	// Google identities without one. It reads Google's discovery document when first needed, so
 	// until it has, a Google identity token is answered 503.
-	verifier *oidc.LazyVerifier
+	verifier *idtoken.LazyVerifier
 	// accounts is ENVOY_OIDC_GOOGLE_ACCOUNTS, each address in lower case.
 	accounts []string
 }
@@ -138,9 +139,9 @@ type googleIdentities struct {
 // identityBudget armed on the auth's clock (clk, identityCheck), and answers that account, in lower
 // case, the principal the request is admitted as (withVerifiedPrincipal), with a nil error. It
 // logs the one line that says why when it is not: the class, the account when the token names
-// one, and the path, never the token. The classes are oidc.Reason's for a token that does not
+// one, and the path, never the token. The classes are idtoken.Reason's for a token that does not
 // verify, no_email for one minted without format=full (it names no account), email_not_verified,
-// and not_listed. Its error is the verifier's own, which matches oidc.ErrIssuerUnavailable when no
+// and not_listed. Its error is the verifier's own, which matches idtoken.ErrIssuerUnavailable when no
 // verdict was reached (refuseIdentityToken).
 func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, error) {
 	claims, err := identityCheck(r, a.clk(), a.google.verifier, a.google.verifier.VerifyGoogleIdentity, raw)
@@ -148,7 +149,7 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, erro
 	var reason string
 	switch {
 	case err != nil:
-		reason = oidc.Reason(err)
+		reason = idtoken.Reason(err)
 	case account == "":
 		reason = "no_email"
 	case !claims.EmailVerified:
@@ -170,14 +171,14 @@ func (a listenerAPIAuth) admitsGoogle(r *http.Request, raw string) (string, erro
 // subject accounts lists when it lists any, and answers that subject,
 // system:serviceaccount:<namespace>:<name>, the principal the request is admitted as
 // (withVerifiedPrincipal), with a nil error. It logs the one line that says why when it is not:
-// oidc.Reason's class, or not_listed naming the subject, and the path, never the token. Its error
-// is the verifier's own, which matches oidc.ErrIssuerUnavailable when no verdict was reached
+// idtoken.Reason's class, or not_listed naming the subject, and the path, never the token. Its error
+// is the verifier's own, which matches idtoken.ErrIssuerUnavailable when no verdict was reached
 // (refuseIdentityToken).
 func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (string, error) {
 	claims, err := identityCheck(r, a.clk(), a.verifier, a.verifier.Verify, raw)
 	if err != nil {
 		a.logger.Warn("listener: service-account token rejected",
-			slog.String("reason", oidc.Reason(err)),
+			slog.String("reason", idtoken.Reason(err)),
 			slog.String("path", r.URL.Path))
 		return "", err
 	}
@@ -195,7 +196,7 @@ func (a listenerAPIAuth) admitsServiceAccount(r *http.Request, raw string) (stri
 // the check begins, as the request arrives: the wait for the issuer's discovery document and then
 // the wait for its key set, together. Each read can take longer on its own (an issuer that accepts
 // the connection and never answers holds a discovery attempt for 10 s and a key-set read for
-// oidc.DefaultKeysFetchTimeout, 10 s too), and one after the other they can pass the 10 s
+// idtoken.DefaultKeysFetchTimeout, 10 s too), and one after the other they can pass the 10 s
 // newHTTPServer gives a route to write its answer, which would cut the request off with no answer
 // at all rather than the 503 refuseIdentityToken gives. It is below the 5 s Dispatch's client
 // gives a call to the listener, so Dispatch reads the 503 rather than its own timeout. A read the
@@ -207,9 +208,9 @@ const identityBudget = 4 * time.Second
 // for each identity token verifier the listener builds, as time.ParseDuration reads them, which a
 // test that runs the listener's binary sets with -ldflags (-X main.discoveryRetrySpacingBuild=10ms
 // -X main.discoveryRetryFirstBuild=20ms; every test build takes them, promptListenerBuildFlags), as
-// relaySocketCheckBuild is set. They are empty in every other build, whose verifiers keep oidc's
-// own: 5 s between two failed attempts (oidc.WithDiscoveryRetrySpacing), and a first wait of 1 s
-// in the background loop after a failed one (oidc.WithDiscoveryRetryFirst). With them, a test
+// relaySocketCheckBuild is set. They are empty in every other build, whose verifiers keep idtoken's
+// own: 5 s between two failed attempts (idtoken.WithDiscoveryRetrySpacing), and a first wait of 1 s
+// in the background loop after a failed one (idtoken.WithDiscoveryRetryFirst). With them, a test
 // whose issuer cannot be read and then answers again sees the listener's background loop fail
 // round after round, and a token admitted, within milliseconds rather than seconds.
 var (
@@ -218,32 +219,32 @@ var (
 )
 
 // listenerDiscoveryOptions is what every identity token verifier the listener builds takes
-// (oidc.NewLazyVerifier): the timings of a test build that set them, and oidc's own where a build
-// left either unset (a zero duration, which each option ignores). A build that set either to no
-// positive duration stops at package init.
-var listenerDiscoveryOptions = []oidc.LazyOption{
-	oidc.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
-	oidc.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
+// (idtoken.NewLazyVerifier): the timings of a test build that set them, and idtoken's own where a
+// build left either unset (a zero duration, which each option ignores). A build that set either to
+// no positive duration stops at package init.
+var listenerDiscoveryOptions = []idtoken.LazyOption{
+	idtoken.WithDiscoveryRetrySpacing(listenerBuildDuration("discoveryRetrySpacingBuild", discoveryRetrySpacingBuild, 0)),
+	idtoken.WithDiscoveryRetryFirst(listenerBuildDuration("discoveryRetryFirstBuild", discoveryRetryFirstBuild, 0)),
 }
 
 // identityCheck arms identityBudget on clk as the check begins, waits until the budget ends at the
 // latest for verifier to have read its issuer's discovery document, reading it if no attempt is
 // under way, and then verifies raw with verify on the request's own context, carrying the rest of
-// that budget as its keys deadline (oidc.WithKeysDeadline). It disarms the budget once verify has
+// that budget as its keys deadline (idtoken.WithKeysDeadline). It disarms the budget once verify has
 // returned, before its caller answers. An error of the discovery wait matches
-// oidc.ErrIssuerUnavailable. The budget never ends the context verify runs on: a verification
-// whose context ends is oidc.ErrCancelled, which is a 401, while a key read cut short by the keys
-// deadline is oidc.ErrIssuerUnavailable, the 503.
+// idtoken.ErrIssuerUnavailable. The budget never ends the context verify runs on: a verification
+// whose context ends is idtoken.ErrCancelled, which is a 401, while a key read cut short by the keys
+// deadline is idtoken.ErrIssuerUnavailable, the 503.
 // A verifier given WithWaitArm replaces identityBudget with its arm's end.
-func identityCheck(r *http.Request, clk clock.Clock, verifier *oidc.LazyVerifier, verify func(context.Context, string) (oidc.Claims, error), raw string) (oidc.Claims, error) {
+func identityCheck(r *http.Request, clk clock.Clock, verifier *idtoken.LazyVerifier, verify func(context.Context, string) (idtoken.Claims, error), raw string) (idtoken.Claims, error) {
 	budget, release := verifier.WaitWithin(r.Context(), clk, identityBudget)
 	defer release()
 	if !verifier.Discovered() {
 		if err := verifier.Discover(budget); err != nil {
-			return oidc.Claims{}, err
+			return idtoken.Claims{}, err
 		}
 	}
-	return verify(oidc.WithKeysDeadline(r.Context(), budget), raw)
+	return verify(idtoken.WithKeysDeadline(r.Context(), budget), raw)
 }
 
 // identityRefusal is the error an identity token that was judged and not admitted reads as: the
@@ -257,14 +258,14 @@ func identityRefusal(err error, reason string) error {
 
 // refuseIdentityToken answers an identity token this listener did not admit. A token the verifier
 // reached no verdict on, because the issuer's discovery or key set could not be read
-// (oidc.ErrIssuerUnavailable), gets a 503 with Retry-After: 1: the listener could not run the
+// (idtoken.ErrIssuerUnavailable), gets a 503 with Retry-After: 1: the listener could not run the
 // check, which is its own failure rather than the token's. A 401 would tell Dispatch's client
 // that its identity token was refused (internal/dispatch/envoy, Client.do). The 503 carries
 // listenerwire.CodeIdentityUnchecked, which tells Dispatch's client that nothing was done and
 // that it may make the call again after the Retry-After, where that wait ends within the call's
 // window counted from its first try (Client.do). Every other outcome is a 401.
 func refuseIdentityToken(w http.ResponseWriter, err error) {
-	if errors.Is(err, oidc.ErrIssuerUnavailable) {
+	if errors.Is(err, idtoken.ErrIssuerUnavailable) {
 		w.Header().Set("Retry-After", "1")
 		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
 			Code:  listenerwire.CodeIdentityUnchecked,
@@ -359,7 +360,7 @@ func (w *admissionWarnings) admitted(logger *logging.Logger, credential, path st
 // listener is configured for.
 //
 // The two identity-token bearers are told apart by the token's own issuer
-// (oidc.LazyVerifier.Issues), including Google's scheme-less issuer spelling: a token
+// (idtoken.LazyVerifier.Issues), including Google's scheme-less issuer spelling: a token
 // Google issued goes to the Google branch, any other to the projected-token one, and a listener
 // that takes only one of them gives it every token, so each refusal is logged with its class and
 // no token is judged twice.
@@ -526,7 +527,7 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			return
 		}
 
-		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && oidc.LooksLikeJWT(raw) {
+		if raw, ok := strings.CutPrefix(authorization, bearerPrefix); ok && idtoken.LooksLikeJWT(raw) {
 			switch {
 			case auth.google != nil && (auth.verifier == nil || auth.google.verifier.Issues(raw)):
 				account, err := auth.admitsGoogle(r, raw)
@@ -577,7 +578,7 @@ func (a listenerAPIAuth) readEdgeCaller(w http.ResponseWriter, r *http.Request) 
 }
 
 // refuseBrokerToken answers a DPoP presentation this listener did not admit, and logs the one
-// line that says why: the class, as the service-account branch logs oidc.Reason's, the path, and
+// line that says why: the class, as the service-account branch logs idtoken.Reason's, the path, and
 // never the token or the proof.
 //
 // Three of the outcomes are not refusals of the caller and are not answered as one. A broker
@@ -778,7 +779,7 @@ func resolveListenerGoogleConfig(getenv func(string) string) (audience string, a
 		return "", nil, errors.New("ENVOY_OIDC_GOOGLE_AUDIENCE is required when ENVOY_OIDC_GOOGLE_ACCOUNTS is set: it is the audience the listed accounts' tokens must carry")
 	}
 	for _, account := range accounts {
-		if !oidc.EmailShape.MatchString(account) {
+		if !idtoken.EmailShape.MatchString(account) {
 			return "", nil, fmt.Errorf("ENVOY_OIDC_GOOGLE_ACCOUNTS must be Google account addresses separated by commas or spaces, got %q", account)
 		}
 	}
@@ -820,7 +821,7 @@ func resolveListenerDispatchPrincipal(getenv func(string) string, issuer string,
 	}
 	address := fold.ASCII(value)
 	switch {
-	case !oidc.EmailShape.MatchString(address):
+	case !idtoken.EmailShape.MatchString(address):
 		return "", fmt.Errorf(dispatchPrincipalShape, value)
 	case len(googleAccounts) == 0:
 		return "", fmt.Errorf("ENVOY_DISPATCH_PRINCIPAL %q is an address, which only a Google identity token proves, and needs ENVOY_OIDC_GOOGLE_AUDIENCE and ENVOY_OIDC_GOOGLE_ACCOUNTS", value)

@@ -7,7 +7,7 @@ import (
 	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -20,22 +20,22 @@ var _ SignInRule = DomainRule{}
 
 // Person names the person by the ID token's `email` claim, which Google writes, and checks the
 // account is of the domain by `hd`, the account's Workspace domain, never by the email's own
-// domain: the Workspace rule the secrets broker's sign-in applies too (oidc.WorkspaceLogin), each
+// domain: the Workspace rule the secrets broker's sign-in applies too (idtoken.WorkspaceLogin), each
 // of its refusals worded as Dispatch's own. A token with no subject is ErrNoPerson, one with no
 // email of an address's shape ErrNoEmail, one of another domain or none ErrNotInDomain, and one
 // whose email Google has not verified ErrEmailNotVerified.
-func (r DomainRule) Person(claims oidc.Claims) (string, error) {
-	email, err := oidc.WorkspaceLogin(claims, r.Domain)
+func (r DomainRule) Person(claims idtoken.Claims) (string, error) {
+	email, err := idtoken.WorkspaceLogin(claims, r.Domain)
 	switch {
 	case err == nil:
 		return email, nil
-	case errors.Is(err, oidc.ErrNoSubject):
+	case errors.Is(err, idtoken.ErrNoSubject):
 		return "", fmt.Errorf("%w: the Google ID token carries no subject", ErrNoPerson)
-	case errors.Is(err, oidc.ErrNoEmail):
+	case errors.Is(err, idtoken.ErrNoEmail):
 		return "", ErrNoEmail
-	case errors.Is(err, oidc.ErrNotInDomain):
+	case errors.Is(err, idtoken.ErrNotInDomain):
 		return email, fmt.Errorf("%s (hd %q): %w", email, claims.HostedDomain, ErrNotInDomain)
-	case errors.Is(err, oidc.ErrEmailNotVerified):
+	case errors.Is(err, idtoken.ErrEmailNotVerified):
 		return email, fmt.Errorf("%s: %w", email, ErrEmailNotVerified)
 	default:
 		return email, err
@@ -43,12 +43,12 @@ func (r DomainRule) Person(claims oidc.Claims) (string, error) {
 }
 
 // RefusalLogFields names the email and hd Google's token carried.
-func (r DomainRule) RefusalLogFields(claims oidc.Claims) []any {
+func (r DomainRule) RefusalLogFields(claims idtoken.Claims) []any {
 	return []any{"email", claims.Email, "hd", claims.HostedDomain}
 }
 
 // Subject is the Google account (claims.Subject) a domain sign-in records with the person.
-func (r DomainRule) Subject(claims oidc.Claims) string {
+func (r DomainRule) Subject(claims idtoken.Claims) string {
 	return claims.Subject
 }
 
@@ -68,7 +68,7 @@ func (r DomainRule) CanRefresh(stored string) bool {
 // ConfirmSubject requires the refreshed token to still name the account stored records; a
 // refreshed token naming another account is an error whose text names both, for the caller to end
 // the sign-in with.
-func (r DomainRule) ConfirmSubject(claims oidc.Claims, stored string) (string, error) {
+func (r DomainRule) ConfirmSubject(claims idtoken.Claims, stored string) (string, error) {
 	if claims.Subject != stored {
 		return "", fmt.Errorf("the refreshed sign-in is Google account %q, and the address's sign-in recorded %q", claims.Subject, stored)
 	}

@@ -3374,8 +3374,8 @@ internal/bus may be setting its handlers (natscred/probe_race_test.go, which onl
 build compiles, so this lane is its one run), the NATS auth service
 (internal/cipher/natscallout), which starts a goroutine per request from nats.go's delivery
 callback, counts those waiting for a decision slot and waits them out at Close, the sign-in
-code flow (internal/oidc), whose sign-ins and refreshes use one shared x/oauth2 config at the
-same time (TestCodeFlowGrantsUseTheDiscoveredConfigWithoutARace checks that use for a data
+code flow (internal/oidc/idtoken), whose sign-ins and refreshes use one shared x/oauth2 config at
+the same time (TestCodeFlowGrantsUseTheDiscoveredConfigWithoutARace checks that use for a data
 race), the Dispatch API and the document service - all under the race detector. A read
 that walks a live document without its lock races the room's peers, which no ordinary run
 shows: envoy-go's unit-test step runs without -race (LEGION-499). The lane sits beside
