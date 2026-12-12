@@ -11,7 +11,8 @@ import (
 // pgLikePackage models platform/pg's typed transaction across a package boundary, as the daemon's
 // own does: a constructor closes a sender over the text, the Tx interface sends a statement, and the
 // concrete transaction calls the sender. A caller in another package sends a claims read through the
-// Tx interface, exactly the shape the real inventory walks (store.CheckpointMergeRead), so this test
+// Tx interface, the shape a typed claims read takes once a daemon caller opens one (no production
+// caller opens a typed pg.Tx at this head), so this test
 // catches a walk change that hides a typed send.
 const pgLikePackage = `package pg
 
