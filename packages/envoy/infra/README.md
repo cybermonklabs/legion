@@ -3520,7 +3520,7 @@ What each component does with an input you leave out:
 | `region` | The region of the `aws` provider you pass, read through it. |
 | `serverArgs` (NATS) | `["--jetstream", "--store_dir", "/data", "--port", "4222", "--http_port", "8222"]`: JetStream on the store the component mounts at `/data`, and the ports the task maps. |
 | `listenHost`, `natsReplicas` (listener) | `0.0.0.0`, so the target group and in-VPC callers reach the listener, and `1`, the one server `aws:NatsService` runs. |
-| `alarmTopicArn` (listener) | `<N>-alarms`, an SNS topic with no subscription: subscribe to it (the `alarmTopicArn` output's topic) to receive the alarms. |
+| `alarmTopicArn` (listener) | `<N>-alarms`, an SNS topic with no subscription, encrypted under `<N>-alarms-key` (see [Safe defaults](#safe-defaults)): subscribe to it (the `alarmTopicArn` output's topic) to receive the alarms. |
 | `apiTokenSecretArn` + `apiTokenSecretVersionId` (listener) | `<N>-api-token`: a 64-character random token (letters and digits, `<N>-api-token-value`) in a secret the component makes, its version `<N>-api-token-version`; the `apiTokenSecretArn` output names it. Both or neither. |
 | `targetGroupArn` (listener) | Required while `webhooks` lists one: a webhook needs your public way in. With `webhooks: []` the service registers in no load balancer. A target group takes tasks only in its own VPC, so `targetGroupArn` needs your `subnetIds` in that VPC. |
 | `natsServiceArn` (listener) | The listener's service is ordered after nothing. |
@@ -3529,10 +3529,16 @@ What each component does with an input you leave out:
 
 Dispatch verifies certificates on RDS instance and cluster endpoints, protects the managed master
 secret, and disables ECS Exec. The Envoy services disable ECS Exec and restrict ingress on a named
-network. To retain the previous settings, set `databaseTls: "require"`,
+network. A component that makes its alarm topic encrypts it under a key it makes. Dispatch and the
+secrets broker run their database clients by digest and, on a tailnet, alarm when their service
+runs no task. To retain the previous settings, set `databaseTls: "require"`,
 `databaseMasterSecretProtection: "none"` on a database Dispatch makes, and `ecsExec: true` on each
-service. For a made task group in a named network, set `ingressFromVpcCidr: true` to retain the
-VPC CIDR rule. Do not pass `databaseMasterSecretProtection` with `existingDatabaseServer`.
+service; `alarmTopicEncryption: "none"` on each component that makes its alarm topic;
+`databaseClientImage: "postgres:16.11-alpine"` on Dispatch and `"postgres:17.11-alpine"` on the
+broker; and `runningTaskAlarm: false` on Dispatch and the broker. For a made task group in a named
+network, set `ingressFromVpcCidr: true` to retain the VPC CIDR rule. Do not pass
+`databaseMasterSecretProtection` with `existingDatabaseServer`, or `alarmTopicEncryption` with
+`alarmTopicArn`.
 
 Choose the master-secret protection mode before the first apply of this version. AWS does not permit
 changing the key of an existing RDS-managed master secret in place. For a cluster whose managed
@@ -3569,11 +3575,49 @@ changes the password and its readers; the component does not perform it. Review 
 before changing a running database.
 
 ECS Exec session logging requires task-role log permissions and the `script` and `cat` commands in
-the container; the NATS image may not contain them. Disabling Exec triggers a rollout of existing
-tasks. With Exec off, every later non-tag update of the service starts a new deployment. NATS, and
-Dispatch on a tailnet, stop the old task before starting the new one, so for them this causes a
-short outage. Enabling Exec later applies to tasks started after that apply; the component does
-not configure session logging.
+the container; the NATS image may not contain them, and the component does not configure session
+logging. ECS Exec is a setting of the service and reaches only tasks started after it changes, so
+with Exec off each service's main container carries the Docker label `envoy-infra.ecs-exec=off`:
+a change of `ecsExec` changes the task definition, and ECS rolls the tasks once, each new task
+starting under the new setting. A later update that leaves the task definition alone starts no
+deployment. Every stack with Exec off rolls once at its first apply of this version, which adds
+the label, as does every later change of `ecsExec`. NATS, and Dispatch on a tailnet, stop the old
+task before starting the new one, so each such roll is a short outage for them.
+
+Dispatch's database bootstrap and restore run `postgres:16.11-alpine`, and the broker's bootstrap
+`postgres:17.11-alpine`, by the digest each component's nightly dump already runs. ECS resolves a
+tag to a digest only for a service, so a task run once by a tag runs whatever the tag names when it
+starts. `databaseClientImage` takes another image for the bootstrap and the restore, a tag
+included; the dumps keep their digests. At the first apply of this version each bootstrap runs once
+more, since its task definition is new, and the restore's task definition takes a new revision; no
+service restarts. The restore installs `aws-cli` with `apk add` when it runs, which a digest does
+not pin. Bump a digest as you bump the dump's.
+
+A component that makes its alarm topic (`aws:WebhookListener`, `aws:Dispatch` and
+`aws:SecretsBroker` without `alarmTopicArn`) encrypts it under `<N>-alarms-key`, a key it makes, at
+$1 a month plus up to $2 a month as rotations accrue. CloudWatch cannot publish to a topic under the
+AWS-managed `alias/aws/sns` key, so the key's policy lets `cloudwatch.amazonaws.com` generate data
+keys and decrypt for alarms of the same account (`aws:SourceAccount`, and `aws:SourceArn`
+`arn:aws:cloudwatch:<region>:<account>:alarm:*`), and denies every other request that carries a
+principal ARN, but the administrators', every use and change of the key: only an administrator
+can publish to the topic by hand, as a test `aws sns publish` does. The administrators are
+Dispatch's `secretAdministrators` with its `secretDeployers`, or the broker's `administrators`;
+with neither set, and always on the listener, the identity that applies, with the same caution as
+for the master key above for a stack applied from more than one identity. Dispatch and the broker
+protect the key under `deletionProtection` and keep it on removal unless `disposable`. The listener,
+which has neither input, protects the key and keeps it on removal: before destroying a listener
+stack, `pulumi state unprotect` the key, and schedule its deletion by hand afterwards. An existing
+topic is updated in place and keeps its subscriptions; a message is encrypted only when it is sent
+after the change. `alarmTopicEncryption: "none"` keeps the unencrypted topic.
+
+On a tailnet, Dispatch (with `startService`) and the broker register `<N>-no-running-task`, since
+nothing else watches their one task: the service's `AWS/ECS` `CPUUtilization` sample count, which
+ECS reports each minute a task of the service runs and not at all while none does, below one for
+three one-minute periods in a row, missing data counted as breaching, paging and clearing on the
+alarm topic. A deployment stops the one task before it starts the next, about two minutes in which
+ECS still reported the service's CPU every minute in the sandbox, so the alarm stays OK through one.
+The metric is free and the alarm costs $0.10 a month. Behind a load balancer `no-healthy-targets`
+watches the task instead; NATS makes no alarm topic and has no such alarm.
 
 For a listener on the NATS service's network, give `clients` the groups of the listener's callers,
 including the load balancer's group when it has one, or name their CIDRs in `ingressCidrBlocks`.
@@ -3722,7 +3766,8 @@ are registered only when the input they stand in for is unset:
 | `<N>-execution-role`, `<N>-execution-role-policy-0` | `aws:iam/role:Role`, `aws:iam/rolePolicyAttachment:RolePolicyAttachment` | Without `executionRoleArn`: the role and `AmazonECSTaskExecutionRolePolicy`. |
 | `<N>-execution-github-webhook-read`, `<N>-execution-slack-signing-read` | `aws:iam/rolePolicy:RolePolicy` | On the role the component makes: `secretsmanager:GetSecretValue` on each listed webhook's secret. A role you name must already read them. |
 | `<N>-task-role`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, with ECS Exec's channel permissions only when `ecsExec` is true. The listener calls no AWS API. |
-| `<N>-alarms` | `aws:sns/topic:Topic` | Without `alarmTopicArn`: the topic the alarms page and clear on, with no subscription. |
+| `<N>-alarms` | `aws:sns/topic:Topic` | Without `alarmTopicArn`: the topic the alarms page and clear on, with no subscription, encrypted under `<N>-alarms-key` unless `alarmTopicEncryption` is `none`. |
+| `<N>-alarms-key` | `aws:kms/key:Key` | Without `alarmTopicArn` and with `alarmTopicEncryption` `key` (the default): the topic's key, rotated yearly, protected and kept on removal, administered by the identity that applies; see [Safe defaults](#safe-defaults). |
 | `<N>-log-group` | `aws:cloudwatch/logGroup:LogGroup` | `logGroupName`, kept `logRetentionDays` days. |
 | `cloudMapServiceLogicalName` | `aws:servicediscovery/service:Service` | `cloudMapServiceName` in the namespace: an `A` record, TTL 10 s, `MULTIVALUE`. |
 | `<N>-execution-api-token-read` | `aws:iam/rolePolicy:RolePolicy` | On the execution role (`executionRoleName`, or the role the component makes): `secretsmanager:GetSecretValue` on the API token's secret. |
@@ -3823,6 +3868,7 @@ it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it mad
 | `senderMessagesPerMinute` | unset | `ENVOY_SENDER_MESSAGES_PER_MINUTE`, from 1 to 60000: how many messages one agent session may send through the listener in a minute. Unset, there is no limit. See [The listener's sender limit](#the-listeners-sender-limit). |
 | `senderMessageBurst` | unset | `ENVOY_SENDER_MESSAGE_BURST`, at least 1 and only with `senderMessagesPerMinute`: how many of those messages one session may send at once. Unset, it equals the rate. |
 | `alarmTopicArn` | `<N>-alarms` | The SNS topic the alarms page and clear on. |
+| `alarmTopicEncryption` | `key` | Without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](#safe-defaults). |
 | `baseTags`, `metricNamespace` | `{}`, `Envoy/<N>` | As for `aws:NatsService`. |
 | `natsServiceArn` | unset | The NATS service's ARN. The component only orders its ECS service after it, so the listener rolls out after NATS, which by then holds the key the listener presents: pass the `NatsService`'s `serviceArn` output, not a literal. Unset, nothing orders the two. |
 | `adopt` | `false` | See [Moving an existing deployment onto them](#moving-an-existing-deployment-onto-them). |
@@ -3862,7 +3908,8 @@ the input:
   a control character; a `listenHost` of whitespace alone; a `natsReplicas` below 1 or above 5; a
   `webhooks` that lists one without `targetGroupArn`; a `vpcId` without `subnetIds`, and a
   `securityGroupId` or `targetGroupArn` without `subnetIds`; one of the token's two inputs, of `executionRoleArn` and
-  `executionRoleName`, or of the namespace's two without the other; then the role settings below; a
+  `executionRoleName`, or of the namespace's two without the other; an `alarmTopicEncryption`
+  other than `key` or `none`, or one beside `alarmTopicArn`; then the role settings below; a
   `baseTags` holding `service`.
 - Either, of the role settings: `permissionsBoundaryArn`, `iamPath` or `namePrefix` given while both
   roles are named, so no role would take it; an `iamPath` that does not start and end with `/` or
@@ -3991,11 +4038,12 @@ component. A role's permissions boundary and path need no transform: `permission
 A component reads through the `aws` provider you pass, at every preview and update, only what an
 unset input needs: the provider's region (`aws:index/getRegion`, no AWS call) without `region`;
 the Availability Zones (`ec2:DescribeAvailabilityZones`) when it makes its network; a named VPC's
-CIDR (`ec2:DescribeVpcs`) when it makes a security group in it; and, for the listener given
+CIDR (`ec2:DescribeVpcs`) when it makes a security group in it; for the listener given
 `subnetIds` without `vpcId`, the first subnet's VPC (`ec2:DescribeSubnets`), which its `vpcId`
-output needs, so that listener reads it on every preview. A read-only preview role must be allowed
-these calls. A subnet that another resource's output gives, unknown at a preview, leaves the VPC
-unknown rather than failing.
+output needs, so that listener reads it on every preview; and, for the listener making an encrypted
+alarm topic, the identity that applies (`sts:GetCallerIdentity`), which its key's policy names. A
+read-only preview role must be allowed these calls. A subnet that another resource's output gives,
+unknown at a preview, leaves the VPC unknown rather than failing.
 
 ### Moving an existing deployment onto them
 
@@ -4232,7 +4280,8 @@ and `listenerUrl: "http://example-hooks.example-namespace.internal.example:9020"
 database, four buckets (uploaded files, retained web assets, restore dumps, nightly backups), a
 pre-deploy census that must pass before the service moves to a new image, the nightly backup with
 its schedule and absence alarm, the operator-run restore and files backfill, and alarms on its log
-lines and targets. It needs an `aws`, a `command` and a `random` provider in its `providers` option.
+lines, its targets and, on a tailnet, a service with no task. It needs an `aws`, a `command` and a
+`random` provider in its `providers` option.
 
 Unlike the Envoy components, it runs commands on the machine that runs Pulumi: the asset copy, the
 database bootstrap, the census and the first backup each start an ECS task and wait for it, the
@@ -4251,11 +4300,12 @@ runs on: a VPC with private subnets and a NAT gateway (as the Envoy components d
 group may reach any address, an ECS cluster,
 an Aurora PostgreSQL Serverless v2 database `<prefix><N>-db` (storage encrypted, private subnets
 only, an RDS-managed master secret, 7 days of backups, a final snapshot on delete), its IAM roles,
-an agent token and a cookie signing key in secrets of its own, and an SNS alarm topic. The bootstrap
-task then makes Dispatch's database and login inside the server, whichever server it is. S3 bucket
-names are unique across the whole partition, so with no `namePrefix` each bucket's name ends in
-`-<account id>-<region>` (`dispatch-files-000000000000-us-west-2`); with a `namePrefix` the names are
-exactly `<namePrefix><N>-<part>`.
+an agent token and a cookie signing key in secrets of its own, and an SNS alarm topic encrypted
+under a key of its own. The bootstrap task then makes Dispatch's database and login inside the
+server, whichever server it is. S3 bucket names are unique across the whole partition, so with no
+`namePrefix` each bucket's name ends in `-<account id>-<region>`
+(`dispatch-files-000000000000-us-west-2`); with a `namePrefix` the names are exactly
+`<namePrefix><N>-<part>`.
 
 The bootstrap signs in as the master and sends the login's password in its `CREATE ROLE` and
 `ALTER ROLE`, so it never connects in plain text, which psql's own default, `sslmode=prefer`, falls
@@ -4293,7 +4343,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `backupBucketName` | `<namePrefix><N>-pg-backups`, with `-<account id>-<region>` when `namePrefix` is unset | the backup bucket; its key's alias is `alias/<this>` |
 | `metricNamespace`, `backupMetricNamespace` | `Dispatch/<N>`, `Dispatch/<N>-backup` | CloudWatch namespaces |
 | `environment` | `<namePrefix><N>` | the backup metric's `Environment` dimension |
-| `deletionProtection` | `true` | protects the database credentials, the files and backup buckets, the backup key and alias, and the database and master-secret key it makes |
+| `deletionProtection` | `true` | protects the database credentials, the files and backup buckets, the backup key and alias, the alarm topic's key, and the database and master-secret key it makes |
 | `disposable` | `false` | zero secret recovery windows, buckets a destroy empties, no final snapshot |
 | `permissionsBoundaryArn` | none | the boundary of every role but the backup schedule's |
 | `scheduleRoleBoundary` | `true` | the backup schedule role takes a boundary the component makes, allowing only RunTask of the backup task and PassRole of its two roles; `false`: `permissionsBoundaryArn` |
@@ -4308,6 +4358,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `databaseMinCapacity`, `databaseMaxCapacity` | `0.5`, `4` | the Aurora cluster's ACUs |
 | `databaseTls` | `verify` | Verify RDS instance and cluster endpoints; `require` keeps encrypted, unverified connections. Other hosts use `require`. |
 | `databaseMasterSecretProtection` | `key-and-policy` | For a made database: create a key and restrict the managed secret to the bootstrap execution role. `policy` keeps the existing key and adds the policy; `none` makes neither. Refused with `existingDatabaseServer`. See [Safe defaults](#safe-defaults). |
+| `databaseClientImage` | `postgres:16.11-alpine` by the digest the dump runs | the PostgreSQL client the database bootstrap and the restore run; a tag is taken too, and `postgres:16.11-alpine` keeps the image earlier versions ran. See [Safe defaults](#safe-defaults). |
 | `listener` | one of the two | `{listenerArn, loadBalancerArnSuffix, loadBalancerDnsName, loadBalancerSecurityGroupId, rulePriority, hostname}`: an internal load balancer listener Dispatch answers on |
 | `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName` |
 | `privateDns` | none | `{namespaceId, serviceLogicalName?}`: registers the listener's hostname in your Cloud Map namespace |
@@ -4317,6 +4368,8 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `signInClientSecretArn` | a secret holding the client's secret | with `signIn` only |
 | `broker` | none | `{url, namespace, serviceAccount, audience, eksClusterName, eksClusterEndpoint, eksClusterCaData}`: adds the broker-caller container and its staleness alarm |
 | `alarmTopicArn` | `<N>-alarms` | the topic every alarm pages and clears on |
+| `alarmTopicEncryption` | `key` | without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, administered by `secretAdministrators` and `secretDeployers` (the applying identity when neither is set), protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](#safe-defaults). |
+| `runningTaskAlarm` | `true` | on a tailnet with `startService`, `<N>-no-running-task` pages when the service runs no task for three minutes; `false` keeps the earlier alarms. See [Safe defaults](#safe-defaults). |
 | `backupSchedule` | `cron(0 0 * * ? *)` | the nightly dump's schedule |
 | `backupScheduleBoundaryDescription` | a Legion sentence | the backup schedule boundary policy's description; IAM replaces the policy when it changes |
 | `taskSecurityGroupDescription` | `The Fargate tasks of Dispatch <namePrefix><N>` | the task security group's description; EC2 replaces the group when it changes |
@@ -4373,10 +4426,11 @@ hyphens starting with a letter or digit, or that is repeated, `database` or `htt
 HTTPS egress is `<N>-task-egress-https`), or a peer with no group or port; a database name,
 user or master user that is not a PostgreSQL identifier; a `databaseUser` that is the server's
 master login (`masterUsername`, or `dispatch_admin` on the database the component makes), whose
-password the bootstrap would replace; `secretAdministrators` without `secretDeployers`; a capacity range Aurora does not take; a name too long for a
-target group or a role, or, with no `namePrefix`, a bucket name too long for 63 characters once its
-`-<account id>-<region>` suffix is added; and every input the Envoy components refuse for roles and
-tags, and any value holding an nkey seed.
+password the bootstrap would replace; `secretAdministrators` without `secretDeployers`; an
+`alarmTopicEncryption` other than `key` or `none`, or one beside `alarmTopicArn`; a capacity range
+Aurora does not take; a name too long for a target group or a role, or, with no `namePrefix`, a
+bucket name too long for 63 characters once its `-<account id>-<region>` suffix is added; and every
+input the Envoy components refuse for roles and tags, and any value holding an nkey seed.
 
 ### The login
 
@@ -4420,10 +4474,11 @@ on ECS Fargate: one task behind its own internal load balancer or on a tailnet, 
 PostgreSQL Serverless v2 store that only the broker's task reaches, the customer-managed key every
 agent secret is encrypted under, a second key and a bucket for the nightly dump, the one-shot
 bootstrap that makes the store's two login roles (signing in by IAM token alone), and alarms on its
-refusals, its 5xx answers, its targets, the store's capacity and a missing dump. Named `<N>`, each
-child is `<N>-<part>`; physical names are `<namePrefix><N>[-<part>]`. It needs an `aws` and a
-`command` provider. Given only `image` and `tailnet` it makes its own VPC, ECS cluster, store, keys,
-roles and alarm topic, with sign-in off and no Kubernetes callers.
+refusals, its 5xx answers, its targets, the store's capacity, a missing dump and, on a tailnet, a
+service with no task. Named `<N>`, each child is `<N>-<part>`; physical names are
+`<namePrefix><N>[-<part>]`. It needs an `aws` and a `command` provider. Given only `image` and
+`tailnet` it makes its own VPC, ECS cluster, store, keys, roles and alarm topic (encrypted under a
+key of its own), with sign-in off and no Kubernetes callers.
 
 The default bootstrap gives the dump's login, `agent_secrets_backup`, `SELECT` on what the broker
 keeps in `public` of `agent_secrets`, now and through default privileges later, and takes
@@ -4457,7 +4512,7 @@ this package can show.
 | `secretsPrefix` | `<namePrefix><N>/` | The Secrets Manager name prefix of the agent secrets the broker serves (`BROKER_SECRETS_PREFIX`). |
 | `environment` | `<namePrefix><N>` | Named in the key's description; the backup metric's `Environment` dimension. |
 | `metricNamespace`, `backupMetricNamespace` | `SecretsBroker/<N>`, `SecretsBroker/<N>-backup` | Where the refusal and dump-size metrics go. |
-| `deletionProtection`, `disposable` | `true`, `false` | Protection of the store, both keys and their aliases, and the backup bucket (`<namePrefix><N>-pg-backups`, with `-<account id>-<region>` when `namePrefix` is unset); `disposable` skips the store's final snapshot, lets a destroy empty the bucket, and gives the agent secrets' key a 7-day window instead of keeping it on removal. |
+| `deletionProtection`, `disposable` | `true`, `false` | Protection of the store, both keys and their aliases, the alarm topic's key, and the backup bucket (`<namePrefix><N>-pg-backups`, with `-<account id>-<region>` when `namePrefix` is unset); `disposable` skips the store's final snapshot, lets a destroy empty the bucket, and gives the agent secrets' key and the alarm topic's key a 7-day window instead of keeping them on removal. |
 | `permissionsBoundaryArn`, `scheduleRoleBoundary`, `retainRolesOnDelete` | none, `true`, `false` | The boundary of every role but the schedule's, which takes a boundary the component makes; `retainRolesOnDelete` keeps the broker's roles on removal, so nobody re-creates one under its name and is trusted as the broker. |
 | `administrators` | the identity applying the stack | `aws:PrincipalArn` patterns holding `kms:*` on both keys and the only ones who may change the backup bucket and the master secret. |
 | `metadataReaders`, `kmsMetadataReadsSid` | none, `MetadataReads` | Patterns that may describe both keys and nothing else, and that statement's id. |
@@ -4473,6 +4528,9 @@ this package can show.
 | `machineLoginUrl` | none | `BROKER_MACHINE_LOGIN_URL`. |
 | `signInClientId`, `signInClientSecretArn`, `signInDomain`, `signInIssuer` | sign-in off; Google | The OAuth client people approve requests through, all three or none. |
 | `backupSchedule` | `cron(30 0 * * ? *)` | |
+| `databaseClientImage` | `postgres:17.11-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap runs. A tag is taken too; `postgres:17.11-alpine` keeps the image earlier versions ran. See [Safe defaults](#safe-defaults). |
+| `alarmTopicEncryption` | `key` | Without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, which `administrators` administer, protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](#safe-defaults). |
+| `runningTaskAlarm` | `true` | On a tailnet, `<N>-no-running-task` pages when the service runs no task for three minutes; `false` keeps the earlier alarms. See [Safe defaults](#safe-defaults). |
 
 ### Outputs
 
@@ -4506,7 +4564,8 @@ beside `existingDatabase`, `backupScheduleBoundaryDescription` with `scheduleRol
 and `kmsMetadataReadsSid` without `metadataReaders`, each of which describes a piece the component
 would not make; a name too long for a target group, a load balancer or a role, or, with no
 `namePrefix`, for the dump bucket once its `-<account id>-<region>` suffix is added (24 characters
-fit); and every input the other AWS components refuse for roles, tags and seeds.
+fit); an `alarmTopicEncryption` other than `key` or `none`, or one beside `alarmTopicArn`; and every
+input the other AWS components refuse for roles, tags and seeds.
 
 ### Moving an existing deployment onto it
 

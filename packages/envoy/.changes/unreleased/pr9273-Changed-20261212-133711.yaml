@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The AWS components take four more safe defaults, each with an input that keeps the previous behavior. The database bootstrap and restore of aws:Dispatch, and the bootstrap of aws:SecretsBroker, run their PostgreSQL client by the digest the nightly dump already runs; set `databaseClientImage: "postgres:16.11-alpine"` on Dispatch or `"postgres:17.11-alpine"` on the broker to keep the tag. Each bootstrap runs once more at the first apply, and the restore's task definition takes a new revision; no service restarts.
+  An alarm topic that aws:WebhookListener, aws:Dispatch or aws:SecretsBroker makes is encrypted under `<N>-alarms-key`, a key the component makes ($1 a month, up to $3 with rotation), whose policy lets CloudWatch alarms of the account publish and lets only the key's administrators publish by hand. Set `alarmTopicEncryption: "none"` to keep the topic unencrypted; it is refused beside `alarmTopicArn`. The listener's key is protected and kept on removal, administered by the identity that applies, and the listener now reads that identity with `sts:GetCallerIdentity`: unprotect the key before destroying a listener stack.
+  On a tailnet, aws:Dispatch and aws:SecretsBroker register `<N>-no-running-task`, which pages when the service runs no task for three minutes ($0.10 a month). Set `runningTaskAlarm: false` to keep the previous alarms.
+  With `ecsExec: false`, the services no longer force a new deployment at every update that is not tags-only. The main container carries the Docker label `envoy-infra.ecs-exec=off` instead, so a change of `ecsExec` rolls the tasks once. Every stack with Exec off rolls once at its first apply of this version, a short outage for NATS and for Dispatch on a tailnet.
+time: 2026-12-12T13:37:11Z
+custom:
+  Issue: pr9273
