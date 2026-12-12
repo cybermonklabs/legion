@@ -96,7 +96,10 @@ func TestTheWritesOfEachPathToTheSessionInterestAndKnownBuckets(t *testing.T) {
 // through whatever handle its caller chose. That holds for a head that is also handed to
 // kvchunk.Write: where its own function calls it with the session registry's handle as well, the
 // write of that call must be judged, as the bucket it writes or as a handle the walk cannot trace,
-// beside the known-session write of the Write call.
+// beside the known-session write of the Write call. And it holds for a head that only
+// kvchunk.Write calls but that sets its handle parameter to another handle before it writes:
+// that write goes through the handle the head set, so the walk must judge it as that handle's
+// bucket or refuse it, never read it as the Write call's own.
 //
 // check reports through t, so each plant runs in a process of its own, the test binary again
 // running only this test with writerPlantChildEnv naming the plant, as
@@ -116,7 +119,7 @@ func TestTheWriterInventoryRefusesAWriteThroughAHeadNoChunkWriteIsHanded(t *test
 		program.check(t, bucketWriterTerms)
 		return
 	}
-	for _, name := range []string{"direct", "head", "dual"} {
+	for _, name := range []string{"direct", "head", "dual", "reassigned"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			plant := writerPlants[name]
@@ -202,6 +205,31 @@ func plantHeadAlsoCalledDirectly(ctx context.Context, s *KnownSessions, r *Sessi
 		return err
 	}
 	_, err := head(ctx, sessions, nil)
+	return err
+}
+`,
+	},
+	"reassigned": {
+		file:     "zz_writer_plant_reassigned.go",
+		function: "plantHeadReassignsItsHandle",
+		judged:   []string{"envoy_sessions", "a parameter of a function literal"},
+		source: `package session
+
+import (
+	"context"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/kvchunk"
+)
+
+func plantHeadReassignsItsHandle(ctx context.Context, s *KnownSessions, r *SessionRegistry, key string) error {
+	known, _ := s.watcher.Handle()
+	head := func(ctx context.Context, kv bus.KeyValue, value []byte) (uint64, error) {
+		kv, _ = r.watcher.Handle()
+		return kv.PutWithin(ctx, key, value)
+	}
+	_, err := kvchunk.Write(ctx, known, key, nil, nil, kvchunk.Layout{}, head, time.Now, nil, "plant", nil)
 	return err
 }
 `,
