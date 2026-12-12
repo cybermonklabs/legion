@@ -87,6 +87,16 @@ func (c *fakeClock) Now() time.Time {
 	return c.now
 }
 
+// setNow moves the clock forward to at without firing unrelated machine timers. Hand-fired
+// registration timers use this so the client's limiter sees the timer's elapsed wait.
+func (c *fakeClock) setNow(at time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if at.After(c.now) {
+		c.now = at
+	}
+}
+
 func (c *fakeClock) AfterFunc(d time.Duration, f func()) Cancel {
 	c.mu.Lock()
 	defer c.mu.Unlock()
