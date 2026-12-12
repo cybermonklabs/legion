@@ -2172,7 +2172,7 @@ test("pa composed over pha on the second line of a code block leaves both charac
 for (const [name, seed, kept] of [
   ["in a paragraph", "Bravo", []],
   ["in a list item's later paragraph", "- First\n\n  Bravo", [["paragraph", "First"]]],
-] as const) {
+] satisfies [string, string, string[][]][]) {
   test(`a lone inserted line break after a code fence ${name} runs no input rule, while Enter does`, async () => {
     for (const enter of [false, true]) {
       await withMarksEditor(seed, ({ press, view }) => {

@@ -1,4 +1,9 @@
-import type { MarkType, Node as ProseMirrorNode, Slice } from "@milkdown/kit/prose/model";
+import type {
+  MarkType,
+  Node as ProseMirrorNode,
+  ResolvedPos,
+  Slice,
+} from "@milkdown/kit/prose/model";
 import {
   type EditorState,
   Plugin,
@@ -92,6 +97,16 @@ function typedRange(
   return { by: input.by, from, to };
 }
 
+/** Whether the range from `$from` to `to` in its parent holds only text, with no non-text leaf. */
+function holdsOnlyText($from: ResolvedPos, to: number): boolean {
+  let text = true;
+  $from.parent.nodesBetween($from.parentOffset, to - $from.start(), (node) => {
+    if (!node.isText) text = false;
+    return false;
+  });
+  return text;
+}
+
 /**
  * The full text of a one-line `insertText` over a selection inside one text block, where the
  * browser's read leaves it after `transactions`. A DOM diff may keep letters shared with the
@@ -116,12 +131,7 @@ function selectedInputRange(
     newState.doc.textBetween(from, to) !== input.text
   )
     return null;
-  let text = true;
-  $from.parent.nodesBetween($from.parentOffset, to - $from.start(), (node) => {
-    if (!node.isText) text = false;
-    return false;
-  });
-  return text ? { by: input.by, from, to } : null;
+  return holdsOnlyText($from, to) ? { by: input.by, from, to } : null;
 }
 
 /**
@@ -198,12 +208,7 @@ function composedRange(
   const from = $from.pos;
   const to = from + over.text.length;
   if (to > $from.end() || newState.doc.textBetween(from, to) !== over.text) return null;
-  let text = true;
-  $from.parent.nodesBetween($from.parentOffset, to - $from.start(), (node) => {
-    if (!node.isText) text = false;
-    return false;
-  });
-  return text ? { by: over.by, from, to } : null;
+  return holdsOnlyText($from, to) ? { by: over.by, from, to } : null;
 }
 
 /** The key of `authoredTrackerPlugin`, which an editor holds only where it records authorship. */
