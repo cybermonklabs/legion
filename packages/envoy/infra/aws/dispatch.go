@@ -124,7 +124,8 @@ type DispatchArgs struct {
 	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
 	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
 	// RunningTaskAlarm (unset: true) registers <N>-no-running-task on a tailnet, where nothing else
-	// watches Dispatch's one task: it pages when the service runs no task for three minutes. False
+	// watches Dispatch's one task: it pages when the service has run no task for at least three
+	// minutes (about ten in the sandbox, as CloudWatch waits for late data). False
 	// keeps the alarms earlier versions registered. Behind a listener no-healthy-targets watches it.
 	RunningTaskAlarm *bool  `pulumi:"runningTaskAlarm,optional"`
 	BackupSchedule   string `pulumi:"backupSchedule,optional"` // unset: cron(0 0 * * ? *)

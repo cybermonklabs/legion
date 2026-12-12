@@ -9,9 +9,11 @@ import (
 
 // runningTaskAlarmMinutes is the no-running-task alarm's window, in one-minute periods, each of
 // which must breach. A tailnet deployment stops the service's one task before it starts the next:
-// in the sandbox the new task started 98 to 103 s after the old one began to stop, and ECS still
-// reported the service's CPU in every minute of it. Three minutes stays OK through a deployment and
-// pages a service that runs no task for three minutes.
+// in the sandbox the new task started 97 to 103 s after the old one began to stop, and ECS still
+// reported the service's CPU in every minute of it, since it reports a task until the task has
+// stopped. Three minutes stays OK through a deployment. CloudWatch waits for late data before it
+// counts the latest minutes as missing, so with no task at all the sandbox's alarm went to ALARM
+// about ten minutes after the last sample.
 const runningTaskAlarmMinutes = 3
 
 // noRunningTaskAlarm is the arguments of a one-task service's no-running-task alarm, named name: the
@@ -41,7 +43,7 @@ func clusterNameOf(arn string) string {
 // runningTaskAlarmDescription is the alarm's description for what, the service's one task, whose
 // logs are in logGroup.
 func runningTaskAlarmDescription(what, logGroup string) string {
-	return what + " ran no task for 3 minutes in a row: ECS reports the service's CPU each minute a task of it runs, and reported none (missing data counts as breaching). " +
+	return what + " has run no task for at least 3 minutes: ECS reports the service's CPU each minute a task of it runs, and reported none (missing data counts as breaching). " +
 		"A deployment stops the one task before it starts the next, which takes about 2 minutes, so this alarm waits that out. " +
 		"Read the service events and the stopped task's stoppedReason, then " + logGroup + "."
 }

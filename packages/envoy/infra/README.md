@@ -3616,9 +3616,12 @@ nothing else watches their one task: the service's `AWS/ECS` `CPUUtilization` sa
 ECS reports each minute a task of the service runs and not at all while none does, below one for
 three one-minute periods in a row, missing data counted as breaching, paging and clearing on the
 alarm topic. A deployment stops the one task before it starts the next, about two minutes in which
-ECS still reported the service's CPU every minute in the sandbox, so the alarm stays OK through one.
-The metric is free and the alarm costs $0.10 a month. Behind a load balancer `no-healthy-targets`
-watches the task instead; NATS makes no alarm topic and has no such alarm.
+ECS still reported the service's CPU every minute in the sandbox (it reports a task until the task
+has stopped), so the alarm stays OK through one. CloudWatch waits for late data before it counts the
+latest minutes as missing: with no task at all, the sandbox's alarm went to ALARM about ten minutes
+after the last sample, and back to OK once a task ran again. The metric is free and the alarm costs
+$0.10 a month. Behind a load balancer `no-healthy-targets` watches the task instead; NATS makes no
+alarm topic and has no such alarm.
 
 For a listener on the NATS service's network, give `clients` the groups of the listener's callers,
 including the load balancer's group when it has one, or name their CIDRs in `ingressCidrBlocks`.
@@ -4370,7 +4373,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `broker` | none | `{url, namespace, serviceAccount, audience, eksClusterName, eksClusterEndpoint, eksClusterCaData}`: adds the broker-caller container and its staleness alarm |
 | `alarmTopicArn` | `<N>-alarms` | the topic every alarm pages and clears on |
 | `alarmTopicEncryption` | `key` | without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, administered by `secretAdministrators` and `secretDeployers` (the applying identity when neither is set), protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](#safe-defaults). |
-| `runningTaskAlarm` | `true` | on a tailnet with `startService`, `<N>-no-running-task` pages when the service runs no task for three minutes; `false` keeps the earlier alarms. See [Safe defaults](#safe-defaults). |
+| `runningTaskAlarm` | `true` | on a tailnet with `startService`, `<N>-no-running-task` pages when the service has run no task for at least three minutes; `false` keeps the earlier alarms. See [Safe defaults](#safe-defaults). |
 | `backupSchedule` | `cron(0 0 * * ? *)` | the nightly dump's schedule |
 | `backupScheduleBoundaryDescription` | a Legion sentence | the backup schedule boundary policy's description; IAM replaces the policy when it changes |
 | `taskSecurityGroupDescription` | `The Fargate tasks of Dispatch <namePrefix><N>` | the task security group's description; EC2 replaces the group when it changes |
@@ -4531,7 +4534,7 @@ this package can show.
 | `backupSchedule` | `cron(30 0 * * ? *)` | |
 | `databaseClientImage` | `postgres:17.11-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap runs. A tag is taken too; `postgres:17.11-alpine` keeps the image earlier versions ran. See [Safe defaults](#safe-defaults). |
 | `alarmTopicEncryption` | `key` | Without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`, which `administrators` administer, protected under `deletionProtection` and kept on removal unless `disposable`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](#safe-defaults). |
-| `runningTaskAlarm` | `true` | On a tailnet, `<N>-no-running-task` pages when the service runs no task for three minutes; `false` keeps the earlier alarms. See [Safe defaults](#safe-defaults). |
+| `runningTaskAlarm` | `true` | On a tailnet, `<N>-no-running-task` pages when the service has run no task for at least three minutes; `false` keeps the earlier alarms. See [Safe defaults](#safe-defaults). |
 
 ### Outputs
 
