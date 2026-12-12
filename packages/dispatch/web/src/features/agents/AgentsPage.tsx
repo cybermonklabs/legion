@@ -108,7 +108,7 @@ import {
   useAgentFilters,
 } from "./agent-search";
 import { tallyBySession } from "./ask-tally";
-import { deliveryAttempts } from "./attempts";
+import { deliveryAttempts, replyRetry } from "./attempts";
 import { BroadcastComposer } from "./BroadcastComposer";
 import { BroadcastSends, useBroadcastQueue } from "./BroadcastSends";
 import { compositionDelivery, useBroadcastComposition } from "./broadcast-composition";
@@ -210,14 +210,8 @@ function AgentExchangeReply({
           ? undefined
           : {
               answeredBy: answer?.author,
-              attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent)),
-              retry: {
-                canAside: capabilities?.includes("aside") !== false,
-                canBtw: capabilities?.includes("btw") !== false,
-                canSteer: capabilities?.includes("steer") !== false,
-                onRetry: retry.mutate,
-                retrying: retry.isPending,
-              },
+              attempts: deliveryAttempts(reply.deliveries ?? [], rowTarget(agent), reply.target),
+              retry: replyRetry(capabilities, retry),
               targetName: rowTarget(agent),
             }
       }
@@ -295,7 +289,11 @@ function AgentTargetedMessage({
       canBtw={capabilitiesForTarget(read.message.target, liveAgents)?.includes("btw") !== false}
       canSteer={capabilitiesForTarget(read.message.target, liveAgents)?.includes("steer") !== false}
       deleted={postDeletion(read.message)}
-      deliveries={deliveryAttempts(read.message.deliveries ?? [], rowTarget(agent))}
+      deliveries={deliveryAttempts(
+        read.message.deliveries ?? [],
+        rowTarget(agent),
+        read.message.target
+      )}
       header={null}
       onReply={() => onReply(agentReplyTo(agent, read, read.message))}
       onRetry={retry.mutate}

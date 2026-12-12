@@ -175,16 +175,18 @@ func (f *answersFixture) follow(t *testing.T, method, askID, session string) {
 	}
 }
 
-// credit writes a version of the fixture issue's spec as session through the document edit route,
-// so the issue's primary document credits session (artifact_versions.authors): a person's comment
-// on the issue, while it has no route and no claim, then reaches session on its own topic (the
-// outbox's addPrimaryDocumentAuthors).
-func (f *answersFixture) credit(t *testing.T, session string) {
+// credit writes a version of the fixture issue's spec as actor, a session's actor body
+// (answersActor, or claimActorBody to stamp the session's title), through the document edit route,
+// so the issue's primary document credits that session (artifact_versions.authors): a person's
+// comment on the issue, while it has no route and no claim, then reaches the session on its own
+// topic (the outbox's addPrimaryDocumentAuthors).
+func (f *answersFixture) credit(t *testing.T, actor map[string]any) {
 	t.Helper()
+	session := actor["id"].(string)
 	response := sessionRequest(t, f.handler, http.MethodPost, "/api/v1/issues/"+f.issue+"/artifacts/spec/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A line " + session + " wrote."}},
 		"summary": session + "'s line",
-		"actor":   answersActor(session),
+		"actor":   actor,
 	})
 	if response.Code != http.StatusOK {
 		t.Fatalf("%s writes a version of %s's spec: status=%d body=%s", session, f.issue, response.Code, response.Body.String())
@@ -1866,7 +1868,7 @@ func normalizeAskReplyFixture(encoded []byte) []byte {
 func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	t.Parallel()
 	f := newAnswersFixture(t)
-	f.credit(t, askSessionB)
+	f.credit(t, answersActor(askSessionB))
 	const question = "Which database backs the queue?"
 	askID := f.ask(t, askSessionA, question)
 	f.follow(t, http.MethodPut, askID, askSessionC)
@@ -1949,7 +1951,7 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 	// A gets a reason of its own, a version of the spec, and the third reply reaches it by that
 	// credit. A wrote the ask, so the copy still names it first, and its list reads the reply as
 	// one on its own ask.
-	f.credit(t, askSessionA)
+	f.credit(t, answersActor(askSessionA))
 	third := f.comment(t, map[string]any{"body": "Four connections will do.", "ask_id": askID}, "alice")
 	f.publishOutboxThrough(t, published)
 	if reached := f.destinations(t, "comment.created", third); !slices.Contains(reached, topicOf(askSessionA)) {
