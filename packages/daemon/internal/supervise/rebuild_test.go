@@ -355,6 +355,7 @@ var rebuildFields = map[string]string{
 	"reviewRaising":          built,
 	"reviewRaisedFor":        built,
 	"reviewRefused":          built,
+	"staleTaskRaising":       built,
 	"refusedEarlierRelease":  built,
 	"outstanding":            built,
 	"answeredBusy":           built,

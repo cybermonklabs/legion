@@ -515,6 +515,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if err != nil {
 		return err
 	}
+	// The moment this process began, before the store opens: every turn this process sees start
+	// is dated after it, and a turn a restored claim carries was dated by the process before
+	// (plan.started).
+	plan.started = plan.clock.Now()
 	logLeakCheck(log, cfg.LeakCheck)
 	if cfg.Runtime.Name == "kubernetes" {
 		logPlugins(log, plan.plugins, plan.pluginsSource)
@@ -1863,7 +1867,14 @@ type plan struct {
 	// kubernetes, whose probe reports it, and for a replaced runtime.
 	modelFallback func(ctx context.Context) string
 	clock         supervise.Clock
-	orphanSweep   time.Duration
+	// started is the moment this daemon process began, on clock, which run takes before it opens
+	// the store. The stale-plugin lane reads it (supervise.Deps.Started,
+	// supervise.RelaunchesWithoutATask): a stale claim in a turn that began before it is relaunched
+	// at that turn's end, and one in a turn that began after it, with no confirmed task, waits for
+	// its next task. The zero time, in a supervision a test builds without run, holds no turn's
+	// start before it.
+	started     time.Time
+	orphanSweep time.Duration
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.
 	controllerRetry time.Duration
 	// stopBudget is how long the stop waits for the daemon's own work once it begins (stopBudget).
@@ -2950,6 +2961,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		PluginContract:     api.DaemonAPIVersion(),
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall:    func(c supervise.Claim) bool { return noPluginInstall(cfg, c) },
+		Started:            p.started,
 	}
 	if pauses != nil {
 		sup.deps.Paused, sup.deps.PauseStopped, sup.deps.WakeLetOut, sup.deps.WakeQueued =
@@ -3414,62 +3426,41 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 	}
 }
 
-// refreshStalePlugins posts StalePlugin to every live claim whose recorded plugin contract is not
-// this daemon's — an earlier daemon's, or none at all, at the first boot on this release, or one a
-// prior relaunch attempt the tree lifecycle or the store refused left stale (launch returns such a
-// refusal before the claim's state, locator, or contract change). Trigger says which pass is
-// posting: "boot", once over the restored claims before any of them is relaunched
-// (relaunchUnfinished runs after this); "sweep", at every orphan sweep's own cadence, over the
-// claims it already reads each tick, so a relaunch the boot pass could not complete is retried
-// without waiting for the next restart. refreshPlugin's own re-check makes a re-post for a claim a
-// prior attempt already moved on — relaunched, or registered current — a no-op. A claim still
-// launching is left to its own registration, which decides the comparison the moment it arrives,
-// so only the four states whose process has registered are read.
+// refreshStalePlugins posts StalePlugin to each live claim whose recorded plugin contract is not
+// this daemon's (staleForTheLane) and which the lane relaunches without a task
+// (supervise.RelaunchesWithoutATask): the project controller, and a claim in a turn that began
+// before this daemon process started (plan.started) or carries a confirmed task, whose machine
+// holds the relaunch for that turn's end. No idle or ready claim is posted: each moves to the
+// current plugin when the daemon next hands it a task, which relaunches it and reaches the new
+// process behind the relaunch's record (supervise's sendPending, StaleTask). A turn a message or
+// a catch-up starts after the start is not posted either, so it runs on the old plugin. Trigger
+// says which pass is posting: "boot", once over the restored claims before any of them is
+// relaunched (relaunchUnfinished runs after this); "sweep", at every orphan sweep's own cadence,
+// so a relaunch a refusal left undone is retried without waiting for the next restart.
+// refreshPlugin's own re-check makes a re-post for a claim a prior attempt already moved on a
+// no-op, and decides a claim whose turn ended before the post reached it as that turn's end
+// would have.
 //
-// A claim whose launch installs no plugin is never posted, whatever contract it records and
-// round or no round (noPluginInstall). A relaunch is the lane's whole act, and for such a claim
-// the relaunch cannot work: a Claude Code role's plugin under Kubernetes is the worker image's
-// own claude-envoy, which no install reaches, so the launch keeps the pod the claim already runs
-// in, the process comes back on that same plugin, registers the same contract again, and the next
-// registration is the second relaunch in a row — which staleRegistration would charge, until the
-// launch budget fails the claim. The contract decides nothing: a claim at this release's own
-// contract is as unreachable by an install as one below it, and the next bump would walk exactly
-// that claim to failed. Nothing here can move such a worker's plugin; a new image can, which the
-// pod its issue gets after its idle release carries: a pod on an older image opens no update round
-// and keeps working. So it is left running, and where a round over its pod
-// does open, for drift that breaks the pod, it is asked that round like any other worker, on its
-// role's own Envoy topic (supervision.openPodUpdate). staleRegistration
-// accepts such a registration and charges it nothing, for the same reason
-// (supervise.Deps.NoPluginInstall).
-//
-// A claim in a pod round is passed over and a claim in a plugin round is not. That term is the
-// lane's own rather than this pass's: staleForTheLane holds it and says what each kind of round
-// reads as and why, because the count of what the lane has left must name the claims this pass
-// posts and no others (claimsToRefresh).
+// A claim whose launch installs no plugin is never posted, whatever contract it records
+// (noPluginInstall, staleForTheLane): a Claude Code role's plugin under Kubernetes is the worker
+// image's own claude-envoy, which no install reaches, so a relaunch would bring the same plugin
+// back and the next registration would be charged as the second stale one in a row. A new image
+// moves that plugin, which the pod its issue gets after its idle release carries; until then the
+// claim is served on the contract it speaks. Which update rounds pass a claim over is
+// staleForTheLane's too: a pod round does, a plugin round an earlier daemon left does not.
 //
 // A daemon that cannot relaunch onto a plugin (PluginRelaunchable false: Kubernetes with no
-// plugin pair known) posts nothing; it logs one Error line per stale claim at boot only — a sweep's
-// finding would only repeat a line the boot already wrote, since nothing relaunchable has changed
-// in between.
+// plugin pair known) posts nothing; it logs one Error line per stale claim at boot only, idle
+// claims included, since a sweep's finding would only repeat a line the boot already wrote.
 //
 // A claim whose machine already holds a waiting wake is passed over, read from the views the
-// machines last published (parkedWakes). The machine decides such a claim nothing —
-// refreshPlugin returns over a claim that already holds a wake of any kind — and its wake is a
-// launch of that same claim, which brings its process up on this daemon's plugin by itself.
+// machines last published (parkedWakes): refreshPlugin decides such a claim nothing, and its wake
+// is a launch of that same claim, which brings its process up on this daemon's plugin by itself.
 //
-// A claim in a turn is posted like any other: its machine holds the relaunch for the turn's end
-// (holdStaleRelaunch), and the relaunch that end runs takes its wake as any relaunch does, paced
-// where a rate is set (supervise's refreshPlugin, afterTurn). The project controller's claim is
-// posted mid-turn as well, since its turn is never waited out, and its relaunch is exempt from
-// the pacing (supervise's reserveWake, claim.IsController).
-//
-// Every term of the lane is read of each claim as its machine last published it
-// (supervise.Machine.Published), not as claims holds it: claims says which claims to walk. A
-// sweep reads them before its orphan reconciliation, which under Kubernetes lists every Sandbox,
-// so by the time this pass walks them a claim can have been suspended, failed or retired, had its
-// relaunch start, started a turn, or registered this daemon's contract. The published claim is
-// the one the machine decides the post against unless a decision lands in between, and the
-// machine decides the post as the claim stands when the post reaches it (refreshPlugin).
+// Every term is read of each claim as its machine last published it (supervise.Machine.Published),
+// not as claims holds it: claims says which claims to walk. A sweep reads them before its orphan
+// reconciliation, so by the time this pass walks them a claim can have been suspended, had its
+// relaunch start, started or ended a turn, or registered this daemon's contract.
 func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger string) {
 	noInstall := func(c supervise.Claim) bool { return noPluginInstall(s.cfg, c) }
 	parked := s.parkedWakes()
@@ -3487,7 +3478,7 @@ func (s *supervision) refreshStalePlugins(claims []supervise.Claim, trigger stri
 			}
 			continue
 		}
-		if parked[c.Token] {
+		if parked[c.Token] || !supervise.RelaunchesWithoutATask(c, s.plan.started) {
 			continue
 		}
 		s.supervisor.post(c.Token, supervise.StalePlugin{Claim: c.Token, Trigger: trigger})

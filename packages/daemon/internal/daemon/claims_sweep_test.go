@@ -21,9 +21,11 @@ import (
 // and retried while the sweep's reconciliation runs is refreshed by that same sweep, as main's
 // read of every claim made it: the retired claim's entry is in the list, and the plugin refresh
 // judges the token by its machine as it stands when it runs (refreshStalePlugins), now registered
-// on a stale contract, and posts its StalePlugin, which relaunches it. A refresh handed the live
-// claims alone posts nothing for it. The list's read is one read of the project's live claims,
-// which returns no row of the fixture's retired history, poisoned.
+// on a stale contract, and posts its StalePlugin, which relaunches it. The claim is the project
+// controller's, which the lane relaunches where it finds it (supervise.RelaunchesWithoutATask): an
+// idle worker would wait for its next task. A refresh handed the live claims alone posts nothing
+// for it. The list's read is one read of the project's live claims, which returns no row of the
+// fixture's retired history, poisoned.
 func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -37,9 +39,9 @@ func TestAClaimRetriedDuringTheSweepIsRefreshedInThatSweep(t *testing.T) {
 	sup, rt := newPluginSupervisor(t, api.DaemonAPIVersion(), false)
 	trace := &claimsTrace{}
 	sup.store = tracedStore(t, pool.Config().ConnString(), trace)
-	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-	retired := supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer,
-		Generation: 1, State: supervise.StateRetired, Session: "ses-208", SessionFile: "/sessions/208.jsonl", PluginContract: 1}
+	token := claim.ControllerToken("legion")
+	retired := supervise.Claim{Token: token, Project: "legion", Role: claim.RoleController,
+		Generation: 1, State: supervise.StateRetired, Session: "ses-controller", SessionFile: "/sessions/controller.jsonl", PluginContract: 1}
 	if err := sup.store.PutClaim(ctx, retired); err != nil {
 		t.Fatalf("store the retired claim: %v", err)
 	}

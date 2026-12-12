@@ -1344,24 +1344,24 @@ func TestAnOperatorsCloseOfATreeTakesTheWakesOfItsRootAndItsWorker(t *testing.T)
 // today: the gate leaves such a claim exactly as it stands — idle, with its process recorded — so
 // the process runs until the wake's turn, when the relaunch stops it and starts the next one. No
 // sweep takes it for an orphan meanwhile: the claim still records it, so every reconciliation the
-// sweep runs knows it. The wave here is the stale-plugin lane's own: one relaunch for each stale
-// claim, raised by no request at all, and each of them waits under the kind that lane alone
-// parks (supervise.WakePluginRefresh), which is how a reader of the state body tells a fleet's
-// refresh from the launches that start a tree's work.
+// sweep runs knows it. The wave here is one relaunch for each idle claim whose process the
+// runtime reports at a stale address (supervise's repoint), raised by no request at all. A boot
+// on a new plugin contract raises no such wave of idle claims: each moves to the current plugin
+// with its next task.
 //
 // The wave is one rate's worth of claims rather than the file's forty, which is enough to read
 // every relaunch at a turn of its own.
 //
 // The negative control is the pacing reverted, the rate at 0: every one of the processes is
 // then stopped and replaced inside one tick of the test clock
-// (TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick).
+// (TestWithNoPacingTheRepointWaveReplacesEveryProcessInOneTick).
 func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
 	tokens := waveClaimsOf(t, cfg, claim.RoleImplementer, testWakeRate, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
-		// Idle rather than working: a worker in a turn has its relaunch held for that turn's end
-		// (holdStaleRelaunch), which is a wait of its own and not the pacing's.
+		c := liveClaim(i, token, api.DaemonAPIVersion())
+		// Idle rather than working: a worker in a turn has the relaunch of a stale address held
+		// for that turn's end, which is a wait of its own and not the pacing's.
 		c.State = supervise.StateIdle
 		return c
 	})
@@ -1370,6 +1370,7 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 	origin := clock.Now()
 
 	d := startWaveDaemon(t, cfg, clock, rt, logged, func(o *overrides) { o.orphanSweep = 100 * time.Millisecond })
+	reportStaleAddresses(t, d, rt, clock, tokens)
 
 	waiting := awaitWave(t, d, rt, tokens)
 	running := map[claim.Token]runtime.Locator{}
@@ -1432,8 +1433,8 @@ func TestARelaunchKeepsTheRunningProcessUntilItsTurnAndNoSweepReapsIt(t *testing
 	// The spread is read off the relaunches as they ran: the state's estimates draw no jitter for
 	// the places behind the head (advanceToLaunch).
 	moments := launchMoments(rt.launches())
-	assertSpread(t, "the stale-plugin relaunch wave", moments, origin)
-	assertWakeLines(t, logged, "plugin-refresh", moments)
+	assertSpread(t, "the repoint relaunch wave", moments, origin)
+	assertWakeLines(t, logged, "launch", moments)
 }
 
 // resumedPrevious is the incarnation the claim's latest resume replaced: the process the relaunch
@@ -1454,15 +1455,28 @@ func resumedPrevious(t *testing.T, rt *waveRuntime, token claim.Token) runtime.L
 	return runtime.Locator{}
 }
 
-// The negative control of the stale-plugin relaunch case: the pacing reverted, the rate at 0, and
-// every one of the forty running processes is stopped and replaced inside one tick of the test
-// clock.
-func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testing.T) {
+// reportStaleAddresses has the runtime report each of tokens' processes at a stale address, as
+// the runtime reports a process whose address a launch now is no longer handed, which relaunches
+// each idle claim through the wake pacing (supervise's repoint).
+func reportStaleAddresses(t *testing.T, d *daemon, rt *waveRuntime, clock *waveClock, tokens []claim.Token) {
+	t.Helper()
+	for _, token := range tokens {
+		c := d.claim(token)
+		if c.Locator == nil {
+			t.Fatalf("%s records no process to report at a stale address", token)
+		}
+		rt.fake().Emit(runtime.Observation{Locator: *c.Locator, Kind: runtime.StaleAddress, At: clock.Now()})
+	}
+}
+
+// The negative control of the repoint wave case: the pacing reverted, the rate at 0, and every
+// one of the forty running processes is stopped and replaced inside one tick of the test clock.
+func TestWithNoPacingTheRepointWaveReplacesEveryProcessInOneTick(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
 	cfg.WorkerWakesPerMinute = 0
 	tokens := waveClaims(t, cfg, claim.RoleImplementer, func(i int, token claim.Token) supervise.Claim {
-		c := liveClaim(i, token, supervise.PodUpdateContract-1)
+		c := liveClaim(i, token, api.DaemonAPIVersion())
 		c.State = supervise.StateIdle
 		return c
 	})
@@ -1470,9 +1484,10 @@ func TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick(t *testin
 	rt := newWaveRuntime(clock)
 	origin := clock.Now()
 
-	startWaveDaemon(t, cfg, clock, rt, logged, nil)
+	d := startWaveDaemon(t, cfg, clock, rt, logged, nil)
+	reportStaleAddresses(t, d, rt, clock, tokens)
 
-	testwait.Eventually(t, "every relaunch of the unpaced stale-plugin wave", func() bool {
+	testwait.Eventually(t, "every relaunch of the unpaced repoint wave", func() bool {
 		return len(rt.launches()) == len(tokens)
 	})
 	for _, launch := range rt.launches() {

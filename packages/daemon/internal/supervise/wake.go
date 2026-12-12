@@ -45,8 +45,8 @@ import (
 // (dispatch://INFRA-2712 R4). That is why no decision about starting a process reads a kind: one
 // that means "this wake starts a process" asks StartsProcess, which both answer. A kind is written
 // into the view a reader of every claim takes and into the lines the machine writes of a wake
-// (WakeWaiting, wakeRan), and the read of it that decides something is the refresh lane's own:
-// the lane's wake re-reads its claim before it relaunches it (runWake, refreshOverturned). The
+// (WakeWaiting, wakeRan), and no decision reads one: a stale-plugin relaunch's wake re-reads its
+// claim before it relaunches it by the relaunch it carries (runWake, refreshOverturned). The
 // third is the outbox's own — a catch-up waits on its durable row rather than in a machine, and
 // no machine parks one.
 //
@@ -61,10 +61,11 @@ type WakeKind string
 const (
 	// WakeLaunch is a role process this package starts: the launch a spawn, a resume, a retry or
 	// a relaunch raises, which lets the claim's previous process go at its turn (launchNow,
-	// wakeNow). Every launch carries it but one, the relaunch the stale-plugin refresh lane
-	// raises (WakePluginRefresh). The relaunch a stale registration raises keeps this kind: that
-	// is one claim's own launch, answering the registration in front of it, rather than the
-	// lane's work through a whole fleet (staleRegistration, relaunchStale).
+	// wakeNow). Every launch carries it but one, the turn-end and controller relaunch of the
+	// stale-plugin lane (WakePluginRefresh). The relaunch a stale registration raises keeps this
+	// kind, and so does the one a task raises for a claim whose plugin is stale: each is one
+	// claim's own launch, answering the registration or the task in front of it, rather than the
+	// lane's work through a whole fleet (staleRegistration, relaunchForStaleTask, relaunchStale).
 	WakeLaunch WakeKind = "launch"
 	// WakePluginRefresh is the relaunch the stale-plugin refresh lane raises: a process found
 	// speaking a plugin contract this daemon does not, replaced onto this daemon's plugin at one
@@ -292,9 +293,10 @@ type wake struct {
 // disarms the previous TimerWake and gives up the first place (placeTimer).
 // The replaced wake's work is the same launch the new one makes, and the intent of a stale-plugin
 // relaunch it carried goes with it unwritten, so nothing of the first relaunch is left to put
-// right (wake.pluginMark). Neither stale-plugin relaunch raises such a second launch at all:
-// refreshPlugin returns over a claim that already holds a wake of any kind, and staleRegistration
-// over one whose launch waits. A paced request reaches here twice over a parked claim for no
+// right (wake.pluginMark). No stale-plugin relaunch raises such a second launch at all:
+// refreshPlugin returns over a claim that already holds a wake of any kind, and a task's relaunch
+// and staleRegistration over one whose launch waits (relaunchForStaleTask). A paced request
+// reaches here twice over a parked claim for no
 // other reason, since the table answers a second start of a claim at launching without launching
 // anything.
 //
@@ -680,15 +682,14 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // whatever relaunch last did run, and the next registration of this same process is read against
 // that one (staleRegistration).
 //
-// The refresh lane's own wake reads its claim once more before either step, which is the only
-// order in which the claim still holds what those two steps would spend: a claim that is no
-// longer stale, or that has started a turn since, is relaunched by this wake not at all
-// (refreshOverturned, dispatch://INFRA-2712 R2). Such a claim keeps its turn and the task that
-// turn is working, and is left watched exactly as the lifecycle refusal below leaves one
-// (watchAgain), its probe left to the sweep's next observation. The wake is spent and the
-// relaunch is owed again, which
-// the sweep's own stale-plugin pass raises for a claim that is still stale when it next reads
-// it.
+// A wake that carries a stale-plugin relaunch (wake.pluginMark: the turn-end relaunch, a task's or
+// a registration's) reads its claim once more before either step, which is the only order in
+// which the claim still holds what those two steps would spend: a claim that is no longer stale,
+// or that has started a turn since, is relaunched by this wake not at all (refreshOverturned).
+// Such a claim keeps its turn and the task that turn is working, and is left watched exactly as
+// the lifecycle refusal below leaves one (watchAgain), its probe left to the sweep's next
+// observation. The wake is spent. A claim still stale moves to the current plugin at its next
+// task, or, where a task is pending, when that turn ends (sendPending, StaleTask).
 //
 // The difference between the two steps is what the store is reached for: only a delivery a turn
 // has confirmed is taken back (interrupted), a turn is confirmed in a ready or idle claim
@@ -700,8 +701,8 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // disarms that bound where it sets ConfirmedAt (confirmCarrying); and the probe interval an
 // uncertain answer may have armed is one the sweep's next observation arms again (observe, judge).
 // What such a claim is left without is the relaunch this wake held, which is what the lifecycle
-// refusal leaves owing too: the next report of the process, or the sweep's own stale-plugin
-// pass, raises one again.
+// refusal leaves owing too: the next report of the process raises one again, and for a stale
+// plugin the claim's next task or the pass's next post (sendPending, refreshStalePlugins).
 //
 // This turn is where a launch the gate parked over a running process lets that process go, so it
 // is where what the process ended is recorded: the launch carries the cause the decision that
@@ -723,9 +724,9 @@ func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error 
 	if !paced {
 		let = m.spendKeptPlace()
 	}
-	if waiting.kind == WakePluginRefresh && m.refreshOverturned() {
-		m.log.Info("supervise: the fact this claim's plugin refresh was raised for is gone; its relaunch is left to the next stale-plugin pass",
-			"state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
+	if waiting.pluginMark != nil && m.refreshOverturned() {
+		m.log.Info("supervise: this stale-plugin relaunch is dropped, since its claim speaks this daemon's contract or is in a turn; a claim in a turn keeps it, and moves to the current plugin at its next task, or when that turn ends with a task pending",
+			"kind", waiting.kind, "state", m.claim.State, "pluginContract", m.claim.PluginContract, "daemonApiVersion", m.deps.PluginContract)
 		m.watchAgain()
 		if m.spendStart() {
 			return m.persistSpentStart(ctx)

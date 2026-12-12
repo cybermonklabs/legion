@@ -366,6 +366,84 @@ func TestARestartLogsEachHeldCatchUpItRestoresAndItsWakeLineNamesTheRow(t *testi
 	}
 }
 
+// At a boot on a new plugin contract an idle session on an older plugin is relaunched by nothing
+// until the daemon hands it a task, and that task relaunches it: the relaunch's spawn spec installs
+// the daemon's plugin pair (specs.stalePluginInstall), the new process registers on the daemon's
+// contract, and its first prompt holds the relaunch's record and the task together. The session's
+// process says no hello to the booted daemon: the relaunch replaces that process, so the task
+// raises it with no connection to it. Driven on the pause rig, whose daemon runs under `runtime:
+// kubernetes`, where a launch of a claim on another contract installs the pair its configuration
+// names; the rig's controller launch takes no turn of the pacing, so the task's relaunch takes the
+// burst and runs where it is raised.
+func TestATaskRelaunchesAnIdleStaleSessionWithTheRecordAndTheTaskInOnePrompt(t *testing.T) {
+	t.Parallel()
+	r := newPauseDaemonRig(t, func(cfg *config.Config) {
+		cfg.Runtime.Kubernetes.Plugins = &config.PluginsConfig{PiLegion: "9.7.0", PiEnvoy: "9.6.1"}
+	})
+	issue := r.issue(1)
+	idle := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
+	idle.PluginContract = 0
+	r.seed(r.root(issue, phase.Implementing), idle)
+	const relaunched = "supervise: the process speaks another plugin contract; relaunching it onto the current plugin"
+
+	r.boot()
+
+	// The boot's pass has run by the time the daemon serves, and posted the idle session nothing.
+	if lines := r.linesOf(relaunched, idle.Token); len(lines) != 0 {
+		t.Fatalf("the boot relaunched the idle session (%v), want it left on its plugin until its next task", lines)
+	}
+	if launched := r.rt.launchesOf(idle.Token); len(launched) != 0 {
+		t.Fatalf("the boot launched the idle session %+v, want nothing", launched)
+	}
+
+	const task = "review the pull request"
+	r.deliver(idle.Token, task)
+
+	testwait.Eventually(t, "the task's relaunch of the idle session", func() bool {
+		return len(r.rt.launchesOf(idle.Token)) == 1
+	})
+	if lines := r.linesOf(relaunched, idle.Token); len(lines) != 1 || lines[0]["trigger"] != "task" {
+		t.Fatalf("the relaunch lines of the session are %v, want the one its task raised", lines)
+	}
+	launch := lastLaunch(t, r.rt.Runtime, idle.Token)
+	if want := (runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion()}); launch.Plugins == nil || *launch.Plugins != want {
+		t.Fatalf("the relaunch's spawn spec installs %+v, want the daemon's pair %+v", launch.Plugins, want)
+	}
+	sh := r.dialShim(launch.BootToken)
+	r.awaitState(idle.Token, supervise.StateShimConnected, "the relaunched process's shim said hello")
+	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
+		BootToken: launch.BootToken, SessionID: idle.Session, OmpSessionFile: idle.SessionFile, AgentID: "agent",
+		PluginContract: api.DaemonAPIVersion(),
+	}, false)
+	if status != http.StatusOK {
+		t.Fatalf("the relaunched process's registration on the daemon's contract = %d; body %s", status, body)
+	}
+	var registered claim.RegisterResponse
+	if err := json.Unmarshal(body, &registered); err != nil {
+		t.Fatalf("decode the registration %s: %v", body, err)
+	}
+	if status, body := r.d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
+		ClaimToken: idle.Token, SessionID: idle.Session, Secret: registered.Secret, Generation: launch.Generation,
+	}, false); status != http.StatusNoContent {
+		t.Fatalf("the relaunched process's ready = %d; body %s", status, body)
+	}
+
+	prompt := sh.prompt()
+	c := r.claim(idle.Token)
+	if c.PluginContract != api.DaemonAPIVersion() {
+		t.Fatalf("the relaunched claim records contract %d, want the daemon's %d", c.PluginContract, api.DaemonAPIVersion())
+	}
+	// The record in front of a task ends with what to do about that task, so it is not the
+	// sentence of the record alone (supervise.RelaunchSentence), which the machine's own table
+	// test compares whole; here the prompt is that record's one paragraph, opening with the same
+	// cause, and the task behind it.
+	front, behind := strings.CutSuffix(prompt.Message, "\n\n"+task)
+	because, _, _ := strings.Cut(supervise.RelaunchSentence(c.EndedWork), ". ")
+	if !behind || strings.Contains(front, "\n\n") || !strings.HasPrefix(front, because) {
+		t.Fatalf("the new process's first prompt is %q, want the relaunch's record, which opens %q, and the task %q together", prompt.Message, because, task)
+	}
+}
+
 // holdPod is the issue's pod standing, as a launch of a role of it leaves it.
 func (r *pauseRuntime) holdPod(issue string) {
 	r.mu.Lock()

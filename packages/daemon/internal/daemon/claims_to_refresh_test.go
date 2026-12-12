@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
+	"sync"
 	"testing"
 	"time"
 
@@ -201,5 +202,93 @@ func TestTheStateCountsWhatADegradedDaemonCannotRefresh(t *testing.T) {
 	}
 	if c := d.claim(token); c.Generation != 1 || c.State != string(supervise.StateReady) {
 		t.Fatalf("the stale claim = %+v, want untouched: the count is of claims the lane has left, not of relaunches made", c)
+	}
+}
+
+// The stale-plugin pass posts StalePlugin only to a stale claim the lane relaunches without a
+// task (supervise.RelaunchesWithoutATask): the controller the daemon manages, idle or working, and
+// a claim in a turn that began before this daemon process started or that carries a confirmed
+// task. No idle claim is posted, whatever its turn times show, and neither is a turn begun after
+// the start with no confirmed task, a compaction, which the store holds working with its turn
+// closed, or a claim no longer stale. Each row restores one claim on a bare supervisor, runs the
+// pass over it, and reads what reached the claim's machine.
+func TestThePassPostsTheControllerAndAStaleClaimInATurnThatBeganBeforeTheStartOrCarriesAConfirmedTask(t *testing.T) {
+	t.Parallel()
+	started := time.Now()
+	before, after := started.Add(-time.Hour), started.Add(time.Minute)
+	project, _ := claim.ProjectToken("legion")
+	worker, _ := claim.NewToken(project, "LEGION-1", claim.RoleImplementer)
+	controller := claim.ControllerToken(project)
+	stale := func(token claim.Token, role claim.Role, issue string, state supervise.ClaimState) supervise.Claim {
+		return supervise.Claim{
+			Token: token, Project: project, Tree: issue, Issue: issue, Role: role, Generation: 1, State: state,
+			Session: "ses_" + string(role), SessionFile: "/sessions/" + string(role) + ".jsonl", Locator: pluginTestLocator(token),
+		}
+	}
+	inTurn := func(c supervise.Claim, start time.Time) supervise.Claim {
+		c.LastTurnStart = start
+		return c
+	}
+	confirmed := func(c supervise.Claim) supervise.Claim {
+		c.Pending = &supervise.Delivery{ID: "outbox:1", Task: "implement the plan", QueuedAt: after, DeliveredAt: after, ConfirmedAt: after}
+		return c
+	}
+	for _, row := range []struct {
+		name   string
+		claim  supervise.Claim
+		posted bool
+	}{
+		{name: "an idle stale claim", claim: stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateIdle)},
+		{name: "a working claim in a turn begun before the start", posted: true,
+			claim: inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateWorking), before)},
+		{name: "a working claim in a turn begun after the start, with no confirmed task",
+			claim: inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateWorking), after)},
+		{name: "a working claim carrying a confirmed pending delivery", posted: true,
+			claim: confirmed(inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateWorking), after))},
+		{name: "an idle claim whose times still show a turn begun before the start",
+			claim: inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateIdle), before)},
+		{name: "a compaction, stored working with its turn closed", claim: func() supervise.Claim {
+			c := inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateWorking), before)
+			c.LastTurnEnd = before.Add(time.Minute)
+			return c
+		}()},
+		{name: "the controller, idle", posted: true, claim: stale(controller, claim.RoleController, "", supervise.StateIdle)},
+		{name: "the controller, working", posted: true,
+			claim: inTurn(stale(controller, claim.RoleController, "", supervise.StateWorking), after)},
+		{name: "a claim no longer stale", claim: func() supervise.Claim {
+			c := confirmed(inTurn(stale(worker, claim.RoleImplementer, "LEGION-1", supervise.StateWorking), before))
+			c.PluginContract = api.DaemonAPIVersion()
+			return c
+		}()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			sup, _ := newPluginSupervisor(t, api.DaemonAPIVersion(), true)
+			var mu sync.Mutex
+			var posts []supervise.StalePlugin
+			sup.beforeDecision = func(_ claim.Token, ev supervise.Event) {
+				if post, ok := ev.(supervise.StalePlugin); ok {
+					mu.Lock()
+					posts = append(posts, post)
+					mu.Unlock()
+				}
+			}
+			if _, err := sup.restore(context.Background(), []supervise.Claim{row.claim}); err != nil {
+				t.Fatalf("restore: %v", err)
+			}
+			s := &supervision{log: quietLogger(), supervisor: sup, claims: []supervise.Claim{row.claim},
+				plan: plan{pluginRelaunchable: true, started: started}}
+
+			s.refreshStalePlugins(s.claims, "sweep")
+
+			handled := make(chan struct{})
+			sup.drained(row.claim.Token, handled)
+			testwait.ReceiveWithin(t, 30*time.Second, "the claim's machine to take every event the pass posted", "a decision has not ended", handled)
+			mu.Lock()
+			defer mu.Unlock()
+			if got := len(posts) == 1; got != row.posted || len(posts) > 1 {
+				t.Fatalf("the pass posted %+v, want a post: %t", posts, row.posted)
+			}
+		})
 	}
 }

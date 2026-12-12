@@ -35,9 +35,9 @@ const (
 	// the wave drains read its claims again many times over in the test's own time.
 	refreshWaveSweep = 500 * time.Millisecond
 	// refreshWaveRounds bounds the rounds the case below drives, a round being every wake one
-	// reading of the pacing holds, run to its turn: the boot posts the whole wave at once, so a
-	// round or two drains it, and the bound keeps a wave that never drains from running to the
-	// test binary's deadline.
+	// reading of the pacing holds, run to its turn: the turns the boot held relaunches for end
+	// together, so a round or two drains the wave, and the bound keeps a wave that never drains
+	// from running to the test binary's deadline.
 	refreshWaveRounds = 25
 )
 
@@ -271,25 +271,30 @@ func assertMinutesHoldTheRate(t *testing.T, what string, moments []time.Time) {
 // The lane's relaunches and the roots' own launches draw on one limiter, and no 60-second window
 // of the run holds more paced wakes than the rate plus the burst, counted from the
 // `supervise: wake ran` lines the daemon writes and recorded as the number of lines read. The
-// wave is three rates' worth of stale claims beside four roots. The rate-0 half of this — a
-// daemon with no pacing refreshing every stale claim in one tick — is
-// TestWithNoPacingTheStaleRelaunchWaveReplacesEveryProcessInOneTick.
+// wave is three rates' worth of stale claims beside four roots. Each stale claim is in a turn
+// that began before the boot, so the boot's pass holds its relaunch for that turn's end
+// (supervise's holdStaleRelaunch), and the test ends every turn at once (waveTurn): that is the
+// lane's wave at a release, since an idle stale claim is relaunched only by its next task. The
+// rate-0 half of a relaunch wave, every process replaced in one tick, is
+// TestWithNoPacingTheRepointWaveReplacesEveryProcessInOneTick.
 //
 // The drive takes whatever the pacing holds, of whatever lane, and advances to its turns until
 // every claim of the wave has been relaunched: a lane taken out of the pacing would run its
 // wakes where they were raised, which is exactly what the windows then count.
 //
 // The negative control is the lane's relaunch marked exempt from the pacing (supervise's
-// reserveWake): the refreshes then all run in the instant the pass posts them and the first
-// window holds the whole wave.
+// reserveWake): the refreshes then all run in the instant the turns end and the first window
+// holds the whole wave.
 func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.T) {
 	t.Parallel()
 	cfg := waveConfig(t)
 	paceStale := 3 * testWakeRate
 	const paceRoots = 4
+	bootToken := func(token claim.Token) string { return "the-turn-of-" + string(token) }
 	stale := waveClaimsFrom(t, cfg, claim.RoleImplementer, 1, paceStale, func(i int, token claim.Token) supervise.Claim {
 		c := liveClaim(i, token, supervise.PodUpdateContract-1)
-		c.State = supervise.StateIdle
+		c.LastTurnStart = time.Now().Add(-time.Hour)
+		c.BootTokenHash = supervise.HashBootToken(bootToken(token))
 		return c
 	})
 	roots := waveClaimsFrom(t, cfg, claim.RoleArchitect, paceStale+1, paceRoots,
@@ -303,6 +308,11 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 		o.pluginRelaunchable = &relaunchable
 	})
 
+	address := waveStreamAddress(t, logged)
+	turns := make([]*waveTurn, 0, len(stale))
+	for _, token := range stale {
+		turns = append(turns, dialWaveTurn(t, address, bootToken(token), token))
+	}
 	wave := append(append([]claim.Token{}, stale...), roots...)
 	launched := func() int {
 		done := 0
@@ -332,6 +342,9 @@ func TestNoMinuteOfAFleetsRefreshWaveHoldsMoreThanTheRateAndTheBurst(t *testing.
 		}
 		return true
 	})
+	for _, turn := range turns {
+		turn.endTurn()
+	}
 	for round := 1; round <= refreshWaveRounds && launched() < len(wave); round++ {
 		waiting := waitingWakes(t, d)
 		if len(waiting) == 0 {

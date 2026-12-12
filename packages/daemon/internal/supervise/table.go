@@ -263,18 +263,28 @@ type Timer struct {
 }
 
 // StalePlugin is a re-adopted claim found still speaking a plugin contract this daemon does not,
-// posted once at boot for every restored claim in that state (refreshStalePlugins in
-// internal/daemon), before any of them is relaunched, and again at every orphan sweep for a claim
-// still live whose contract still differs: the sweep is the one periodic pass that already reads
-// every claim, so a relaunch the tree lifecycle or the store refuses — which leaves the claim
-// live, its contract unchanged, and nothing else re-tried — rides that same pass rather than a
-// timer of its own; without the sweep's re-post the claim would stay stale for the rest of the
-// daemon's life. Trigger says which pass posted it — "boot" or "sweep" — for the log line the
-// relaunch writes; a claim still launching is left to its own registration, which decides the
-// comparison the moment it arrives.
+// posted by the daemon's pass at boot and again at every orphan sweep (refreshStalePlugins in
+// internal/daemon) for each such claim the lane relaunches without a task: the controller, and a
+// claim in a turn that began before this daemon process started or carries a confirmed task
+// (RelaunchesWithoutATask). The sweep is the one periodic pass that already reads every claim, so
+// a relaunch the tree lifecycle or the store refuses — which leaves the claim live, its contract
+// unchanged, and nothing else re-tried — rides that same pass rather than a timer of its own.
+// Trigger says which pass posted it — "boot" or "sweep" — for the log line the relaunch writes; a
+// claim still launching is left to its own registration, which decides the comparison the moment
+// it arrives.
 type StalePlugin struct {
 	Claim   claim.Token
 	Trigger string
+}
+
+// StaleTask is a task waiting for a ready or idle claim whose plugin is stale, which the machine
+// posts to itself (raiseStaleTaskRelaunch) where a send finds one (sendPending): the row relaunches
+// the claim onto the current plugin, and the new process's ready sends the task behind the
+// relaunch's record. Generation is the launch it was raised over, so a claim a launch has moved on
+// since is decided nothing (relaunchForStaleTask).
+type StaleTask struct {
+	Claim      claim.Token
+	Generation uint64
 }
 
 // RecordedDeath is a restored claim whose stored record says the end of the process it records is
@@ -1057,6 +1067,7 @@ func (PromptAcked) isEvent()          {}
 func (PromptRefused) isEvent()        {}
 func (Timer) isEvent()                {}
 func (StalePlugin) isEvent()          {}
+func (StaleTask) isEvent()            {}
 func (RecordedDeath) isEvent()        {}
 func (StallBackstop) isEvent()        {}
 func (ReviewHeadMoved) isEvent()      {}
@@ -1150,6 +1161,7 @@ const (
 	onCompactEnded eventKind = "compact_ended"
 
 	onStalePlugin   eventKind = "stale_plugin"
+	onStaleTask     eventKind = "stale_task"
 	onRecordedDeath eventKind = "recorded_death"
 	onStallBackstop eventKind = "stall_backstop"
 	onReviewHead    eventKind = "review_head_moved"
@@ -1197,6 +1209,8 @@ func kindOf(ev Event) eventKind {
 		return timerPrefix + eventKind(ev.Kind)
 	case StalePlugin:
 		return onStalePlugin
+	case StaleTask:
+		return onStaleTask
 	case RecordedDeath:
 		return onRecordedDeath
 	case StallBackstop:
@@ -1605,11 +1619,23 @@ func fillTable(t *builder) {
 		unready...)
 	t.ignore(onRestoredResultTimer, "the claim's process was let go, which disarmed the bound with every timer (letGo)", gone...)
 
-	// A re-adopted claim found still speaking another plugin contract, at boot or at a later sweep.
+	// A re-adopted claim found still speaking another plugin contract, at boot or at a later
+	// sweep, which the lane relaunches without a task (RelaunchesWithoutATask); or one whose turn
+	// ended after the pass posted it, which takes the relaunch that turn's end would have run.
 	t.row(onStalePlugin, "the process speaks another plugin contract: relaunch it onto the current one", refreshStalePlugin,
 		[]ClaimState{StateLaunching, StateFailed}, StateRegistered, StateReady, StateWorking, StateIdle)
 	t.ignore(onStalePlugin, "a claim still launching is left to its registration, which decides it the moment it arrives",
 		StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected, StateSuspended, StateFailed, StateRetired)
+
+	// A task waiting for a ready or idle claim whose plugin is stale (StaleTask, raised by
+	// sendPending): the claim is relaunched onto the current plugin, and the new process's ready
+	// sends the task. The launch can be refused or fail, so suspended and failed are among the
+	// destinations.
+	t.row(onStaleTask, "a task waits for a claim on another plugin contract: relaunch it onto the current one, whose ready sends the task", relaunchForStaleTask,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended}, prompted...)
+	t.ignore(onStaleTask, "the claim is in a turn; the end of that turn sends the task again, which raises the relaunch again", StateWorking)
+	t.ignore(onStaleTask, "a launch is under way or none is made, and the process it starts speaks this daemon's contract", unready...)
+	t.ignore(onStaleTask, noProcess, gone...)
 
 	// A restored claim whose stored record says its process's end is decided, at boot
 	// (RecordedDeath): the relaunch that end raised is raised again now, through the pacing.
@@ -2942,19 +2968,15 @@ func turnEnded(m *Machine, ctx context.Context, _ Event) error {
 // acknowledgement that says the prompt ran no turn (promptFailed, recordBusyTurn), and not a
 // result whose turn ended in a provider error (providerErrored). After a busy answer the claim is
 // recorded working, and the end of the turn it names comes here through turnEnded. After any
-// other, a stale-plugin relaunch held for the turn waits for its lane: the next sweep posts
-// StalePlugin for the claim, idle by then (refreshStalePlugin), except for a claim in a pod round,
-// which the lane leaves until that
-// round ends (staleForTheLane in internal/daemon). Meanwhile sendPending hands no task to a claim
-// whose calls this daemon refuses for its plugin (staleRefusesClaim), which is every claim such a
-// relaunch is held for unless it is in an update round; a claim in an update round is served on
-// its old contract (StaleRefusesCalls), so a task can reach its stale process.
+// other, a stale-plugin relaunch held for the turn stays held: the end of the claim's next turn
+// runs it, or its next task raises the claim's relaunch first (sendPending, StaleTask).
 //
 // The held relaunch runs here through refreshPlugin, which reads the claim again as the turn's
-// end left it, and takes its wake as any relaunch does, paced where a rate is set (reserveWake).
-// The claim here is never the controller's: m.staleRelaunch is written by holdStaleRelaunch
-// alone, and that is reached under StateWorking and no controller. The mark is not re-armed: it
-// waits for a turn, and this turn has ended.
+// end left it, idle or ready, and relaunches it: the turn-end relaunch of a claim whose turn the
+// lane waited out. It takes its wake as any relaunch does, paced where a rate is set
+// (reserveWake). The claim here is never the controller's: m.staleRelaunch is written by
+// holdStaleRelaunch alone, and that is reached under StateWorking and no controller. The mark is
+// not re-armed: it waits for a turn, and this turn has ended.
 //
 // A stale address held for the turn (holdRepoint) runs here too, before the send, as repoint over
 // the process it was observed of while the claim still records that process and no turn of it

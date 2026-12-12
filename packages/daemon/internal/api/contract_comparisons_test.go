@@ -189,6 +189,12 @@ var contractComparisonRows = []contractComparisonRow{
 		// A reviewer on a plugin other than this daemon's gets the launcher's supplementary read of
 		// the ordinary issue workspace when its own shim answers clean.
 		comparedIn("internal/runtime/sandbox/sandbox.go", "Runtime.WorkspaceWork", "held.PluginContract == r.contracts.Daemon"),
+	}, declares: []declarationSite{
+		// Which stale claims the lane relaunches without a task, and the pass that posts only
+		// those; refreshPlugin, its other reader, re-checks a working claim by it after its own
+		// comparison above.
+		{"internal/supervise/machine.go", "RelaunchesWithoutATask"},
+		{"internal/daemon/daemon.go", "supervision.refreshStalePlugins"},
 	}},
 	{row: "A current registration", compares: []comparisonSite{
 		comparedIn("internal/supervise/table.go", "register", "r.PluginContract == m.deps.PluginContract"),
