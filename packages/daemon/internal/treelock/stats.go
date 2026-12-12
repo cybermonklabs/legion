@@ -16,9 +16,10 @@ func UseSerial(enabled bool) { serial.Store(enabled) }
 // Serial is whether UseSerial set serial.
 func Serial() bool { return serial.Load() }
 
-// MinuteReading is one minute of the process's takes, for C3's minute line: the most shared holds
-// at once, the exclusive takes that waited at least a millisecond and the longest of those waits,
-// how long the oldest exclusive take still waiting has waited, and the fallbacks by reason.
+// MinuteReading is one minute of the process's takes, for C3's minute line: the most distinct
+// trees whose keys were held at once, the exclusive takes that waited at least a millisecond and the
+// longest of those waits, how long the oldest exclusive take still waiting has waited, and the
+// fallbacks by reason.
 type MinuteReading struct {
 	Minute                                   time.Time
 	Peak, ExclusiveWaits                     int
@@ -26,9 +27,13 @@ type MinuteReading struct {
 	Fallbacks                                map[Fallback]int
 }
 
+// statistics is what the minute line reads (Minute). trees counts, for each root, the
+// transactions that hold its key now, so len(trees) is the number of distinct trees whose facts
+// hold their keys at this instant, and peak the greatest such number since the last reading.
 var statistics struct {
 	sync.Mutex
-	active, peak     int
+	trees            map[string]int
+	peak             int
 	exclusiveWaits   int
 	exclusiveWaitMax time.Duration
 	nextWait         uint64
@@ -36,24 +41,33 @@ var statistics struct {
 	fallbacks        map[Fallback]int
 }
 
-func startFlight(kind Kind) {
-	if kind == KindExclusive {
+// startFlight counts roots as held by one more transaction. An exclusive hold names no root.
+func startFlight(kind Kind, roots []string) {
+	if kind == KindExclusive || len(roots) == 0 {
 		return
 	}
 	statistics.Lock()
-	statistics.active++
-	if statistics.active > statistics.peak {
-		statistics.peak = statistics.active
+	if statistics.trees == nil {
+		statistics.trees = make(map[string]int)
 	}
+	for _, root := range roots {
+		statistics.trees[root]++
+	}
+	statistics.peak = max(statistics.peak, len(statistics.trees))
 	statistics.Unlock()
 }
 
-func endFlight(kind Kind) {
-	if kind == KindExclusive {
+// endFlight counts roots as held by one fewer transaction.
+func endFlight(kind Kind, roots []string) {
+	if kind == KindExclusive || len(roots) == 0 {
 		return
 	}
 	statistics.Lock()
-	statistics.active--
+	for _, root := range roots {
+		if statistics.trees[root]--; statistics.trees[root] <= 0 {
+			delete(statistics.trees, root)
+		}
+	}
 	statistics.Unlock()
 }
 
@@ -97,7 +111,10 @@ func NoteFallback(what string, reason Fallback) {
 	slog.Warn("tree lock: retrying transaction", "operation", what, "reason", reason)
 }
 
-// Minute is the reading of the minute up to now, and resets the minute's counters (C3's line).
+// Minute is the reading of the minute that ends at now, and starts the next minute's: the peak of
+// distinct trees held, the exclusive takes that waited 1 ms or more and the longest of them, the
+// age of the oldest exclusive take still waiting, and the fallbacks. Waits are timed on the
+// process's monotonic clock, whatever clock now is read from.
 func Minute(now time.Time) MinuteReading {
 	statistics.Lock()
 	defer statistics.Unlock()
@@ -107,11 +124,11 @@ func Minute(now time.Time) MinuteReading {
 		Fallbacks: statistics.fallbacks,
 	}
 	for _, started := range statistics.waiting {
-		if elapsed := now.Sub(started); elapsed > reading.ExclusiveWaitingOldest {
+		if elapsed := time.Since(started); elapsed > reading.ExclusiveWaitingOldest {
 			reading.ExclusiveWaitingOldest = elapsed
 		}
 	}
-	statistics.peak = statistics.active
+	statistics.peak = len(statistics.trees)
 	statistics.exclusiveWaits = 0
 	statistics.exclusiveWaitMax = 0
 	statistics.fallbacks = nil

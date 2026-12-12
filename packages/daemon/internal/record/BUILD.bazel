@@ -1,8 +1,12 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The read fence's walk of the daemon module's source (fence_reads_test.go): claimwalk loads every
-# package of the module with go list, which runs as record_project_reads_test (below).
-_SOURCE_WALK = ["TestEveryProjectReadOfTreeStateRefusesUnderATreeScope"]
+# The walks of the daemon module's source: the read fence's (fence_reads_test.go) and the writers
+# of a pull request's base and state (base_state_writers_test.go). claimwalk loads every package of
+# the module with go list, which runs as record_project_reads_test (below).
+_SOURCE_WALK = [
+    "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope",
+    "TestOnlyTheOneWritePathMovesAPullRequestsBaseOrState",
+]
 
 go_library(
     name = "record",
@@ -106,6 +110,7 @@ go_test(
         "architect_wake_test.go",
         "assignments_test.go",
         "awaiting_test.go",
+        "base_state_writers_test.go",
         "branch_from_test.go",
         "branch_refusals_test.go",
         "branch_started_test.go",

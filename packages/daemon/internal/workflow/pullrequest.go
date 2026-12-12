@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -99,10 +100,56 @@ func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRe
 	if err := e.store.PutPullRequest(ctx, tx, pr); err != nil {
 		return err
 	}
+	if err := e.askMergeStateOfMove(ctx, tx, recorded, pr); err != nil {
+		return err
+	}
 	if recorded != nil && !pullRequestNews(*recorded, pr) {
 		return nil
 	}
 	return e.store.MarkIssueMoved(ctx, tx, pr.Issue, e.now())
+}
+
+// askMergeStateOfMove asks, after the commit, the merge-state read that a write of a recorded pull
+// request owes where the write moves its base from one recorded base to another or reopens it, a
+// closed pull request written open (mergeStateOwed, causeMove). It lives in the one write path, so
+// a pull request that a fact moves onto a base, or reopens on one, is read whatever fact wrote it.
+// That is what lets a linked head's push read the open pull requests on its branch as the base push
+// of that branch under its own trees' keys (treelock.ProjectReadOfBase): a pull request another
+// tree's fact moves onto that base or reopens there at the same time, which the push's read
+// missed, gets its read after both commit. A pull request new to the record asks none here: the
+// fact that records it asks its own (askMergeState), or reads it before it records it. Nor does
+// the first base recorded for a row that held none (a row an earlier release wrote, or a seed): the
+// base comes from what the daemon read of the pull request, like a link read's new row, and every
+// such row would otherwise ask a second read beside its fact's own. A fact's handler may ask a read
+// of the same pull request in the same transaction (askMergeState), and the commit asks it once
+// (askMergeStateRead).
+func (e *Engine) askMergeStateOfMove(ctx context.Context, tx pgx.Tx, recorded *record.PullRequest, pr record.PullRequest) error {
+	if recorded == nil || e.cfg.ReadMergeState == nil {
+		return nil
+	}
+	moved := recorded.Base != "" && pr.Base != "" && recorded.Base != pr.Base
+	reopened := recorded.State == record.PullRequestClosed && pr.State == record.PullRequestOpen
+	if !moved && !reopened {
+		return nil
+	}
+	owed, _, err := e.mergeStateOwed(ctx, tx, &pr, causeMove)
+	if err != nil || !owed {
+		return err
+	}
+	e.askMergeStateRead(ctx, keyOf(pr))
+	return nil
+}
+
+// mergeStateReadAsked is the commit hook key of a merge-state read of one pull request
+// (askMergeStateRead).
+type mergeStateReadAsked PullRequestKey
+
+// askMergeStateRead asks one read of pr's merge state once ctx's transaction commits. A fact's
+// handler (askMergeState) and its writes (askMergeStateOfMove) can each owe a read of one pull
+// request in one transaction, a reopen's among them, and the commit asks it once
+// (pg.OnCommitOnce), so GitHub is read once for it.
+func (e *Engine) askMergeStateRead(ctx context.Context, pr PullRequestKey) {
+	pg.OnCommitOnce(ctx, mergeStateReadAsked(pr), func() { e.cfg.ReadMergeState(pr) })
 }
 
 // endsSlotBinding compares a new pull request with the binding's approval. Different numbers
