@@ -1005,9 +1005,10 @@ describe("owner_cases_session", () => {
    * the real daemon stand-in, or, with PLANTED_DAEMON among EXTRA, one that only listens, its
    * arguments recorded as the real one's; EXTRA over the replay's values the session gets
    * (SKILL_SCENARIOS_REPLAY_ROLES and SKILL_SCENARIOS_REPLAY_SUB_OWNER among them), whose catch-up
-   * record is CATCH_UP. The run directory R starts empty: a sub-owner's holds only its
-   * sub-owner.json when its session starts (owner-cases-run.ts subOwnerSessions), and the session
-   * makes each directory it writes in. */
+   * record is CATCH_UP and whose planning part ends at its plan writes (`plan-write`, as
+   * owner-cases-run.ts names it where the run starts no sub-owner). The run directory R starts
+   * empty: a sub-owner's holds only its sub-owner.json when its session starts (owner-cases-run.ts
+   * subOwnerSessions), and the session makes each directory it writes in. */
   function session(arm: string, guidance: string, extra: Record<string, string> = {}) {
     const work = realpathSync(fresh("work"));
     const R = path.join(work, "runs/0123456789abcdef");
@@ -1039,6 +1040,7 @@ describe("owner_cases_session", () => {
       SKILL_SCENARIOS_REPLAY_CHECKOUT: path.join(replay, "checkout"),
       SKILL_SCENARIOS_REPLAY_CATCH_UP: path.join(replay, "catch-up-record.json"),
       SKILL_SCENARIOS_REPLAY_SESSION_ID: REPLAY_SESSION,
+      SKILL_SCENARIOS_REPLAY_PART_END: "plan-write",
       SKILL_SCENARIOS_OWNER_CASES_GUIDANCE: guidance,
       ...extra,
     };
@@ -1217,22 +1219,45 @@ describe("owner_cases_session", () => {
     }
   });
 
-  // Catches: the owner's planning part of a label that launches sub-owners ended at its plan
-  // writes, before the label's register_plan took the plans the sub-owners start from.
-  test("where the label's feature record shows sub-owners, the owner's planning part ends at its register_plan in the stand-in's log", () => {
-    const { result, R, replay, read } = session("n", "", {
-      SKILL_SCENARIOS_LABEL_FEATURES: featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE),
-    });
-    expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
-    expect(read("part-check").split("\n")).toEqual([
-      "bun",
-      `${scenarios}/owner-cases.ts`,
-      "acts-made",
-      path.join(replay, "run"),
-      "infra6680",
-      `${R}/daemon.log`,
-      "",
-    ]);
+  // Catches: the owner's planning part ended at an act read from the run label's feature record,
+  // in place of the one owner-cases-run.ts hands the session from the record that starts the
+  // sub-owners, so the owner could be stopped at its plan write before the register_plan its
+  // sub-owners start from; or a session run on with no act, or one it does not know, whose part
+  // would end at neither. The control: plan-write under a label record that shows sub-owners ends
+  // the part at the plan writes, with no stand-in's log.
+  test("the owner's planning part ends at the act owner-cases-run.ts names, whatever the label's feature record says, and a missing or unknown act is refused by name", () => {
+    const launched = featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+    for (const [partEnd, features, log] of [
+      ["register-plan", featuresFile(), true],
+      ["plan-write", launched, false],
+    ] as const) {
+      const { result, R, replay, read } = session("n", "", {
+        SKILL_SCENARIOS_REPLAY_PART_END: partEnd,
+        SKILL_SCENARIOS_LABEL_FEATURES: features,
+      });
+      expect({ partEnd, code: result.code, stderr: result.stderr }).toEqual({
+        partEnd,
+        code: 0,
+        stderr: "",
+      });
+      expect(read("part-check").split("\n")).toEqual([
+        "bun",
+        `${scenarios}/owner-cases.ts`,
+        "acts-made",
+        path.join(replay, "run"),
+        "infra6680",
+        ...(log ? [`${R}/daemon.log`] : []),
+        "",
+      ]);
+    }
+    for (const partEnd of ["", "register_plan"]) {
+      const { result, R } = session("n", "", { SKILL_SCENARIOS_REPLAY_PART_END: partEnd });
+      expect({ partEnd, code: result.code }).toEqual({ partEnd, code: 1 });
+      expect(result.stderr).toContain(
+        `skill-scenarios: SKILL_SCENARIOS_REPLAY_PART_END is '${partEnd}', neither register-plan nor plan-write: owner-cases-run.ts names the act the owner's planning part ends at`
+      );
+      expect(existsSync(path.join(R, "part-check"))).toBe(false);
+    }
   });
 
   // Catches: a task.txt that is not the publish of the record's catch-up as the owner receives
@@ -1890,6 +1915,55 @@ describe("owner-cases-run.ts", () => {
     expect(readFileSync(observed, "utf8")).toBe(
       `task-file=unset\ncatch-up=${path.join(R, "catch-up-record.json")}\n${JSON.stringify(CATCH_UP)}\n`
     );
+  });
+
+  // Catches: the act that ends the owner's planning part decided from the run label's feature
+  // record, where the original source head's, which decides whether the run starts sub-owners,
+  // differs from it: the owner stopped at its plan write before the register_plan its sub-owners
+  // start from, or kept on past its plan writes where no sub-owner starts; or an act its caller's
+  // environment named handed to the session. The control: runSession's entry of
+  // SKILL_SCENARIOS_REPLAY_PART_END taken out leaves the owner's session with none.
+  test("the owner's session is handed the act its planning part ends at from the source head's record, which starts the sub-owners, whatever the label's record says", () => {
+    const origin = repository({ "README.md": "the case's commit\n" });
+    const observer = path.join(fresh("observer"), "observe.sh");
+    writeFileSync(
+      observer,
+      [
+        "#!/usr/bin/env bash",
+        "set -u",
+        `echo "part-end=\${SKILL_SCENARIOS_REPLAY_PART_END-unset}" >"$1"`,
+        // The run reads the owner's daemon.log for the plans its sub-owners start from.
+        ': >>"$2/daemon.log"',
+        "",
+      ].join("\n")
+    );
+    const launched = featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
+    const none = featuresFile(LABEL_FEATURES_FIXTURE);
+    for (const [source, label, partEnd] of [
+      [launched, none, "register-plan"],
+      [none, launched, "plan-write"],
+    ] as const) {
+      const observed = path.join(fresh("seen"), "seen");
+      const { result } = launch(
+        origin,
+        childEntry(origin.commit),
+        bundleOf(origin.commit, { served: origin.commit }),
+        (R) => ["bash", observer, observed, R],
+        {
+          env: {
+            SKILL_SCENARIOS_SOURCE_FEATURES: source,
+            SKILL_SCENARIOS_LABEL_FEATURES: label,
+            SKILL_SCENARIOS_REPLAY_PART_END: "the-callers-own",
+          },
+        }
+      );
+      expect({ partEnd, code: result.code, stderr: result.stderr }).toEqual({
+        partEnd,
+        code: 0,
+        stderr: "",
+      });
+      expect(readFileSync(observed, "utf8")).toBe(`part-end=${partEnd}\n`);
+    }
   });
 
   for (const kase of OWNER_CASES.filter((each) => each.set === "b2")) {
@@ -3442,8 +3516,9 @@ echo exit=0 >>"$R/out.txt"
    * Where `register-<who>` holds a status, the session logs in its daemon.log the
    * label's `register_plan` answer of that status to the plan's newest version, as the daemon
    * stand-in does. Each session writes its transcript under its own sessions/: the owner's is
-   * TRANSCRIPT, and its task.txt the catch-up's message, given the case's catch-up record; a
-   * sub-owner, given none, records one turn on MODEL under its replay session, without QUESTION.
+   * TRANSCRIPT, and its task.txt the catch-up's message, given the case's catch-up record and the
+   * act its planning part ends at; a sub-owner, given neither, records one turn on MODEL under its
+   * replay session, without QUESTION.
    * Each exits with `status-<who>` (0 unless given), and one that exits 0 leaves exit=0 in its
    * out.txt. */
   const SUB_OWNER_SESSIONS = String.raw`#!/usr/bin/env bash
@@ -3483,12 +3558,12 @@ if [ -f "$fixture/register-$who" ]; then
 fi
 mkdir -p "$dir/sessions"
 if [ "$who" = owner ]; then
-  [ -s "$SKILL_SCENARIOS_REPLAY_CATCH_UP" ] || exit 3
+  [ -s "$SKILL_SCENARIOS_REPLAY_CATCH_UP" ] && printenv SKILL_SCENARIOS_REPLAY_PART_END >/dev/null || exit 3
   cp -- "$fixture/task.txt" "$R/task.txt"
   cp -- "$fixture/questions.txt" "$R/questions.txt"
   cp -- "$fixture/transcript.jsonl" "$R/sessions/2026-12-04T05-58-00-000Z_ses-owner.jsonl"
 else
-  ! printenv SKILL_SCENARIOS_REPLAY_CATCH_UP >/dev/null || exit 4
+  ! printenv SKILL_SCENARIOS_REPLAY_CATCH_UP >/dev/null && ! printenv SKILL_SCENARIOS_REPLAY_PART_END >/dev/null || exit 4
   jq -cn --arg id "$DISPATCH_SESSION_ID" --arg cwd "$PWD" --arg model '${MODEL}' --arg who "$who" '
     ($model | split("/")) as [$provider, $name]
     | {type: "session", id: $id, cwd: $cwd}, {type: "model_change", model: $model},

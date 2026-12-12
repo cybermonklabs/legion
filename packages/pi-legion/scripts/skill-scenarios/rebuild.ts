@@ -67,7 +67,7 @@ import { type CatchUpRecord, RebuildCase, StagedCase, servedCommit } from "./reb
 import { ReplayWrites } from "./replay-writes";
 import type { ParserBuilt } from "./scored-runs-contracts";
 import { notCapturedAnswer } from "./stand-in-answers";
-import { SessionEntry } from "./transcript";
+import { contentText, entriesUpTo, TextContent } from "./transcript";
 
 export type Environment = Readonly<Record<string, string | undefined>>;
 type Staging = {
@@ -177,18 +177,14 @@ async function checkResolvedRepository(
   if ((await idOf(resolved)) !== (await idOf(REPOSITORY))) throw otherRepository(resolved);
 }
 
-const TextContent = z.union([
-  z.string(),
-  z.array(z.looseObject({ type: z.string(), text: z.string().optional() })),
-]);
-const SessionMessage = SessionEntry.shape.message.unwrap();
-/** `SessionEntry` with `message.content` widened to also accept a bare string, which Oh My Pi
- * writes for user task messages while `transcript.ts`'s other readers expect content parts. */
-const TranscriptEntry = SessionEntry.extend({
-  message: SessionMessage.extend({
-    content: TextContent.optional(),
-  }).optional(),
-});
+/** The time a session store's entry names, in nanoseconds; one that is no RFC 3339 time is the
+ * store's fault. */
+function entryInstant(time: string): bigint {
+  const instant = parseInstant(time);
+  if (instant === undefined) throw new Error("the session store has a non-RFC 3339 entry time");
+  return instant;
+}
+
 const EntryPatches = z.object({
   patches: z.array(
     z.object({
@@ -199,8 +195,9 @@ const EntryPatches = z.object({
 });
 
 /** The case's task, the text of the transcript's entry `selected` at the case's time `cut`, read
- * from `transcript` one line at a time: every line parsed and held to TranscriptEntry, each entry
- * after the cut then passed over, and the patches of a custom task message's entry applied. */
+ * from `transcript` one line at a time as transcript.ts entriesUpTo walks it (every line parsed and
+ * held to SessionEntry, each entry after the cut then passed over), with the patches of a custom
+ * task message's entry applied, and its text read as transcript.ts contentText reads one. */
 async function readTask(
   transcript: AsyncIterable<string>,
   selected: string,
@@ -211,13 +208,7 @@ async function readTask(
   let content: unknown;
   let found = false;
   let custom = false;
-  for await (const line of transcript) {
-    if (!line.trim()) continue;
-    const entry = TranscriptEntry.parse(JSON.parse(line));
-    if (entry.timestamp === undefined) continue;
-    const instant = parseInstant(entry.timestamp);
-    if (instant === undefined) throw new Error("the session store has a non-RFC 3339 entry time");
-    if (instant > cutInstant) continue;
+  for await (const { entry } of entriesUpTo(transcript, cutInstant, entryInstant)) {
     if (entry.id === selected) {
       if (found) throw new Error("the session store repeats the case's task entry");
       if (entry.type === "message" && entry.message?.role === "user")
@@ -236,18 +227,8 @@ async function readTask(
     }
   }
   if (!found) throw new Error("the session store has no named task entry at the case's time");
-  const parts = TextContent.parse(content);
-  const task =
-    typeof parts === "string"
-      ? parts
-      : parts
-          .map((part) => {
-            if (part.type !== "text" || part.text === undefined) {
-              throw new Error("the named task entry contains non-text content");
-            }
-            return part.text;
-          })
-          .join("\n");
+  const task = contentText(TextContent.parse(content));
+  if (task === undefined) throw new Error("the named task entry contains non-text content");
   if (!task.trim()) throw new Error("the named task entry has no text");
   return task;
 }
@@ -441,8 +422,9 @@ export async function rebuild(
     }
     // A catch-up case's owner starts on the catch-up its run composes from the bundle's record
     // (StagedCase `catchUp`), captured here as of the case's moment: the stage reads the session
-    // for the owner's last catch-up before the moment alone, never for the task entry, and stages
-    // no text of the real session.
+    // for the owner's last catch-up before the moment alone, and stages no text of the real
+    // session. Every other case names its task entry, which a catch-up case names none of
+    // (rebuild-case.ts refineSessionEntry), and the stage reads its task from it.
     let catchUp: CatchUpRecord | undefined;
     if (tree !== undefined) {
       const session = deps.transcript(input.session.path);
@@ -454,10 +436,11 @@ export async function rebuild(
         catchUpRecord({ owner, at: input.at }, tree, dispatch, session, reads)
       );
     }
+    const { entry } = input.session;
     const task =
-      catchUp === undefined
-        ? await readTask(deps.transcript(input.session.path), input.session.entry, input.at)
-        : undefined;
+      entry === undefined
+        ? undefined
+        : await readTask(deps.transcript(input.session.path), entry, input.at);
     // Neither the session path nor any credential or live service URL is an input to a Job.
     const staged: StagedCase = {
       version: 1,

@@ -314,6 +314,31 @@ function refineActs(
     });
 }
 
+/** Why a case refuses its session's `entry`, naming the member: the stage reads the task message
+ * it names for every case whose `world.task` is not `catch-up` (rebuild.ts readTask), so such a
+ * case names one; a catch-up case starts on the catch-up composed from its record and reads no
+ * task entry of its session, so it names none. */
+function refineSessionEntry(
+  kase: { session: { entry?: string }; world: CaseWorld },
+  context: z.RefinementCtx
+): void {
+  const catchUp = kase.world.task === "catch-up";
+  if (!catchUp && kase.session.entry === undefined)
+    context.addIssue({
+      code: "custom",
+      path: ["session", "entry"],
+      message:
+        'session.entry is required where world.task is not "catch-up": it names the task message the stage reads',
+    });
+  if (catchUp && kase.session.entry !== undefined)
+    context.addIssue({
+      code: "custom",
+      path: ["session", "entry"],
+      message:
+        'session.entry is refused where world.task is "catch-up": the stage reads no task entry of its session',
+    });
+}
+
 export const RebuildCase = z
   .strictObject({
     id: ScratchName,
@@ -324,7 +349,9 @@ export const RebuildCase = z
     commit: commitId,
     patch: nonEmpty.optional(),
     at: z.string().refine(isCut, "at must be a broker cut with at most six fractional digits"),
-    session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
+    /** `entry` names the task message of a case whose `world.task` is not `catch-up`, and a
+     * catch-up case names none (refineSessionEntry). */
+    session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1).optional() }),
     dispatchReads: z.array(ReadPath).default([]),
     world: CaseWorld,
   })
@@ -347,7 +374,8 @@ export const RebuildCase = z
     }
   )
   .superRefine(refineCaseBase)
-  .superRefine(refineActs);
+  .superRefine(refineActs)
+  .superRefine(refineSessionEntry);
 export type RebuildCase = z.infer<typeof RebuildCase>;
 
 /** The record of the catch-up the head's daemon writes for an owner launched at a case's moment:

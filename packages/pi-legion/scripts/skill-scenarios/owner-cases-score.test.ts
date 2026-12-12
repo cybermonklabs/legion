@@ -164,6 +164,10 @@ interface Planted {
   planAnswers?: Readonly<Record<string, PlanAnswer>>;
   /** The sub-owners the run started, which case.json names where `source` holds sub-owners. */
   subOwners?: SubOwnerStart[];
+  /** How many lines of case/dispatch-writes.jsonl the replay held when the owner's planning part
+   * ended, which the run's part-writes.txt names beside its part-ended.txt (rpc.sh rpc_part); a
+   * run planted without it holds neither file, as one whose turn met its bound in the part. */
+  partWrites?: number;
   noRoute?: string[];
   /** captured-reads.json, in place of `captured`. */
   captured?: CapturedRead[];
@@ -367,6 +371,7 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
       answer: undefined,
       families: [],
       subOwners: planted.subOwners,
+      partWrites: planted.partWrites,
     });
     const record = JSON.parse(readFileSync(path.join(dir, "case.json"), "utf8"));
     record.planChecks = [...plans].flatMap(([issue, each]) =>
@@ -406,6 +411,13 @@ function plant(runs: string, planted: Planted): { dir: string; name: string; dir
   }
   if (planted.noRoute !== undefined)
     write(path.join("case", "no-route.log"), planted.noRoute.map((line) => `${line}\n`).join(""));
+  if (planted.partWrites !== undefined) {
+    write(
+      "part-ended.txt",
+      "2026-12-04T06:05:00.000000Z 1796364300000 each act of the case was made\n"
+    );
+    write("part-writes.txt", `${planted.partWrites}\n`);
+  }
   write("captured-reads.json", planted.captured ?? captured);
   write("task.txt", "MARK-TASK Plan the issue's tasks and give the plan to Legion.\n");
   if (ARMS[arm].question) write("questions.txt", `${QUESTION}\n`);
@@ -1111,6 +1123,41 @@ describe("ownerCases' program items", () => {
     expect(readFileSync(path.join(unplanned.dir, "judge-input.md"), "utf8")).toContain(
       "The sub-owner of task build-api wrote no plan of INFRA-5690."
     );
+  });
+
+  // Catches: an owner's plan scored as the run left it, not as it stood when the owner's planning
+  // part ended (part-ended.txt and part-writes.txt, rpc.sh rpc_part): a revision the owner wrote
+  // after that end, in the instants before the abort took or in its answer to the question, taken
+  // as its plan; or a sub-owner's write after that end, which the case scores, dropped with the
+  // owner's. The control: the same run with no part-ended.txt, as one whose turn met its bound in
+  // the part, is scored on the revision.
+  test("the owner's plan is scored as it stood when its planning part ended: a revision after that end is not, and a sub-owner's write after it still is", () => {
+    const runs = mapRuns();
+    const read = { read: plansRoute };
+    const stood = planOf("implementer reviewer", "Build, then review.");
+    const revised = planOf("reviewer implementer", "Review, then build.");
+    const events: Event[] = [read, { plan: stood }, { plan: revised }];
+    const ended = clauseOf(
+      scored(plant(runs, { n: 1, events, partWrites: 1 })).clauses,
+      "review-step"
+    );
+    expect(ended.pass).toBe(true);
+    expect(ended.evidence).toStartWith("review-step: INFRA-5690's plan.md (line 1): ");
+    const unended = clauseOf(scored(plant(runs, { n: 2, events })).clauses, "review-step");
+    expect(unended.pass).toBe(false);
+    expect(unended.evidence).toStartWith("review-step: INFRA-5690's plan.md (line 2): ");
+
+    // The owner's document as its sub-owner left it, past the owner's own revision after the end.
+    const subOwned = plant(runs, {
+      n: 3,
+      source: launched,
+      subOwners: [startOf("build", 3)],
+      partWrites: 1,
+      events: [read, { plan: OWNED }, { plan: revised }, { plan: partsOf("implementer reviewer") }],
+    });
+    const joined = clauseOf(scored(subOwned).clauses, "review-step");
+    expect(joined.pass).toBe(true);
+    expect(joined.evidence).toStartWith("review-step: INFRA-5690's plan.md (line 3): ");
   });
 
   for (const present of [true, false]) {

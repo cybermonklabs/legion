@@ -18,7 +18,9 @@
 //     writes the bundle's record of the catch-up (rebuild-case.ts CatchUpRecord) to
 //     <run dir>/catch-up-record.json and hands the owner's session that file in
 //     SKILL_SCENARIOS_REPLAY_CATCH_UP: the owner starts on the catch-up the label's daemon writes
-//     from it (owner-cases.sh owner_cases_session), and no session gets a stored task. A
+//     from it (owner-cases.sh owner_cases_session), and no session gets a stored task. It hands
+//     the owner's session the act its planning part ends at, in SKILL_SCENARIOS_REPLAY_PART_END
+//     (PartEnd), from the same record that decides whether the run starts sub-owners. A
 //     case of B3 must give the roles its deployment defines beyond Legion's own and the fact that
 //     names them (`world.roles`, `world.fact`), and a case of another set none (rolesRefusal): it
 //     writes each role's prompt to <run dir>/roles/<name>.md and the roles, each with its file, to
@@ -102,9 +104,10 @@ class SessionFailed extends Error {}
 /** The variables a session of the run takes the replay's values from: the replay's Dispatch, the
  * directory of its gh stand-in, its run directory, the case's checkout and the session the agent
  * runs under, whose reads of itself the replay's Dispatch answers; for the owner's session, the
- * file of the case's catch-up record (catchUpFile); for a case of B3, the file of the roles its
- * launch takes (rolesFile); and for a sub-owner's session, the file of the sub-owner it is
- * (subOwnerSessions). Each name starts with REPLAY_PREFIX. */
+ * file of the case's catch-up record (catchUpFile) and the act its planning part ends at
+ * (PartEnd); for a case of B3, the file of the roles its launch takes (rolesFile); and for a
+ * sub-owner's session, the file of the sub-owner it is (subOwnerSessions). Each name starts with
+ * REPLAY_PREFIX. */
 const REPLAY_VARIABLES = {
   dispatch: "SKILL_SCENARIOS_REPLAY_DISPATCH_URL",
   bin: "SKILL_SCENARIOS_REPLAY_BIN",
@@ -112,10 +115,19 @@ const REPLAY_VARIABLES = {
   checkout: "SKILL_SCENARIOS_REPLAY_CHECKOUT",
   session: "SKILL_SCENARIOS_REPLAY_SESSION_ID",
   catchUp: "SKILL_SCENARIOS_REPLAY_CATCH_UP",
+  partEnd: "SKILL_SCENARIOS_REPLAY_PART_END",
   roles: "SKILL_SCENARIOS_REPLAY_ROLES",
   subOwner: "SKILL_SCENARIOS_REPLAY_SUB_OWNER",
 } as const;
 const REPLAY_PREFIX = "SKILL_SCENARIOS_REPLAY_";
+
+/** The act that ends the owner's planning part, which its session's check of that end reads
+ * (owner-cases.sh owner_cases_session, `owner-cases.ts acts-made`): `register-plan`, a 2xx
+ * register_plan of each planned issue, where the run starts sub-owners once the owner's session
+ * ends, since a sub-owner starts only from a plan version that route took; and `plan-write`, a
+ * plan write of each, where it starts none. runCase decides it from the record that decides the
+ * sub-owners' start, the original source head's, so the two never differ. */
+type PartEnd = "register-plan" | "plan-write";
 
 /** case.json of the run (OwnerCasesRun): the case's name and its first planned issue, its kind and
  * set, the run's arm and family, the turn's start, the commit the case is rebuilt at, what the
@@ -303,15 +315,16 @@ async function featuresNamed(variable: string, need: string): Promise<LabelFeatu
 
 /** Runs one session of the run, `command`, as the replay's launcher: this process's environment and
  * the replay's values (REPLAY_VARIABLES) under the replay session SESSION, the file of the case's
- * catch-up record where `catchUp` names one (the owner's session), the file of the roles its launch
- * takes where `rolesPath` names one, and the file of the sub-owner it is where `subOwner` names one
- * (the owner's session has none). No replay variable of this process's own environment reaches it
+ * catch-up record where `catchUp` names one and the act that ends its planning part where
+ * `partEnd` names one (the owner's session), the file of the roles its launch takes where
+ * `rolesPath` names one, and the file of the sub-owner it is where `subOwner` names one (the
+ * owner's session has none). No replay variable of this process's own environment reaches it
  * (REPLAY_PREFIX): its replay's values are this run's alone, so a file of a stored task, of roles
- * or of a sub-owner that a caller's environment held gives it nothing. The replay's bin, the first
- * entry of its PATH, holds its gh stand-in. `signal`, the replay's stop at a fault of its Dispatch
- * stand-in (rebuild.ts runStagedCase), ends the session at once: its process gets SIGTERM, on
- * which rig.sh stops what the session started (on_exit). A session that exits otherwise than 0
- * fails the run as WHAT, after its own reason. */
+ * or of a sub-owner, or an act, that a caller's environment held gives it nothing. The replay's
+ * bin, the first entry of its PATH, holds its gh stand-in. `signal`, the replay's stop at a fault
+ * of its Dispatch stand-in (rebuild.ts runStagedCase), ends the session at once: its process gets
+ * SIGTERM, on which rig.sh stops what the session started (on_exit). A session that exits
+ * otherwise than 0 fails the run as WHAT, after its own reason. */
 async function runSession(
   command: readonly string[],
   cwd: string,
@@ -320,9 +333,10 @@ async function runSession(
   session: string | undefined,
   {
     catchUp,
+    partEnd,
     rolesPath,
     subOwner,
-  }: { catchUp?: string; rolesPath: string | undefined; subOwner?: string },
+  }: { catchUp?: string; partEnd?: PartEnd; rolesPath: string | undefined; subOwner?: string },
   what: string
 ): Promise<void> {
   const inherited = Object.fromEntries(
@@ -337,6 +351,7 @@ async function runSession(
       [REPLAY_VARIABLES.checkout]: cwd,
       [REPLAY_VARIABLES.session]: session,
       ...(catchUp === undefined ? {} : { [REPLAY_VARIABLES.catchUp]: catchUp }),
+      ...(partEnd === undefined ? {} : { [REPLAY_VARIABLES.partEnd]: partEnd }),
       ...(rolesPath === undefined ? {} : { [REPLAY_VARIABLES.roles]: rolesPath }),
       ...(subOwner === undefined ? {} : { [REPLAY_VARIABLES.subOwner]: subOwner }),
     },
@@ -475,7 +490,7 @@ async function runCase(
     { checkoutFrom, gitEnvironment },
     { openDispatchBlocks },
     { parseInstant },
-    { ownerCasesSet, runPlans },
+    { ownerCasesSet, partWritesOf, runPlans },
     { splitWorld },
     { checkLabelPlan, labelTree },
     { LegionPlanRegisterRequest },
@@ -535,7 +550,11 @@ async function runCase(
   const origin = process.env.SKILL_SCENARIOS_OWNER_CASES_ORIGIN;
   const built = process.env.SKILL_SCENARIOS_DISPATCH_BLOCKS;
   const parsers = process.env.SKILL_SCENARIOS_PARSERS;
-  // The sub-owners the run started, where the original source head holds sub-owners.
+  // Whether the run starts sub-owners once the owner's session ends, decided once, from the
+  // original source head's record: the owner's planning part ends at the act they start from.
+  const startsSubOwners = sourceFeatures.features.subOwners.present;
+  const partEnd: PartEnd = startsSubOwners ? "register-plan" : "plan-write";
+  // The sub-owners the run started, where it starts them.
   let started: SubOwnerStart[] | undefined;
   const planChecks: JoinedPlanCheck[] | undefined = label.features.joinedSteps.present
     ? []
@@ -555,12 +574,12 @@ async function runCase(
           signal,
           session,
           subOwner === undefined
-            ? { catchUp, rolesPath: launched }
+            ? { catchUp, partEnd, rolesPath: launched }
             : { rolesPath: launched, subOwner },
           what
         );
       await start(replay.SKILL_REBUILD_SESSION_ID, "the owner's session");
-      if (sourceFeatures.features.subOwners.present)
+      if (startsSubOwners)
         started = await subOwnerSessions(
           runDir,
           kase,
@@ -581,6 +600,7 @@ async function runCase(
           answer: undefined,
           families: [],
           subOwners: started,
+          partWrites: partWritesOf(runDir),
         });
         const joined = [...plans].flatMap(([issue, each]) =>
           each.filter(hasJoinedSteps).map((plan) => ({ issue, plan }))

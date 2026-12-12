@@ -2292,11 +2292,13 @@ const ACTS_WRITTEN: Readonly<Record<string, string>> = {
   "/api/v1/issues/DEMO-21/artifacts/plan-md/versions/1": "2026-12-01T00:00:00.000001Z",
 };
 
-/** The planning case as a catch-up case of the owner's issue `owner`, at `at`. */
+/** The planning case as a catch-up case of the owner's issue `owner`, at `at`, whose session names
+ * no task entry (RebuildCase refuses one where world.task is catch-up). */
 function catchUpKase(owner = "DEMO-20", at = CATCH_UP_AT): RebuildCase {
   return RebuildCase.parse({
     ...planningKase,
     at,
+    session: { path: planningKase.session.path },
     world: { ...planningKase.world, owner, task: "catch-up", acts: CATCH_UP_ACTS },
   });
 }
@@ -2308,6 +2310,8 @@ test("a catch-up world names one act for each planned issue, and no other world 
   const refused = (world: Record<string, unknown>) => {
     const parsed = RebuildCase.safeParse({
       ...planningKase,
+      session:
+        world.task === "catch-up" ? { path: planningKase.session.path } : planningKase.session,
       world: { ...planningKase.world, ...world },
     });
     return parsed.success ? [] : parsed.error.issues.map((issue) => issue.path.join("."));
@@ -2330,6 +2334,51 @@ test("a catch-up world names one act for each planned issue, and no other world 
     "left out": ["world.acts"],
     twice: ["world.acts"],
     unplanned: ["world.acts"],
+  });
+});
+
+// Catches: a catch-up case made to name a task entry its stage never reads, so its author makes
+// one up, or a case of any other world.task taken with none, whose stage would then have no task
+// to read; each refusal names session.entry. The controls: a catch-up case that names none, and a
+// stored case and one with no world.task that each name one.
+test("session.entry is required where world.task is not catch-up and refused where it is, naming the member", () => {
+  /** Each member the planning case is refused for, with its refusal, where its world.task is TASK
+   * (with its acts where TASK is catch-up) and its session SESSION; none where it parses. */
+  const refusals = (task: string | undefined, session: Record<string, unknown>) => {
+    const parsed = RebuildCase.safeParse({
+      ...planningKase,
+      session,
+      world: {
+        ...planningKase.world,
+        ...(task === undefined ? {} : { task }),
+        ...(task === "catch-up" ? { acts: CATCH_UP_ACTS } : {}),
+      },
+    });
+    return parsed.success
+      ? []
+      : parsed.error.issues.map((issue) => ({ member: issue.path.join("."), why: issue.message }));
+  };
+  const named = { path: planningKase.session.path, entry: "task" };
+  const unnamed = { path: planningKase.session.path };
+  const refused = (said: string) => [
+    { member: "session.entry", why: expect.stringContaining(said) },
+  ];
+  expect({
+    "catch-up, no entry": refusals("catch-up", unnamed),
+    "stored, an entry": refusals("stored", named),
+    "no world.task, an entry": refusals(undefined, named),
+    "catch-up, an entry": refusals("catch-up", named),
+    "stored, no entry": refusals("stored", unnamed),
+    "no world.task, no entry": refusals(undefined, unnamed),
+  }).toEqual({
+    "catch-up, no entry": [],
+    "stored, an entry": [],
+    "no world.task, an entry": [],
+    "catch-up, an entry": refused('session.entry is refused where world.task is "catch-up"'),
+    "stored, no entry": refused('session.entry is required where world.task is not "catch-up"'),
+    "no world.task, no entry": refused(
+      'session.entry is required where world.task is not "catch-up"'
+    ),
   });
 });
 
@@ -2909,12 +2958,12 @@ test("rebuild stages a catch-up case whose owner's ready Dispatch recorded after
   expect(staged?.catchUp?.generation).toBe(3);
 });
 
-// Catches: the stage of a catch-up case reading the session's task entry, which such a session
-// need not hold, or staging a task beside the case's catch-up record, so the bundle a run takes
-// holds a message of the real session.
+// Catches: the stage of a catch-up case reading the session's task entry, which such a case names
+// none of and its session need not hold, or staging a task beside the case's catch-up record, so
+// the bundle a run takes holds a message of the real session.
 test("a catch-up case's bundle holds its catch-up record and no task, and its stage reads no task entry", async () => {
   const input = catchUpKase();
-  expect(OWNER_SESSION.map((line) => JSON.parse(line).id)).not.toContain(input.session.entry);
+  expect(input.session).not.toHaveProperty("entry");
   const { result, staged } = await stageCatchUp(input);
   expect(result).toBeUndefined();
   expect(staged).not.toHaveProperty("task");

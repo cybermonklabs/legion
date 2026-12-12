@@ -21,7 +21,7 @@ import { capturedBody, cliRoute } from "./planning-capture";
 import { parseInstant } from "./production-dispatch";
 import type { CaseAct, CatchUpRecord } from "./rebuild-case";
 import type { WorldIssue } from "./scored-runs-contracts";
-import { SessionEntry } from "./transcript";
+import { contentText, entriesUpTo, TextContent } from "./transcript";
 
 /** Why the catch-up of a case cannot be written from the record as of its moment: the stage
  * records the reason in `rebuild.jsonl` and refuses the case (rebuild.ts). */
@@ -283,14 +283,6 @@ export function readCatchUpCard(card: string): {
   return { summary: read?.summary, generation, gates: catchUpGates(memberOf(catchUp, "gates")) };
 }
 
-/** A session entry's content as text: a string, or its text parts joined by line breaks. */
-const EntryText = z.union([
-  z.string(),
-  z
-    .array(z.looseObject({ type: z.literal("text"), text: z.string() }))
-    .transform((parts) => parts.map((part) => part.text).join("\n")),
-]);
-
 /** The `legion` tool's arguments, as far as a `register_gate` call names its op
  * (packages/pi-legion/src/tools.ts). */
 const RegisterGateCall = z.looseObject({ op: z.literal("register_gate") });
@@ -299,11 +291,12 @@ const RegisterGateCall = z.looseObject({ op: z.literal("register_gate") });
 type EntryTime = { at: string; instant: bigint };
 
 /**
- * What `session`, the case's transcript one line at a time, shows of `owner` up to `at`, each line
- * parsed and each entry after `at` passed over, as rebuild.ts readTask reads it: the newest
- * `envoy-message` entry whose card's summary is `catch-up on <owner>`, with the entry's time and
- * the card, its content; and the time of each call of the `legion` tool with `op: "register_gate"`
- * the session's assistant made.
+ * What `session`, the case's transcript one line at a time, shows of `owner` up to `at`, walked as
+ * transcript.ts entriesUpTo walks it (each line parsed, each entry after `at` passed over), as
+ * rebuild.ts readTask walks it too: the newest `envoy-message` entry whose card's summary is
+ * `catch-up on <owner>`, with the entry's time and the card, its content's text (transcript.ts
+ * contentText); and the time of each call of the `legion` tool with `op: "register_gate"` the
+ * session's assistant made.
  */
 async function sessionMarks(
   session: AsyncIterable<string>,
@@ -314,23 +307,18 @@ async function sessionMarks(
   const summary = `catch-up on ${owner}`;
   let catchUp: (EntryTime & { card: string }) | undefined;
   const registerGates: EntryTime[] = [];
-  for await (const line of session) {
-    if (!line.trim()) continue;
-    const entry = SessionEntry.parse(JSON.parse(line));
-    if (entry.timestamp === undefined) continue;
-    const time = {
-      at: entry.timestamp,
-      instant: instantOf(entry.timestamp, "a session entry's time"),
-    };
-    if (time.instant > cut) continue;
+  for await (const { entry, ...time } of entriesUpTo(session, cut, (entryTime) =>
+    instantOf(entryTime, "a session entry's time")
+  )) {
     if (entry.type === "custom_message" && entry.customType === "envoy-message") {
-      const card = EntryText.safeParse(entry.content);
+      const content = TextContent.safeParse(entry.content);
+      const card = content.success ? contentText(content.data) : undefined;
       if (
-        card.success &&
-        readInboundCard(card.data)?.summary === summary &&
+        card !== undefined &&
+        readInboundCard(card)?.summary === summary &&
         (catchUp === undefined || time.instant >= catchUp.instant)
       )
-        catchUp = { ...time, card: card.data };
+        catchUp = { ...time, card };
     } else if (entry.type === "message" && entry.message?.role === "assistant") {
       for (const part of entry.message.content ?? []) {
         if (

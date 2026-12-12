@@ -36,6 +36,7 @@ import {
   ownerCasesRun,
   ownerCasesSet,
   parseOwnerCasesCase,
+  partWritesOf,
   QUESTION,
   refusedPlans,
   runCasesOf,
@@ -184,6 +185,11 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
  *                             the replay stand-in's reads and writes (dispatch-replay.ts)
  *   case/no-route.log         the gh stand-in's calls that no route matched, when it made one
  *   captured-reads.json       the case's captured answers (CapturedReads)
+ *   part-ended.txt, part-writes.txt
+ *                             where the owner's planning part ended: how many lines of
+ *                             case/dispatch-writes.jsonl the replay held then, after which the
+ *                             owner's writes are no part of the case (owner-cases.ts
+ *                             partWritesOf); a run with neither is scored on each of them
  *   task.txt                  the task as given, the publish of the owner's catch-up as the owner
  *                             receives it (its message and payload), which each judge's input
  *                             quotes
@@ -270,6 +276,7 @@ export function ownerCases(
     roles: record.roles?.map((role) => role.name),
     attesting: record.sourceFeatures.features.attestation.steps,
     subOwners: started,
+    partWrites: partWritesOf(dir),
   };
   for (const check of record.planChecks ?? []) {
     const context = check.request.roles?.map(({ name, type }) => ({ name, type }));

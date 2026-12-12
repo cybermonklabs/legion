@@ -2706,6 +2706,44 @@ describe("launch_rpc", () => {
     const endMs = firstEnd(ended.R) ?? Number.NaN;
     expect(endMs <= turnEnded.ms && turnEnded.ms <= (sent[0]?.ms ?? Number.NaN)).toBe(true);
   });
+
+  // Catches: part-writes.txt left unwritten, or written from another look than the one that ended
+  // the planning part: an earlier one, or, where the turn ended first, the last look made while it
+  // ran rather than one more at its end, which would leave out what the turn wrote in its last
+  // poll. The check counts its looks and prints that count and whether the turn was still running
+  // (the fake's own mark of a running turn), so part-writes.txt names the look it came from.
+  test("part-writes.txt holds what the look that ended the planning part printed: the look that saw the acts made while the turn ran, or one more once the turn ended first", () => {
+    const counter = path.join(freshDir("rpc-part-mark-check"), "check.sh");
+    writeFileSync(
+      counter,
+      [
+        'looks=$(($(cat "$1/looks" 2>/dev/null || echo 0) + 1))',
+        'echo "$looks" >"$1/looks"',
+        'if [ -e "$1/fake-omp.streaming" ]; then turn=running; else turn=ended; fi',
+        'echo "look $looks, the turn $turn"',
+        'test -e "$1/acts-made"',
+        "",
+      ].join("\n")
+    );
+    const check = `bash ${JSON.stringify(counter)} "$R"`;
+    for (const [name, notice, why, turn] of [
+      ["rpc-part-mark-acts", { acts: 5, ends: 100 }, "each act of the case was made", "running"],
+      ["rpc-part-mark-ended", { ends: 5 }, "the turn ended", "ended"],
+    ] as const) {
+      const ran = rpcRun(name, { notice }, [], {}, { check });
+      expect({ name, code: ran.code, stderr: ran.stderr, out: ran.out }).toEqual({
+        name,
+        code: 0,
+        stderr: "",
+        out: "exit=0\n",
+      });
+      expect(partEnded(ran.R).why).toBe(why);
+      const looks = readFileSync(path.join(ran.R, "looks"), "utf8").trim();
+      expect(readFileSync(path.join(ran.R, "part-writes.txt"), "utf8")).toBe(
+        `look ${looks}, the turn ${turn}\n`
+      );
+    }
+  });
 });
 
 describe("scored-job.sh", () => {

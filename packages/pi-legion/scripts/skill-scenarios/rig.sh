@@ -547,11 +547,12 @@
 # so the checkout's HEAD and index hold them alone (owner_cases_texts), and its first turn starts on
 # the catch-up the label's daemon writes for the owner of the case's catch-up record, which the
 # launch publishes and <run>/task.txt records; the turn ends at the end of its planning part
-# (rpc.sh rpc_part, <run>/part-ended.txt), and arms h and n then answer <run>/questions.txt. Once
-# the session ends, owner-cases-run.ts writes <run>/case.json and <run>/captured-reads.json, which
-# the scorer reads and the agent never sees. It has no Dispatch of its own and no `seed.ts
-# capture-scored`. Its two blind panels each judge in a directory of their own (`score.ts
-# panels`), never in the run's.
+# (rpc.sh rpc_part, <run>/part-ended.txt and <run>/part-writes.txt, after whose lines of the
+# replay's write record the owner's writes are no part of the case), and arms h and n then answer
+# <run>/questions.txt. Once the session ends, owner-cases-run.ts writes <run>/case.json and
+# <run>/captured-reads.json, which the scorer reads and the agent never sees. It has no Dispatch
+# of its own and no `seed.ts capture-scored`. Its two blind panels each judge in a directory of
+# their own (`score.ts panels`), never in the run's.
 #
 # A controller's run (run_controller_p0, controller_session) uses the same label launch and RPC
 # mode against its own scratch Dispatch. The label's daemon composer keeps one tick on the

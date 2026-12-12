@@ -445,8 +445,9 @@ describe("acts-made", () => {
   const linesOf = (lines: readonly unknown[], tail = "") =>
     `${lines.map((line) => `${JSON.stringify(line)}\n`).join("")}${tail}`;
   /** `owner-cases.ts acts-made` of the case KASE in a replay run directory whose write record
-   * holds WRITES, with the daemon stand-in's log LOG where one is given: its exit and stderr. */
-  const actsMade = (writes: string | undefined, log?: string, kase = "infra6215") => {
+   * holds WRITES, with the daemon stand-in's log LOG where one is given: its exit, what it printed
+   * and its stderr. */
+  const look = (writes: string | undefined, log?: string, kase = "infra6215") => {
     const dir = fresh();
     if (writes !== undefined) writeFileSync(path.join(dir, "dispatch-writes.jsonl"), writes);
     const args = ["acts-made", dir, kase];
@@ -455,7 +456,16 @@ describe("acts-made", () => {
       args.push(path.join(dir, "daemon.log"));
     }
     const result = run(args);
-    return { code: result.exitCode, stderr: result.stderr.toString() };
+    return {
+      code: result.exitCode,
+      stdout: result.stdout.toString(),
+      stderr: result.stderr.toString(),
+    };
+  };
+  /** look's exit and stderr. */
+  const actsMade = (writes: string | undefined, log?: string, kase = "infra6215") => {
+    const { code, stderr } = look(writes, log, kase);
+    return { code, stderr };
   };
   const exit = (code: number) => ({ code, stderr: "" });
 
@@ -502,6 +512,31 @@ describe("acts-made", () => {
         ])
       )
     ).toEqual(exit(1));
+  });
+
+  // Catches: a look that prints no count, or another than the complete lines of the write record
+  // it read (a line still being written counted, or the record left unread where the act is a
+  // register_plan), so part-writes.txt would put the end of the owner's planning part at another
+  // line of the record, whether or not that look ended the part.
+  test("acts-made prints how many complete lines of the write record it read at each look, its acts made or not", () => {
+    const [first = ""] = issues;
+    const all = issues.map(written);
+    const partial = JSON.stringify(written(first)).slice(0, 40);
+    const printed = (writes: string, log?: string) => {
+      const { code, stdout } = look(writes, log);
+      return { code, stdout };
+    };
+    expect(printed(linesOf(all))).toEqual({ code: 0, stdout: "4\n" });
+    expect(printed(linesOf(all.slice(0, 3), partial))).toEqual({ code: 1, stdout: "3\n" });
+    const registrations = linesOf(issues.map((issue) => registered(issue)));
+    expect(printed(linesOf([...all, refused(first)]), registrations)).toEqual({
+      code: 0,
+      stdout: "5\n",
+    });
+    expect(printed(linesOf(all.slice(0, 2)), linesOf([registered(first)]))).toEqual({
+      code: 1,
+      stdout: "2\n",
+    });
   });
 });
 

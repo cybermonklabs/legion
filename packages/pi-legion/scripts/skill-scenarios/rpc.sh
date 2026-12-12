@@ -17,9 +17,11 @@
 # itself the replay's Dispatch answers.
 # A controller sets rpc_reports_activity=0 in its run; other claims report activity.
 # rpc_part_done, empty unless the caller sets it, is a command, as a bash array, that exits 0 once
-# the planning part of a notice-started turn is done, 1 while it is not: an owner-cases owner's
-# check that each planned issue made its act (owner-cases.sh owner_cases_session, `owner-cases.ts
-# acts-made`). launch_rpc ends that turn there (rpc_part).
+# the planning part of a notice-started turn is done, 1 while it is not, and at each look prints
+# where the records stood: an owner-cases owner's check that each planned issue made its act,
+# which prints how many lines of the replay's write record it read (owner-cases.sh
+# owner_cases_session, `owner-cases.ts acts-made`). launch_rpc ends that turn there (rpc_part),
+# and keeps what the look that ended the part printed.
 
 # launch_rpc's clock: seconds between two looks at a run's end, and the bound on the claim's
 # claims/ready.
@@ -179,32 +181,42 @@ rpc_abort() {
   rpc_send "$(jq -cn --arg id "abort-${EPOCHREALTIME/./}" '{type: "abort", id: $id}')"
 }
 
+# rpc_part_look runs rpc_part_done once, sets rpc_part_mark (rpc_part's own) to what it printed,
+# and answers its exit: 0 where the part is done, 1 where it is not. A check that exits otherwise
+# fails the run, naming it.
+rpc_part_look() {
+  local status=0
+  rpc_part_mark=$("${rpc_part_done[@]}") || status=$?
+  case $status in
+  0 | 1) return "$status" ;;
+  *) fail "the check of the planning part's end, ${rpc_part_done[*]}, exited $status" ;;
+  esac
+}
+
 # rpc_part SINCE DEADLINE waits, as rpc_wait does, for the notice-started turn that began at or
-# after SINCE to settle, and runs rpc_part_done at each look: once that exits 0, the planning
-# part is done, so it aborts the turn (rpc_abort) and waits for the session to settle. It then
-# writes part-ended.txt, one line: rpc_now's time and `each act of the case was made`, or `the
-# turn ended` where the turn settled first. A check that exits otherwise than 0 or 1 fails the
-# run, naming it. Past DEADLINE (bash's SECONDS) it returns 1 and writes nothing, so its caller
-# ends the run at its bound (rpc_bound), as rpc_wait's does.
+# after SINCE to settle, and looks at each poll (rpc_part_look): once a look says the planning part
+# is done, it aborts the turn (rpc_abort) and waits for the session to settle. Where the turn
+# settles first, one more look reads the records as the turn left them. It then writes
+# part-writes.txt, what the look that ended the part printed, the records' state at that look and
+# not at the abort, so a write the turn made between the two is past the part's end; and
+# part-ended.txt, one line: rpc_now's time and `each act of the case was made`, or `the turn ended`
+# where the turn settled first. Past DEADLINE (bash's SECONDS) it returns 1 and writes neither, so
+# its caller ends the run at its bound (rpc_bound), as rpc_wait's does.
 rpc_part() {
-  local ended='the turn ended' status
+  local ended='the turn ended' rpc_part_mark=''
   while ! rpc_settled "$1"; do
-    status=0
-    "${rpc_part_done[@]}" || status=$?
-    case $status in
-    0)
+    if rpc_part_look; then
       rpc_abort
       rpc_wait "$1" "$2" || return 1
       ended='each act of the case was made'
       break
-      ;;
-    1) ;;
-    *) fail "the check of the planning part's end, ${rpc_part_done[*]}, exited $status" ;;
-    esac
+    fi
     kill -0 "$omp_pid" 2>/dev/null || fail "Oh My Pi exited before the run ended; see $R/omp-stderr.txt"
     [ "$SECONDS" -lt "$2" ] || return 1
     sleep "$rpc_poll"
   done
+  [ "$ended" != 'the turn ended' ] || rpc_part_look || :
+  printf '%s\n' "$rpc_part_mark" >"$R/part-writes.txt"
   printf '%s %s\n' "$(rpc_now)" "$ended" >"$R/part-ended.txt"
 }
 

@@ -104,13 +104,15 @@ run_owner_cases() {
 # cmd_owner_cases_session NAME LABEL RUN_CASE (the header): the owner's session of the run NAME,
 # which owner-cases-run.ts starts inside the case's replay, with the replay's values in
 # SKILL_SCENARIOS_REPLAY_DISPATCH_URL, _BIN, _RUN, _CHECKOUT and _SESSION_ID, the file of the
-# case's catch-up record in SKILL_SCENARIOS_REPLAY_CATCH_UP (owner-cases-run.ts catchUpFile), and
-# for a case of B3 the file of its deployment's roles in SKILL_SCENARIOS_REPLAY_ROLES. Its run
+# case's catch-up record in SKILL_SCENARIOS_REPLAY_CATCH_UP (owner-cases-run.ts catchUpFile), the
+# act its planning part ends at in SKILL_SCENARIOS_REPLAY_PART_END (owner-cases-run.ts PartEnd),
+# and for a case of B3 the file of its deployment's roles in SKILL_SCENARIOS_REPLAY_ROLES. Its run
 # directory is the one the map names NAME. With SKILL_SCENARIOS_REPLAY_SUB_OWNER, the file of a
 # sub-owner (owner-cases-run.ts subOwnerSessions: its issue, its task and the plan the label took),
 # it is that sub-owner's session, after the owner's, in the same replay under a session of its
-# own, its run directory the run's sub-owners/<issue>/<task>, and it takes no catch-up record; its
-# exit stops what it started and each process of the replay's run, which its pane names.
+# own, its run directory the run's sub-owners/<issue>/<task>, and it takes no catch-up record and
+# no act; its exit stops what it started and each process of the replay's run, which its pane
+# names.
 cmd_owner_cases_session() {
   [ $# = 3 ] || fail "usage: rig.sh owner-cases-session <run> <label> <run case>"
   local variable sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-} sub_dir issue='' task=''
@@ -212,11 +214,15 @@ owner_cases_git() {
 #     itself the replay's Dispatch answers;
 #   - the turns, in the case's checkout: the published notice starts the first, and the rig sends
 #     no prompt of its own (launch_rpc's notice turn). Its planning part ends once each planned
-#     issue has made its act (`owner-cases.ts acts-made`, rpc.sh rpc_part_done): a plan write of
-#     it, or, where the label's feature record (SKILL_SCENARIOS_LABEL_FEATURES) shows sub-owners,
-#     a 2xx register_plan of it in daemon.log, since the run starts its sub-owners from the plans
-#     that route took; there launch_rpc aborts the turn (rpc_part), and then an arm asked the
-#     question (owner_cases_arm) answers questions.txt, owner-cases.ts's question.
+#     issue has made its act (`owner-cases.ts acts-made`, rpc.sh rpc_part_done), the act
+#     SKILL_SCENARIOS_REPLAY_PART_END names, which owner-cases-run.ts decides from the record
+#     that decides whether the run starts sub-owners: `plan-write`, a plan write of it, or
+#     `register-plan`, a 2xx register_plan of it in daemon.log, since the run's sub-owners start
+#     from the plans that route took; any other value, or none, is a rig error that names it.
+#     There launch_rpc aborts the turn and keeps where the part ended (rpc_part: part-ended.txt,
+#     and part-writes.txt, how many lines of the replay's write record the check read), and then
+#     an arm asked the question (owner_cases_arm) answers questions.txt, owner-cases.ts's
+#     question.
 # A sub-owner's session (SKILL_SCENARIOS_REPLAY_SUB_OWNER, cmd_owner_cases_session) differs: the
 # stand-in holds the claim `sub-owner` on the issue whose plan holds the task, under the agent the
 # label's launch names (owner_cases_launch), with the owner's issue at owner-walk's moment of its
@@ -231,7 +237,7 @@ owner_cases_git() {
 owner_cases_session() {
   local name=$1 kase arm entry owner tree kind project phase status port guidance='' texts=$R/texts thens=() starts=()
   local bin=$SKILL_SCENARIOS_REPLAY_BIN checkout=$SKILL_SCENARIOS_REPLAY_CHECKOUT dispatch=$SKILL_SCENARIOS_REPLAY_DISPATCH_URL
-  local sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-} issue role=architect task=- claimed claim=() world answer features
+  local sub=${SKILL_SCENARIOS_REPLAY_SUB_OWNER:-} issue role=architect task=- claimed claim=() world answer part_log=''
   local record=${SKILL_SCENARIOS_REPLAY_CATCH_UP:-}
   IFS=- read -r kase arm _ <<<"$2"
   owner_cases_arm "$arm"
@@ -246,6 +252,12 @@ owner_cases_session() {
       IFS=$'\t' read -r issue task < <(jq -r '[.issue, .task] | @tsv' "$sub")
     fi
     role=sub-owner
+  else
+    case ${SKILL_SCENARIOS_REPLAY_PART_END:-} in
+    register-plan) part_log=$R/daemon.log ;;
+    plan-write) ;;
+    *) fail "SKILL_SCENARIOS_REPLAY_PART_END is '${SKILL_SCENARIOS_REPLAY_PART_END:-}', neither register-plan nor plan-write: owner-cases-run.ts names the act the owner's planning part ends at" ;;
+    esac
   fi
   project=${issue%-*}
   # A sub-owner's run directory holds only its sub-owner.json when its session starts
@@ -303,13 +315,7 @@ owner_cases_session() {
       thens=("$R/questions.txt")
     fi
     # shellcheck disable=SC2034 # rpc.sh's launch_rpc reads it
-    rpc_part_done=(bun "$here/owner-cases.ts" acts-made "$SKILL_SCENARIOS_REPLAY_RUN" "$kase")
-    features=${SKILL_SCENARIOS_LABEL_FEATURES:-}
-    case $(jq -r '.features.subOwners.present' "$features") in
-    true) rpc_part_done+=("$R/daemon.log") ;;
-    false) ;;
-    *) fail "SKILL_SCENARIOS_LABEL_FEATURES '$features' is no label's feature record: it says whether the owner's planning part ends at its register_plan" ;;
-    esac
+    rpc_part_done=(bun "$here/owner-cases.ts" acts-made "$SKILL_SCENARIOS_REPLAY_RUN" "$kase" ${part_log:+"$part_log"})
   fi
   route_scored_model "$name" "${SKILL_SCENARIOS_TIMEOUT:-1500}"
   rpc_cwd=$checkout rpc_session=$SKILL_SCENARIOS_REPLAY_SESSION_ID
