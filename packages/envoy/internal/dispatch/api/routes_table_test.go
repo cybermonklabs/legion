@@ -64,7 +64,7 @@ func TestRouteIndexListsEveryRouteSortedByPathThenMethod(t *testing.T) {
 		t.Fatalf("status %d: %s", response.Code, response.Body.String())
 	}
 	index := decodeBody[routeIndex](t, response)
-	if index.Docs != "skills/dispatch/SKILL.md" {
+	if index.Docs != "skills/using-dispatch/SKILL.md" {
 		t.Fatalf("docs = %q", index.Docs)
 	}
 	if !sort.SliceIsSorted(index.Routes, func(left, right int) bool {
@@ -923,6 +923,10 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"POST /api/v1/me/inbox/read",
 		// The Dismiss beside it writes the person's own dismissal marks, so it is theirs too.
 		"POST /api/v1/me/inbox/dismiss",
+		// The two by type are those two presses under the Inbox's Type filter, so they are the
+		// person's as those two are.
+		"POST /api/v1/me/inbox/read-by-type",
+		"POST /api/v1/me/inbox/dismiss-by-type",
 		"GET /api/v1/agents/{session_id}/messages",
 		// Which sessions Dispatch holds a record of is this change's own row: it answers only
 		// what the conversation read above already tells a caller, so it admits the callers

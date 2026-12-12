@@ -162,8 +162,8 @@ type baseAnswer struct {
 	body                      string
 }
 
-// answerOf reads what a comparison compares of an answer.
-func answerOf(status int, header http.Header, body []byte) baseAnswer {
+// baseAnswerOf reads what a comparison compares of an answer.
+func baseAnswerOf(status int, header http.Header, body []byte) baseAnswer {
 	return baseAnswer{
 		status: status, contentType: header.Get("Content-Type"),
 		asOf: header.Get(contracts.DispatchAsOfHeader), absent: header.Get(contracts.DispatchAsOfAbsentHeader),
@@ -181,7 +181,7 @@ func (w *baseAnswersWorld) read(t *testing.T, path string, trees bool) (head, ba
 	}
 	recorded := httptest.NewRecorder()
 	w.head.ServeHTTP(recorded, request)
-	head = answerOf(recorded.Code, recorded.Header(), recorded.Body.Bytes())
+	head = baseAnswerOf(recorded.Code, recorded.Header(), recorded.Body.Bytes())
 
 	sent, err := http.NewRequest(http.MethodGet, "http://127.0.0.1:"+strconv.Itoa(w.base.port)+path, nil)
 	if err != nil {
@@ -200,7 +200,7 @@ func (w *baseAnswersWorld) read(t *testing.T, path string, trees bool) (head, ba
 	if err != nil {
 		t.Fatalf("read the base's answer to GET %s: %v", path, err)
 	}
-	return head, answerOf(response.StatusCode, response.Header, body)
+	return head, baseAnswerOf(response.StatusCode, response.Header, body)
 }
 
 // Each read below, sent with no form of the count to a server of this build and to a server of

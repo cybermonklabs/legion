@@ -23,11 +23,15 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [pack-memory-job.sh](docs/pack-memory-job.md)
 
+## [daemon-go-job.sh](docs/daemon-go-job.md)
+
 ## [review-clone-refs-job.sh](docs/review-clone-refs-job.md)
 
 ## [repository-cache-burst-job.sh](docs/repository-cache-burst-job.md)
 
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
+
+## [role-profile-tmux.sh](docs/role-profile-tmux.md)
 
 ## [dispatch-live-stop.sh](docs/dispatch-live-stop.md)
 
@@ -49,11 +53,17 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [shared-clone-kind.sh](docs/shared-clone-kind.md)
 
+## [shared-review-kind.sh](docs/shared-review-kind.md)
+
 ## [cache-remake-kind.sh](docs/cache-remake-kind.md)
 
 ## [issue-pod-start-kind.sh](docs/issue-pod-start-kind.md)
 
 ### [issue-pod-start-small-kind.sh](docs/issue-pod-start-small-kind.md#issue-pod-start-small-kindsh)
+
+## [role-profile-kind.sh](docs/role-profile-kind.md)
+
+## [automatic-upgrade-kind.sh](docs/automatic-upgrade-kind.md)
 
 ## [tar-pin.sh](docs/tar-pin.md)
 
@@ -69,7 +79,11 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [hook-prompt-two-builds.sh](docs/hook-prompt-two-builds.md)
 
+## [dispatch-github-verified.sh](docs/dispatch-github-verified.md)
+
 ## [verification-results.sh](docs/verification-results.md)
+
+## [typed-block-parity.sh](docs/typed-block-parity.md)
 
 ## [child-adoption.sh](docs/child-adoption.md)
 
@@ -107,6 +121,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [live-rig-smoke.sh](docs/live-rig-smoke.md)
 
+## [mode-switch.sh](docs/mode-switch.md)
+
+## [stalled-work.sh](docs/stalled-work.md)
+
 ## [handoff-records.sh](docs/handoff-records.md)
 
 ## [left-session-claims.sh](docs/left-session-claims.md)
@@ -129,6 +147,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [dispatch-broker.sh](docs/dispatch-broker.md)
 
+## [issue-create-receiver.sh](docs/issue-create-receiver.md)
+
 ## [step-records.sh](docs/step-records.md)
 
 ## [step-records-read.sh](docs/step-records-read.md)
@@ -147,6 +167,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [review-range.sh](docs/review-range.md)
 
+## [review-head-relaunch.sh](docs/review-head-relaunch.md)
+
 ## [owner-steps.sh](docs/owner-steps.md)
 
 ## [look-names-its-check.sh](docs/look-names-its-check.md)
@@ -156,6 +178,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [owner-steps-client.sh](docs/owner-steps-client.md)
 
 ## [delivery-rank.sh](docs/delivery-rank.md)
+
+## [admission-pass-load.sh](docs/admission-pass-load.md)
 
 ## [experiment.sh](docs/experiment.md)
 
@@ -187,6 +211,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/report-port.sh](docs/lib/report-port.md)
 
+## [lib/subreaper.sh and lib/subreaper.py](docs/lib/subreaper.md)
+
 ## [lib/built-from.sh](docs/lib/built-from.md)
 
 ## [lib/pack-plugin.sh](docs/lib/pack-plugin.md)
@@ -212,6 +238,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [lib/run-verdict.sh](docs/lib/run-verdict.md)
 
 ## [lib/go-tests-passed.sh](docs/lib/go-tests-passed.md)
+
+## [lib/daemon-go-job-run.sh](docs/daemon-go-job.md)
 
 ## [lib/merge-base.sh](docs/lib/merge-base.md)
 
@@ -245,9 +273,15 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [lib/kind-sandbox.sh](docs/lib/kind-sandbox.md)
 
+## [lib/repository-head.sh](docs/lib/repository-head.md)
+
+## [lib/role-profile-controls.sh](docs/lib/role-profile-controls.md)
+
 ## [lib/live-daemon-proof.sh](docs/lib/live-daemon-proof.md)
 
 ## [lib/live-rig.sh](docs/lib/live-rig.md)
+
+## [lib/controller-rig.sh](docs/lib/controller-rig.md)
 
 ## [lib/h2-settings.ts](docs/lib/h2-settings.md)
 

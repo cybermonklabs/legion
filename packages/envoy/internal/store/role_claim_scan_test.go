@@ -468,8 +468,10 @@ func TestARoleClaimScanThatNeverCompletesFailsTheStart(t *testing.T) {
 		scan := newScanCase()
 		var reads atomic.Int64
 		scan.seamClock = clocktest.WithNow(scan.clock, func() time.Time {
+			// Capture the time before the counter lets the test advance the clock.
+			at := scan.clock.Now()
 			reads.Add(1)
-			return scan.clock.Now()
+			return at
 		})
 		scan.open(t, conn, gate.watch)
 		gate.awaitHeld(t, scan, 1)

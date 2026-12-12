@@ -7,6 +7,8 @@ import (
 	"os"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -53,6 +55,10 @@ func (startup *startupState) buildAppContext() bool {
 	// registered in prepareServer, before the process serves.
 	backlinks := refs.NewBacklinkIdentity(database.Pool, documentService.ProcessID(), nil)
 	built.BacklinkCounts = backlinks
+	recipientDeps := startup.roleHolderDeps(database)
+	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
+	}
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {
 		slog.Error("dispatch: build app context", "error", err)

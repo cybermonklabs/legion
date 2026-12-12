@@ -1,6 +1,7 @@
 import type { ComponentProps, ReactNode, Ref, RefObject, SubmitEvent } from "react";
 
 import { ARM_ON_PRESS } from "../../components/focus-place";
+import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
 import type { usePressCapture } from "../../lib/usePressCapture";
 import { ComposerLateStatus } from "./ComposerLateStatus";
 
@@ -20,8 +21,9 @@ export function ComposerForm({
   readonly ariaLabel: string;
   readonly children: ReactNode;
   readonly className: string;
-  /** The form's ref, a callback that tracks the form so the Inbox can land the focus once the
-   *  reader's own send takes its row away (`useSendFormRef`). */
+  /** The form's ref, a callback that tracks the form so the Inbox can land the focus if the form
+   *  goes while the reader's own send is out, as when another write takes its row away
+   *  (`useSendFormRef`); the reader's own reply keeps its row. */
   readonly formRef: Ref<HTMLFormElement>;
   readonly frame: string | undefined;
   readonly frameRef: RefObject<HTMLDivElement | null>;
@@ -57,10 +59,18 @@ export function ComposerForm({
       {late === undefined ? null : <ComposerLateStatus {...late} />}
     </form>
   );
-  return frame === undefined ? (
-    form
-  ) : (
-    <div className={frame} ref={frameRef}>
+  if (frame === undefined) return form;
+  // A frame that holds the composer at the foot of the screen scrolls it past its bound
+  // (`FOOT_COMPOSER_FRAME_BOUND`). Firefox makes a box that scrolls and holds controls a Tab stop
+  // of its own, which Chromium and WebKit do not: -1 takes that stop away, while the composer's
+  // field and controls still take the focus by Tab and are scrolled into view. Every other frame
+  // a host hands (a card's, a block's, a margin) does not scroll and keeps no tab index.
+  return (
+    <div
+      className={frame}
+      ref={frameRef}
+      tabIndex={frame.includes(FOOT_COMPOSER_FRAME_BOUND) ? -1 : undefined}
+    >
       {form}
     </div>
   );

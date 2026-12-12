@@ -8,6 +8,7 @@ import { Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
 import { AttrStep, Mapping, type Step } from "@milkdown/kit/prose/transform";
 import { $prose } from "@milkdown/kit/utils";
 import { ySyncPluginKey } from "y-prosemirror";
+import { fragmentDiff } from "../../fragment-diff";
 import {
   BLOCK_ID_ATTR,
   blockIdOf,
@@ -84,14 +85,11 @@ function forEachInSpans(
  * own content diff names the spans instead.
  */
 export function diffSpans(before: ProseMirrorNode, after: ProseMirrorNode): ChangedSpans {
-  const start = before.content.findDiffStart(after.content);
-  const end = start === null ? null : before.content.findDiffEnd(after.content);
-  if (start === null || end === null) return { before: [], after: [] };
-  const overlap = start - Math.min(end.a, end.b);
-  const grow = overlap > 0 ? overlap : 0;
+  const diff = fragmentDiff(before.content, after.content);
+  if (diff === null) return { before: [], after: [] };
   return {
-    before: [{ from: start, to: end.a + grow }],
-    after: [{ from: start, to: end.b + grow }],
+    before: [{ from: diff.start, to: diff.endA }],
+    after: [{ from: diff.start, to: diff.endB }],
   };
 }
 

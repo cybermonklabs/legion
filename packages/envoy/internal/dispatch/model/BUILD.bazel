@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "canonical_login.go",
         "model.go",
+        "write_recipients.go",
     ],
     embedsrcs = ["canonical_login.go"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/model",
@@ -22,6 +23,7 @@ go_test(
     srcs = [
         "actor_proven_test.go",
         "anchor_test.go",
+        "approval_wire_test.go",
         "canonical_login_test.go",
         "command_line_test.go",
         "event_body_test.go",

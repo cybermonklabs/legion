@@ -125,6 +125,10 @@ func newDriveWorld(t *testing.T) *driveWorld {
 	// seed left here, before the drive's windows, so an issue read in a form of its count answers
 	// the stored count.
 	world.settleBacklinks(t)
+	// The rig's server runs as one whose process runs the search items worker
+	// (searchItemsWorkerRuns), so a search writes nothing before it reads: search_items_queue is
+	// drained once here instead, as the worker would have, so a search reads the seed.
+	drainSearchItems(t, t.Context(), world.raw)
 	world.tracer.checked = world.tracer.count()
 	world.tracer.checkGaps = true
 	return world
@@ -132,7 +136,9 @@ func newDriveWorld(t *testing.T) *driveWorld {
 
 // newDriveRig builds the server on a store of its own, traced whole, with a GitHub, a listener,
 // a merge window, the test hooks and a registered count definition, and mints the four tokens;
-// it seeds nothing else.
+// it seeds nothing else. Its server is one whose process runs the search items worker
+// (searchItemsWorkerRuns), as production's is, so a search on it makes no write of
+// search_items_queue or search_items, which no read may make.
 func newDriveRig(t *testing.T) *driveWorld {
 	t.Helper()
 	raw := storetest.Open(t)
@@ -152,12 +158,13 @@ func newDriveRig(t *testing.T) *driveWorld {
 	}
 	pemText := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))
 	world.rig = newBrokerTokenRigOn(t, testServerOptions{
-		store:          raw,
-		tracer:         world.tracer,
-		testHooks:      true,
-		app:            &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
-		githubAPIBase:  world.github.serve(t),
-		backlinkCounts: world.backlinks,
+		store:                 raw,
+		tracer:                world.tracer,
+		testHooks:             true,
+		searchItemsWorkerRuns: true,
+		app:                   &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
+		githubAPIBase:         world.github.serve(t),
+		backlinkCounts:        world.backlinks,
 		envoyURL: driveListener(t, driveSessionsJSON, map[string][]string{
 			driveSession: {"notifications.dispatch.issue." + driveProject + "-1.>", "notifications.dispatch.document." + driveProject + ".>"},
 		}),
