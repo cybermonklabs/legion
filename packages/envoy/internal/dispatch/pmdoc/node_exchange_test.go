@@ -1386,8 +1386,8 @@ func TestCanonicalRenderingIsUnchangedByExchangeSupport(t *testing.T) {
 // (ErrBlockHTML). The reader cannot read such a body back instead: a textblock holding more nodes
 // writes the same body, as the pairs of TestExchangeRenderParseRenderIsByteStable's refusals show,
 // and only a change of the written form can tell the two apart. So each such file is held to
-// the refusal (requireBlockHTMLRefusal) and every other file to its round trip; the fix
-// of the written form removes this rule.
+// the refusal (requireBlockHTMLRefusal) and every other file to its round trip; deleting the exchange
+// removes this rule.
 func holdsTextblockLedByHTML(tree *Node) bool {
 	held := false
 	Walk(tree, func(node *Node) bool {
