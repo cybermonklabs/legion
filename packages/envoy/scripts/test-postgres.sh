@@ -328,17 +328,19 @@ cleanup() {
   # When two ending signals arrive together, the first one's main trap exits before Bash runs the
   # trap of the second, which Bash then still holds as pending. Bash ends every wait at once while
   # a signal is pending, with that signal's status, though the signal is ignored by now. It forgets
-  # a pending signal only in its pass over the pending traps, which a trapped signal sets off. So
-  # cleanup gives the ending signals a trap that does nothing and sends each of them to itself.
-  # Only a signal that could be trapped and delivered can be pending, so sending that same signal
-  # again always sets off the pass. An ending signal ignored at the launcher's start stays ignored,
-  # and one blocked stays held until cleanup ignores it again, which discards it. Bash makes the
-  # pass right after the kill that sets it off, while each ending signal still has the trap that
-  # does nothing, so the pass prints no warning. Any other signal, such as USR2, could fail: a
-  # parent can start the launcher with it ignored, which Bash cannot trap, or blocked, so that it
-  # never arrives.
-  trap : "${ending_signals[@]}"
-  for signal in "${ending_signals[@]}"; do kill -"$signal" "$$"; done
+  # pending signals only in its pass over the pending traps, which a trapped signal sets off: the
+  # pass visits every pending signal and forgets each, also one whose trap is now to ignore it.
+  # So cleanup traps the ending signals again and sends each of them to itself. Only a signal that
+  # could be trapped and delivered can be pending, so sending that same signal again always sets
+  # off the pass; any other signal, such as USR2, could fail, since a parent can start the launcher
+  # with it ignored, which Bash cannot trap, or blocked, so that it never arrives. An ending signal
+  # ignored at the launcher's start stays ignored, and one blocked stays held until cleanup ignores
+  # it, which discards it. The trap ignores all three as soon as it runs: a trap that stays in
+  # place lets a flood of these signals make Bash run it within itself, deeper and deeper, until
+  # Bash crashes. Bash makes the pass right after the kill that sets it off, so its warning about
+  # a pending signal it finds ignored goes to /dev/null with the kills' error output.
+  trap 'trap "" "${ending_signals[@]}"' "${ending_signals[@]}"
+  { for signal in "${ending_signals[@]}"; do kill -"$signal" "$$"; done; } 2>/dev/null
   # The ending signals and an error output nobody reads cannot stop the cleanup below; an
   # interrupt can, through cleanup_int.
   trap '' "${ending_signals[@]}" PIPE

@@ -570,21 +570,26 @@ for signal in INT:130 TERM:143 HUP:129; do
   fi
 done
 
-# Two signals that arrive together, as a supervisor's SIGTERM and SIGHUP do (systemd's SendSIGHUP=)
-# or a Ctrl-C and a SIGTERM: the first one's trap exits into cleanup while the second is still
+# Signals that arrive together, as a supervisor's SIGTERM and SIGHUP do (systemd's SendSIGHUP=) or
+# a Ctrl-C and a SIGTERM: the first one's trap exits into cleanup while the others are still
 # pending. Cleanup must still wait for the reaper's report and for its own Docker calls: the
 # container is removed, by the reaper or, once the reaper is dead, by the launcher, and the run
 # prints no shell error and no false report. Nor may it matter which signal the launcher's parent
 # ignored or blocked: one the launcher does not use, such as USR2, or the third ending signal.
-# two_signals <start> <first> <second> <status>: the case with the reaper alive, then with the
-# reaper killed first, the launcher started with <start> (START_IGNORED=<signal> or
-# START_BLOCKED=<signal>, or - for as the harness was), and the script's exit status <status>.
-two_signals() {
-  local start=() at="" reaper pre report
+# The exit status is that of the trap Bash runs first: INT's as soon as the command ends, else the
+# lowest-numbered signal's.
+# signals_together <start> <status> <signal>...: the case with the reaper alive, then with the
+# reaper killed first, the command sending the launcher each <signal> in turn, the launcher started
+# with <start> (START_IGNORED=<signal> or START_BLOCKED=<signal>, or - for as the harness was), and
+# the script's exit status <status>.
+signals_together() {
+  local start=() at="" status_wanted=$2 kills="" signal reaper pre report
   case $1 in
     START_IGNORED=*) start=("$1") at=", ${1#*=} ignored at start" ;;
     START_BLOCKED=*) start=("$1") at=", ${1#*=} blocked at start" ;;
   esac
+  shift 2
+  for signal in "$@"; do kills+="kill -$signal \"\$PPID\"; "; done
   for reaper in alive dead; do
     pre=""
     report="no false report"
@@ -593,26 +598,30 @@ two_signals() {
       pre='kill -KILL "$(cat "$FAKE_STATE/reaper")"; sleep 0.3; '
       report="the reaper's death reported"
     fi
-    run_case "$script" "${start[@]}" -- bash -c "$record; ${pre}kill -$2 \"\$PPID\"; kill -$3 \"\$PPID\""
-    if [ "$status" -ne "$4" ] || ! removed_after_command \
+    run_case "$script" "${start[@]}" -- bash -c "$record; $pre$kills"
+    if [ "$status" -ne "$status_wanted" ] || ! removed_after_command \
       || grep -qE 'No such file or directory|cannot list|: line [0-9]+: ' "$err" \
       || { [ "$reaper" = alive ] && grep -qF 'did not complete its cleanup' "$err"; } \
       || { [ "$reaper" = dead ] && ! grep -qF 'did not complete its cleanup' "$err"; }; then
-      fail "signals $2 $3 together, reaper $reaper$at: the script exits $4, the container removed, $report"
+      fail "signals $* together, reaper $reaper$at: the script exits $status_wanted, the container removed, $report"
     else
-      pass "signals $2 $3 together, reaper $reaper$at: the script exits $4, the container removed, $report"
+      pass "signals $* together, reaper $reaper$at: the script exits $status_wanted, the container removed, $report"
     fi
   done
 }
 for start in - START_IGNORED=SIGUSR2 START_BLOCKED=SIGUSR2; do
-  two_signals "$start" HUP TERM 129
-  two_signals "$start" INT TERM 130
-  two_signals "$start" TERM HUP 129
+  signals_together "$start" 129 HUP TERM
+  signals_together "$start" 129 TERM HUP
+  signals_together "$start" 130 INT TERM
+  signals_together "$start" 130 TERM INT
+  signals_together "$start" 130 HUP INT
+  signals_together "$start" 130 INT HUP
+  signals_together "$start" 130 HUP INT TERM
 done
 for start in START_IGNORED START_BLOCKED; do
-  two_signals "$start=SIGHUP" INT TERM 130
-  two_signals "$start=SIGINT" HUP TERM 129
-  two_signals "$start=SIGTERM" HUP INT 130
+  signals_together "$start=SIGHUP" 130 INT TERM
+  signals_together "$start=SIGINT" 129 HUP TERM
+  signals_together "$start=SIGTERM" 130 HUP INT
 done
 
 for arguments in '' '--' 'true' 'go -- true'; do
