@@ -87,7 +87,9 @@ const (
 	TypeGitHubInstallations = "github-installations"
 	// TypeGoogleLogin exchanges the stored authorized-user refresh token for an access token.
 	TypeGoogleLogin = "google-login"
-	// TypeAzureLogin releases the broker's projected token with the stored Entra identity ids.
+	// TypeAzureLogin releases a federated token with the stored Entra identity ids: the broker's
+	// projected token for the one secret BROKER_AZURE_LOGIN_SECRET names, and a token of the
+	// secret's own Kubernetes ServiceAccount for every other (secrets.AzureLogin).
 	TypeAzureLogin = "azure-login"
 	// TypeGoogleServiceAccount mints a Google access token for the one service account its stored
 	// value names, {"service_account": "<id>@<project>.iam.gserviceaccount.com"}. The token acts

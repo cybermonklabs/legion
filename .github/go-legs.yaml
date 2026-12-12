@@ -187,6 +187,8 @@ packages/envoy:
       - internal/dispatch/envoy
       - internal/dispatch/rank
       - internal/dispatch/text
+      - internal/dispatch/text/mentions
+      - internal/dispatch/text/nuljson
       - dispatchbody
       - dispatchwire/live
       - internal/dispatch/config
@@ -269,6 +271,8 @@ packages/envoy:
       - internal/redact
       - natsgrant
       - cmd/dispatch-grant
+      - topology
+      - internal/topology
       - envoybus
       - awsbody
       - internal/oauthrefusal
@@ -278,6 +282,7 @@ packages/envoy:
       - internal/config
       - internal/serverwait
       - internal/testnats/cmd/natsd
+      - internal/testnats/cmd/loopbackhost
       - internal/weborigin
       - loadtest/listenerclient
       - internal/envconf
@@ -304,7 +309,6 @@ packages/envoy:
       - going/goingtest
       - internal/buildversion
       - internal/bus/bustest
-      - internal/docnumbers
       - oplimit
       - internal/dpopproof
       - internal/fixtureenv
@@ -335,6 +339,7 @@ packages/envoy:
       - internal/clock
       - internal/clock/clocktest
       - internal/shapetest
+      - internal/sockettest
       - testparallel
       - testpool
       - testexec
@@ -437,6 +442,7 @@ packages/envoy:
   # Packages of the module no leg runs, each with the job that does.
   elsewhere:
     internal/integration: envoy-go-natslive
+    internal/topology/realhub: envoy-go-alone
     internal/textcheck: text-checks
     internal/dispatch/architecture/notes: envoy-go-build
     internal/runnerlog: envoy-go-build
