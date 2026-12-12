@@ -10,8 +10,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
 // ErrNoActionsWrite means the merge-group cancel App's installation has not granted Actions
@@ -81,23 +79,6 @@ type CancelClient struct {
 
 	mu     sync.Mutex
 	tokens map[cancelTokenKey]cancelToken
-}
-
-// NewCancelClient builds the merge-group cancel's client for app with New's base and options, which
-// in a deployment are the limits every process shares and the process's rate counter. It needs
-// the App's client ID, which names the App in its JWT, its private key, and its numeric ID, which
-// names the scope its JWT calls are held and recorded under (AppIDScope); an App without any of
-// them is an error, as is a key New cannot parse.
-func NewCancelClient(app *auth.AppConfig, base string, options ...Option) (*CancelClient, error) {
-	if app == nil || app.ClientID == "" || app.PEM == "" || app.ID <= 0 {
-		return nil, errors.New("the merge-group cancel App needs its client ID, its private key and its numeric App ID")
-	}
-	client, err := New(app, base, options...)
-	if err != nil {
-		return nil, err
-	}
-	client.appScope = AppIDScope(app.ID)
-	return &CancelClient{client: client, tokens: map[cancelTokenKey]cancelToken{}}, nil
 }
 
 // ReadToken takes the cancel's read token for owner/repo and answers GitHub's expiry for it:

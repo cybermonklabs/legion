@@ -3,7 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/url"
 	"strconv"
@@ -23,10 +22,7 @@ import (
 	"github.com/sjawhar/envoy/pgdsn"
 )
 
-func resolveBootCore(env settingValues) (bootConfig, error) {
-	if err := refuseRemovedSettings(env); err != nil {
-		return bootConfig{}, err
-	}
+func collectBootCore(env settingValues, problems *settingProblems) bootConfig {
 	boot := bootConfig{
 		DatabaseURL:           strings.TrimSpace(env.get("DATABASE_URL")),
 		ProjectOwnerFallback:  strings.TrimSpace(env.get("DISPATCH_PROJECT_OWNER_FALLBACK")),
@@ -50,71 +46,59 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		EnvoyGoogleAudience:   strings.TrimSpace(env.get("ENVOY_ACCOUNT_GOOGLE_AUDIENCE")),
 	}
 	if boot.DatabaseURL == "" {
-		return bootConfig{}, errors.New("DATABASE_URL required")
-	}
-	// Before the dev sign-in fence parses it (loopbackDatabase), which would print part of a
-	// password a refused DSN leaves in its host or in pgx's quote of it.
-	if err := pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL); err != nil {
-		return bootConfig{}, err
+		problems.add("DATABASE_URL", "required", errors.New("DATABASE_URL required"))
+	} else {
+		// Check the DSN before the dev sign-in fence parses it (loopbackDatabase).
+		problems.invalid("DATABASE_URL", pgdsn.Refusal(store.DSNSetting, boot.DatabaseURL))
 	}
 	if boot.GitHubAPIBase != "" {
-		if err := gitHubAPIBaseRefusal(boot.GitHubAPIBase); err != nil {
-			return bootConfig{}, err
-		}
+		problems.invalid("DISPATCH_GITHUB_API_BASE", gitHubAPIBaseRefusal(boot.GitHubAPIBase))
 	}
 	if fallback := boot.ProjectOwnerFallback; fallback != "" {
 		if err := principal.CheckPersonLogin(fallback); err != nil {
-			return bootConfig{}, fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback))
+			problems.invalid("DISPATCH_PROJECT_OWNER_FALLBACK", fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback)))
 		}
 	}
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
-		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
+		err := errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
+		problems.group("conflict", err, "ENVOY_ACCOUNT_TOKEN_FILE", "ENVOY_ACCOUNT_GOOGLE_AUDIENCE")
 	}
 	var err error
 	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
 		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
-			return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
+			problems.invalid("DISPATCH_AGENT_TOKEN", fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err))
 		}
 	}
 	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
 		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
-			return bootConfig{}, fmt.Errorf("DISPATCH_SIGNING_KEY %w", err)
+			problems.invalid("DISPATCH_SIGNING_KEY", fmt.Errorf("DISPATCH_SIGNING_KEY %w", err))
 		}
 	}
-	boot.ListenAddr, boot.ListenSocket, err = resolveListen(env)
-	if err != nil {
-		return bootConfig{}, err
+	if problems.stop() {
+		return boot
 	}
-	pprofAddr, err := pprofAddress(env)
-	if err != nil {
-		return bootConfig{}, err
+	boot.ListenAddr, boot.ListenSocket = resolveListen(env, problems)
+	boot.PprofAddr, err = pprofAddress(env)
+	problems.invalid("DISPATCH_PPROF_PORT", err)
+	boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS")
+	problems.invalid("DISPATCH_MAX_LIVE_ROOMS", err)
+	boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS")
+	problems.invalid("DISPATCH_MAX_DOC_CONNECTIONS", err)
+	boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar))
+	problems.invalid(bus.ReplicasEnvVar, err)
+	boot.StreamMaxBytes, err = bus.ParseStreamMaxBytes(env.get(bus.StreamMaxBytesEnvVar))
+	problems.invalid(bus.StreamMaxBytesEnvVar, err)
+	if problems.stop() {
+		return boot
 	}
-	boot.PprofAddr = pprofAddr
-	if boot.MaxLiveRooms, err = positiveSetting(env, "DISPATCH_MAX_LIVE_ROOMS"); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.MaxDocConnections, err = positiveSetting(env, "DISPATCH_MAX_DOC_CONNECTIONS"); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.NATSReplicas, err = bus.ParseNATSReplicas(env.get(bus.ReplicasEnvVar)); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.StreamMaxBytes, err = bus.ParseStreamMaxBytes(env.get(bus.StreamMaxBytesEnvVar)); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.RoleHolderWindows, err = roleHolderWindows(env); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.APIV1End, err = apiV1End(env); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.SearchFillOff, err = searchFillOff(env); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
-		return bootConfig{}, err
-	}
-	return boot, nil
+	boot.RoleHolderWindows = roleHolderWindows(env, problems)
+	boot.APIV1End, err = apiV1End(env)
+	problems.invalid("DISPATCH_API_V1_END", err)
+	boot.SearchFillOff, err = searchFillOff(env)
+	problems.invalid("DISPATCH_SEARCH_FILL", err)
+	boot.SearchHedgeAfter, err = searchHedgeAfter(env)
+	problems.invalid("DISPATCH_SEARCH_HEDGE_AFTER", err)
+	return boot
 }
 
 // credentialURLRefusal is why raw, the value of the setting named setting, is refused as a URL
@@ -263,12 +247,21 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 // route reached and marks the event published with nothing sent (forwardOf), while the
 // listener, carrying the raise, still calls that holder unresponsive and keeps its claim: the
 // event reaches it never (dispatch://INFRA-392).
-func roleHolderWindows(env settingValues) (roles.Windows, error) {
-	live, horizon, err := envconf.SessionWindows(slog.Default(), env.lookup)
-	if err != nil {
-		return roles.Windows{}, err
+func roleHolderWindows(env settingValues, problems *settingProblems) roles.Windows {
+	lookup := env.lookup
+	live, horizon, err := envconf.SessionWindows(problems.logger, lookup)
+	if err != nil && strings.HasPrefix(err.Error(), "invalid ENVOY_SESSION_LIVE_WINDOW ") {
+		const name = "ENVOY_SESSION_LIVE_WINDOW"
+		problems.invalid(name, err)
+		live, horizon, err = envconf.SessionWindows(problems.logger, func(key string) (string, bool) {
+			if key == name {
+				return "", false
+			}
+			return lookup(key)
+		})
 	}
-	return roles.Windows{Live: live, Horizon: horizon}, nil
+	problems.invalid("ENVOY_SESSION_GONE_HORIZON", err)
+	return roles.Windows{Live: live, Horizon: horizon}
 }
 
 // resolveListen says where the server serves. With DISPATCH_LISTEN_FD it is the inherited socket
@@ -278,24 +271,39 @@ func roleHolderWindows(env settingValues) (roles.Windows, error) {
 // ENVOY_LISTEN_HOST or PORT as unset too. Without DISPATCH_LISTEN_FD, it is the address
 // listenAddress builds, for main to bind. It only inspects the socket; main adopts it, so nothing a
 // caller of resolveBootConfig gets owns a descriptor.
-func resolveListen(env settingValues) (string, *listenfd.Socket, error) {
+func resolveListen(env settingValues, problems *settingProblems) (string, *listenfd.Socket) {
 	descriptor, set := env.lookup("DISPATCH_LISTEN_FD")
 	if !set {
 		address, err := listenAddress(env)
-		return address, nil, err
+		problems.invalid("DISPATCH_PORT", err)
+		return address, nil
 	}
 	socket, err := listenfd.Inspect("DISPATCH_LISTEN_FD", descriptor)
 	if err != nil {
-		return "", nil, err
+		problems.invalid("DISPATCH_LISTEN_FD", err)
+		return "", nil
 	}
 	setting := func(name string) listenfd.Setting {
 		value := strings.TrimSpace(env.get(name))
 		return listenfd.Setting{Name: name, Value: value, Set: value != ""}
 	}
 	if err := socket.CheckAgainst(setting("DISPATCH_LISTEN_HOST"), setting("DISPATCH_PORT")); err != nil {
-		return "", nil, err
+		// Keep the joined error for serving boot, while reporting each mismatched setting.
+		joined, ok := err.(interface{ Unwrap() []error })
+		if !ok {
+			problems.add("DISPATCH_LISTEN_FD", "conflict", err)
+			return "", nil
+		}
+		for _, refusal := range joined.Unwrap() {
+			name := "DISPATCH_PORT"
+			if strings.HasPrefix(refusal.Error(), "DISPATCH_LISTEN_HOST") {
+				name = "DISPATCH_LISTEN_HOST"
+			}
+			problems.add(name, "conflict", err)
+		}
+		return "", nil
 	}
-	return socket.Addr().String(), &socket, nil
+	return socket.Addr().String(), &socket
 }
 
 // listenAddress builds the listen address from DISPATCH_LISTEN_HOST and DISPATCH_PORT

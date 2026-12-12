@@ -4,6 +4,12 @@
 // (Service). Each comes as the nats.Option a connection is dialled with and a Keeper that holds the
 // open connection to a credential the server still admits, reconnecting it before the user the
 // service answered with expires.
+//
+// FromEnvironment reads the seed or service credential a process's environment names, and
+// CredentialName describes it without connecting or starting a keeper. HoldsSeed detects nkey
+// seeds in values that must not carry them, and CheckSOCKS5Proxy uses it to refuse a proxy
+// address that would expose a seed in a dial error. These rules stay outside natsurl so URL-only
+// callers do not link the seed detector.
 package natscred
 
 import (

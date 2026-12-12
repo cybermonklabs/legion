@@ -1,0 +1,431 @@
+package gcp_test
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	gotoken "go/token"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/property"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/gcp"
+	"github.com/sjawhar/envoy/infra/internal/pulumitest"
+)
+
+const (
+	dispatchMigrateJobType   = "kubernetes:batch/v1:Job"
+	dispatchMigrateJobName   = "migrate-example-dispatch"
+	dispatchMigratePodGolden = "dispatch-pod-with-migrate-step.golden"
+)
+
+type dispatchPodFixture struct {
+	golden, deployment string
+	args               func() *gcp.DispatchArgs
+	retiredEnvLines    int
+}
+
+func dispatchPodFixtures(t *testing.T) []dispatchPodFixture {
+	t.Helper()
+	return []dispatchPodFixture{
+		{"dispatch-pod.golden", "example-dispatch", dispatchArgs, 0},
+		{"dispatch-pod-with-broker-and-app.golden", "example-dispatch", func() *gcp.DispatchArgs { return dispatchBrokerAndAppArgs(t) }, 0},
+		{"dispatch-pod-with-verdict-app.golden", "example-dispatch", func() *gcp.DispatchArgs { return dispatchVerdictAppArgs(t) }, 0},
+		{"dispatch-pod-with-azure-key.golden", "example-dispatch", dispatchArgsWith(setAzureKey), 0},
+		{"dispatch-pod-with-azure-federation.golden", "example-dispatch", dispatchArgsWith(setAzureFederation), 0},
+		{"dispatch-pod-with-azure-answerer.golden", "example-dispatch", dispatchArgsWith(setAzureChat), 0},
+		{"dispatch-pod-with-chat-endpoint.golden", "example-dispatch", dispatchArgsWith(setChatEndpoint), 0},
+		{dispatchPublicOriginGolden, "example-dispatch", dispatchPublicOriginArgs, 0},
+		{dispatchIAPGolden, "example-dispatch", dispatchIAPArgs, 0},
+		{dispatchServiceIdentityGolden, "example-dispatch", dispatchServiceIdentityArgs, 0},
+		{"dispatch-listener-pod.golden", "example-dispatch-listener", dispatchArgs, 0},
+		{"dispatch-listener-pod-with-service-identity.golden", "example-dispatch-listener", dispatchServiceIdentityArgs, 0},
+		{"dispatch-tailnet-pod.golden", "example-dispatch-tailnet", dispatchArgs, 0},
+		{"dispatch-tailnet-identity-pod.golden", "example-dispatch-tailnet", dispatchArgsWith(func(a *gcp.DispatchArgs) { useDispatchTailnetIdentity(a) }), 0},
+		// These enabled renders retain the retired inputs from ab9c434a and the seed-stat
+		// init container added on main; only the retired env entries may differ from step-off.
+		{"dispatch-pod-before-outside-removal.golden", "example-dispatch", dispatchArgs, 2},
+		{"dispatch-pod-before-passkey-removal.golden", "example-dispatch", dispatchArgs, 2},
+	}
+}
+
+func requireDispatchStepOffPodGoldens(t *testing.T, edit func(*gcp.DispatchArgs)) {
+	t.Helper()
+	// The retired env entries are each a plain name/value object followed by a comma. Drop
+	// only those bytes; parsing and re-encoding the historical goldens would hide other changes.
+	retired := regexp.MustCompile(`(?m)^          \{\n            "name": "DISPATCH_(SIGNIN_OUTSIDE|SIGNIN_WORKSPACE_DOMAINS|SIGNIN_PASSKEY|OUTSIDE_ORIGIN)",\n            "value": "[^"\n]*"\n          \},\n`)
+	covered := []string{filepath.Join("testdata", dispatchMigratePodGolden)}
+	for _, row := range dispatchPodFixtures(t) {
+		covered = append(covered, filepath.Join("testdata", row.golden))
+		t.Run(row.golden, func(t *testing.T) {
+			args := row.args()
+			if edit != nil {
+				edit(args)
+			}
+			m, err := runDispatch(t, args, true)
+			require.NoError(t, err)
+			require.NotContains(t, m.Types(), dispatchMigrateJobType)
+			if row.retiredEnvLines == 0 {
+				requirePodGolden(t, m, row.deployment, row.golden)
+				return
+			}
+			base := readGolden(t, row.golden)
+			require.Len(t, retired.FindAllString(base, -1), row.retiredEnvLines)
+			got, err := json.MarshalIndent(deploymentPodTemplate(t, m, row.deployment), "", "  ")
+			require.NoError(t, err)
+			require.Equal(t, retired.ReplaceAllString(base, ""), string(got)+"\n")
+		})
+	}
+	for _, pattern := range []string{"dispatch-pod*.golden", "dispatch-listener-pod*.golden", "dispatch-tailnet*pod.golden"} {
+		paths, err := filepath.Glob(filepath.Join("testdata", pattern))
+		require.NoError(t, err)
+		require.NotEmpty(t, paths)
+		for _, path := range paths {
+			require.Contains(t, covered, path, "each Dispatch pod golden has a fixture")
+		}
+	}
+}
+
+func TestDispatchWithoutTheMigrateStepRendersTodaysPods(t *testing.T) {
+	t.Parallel()
+	requireDispatchStepOffPodGoldens(t, nil)
+}
+
+func TestConstructRefusesTheRemovedSignInInputs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		value property.Value
+	}{
+		{"signInOutside", property.New(false)},
+		{"signInOutside", property.New(true)},
+		{"signInPasskey", property.New(false)},
+		{"signInPasskey", property.New(true)},
+		{"outsideOrigin", property.New("")},
+		{"outsideOrigin", property.New("https://dispatch-outside.example.com")},
+		{"signInWorkspaceDomains", property.New(property.NewArray([]property.Value{}))},
+		{"signInWorkspaceDomains", property.New(property.NewArray([]property.Value{property.New("example.net")}))},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			inputs := dispatchConstructBaseInputs()
+			inputs[row.name] = row.value
+			m, _, err := constructDispatch(t, inputs, true)
+			require.ErrorContains(t, err, row.name+" was removed: the Dispatch server never read the setting")
+			require.Empty(t, m.Registrations())
+		})
+	}
+}
+
+// dispatchServerSettingNames reads only the rows each feature declares through declareSettingGroup,
+// not other constants or strings in the source that could mention a variable which no setting reads.
+func dispatchServerSettingNames(t *testing.T) map[string]bool {
+	t.Helper()
+	paths, err := filepath.Glob("../../cmd/dispatch/settings_*.go")
+	require.NoError(t, err)
+	require.NotEmpty(t, paths)
+	names := map[string]bool{}
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		f, err := parser.ParseFile(gotoken.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		for _, declaration := range f.Decls {
+			groupDecl, ok := declaration.(*ast.GenDecl)
+			if !ok || groupDecl.Tok != gotoken.VAR {
+				continue
+			}
+			for _, spec := range groupDecl.Specs {
+				decl := spec.(*ast.ValueSpec)
+				if len(decl.Values) == 0 {
+					continue
+				}
+				call, ok := decl.Values[0].(*ast.CallExpr)
+				if !ok {
+					continue
+				}
+				function, ok := call.Fun.(*ast.Ident)
+				if !ok || function.Name != "declareSettingGroup" {
+					continue
+				}
+				require.Len(t, decl.Values, 1)
+				require.Len(t, call.Args, 1)
+				group := call.Args[0].(*ast.CompositeLit)
+				require.Equal(t, "settingGroup", group.Type.(*ast.Ident).Name)
+				var rows *ast.CompositeLit
+				for _, field := range group.Elts {
+					kv := field.(*ast.KeyValueExpr)
+					if kv.Key.(*ast.Ident).Name == "Settings" {
+						rows = kv.Value.(*ast.CompositeLit)
+					}
+				}
+				require.NotNil(t, rows, "each declared setting group has a settings slice")
+				require.Equal(t, "setting", rows.Type.(*ast.ArrayType).Elt.(*ast.Ident).Name)
+				for _, element := range rows.Elts {
+					var name string
+					var file bool
+					for _, field := range element.(*ast.CompositeLit).Elts {
+						kv := field.(*ast.KeyValueExpr)
+						switch kv.Key.(*ast.Ident).Name {
+						case "Name":
+							name, err = strconv.Unquote(kv.Value.(*ast.BasicLit).Value)
+							require.NoError(t, err)
+						case "File":
+							file, err = strconv.ParseBool(kv.Value.(*ast.Ident).Name)
+							require.NoError(t, err)
+						}
+					}
+					require.NotEmpty(t, name, "each server settings row names its variable")
+					names[name] = true
+					if file {
+						names[name+"_FILE"] = true
+					}
+				}
+			}
+		}
+	}
+	require.NotEmpty(t, names, "the settings table was read")
+	return names
+}
+
+func TestEveryDispatchVariableThePodRendersIsAServerSetting(t *testing.T) {
+	t.Parallel()
+	names := dispatchServerSettingNames(t)
+	fixtures := append(dispatchPodFixtures(t), dispatchPodFixture{golden: "settings without pod goldens", args: dispatchArgsWith(func(a *gcp.DispatchArgs) {
+		a.ServedOrigins = []string{dispatchServedOrigin}
+		a.FormerOrigins = []string{dispatchFormerOrigin}
+		a.TrustedProxyRanges = []string{"192.0.2.0/24"}
+		a.ConversationFrameOrigins = []string{"https://evals.example"}
+		a.ParentStatusRule, a.LegionStatusScope = true, true
+		a.ProjectOwnerFallback = "owner@example.com"
+		a.PprofPort = pulumi.IntRef(6060)
+		a.ApiV1End = dispatchAPIV1End
+		a.MergeWindowImage = dispatchMergeWindowImage
+		setMergeGroupCancel(a)
+	})})
+	for _, row := range fixtures {
+		for _, step := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/step=%t", row.golden, step), func(t *testing.T) {
+				args := row.args()
+				args.MigrateStep = step
+				m, err := runDispatch(t, args, true)
+				require.NoError(t, err)
+				seen := map[string]bool{}
+				for _, r := range m.Registrations() {
+					if r.Type != deploymentType && r.Type != dispatchMigrateJobType {
+						continue
+					}
+					pod := renderedPodTemplate(r)["spec"].(map[string]any)
+					for _, group := range []string{"containers", "initContainers"} {
+						containers, _ := pod[group].([]any)
+						for _, item := range containers {
+							container := item.(map[string]any)
+							env, _ := container["env"].([]any)
+							for _, value := range env {
+								name := value.(map[string]any)["name"].(string)
+								if strings.HasPrefix(name, "DISPATCH_") {
+									seen[name] = true
+									require.Contains(t, names, name, "%s/%s renders an unread variable", r.Name, container["name"])
+								}
+							}
+						}
+					}
+				}
+				require.NotEmpty(t, seen, "the inventory found Dispatch settings in pods")
+				require.Equal(t, args.MergeWindowImage != "", seen["DISPATCH_MERGE_WINDOW_WORKER_URL"])
+				// The list renders only beside the cancel App, which it needs; the App's three
+				// variables render whenever the App is set, list or no list.
+				require.Equal(t, len(args.MergeGroupCancels) > 0, seen["DISPATCH_MERGE_GROUP_CANCELS"])
+				for _, name := range []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"} {
+					require.Equal(t, args.CancelAppClientId != "", seen[name], name)
+				}
+				if step {
+					m.One(t, dispatchMigrateJobType)
+				} else {
+					require.NotContains(t, m.Types(), dispatchMigrateJobType)
+				}
+			})
+		}
+	}
+}
+
+func runDispatchWithMigrateStep(t *testing.T, edit func(*gcp.DispatchArgs)) *pulumitest.Mocks {
+	t.Helper()
+	args := dispatchArgs()
+	args.MigrateStep = true
+	if edit != nil {
+		edit(args)
+	}
+	m, err := runDispatch(t, args, true)
+	require.NoError(t, err)
+	return m
+}
+
+func renderedPodTemplate(r pulumitest.Registration) map[string]any {
+	return normalizedProperty(r.Inputs["spec"].ObjectValue()["template"]).(map[string]any)
+}
+
+func TestTheMigrateStepRendersAJobOfTheAppPod(t *testing.T) {
+	t.Parallel()
+	m := runDispatchWithMigrateStep(t, nil)
+	job := m.One(t, dispatchMigrateJobType)
+	require.Equal(t, dispatchMigrateJobName, job.Name)
+	got, err := json.MarshalIndent(normalizedProperty(resource.NewProperty(job.Inputs)), "", "  ")
+	require.NoError(t, err)
+	require.Equal(t, readGolden(t, "dispatch-migrate-job.golden"), string(got)+"\n")
+	timeouts := job.RPC.GetCustomTimeouts()
+	require.Equal(t, "30m", timeouts.GetCreate())
+	require.Equal(t, "30m", timeouts.GetUpdate())
+	require.Empty(t, timeouts.GetDelete())
+}
+
+func TestTheMigrateJobsEnvironmentIsTheAppsEnvironment(t *testing.T) {
+	t.Parallel()
+	m := runDispatchWithMigrateStep(t, func(a *gcp.DispatchArgs) {
+		a.PriorityClassName = pulumi.StringRef("example-priority")
+		setAzureChat(a)
+	})
+	job := renderedPodTemplate(m.One(t, dispatchMigrateJobType))
+	app := deploymentPodTemplate(t, m, "example-dispatch")
+	jobSpec, appSpec := job["spec"].(map[string]any), app["spec"].(map[string]any)
+	require.Equal(t, "example-priority", jobSpec["priorityClassName"])
+	for _, key := range []string{"initContainers", "volumes", "serviceAccountName", "priorityClassName"} {
+		require.Equal(t, appSpec[key], jobSpec[key], key)
+	}
+	jobContainer, appContainer := podContainer(t, job, "envoy-dispatch"), podContainer(t, app, "envoy-dispatch")
+	for _, key := range []string{"image", "env", "volumeMounts", "resources"} {
+		require.Equal(t, appContainer[key], jobContainer[key], key)
+	}
+	for _, key := range []string{"startupProbe", "readinessProbe", "livenessProbe", "lifecycle"} {
+		require.NotContains(t, jobContainer, key)
+	}
+	jobAnnotations := job["metadata"].(map[string]any)["annotations"].(map[string]any)
+	appAnnotations := app["metadata"].(map[string]any)["annotations"].(map[string]any)
+	require.Equal(t, appAnnotations, jobAnnotations)
+	require.Contains(t, jobAnnotations, "checksum/example-dispatch-dispatch")
+	require.Contains(t, jobAnnotations, "checksum/example-dispatch-listener")
+}
+
+func TestTheMigrateJobsPodIsOutsideTheAppSelectors(t *testing.T) {
+	t.Parallel()
+	m := runDispatchWithMigrateStep(t, func(a *gcp.DispatchArgs) { a.AppPdbMinAvailable = pulumi.IntRef(1) })
+	job := renderedPodTemplate(m.One(t, dispatchMigrateJobType))
+	metadata := job["metadata"].(map[string]any)
+	labels := metadata["labels"].(map[string]any)
+	require.Equal(t, "false", metadata["annotations"].(map[string]any)["cluster-autoscaler.kubernetes.io/safe-to-evict"])
+	service := m.Named(t, "kubernetes:core/v1:Service", "example-dispatch").Inputs["spec"].ObjectValue()["selector"]
+	budget := m.Named(t, "kubernetes:policy/v1:PodDisruptionBudget", "example-dispatch").Inputs["spec"].ObjectValue()["selector"].ObjectValue()["matchLabels"]
+	for _, selector := range []resource.PropertyValue{service, budget} {
+		wanted := normalizedProperty(selector).(map[string]any)
+		require.NotEmpty(t, wanted)
+		require.NotSubset(t, labels, wanted)
+	}
+	policy := m.Named(t, "kubernetes:networking.k8s.io/v1:NetworkPolicy", dispatchMigrateJobName)
+	spec := normalizedProperty(policy.Inputs["spec"]).(map[string]any)
+	require.Equal(t, labels, spec["podSelector"].(map[string]any)["matchLabels"])
+	require.Equal(t, []any{"Ingress"}, spec["policyTypes"])
+	require.Empty(t, spec["ingress"])
+}
+
+func TestTheAppDeploymentDependsOnTheMigrateJob(t *testing.T) {
+	t.Parallel()
+	inputs := dispatchConstructBaseInputs()
+	inputs["migrateStep"] = property.New(true)
+	m, _, err := constructDispatch(t, inputs, false)
+	require.NoError(t, err)
+	job := m.Named(t, dispatchMigrateJobType, dispatchMigrateJobName)
+	require.Subset(t, job.RPC.GetDependencies(), []string{
+		dispatchConstructChildURN("gcp:sql/database:Database", "example-dispatch"),
+		dispatchConstructChildURN("gcp:sql/user:User", "example-dispatch"),
+		dispatchConstructChildURN("kubernetes:core/v1:ServiceAccount", "example-dispatch"),
+		dispatchConstructChildURN("kubernetes:secrets-store.csi.x-k8s.io/v1:SecretProviderClass", "example-dispatch-nats-seed"),
+		dispatchConstructChildURN("kubernetes:networking.k8s.io/v1:NetworkPolicy", dispatchMigrateJobName),
+	})
+	jobURN := dispatchConstructChildURN(dispatchMigrateJobType, dispatchMigrateJobName)
+	app := m.Named(t, deploymentType, "example-dispatch")
+	require.Contains(t, app.RPC.GetDependencies(), jobURN)
+	require.NotEmpty(t, job.RPC.GetProvider())
+	require.Equal(t, app.RPC.GetProvider(), job.RPC.GetProvider())
+	for _, name := range []string{"example-dispatch-listener", "example-dispatch-tailnet"} {
+		require.NotContains(t, m.Named(t, deploymentType, name).RPC.GetDependencies(), jobURN)
+	}
+}
+
+func TestAFailedMigrateJobRegistersNoAppDeployment(t *testing.T) {
+	t.Parallel()
+	m := newMocks()
+	m.RegistrationError = func(args pulumi.MockResourceArgs) error {
+		if args.TypeToken == dispatchMigrateJobType {
+			return errors.New("migrate job failed")
+		}
+		return nil
+	}
+	args := dispatchArgs()
+	args.MigrateStep = true
+	err := runDispatchOnMocks(t, m, "example-dispatch", args, newGCPProvider, newRandomProvider, newTailscaleProvider)
+	require.ErrorContains(t, err, "migrate job failed")
+	m.One(t, dispatchMigrateJobType)
+	var deployments []string
+	for _, r := range m.Registrations() {
+		if r.Type == deploymentType {
+			deployments = append(deployments, r.Name)
+		}
+	}
+	require.ElementsMatch(t, []string{"example-dispatch-tailnet", "example-dispatch-listener"}, deployments)
+}
+
+func TestTheMigrateStepSetsTheStepSettingAndTheProbes(t *testing.T) {
+	t.Parallel()
+	m := runDispatchWithMigrateStep(t, nil)
+	require.Equal(t, "on", appEnv(t, m)["DISPATCH_MIGRATE_STEP"])
+	requirePodGolden(t, m, "example-dispatch", dispatchMigratePodGolden)
+	requireAppAwaitCoversItsStart(t, m)
+}
+
+func TestARolloutChangeChangesTheMigrateJobsTemplate(t *testing.T) {
+	t.Parallel()
+	base := runDispatchWithMigrateStep(t, nil)
+	baseJob := renderedPodTemplate(base.One(t, dispatchMigrateJobType))
+	baseApp := deploymentPodTemplate(t, base, "example-dispatch")
+	for _, name := range []string{"image", "env", "secret checksum", "unchanged"} {
+		t.Run(name, func(t *testing.T) {
+			args := dispatchArgs()
+			args.MigrateStep = true
+			m := newMocks()
+			switch name {
+			case "image":
+				args.EnvoyImage = strings.Replace(args.EnvoyImage, "envoy@", "envoy-next@", 1)
+			case "env":
+				args.ParentStatusRule = true
+			case "secret checksum":
+				compute := m.Computed
+				m.Computed = func(r pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+					id, out := compute(r)
+					if r.TypeToken == "kubernetes:core/v1:Secret" && r.Name == "example-dispatch-dispatch" {
+						out["metadata"] = resource.NewProperty(registeredMetadataWith(r, "resourceVersion", "new-resource-version"))
+					}
+					return id, out
+				}
+			}
+			require.NoError(t, runDispatchOnMocks(t, m, "example-dispatch", args, newGCPProvider, newRandomProvider, newTailscaleProvider))
+			job := renderedPodTemplate(m.Named(t, dispatchMigrateJobType, dispatchMigrateJobName))
+			app := deploymentPodTemplate(t, m, "example-dispatch")
+			if name == "unchanged" {
+				require.Equal(t, baseApp, app)
+				require.Equal(t, baseJob, job)
+			} else {
+				require.NotEqual(t, baseApp, app)
+				require.NotEqual(t, baseJob, job)
+			}
+		})
+	}
+}

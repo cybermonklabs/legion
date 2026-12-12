@@ -55,7 +55,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas)
 	if err != nil {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	redeliveryInterval := redeliver.Interval
 	if boot.RedeliveryInterval > 0 {
@@ -93,16 +93,14 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	// ahead of any sweep's older windows; it moves neither the watermark nor the sweep's position,
 	// so the watermark misses no run, the sweep still lists every run of the 72 days in later
 	// passes, and its reads count among the 100.
+	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
+	// bound with the heads it did not reach still unread for the next, so the loop's lease is
+	// free when the next pass is due. A test process can end its passes at its own give-up instead
+	// (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, below).
 	ciReconcileInterval := cireconcile.Interval
 	if boot.CIReconcileInterval > 0 {
 		ciReconcileInterval = boot.CIReconcileInterval
 	}
-	// The interval is the pass's own bound as well as the loop's period: a pass ends on that
-	// bound with the heads it did not reach still unread for the next, so the loop's lease is
-	// free when the next pass is due. A test process can end its passes at its own give-up instead
-	// (DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE, below). ciInstance is filled in once serve
-	// registers this process, and each pass records its counts in ci_reconcile_passes under the id
-	// it then holds.
 	ciInstance := &registeredInstance{}
 	// The CI reconciler's writers share one verify requests watch for the process's life.
 	ciVerifyWatch := newCIVerifyWatch()
@@ -118,7 +116,7 @@ func (startup *startupState) startGitHubLoops() (closeWatch func()) {
 	reconciler, err := ciReconciler(natsClient, database, appCfg, boot.GitHubAPIBase, boot.VerdictAppID, ciReconcileInterval, ciInstance, gitHubCalls, ciVerifyWatch, startup.renames)
 	if err != nil {
 		slog.Error("dispatch: open the CI reconcile pass", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	if reconciler != nil {
 		slog.Info("dispatch: reconciling the CI records GitHub's webhook never delivered", "client_id", appCfg.ClientID, "interval", ciReconcileInterval)

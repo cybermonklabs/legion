@@ -1107,7 +1107,7 @@
         {
           "from": "envoy-go/race-impossible",
           "patterns": [
-            "//packages/envoy/internal/bus:bus_norace_test",
+            "//packages/envoy/natscred:natscred_norace_test",
             "//packages/envoy/internal/dispatch/api:api_norace_test",
             "//packages/envoy/internal/dispatch/api:api_pg_stat_test",
             "//packages/envoy/internal/dispatch/docs:docs_norace_test"
@@ -1248,6 +1248,7 @@
           "patterns": [
             "//packages/envoy/loadtest:cluster_test",
             "//packages/envoy/loadtest:run_step_test",
+            "//packages/envoy/loadtest:stack_test",
             "//packages/envoy/loadtest:sample_test",
             "//packages/envoy/loadtest:vm_test",
             "//packages/envoy/deploy/scripts:all",

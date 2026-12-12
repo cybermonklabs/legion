@@ -322,6 +322,10 @@ if [ -n "$server_bin" ]; then
   fi
 fi
 
+# The harness sets this for each server in a two-process run. Only the candidate in a mixed-build
+# run gets 1, after the earlier server is healthy.
+migrate_step="${DISPATCH_E2E_MIGRATE_STEP:-}"
+
 # The roots of The Spec, read before the sweep below: DISPATCH_E2E_SPEC_ROOTS names the issue
 # keys, separated by commas, that the server takes as DISPATCH_SPEC_ROOTS, so Dispatch refuses an
 # approval request of a document under one of them that breaks the form of The Spec
@@ -522,6 +526,25 @@ if [ -z "$server_bin" ]; then
   flock ./.dispatch-e2e.lock go build -o ./dispatch-e2e ./cmd/dispatch
   server_bin=./dispatch-e2e
 fi
+migrate_env=()
+if [ "$migrate_step" = "1" ]; then
+  if ! env -i "$server_bin" migrate --help >/dev/null; then
+    echo "run-server.sh: the mixed-build candidate does not support migrate" >&2
+    exit 1
+  fi
+  # Publish the same web dist the serving process will use. The release step needs
+  # neither the browser's cookie identity nor the fixture endpoints.
+  (
+    export DATABASE_URL="$database_url" DISPATCH_WEB_DIST="$web_dist"
+    export DISPATCH_AGENT_TOKEN=e2e-token DISPATCH_IDENTITY=header:X-Dispatch-User
+    export DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_NATS_DISABLED=1
+    export HOME=/nonexistent XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent
+    [ "${#parent_status_rule_env[@]}" -eq 0 ] || export "${parent_status_rule_env[@]}"
+    exec "$server_bin" migrate
+  )
+  migrate_env=(DISPATCH_MIGRATE_STEP=on)
+fi
+
 # The server inherits the database URL, App key and sign-in keys through its
 # process environment, not through command arguments. The two-build fixture
 # also exports its public browser monitoring application ID and client token.
@@ -551,6 +574,7 @@ exec "${listen[@]}" env \
   "${delivery_reconcile_env[@]}" \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
+  "${migrate_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
   DISPATCH_TEST_HOOKS=1 \

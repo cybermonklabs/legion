@@ -13,8 +13,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
@@ -53,20 +51,55 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
-	database, err := openServerStore(ctx, boot)
+	webDistDir, err := defaultWebDistDir(boot.WebDist)
 	if err != nil {
-		slog.Error("dispatch: open database", "error", err)
-		os.Exit(1)
+		slog.Error("dispatch: resolve web dist dir", "error", err)
+		startup.exitBoot()
 	}
-	if err := database.Migrate(ctx); err != nil {
-		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
-		os.Exit(1)
+	release, dashboardEntry, err := readinessBuildForDist(boot, webDistDir)
+	if err != nil {
+		slog.Error("dispatch: identify release prerequisites", "error", err)
+		startup.exitBoot()
+	}
+
+	// A step-on process runs no migration and no release pass: `envoy-dispatch migrate` runs
+	// them. It opens the database, trying again until it can, and waits until the readiness gate's
+	// poll reads every release prerequisite done, which /readyz reports meanwhile. A step-off
+	// process migrates here and runs the release passes below, before it listens.
+	var database *store.Store
+	if boot.MigrateStep {
+		database = openStepDatabase(ctx, boot)
+		if database == nil {
+			startup.exitBoot()
+		}
+		go startup.gate.poll(ctx, database.Pool, release)
+		select {
+		case <-startup.gate.prerequisites:
+		case <-ctx.Done():
+			startup.exitBoot()
+		}
+	} else {
+		database, err = openServerStore(ctx, boot)
+		if err != nil {
+			slog.Error("dispatch: open database", "error", err)
+			os.Exit(1)
+		}
+		if err := database.Migrate(ctx); err != nil {
+			slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
+			os.Exit(1)
+		}
 	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
-	// The indexes a search of the present reads on search_items are built here, after the
-	// migrations, where the table is small, and otherwise by a background task once the process
-	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
-	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
+	// The indexes a search of the present reads on search_items are built here, after a step-off
+	// boot's migrations, where the table is small, and otherwise by a background task once the
+	// process serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds
+	// them). A step-on process builds none before it is ready: envoy-dispatch migrate builds them
+	// where the table is small, and serve starts the background task once the process is ready
+	// (startSearchIndexBuildOnceReady).
+	var searchIndexesInBackground bool
+	if !boot.MigrateStep {
+		searchIndexesInBackground = buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
+	}
 
 	// A test process told to creates the elements its manifest stages for the next version. The
 	// switch is set before the first install and is apart from the manifest, so no reinstall
@@ -85,7 +118,7 @@ func (startup *startupState) openDatabase() {
 	// (store.WithTransactionTracking).
 	if err := schemanodes.InstallFromStore(store.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 
 	// The change rows a Legion write recorded in the change log's outbox and never moved into
@@ -107,9 +140,9 @@ func (startup *startupState) openDatabase() {
 	// Attributor built of it here (delivery.NewAttributor), and the API builds its own of the same
 	// pairs (api.NewDeps).
 	// A read that fails does not stop the boot: it is logged, it is one failure in the rename
-	// pass's summary (renameRepositories, which main runs after prepareServices), and the process
-	// serves with no pairs, so an old name reads as a repository of its own until a later boot
-	// reads the pairs.
+	// pass's summary (renameRepositories, the boot repair serve starts), and the process serves
+	// with no pairs, so an old name reads as a repository of its own until a later boot reads the
+	// pairs.
 	renamesCtx, cancelRenames := context.WithTimeout(ctx, repoRenamesReadTimeout)
 	renamePairs, renamesErr := store.ReadRepoRenames(renamesCtx, database.Pool)
 	cancelRenames()
@@ -130,112 +163,48 @@ func (startup *startupState) openDatabase() {
 	}
 	attributor := delivery.NewAttributor(renames).WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck)
 
-	// document_search (migration 20261101182447) holds each document's latest search vector,
-	// 20261101182454's trigger keeps it in step from the deploy on, and this fills it for the
-	// documents stored before that. It runs here, in committed batches, rather than as migration
-	// 20261101182501: one transaction over artifact_versions measured 35.5 s on a
-	// production-shaped database, and 20261101182454's trigger makes every concurrent version
-	// write to a document the pass has already written wait that whole transaction out
-	// (20261101182501's comment holds the measurement).
-	//
-	// A failure stops the boot, unlike the count below: this release's search reads
-	// document_search alone, so a process that served with the table unfilled would answer a
-	// search with documents missing. The rolling deploy keeps that correct - the release
-	// before this one serves every request until this process has filled the table and begins
-	// serving.
-	if filled, err := database.FillDocumentSearch(ctx); err != nil {
-		slog.Error("dispatch: fill document_search for the documents stored before this release", "error", err)
-		os.Exit(1)
-	} else if filled > 0 {
-		slog.Info("dispatch: filled document_search for the documents stored before this release", "rows", filled)
-	}
-
-	// session_titles (migration 20261117100008) holds each session's newest stamped title,
-	// 20261117100015's trigger keeps it in step from the deploy on, and this fills it for the
-	// events stored before that, in committed batches, for document_search's reason above
-	// (20261117100016's comment). Production runs two replicas under `strategy: RollingUpdate`.
-	// This pod listens only after the fill, so the old pods serve while it migrates and fills.
-	// The old build reads titles from events, and the trigger stores the titles the old pods write.
-	// A failed fill exits this pod, stops the rollout and leaves the old pods serving: with the
-	// table unfilled, delivery.ResolveSessionTitles would name every earlier session by its id.
-	if filled, err := database.FillSessionTitles(ctx); err != nil {
-		slog.Error("dispatch: fill session_titles for the events stored before this release", "error", err)
-		os.Exit(1)
-	} else if filled > 0 {
-		slog.Info("dispatch: filled session_titles for the events stored before this release", "rows", filled)
-	}
-
-	// issue_sessions (migration 20261204124950) holds each (issue, session) pair named by a
-	// session event with its earliest created_at, 20261204124951's triggers keep it in step from
-	// the deploy on, and this fills it for the events stored before that in committed batches
-	// (20261204124952's comment). It must finish before any caller of the two statements that read
-	// issue_sessions starts: the Legion facts consumer (legionfacts.Run) and the HTTP listener
-	// (net.Listen), which serves the Legion board's PhaseWorkOf. On failure exit so the old pods
-	// keep serving under RollingUpdate until the fill finishes; the old build reads events and
-	// never reads issue_sessions.
-	if filled, err := database.FillIssueSessions(ctx); err != nil {
-		slog.Error("dispatch: fill issue_sessions for the events stored before this release", "error", err)
-		os.Exit(1)
-	} else if filled > 0 {
-		slog.Info("dispatch: filled issue_sessions", "rows", filled)
-	}
-
-	// The decisions step's first phase (docs.DecisionStep): every asks and ask_followers row the
-	// release before wrote is stated on its ask's node and marked, in committed batches, before
-	// this process serves, as document_search is filled above. A reading's check of its ask takes
-	// the answer from the node, which reads an ask the backfill has not stated as open, so a
-	// failure stops the boot, and the release before keeps serving in a roll until this process
-	// can. The process waits here for the step's lock only while the first phase owes a row, so a
-	// process that holds the lock, stalled or not, keeps no boot waiting when nothing is owed. Its
-	// catch-up, its count of what the restore and the conversion owe, and its later passes run on
-	// its own tick (decisionStep.Run, which startStoreLoops starts): the boot reads only what the
-	// first phase reads, so a table it does not need, held by another transaction, keeps no
-	// process from serving.
 	// kept for one release: decisions-step
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
-	// kept for one release: decisions-step
-	if !boot.HoldDecisionsStep {
-		if err := decisionStep.Boot(ctx); err != nil {
-			slog.Error("dispatch: the decisions step's backfill", "error", err)
+	releaseEnv := releasePassEnv{
+		Database: database, Build: release.ReleaseBuild, HoldDecisionsStep: boot.HoldDecisionsStep,
+		DecisionStep: decisionStep, WebDistDir: webDistDir, DashboardTimeout: dashboardPublishTimeout,
+	}
+	if !boot.MigrateStep {
+		// Fill the three reader tables and finish decisions phase 1 before serving. Each pass
+		// commits its batches separately, so a process killed here leaves progress for the next.
+		for _, pass := range [...]struct {
+			index   int
+			failure string
+		}{
+			{documentSearchReleasePass, "dispatch: fill document_search for the documents stored before this release"},
+			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
+			{issueSessionsReleasePass, "dispatch: fill issue_sessions for the events stored before this release"},
+			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
+		} {
+			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
+				slog.Error(pass.failure, "error", err)
+				os.Exit(1)
+			}
+		}
+
+		// Migration 0148 indexes only lower-case document ids in anchors. Report the rows
+		// an older release left outside that index, but keep serving if the count fails.
+		if outside, err := database.AsksOutsideAnchorArtifactIndex(ctx); err != nil {
+			slog.Warn("dispatch: count the anchored asks left out of asks_anchor_artifact_id", "error", err)
+		} else if outside > 0 {
+			slog.Warn("dispatch: anchored asks left out of asks_anchor_artifact_id: their anchor's artifact_id is not a lower-case document id, so settlement records no mark for them", "count", outside)
+		}
+		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
+			slog.Error("dispatch: publish dashboard assets", "error", err)
 			os.Exit(1)
 		}
-	}
-
-	// asks_anchor_artifact_id (migration 0148) indexes the anchors whose artifact_id is a
-	// lower-case document id, the form every server-written anchor carries. A row an earlier
-	// release stored with another spelling is left out, and settlement records no mark for it:
-	// the migration refuses no such row, so the log is where its count is visible. A count that
-	// fails is a log line too, never a boot that stops: the server serves without it.
-	if outside, err := database.AsksOutsideAnchorArtifactIndex(ctx); err != nil {
-		slog.Warn("dispatch: count the anchored asks left out of asks_anchor_artifact_id", "error", err)
-	} else if outside > 0 {
-		slog.Warn("dispatch: anchored asks left out of asks_anchor_artifact_id: their anchor's artifact_id is not a lower-case document id, so settlement records no mark for them", "count", outside)
-	}
-
-	webDistDir, err := defaultWebDistDir(boot.WebDist)
-	if err != nil {
-		slog.Error("dispatch: resolve web dist dir", "error", err)
-		os.Exit(1)
-	}
-	// The build's assets are in the database before the process serves, before it binds its port
-	// or adopts the socket DISPATCH_LISTEN_FD names, so a page of this build that another process
-	// serves, during a rolling update or a rollback, finds its chunks here, and this process
-	// answers another build's from there (the dashboard.Store configureRuntime gives the router). A
-	// process that cannot publish exits before it is ready, and a rolling update keeps the
-	// processes it would have replaced. The build is what serve registers (joinRegistry) as the
-	// build this process serves, and its entry chunk what GET /api/v1/dashboard/builds answers as
-	// this process's and GET /api/v2/dashboard-builds marks as serving.
-	dashboardBuild, err := publishDashboard(store.WithTransactionTracking(ctx), database.Pool, webDistDir, dashboardPublishTimeout)
-	if err != nil {
-		slog.Error("dispatch: publish dashboard assets", "error", err)
-		os.Exit(1)
 	}
 
 	// The store's construction reads no network: credentials come with the first request.
 	fileStore, err := openFileStore(ctx, boot)
 	if err != nil {
 		slog.Error("dispatch: configure the file store", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	if fileStore != nil {
 		slog.Info("dispatch: storing uploaded files in a bucket", "bucket", boot.FileStoreBucket)
@@ -248,7 +217,9 @@ func (startup *startupState) openDatabase() {
 	startup.approvalCheck = approvalCheck
 	startup.attributor = attributor
 	startup.webDistDir = webDistDir
-	startup.dashboardBuild = dashboardBuild
+	startup.release = release
+	startup.dashboardEntry = dashboardEntry
+	startup.releaseEnv = releaseEnv
 	startup.fileStore = fileStore
 	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
@@ -355,45 +326,6 @@ func explainMigrateError(err error) error {
 // A first publish writes the whole build, 45 files and 5.4 MB for the dashboard of 2026-10-27; a
 // restart on a stored build writes nothing.
 const dashboardPublishTimeout = 60 * time.Second
-
-// publishDashboard stores the dashboard build at webDistDir in the database
-// (dashboard.Publish, stamped with buildCommit) and then prunes the builds no process needs any
-// more (dashboard.Prune), both within timeout, and returns what it published: the build's id
-// (routes.DashboardBuild's) and entry chunk among it. A dist with no index.html (the Go test
-// rigs serve an empty directory) publishes nothing, logs that it did not, and returns the zero
-// Published, whose empty build and entry say this process serves no dashboard. A failed publish
-// is the error returned, and refuses the boot; a failed prune is logged and the start goes on,
-// since it leaves only builds the next boot's prune deletes.
-func publishDashboard(ctx context.Context, pool *store.Pool, webDistDir string, timeout time.Duration) (dashboard.Published, error) {
-	ctx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
-	published, err := dashboard.Publish(ctx, pool, webDistDir, buildCommit)
-	switch {
-	case errors.Is(err, dashboard.ErrNoBuild):
-		slog.Info("dispatch: no dashboard build to publish: the web dist holds no index.html", "dir", webDistDir)
-	case err != nil:
-		return dashboard.Published{}, err
-	default:
-		slog.Info("dispatch: published dashboard assets", "build", published.Build, "entry", published.Entry,
-			"assets", published.Assets, "written", published.Written)
-	}
-	// The prune keeps every build a live server process serves (processes.Live, read here at boot)
-	// beside the newest dashboard.KeepNewest. This process registers only once it listens, after
-	// this, so it is not among them yet; the publish above has just renewed its build's
-	// last_started_at, which puts it among the newest.
-	liveBuilds, err := api.LiveDashboardBuilds(ctx, pool)
-	if err != nil {
-		slog.Error("dispatch: prune dashboard builds", "error", err)
-		return published, nil
-	}
-	pruned, err := dashboard.Prune(ctx, pool, liveBuilds)
-	if err != nil {
-		slog.Error("dispatch: prune dashboard builds", "error", err)
-		return published, nil
-	}
-	slog.Info("dispatch: pruned dashboard builds", "builds", pruned.Builds, "assets", pruned.Assets)
-	return published, nil
-}
 
 // createStagedLine is the line a test process logs at boot when DISPATCH_TEST_CREATE_STAGED=1
 // makes every element its block schema stages for the next version creatable

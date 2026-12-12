@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "readiness",
+    srcs = ["readiness.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/readiness",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "readiness_test",
+    srcs = ["readiness_test.go"],
+    deps = [
+        ":readiness",
+        "//packages/envoy/internal/dispatch/graphcensus",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+    ],
+)

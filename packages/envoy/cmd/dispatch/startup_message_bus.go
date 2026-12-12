@@ -2,7 +2,6 @@ package main
 
 import (
 	"log/slog"
-	"os"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
@@ -33,7 +32,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		natsClient, err = bus.ConnectOwningStream(envoyConfig.Envoy.NatsURLs, serverClient(dispatchStreamOptions(boot, env)...)...)
 		if err != nil {
 			slog.Error("dispatch: connect NATS", "error", err)
-			os.Exit(1)
+			state.exitBoot()
 		}
 		closeNATS = func() { closeNATSOnExit("publisher", natsClient.Close) }
 	}
@@ -54,7 +53,7 @@ func (state *startupState) connectMessageBus() (closeStream, closeNATS func()) {
 		streamConn, err := bus.Dial("dispatch-agent-stream", envoyConfig.Envoy.NatsURLs, env.lookup, serverBus()...)
 		if err != nil {
 			slog.Error("dispatch: connect the agent conversation relay", "error", err)
-			os.Exit(1)
+			state.exitBoot()
 		}
 		closeStream = func() { closeNATSOnExit("agent-stream", streamConn.Close) }
 		agentStream = agentstream.NewNATS(streamConn)

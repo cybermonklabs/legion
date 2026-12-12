@@ -288,9 +288,9 @@ type Deps struct {
 	BodyDrainClock clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
 	// event feed head's waits and the bound they run to (eventFeedHead), the delivery hub's waits
-	// before it reads its change cursor or takes its feed again (intake, seedEvents), and a boot's
-	// wait for the parent status fix's record, with the moments its log line is throttled by
-	// (RunParentStatusFixAtBoot). The event stream relay's waits run on the relay's own clock
+	// before it reads its change cursor or takes its feed again (intake, seedEvents), and a release
+	// runner's wait for the parent status fix's record, with the moments its log line is throttled
+	// by (RunParentStatusFix). The event stream relay's waits run on the relay's own clock
 	// (eventStreamRelay.clock). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that
 	// holds the server's clock still, as many of this package's do, still has these waits end on

@@ -2,7 +2,6 @@ package main
 
 import (
 	"log/slog"
-	"os"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -48,6 +47,9 @@ func (startup *startupState) openLeasePool() {
 	//     which runs once overall under the lease search-items-fill, with no period, and which a
 	//     process that finds the lease held tries for again every five minutes until the fill's
 	//     record reads done.
+	//     The four one-shot boot repairs run after listening, in order on one lease caller;
+	//     each has its own lease, and a skipped or failed pass is tried again until done.
+	//     Step-on starts them only after the serving gate opens.
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
 	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
 	//     import every 5 minutes, each starting after a random delay within one interval
@@ -66,9 +68,9 @@ func (startup *startupState) openLeasePool() {
 	//   - timers that poll the database: the block-index reconciliation (every 30 s, 2 s while a
 	//     batch is full), the reference forms drain (docs.Service.RunRefsFormsReconciliation, at
 	//     the same pace under a lease of its own), the repair of closed and reopened issues' asks
-	//     (api.RunIssueAskRepair, every 10 minutes on a plain ticker, after the boot's own
-	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
-	//     minute, which joinRegistry starts in serve), the keyed writes' maintenance sweep
+	//     (api.RunIssueAskRepair, a leased pass after listening, then every 10 minutes), the
+	//     prune of the server process registry (processes.RunPrune, every minute, which serve
+	//     starts once this process is registered), the keyed writes' maintenance sweep
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
 	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
 	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
@@ -123,14 +125,12 @@ func (startup *startupState) openLeasePool() {
 	//     process).
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     the drain of the delivery change log's outbox (two drains take turns on the change
-	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings and
-	//     renameRepositories before this stage, repairIssueAsks after the parent status fix in
-	//     buildAppContext, and the embedding coverage pass (two processes' passes at once leave
-	//     what one leaves).
+	//     log's lock and move each row once) and the embedding coverage pass (two processes'
+	//     passes at once leave what one leaves).
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	startup.leaseCallers = leaseCallers
 }
@@ -152,7 +152,7 @@ func (startup *startupState) reserveLeases() {
 		leases, err := leaseCallers.For(name)
 		if err != nil {
 			slog.Error("dispatch: reserve a connection of the lease pool", "caller", name, "error", err)
-			os.Exit(1)
+			startup.exitBoot()
 		}
 		return leases
 	}
@@ -189,8 +189,8 @@ func (startup *startupState) reserveLeases() {
 	leases.architectureImport = reserve("architecture import")
 	leases.deliveryReconcile = reserve("delivery reconcile")
 	leases.maintenanceSweep = reserve("maintenance sweep")
-	// The registry's prune (processes.RunPrune), which the registration in serve starts: reserved
-	// here so that this process's count is the same whether or not the registry admits it.
+	// The registry's prune (processes.RunPrune): reserved here so that this process's count is the
+	// same whether or not the registry admits it.
 	leases.registryPrune = reserve("process registry prune")
 	// The embeddings project_key fill (api.RunEmbeddingProjectKeyFill): it is leased like any
 	// loop, and it holds its connection for the one pass of one to two hours it makes, so it
@@ -205,10 +205,14 @@ func (startup *startupState) reserveLeases() {
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.
 	leases.textTreeFill = reserve("text tree fill")
-	// R25's one-time fix of parents' statuses at boot (api.RunParentStatusFixAtBoot, in
-	// buildAppContext): it takes its lease only with DISPATCH_PARENT_STATUS_RULE on, and is
-	// reserved here so that this process's count is the same with the setting off.
+	// The step-off parent status fix (buildAppContext) takes this lease only when the rule is on.
+	// Reserve it in both modes so every configuration has the same lease pool size.
 	leases.parentStatusFix = reserve("parent status fix")
+	// The four sequential one-shot boot repairs take their leases on the same caller: a step-off
+	// process finishes the parent status fix above before serve starts them (startBootRepairs),
+	// and a step-on process does not run the fix, so the fix and a repair never hold a connection
+	// at once.
+	leases.bootRepairs = leases.parentStatusFix
 	// The per-issue Legion facts (legionfacts.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whatever work it finds.
 	leases.legionFacts = reserve("Legion facts")
@@ -217,29 +221,28 @@ func (startup *startupState) reserveLeases() {
 	var err error
 	if leases.intake, err = delivery.ReserveIntakeLeases(leaseCallers); err != nil {
 		slog.Error("dispatch delivery: reserve the lease pool for the intakes", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	// The Legion state intake's three callers - its durable's consumer lease, its hold and the
 	// hold's renewal - whether or not this configuration starts it (legion.ReserveLeases).
 	if leases.legionIntake, err = legion.ReserveLeases(leaseCallers); err != nil {
 		slog.Error("dispatch: reserve the lease pool for the Legion state intake", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	// The keyword fill's two callers - its own goroutine's hold statements, batches and reads, and
 	// its hold's renewal (textversions.ReserveLeases).
 	if leases.textVersions, err = textversions.ReserveLeases(leaseCallers); err != nil {
 		slog.Error("dispatch: reserve the lease pool for the keyword fill", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	// Every caller of the lease pool has reserved its connection now, so the count is this
 	// process's real one: a caller short of a connection would wait for one for as long as the
 	// longest pass - minutes, for the compaction - with an intake's hold reported lost
 	// meanwhile, and a connection short of a caller is one the process opens and nothing uses.
-	// Either is a wiring mistake, so the process refuses to serve rather than run short. Nothing
-	// has started yet - no loop, no intake, no listener - so this exit has nothing to stop.
+	// Either is a wiring mistake, so the process refuses to serve rather than run short.
 	if err := leaseCallers.Complete(); err != nil {
 		slog.Error("dispatch: the lease pool's callers are not its connections", "error", err)
-		os.Exit(1)
+		startup.exitBoot()
 	}
 	startup.leases = leases
 }

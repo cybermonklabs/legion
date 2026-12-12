@@ -378,6 +378,10 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	require.Equal(t, "boolean", dispatch.InputProperties["clusterOnly"].Type)
 	require.True(t, dispatch.InputProperties["clusterOnly"].Plain)
 	require.False(t, dispatch.InputProperties["clusterOnly"].Secret)
+	require.Equal(t, "boolean", dispatch.InputProperties["migrateStep"].Type)
+	require.True(t, dispatch.InputProperties["migrateStep"].Plain)
+	require.False(t, dispatch.InputProperties["migrateStep"].Secret)
+	require.NotContains(t, dispatch.RequiredInputs, "migrateStep")
 	// Permission enforcement is default-off and resolved before resources register.
 	require.Equal(t, "boolean", dispatch.InputProperties["issueCreateScope"].Type)
 	require.True(t, dispatch.InputProperties["issueCreateScope"].Plain)

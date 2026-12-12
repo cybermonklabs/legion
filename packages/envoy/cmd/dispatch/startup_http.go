@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
@@ -21,6 +22,101 @@ import (
 	"github.com/sjawhar/envoy/listenfd"
 )
 
+// listenWhileStarting makes a step-on process listen first, before NATS, the database and the
+// release prerequisites: the readiness gate answers /livez, /readyz and /metrics from here and
+// refuses every other path until serve opens it on the full handler, once the registry has
+// admitted this process. A port clash or an unusable inherited socket ends the process with 1. A
+// step-off process listens only in serve, once it has done the release work itself.
+func (state *startupState) listenWhileStarting() {
+	if !state.boot.MigrateStep {
+		return
+	}
+	listener, err := listenDispatch(state.boot)
+	if err != nil {
+		slog.Error("dispatch: listen", "addr", state.boot.ListenAddr, "error", err)
+		os.Exit(1)
+	}
+	state.listener = listener
+	state.gate = newReadinessGate(state.met.Handler())
+	state.server = newHTTPServer(state.gate, time.Now)
+	state.serveErr = startServing(state.cancel, state.server, listener)
+}
+
+// stopEarlyHTTP drains and closes a step-on process's server while its gate is still closed.
+// main defers it and exitBoot calls it, so a boot that stops before the gate opens leaves no
+// listener behind; once the gate has opened, serveUntilStopped's shutdown drains the server.
+func (state *startupState) stopEarlyHTTP() {
+	if state.boot.MigrateStep && state.gate.served.Load() == nil {
+		drain, stop := context.WithTimeout(context.Background(), httpDrainBeforeDocuments)
+		defer stop()
+		_ = state.server.Shutdown(drain)
+		_ = state.listener.Close()
+	}
+}
+
+// exitBoot ends a boot that will not serve: it cancels the boot's context, stops a step-on
+// process's starting server and deregisters a registration already made. main's deferred stops do
+// not run on os.Exit. A step-on process that a signal stopped exits 0, since it stopped before
+// opening its application routes; every other exit here is 1.
+func (state *startupState) exitBoot() {
+	state.cancel()
+	state.stopEarlyHTTP()
+	if state.registration != nil {
+		deregisterAfterDrain(state.registration)()
+	}
+	if state.boot.MigrateStep && state.signals.Err() != nil {
+		slog.Info("dispatch: stopped before opening application routes")
+		os.Exit(0)
+	}
+	os.Exit(1)
+}
+
+// registerBeforeLoops registers a step-on process before the issuers' discovery, the outbox, the
+// background loops and the intakes start. Its starting listener is already bound, so nothing that
+// serves starts until the registry has admitted this build with its assets present. A step-off
+// process registers in serve, once it has bound its listener, and this does nothing. It answers
+// false when a signal ended the wait for admission, and main then returns.
+func (state *startupState) registerBeforeLoops() bool {
+	if !state.boot.MigrateStep {
+		return true
+	}
+	registration, err := state.joinProcessRegistry()
+	if err != nil {
+		if state.signals.Err() != nil {
+			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
+			return false
+		}
+		slog.Error("dispatch: register this server process", "error", err)
+		state.exitBoot()
+	}
+	state.registration = registration
+	return true
+}
+
+// joinProcessRegistry enters this process into the registry of live server processes
+// (joinRegistry) once the dashboard build's assets are stored. The row carries the document
+// schema numbers this build reads and creates, which every process's document socket admission
+// reads; the identity of its embedder, "" with none, the same string the embedding queue compares
+// stored vectors with, from which every process's queue takes the one identity that embeds and
+// drops (embedqueue, active.go); and whether it stores files in a bucket, which keeps an upload's
+// bytes in its row as well while any live process has none, and refuses backfill-files meanwhile.
+// The gate is nil in step-off mode.
+func (state *startupState) joinProcessRegistry() (*processes.Registration, error) {
+	embedderIdentity := ""
+	if state.embedder != nil {
+		embedderIdentity = state.embedder.Identity()
+	}
+	return joinRegistry(state.ctx, state.database, processes.Instance{
+		Commit:           buildCommit,
+		DashboardBuild:   state.release.DashboardBuild,
+		SigningKeys:      state.signingKey.Fingerprints(),
+		SchemaVersion:    pmdoc.SchemaVersion(),
+		SchemaCreatable:  pmdoc.SchemaCreatable(),
+		EmbedderIdentity: embedderIdentity,
+		FileStore:        state.fileStore != nil,
+	}, state.release.DashboardAssets, state.gate)
+}
+
 func (state *startupState) prepareServer() {
 	ctx, database, appCtx := state.ctx, state.database, state.appCtx
 	boot, natsClient := state.boot, state.natsClient
@@ -32,10 +128,10 @@ func (state *startupState) prepareServer() {
 	textVersionsEventsWake, textVersionsReleasedWake := state.wakes.textVersionsEvents, state.wakes.textVersionsReleased
 	// LEGION-781, INFRA-555: the announcer publishes server.started once each time every live
 	// server process comes to serve one build (startup.Announcer), and /healthz reports the latest
-	// announcement's commit as fleet_commit. It runs once serve registers this process
-	// (joinRegistry, registry.go). A process without NATS announces into the database and leaves
-	// the publish to a process whose bus answers. It announces only the commit it registers under,
-	// with the relation kinds this build writes as tuples, the list graph_edges' tuple arm renders.
+	// announcement's commit as fleet_commit. serve starts it once this process is registered. A
+	// process without NATS announces into the database and leaves the publish to a process whose
+	// bus answers. It announces only the commit it registers under, with the relation kinds this
+	// build writes as tuples, the list graph_edges' tuple arm renders.
 	var announcements startup.Publisher
 	if natsClient != nil {
 		announcements = natsClient
@@ -132,17 +228,16 @@ func (state *startupState) prepareServer() {
 	}()
 	waitCounts := func() { <-countsStopped }
 	// exitAfterIntakes ends a process that started its intakes, its keyword fill, its counts loop
-	// and its merge-group cancel worker and will not serve: it cancels ctx, waits for all four to
-	// stop, which releases the intakes' holds and the events the cancel worker left waiting, and
-	// exits 1. The deferred stop (stopIntakesOnExit) does not run on an os.Exit, so every exit here
-	// goes through this.
+	// and its merge-group cancel worker and will not serve: it cancels ctx and waits for all four
+	// to stop, which releases the intakes' holds and the events the cancel worker left waiting.
+	// The deferred stop (stopIntakesOnExit) does not run on os.Exit.
 	exitAfterIntakes := func() {
 		cancel()
 		waitIntakes()
 		waitFill()
 		waitCounts()
 		waitCancel()
-		os.Exit(1)
+		state.exitBoot()
 	}
 	state.announcer = announcer
 	state.background = background
@@ -158,9 +253,7 @@ func (state *startupState) serve() {
 	boot, routesHandler, met := state.boot, state.routesHandler, state.met
 	natsClient, outboxPublisher, fileStore := state.natsClient, state.outboxPublisher, state.fileStore
 	announcer, signIn, serviceTokens := state.announcer, state.signIn, state.serviceTokens
-	exitAfterIntakes, embedder := state.exitAfterIntakes, state.embedder
-	dashboardBuild, signingKey := state.dashboardBuild, state.signingKey
-	registryPruneLeases := state.leases.registryPrune
+	exitAfterIntakes, leases := state.exitAfterIntakes, state.leases
 	documentService, appCtx := state.documentService, state.appCtx
 	registered, ciInstance := &state.registered, state.ciInstance
 	serving, background := state.serving, state.background
@@ -185,62 +278,34 @@ func (state *startupState) serve() {
 		// kept for one release: decisions-step
 		decisionStep,
 		issuers{signIn: signIn, serviceTokens: serviceTokens}, reads)
-	server := newHTTPServer(handler, time.Now)
-	// The server serves on the socket it inherited (DISPATCH_LISTEN_FD) or binds its address, and
-	// does either before serving, so a socket it cannot serve on or an address it cannot take ends
-	// the process with 1: a supervisor must not read a port clash as a clean stop.
-	var listener net.Listener
-	var err error
-	if boot.ListenSocket != nil {
-		listener, err = listenfd.Adopt(*boot.ListenSocket)
-	} else {
-		listener, err = net.Listen("tcp", boot.ListenAddr)
-	}
-	if err != nil {
-		slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
-		exitAfterIntakes()
-	}
-	// The registry row carries the document schema numbers this build reads and creates,
-	// which every process's document socket admission reads; the identity of its embedder, "" with
-	// none, the same string the embedding queue compares stored vectors with, from which every
-	// process's queue takes the one identity that embeds and drops (embedqueue, active.go); and
-	// whether it stores files in a bucket, which keeps an upload's bytes in its row as well while
-	// any live process has none, and refuses backfill-files meanwhile.
-	embedderIdentity := ""
-	if embedder != nil {
-		embedderIdentity = embedder.Identity()
-	}
-	registration, err := joinRegistry(ctx, database, processes.Instance{
-		Commit:           buildCommit,
-		DashboardBuild:   dashboardBuild.Build,
-		SigningKeys:      signingKey.Fingerprints(),
-		SchemaVersion:    pmdoc.SchemaVersion(),
-		SchemaCreatable:  pmdoc.SchemaCreatable(),
-		EmbedderIdentity: embedderIdentity,
-		FileStore:        fileStore != nil,
-	}, registryPruneLeases, announcer)
-	if err != nil {
-		// A deploy that stops this process while the registration waits for a refusing peer's
-		// heartbeat to lapse (processes.Register's wait, up to a live window and a heartbeat) stops
-		// a process that has served nothing: a clean stop, not a failed start.
-		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
-			waitIntakes()
-			waitFill()
-			waitCounts()
-			waitCancel()
-			slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
-			return
+	if !boot.MigrateStep {
+		state.server = newHTTPServer(handler, time.Now)
+		var err error
+		if state.listener, err = listenDispatch(boot); err != nil {
+			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
+			exitAfterIntakes()
 		}
-		slog.Error("dispatch: register this server process", "error", err)
-		exitAfterIntakes()
+		if state.registration, err = state.joinProcessRegistry(); err != nil {
+			// A shutdown while admission waits stops a process that has served nothing.
+			if state.signals.Err() != nil && errors.Is(err, context.Canceled) {
+				waitIntakes()
+				waitFill()
+				waitCounts()
+				waitCancel()
+				slog.Info("dispatch: stopped while waiting for admission to the registry of live server processes")
+				return
+			}
+			slog.Error("dispatch: register this server process", "error", err)
+			exitAfterIntakes()
+		}
 	}
+	registration := state.registration
 	// From here a reinstall that moves the schema refreshes this row before it closes the
 	// document sockets; the refresh after it covers a reinstall that came after the registration
 	// read the numbers and before the installer could reach the registration.
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
-	// The CI reconcile loop started before this, so it has been reading the holder and finding
-	// nothing; from here each of its passes records its counts under this process's row.
+	// Each CI reconcile pass from here records its counts under this process's row.
 	ciInstance.set(registration.ID)
 	// The embedding queue starts only now, with this process's row live, and never before: it
 	// embeds and drops only while its embedder's identity is the active one, which every process
@@ -255,6 +320,26 @@ func (state *startupState) serve() {
 	// them, and a notification that arrived meanwhile waits in the wake's buffer of one
 	// (pglisten.Hub.Wake).
 	state.startEmbeddingQueue()
+	go processes.RunPrune(ctx, database.Pool, leases.registryPrune)
+	go announcer.Run(ctx)
+	if boot.MigrateStep {
+		if !state.gate.openAfterRegistration(ctx, handler) {
+			exitAfterIntakes()
+		}
+		// A step-on boot builds no search index before it is ready (openDatabase): where one is
+		// missing, the background build starts now.
+		state.startSearchIndexBuildOnceReady()
+		// kept for one release: decisions-step
+		if !boot.HoldDecisionsStep {
+			go decisionStep.Run(ctx)
+		}
+	}
+	// Both modes have bound the listener now. In step-on, the gate also admits requests.
+	var repairWorkers sync.WaitGroup
+	startBootRepairs(ctx, &repairWorkers, leases.bootRepairs, &bootRepairDeps{
+		Deps: appCtx.APIDeps(), documents: documentService, people: state.people, canRevoke: signIn != nil,
+		renamePairs: state.renamePairs, renameReadErr: state.renamesErr, issueLeases: leases.issueAskRepair, retry: boot.BootRepairRetry,
+	})
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop, whose goroutines prepareServer started, begin.
 	close(serving)
@@ -266,13 +351,17 @@ func (state *startupState) serve() {
 	// releases through the pool the events it left waiting.
 	waitBackground := func() {
 		background.Wait()
+		repairWorkers.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
 		waitCancel()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
-	exitDeadline, err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
+	if !boot.MigrateStep {
+		state.serveErr = startServing(cancel, state.server, state.listener)
+	}
+	exitDeadline, err := serveUntilStopped(ctx, cancel, state.server, state.serveErr, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
 		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
 	state.exitDeadline = exitDeadline
 	if err != nil {
@@ -317,3 +406,11 @@ const (
 	// this is 650 seconds, above the balancer's 600 (conn_age_test.go holds it there).
 	idleTimeout = 650 * time.Second
 )
+
+// listenDispatch adopts the socket passed by the supervisor or binds the configured address.
+func listenDispatch(boot bootConfig) (net.Listener, error) {
+	if boot.ListenSocket != nil {
+		return listenfd.Adopt(*boot.ListenSocket)
+	}
+	return net.Listen("tcp", boot.ListenAddr)
+}

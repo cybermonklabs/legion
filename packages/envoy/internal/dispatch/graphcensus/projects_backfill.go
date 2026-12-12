@@ -205,6 +205,8 @@ const zeroUUID = "00000000-0000-0000-0000-000000000000"
 // issue's key and an issue's project never changes - so it is a store a person has to read. The
 // run answers every such row joined, after writing all the others.
 func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBackfill, error) {
+	// kept for one release: decisions-step
+	ctx = context.WithValue(ctx, askObjectPassKey{}, "backfillObjectNodes")
 	var done []KindBackfill
 	var moved []error
 	for _, kind := range objectKinds {
@@ -254,6 +256,8 @@ type ObjectPass struct {
 // (writeObjectKind): no second run cures it, so it holds back no run, and the census names that
 // row until a person reads it.
 func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches int) (ObjectPass, error) {
+	// kept for one release: decisions-step
+	ctx = context.WithValue(ctx, askObjectPassKey{}, "WriteOwedObjectNodes")
 	var pass ObjectPass
 	var failed, moved []error
 	budget := &batches
@@ -301,12 +305,22 @@ func writeObjectKind(ctx context.Context, database *store.Store, kind objectKind
 		report.Tuples += written.Tuples
 		report.Skipped += written.Skipped
 	}
+	// logReads is whether the walk logs each read of a batch of asks (logAskBatchRead): only on a
+	// decisions tick, so the block-index tick's pass, which names none, logs no read.
+	// kept for one release: decisions-step
+	logReads := kind.kind == graphstore.KindAsk && askDecisionsTick(ctx)
 	for {
 		if budget != nil && *budget == 0 {
 			left, err := writableRowLeft(ctx, database, kind, after)
 			return report, left, moved, err
 		}
+		// kept for one release: decisions-step
+		readAt := time.Now()
 		nodes, err := readObjectNodes(ctx, database, kind.kind, kind.read, after, backfillBatch)
+		// kept for one release: decisions-step
+		if logReads {
+			logAskBatchRead(ctx, "objects", readAt, after, nodes, func(node objectRow) string { return node.ID }, err)
+		}
 		if err != nil {
 			return report, false, moved, err
 		}
@@ -568,6 +582,11 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 		ids[index] = node.ID
 	}
 	var written KindBackfill
+	// askIDs, pid and xid name a batch of ask nodes in its committed-write line (logAskBatchWrite).
+	// kept for one release: decisions-step
+	var askIDs []string
+	var xid string
+	var pid uint32
 	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
 		if kind.owners != "" {
 			if err := lockObjectOwners(ctx, tx, kind, ids); err != nil {
@@ -643,9 +662,31 @@ func writeObjectBatch(ctx context.Context, database *store.Store, kind objectKin
 			written.Tuples += appended
 			start = end
 		}
+		// kept for one release: decisions-step
+		if kind.kind == graphstore.KindAsk && len(write) > 0 {
+			askIDs = make([]string, len(write))
+			for index, node := range write {
+				askIDs[index] = node.ID
+			}
+			// On a decisions tick the line also names the transaction, which costs a statement
+			// (askBatchTransaction). The block-index tick's pass runs this batch for good and
+			// names no tick, so there the line names the connection's backend alone, which costs
+			// none.
+			pid = tx.Conn().PgConn().PID()
+			// kept for one release: decisions-step
+			if askDecisionsTick(ctx) {
+				if _, xid, err = askBatchTransaction(ctx, tx); err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	}); err != nil {
 		return KindBackfill{}, fmt.Errorf("write a batch of %s nodes: %w", kind.kind, err)
+	}
+	// kept for one release: decisions-step
+	if len(askIDs) > 0 {
+		logAskBatchWrite(ctx, "writeObjectBatch", askIDs, pid, xid)
 	}
 	return written, nil
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 func prepareStartup() (prepared *startupState) {
@@ -54,7 +55,7 @@ func prepareStartup() (prepared *startupState) {
 		serverURL = envoyConfig.Dispatch.ServerURL
 	}
 	// The served and the former addresses are beside the canonical origin: their own spellings
-	// were judged with the rest of the settings (parseAddressLists), and their hosts against the
+	// were judged with the rest of the settings (collectBootFeatures), and their hosts against the
 	// canonical origin's, the proof origins' and each other's only now that the canonical origin
 	// is read; so are the sites that may frame the conversation page (checkAddresses).
 	if err := checkAddresses(boot, serverURL); err != nil {
@@ -90,11 +91,13 @@ func prepareStartup() (prepared *startupState) {
 		slog.Warn("dispatch: dev sign-in mounted: any email signs in at /auth/_dev/signin without the sign-in issuer; "+cookies, "origin", serverURL)
 	}
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, cancel := context.WithCancel(signals)
 	// The return transfers cleanup to main; a panic before it must still run these defers.
 	defer func() {
 		if prepared == nil {
 			cancel()
+			stopSignals()
 		}
 	}()
 	// The profiler binds first, before NATS, migrations and the rest of boot, so a slow or hung
@@ -110,8 +113,13 @@ func prepareStartup() (prepared *startupState) {
 		serverURL:   serverURL,
 		dataDir:     dataDir,
 		appCfg:      appCfg,
+		signals:     signals,
+		stopSignals: stopSignals,
 		ctx:         ctx,
 		cancel:      cancel,
+		// One registry from the start: a step-on process's starting handler serves /metrics from
+		// it (listenWhileStarting) before the parts that count on it are built.
+		met: metrics.New(),
 	}
 }
 
@@ -160,12 +168,16 @@ func loadAppCredentials(env settingValues, dataDir string) (*auth.AppConfig, app
 // under the XDG_CONFIG_HOME row, overridden by the DISPATCH_SERVER_URL and NATS_URLS rows of the
 // settings table. Each file config.Load found and did not read is logged at WARN once at start.
 func loadEnvoyConfig(env settingValues, options config.LoadOptions) (*config.EnvoyConfig, error) {
-	cfg, err := config.Load(env.lookup, options)
+	return loadEnvoyConfigLogged(env.lookup, options, slog.Default())
+}
+
+func loadEnvoyConfigLogged(lookup func(string) (string, bool), options config.LoadOptions, logger *slog.Logger) (*config.EnvoyConfig, error) {
+	cfg, err := config.Load(lookup, options)
 	if err != nil {
 		return nil, err
 	}
 	for _, warning := range cfg.Warnings {
-		slog.Warn(warning.Message, "path", warning.Path, "fix", warning.Fix)
+		logger.Warn(warning.Message, "path", warning.Path, "fix", warning.Fix)
 	}
 	return cfg, nil
 }

@@ -9,13 +9,13 @@ import (
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
-	boot, decisionStep, appCtx := startup.boot, startup.decisionStep, startup.appCtx
+	boot, decisionStep := startup.boot, startup.decisionStep
 	listenerHub, wakes, leases := startup.listenerHub, startup.wakes, startup.leases
 	schemaWake := wakes.schema
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
 	settlementResumptionLeases, searchTermStatsLeases := leases.settlementResumption, leases.searchTermStats
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
-	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
+	blockIndexLeases, refsFormsLeases := leases.blockIndex, leases.refsForms
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
 	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
@@ -25,8 +25,8 @@ func (startup *startupState) startStoreLoops() {
 	// numbers it serves now into its registry row, which every process's socket admission reads,
 	// and then closes its document sockets, so each editor connects again and its admission
 	// decides against the schema installed now, rather than writing against types this process
-	// no longer holds. The registration is made later, in serve, once this process holds its
-	// listener, so the installer reaches it through registered.
+	// no longer holds. The installer reaches the registration through registered, which serve
+	// fills; a step-off process registers there only after binding its listener.
 	registered := &startup.registered
 	go (&schemanodes.Installer{
 		Store: database.Pool,
@@ -82,10 +82,11 @@ func (startup *startupState) startStoreLoops() {
 	// with no searchable item at 20261201082431 has that record done already, so there the fill
 	// costs one take of the lease and one read of the record.
 	go api.RunSearchItemsFill(ctx, database, searchItemsFillLeases)
-	// The search indexes, where the boot did not build them before serving
+	// The search indexes, where a step-off boot did not build them before serving
 	// (buildSearchIndexesAtBoot): the task takes no lease, since the build's own advisory key keeps
 	// a second process from building beside it, and it tries again every minute until every index
-	// is built, by this process or another, and then stops.
+	// is built, by this process or another, and then stops. A step-on process starts nothing here
+	// and starts the same task once it is ready instead (startSearchIndexBuildOnceReady).
 	startup.startSearchIndexBuild()
 	// priority_members (migrations 20261203101732 to 20261203101734) stores the materialized
 	// `advances` membership projection kept by deferred constraint triggers. The fill populates
@@ -176,12 +177,10 @@ func (startup *startupState) startStoreLoops() {
 	// The decisions step's tick, for as long as the process runs: the backfill while a row the
 	// release before wrote stands unmarked, the catch-up of what a process of another build
 	// writes while one lives, and, once the fleet is this one build, the restore of the answered
-	// asks that left their specs and the conversion of every decisions document.
+	// asks that left their specs and the conversion of every decisions document. A step-on
+	// process starts it in serve, once the gate opens.
 	// kept for one release: decisions-step
-	if !boot.HoldDecisionsStep {
+	if !boot.MigrateStep && !boot.HoldDecisionsStep {
 		go decisionStep.Run(ctx)
 	}
-	// The asks a process older than the withdrawal leaves on an issue it closes or
-	// reopens during a roll are withdrawn or restored every interval after the boot's own pass.
-	go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
 }

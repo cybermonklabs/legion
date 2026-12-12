@@ -20,14 +20,14 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// dispatchHandler mounts the three probes the process serves - /healthz, /livez and /metrics -
-// above every dashboard and API route, so each is answered whatever the router is doing. Go's
-// ServeMux prefers the longer pattern, so "GET /healthz", "GET /livez" and "GET /metrics" win
-// over the router's "/", which is also what keeps a scrape of /metrics from falling through to
-// the SPA shell the router answers an unknown path with. /livez answers 204 and touches nothing:
-// it says only that the process answers, for a liveness or startup probe, which must not wait on
-// or fail with Postgres, NATS or the file store. /metrics is unauthenticated like the other two,
-// so whoever reaches Dispatch's HTTP port can read it, and registry serves it.
+// dispatchHandler mounts the four probes the process serves - /healthz, /readyz, /livez and
+// /metrics - above every dashboard and API route, so each is answered whatever the router is
+// doing. Go's ServeMux prefers the longer pattern, so each probe wins over the router's "/",
+// which also keeps a scrape of /metrics from falling through to the SPA shell the router answers
+// an unknown path with. /livez answers 204 and touches nothing: it says only that the process
+// answers, for a liveness or startup probe, which must not wait on or fail with Postgres, NATS or
+// the file store. /metrics is unauthenticated like the other probes, so whoever reaches Dispatch's
+// HTTP port can read it, and registry serves it.
 //
 // d is the end of the /healthz database probe's bound, armed on clock.Real
 // (store.Pool.HealthyOnBy): main passes the zero value, which keeps store.HealthProbeTimeout, and
@@ -56,7 +56,8 @@ func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metr
 		// kept for one release: decisions-step
 		decisions,
 		issuers, reads))
-	livezPath.HandleFunc(mux, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	readyzPath.HandleFunc(mux, readyzHandler(database))
+	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
 }

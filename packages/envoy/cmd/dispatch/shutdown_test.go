@@ -122,7 +122,7 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	deadline, err := serveUntilStopped(ctx, stop, server, listener, service, database.Pool,
+	deadline, err := serveUntilStopped(ctx, stop, server, startServing(stop, server, listener), service, database.Pool,
 		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
@@ -981,7 +981,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	go func() {
 		// As main does: the stop of the intakes, which begins as ctx is cancelled, is what shutdown
 		// waits for beside the delivery sockets.
-		_, err := serveUntilStopped(ctx, cancel, &http.Server{Handler: http.NotFoundHandler()}, listener, documentService,
+		server := &http.Server{Handler: http.NotFoundHandler()}
+		_, err := serveUntilStopped(ctx, cancel, server, startServing(cancel, server, listener), documentService,
 			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0))
 		served <- err
 	}()
@@ -1397,12 +1398,13 @@ func requireSaysTheDatabaseStoppedAnswering(t *testing.T, logged, didNotSay stri
 // their own. A database that never answers the dial fails the test on the test database URL's own
 // connect_timeout (testdb.WithConnectDeadline), and one that answers the dial but never the read on
 // the open connection fails it at the probe's deadline, the test's give-up, with the probe's own
-// context.DeadlineExceeded. The pool pings every connection it hands out, as pgxpool pings one idle
-// for over a second, so a connection taken once the relay has frozen is held by a ping the frozen
-// database never answers, without the test waiting out that second. The pool closes when the test
-// ends, after the relay has closed every connection through it (cleanups run last registered
-// first), so a probe still held by the frozen relay holds no close; closing it again after
-// closePool's row closed it does nothing.
+// context.DeadlineExceeded. The shared pool pings every connection it hands out, as pgxpool pings
+// one idle for over a second, so a shared connection taken once the relay has frozen is held by a
+// ping the frozen database never answers without the test waiting out that second; the health pool
+// disables acquire-time ping and waits on its own probe statement over the frozen connection. The
+// pool closes when the test ends, after the relay has closed every connection through it (cleanups
+// run last registered first), so a probe still held by the frozen relay holds no close; closing it
+// again after closePool's row closed it does nothing.
 func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 	t.Helper()
 	database := storetest.Open(t)
@@ -1448,8 +1450,8 @@ func relayedPool(t *testing.T) (*store.Pool, *databaseRelay) {
 // only the dial (the two seconds moved into the pool's ConnectTimeout, say) arms nothing on the
 // fake and fails the row at testwait's deadline. Its
 // verdict reads no clock (dispatch://INFRA-3149/comment/1c8db540-4115-4f10-8655-4ef1cfb6d4e3). The
-// probe waits on pgxpool's ping of the open connection, as /healthz's probe every few seconds does
-// once its connection has been idle for over a second.
+// probe waits on its schema read over the open connection, as /healthz's probe every few seconds
+// does when the database stops answering.
 func TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound(t *testing.T) {
 	t.Parallel()
 	pool, relay := relayedPool(t)

@@ -34,7 +34,7 @@ import (
 // with that value can still start during an upgrade. Set or empty, the pass records
 // only the completed suites whose App can hold a head, GitHub Actions' or one naming
 // no App (contracts.GithubSuiteCanHold).
-func verdictAppID(env settingValues) (string, error) {
+func verdictAppID(env settingValues, logger *slog.Logger) (string, error) {
 	name := envconf.Renamed(env.lookup, "DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID")
 	raw := strings.TrimSpace(env.get(name))
 	if raw == "" {
@@ -44,28 +44,25 @@ func verdictAppID(env settingValues) (string, error) {
 		return strconv.FormatUint(id, 10), nil
 	}
 	if name == "DISPATCH_REVIEWER_APP_ID" {
-		slog.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a positive decimal number; CI reconcile trusts no tester or architect runs and leaves out no verdict App's suites; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID", "value", raw)
+		logger.Warn("dispatch: DISPATCH_REVIEWER_APP_ID is not a positive decimal number; CI reconcile trusts no tester or architect runs and leaves out no verdict App's suites; set DISPATCH_VERDICT_APP_ID to the listener's ENVOY_VERDICT_APP_ID", "value", raw)
 		return raw, nil
 	}
 	return "", fmt.Errorf("%s=%q (expected the verdict App's numeric ID)", name, raw)
 }
 
-// registeredInstance carries this process's row in the registry of live server processes from
-// the registration to whatever runs before it. The CI reconcile loop is started before
-// joinRegistry is called -- registration waits out a live peer whose signing keys do not match
-// this process's, and the loops must not wait on that -- and each of its passes records its
-// counts under that instance id (cireconcile.Reconciler.Instance), so the id reaches the pass
-// through this rather than as a value nothing holds yet.
+// registeredInstance carries this process's registry id to each CI reconcile pass
+// (cireconcile.Reconciler.Instance). Step-on boot registers before the loops start.
+// Step-off boot starts the loops before registration, so the loops do not wait for admission.
 //
-// A pass that runs before the registration reads "" and records no row, which is the honest
-// answer: there is no process row for its record to be read against.
+// In both modes, serve fills the holder after registration. Until then, a pass reads ""
+// and records no row.
 type registeredInstance struct{ id atomic.Pointer[string] }
 
-// set records the id Register gave this process. It is called once, from the one goroutine that
-// boots the server, after every loop that reads it has started.
+// set records the id Register gave this process. The boot goroutine calls it once,
+// in serve after registration and after the loops that read it have started.
 func (r *registeredInstance) set(id string) { r.id.Store(&id) }
 
-// get is that id, and "" until the process is registered.
+// get is that id, and "" until set records it.
 func (r *registeredInstance) get() string {
 	if id := r.id.Load(); id != nil {
 		return *id
@@ -88,10 +85,10 @@ func (r *registeredInstance) get() string {
 // sets DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE (Reconciler.PassDeadline, set by the caller). The
 // pass leaves cireconcile.RequestPace between two of its requests.
 //
-// instance is the holder the registration fills in (registeredInstance), which each pass records
-// its row under: the loop starts before the process is registered, so a pass has to ask for the
-// id rather than be handed it. counted is the process's one count of its calls to GitHub, which
-// the pass's client counts on for the rate reading (nil counts none).
+// instance is the holder serve fills after registration (registeredInstance). Each pass reads
+// its current id to record its row, or records no row while the holder is empty.
+// counted is the process's one count of its calls to GitHub, which the pass's client counts on
+// for the rate reading (nil counts none).
 //
 // requests is the process's one watch of the CI verify requests (newCIVerifyWatch), which every
 // writer a pass binds lists them from: the caller keeps it for the process's life and ends it at

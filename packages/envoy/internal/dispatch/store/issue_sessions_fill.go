@@ -85,9 +85,9 @@ const fillIssueSessionsBatchTail = `pairs as (
 `
 
 // FillIssueSessions fills 20261204124950's issue_sessions for the events stored before
-// 20261204124951's triggers went live, and answers how many rows it wrote. Boot runs it after the
-// migrations and before any caller of the two statements that read issue_sessions starts
-// (cmd/dispatch/startup_database.go).
+// 20261204124951's triggers went live, and answers how many rows it wrote. The release pass in
+// cmd/dispatch/release_passes.go runs it after migrations, in migrate or step-off boot, before
+// any reader of issue_sessions starts. Step-on startup waits for its completion without running it.
 //
 // Each batch runs in its own committed transaction under WithTransactionTracking, reading at most
 // Store.IssueSessionsFillRows rows of events (IssueSessionsFillBatch where zero) by the keyset

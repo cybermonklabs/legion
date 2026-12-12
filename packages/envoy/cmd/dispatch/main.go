@@ -2,7 +2,12 @@ package main
 
 func main() {
 	startup := prepareStartup()
+	defer startup.stopSignals()
 	defer startup.cancel()
+	// A step-on process (DISPATCH_MIGRATE_STEP=on) listens first and answers its probes while it
+	// waits for the release prerequisites; a stop before its gate opens drains that server.
+	startup.listenWhileStarting()
+	defer startup.stopEarlyHTTP()
 	// Defer the watch end and both NATS closes in main so a boot return also cleans up what it
 	// opened. End the watch while its publisher can still delete the consumer, then close the
 	// agent-stream connection, then the publisher.
@@ -11,10 +16,7 @@ func main() {
 	defer closeStream()
 	startup.openDatabase()
 	startup.prepareServices()
-	restoreDecidedWordings(startup.ctx, startup.documentService, decidedWordingRestoreTimeout)
-	fillReviewContentHashes(startup.ctx, startup.database.Pool, reviewContentHashFillTimeout)
-	renameRepositories(startup.ctx, startup.database.Pool, startup.renamePairs, startup.renamesErr, repoRenamePassTimeout)
-	startup.startServiceTokens()
+	startup.prepareServiceTokens()
 	startup.configureRuntime()
 	// Deferred before the later cleanup defers so the close runs after them, on every return
 	// including a boot return before the server starts. Dispatch's GitHub loops are not waited
@@ -26,6 +28,10 @@ func main() {
 	if !startup.buildAppContext() {
 		return
 	}
+	if !startup.registerBeforeLoops() {
+		return
+	}
+	startup.startIssuers()
 	startup.startOutbox()
 	startup.configureWakes()
 	startup.startStoreLoops()

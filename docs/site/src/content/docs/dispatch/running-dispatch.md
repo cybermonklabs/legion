@@ -33,24 +33,16 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 
 ## What it needs
 
-| Need | Setting | Notes |
-| --- | --- | --- |
-| Postgres | `DATABASE_URL` | Required. Dispatch keeps everything here and applies its own migrations at start. Leave `pool_max_conns` out of the URL; Dispatch refuses it. Dispatch also refuses a URL holding an `@` after its user name and password, naming the variable alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`. A database name holding an `@` is refused however it is written. |
-| A shared agent token | `DISPATCH_AGENT_TOKEN` | Optional. Unset or empty, Dispatch accepts no shared agent token, and every caller presents a credential of its own. A fallback credential for agents; agents normally sign in through the secrets broker, as a person's sign-in on a box (`agent-secrets login`) or a Dispatch sign-in its person approves for chosen scopes (`dispatch login --device --scope`), and otherwise use personal tokens made in Settings. To change it without locking agents out, set the new value followed by the old one, separated by a space, until every agent has moved, then the new one alone. |
-| Google sign-in | `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`, `DISPATCH_SIGNIN_CLIENT_SECRET`, and `DISPATCH_SIGNIN_GROUP` or `DISPATCH_SIGNIN_DOMAIN` | The OpenID Connect issuer people sign in through, Dispatch's client there and that client's secret, and exactly one of: the group a person must be in, through a Cognito sign-in pool; or the Google Workspace domain whose people may sign in, with Google itself as the issuer. Required for the default cookie sign-in. [Signing people in](#signing-people-in) covers both. |
-| The browser address | `DISPATCH_SERVER_URL` | Dispatch's canonical address: the exact address people type, such as `https://dispatch.internal.example`. Dispatch's client at the issuer lists this address followed by `/auth/callback` as a callback URL, and does the same for each served address. Dispatch answers a request whose `Host` names none of its other addresses as this one. |
-| More addresses | `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` | The other addresses Dispatch serves, and the addresses it served before and serves no more, each a comma-separated list of origins ([More than one address](#more-than-one-address)). |
-| Sites that may frame the conversation page | `DISPATCH_CONVERSATION_FRAME_ORIGINS` | The `https` origins that may show an issue's conversation page in a frame, comma-separated, none by default; every other page refuses every frame ([Frames and the page policy](#frames-and-the-page-policy)). |
-| A proxy in front | `DISPATCH_TRUSTED_PROXY_RANGES` | The proxies whose `X-Forwarded-For` Dispatch trusts, as comma-separated CIDR ranges, none by default ([Behind a proxy](#behind-a-proxy)). |
-| The GitHub App | `DISPATCH_APP_CLIENT_ID`, `DISPATCH_APP_PEM_B64` | `DISPATCH_APP_PEM_B64` holds the App's private key as the PEM GitHub gives or the base64 of that PEM; a key that does not parse stops boot. Without the App the server starts, but the web app's GitHub reads answer `503` and architecture sources cannot be saved. |
-| A stable session key | `DISPATCH_SIGNING_KEY` | Signs sign-in cookies and seals the issuer's refresh tokens Dispatch stores. It holds one key, or several separated by spaces: the first signs and seals, and every one is accepted, which is how the key is changed without signing anyone out ([Changing the session key](#changing-the-session-key)). When unset, Dispatch creates one under `~/.local/share/dispatch`; keep that directory on a volume, or every restart signs everyone out. Give every server the same keys when you run more than one: a server whose keys another running server does not share refuses to start ([Running more than one copy](#running-more-than-one-copy)). |
-| An Envoy listener | `ENVOY_URL` | Where the Agents page finds live agent sessions. Defaults to `http://127.0.0.1:9020`. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone, as for each model endpoint, `DISPATCH_AGENT_SECRETS_URL` and `DISPATCH_GITHUB_API_BASE`. |
-| NATS | `NATS_URLS`, `NATS_NKEY_SEED_FILE` | Where Dispatch publishes its events for agents. The Agents page's live view also needs it. Dispatch refuses a NATS server on another machine unless `ENVOY_ALLOW_REMOTE_NATS=1`. A NATS that is down, or refuses Dispatch's credential, when Dispatch starts does not stop it: Dispatch serves, connects once NATS answers, and publishes what was written meanwhile. Set `DISPATCH_NATS_DISABLED=1` to run without it. |
-| An address to listen on | `DISPATCH_LISTEN_HOST`, `DISPATCH_PORT` | Port `8766` by default. |
-| Meaning search | `DISPATCH_EMBEDDER`, and for Azure the `DISPATCH_AZURE_*` settings | Search by meaning embeds text with Cohere Embed v4 on AWS Bedrock (the default, with the AWS SDK's region and credentials) or on Azure AI Foundry (`DISPATCH_EMBEDDER=azure`: the endpoint, the deployment's tokens-per-minute quota, and either the deployment's key or a keyless sign-in through a federated token). Without it, search answers by words alone and says so. The server embeds everything it already holds by itself, at start and every ten minutes; `GET /api/v2/search-coverage` shows how far it has got. |
+The [Configuration](/legion/dispatch/reference/configuration/) reference lists each setting,
+its `_FILE` form, default, whether it is required, and its description.
+It is generated from `envoy-dispatch settings`, whose rows are declared in
+`packages/envoy/cmd/dispatch/settings_<feature>.go`.
+For a separate release step with `DISPATCH_MIGRATE_STEP=on`, follow [Migrations](#migrations).
 
-These are the settings most deployments need, not all of them. The full list, generated from the
-server, is in [Configuration](/legion/dispatch/reference/configuration/).
+To rotate the shared agent token without locking agents out, set `DISPATCH_AGENT_TOKEN` to the
+new value followed by the old one, separated by a space, until every agent has moved, then set
+the new value alone.
+
 When neither `NATS_URLS` nor `DISPATCH_NATS_DISABLED=1` is set, Dispatch reads the NATS address
 from `envoy.natsUrls` in `${XDG_CONFIG_HOME:-~/.config}/legion/envoy.json`, the file agents use,
 whatever that file's `envoy.enabled` says, so set one of them explicitly.
@@ -151,9 +143,9 @@ above). It still needs the refresh-token step: revoke everyone's refresh tokens 
 global sign-out, or disabling the app client), then clear any still stored in plain text —
 `update people set refresh_token = null, confirmed_at = null where refresh_token not like 'v1:%'`
 — before the cutover: domain mode's own retirement sends such a row's token to Google's
-revocation endpoint instead, which cannot revoke a token Google never issued, and logs an ERROR
-every boot until the row is cleared or its person signs in again. A person's own next sign-in
-under the domain overwrites their sealed pool token anyway, but someone who never signs in again
+revocation endpoint instead, which cannot revoke a token Google never issued. The leased startup
+repair logs an error on each attempt until the row is cleared or its person signs in again. A
+person's own next sign-in under the domain overwrites their sealed pool token anyway, but someone who never signs in again
 keeps theirs in `people` indefinitely, still redeemable at the pool until it is revoked there.
 
 Moving the other way, from a domain back to the Cognito pool, needs both steps: the group sign-in
@@ -461,16 +453,55 @@ The full list of settings is in [Configuration](/legion/dispatch/reference/confi
 
 ## Health check
 
-`GET /healthz` needs no credential. It answers `200` while the server can serve requests, which is
-while Postgres answers:
+`/healthz`, `/livez`, `/readyz` and `/metrics` need no credential and answer ahead of the rest of
+the server: they read no caller address, so a bad `X-Forwarded-For` never makes them answer
+`400 FORWARDED_FOR_INVALID`.
+
+Use `GET /livez` for liveness and startup probes: it answers `204` with no body as soon as the
+server listens, also while a step-on server waits to serve, and reads no Postgres, NATS or file
+store.
+
+Use `GET /readyz` to decide when to send traffic. Ask the new server itself, not a proxy that can
+answer from the previous version. While a step-on server starts, `/readyz` answers `503` with
+`{"ready":false,"missing":[...]}`, and `missing` names what the release still lacks, in this
+order:
+
+- `migration <version>_<name>` for each migration of the image the database has not recorded.
+- `pass <name>` for each required release pass not yet finished ([Migrations](#migrations)):
+  `pass document-search-fill`, `pass session-titles-fill`, `pass issue-sessions-fill` (while its
+  progress row remains or its table is missing, with or without a dashboard build),
+  `pass decisions-phase-1` (while this build's receipt is missing), `pass parent-status-fix`
+  (with `DISPATCH_PARENT_STATUS_RULE=on`, until the fix's record exists) and
+  `pass project-owners`.
+- `assets` when this version's dashboard build or its asset links are not stored.
+- `database` when Postgres cannot be read.
+
+Once those pass, `missing` is `registry` while the server waits to register, with `assets` added
+if its assets disappear during that wait and `database` if its last read failed.
+While it registers, a step-on server treats these as Postgres being unreachable: a connect that
+fails, a connection lost with no server code (a failed dial or startup, a closed connection, an
+end of stream or another network error), a server code of SQLSTATE class `08`, `53300` (too many
+connections), `57P01` to `57P03` (shutdown or startup), or a database probe that reaches its
+30-second bound. It then keeps the gate closed, reports `database` beside `registry` until a read
+succeeds, waits two seconds and tries to register again on a new connection. Every other server
+code ends the start, also one that refuses the connect itself: among them `28P01` (invalid
+password), `28000` (invalid authorization), `3D000` (missing database), `42501` (missing
+privilege) and the rest of class `53`, such as `53200` (out of memory). Any other registration
+error ends a step-on start too. A server with the step off exits on a connection error during
+registration and does not try again.
+
+After the gate opens, or once a server with the step off serves, `/readyz` answers `200` with
+`{"ready":true,"missing":[]}` when Postgres answers a ping on a dedicated health connection within
+one second, and `503` with `"missing":["database"]` otherwise. It does not check the release
+prerequisites again, and neither NATS nor the file store decides readiness.
+
+Use `GET /healthz` for dependency and build diagnostics. Before a step-on server opens
+application routes, `/healthz` and those routes answer `503 NOT_READY`, a body with none of the
+fields below; `/readyz` says why. After that, `/healthz` answers `200` when Postgres answers:
 
 ```json
 {"ok":true,"db":true,"nats":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
-
-It is a readiness check, not a liveness check: it fails while the database cannot be reached, so a
-liveness probe on it would restart every server at once during a database failover. Point a load
-balancer's or Kubernetes' readiness probe at it.
 
 - `ok` is whether this server can serve requests, the same as `db`.
 - `db` is whether Postgres answered within two seconds. When it does not, the answer is `503` with
@@ -805,8 +836,11 @@ A server that closed an idle connection first could close it at the instant the 
 ## Running more than one copy
 
 Dispatch runs as more than one server against one database, so a new version rolls out without
-taking Dispatch away from everyone: start the new version, let it take traffic, then stop the old
-one. Three things have to be true first; Dispatch checks the first for you.
+taking Dispatch away from everyone. Run the new image's `migrate` step while the old version
+serves, then start the new version with `DISPATCH_MIGRATE_STEP=on`. With the step off, the
+new version does the release work at boot. Wait for `/readyz` to return `200` on the new
+processes before sending them traffic or stopping the old version. Three things have to be true
+first; Dispatch checks the first for you.
 
 - **Give every server the same `DISPATCH_SIGNING_KEY`.** A sign-in made on one server is checked by
   whichever server answers next, so each server must accept the key the others sign with. Left
@@ -835,7 +869,7 @@ one. Three things have to be true first; Dispatch checks the first for you.
 
 A second server also costs connections, and Postgres counts them per server.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
-for the work it runs once across the servers, the intakes' holds and the keyword fill's hold,
+for the work it runs once across the servers (the one-shot boot repairs use the connection of the one-time parent status fix), the intakes' holds and the keyword fill's hold,
 for saving what people type in documents, for loading documents, for compacting documents,
 for the background fill of documents' display trees, for the health check, for publishing notifications,
 for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
@@ -892,12 +926,28 @@ What a reader sees while two servers are serving:
   asks into their documents as resolved, and a reopen writes them open again. The earlier server's
   session of such a document falls behind, so it closes, and its browsers reconnect with the
   access the issue now allows.
-- A page of either version keeps loading. Each server stores its version of the dashboard's files
-  in the database when it starts, before it takes traffic, and serves the other version's files
-  from there, so a page one server sent finds its files whichever server answers next. A server
-  that cannot store them does not start, and the roll keeps the servers it would have replaced. A
-  version older than the first that stores them stores nothing, so a roll away from one of those
-  versions can still leave a page asking for files no server has.
+
+- A page of either version keeps loading.
+  With `DISPATCH_MIGRATE_STEP=on`, `envoy-dispatch migrate` stores the new version's dashboard files in the database, and the server waits for them before taking traffic.
+  With the step off, each server stores its version's files at startup and does not start if it cannot store them.
+  A database that refuses the write, or a file over 8 MiB, fails `migrate` or that start, and the earlier version keeps serving.
+  Storing a version already stored writes no file again.
+  Publication includes the `.br` and `.gz` copies and each chunk's source map.
+  Dispatch never serves source maps from the dist: `/source-maps` and every path below it answer `404`;
+  a signed-in caller reads one at `GET /api/v2/source-maps/{file}`
+  ([HTTP API](/legion/dispatch/reference/api/)).
+  After storing them, Dispatch deletes the files no version still needs: it keeps every version a running server serves and the 20 versions most recently stored or started.
+  A failed deletion fails `migrate`; a start with the step off logs it and goes on.
+  A server registers only once its version's files are all stored. When an older server's deletion removes them first, the server waits for them to be stored again, and `/readyz` names `assets` meanwhile.
+  Registration checks the build row and its asset links under the registry lock.
+  If an older build's prune removes the row before registration updates its serving-start time,
+  registration rolls back and waits for publication again.
+  Asset pruning takes the asset lock and then the registry lock before reading live builds.
+  Publication records no serving commit; the process registry records that commit, and the
+  build's first serving registration starts its page-retirement clock.
+  Each server serves both versions' files from the database, so a page one server sent finds its files whichever server answers next.
+  A version older than the first that stores files stores nothing, so a roll away from one of those versions can still leave a page asking for files no server has.
+
 - A document that a server of the earlier version removes or makes again during the rollout can
   leave this version's record of it out of step: `envoy-dispatch census --store` then names it
   `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone`.
@@ -921,7 +971,8 @@ What a reader sees while two servers are serving:
   halfway and undone each give open pages their hour. A page in a background tab reloads itself
   instead, within the same budget of three reloads in five minutes, unless it has a change still
   being sent, an open dialog or a field with text in it. While two versions are serving, no page
-  is closed for its version.
+  is closed for its version. A version's hour starts when its first server registers to serve, not
+  when `migrate` stored its files.
 - Signing in works whichever server each step reaches, and a sign-in made on one server is good on
   the other.
 
@@ -932,15 +983,69 @@ earlier version again.
 
 ## Migrations
 
-Dispatch applies its database migrations every time it starts, before it serves anything.
-Servers starting together take turns, so a migration runs once.
-Each migration waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
-When something holds the table longer, the start fails and names the migration and
-what it waited on; end the holder, or let it finish, and start again.
+To run migrations separately from serving, use the new image and the same database, dashboard
+files and configuration that its servers will use:
+
+1. Run `envoy-dispatch config check` to check the configuration without contacting the database
+   or other services. It names each unknown or removed `DISPATCH_` setting, an unknown `_FILE`
+   form among them, and each configuration error, by the setting's name and never its value. As
+   the server does at startup, it reads a removed setting set to an empty value as unset. It
+   ignores every other environment variable.
+2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
+   again, applies pending migrations, then runs the release passes in this order: the
+   `document_search` fill, the `session_titles` fill, the `issue_sessions` fill, the decisions
+   step's first phase, the parent status fix (with `DISPATCH_PARENT_STATUS_RULE=on`), the project
+   owners pass, and the dashboard assets' publication and pruning. It logs how many asks are
+   outside the anchor artifact index, zero included. After the release passes, it builds the
+   search indexes where any is missing and the search table holds at most 64 MiB, and otherwise
+   leaves them to the new servers, which build them in the background once they are ready; a
+   failed build is logged and does not fail `migrate`. A failed migration, pass, count,
+   publication or prune exits nonzero, so do not roll out the image if it fails. It registers no
+   serving process and announces no build.
+3. Start the new servers with `DISPATCH_MIGRATE_STEP=on` and use `/readyz` for traffic admission
+   ([Health check](#health-check)). A step-on server runs no migration and no release pass: it
+   waits for every prerequisite, the finished `issue_sessions` fill included even when its web
+   dist has no `index.html`, before it builds the application or starts the Legion facts
+   consumer. To check the database prerequisites without starting a server, run
+   `envoy-dispatch migrate wait` with the same image and configuration. It reads the
+   prerequisites every two seconds without running them, exits 0 once they are complete, and
+   exits nonzero listing what is still missing on timeout (30 minutes by default; set `--timeout`
+   to change it). It does not wait for server registration.
+
+With the step off or unset, a server runs migrations and release passes before it listens.
+Concurrent migration runners take turns so a migration applies once.
+Each attempt waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
+If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
+A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
+
+What the release passes leave, and how each one fails:
+
+- The `document_search` fill takes about 35 seconds on a production-shaped database, and a later
+  run reads its one progress row and stops. `migrate` also fails when it cannot count the asks
+  outside `asks_anchor_artifact_id`; a start with the step off only logs a warning for that count.
+- The `issue_sessions` fill commits batches of up to 5,000 events, keeps its cursor in
+  `issue_sessions_fill` and deletes that row after its last batch. The Legion facts consumer and
+  the Legion board read the table, so neither starts before the fill ends.
+- The decisions step's first phase records a receipt in `release_pass_receipts`, keyed by the pass
+  and this build: the stamped commit, or the executable's hash in a build that was not stamped.
+  It records the receipt even when nothing was owed. Readiness reads this build's receipt, not
+  whether the earlier version has written more asks since; the serving server's decisions loop
+  takes those asks once its gate opens. An image rollback leaves the receipts in place, and the
+  table's down migration refuses to drop it once it holds a receipt.
+- The parent status fix runs once per database, only with `DISPATCH_PARENT_STATUS_RULE=on`. One
+  runner takes the lease `parent-status-fix` and runs it; another runner that finds the lease
+  held reads the fix's record every second until it is there. A change that fails ends the run
+  with exit 1 and no record, and the next run plans the fix again from what stands. A run that
+  finds the record runs nothing, also after the setting was off for a time. With the setting off
+  the pass reads and writes nothing, and readiness does not ask for the record.
+- The project owners pass fails while any project has no owner, naming each project and both
+  repairs: set `DISPATCH_PROJECT_OWNER_FALLBACK`
+  ([Configuration](/legion/dispatch/reference/configuration/)) or give each project an owner,
+  then run it again.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
 shipped with, which a later edit of the file names in its first `-- replaces:` line, and the sha256
-of the text it applied. At every start, before it applies anything, it compares each recorded
+of the text it applied. Before applying anything, the migration runner compares each recorded
 migration with the file of the same version in the release it runs. A migration recorded before
 this check, with no name, takes the identity the release records of the file and is never
 refused, so the first start of the release that brings the check refuses nothing. When the
@@ -976,11 +1081,50 @@ gives the commands.
 
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
-Dispatch applies each migration at start under a lock timeout, with retries.
+Dispatch applies each migration, in `envoy-dispatch migrate` or at a start with the step off,
+under a lock timeout, with retries.
 Each transactional migration also runs under a five-minute statement timeout, which it can change
 with `SET LOCAL statement_timeout`. A concurrent index build or drop gets no runner-set statement
-timeout. A migration that exceeds its timeout fails that start.
-Dispatch repairs rows it already holds in code, at start, rather than in a migration.
+timeout. A migration that exceeds its timeout fails that run.
+Dispatch repairs rows it already holds in release passes or leased background jobs rather than
+in a migration.
+
+Every server starts five background repairs, and none of them holds up serving. With the step on, the
+server registers before it starts background work, and the decisions loop and the leased repairs
+wait until its gate opens; with the step off, they start once the listener is bound and the
+server is registered. Four run in order on one lease-pool connection, each under a lease of its
+own: `retire-plain-refresh-tokens`, `restore-decided-wordings`, `fill-review-content-hashes` and
+`rename-repositories`. Each attempt stops after 30 seconds. A repair that fails, or finds its
+lease held by another server, is tried again: the first wait is one minute, each next wait
+doubles up to 64 minutes, and each adds up to a tenth more at random. What a repair committed
+stays written (tokens, ask wordings, review hashes in batches of 500, repository renames), so a
+server that takes over after another dies starts from what is left.
+
+- The token repair revokes each refresh token still stored in plain text at the sign-in issuer,
+  then clears it, and logs `dispatch: retired the refresh tokens stored in plain text` with
+  `retired=<n> failed=<n>` after each attempt. A token it cannot revoke stays for the next
+  attempt. With no sign-in issuer set, it reports the tokens it could not revoke and stops. A
+  server that dies between the revoke and the clear leaves the next server to revoke the token
+  again, which OAuth token revocation (RFC 7009) accepts.
+  After the last earlier process stops, start a fresh server and check that the leased repair
+  logs `failed=0` and that
+  `select count(*) from people where refresh_token is not null and refresh_token not like 'v1:%'`
+  returns `0`.
+  A nonzero count with no failure line can be a token the earlier process wrote after the last
+  completed pass; the fresh server runs the repair again.
+  Each `a sign-in replaced a refresh token the pool did not revoke` line names a person whose
+  old token must be revoked at the issuer.
+  The repair cannot revoke a token that a sign-in or logout already removed from `people`.
+- The wording repair selects only still-reworded decided asks.
+  It commits each ask's wording, references, parts and settlement marks together, then arms
+  settlement of the ask's document and documents holding copies.
+  A failed attempt leaves committed asks repaired and retries the rest.
+- The review hash fill ends even when some reviews have no stored version text to hash.
+- A server that could not read the repository renames at startup reports that once and serves
+  with no renames until it restarts; a rename write that fails is tried again.
+- The fifth, `issue-ask-repair`, first sweeps every closed and reopened issue with no time window,
+  tries again when another server holds its lease at startup, and then runs every 10 minutes.
+  Each of its passes stops after 5 minutes.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll

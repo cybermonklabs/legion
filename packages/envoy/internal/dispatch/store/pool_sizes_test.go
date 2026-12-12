@@ -15,12 +15,12 @@ import (
 )
 
 // PoolSizes holds every pool ConnectionsPerProcess counts beyond the ones every process opens at
-// the same size, the health probe's and the registry's pools of one connection each and the
-// listener connections (listenerConnections): a pool added to the sum and not here would open at
-// production's size in a test process whatever its budget.
+// the same size, the health probe's pool and retirement allowance, the registry's pool of one
+// connection, and the listener connections (listenerConnections): a pool added to the sum and not
+// here would open at production's size in a test process whatever its budget.
 func TestPoolSizesHoldEveryPoolConnectionsPerProcessCounts(t *testing.T) {
 	t.Parallel()
-	if got := productionPoolSizes.total() + healthPoolSize + registryPoolSize + listenerConnections; got != ConnectionsPerProcess {
+	if got := productionPoolSizes.total() + healthPoolSize + healthRetirementAllowance + registryPoolSize + listenerConnections; got != ConnectionsPerProcess {
 		t.Fatalf("production's PoolSizes and the unscaled pools hold %d connections, ConnectionsPerProcess %d", got, ConnectionsPerProcess)
 	}
 }
@@ -68,7 +68,7 @@ func TestScaledPoolSizesUseTheBudgetAndKeepEveryMinimum(t *testing.T) {
 // connections the budget left them.
 func TestOpenWithPoolBudgetSizesEveryPoolToItsBudget(t *testing.T) {
 	t.Parallel()
-	const budget = 20
+	budget := MinBudget()
 	want, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
@@ -274,10 +274,8 @@ func TestOpenWithMaxConnIdleTimeRetiresIdleConnectionsAcrossCopiedPools(t *testi
 
 	// Coexistence with WithPoolBudget and observable idle retirement plus subsequent reuse across
 	// the shared pool and copied separate pools, with HealthCheckPeriod floored at 1s.
-	const (
-		budget    = 20
-		shortIdle = 100 * time.Millisecond
-	)
+	const shortIdle = 100 * time.Millisecond
+	budget := MinBudget()
 	wantScaled, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)

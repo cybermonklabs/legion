@@ -196,12 +196,16 @@ func (rig fixRig) fix(t *testing.T) {
 }
 
 // fixThrough is fix with the lease pool leases.
-func (rig fixRig) fixThrough(t *testing.T, leases duty.Leases) {
+func (rig fixRig) fixThrough(t *testing.T, leases duty.Leases) ParentStatusRule {
 	t.Helper()
-	rule, err := RunParentStatusFixAtBoot(t.Context(), rig.deps, leases, true)
+	if err := RunParentStatusFix(t.Context(), rig.deps, leases, true); err != nil {
+		t.Fatalf("run the parent status fix: %v", err)
+	}
+	rule, err := ReadParentStatusFix(t.Context(), rig.deps.Store.Pool, true)
 	if err != nil || !rule.On() {
 		t.Fatalf("the fix with the setting on answered the rule on=%t and %v, want the rule on and no error", rule.On(), err)
 	}
+	return rule
 }
 
 // leaseStatementsOfAFix runs the fix as fix does, through a lease pool of its own whose statements
@@ -462,7 +466,10 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 		deps.Store = storetest.TracedStore(t, rig.database, counter)
 		leases := storetest.Leases(t, deps.Store.Pool)
 		sent := counter.Count()
-		rule, err := RunParentStatusFixAtBoot(t.Context(), deps, leases, false)
+		if err := RunParentStatusFix(t.Context(), deps, leases, false); err != nil {
+			t.Fatalf("run the parent status fix with the setting off: %v", err)
+		}
+		rule, err := ReadParentStatusFix(t.Context(), deps.Store.Pool, false)
 		if err != nil || rule.On() {
 			t.Fatalf("the fix with the setting off answered the rule on=%t and %v, want the rule off and no error", rule.On(), err)
 		}
@@ -474,10 +481,7 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 	})
 
 	t.Run("on", func(t *testing.T) {
-		rule, err := RunParentStatusFixAtBoot(t.Context(), rig.deps, storetest.Leases(t, rig.database.Pool), true)
-		if err != nil || !rule.On() {
-			t.Fatalf("the fix with the setting on answered the rule on=%t and %v, want the rule on and no error", rule.On(), err)
-		}
+		rule := rig.fixThrough(t, storetest.Leases(t, rig.database.Pool))
 		// Another session reads what the fix committed before it answered.
 		other := fixRig{ruleRig: ruleRig{database: storetest.SecondProcess(t, rig.database)}, loaded: rig.loaded, keys: rig.keys}
 		other.requireIssues(t, rig.fixed())
@@ -497,6 +501,38 @@ func TestTheFixRunsBeforeAnyOtherWriteAndOnlyWithItsSetting(t *testing.T) {
 			t.Errorf("the refused write left ZETA-1638 %s, want in_progress", status)
 		}
 	})
+}
+
+func TestTheParentStatusRuleIsReadFromItsRecordWithoutAWrite(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	// A nil queryer witnesses that the off setting does not even read.
+	if rule, err := ReadParentStatusFix(ctx, nil, false); err != nil || rule.On() {
+		t.Fatalf("off: rule on=%t, err=%v; want off and no error", rule.On(), err)
+	}
+
+	database := storetest.Open(t)
+	read := func(wantOn bool) {
+		t.Helper()
+		tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		rule, err := ReadParentStatusFix(ctx, tx, true)
+		if rule.On() != wantOn || (err != nil) == wantOn {
+			t.Errorf("with the record present=%t: rule on=%t, err=%v; want the rule on iff the record exists", wantOn, rule.On(), err)
+		}
+		// A failed SQL write would have aborted the transaction, even if the reader hid its error.
+		if _, err := tx.Exec(ctx, `select 1`); err != nil {
+			t.Fatalf("the read-only transaction could not read after ReadParentStatusFix: %v", err)
+		}
+	}
+	read(false)
+	if _, err := database.Pool.Exec(ctx, `insert into parent_status_fix (unlinked, moved) values (0, 0)`); err != nil {
+		t.Fatal(err)
+	}
+	read(true)
 }
 
 // TestASecondStartOfTheFixChangesNothing: a boot that finds the fix's record runs nothing: it
@@ -556,8 +592,11 @@ func TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess(t *testing.T) {
 		pool := storetest.Leases(t, process.deps.Store.Pool)
 		booted.Go(func() {
 			<-start
-			rule, err := RunParentStatusFixAtBoot(t.Context(), process.deps, pool, true)
-			process.on, process.err = rule.On(), err
+			process.err = RunParentStatusFix(t.Context(), process.deps, pool, true)
+			if process.err == nil {
+				rule, err := ReadParentStatusFix(t.Context(), process.deps.Store.Pool, true)
+				process.on, process.err = rule.On(), err
+			}
 			// What the process reads the moment it answers: the record is there.
 			process.recorded, process.err = readRecorded(process.deps.Store, process.err)
 		})
@@ -585,19 +624,20 @@ func TestTheFixRunsOnceUnderItsLeaseBesideASecondProcess(t *testing.T) {
 
 // TestABootWaitingForTheFixPollsOnThePollClockUntilItsRecordExists: a boot that finds another
 // process holding the fix's lease reads the fix's record again parentStatusFixWait later, and that
-// wait runs on the server's poll clock (Deps.PollClock). A second process holds the lease in a
-// pass of the fix that waits at a stand-in before it runs (parentStatusFixPass.run). A boot whose
-// Deps carry a fake arms its wait on it; the stand-in lets the pass go, and once the pass has
-// written the record the boot has still not answered, since the fake stands still and it reads
-// the record only after the wait; the test moves the fake that second, and the boot answers the
-// rule on. The fix ran once, in the second process's pass. A boot whose context ends during the
-// wait answers the context's error.
+// wait in RunParentStatusFix runs on the server's poll clock (Deps.PollClock). A second process
+// holds the lease in a pass of the fix that waits at a stand-in before it runs
+// (parentStatusFixPass.run). A boot whose Deps carry a fake arms its wait on it; the stand-in lets
+// the pass go, and once the pass has written the record the boot has still not answered, since
+// the fake stands still and it reads the record only after the wait. The test moves the fake that
+// second; RunParentStatusFix returns and ReadParentStatusFix reads the rule on. The fix ran once,
+// in the second process's pass. A boot whose context ends during the wait answers the context's
+// error and keeps the zero rule.
 func TestABootWaitingForTheFixPollsOnThePollClockUntilItsRecordExists(t *testing.T) {
 	t.Parallel()
 	rig := newFixRig(t)
 	second := rig.deps
 	second.Store = storetest.SecondProcess(t, rig.database)
-	// The fix writes with the rule on, as RunParentStatusFixAtBoot's own pass does.
+	// The fix writes with the rule on, as RunParentStatusFix's own pass does.
 	second.ParentStatusRule = parentStatusRuleOn()
 	pass := &parentStatusFixPass{server: &server{deps: second}}
 	secondLeases := storetest.Leases(t, second.Store.Pool)
@@ -631,7 +671,11 @@ func TestABootWaitingForTheFixPollsOnThePollClockUntilItsRecordExists(t *testing
 		leases := storetest.Leases(t, rig.database.Pool)
 		answered := make(chan answer, 1)
 		go func() {
-			rule, err := RunParentStatusFixAtBoot(ctx, deps, leases, true)
+			var rule ParentStatusRule
+			err := RunParentStatusFix(ctx, deps, leases, true)
+			if err == nil {
+				rule, err = ReadParentStatusFix(ctx, deps.Store.Pool, true)
+			}
 			answered <- answer{rule: rule, err: err}
 		}()
 		return answered

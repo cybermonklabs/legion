@@ -430,11 +430,6 @@ func TestAMalformedProxyIsRefusedBeforeAnyDial(t *testing.T) {
 			}
 		}
 	}
-	for _, value := range []string{"127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:99999999999999999999999"} {
-		if err := bus.CheckSOCKS5Proxy(value); err == nil || !strings.Contains(err.Error(), "out of range") {
-			t.Errorf("CheckSOCKS5Proxy(%q) = %v, want the port refused as out of range", value, err)
-		}
-	}
 	if accepted := fake.Accepted(); accepted != 0 {
 		t.Fatalf("the server URL accepted %d connections, want none", accepted)
 	}
@@ -445,23 +440,6 @@ func TestAMalformedProxyIsRefusedBeforeAnyDial(t *testing.T) {
 	}
 	_ = conn.Close()
 	waitFor(t, "the server URL to count a dial", func() bool { return fake.Accepted() >= 1 })
-}
-
-// A host:port whose host is an IP address without a zone, or a DNS name as Go's resolver reads one
-// (underscores allowed, as in a Compose service name), passes the check, as does a port written
-// with leading zeros or the highest port.
-func TestAWellFormedProxyIsAccepted(t *testing.T) {
-	t.Parallel()
-	for _, value := range []string{
-		"127.0.0.1:1055", "[::1]:1055", "localhost:1055", "localhost.:1055",
-		"127.0.0.1:01055", "127.0.0.1:65535", "proxy.example.test:1080", "tailscale-sidecar:1055",
-		"proxy_sidecar:1055", strings.Repeat("a", 63) + ".example:1055",
-		strings.Repeat("abcdefg.", 30) + "example.test:1055",
-	} {
-		if err := bus.CheckSOCKS5Proxy(value); err != nil {
-			t.Errorf("CheckSOCKS5Proxy(%q) = %v, want it accepted", value, err)
-		}
-	}
 }
 
 // A proxy value can carry credentials (an operator who writes it as a URL, as ALL_PROXY settings
@@ -475,9 +453,6 @@ func TestARefusalNeverPrintsTheProxyValue(t *testing.T) {
 		"socks5://user:" + secret + "@proxy.example:1080", "user:" + secret + "@127.0.0.1:1055",
 		secret + "@127.0.0.1:1055", "[::1%u:" + secret + "@x]:1055", "[fe80::1%a " + secret + "]:1055",
 	} {
-		if err := bus.CheckSOCKS5Proxy(value); err == nil || strings.Contains(err.Error(), secret) {
-			t.Errorf("CheckSOCKS5Proxy(%q) = %v, want a refusal that does not print the value", value, err)
-		}
 		for _, environment := range []map[string]string{
 			{bus.SOCKS5ProxyEnvVar: value},
 			{bus.SOCKS5ProxyEnvVar: value, bus.AllowRemoteEnvVar: "1"},
@@ -555,9 +530,6 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 	} {
 		t.Run("seed/"+row.name, func(t *testing.T) {
 			t.Parallel()
-			if err := bus.CheckSOCKS5Proxy(row.value); err == nil || !strings.Contains(err.Error(), "nkey seed") || printsSome(err.Error(), row.seed) {
-				t.Errorf("CheckSOCKS5Proxy(%q) = %v, want a refusal saying it holds an nkey seed, printing none of it", row.value, err)
-			}
 			clock := clocktest.New(time.Now())
 			for _, environment := range []map[string]string{
 				{bus.SOCKS5ProxyEnvVar: row.value},
@@ -600,9 +572,6 @@ func TestAProxyHoldingAnNkeySeedIsRefused(t *testing.T) {
 	} {
 		t.Run("control/"+row.name, func(t *testing.T) {
 			t.Parallel()
-			if err := bus.CheckSOCKS5Proxy(row.value); err != nil {
-				t.Fatalf("CheckSOCKS5Proxy(%q) = %v, want it accepted", row.value, err)
-			}
 			clock := clocktest.New(time.Now())
 			err := connectOnClock(t, clock, "the connect through "+row.value, func() error {
 				client, err := bus.Connect([]string{"nats://" + unresolvable}, bus.WithEnvironment(proxied(row.value)), bus.WithDialClock(clock))

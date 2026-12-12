@@ -93,6 +93,11 @@ func (s *Store) lockTimeout() time.Duration {
 //go:embed all:migrations
 var migrationFiles embed.FS
 
+// EmbeddedVersions reads this build's forward migrations in version order.
+func EmbeddedVersions() ([]pgmigrate.Migration, error) {
+	return pgmigrate.LoadBuilt(migrationFiles, "migrations")
+}
+
 // poolSizeParam is the connection-string parameter Open refuses. Dispatch chooses the pool
 // ceiling from production's sizes or a test budget, not the connection string. Silently
 // ignoring a connection string's pool size would leave the operator tuning a number nobody

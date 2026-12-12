@@ -224,11 +224,18 @@ func TestTheTestModels(t *testing.T) {
 // in place of that group, sends the same calls, so it is charged the same least.
 func leastCharged(t *testing.T) (least, bound int) {
 	t.Helper()
-	runes, err := reviewer.LeastSystemPromptRunes(reviewer.DefaultRules, reviewer.PurposeRewrite, reviewer.PurposeDefine)
+	return leastChargedUnder(t, reviewer.DefaultRules), reviewer.DefaultOutputTokens
+}
+
+// leastChargedUnder is the least a call of Rewrite and Define's group is charged under rules: the
+// shortest system prompt of its calls and its reply bound.
+func leastChargedUnder(t *testing.T, rules []reviewer.RuleSet) int {
+	t.Helper()
+	runes, err := reviewer.LeastSystemPromptRunes(rules, reviewer.PurposeRewrite, reviewer.PurposeDefine)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return modelpace.Charge(runes, reviewer.DefaultOutputTokens), reviewer.DefaultOutputTokens
+	return modelpace.Charge(runes, reviewer.DefaultOutputTokens)
 }
 
 // Each call is charged its prompt's estimated tokens and its whole reply bound before it is sent,
@@ -273,11 +280,7 @@ func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 		if got := resolveWith(t, anthropicGroup(prefix, map[string]string{ceiling: over})).Writing.RewriteDefineModel.TokensPerMinute; got != least+1 {
 			t.Errorf("a ceiling one over the charge: TokensPerMinute = %d, want %d", got, least+1)
 		}
-		runes, err := reviewer.LeastSystemPromptRunes([]reviewer.RuleSet{reviewer.RulePhrases}, reviewer.PurposeRewrite, reviewer.PurposeDefine)
-		if err != nil {
-			t.Fatal(err)
-		}
-		fits := modelpace.Charge(runes, bound) + 1
+		fits := leastChargedUnder(t, []reviewer.RuleSet{reviewer.RulePhrases}) + 1
 		if fits > least {
 			t.Fatalf("a ceiling over the charge of the phrases rule set alone, %d, is over the least under the default ones, %d: no row below tells the rule sets apart", fits, least)
 		}

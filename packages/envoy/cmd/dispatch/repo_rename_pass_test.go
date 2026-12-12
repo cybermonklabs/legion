@@ -51,7 +51,9 @@ func TestTheBootRenamePassWritesTheNewNameAndLogsItsSummary(t *testing.T) {
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	renameRepositories(ctx, database.Pool, pairs, err, repoRenamePassTimeout)
+	if !renameRepositories(ctx, database.Pool, pairs, err) {
+		t.Error("the pass did not report done")
+	}
 
 	if out := logs.String(); !strings.Contains(out, `level=INFO `+renamePassSummary+` pairs=1 rows=1 deleted=0 failures=0 left=0`) {
 		t.Errorf("logged, want the summary at INFO with pairs=1 rows=1 deleted=0 failures=0 left=0:\n%s", out)
@@ -71,7 +73,7 @@ func TestTheBootRenamePassCountsAFailedReadOfThePairsAsAFailure(t *testing.T) {
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	renameRepositories(ctx, database.Pool, nil, errors.New("read the repository rename pairs: timeout"), repoRenamePassTimeout)
+	renameRepositories(ctx, database.Pool, nil, errors.New("read the repository rename pairs: timeout"))
 
 	if out := logs.String(); !strings.Contains(out, `level=ERROR `+renamePassSummary+` pairs=0 rows=0 deleted=0 failures=1 left=unknown`) {
 		t.Errorf("logged, want the summary at ERROR with pairs=0 rows=0 deleted=0 failures=1 left=unknown:\n%s", out)
@@ -97,7 +99,9 @@ func TestTheBootRenamePassLogsLeftUnknownWhenItsCountFails(t *testing.T) {
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	renameRepositories(ctx, database.Pool, pairs, err, repoRenamePassTimeout)
+	if renameRepositories(ctx, database.Pool, pairs, err) {
+		t.Error("the pass reported done without a count")
+	}
 
 	if out := logs.String(); !strings.Contains(out, `level=ERROR `+renamePassSummary+` pairs=1 rows=1 deleted=0 failures=2 left=unknown`) {
 		t.Errorf("logged, want the summary at ERROR with pairs=1 rows=1 deleted=0 failures=2 left=unknown:\n%s", out)
@@ -121,7 +125,9 @@ func TestTheBootRenamePassLogsNoPairsOnceRepoProjectsIsDropped(t *testing.T) {
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	renameRepositories(ctx, database.Pool, pairs, err, repoRenamePassTimeout)
+	if !renameRepositories(ctx, database.Pool, pairs, err) {
+		t.Error("the pass did not report done")
+	}
 
 	if out := logs.String(); !strings.Contains(out, `level=INFO `+renamePassSummary+` pairs=0 rows=0 deleted=0 failures=0 left=0`) {
 		t.Errorf("logged, want the summary at INFO with pairs=0 rows=0 deleted=0 failures=0 left=0:\n%s", out)

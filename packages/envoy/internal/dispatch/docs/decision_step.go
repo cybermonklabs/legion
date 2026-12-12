@@ -99,8 +99,20 @@ type DecisionStep struct {
 	// documents is the document service phase 3 writes the documents through (UseDocuments); nil
 	// until a caller gives it one, and phase 3 does not run while it is.
 	documents *Service
-	// interval is the wait between two ticks of Run: BlockIndexReconcileInterval.
+	// interval is the time from the start of one tick of Run to the start of the next, which starts
+	// at once where a tick runs longer (runEvery): BlockIndexReconcileInterval.
 	interval time.Duration
+	// tickStarted is when the tick Run is running started, set by Run just before it calls Tick,
+	// and zero outside Run's ticks: under Boot, and on a call of Tick from anywhere else. Phase 1's
+	// stated-rows line, Run's finished-tick line and each ask batch read and write line carry it.
+	// Run's goroutine alone writes it, and reads it through the Tick it calls; Boot, which reads
+	// it as zero, runs before Run starts. So it needs no lock.
+	// kept for one release: decisions-step
+	tickStarted time.Time
+	// backfillStatus is the tick's phase-1 outcome: not_run, complete or failed. Run resets it
+	// before Tick, Tick sets it, and Run logs it in its finished-tick line.
+	// kept for one release: decisions-step
+	backfillStatus string
 	// catchUpOwed is whether phase 2 owes a pass on a tick that finds the fleet one build: true
 	// until the first such tick runs it, and again after any tick that finds another build live or
 	// on which an ask failed.
@@ -390,8 +402,13 @@ func (s *DecisionStep) Tick(ctx context.Context) error {
 	// count reads: the next tick counts again.
 	s.recount = true
 	if work.backfill {
+		// The status this sets is Run's finished-tick line's (backfillStatus).
+		// kept for one release: decisions-step
 		if err := s.backfill(ctx); err != nil {
+			s.backfillStatus = "failed"
 			s.log().Error("dispatch: decisions step backfill; the next tick tries again", "error", err)
+		} else {
+			s.backfillStatus = "complete"
 		}
 	}
 	// kept for one release: catch-up
@@ -450,13 +467,38 @@ func (s *DecisionStep) UseDocuments(documents *Service) {
 // Run ticks at once and then every interval (BlockIndexReconcileInterval) until ctx ends. It never
 // stops for want of work: a process of another build can go live after a tick found none, and the
 // next tick catches up what it writes. A tick that fails is logged and tried again at the next one.
+// Each tick notes when it started (tickStarted). Phase 1 streams each ask batch read and each
+// committed ask write with that identity, and Run records the end even where phase 1 did not run.
 // kept for one release: decisions-step
 func (s *DecisionStep) Run(ctx context.Context) {
-	for {
-		if err := s.Tick(ctx); err != nil && ctx.Err() == nil {
+	runEvery(ctx, s.interval, func(ctx context.Context) {
+		// kept for one release: decisions-step
+		s.tickStarted = time.Now()
+		s.backfillStatus = "not_run"
+		err := s.Tick(ctx)
+		if err != nil && ctx.Err() == nil {
 			s.log().Warn("dispatch: decisions step tick; the next tick tries again", "error", err)
 		}
-		if clock.Real().Sleep(ctx, s.interval) != nil {
+		// kept for one release: decisions-step
+		s.log().Info("dispatch: decisions step finished tick", "tick_started", s.tickStarted,
+			"backfill_status", s.backfillStatus, "succeeded", err == nil, "error", err)
+		s.tickStarted = time.Time{}
+	})
+}
+
+// runEvery calls tick at once and then starts each later call interval after the previous call
+// started, or at once where that call ran longer, until ctx ends, which it reads after each call.
+// The wait counts from a call's start rather than its end so that a row written during a tick,
+// after the tick read it, is read by the next tick.
+// kept for one release: decisions-step
+func runEvery(ctx context.Context, interval time.Duration, tick func(context.Context)) {
+	for {
+		started := time.Now()
+		tick(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if clock.Real().Sleep(ctx, interval-time.Since(started)) != nil {
 			return
 		}
 	}
@@ -627,10 +669,11 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 	return nil
 }
 
-// backfill runs phase 1 and logs what each of its passes stated. A row its object pass leaves
-// because the store holds the row's node in another project (graphstore.ErrProjectMoved) is one
-// no run cures, so it fails neither phase 1 nor the boot, and phase 1 owes nothing for it
-// (graphcensus.AsksOwed): it is logged for a person, and the project census names the row.
+// backfill runs phase 1 and logs what each of its passes stated, on a tick of Run with the time
+// that tick started (tickStarted). A row its object pass leaves because the store holds the row's
+// node in another project (graphstore.ErrProjectMoved) is one no run cures, so it fails neither
+// phase 1 nor the boot, and phase 1 owes nothing for it (graphcensus.AsksOwed): it is logged for
+// a person, and the project census names the row.
 //
 // Any other error stops phase 1 where it stands, and every batch committed before it stays.
 // Where it stops the asks pass or the follower pass, graphcensus.BackfillAsks still answers that
@@ -640,7 +683,9 @@ func (s *DecisionStep) recountOwed(ctx context.Context, other bool) error {
 // BackfillAsks answers neither that kind nor any pass after it, so no line names them.
 // kept for one release: decisions-step
 func (s *DecisionStep) backfill(ctx context.Context) error {
-	done, err := graphcensus.BackfillAsks(ctx, s.database)
+	// The ask batch read and committed-write lines name this tick (WithAskBackfillLogger).
+	// kept for one release: decisions-step
+	done, err := graphcensus.BackfillAsks(graphcensus.WithAskBackfillLogger(ctx, s.logger, s.tickStarted), s.database)
 	for _, kind := range done.Kinds {
 		if kind.Rows == 0 {
 			continue
@@ -648,6 +693,13 @@ func (s *DecisionStep) backfill(ctx context.Context) error {
 		line := []any{"kind", kind.Kind, "rows", kind.Rows, "tuples", kind.Tuples, "remaining", kind.Remaining}
 		if !kind.Complete && kind.Remaining <= 0 {
 			line = line[:len(line)-2]
+		}
+		// tick_started tells a reader which tick of Run stated these rows and when that
+		// tick started. The boot's pass, and a tick called outside Run, have no such tick
+		// and leave it out.
+		// kept for one release: decisions-step
+		if !s.tickStarted.IsZero() {
+			line = append(line, "tick_started", s.tickStarted)
 		}
 		s.log().Info("dispatch: decisions step stated rows written before this release on the store", line...)
 	}

@@ -78,6 +78,10 @@ var settings = sync.OnceValue(func() []setting {
 	return orderedSettings(settingGroups)
 })
 
+func (s removedSetting) isSet(env settingValues) bool { return env.get(s.Name) != "" }
+
+type removedSetting struct{ Name, Replacement string }
+
 // orderedSettings is the groups' rows, the groups sorted by Order, which declareSettingGroup keeps
 // distinct, and each group's rows in their written order.
 func orderedSettings(groups []settingGroup) []setting {
@@ -99,7 +103,7 @@ func orderedSettings(groups []settingGroup) []setting {
 // a setting: a deployment that still sets one carries configuration the server would silently
 // ignore, so resolveBootConfig refuses to start naming it. readSettings reads them with the rows,
 // so that refusal too reads the environment through the table.
-var removedSettings = []struct{ Name, Replacement string }{
+var removedSettings = []removedSetting{
 	{"DISPATCH_ALLOWED_LOGINS", "people sign in; DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN names who may"},
 	{"DISPATCH_APP_CLIENT_SECRET", "nobody signs in through the GitHub App; its JWT needs only DISPATCH_APP_CLIENT_ID and DISPATCH_APP_PEM_B64"},
 	{"COHERE_API_KEY", "meaning search (LEGION-549) calls Cohere Embed v4 through AWS Bedrock (the AWS SDK's default credential chain) or Azure AI Foundry (the DISPATCH_AZURE_EMBED_* settings and the shared Azure sign-in), chosen by DISPATCH_EMBEDDER, never with a Cohere API key"},
@@ -119,7 +123,7 @@ const noSharedBrokerBearer = "the secrets broker takes Dispatch's own projected 
 // resolveBootConfig runs it before it reads anything else.
 func refuseRemovedSettings(env settingValues) error {
 	for _, removed := range removedSettings {
-		if env.get(removed.Name) != "" {
+		if removed.isSet(env) {
 			return fmt.Errorf("%s is no longer read and must be unset: %s", removed.Name, removed.Replacement)
 		}
 	}
@@ -160,8 +164,7 @@ func readSettings(lookup func(string) (string, bool)) settingValues {
 	return values
 }
 
-// processSettings reads the table from the process environment. It is the one place Dispatch's own
-// code reads its environment.
+// processSettings reads the values of the rows in the settings table.
 func processSettings() settingValues {
 	return readSettings(os.LookupEnv)
 }
@@ -187,16 +190,17 @@ func (values settingValues) get(name string) string {
 // ahead of name's own trimmed value. A set but unreadable or blank file is an error naming both
 // variables and why (fileerr.Class), never the path, which can be a credential pasted where it
 // goes, and never a silent fallback to the bare variable.
-func fileSetting(env settingValues, name string) (string, error) {
+func fileSetting(env settingValues, name string) (string, *settingFileError) {
 	fileVariable := name + "_FILE"
 	if path := strings.TrimSpace(env.get(fileVariable)); path != "" {
 		data, err := os.ReadFile(path)
 		if err != nil {
-			return "", fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, fileerr.Class(err), name)
+			class := fileerr.Class(err)
+			return "", &settingFileError{fileVariable, class, fmt.Errorf("%s names a file that cannot be read (%s), and %s is not read in its place", fileVariable, class, name)}
 		}
 		value := strings.TrimSpace(string(data))
 		if value == "" {
-			return "", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)
+			return "", &settingFileError{fileVariable, "empty", fmt.Errorf("%s names a file that is empty, and %s is not read in its place", fileVariable, name)}
 		}
 		return value, nil
 	}
@@ -277,6 +281,17 @@ func mergeWindowQueueCaps(env settingValues, repos []string) (mergewindow.QueueC
 	return caps, nil
 }
 
+// mergeWindowQueueCapsWithoutRepos is DISPATCH_MERGE_WINDOW_QUEUE_CAPS as the boot judges it while
+// DISPATCH_MERGE_WINDOW_REPOS is refused, so no list holds a repository to check an entry against
+// (mergewindow.CheckQueueCaps): an entry refused whatever the list refuses the start, naming the
+// setting.
+func mergeWindowQueueCapsWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckQueueCaps(env.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_QUEUE_CAPS: %w", err)
+	}
+	return nil
+}
+
 // mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 // DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, with repos,
 // DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseApprovalCheck): both
@@ -288,6 +303,18 @@ func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.Ap
 		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
 	return check, nil
+}
+
+// mergeWindowApprovalCheckWithoutRepos is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot judges them while DISPATCH_MERGE_WINDOW_REPOS
+// is refused, so no list says whether the window serves a repository
+// (mergewindow.CheckApprovalCheck): a pair refused whatever the list refuses the start, naming the
+// settings.
+func mergeWindowApprovalCheckWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
+	}
+	return nil
 }
 
 // mergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL as the boot takes it, with no trailing
@@ -394,4 +421,19 @@ func httpURLSetting(setting, what, raw string) (string, error) {
 		return "", fmt.Errorf("%s=%q (expected an absolute http(s) URL)", setting, redact.URL(raw))
 	}
 	return strings.TrimSuffix(raw, "/"), nil
+}
+
+// processEnvironNames reads variable names only, so config check can report names outside the table.
+func processEnvironNames() []string {
+	names := os.Environ()
+	for i, entry := range names {
+		name, _, _ := strings.Cut(entry, "=")
+		names[i] = name
+	}
+	return names
+}
+
+type settingFileError struct {
+	name, class string
+	error
 }

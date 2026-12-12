@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"crypto/rsa"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -266,7 +267,11 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case answer > 0:
 		f.setStatus(req, answer)
 		w.WriteHeader(answer)
-		fmt.Fprintf(w, `{"message":"fault %d"}`, answer)
+		// net/http refuses a body after a 304 (http.ErrBodyNotAllowed) and sends the 304 with its
+		// headers alone, as GitHub does; any other failed write fails the test.
+		if _, err := fmt.Fprintf(w, `{"message":"fault %d"}`, answer); err != nil && (answer != http.StatusNotModified || !errors.Is(err, http.ErrBodyNotAllowed)) {
+			f.t.Errorf("write fault %d's answer to %s: %v", answer, req, err)
+		}
 		return
 	case req.Kind == "installation" || req.Kind == "grant":
 		f.mu.Lock()
@@ -537,7 +542,9 @@ func (f *fakeGitHub) readRef(w http.ResponseWriter, req *request) {
 		status, _ := strconv.Atoi(sha[1:])
 		f.setStatus(req, status)
 		w.WriteHeader(status)
-		fmt.Fprint(w, `{"message":"Server Error"}`)
+		if _, err := fmt.Fprint(w, `{"message":"Server Error"}`); err != nil {
+			f.t.Errorf("write the %d answer to %s: %v", status, req, err)
+		}
 	case sha == "":
 		f.setStatus(req, http.StatusNotFound)
 		w.WriteHeader(http.StatusNotFound)

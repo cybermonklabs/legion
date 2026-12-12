@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -15,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
-	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -48,8 +49,23 @@ type startupState struct {
 	dataDir     string
 	appCfg      *auth.AppConfig
 
-	ctx    context.Context
-	cancel context.CancelFunc
+	// signals ends at SIGINT or SIGTERM. ctx, the boot's and the loops' context, ends with it and
+	// at every exit of the boot, so only signals says whether a signal stopped the process.
+	signals     context.Context
+	stopSignals context.CancelFunc
+	ctx         context.Context
+	cancel      context.CancelFunc
+
+	// In step-on mode (DISPATCH_MIGRATE_STEP=on) listenWhileStarting makes the listener, the
+	// server and the readiness gate first, and serveErr is that server's. In step-off mode serve
+	// makes the listener and the server, and the gate stays nil. registration is this process's
+	// row in the registry of live server processes once the registry admitted it: in
+	// registerBeforeLoops in step-on mode, in serve in step-off mode.
+	listener     net.Listener
+	server       *http.Server
+	serveErr     <-chan error
+	gate         *readinessGate
+	registration *processes.Registration
 
 	natsClient     *bus.Client
 	agentStream    agentstream.Source
@@ -63,7 +79,9 @@ type startupState struct {
 	approvalCheck  mergewindow.ApprovalCheck
 	attributor     *delivery.Attributor
 	webDistDir     string
-	dashboardBuild dashboard.Published
+	release        readiness.Build
+	dashboardEntry string
+	releaseEnv     releasePassEnv
 	fileStore      files.Store
 	// searchIndexesInBackground is that openDatabase left the search indexes to the background
 	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
@@ -141,6 +159,7 @@ type startupLeases struct {
 	searchItemsFill         duty.Leases
 	textTreeFill            duty.Leases
 	parentStatusFix         duty.Leases
+	bootRepairs             duty.Leases
 	legionFacts             duty.Leases
 	intake                  delivery.IntakeLeases
 	legionIntake            delivery.DurableLeases

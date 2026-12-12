@@ -20,6 +20,11 @@
 // query in its handshake (nats.go v1.55.0 ws.go wsInitHandshake), and the daemon's configuration
 // takes a path.
 //
+// It also owns the offline reach rule (AllowRemoteEnvVar, ErrRemoteNATS, LocalNATSURL), which
+// the bus's connects and envoy-dispatch's config check read. It checks a URL as written and
+// never resolves its host. Credential and SOCKS5 proxy validation live in natscred instead, so
+// checking a URL links no seed detector.
+//
 // It links no NATS client, so a binary that only checks a URL (agent-secrets, through the broker's
 // issuer rule) links none; how a NATS client prints a connection's failure, which reads the
 // client's own errors, is natsconn's. Like natsversion, it is a door for the daemon's module, which

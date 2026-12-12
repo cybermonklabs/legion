@@ -202,7 +202,7 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 	t.Logf("release N booted over the lane's database (laneDatabase), which N migrated from empty and N+1, editing %s and %s, migrated forward", editedMigration, attributionRule)
 
 	old := storetest.Empty(t)
-	migrateInOrder(t, old, next)
+	migrateInOrder(t, old, laneStep{next, "migrate"})
 	// One boot: its refusal names every refused version, so each file's line is read from it.
 	options = b.options(nil)
 	options.Binary = b.binary

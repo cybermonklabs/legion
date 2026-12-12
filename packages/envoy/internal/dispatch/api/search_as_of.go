@@ -524,7 +524,7 @@ const searchAsOfAskDocumentSession = `(
 // document's newest version at the cut, the newest artifact_versions row with markdown whose
 // insert began at or before the cut (the shadow). document_search holds each document's present
 // newest version with markdown, and its created_at is that version's: trigger 20261101182454 and
-// store.FillDocumentSearch both copy it from the version, and the boot's fill gives every document
+// store.FillDocumentSearch both copy it from the version, and the release fill gives every document
 // with markdown its row before the server serves. So a document's newest version at the cut is its
 // present newest one exactly when that row's created_at is at or before the cut, and the two arms
 // split the documents on it:

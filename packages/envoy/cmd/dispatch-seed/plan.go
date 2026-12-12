@@ -411,11 +411,11 @@ func (p *seedPlan) planComponents() {
 //
 // The states cycle open, answered and resolved over every owner, but an issue the seed writes
 // closed (issuePlan.closed) holds no open ask: a close withdraws every open ask of its issue, and
-// api's RepairIssueAsks lists a closed issue still holding one, withdraws it on the server's boot,
-// and logs the issue when no issue.closed event names its closer, which the seed writes none of.
+// the server's ask repair (api.RunIssueAskRepair) lists a closed issue still holding one, withdraws
+// it, and logs the issue when no issue.closed event names its closer, which the seed writes none of.
 // So an ask the cycle leaves open on a closed issue is resolved and withdrawn, as its issue's
 // close leaves it (api's planWithdrawal). An ask of an open issue or of a document keeps the state
-// the cycle gives it, so no open issue holds a withdrawn ask, which RepairIssueAsks would restore.
+// the cycle gives it, so no open issue holds a withdrawn ask, which that repair would restore.
 // planIssues and the Legion history (legionPlan.settleStatuses) have settled every issue's status
 // by now, so this reads the plan alone.
 func (p *seedPlan) planAsks() {

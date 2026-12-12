@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    Dispatch no longer waits for the plain-text refresh-token, decided-ask wording, review-hash, repository rename and issue-ask repairs before serving. The first four run under separate leases in sequence on one reserved connection and retry unfinished work; the issue-ask repair uses its own lease for a full first sweep and then runs every ten minutes. The lease pool now reserves 33 connections, raising the ceiling to 124 Postgres connections per serving process.
+time: 2026-12-03T16:38:20Z
+custom:
+    Issue: INFRA-7368

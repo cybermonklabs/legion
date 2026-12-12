@@ -12,9 +12,7 @@ import (
 // and then holds it to checkDomainShape. envoy-infra's gcp:Dispatch holds its signInDomain input to
 // a copy of that rule, the trim included, and reads the same file
 // (packages/envoy/infra/gcp/dispatch_signin_domain_vectors_test.go), so neither copy changes
-// without a test failing. The file's workspaceDomains are entries of
-// DISPATCH_SIGNIN_WORKSPACE_DOMAINS, which only the component's test reads until Dispatch reads that
-// setting; Dispatch's test of that setting's entry rule then reads them here too.
+// without a test failing.
 func TestCheckDomainShapeTakesTheSharedSignInDomainVectors(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "signin-domain-vectors.json"))

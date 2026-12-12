@@ -437,7 +437,7 @@ jobs:
           .github/scripts/postgres-roundtrips.sh start
           --invocation bazel-race-impossible-1-packages-envoy-internal-dispatch-api-api_pg_stat_test-1-0-1=pg-stat-statements
           "postgres=${{ job.services.postgres.id }}:5432" pg-stat-statements=pg-stat-statements:5433
-      # Plain tests the race build cannot run (internal/bus allocation count, internal/dispatch/api's
+      # Plain tests the race build cannot run (natscred's allocation count, internal/dispatch/api's
       # two counts of the work of the walks of the list of terms, its 1 MB bound on the read route's
       # judgment, the priorities read's four tests, its two across the fill of priority_members'
       # fields and the append-cost measurement beside that fill, which skips unless

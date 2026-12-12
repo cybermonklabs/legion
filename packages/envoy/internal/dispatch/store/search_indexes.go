@@ -31,10 +31,11 @@ import (
 // backend; where one of its lock waits outlasts pgmigrate.IndexBuildLockTimeout (55P03); and where
 // the build fails with an error of its own. A statement_timeout or transaction_timeout a role or
 // database default sets does not end it: the build's settings set both to 0 (pgmigrate's
-// indexBuildSettings). So the boot builds them before it serves only where search_items is small,
-// and otherwise a background task of the serving process builds them
-// (cmd/dispatch/startup_search_indexes.go), and a search of the present refuses until all eleven
-// are valid (SearchIndexesReady, api's searchIndexesReady).
+// indexBuildSettings). So a step-off boot, or envoy-dispatch migrate before a step-on rollout,
+// builds them before the serving processes serve only where search_items is small, and otherwise a
+// background task of the serving process builds them (cmd/dispatch/startup_search_indexes.go), and
+// a search of the present refuses until all eleven are valid (SearchIndexesReady, api's
+// searchIndexesReady).
 
 // SearchIndex is one index a search of the present reads on search_items: its name, and the
 // statement that builds it concurrently, whose IF NOT EXISTS skips an index already built.

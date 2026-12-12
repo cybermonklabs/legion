@@ -356,7 +356,9 @@ async function holdToTheFirstRollout(): Promise<void> {
 /** Every request the round-robin proxy relayed since the row began, in order, each with the
  *  process that answered it. */
 async function proxiedRequests(): Promise<ProxiedRequest[]> {
-  return (await (await fetch(new URL("/_proxy/requests", baseUrl))).json()) as ProxiedRequest[];
+  const response = await fetch(new URL("/_proxy/requests", baseUrl));
+  expect(response.status).toBe(200);
+  return (await response.json()) as ProxiedRequest[];
 }
 
 /** The page's live sockets as the round-robin proxy relayed them since the row began, in the order
@@ -562,6 +564,92 @@ for (const pageProcess of dispatchProcesses) {
       }
     } finally {
       await handshakes?.stop();
+      await context.close();
+    }
+  });
+}
+
+for (const pageProcess of dispatchProcesses) {
+  const peer: DispatchProcess = pageProcess === "a" ? "b" : "a";
+  test(`an already-loaded page of ${builds[pageProcess]} lazy-loads from ${builds[peer]}`, async ({
+    browser,
+  }) => {
+    const context = await splitContext(browser, pageProcess, pageProcess);
+    try {
+      const page = await context.newPage();
+      const assets = new Map<string, number>();
+      page.on("response", (response) => {
+        const { pathname } = new URL(response.url());
+        if (pathname.startsWith("/assets/")) assets.set(pathname, response.status());
+      });
+      await page.goto("/");
+      const delivery = page.getByRole("link", { name: "Delivery" });
+      await expect(delivery).toBeVisible();
+      const entry = entryChunkOf(webDistOf(pageProcess));
+      expect(assets.get(entry), "the original document loaded its own entry chunk").toBe(200);
+      const alreadyLoaded = new Set(assets.keys());
+      const previousRequests = await proxiedRequests();
+
+      // Change only the page pin, leaving the loaded document and its API pin alone.
+      await context.addCookies([{ name: pagePinCookie, url: baseUrl, value: peer }]);
+      const document = await page.evaluateHandle(() => window.document);
+      await delivery.click();
+      await expect(
+        page.getByRole("heading", { name: "Delivery timeline", exact: true })
+      ).toBeVisible();
+      expect(await document.evaluate((before) => before === window.document)).toBe(true);
+
+      const requests = (await proxiedRequests())
+        .slice(previousRequests.length)
+        .filter(({ path }) => path.startsWith("/assets/"));
+      expect(requests.length).toBeGreaterThan(0);
+      expect(requests.filter(({ upstream }) => upstream !== peer)).toEqual([]);
+      const newScripts = requests
+        .map(({ path }) => new URL(path, baseUrl).pathname)
+        .filter((path) => path.endsWith(".js") && !alreadyLoaded.has(path));
+      expect(
+        newScripts.length,
+        "Delivery loaded JavaScript the original page had not loaded"
+      ).toBeGreaterThan(0);
+      for (const path of newScripts) {
+        expect(assets.get(path), path).toBe(200);
+      }
+
+      // Feature chunks can be identical across two releases. In a mixed-build run the entry
+      // differs, so prove that the peer also serves an asset only this page's build published.
+      // With no B binary both processes serve this tree's dist, but still exercise lazy loading.
+      if (binaryB !== undefined) {
+        expect(entry).not.toBe(entryChunkOf(webDistOf(peer)));
+      }
+      const crossBuild = await fetch(new URL(entry, baseUrl), { headers: pinnedTo(peer) });
+      expect(crossBuild.status).toBe(200);
+      expect(await crossBuild.text()).toBe(
+        readFileSync(resolve(webDistOf(pageProcess), `.${entry}`), "utf8")
+      );
+
+      // This page is pinned to the peer for asset requests. Even when the browser accepts
+      // HTML, an unpublished asset must answer with JSON, not the app's index page.
+      const missing = await page.evaluate(async () => {
+        const response = await fetch("/assets/unpublished-cross-build.js", {
+          headers: { accept: "text/html" },
+        });
+        return {
+          contentType: response.headers.get("content-type"),
+          status: response.status,
+          text: await response.text(),
+        };
+      });
+      expect(missing.status, builds[peer]).toBe(404);
+      expect(missing.contentType, builds[peer]).toMatch(/^application\/json\b/);
+      const body: unknown = JSON.parse(missing.text);
+      if (peer === "a" || binaryB === undefined) {
+        expect(body).toEqual({ code: "STATIC_NOT_FOUND", error: "not found" });
+      } else if (firstRolloutCommit !== undefined) {
+        expect(body).toEqual({ error: "not found" });
+      } else {
+        expect(body).toMatchObject({ error: "not found" });
+      }
+    } finally {
       await context.close();
     }
   });

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -227,15 +228,25 @@ func logRefusal() {
 // statement as the caller wrote it.
 type Pool struct {
 	pool *pgxpool.Pool
-	// mu guards each separate pool's creation against this pool's close: one lock, so a
-	// caller that loses the race is told the pool is closed rather than opening one nothing
-	// will ever close.
+	// mu guards the separate pools (rooms, roomAppends, health, listen, leases, outbox,
+	// compaction, textTrees, horizon) and leaseCallers, so that each one's creation and this
+	// pool's close take one lock and a caller that loses the race is told the pool is closed
+	// rather than opening one nothing will ever close. It also guards leaseExit, closed,
+	// healthClosed and healthRetirements, and each healthRetirementsDone.Add, which
+	// releaseOrRetireHealthConn makes in the same hold of mu that counts the retirement.
 	mu          sync.Mutex
 	rooms       *pgxpool.Pool
 	roomAppends *pgxpool.Pool
 	health      *pgxpool.Pool
-	listen      *pgxpool.Pool
-	leases      *pgxpool.Pool
+	// healthRetirements is how many failed health connections are finishing cleanup outside the
+	// health pool (finishHealthRetirement), never more than healthRetirementAllowance.
+	// healthRetirementsDone counts the same retirements: releaseOrRetireHealthConn adds each one
+	// under mu before Hijack frees its pool permit, and the retirement marks it done once
+	// BeforeClose, Close and PgConn.CleanupDone have finished, so Close waits on it.
+	healthRetirements     int
+	healthRetirementsDone sync.WaitGroup
+	listen                *pgxpool.Pool
+	leases                *pgxpool.Pool
 	// leaseCallers is the registry Leases hands out, holding the reservations of the lease
 	// pool above: one registry per pool, so every caller's reservation is counted together.
 	leaseCallers *LeaseCallers
@@ -270,10 +281,10 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // issue's row lock, a read of an unrelated issue waited the whole seventeen seconds the lock
 // was held, where sixteen connections served 3,853 such reads at a four-millisecond median.
 // The ceiling is picked here rather than derived from the task's CPU allotment or read out of
-// the DSN another repository's URL builder writes. It is 64, from 16, since 2026-10-27: a
-// request takes a connection per statement one after another (an issue read once took six
-// statements, two more when the issue had documents, two more when it had open asks, and one per
-// artifact; it now takes two batches),
+// the DSN another repository's URL builder writes. It is 63 so that ConnectionsPerProcess holds
+// healthRetirementAllowance and stays 124. Sixteen were too few: a request takes a connection per
+// statement one after another (an issue read once took six statements, two more when the issue
+// had documents, two more when it had open asks, and one per artifact; it now takes two batches),
 // so under ~240 agent requests a minute the API held all sixteen and every other request waited
 // seconds for one. The database bounds it from above. Dispatch's database is the gcp:Dispatch
 // component's Cloud SQL Postgres instance, whose default max_connections follows its tier's
@@ -284,7 +295,7 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // or the pod count is checked against it: read SHOW max_connections on the instance before
 // raising either. A new pool, or a new permanent Listener caller, goes into
 // ConnectionsPerProcess with it.
-const sharedPoolSize = 64
+const sharedPoolSize = 63
 
 // RoomsPoolSize bounds the connections document loads use. Loading takes no lock and always
 // finishes, so one is enough for the pool to be deadlock-free; a few let cold rooms load
@@ -321,6 +332,20 @@ const roomAppendsApplicationName = "dispatch-room-appends"
 // is Postgres reachable, and at which schema - and asks it on a connection nothing else can take,
 // so one is not a ration but the whole design.
 const healthPoolSize = 1
+
+// healthRetirementAllowance is how many failed health connections may finish closing on Postgres
+// outside the health pool while the pool opens a replacement on its one slot. A probe whose round
+// trip fails closes the failed connection's underlying transport socket synchronously before
+// releasing any pool permit, then detaches the connection when this slot is free so the next probe
+// can dial at once rather than wait up to 15 s for pgconn's cancel/cleanup handshake. Closing the
+// raw socket before Hijack keeps at most one active pooled health client socket (plus pgconn's
+// transient cancel sockets, which do not take a max_connections backend slot), while the retiring
+// server backend may still be exiting as the replacement connects; this allowance accounts for
+// that one overlapping server backend inside ConnectionsPerProcess. releaseOrRetireHealthConn
+// counts the retirements in flight against this allowance: at the allowance, a further failure
+// falls back to ordinary pool release so the process never exceeds healthPoolSize +
+// healthRetirementAllowance health backends.
+const healthRetirementAllowance = 1
 
 // healthApplicationName is how a connection of the health pool names itself in pg_stat_activity.
 const healthApplicationName = "dispatch-health"
@@ -422,7 +447,7 @@ func (p *Pool) HealthyOnBy(ctx context.Context, c clock.Clock, d clock.Deadline)
 	// Derived from the caller's context, as HealthyWithin's bound is.
 	ctx, cancel := d.WithTimeout(c, ctx, healthProbeTimeout)
 	defer cancel()
-	return readSchemaVersion(ctx, health)
+	return p.readSchemaVersion(ctx, health)
 }
 
 // HealthyWithin is Healthy with a bound the caller names, for the one caller whose read is not
@@ -430,7 +455,7 @@ func (p *Pool) HealthyOnBy(ctx context.Context, c clock.Clock, d clock.Deadline)
 // bound, on a connection of a pool nothing else uses, and an error means the database did not
 // answer. healthProbeTimeout is argued for a warm process - /healthz runs every few seconds on a
 // connection this pool already holds open - and it must stay tight, because the probers that
-// read a slow answer as a dead process are tighter still. The boot's one probe
+// read a slow answer as a dead process are tighter still. The boot's first probe
 // (cmd/dispatch/registry.go) is the opposite case: the health pool opens on its first read
 // (healthPool), so that read always pays a fresh dial, and two seconds bounds the query where it
 // has to bound the dial as well. A caller that is always cold names a bound that covers one.
@@ -443,20 +468,142 @@ func (p *Pool) HealthyWithin(ctx context.Context, bound time.Duration) (int, err
 	// it instead of holding the probe's one connection for the full bound.
 	ctx, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
-	return readSchemaVersion(ctx, health)
+	return p.readSchemaVersion(ctx, health)
+}
+
+// PingHealthWithin checks database reachability on the health pool without reading the schema.
+func (p *Pool) PingHealthWithin(ctx context.Context, bound time.Duration) error {
+	health, err := p.healthPool()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	return p.runHealthProbe(ctx, health, func(ctx context.Context, conn *pgxpool.Conn) error {
+		_, err := conn.Exec(ctx, "select 1")
+		return err
+	})
 }
 
 // readSchemaVersion is the health probe's read on health, under the bound ctx carries: the highest
 // schema migration Postgres has applied.
-func readSchemaVersion(ctx context.Context, health *pgxpool.Pool) (int, error) {
+func (p *Pool) readSchemaVersion(ctx context.Context, health *pgxpool.Pool) (int, error) {
 	// The cast holds the result at bigint whichever type the column has: a connection that
 	// prepared this read while schema_migrations.version was an integer would otherwise fail it
 	// once after a boot widens the column ("cached plan must not change result type").
 	var version int
-	if err := health.QueryRow(ctx, "select coalesce(max(version), 0)::bigint from schema_migrations").Scan(&version); err != nil {
+	err := p.runHealthProbe(ctx, health, func(ctx context.Context, conn *pgxpool.Conn) error {
+		return conn.QueryRow(ctx, "select coalesce(max(version), 0)::bigint from schema_migrations").Scan(&version)
+	})
+	if err != nil {
 		return 0, err
 	}
 	return version, nil
+}
+
+// runHealthProbe executes probe on an explicitly acquired connection of the health pool.
+//
+// Because the health pool disables pgxpool's acquire-time ping (healthPool), a reused idle
+// connection that the server side already ended fails the probe's own statement rather than
+// Acquire: a socket that closed answers with a connection error, and a backend the server ended
+// while the connection sat idle (pg_terminate_backend, idle_session_timeout) answers with a FATAL
+// ErrorResponse (57P01, 57P05), which pgconn returns as a *pgconn.PgError after closing the
+// connection. When the first attempt fails while ctx is still live and the connection is now
+// closed, whatever the error, runHealthProbe retires that connection and retries once on a fresh
+// connection within the same ctx. An error that leaves the connection open, such as a non-FATAL
+// PgError (42P01, an undefined table), never retries, and neither does a probe whose context has
+// ended.
+func (p *Pool) runHealthProbe(ctx context.Context, health *pgxpool.Pool, probe func(context.Context, *pgxpool.Conn) error) error {
+	for attempt := range 2 {
+		conn, err := health.Acquire(ctx)
+		if err != nil {
+			return err
+		}
+		err = probe(ctx, conn)
+		closed := conn.Conn().IsClosed()
+		p.releaseOrRetireHealthConn(health, conn)
+		if err == nil || attempt > 0 || !closed || ctx.Err() != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// releaseOrRetireHealthConn returns a healthy connection to the health pool and retires a closed,
+// busy or non-idle one. On every retirement path (both Hijack and fallback Release) it closes the
+// underlying transport socket synchronously before releasing any pool permit, so no replacement
+// dial overlaps the failed client socket and TLS close_notify cannot stall the probe. While fewer
+// than healthRetirementAllowance retirements are in flight, it counts this one
+// (healthRetirements) and adds it to healthRetirementsDone under mu before Hijack frees the
+// permit, so Pool.Close always observes and joins the retirement; at the allowance it falls back
+// to ordinary Release so pgxpool holds the single pool permit until destruction completes and
+// owns BeforeClose on that connection.
+func (p *Pool) releaseOrRetireHealthConn(health *pgxpool.Pool, conn *pgxpool.Conn) {
+	pgxConn := conn.Conn()
+	pgConn := pgxConn.PgConn()
+	if !pgxConn.IsClosed() && !pgConn.IsBusy() && pgConn.TxStatus() == 'I' {
+		conn.Release()
+		return
+	}
+	// Closing the raw socket aborts any pending read/drain rather than sending a clean Terminate
+	// handshake; health probes run read-only statements outside any transaction, and pgconn's
+	// asyncClose still sends CancelRequest on its own cancel socket.
+	if raw := rawHealthConn(pgConn.Conn()); raw != nil {
+		_ = raw.Close()
+	}
+
+	p.mu.Lock()
+	if p.healthRetirements >= healthRetirementAllowance {
+		p.mu.Unlock()
+		conn.Release()
+		return
+	}
+	p.healthRetirements++
+	p.healthRetirementsDone.Add(1)
+	beforeClose := health.Config().BeforeClose
+	p.mu.Unlock()
+
+	hijacked := conn.Hijack()
+	go p.finishHealthRetirement(hijacked, beforeClose)
+}
+
+// finishHealthRetirement owns the inherited BeforeClose hook (exactly once, after raw socket
+// closure and before pgx Close/cleanup wait) and waits for pgconn's actual CleanupDone before
+// giving back its place in healthRetirements and marking healthRetirementsDone. pgconn bounds its
+// network cleanup at 15 s; a caller-supplied BeforeClose hook takes no context and carries no
+// wall-time bound of its own.
+func (p *Pool) finishHealthRetirement(conn *pgx.Conn, beforeClose func(*pgx.Conn)) {
+	defer func() {
+		p.mu.Lock()
+		p.healthRetirements--
+		p.mu.Unlock()
+		p.healthRetirementsDone.Done()
+	}()
+	if beforeClose != nil {
+		beforeClose(conn)
+	}
+	closeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	_ = conn.Close(closeCtx)
+	cancel()
+	<-conn.PgConn().CleanupDone()
+}
+
+// rawHealthConn unwraps tls.Conn (or any wrapper exposing NetConn) so closing a failed health
+// connection closes the transport socket directly instead of waiting on TLS close_notify.
+func rawHealthConn(conn net.Conn) net.Conn {
+	type netConner interface{ NetConn() net.Conn }
+	for conn != nil {
+		wrapped, ok := conn.(netConner)
+		if !ok {
+			return conn
+		}
+		inner := wrapped.NetConn()
+		if inner == nil || inner == conn {
+			return conn
+		}
+		conn = inner
+	}
+	return nil
 }
 
 // listenerPoolSize bounds the pool Listener and Dedicated take their connections from. Five
@@ -569,8 +716,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - embeddings-project-key-fill: the embeddings project_key fill
 //     (api.RunEmbeddingProjectKeyFill).
 //   - search-items-fill: the search items fill (api.RunSearchItemsFill).
-//   - parent-status-fix: the boot's one-time fix of parents' statuses
-//     (api.RunParentStatusFixAtBoot).
+//   - parent-status-fix: R25's one-time fix of parents' statuses (api.RunParentStatusFix).
 //   - merge-window-reconcile: the merge window reconcile (delivery.WindowReconcile).
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //
@@ -613,12 +759,15 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
 // hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
 // one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
-// window's evaluator one more and the search items fill one more, and that is what they cost the
-// instance: a serving process opens at most 124 (ConnectionsPerProcess), where it opened 112
-// without them, and the default tier's 500 connections less PostgreSQL's 3 reserved slots still
-// admit four app pods holding connections at once (496 of 497) and still refuse five (620), exactly
-// as they did at 112 (448 and 560), so none of them moves a replica boundary. A deployment on
-// another tier reads SHOW max_connections against its own roll, as sharedPoolSize's note says.
+// window's evaluator one more and the search items fill one more. The four sequential boot
+// repairs take R25's fix's caller and add none: a step-off process finishes the fix before it
+// starts them, and a step-on process does not run the fix. A serving process opens at most 124
+// backends (ConnectionsPerProcess, including healthRetirementAllowance taken from sharedPoolSize),
+// where it opened 112 without them. The default tier's 500 connections less PostgreSQL's 3
+// reserved slots still admit four app pods holding connections at once (496 of 497) and still
+// refuse five (620), as at 112 (448 and 560), so none of them moves a replica boundary. A
+// deployment on another tier reads SHOW max_connections against its own roll, as sharedPoolSize's
+// note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -831,20 +980,23 @@ func RegistryPoolSize() int32 { return registryPoolSize }
 // production never sets, so it is not counted here.
 const listenerConnections = 5
 
-// ConnectionsPerProcess is the most connections one Dispatch server process opens to Postgres at
+// ConnectionsPerProcess is the most Postgres backends one Dispatch server process opens at
 // production's pool sizes, which every deployment runs: every pool's size - the shared, rooms,
 // room-appends, health, lease, outbox, compaction and display-tree-fill pools, the registry's own
-// pool (processes.Register) and the event horizon's (Horizon) - and one connection per listener it
-// may hold at once, which the listener pool dials and hands off rather than holds. A test process
-// given a connection budget opens at most that budget instead (ScaledPoolSizes).
-const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections
+// pool (processes.Register) and the event horizon's (Horizon) - the one-backend health retirement
+// allowance (healthRetirementAllowance) for a retiring health backend overlapping a replacement,
+// and one connection per listener it may hold at once, which the listener pool dials and hands off
+// rather than holds. Transient PostgreSQL cancel sockets are not server backends and are outside
+// this count. A test process given a connection budget opens at most that budget instead
+// (ScaledPoolSizes).
+const ConnectionsPerProcess = sharedPoolSize + RoomsPoolSize + roomAppendsPoolSize + healthPoolSize + healthRetirementAllowance + LeasePoolSize + outboxPoolSize + compactionPoolSize + textTreePoolSize + registryPoolSize + horizonPoolSize + listenerConnections
 
 // PoolSizes is how many connections each of a Dispatch process's own pools may hold: the shared
 // pool and the separate pools Pool opens on demand. Only a test process given a connection budget
 // runs smaller sizes than productionPoolSizes (WithPoolBudget, ScaledPoolSizes), so that the
 // Dispatch processes a test suite starts fit a test server too small for production's. The health
-// probe's and the registry's pools and the listener connections are the same whatever the budget
-// (unscaledConnections), so none of them is here.
+// probe's pool and retirement allowance, the registry's pool and the listener connections are the
+// same whatever the budget (unscaledConnections), so none of them is here.
 type PoolSizes struct {
 	Shared      int32
 	Rooms       int32
@@ -901,10 +1053,10 @@ const testHooksListenerConnections = 1
 // smallest connection budget that keeps production's sizes (ScaledPoolSizes).
 const ConnectionsPerTestProcess = ConnectionsPerProcess + testHooksListenerConnections
 
-// unscaledConnections is what a process given a connection budget opens outside PoolSizes,
-// whatever its budget: the health probe's pool, the registry's, and one connection per listener
-// it may hold at once, the test hooks' included.
-const unscaledConnections = healthPoolSize + registryPoolSize + listenerConnections + testHooksListenerConnections
+// unscaledConnections is what a process given a connection budget reserves outside PoolSizes,
+// whatever its budget: the health probe's pool and retirement allowance, the registry's pool, and
+// one connection per listener it may hold at once, the test hooks' included.
+const unscaledConnections = healthPoolSize + healthRetirementAllowance + registryPoolSize + listenerConnections + testHooksListenerConnections
 
 // MinBudget is the fewest connections a test process can be given (WithPoolBudget): every pool at
 // its minimum (minimumPoolSizes) and the connections no budget scales (unscaledConnections).
@@ -1061,13 +1213,22 @@ func (p *Pool) separate(field **pgxpool.Pool, size int32, name, applicationName 
 // healthPool is separate for the health probe's pool, whose close rule is its own: it opens and
 // is handed out while Close waits for the other pools' connections, and refuses once Close has
 // closed every other pool (healthClosed), so Healthy answers for as long as Close waits.
+//
+// Acquire-time ping is disabled on this pool alone: each health probe executes its own statement
+// immediately after Acquire, whereas a ping cancelled inside Acquire is destroyed by pgxpool where
+// no caller can close the socket or hijack the slot. runHealthProbe instead retries once, on a
+// fresh connection within the same context, a probe whose first attempt left its connection
+// closed: an idle connection whose socket closed, or whose backend the server ended while it sat
+// idle (FATAL 57P01, 57P05).
 func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.healthClosed {
 		return nil, ErrPoolClosed
 	}
-	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName)
+	return p.openSeparateLocked(&p.health, healthPoolSize, "health probe", healthApplicationName, func(config *pgxpool.Config) {
+		config.ShouldPing = func(context.Context, pgxpool.ShouldPingParams) bool { return false }
+	})
 }
 
 // openSeparateLocked is the pool held at field, opened when there is none, sized at size and
@@ -1075,8 +1236,9 @@ func (p *Pool) healthPool() (*pgxpool.Pool, error) {
 // pg_stat_activity, or keep the shared pool's name when it is empty. The copy keeps the shared
 // pool's tracer, so its connections give back a large statement's arguments on release too
 // (argumentReleaser), and keeps any MaxConnIdleTime and HealthCheckPeriod configured on the shared
-// pool (WithMaxConnIdleTime). Its caller holds mu and has checked the pool is not closed for it.
-func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applicationName string) (*pgxpool.Pool, error) {
+// pool (WithMaxConnIdleTime). Each configure function then adjusts the copy before the pool opens.
+// Its caller holds mu and has checked the pool is not closed for it.
+func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applicationName string, configure ...func(*pgxpool.Config)) (*pgxpool.Pool, error) {
 	if *field != nil {
 		return *field, nil
 	}
@@ -1092,6 +1254,9 @@ func (p *Pool) openSeparateLocked(field **pgxpool.Pool, size int32, name, applic
 			config.ConnConfig.RuntimeParams = make(map[string]string)
 		}
 		config.ConnConfig.RuntimeParams["application_name"] = applicationName
+	}
+	for _, fn := range configure {
+		fn(config)
 	}
 	opened, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
@@ -1111,9 +1276,11 @@ func (p *Pool) ArmLeaseExit(deadline time.Time) {
 
 // Close closes the shared pool and its separate pools. It waits for acquired connections to
 // come back, except for cancelled lease callbacks still running at the armed exit deadline.
-// Healthy answers while Close waits, because Close closes the health probe's pool last. Use
-// keeps counting the closing pools' connections. No other separate pool opens or is handed
-// out once Close has begun.
+// Healthy answers while Close waits, because Close closes the health probe's pool last and then
+// waits for any in-flight health retirement registered before its pool permit was freed. A
+// caller-supplied BeforeClose hook on a retiring health connection has no context and therefore
+// carries no wall-time bound of its own. Use keeps counting the closing pools' connections. No
+// other separate pool opens or is handed out once Close has begun.
 func (p *Pool) Close() {
 	p.mu.Lock()
 	if p.closed {
@@ -1144,6 +1311,10 @@ func (p *Pool) Close() {
 	if health != nil {
 		health.Close()
 	}
+	// health.Close waited for every acquired health connection to be released or hijacked, and
+	// releaseOrRetireHealthConn adds each retirement to healthRetirementsDone under mu before
+	// calling Hijack, so this Wait joins every retirement still running and no new one can start.
+	p.healthRetirementsDone.Wait()
 }
 
 // Config returns a copy of the pool's configuration.
