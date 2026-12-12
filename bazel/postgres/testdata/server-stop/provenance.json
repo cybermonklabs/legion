@@ -1,0 +1,29 @@
+{
+  "purpose": "Byte-for-byte lifecycle parser fixtures from one actual completed two-service server_test invocation; replay is not fresh CI target-stop proof.",
+  "repository": "cybermonklabs/legion",
+  "head_sha": "f37961b8833f1b4f926b1e36be8eba07d48753b6",
+  "run_id": 48025610738,
+  "job_id": 147337372796,
+  "artifact": "scratch-pg-controls-cache-first",
+  "artifact_id": 16152413681,
+  "capture_command": "gh run download 48025610738 -R cybermonklabs/legion -n scratch-pg-controls-cache-first -D $CAPTURE",
+  "producer_command": "bash bazel/postgres/testcontrols/controls.sh cache \"$RUNNER_TEMP/scratch-pg-controls\"",
+  "producer": "The existing controls job's cache-first step executes //bazel/postgres:server_test under --config=ci. The retained job log records invocation b1d88600-397b-46da-b844-3af96fca9479, PASSED, strategy linux-sandbox, served from a cache: false.",
+  "files": {
+    "test.log.txt": {
+      "source": "testlogs/bazel/postgres/server_test/test.log",
+      "sha256": "ed5bbdfef3731af7000fd87eaa1ef4fce7262065789ba72c5032abc7e0f53d71"
+    },
+    "postgres-37837.log.txt": {
+      "source": "testlogs/bazel/postgres/server_test/test.outputs/postgres-37837.log",
+      "sha256": "faa84f6b229381783f95cee1da4c2cd0689d483197b7aff84a78902eebdbd1d4"
+    },
+    "postgres-37951.log.txt": {
+      "source": "testlogs/bazel/postgres/server_test/test.outputs/postgres-37951.log",
+      "sha256": "5fc8906efc4aea09b930924a69d033a992d38d492419a8e6dc7860259aa809f7"
+    }
+  },
+  "transform": "Only filenames gain .txt because the repository ignores *.log; every captured byte, including ANSI and test2json control characters, remains unchanged. The authentication FATAL in the plain server log is the deliberate bad-password test, not a shutdown failure.",
+  "completion_contract": "rules_itest 0.0.61 cmd/svcinit/main.go:151-156,331-355 calls mustStopAllForExit/StopAll and obtains process states before writing the final service User Time/System Time table; runner/service_instance.go:237-309 waits after SIGTERM.",
+  "fresh_proof_command": "bash bazel/postgres/server_stop.test.sh \"$PROOF_LOGDIR/testlogs/bazel/postgres/server_test/test.log\" \"$PROOF_LOGDIR/testlogs/bazel/postgres/server_test/test.outputs\"/postgres-*.log"
+}
