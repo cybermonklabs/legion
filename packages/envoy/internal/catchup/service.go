@@ -564,11 +564,13 @@ func (s *Service) Handler() http.Handler {
 }
 
 // Stop drains the service: it reports that it stops, closes the stop channel, so Start, every
-// request's waits, the queue's puller and every run end at once, and waits for Start to return; then
-// it stops the endpoints, so no new request reaches a handler, waits for each request's handler to
-// answer and for each run to acknowledge its request or hand it back to the durable, and drains
-// both connections. ctx bounds it: at ctx's end it closes both connections and returns ctx's error.
-// A second Stop waits for the requests the first left running.
+// request's waits, the queue's puller and every run end at once (a stored read's wait answers its
+// page with its bound ended, and a run hands its request back to the durable, so another replica
+// takes it at once), and waits for Start to return; then it stops the endpoints, so no new request
+// reaches a handler, waits for each request's handler to answer and for each run to acknowledge its
+// request or hand it back to the durable, and drains both connections. ctx bounds it: at ctx's end
+// it closes both connections and returns ctx's error. A second Stop waits for the requests the
+// first left running.
 func (s *Service) Stop(ctx context.Context) error {
 	s.mu.Lock()
 	if !s.stopping {
@@ -617,6 +619,16 @@ func (s *Service) Stop(ctx context.Context) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// stopped reports whether Stop has begun.
+func (s *Service) stopped() bool {
+	select {
+	case <-s.stop:
+		return true
+	default:
+		return false
+	}
 }
 
 // drain drains conn, so the answers its handlers published reach the server before it closes, and

@@ -21,10 +21,13 @@ go_test(
     name = "catchup_test",
     srcs = [
         "history_live_test.go",
+        "main_live_test.go",
         "settings_live_test.go",
     ],
     embed = [":catchup_lib"],
-    # Under --config=natslive its live tests run the program's start, which binds loopback ports.
+    # Under --config=natslive its live tests run the program's start, which binds loopback ports,
+    # and build the program with the host go in the checkout (testcheckout, cmdtest.Build), with the
+    # runner's module cache, to run it as a process.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -33,11 +36,16 @@ go_test(
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/catchup",
         "//packages/envoy/internal/catchup/catchuptest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
     ],
