@@ -168,6 +168,7 @@ Direct callers can use the same Go writer for service identities.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
 `LEGION_RUNNER_TOOLS` also covers native shell utilities (including `env`, `id`, `timeout`, `realpath`, `cat` and `tail`), `jj`, Node, tmux, the `LEGION_TEST_OMP` executable and dedicated install payload, Python and libpq, and stable Docker engine settings including its build commit.
+The runner inventory includes shell pipeline producers such as `yes`, which Pi Envoy's typed-shell suite runs for real endless output.
 Python payloads include the selected interpreter's complete stdlib and extension trees plus the optional PyYAML package tree; the stdlib walk excludes site-package trees and derived bytecode caches.
 Native C inputs include compiler-selected helpers, startup objects, linker-script dependencies and ordered system header search payloads, including precompiled headers.
 Each header entry retains the compiler-reported root's order and spelling separately from its fully resolved directory.

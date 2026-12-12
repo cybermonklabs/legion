@@ -30,7 +30,7 @@ var runnerTools = [...]string{
 	"jj", "jq", "ld", "ln", "ls", "mkdir", "mkfifo", "mktemp", "mv", "node", "openssl", "paste",
 	"pgrep", "pkg-config", "ps", "python3", "readlink", "realpath", "rm", "rmdir", "sed", "seq",
 	"setsid", "sh", "sha256sum", "sleep", "sort", "stat", "strace", "tail", "tar", "tee",
-	"timeout", "tmux", "touch", "tr", "uname", "unzip", "wc", "wget", "xargs",
+	"timeout", "tmux", "touch", "tr", "uname", "unzip", "wc", "wget", "xargs", "yes",
 }
 
 // compilerFiles are the files GCC names for each option: its helper programs, then its support
