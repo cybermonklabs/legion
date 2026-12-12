@@ -1138,7 +1138,7 @@ var searchWindowLimit = "limit " + strconv.Itoa(searchWindowCandidates)
 //     costing after a pooled statement is cached. A generic plan can replace an
 //     ordered HNSW walk with a project scan and sort from its sixth execution.
 //
-// Both meaning queries run in a transaction beginMeaningScan opens, and set them there.
+// Meaning searches and related-item checks open their transactions through beginMeaningScan.
 var searchMeaningScan = []string{
 	searchClientConnectionCheck,
 	`set local hnsw.ef_search = 400`,
@@ -1147,7 +1147,7 @@ var searchMeaningScan = []string{
 }
 
 // searchKeywordScan is what the keyword statement's transaction sets before it runs
-// (beginKeywordScan), after the same bound: the same connection check as searchMeaningScan, for
+// (beginSearchRead), after the same bound: the same connection check as searchMeaningScan, for
 // the same reasons, and neither index setting, since the keyword statement of the present
 // (searchKinds.statements, searchBM25QueryBody) reads no vector. The keyword statement serves the
 // bar's keystroke request (keywords_only) and every search whose query embedding could not be
@@ -1295,20 +1295,20 @@ func searchFailed(ctx context.Context, err error) error {
 	return fmt.Errorf("dispatch search: %w: %w", errSearchTimedOut, err)
 }
 
-// beginMeaningScan opens the read transaction a meaning query runs in, searchMeaningScan's
-// settings applied to it (beginSearchScan). Search's own query (runMeaningSearch) and the
-// related-item check's (relatedMeaningSearch) both start here, so neither can read the index on
-// other settings than the other, and neither can outlive the bound. At a cut the bound is the
-// meaning statement's share of it (searchBounds), which leaves the keyword fallback its
-// time; only a search runs at a cut, since the related-item check's routes hold no history.
-func (s *server) beginMeaningScan(ctx context.Context) (pgx.Tx, error) {
+// beginMeaningScan opens a bounded meaning transaction for search and related-item checks.
+// present is true for a search of the present that runs a BM25 read before the meaning statement.
+func (s *server) beginMeaningScan(ctx context.Context, present bool) (pgx.Tx, error) {
 	bound, _ := s.searchBounds(ctx)
-	return s.beginSearchScan(ctx, searchMeaningScan, bound)
+	return s.beginSearchRead(ctx, searchMeaningScan, bound, present)
 }
 
-// beginKeywordScan opens a transaction with the bound for this keyword read.
-func (s *server) beginKeywordScan(ctx context.Context, bound time.Duration) (pgx.Tx, error) {
-	return s.beginSearchScan(ctx, searchKeywordScan, bound)
+// beginSearchRead applies BM25's settings only to a search of the present. For an unfiltered,
+// project-scoped meaning search they also cover the fill-progress read before the BM25 read.
+func (s *server) beginSearchRead(ctx context.Context, scan []string, bound time.Duration, present bool) (pgx.Tx, error) {
+	if present {
+		scan = append(slices.Clip(scan), SearchBM25ReadPlanSettings)
+	}
+	return s.beginSearchScan(ctx, scan, bound)
 }
 
 // searchScanSettings puts the timeout before the other transaction settings.
@@ -1339,12 +1339,13 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 // and pays one round trip for each setting.
 //
 // A search of the present runs two statements in this transaction, the bm25 read and the
-// statement that ranks the page from its answer (ReadBM25), so the transaction is REPEATABLE READ:
-// both read one snapshot, and an item a write moves out of the search's filters between them (an
-// issue's status changed, a comment hidden) is in neither or in both. Under READ COMMITTED the page
-// statement can see a write the read did not, and answer an issue of a status the search leaves
-// out. The transaction writes nothing, so it meets no serialization failure. A search at a cut
-// runs one statement and keeps the default.
+// statement that ranks the page from its answer (ReadBM25), so the transaction is REPEATABLE
+// READ: both read one snapshot, and an item a write moves out of the search's filters between them
+// (an issue's status changed, a comment hidden) is in neither or in both. Under READ COMMITTED the
+// page statement can see a write the read did not, and answer an issue of a status the search
+// leaves out. The transaction writes nothing, so it meets no serialization failure. Its scan holds
+// the read's plan settings after its own (beginSearchRead), made in this same Exec. A
+// search at a cut runs one statement and keeps the default.
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
@@ -2635,17 +2636,15 @@ func (s *server) readSearchDisplay(ctx context.Context, results []displaymodel.S
 }
 
 // runSearch is the search handler's own entry point. parameters.kinds are the kinds it leaves
-// out of the ranking, the count and the page (none for a request naming no kind). The keys a
-// query names are resolved first and the numnode check runs behind them, both before anything
-// else - including before the one
-// model-service call this function ever makes - so a stopword-only or operator-only query never
-// pays for an embedding it would throw away. At a cut the same round trip also reads whether any
-// plain word of the query gives a lexeme (plainto_tsquery of each word, stopWordsOnly), which a
-// search at a cut chooses its post pipeline by (ranksFirstAtACut); a search of the present reads
-// no such value, so it sends numnode alone. A query that names an issue by key answers
-// that issue even when it holds no lexeme any item matches, so numnode cannot refuse it and its
-// round trip is not made: the key forms need no statement at all (searchOwnIssueKeys), and typing
-// a key is what the bar does on every keystroke. Nor does such a query need the lexeme read: the
+// out of the ranking, count and page (none for a request naming no kind). For a present search,
+// searchAnswer or this function reads the engine before resolving keys. The engine read here has no
+// trace step. The numnode check follows key resolution and both precede the embedding call, so a
+// stopword-only or operator-only query never pays for an embedding it would throw away. At a cut the
+// numnode round trip also reads whether any plain word gives a lexeme (stopWordsOnly), which chooses
+// the post pipeline (ranksFirstAtACut). At the present, the engine reading supplies numnode.
+// A query naming an issue by key answers it even when no lexeme matches, so the numnode check is
+// skipped: the key forms need no statement at all (searchOwnIssueKeys), and typing a key is what
+// the bar does on every keystroke. Nor does such a query need the lexeme read: the
 // plain word that holds its key's number gives a lexeme, so its words alone choose rightly. It
 // tries meaning search first when an embedder is configured for the vector set search reads. It
 // falls back to keywords if the embedding fails, if every meaning slot stays held through an
@@ -2711,6 +2710,13 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		if err := s.prepareSearchOfThePresent(ctx); err != nil {
 			return displaymodel.SearchResponse{}, err
 		}
+		if parameters.engine == nil {
+			engine, err := readSearchEngine(ctx, s.deps.Store.Pool, parameters.Text)
+			if err != nil {
+				return displaymodel.SearchResponse{}, err
+			}
+			parameters.engine = &engine
+		}
 	}
 	step := trace.start(searchStepKeys)
 	keys, err := s.searchOwnIssueKeys(ctx, parameters.Text, parameters.numberScope())
@@ -2724,7 +2730,7 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		var nodes int
 		step := trace.start(searchStepNumnode)
 		if parameters.versions == nil {
-			err = s.deps.Store.Pool.QueryRow(ctx, nodesSQL, parameters.Text).Scan(&nodes)
+			nodes = parameters.engine.nodes
 		} else {
 			var lexemes bool
 			err = s.deps.Store.Pool.QueryRow(ctx,
@@ -3136,7 +3142,7 @@ func (s *server) runKeywordSearch(ctx context.Context, parameters SearchParamete
 		return displaymodel.SearchResponse{}, err
 	}
 	started := time.Now()
-	tx, err := s.beginKeywordScan(ctx, bound)
+	tx, err := s.beginSearchRead(ctx, searchKeywordScan, bound, parameters.versions == nil)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3204,7 +3210,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
-	tx, err := s.beginMeaningScan(ctx)
+	tx, err := s.beginMeaningScan(ctx, parameters.versions == nil)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 	}
@@ -3405,7 +3411,7 @@ func meaningStatementAtACut(set vectorsets.Set, parameters SearchParameters, fil
 // search narrowing by none of q's filters, a project-scoped meaning search at a cut, filtered or
 // not (meaningStatementAtACut), and the related-item check of one project, which
 // narrows by none of them ever (relatedMeaningSearch). The other way out was to read the row
-// before beginMeaningScan opens the transaction at all, which costs no savepoint
+// before beginSearchScan opens the transaction at all, which costs no savepoint
 // but a second acquisition from the pool per search, and the pool is the resource a deployment
 // under meaning-search load runs out of first (searchMeaningScan's own measurement of 219
 // backends holding it full). This way also keeps the read where both callers already make it,

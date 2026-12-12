@@ -807,9 +807,12 @@ const harnessReadBound = 30 * time.Second
 // caller's, and is refused, before any list is ranked. A query answered with no hit is read as
 // well, since its conditions hold its meaning rows all the same.
 //
-// The times and owners are read in one statement in the bm25 read's transaction after it, so they
-// are of the snapshot the read is. The read leaves the rest of the transaction what the search's
-// bound left; the statement runs under harnessReadBound in its place.
+// The read runs under the head's plan settings (api.SearchBM25ReadPlanSettings), made in its
+// transaction before it as a search of the present makes them in its opening settings: only that
+// plan, the ordered scan of the bm25 index, gives the scores the head's read places by. The times
+// and owners are read in one statement in the bm25 read's transaction after it, so they are of the
+// snapshot the read is. The read leaves the rest of the transaction what the search's bound left;
+// the statement runs under harnessReadBound in its place.
 func keywordAnswerOf(ctx context.Context, database *store.Store, viewer model.Viewer, query Query, line RunLine) (KeywordAnswer, keywordRead, error) {
 	if line.Standing() == nil {
 		return KeywordAnswer{}, keywordRead{}, nil
@@ -827,6 +830,9 @@ func keywordAnswerOf(ctx context.Context, database *store.Store, viewer model.Vi
 	}
 	defer func() { _ = begun.Rollback(context.WithoutCancel(ctx)) }()
 	tx := &countingTx{Tx: begun}
+	if _, err := tx.Exec(ctx, api.SearchBM25ReadPlanSettings); err != nil {
+		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: the bm25 read's plan settings: %w", query.ID, err)
+	}
 	read, err := api.ReadBM25(ctx, tx, api.SearchParameters{Text: query.Text, Project: query.Project, Viewer: viewer}, api.SearchStatementBound)
 	if err != nil {
 		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: the bm25 read: %w", query.ID, err)

@@ -85,7 +85,7 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 		if err != nil {
 			t.Fatalf("%s: begin the read's transaction: %v", name, err)
 		}
-		read, err := ReadBM25(ctx, tx, parameters, SearchStatementBound)
+		read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
 		_ = tx.Rollback(context.WithoutCancel(ctx))
 		if err != nil {
 			t.Fatalf("%s: run the bm25 read: %v", name, err)
@@ -177,7 +177,7 @@ func numberedNewestRead(parameters SearchParameters, engine searchEngine) (strin
 
 // withNumberedNewestRead runs use on the control's text and arguments for parameters
 // (numberedNewestRead) as ReadBM25 runs its read: in a transaction of its own, rolled back after
-// it, under settings and then searchBM25ReadPlanSettings, once search_items_queue is drained
+// it, under settings and then SearchBM25ReadPlanSettings, once search_items_queue is drained
 // (drainSearchItems).
 func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.Store, parameters SearchParameters,
 	settings []string, use func(tx pgx.Tx, read string, arguments []any)) {
@@ -192,7 +192,7 @@ func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.S
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.Text, err)
 	}
-	for _, setting := range append(slices.Clone(settings), searchBM25ReadPlanSettings) {
+	for _, setting := range append(slices.Clone(settings), SearchBM25ReadPlanSettings) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}

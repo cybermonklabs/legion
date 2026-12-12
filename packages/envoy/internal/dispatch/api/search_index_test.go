@@ -38,7 +38,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	ctx := context.Background()
 	parameters := SearchParameters{Text: "cached meaning", Project: "CACHE", limit: 5, Viewer: everyProjectViewer}
 	arguments := presentMeaningArguments(t, ctx, database, parameters, queryVector(), (&fakeEmbedder{}).Identity())
-	tx, err := directServer(deps).beginMeaningScan(ctx)
+	tx, err := directServer(deps).beginMeaningScan(ctx, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	if restored != "force_generic_plan" {
 		t.Fatalf("pooled plan policy = %q, want its original force_generic_plan", restored)
 	}
-	keyword, err := directServer(deps).beginKeywordScan(ctx, 15*time.Second)
+	keyword, err := directServer(deps).beginSearchRead(ctx, searchKeywordScan, 15*time.Second, true)
 	if err != nil {
 		t.Fatal(err)
 	}

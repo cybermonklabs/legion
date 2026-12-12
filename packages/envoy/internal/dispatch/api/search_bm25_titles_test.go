@@ -79,7 +79,7 @@ func TestTheTitleListReadsTheQueryAsANameIsWritten(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		read, err := ReadBM25(ctx, tx, SearchParameters{Text: c.q, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, Viewer: everyProjectViewer}, time.Minute)
+		read, err := readBM25ForTest(ctx, tx, SearchParameters{Text: c.q, limit: searchDefaultLimit, who: model.Actor{Kind: "user", ID: "alice"}, Viewer: everyProjectViewer}, time.Minute)
 		_ = tx.Rollback(ctx)
 		if err != nil {
 			t.Fatalf("read %q: %v", c.q, err)
@@ -215,8 +215,8 @@ func bm25ReadAnswerOf(t testing.TB, ctx context.Context, database *store.Store, 
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.Text, err)
 	}
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
-		t.Fatalf("%s: %v", searchBM25ReadPlanSettings, err)
+	if _, err := tx.Exec(ctx, SearchBM25ReadPlanSettings); err != nil {
+		t.Fatalf("%s: %v", SearchBM25ReadPlanSettings, err)
 	}
 	rows, err := tx.Query(ctx, read, searchBM25ReadArguments(parameters, engine)...)
 	if err != nil {
