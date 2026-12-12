@@ -30,6 +30,10 @@ import { sessionIds } from "./session-ids";
 // folds), a direct message, a broadcast and an issue's Conversation. `e2e/workspace.e2e.ts`
 // proves each surface renders non-empty.
 
+/** How long the Archivist has been silent when the workspace is seeded: past the Agents page's
+ *  ten minutes (`QUIET_AFTER_MS`, `web/src/features/agents/agent-groups.ts`), so it is `Quiet`. */
+const ARCHIVIST_SILENT_MS = 20 * 60_000;
+
 // Four sessions carry no `last_seen`, which the fake Envoy answers as "live now" on every read,
 // so they never fall under `Quiet` however long an instance runs. The Archivist is the one that
 // must: twenty minutes stale already, it only grows staler after this module is evaluated.
@@ -66,12 +70,10 @@ export const workspaceSessions: FakeSession[] = [
     session_id: sessionIds.observer,
     title: "Observer",
   },
-  // Twenty minutes stale: the Agents page lists it under `Quiet` (`agent-groups.ts`'s
-  // `QUIET_AFTER_MS`, ten minutes).
   {
     capabilities: ["aside", "btw"],
     dir: "/workspaces/archivist",
-    last_seen: Date.now() - 20 * 60_000,
+    last_seen: Date.now() - ARCHIVIST_SILENT_MS,
     machine_id: "review-host",
     roles: ["archivist"],
     session_id: sessionIds.archivist,
@@ -107,9 +109,18 @@ const claimHolderSessions: FakeSession[] = [
 ];
 
 /** The registry the review corpus writes, which the visual review puts back after Playwright's
- *  own setup cleared it (`e2e/visual.e2e.ts`): the workspace's sessions and the claim holders
- *  beside them. */
+ *  own setup cleared it, its heartbeats fixed (`reviewSessionsSeenAt`, `e2e/visual.e2e.ts`): the
+ *  workspace's sessions and the claim holders beside them. */
 export const reviewSessions: FakeSession[] = [...workspaceSessions, ...claimHolderSessions];
+
+/** `reviewSessions` with every heartbeat fixed against `at` (epoch ms): the Archivist
+ *  `ARCHIVIST_SILENT_MS` before it, every other session, the two claim holders included, at it. */
+export function reviewSessionsSeenAt(at: number): FakeSession[] {
+  return reviewSessions.map((session) => ({
+    ...session,
+    last_seen: session.session_id === sessionIds.archivist ? at - ARCHIVIST_SILENT_MS : at,
+  }));
+}
 
 /** `id`'s session of `reviewSessions` as a write names it, its title stamped in `origin`
  *  beside whatever else `origin` says (`seedWorkspace`). */
