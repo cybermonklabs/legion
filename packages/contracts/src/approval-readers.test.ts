@@ -162,11 +162,23 @@ const REPLAYS: Readonly<Record<string, readonly Replay[]>> = {
       at: [],
       mode: "strict",
     },
+    {
+      schema: "WrittenArtifactReviewEventPayloadSchema",
+      value: () => answer("events-person-typed.json", "person_typed_approved").payload,
+      at: [],
+      mode: "strict",
+    },
   ],
   C5: [
     {
       schema: "ArtifactReviewEventPayloadSchema",
       value: () => payloadOf("carried_approved"),
+      at: [],
+      mode: "strip",
+    },
+    {
+      schema: "ArtifactReviewEventPayloadSchema",
+      value: () => answer("events-person-typed.json", "person_typed_approved").payload,
       at: [],
       mode: "strip",
     },
@@ -635,14 +647,15 @@ describe("the review routes' answers, as the route table generates them (G15)", 
 /** The members a later Dispatch adds to an approval, which no schema here declares. */
 const ADDED_APPROVAL_MEMBERS = ["carried_from_version", "current_sha256", "digest_owed"] as const;
 
-/** The captured review events, a person's own approval, a carried one, a plan review's and a
- *  request for changes. */
+/** Each captured review event's fixture, scenario and expected person-typed mark: a person's
+ *  own approval, a carried one, a plan review's, a request for changes and a typed approval. */
 const REVIEW_EVENTS = [
-  "own_approved",
-  "carried_approved",
-  "plan_review_approved",
-  "changes_requested",
-];
+  ["events.json", "own_approved", false],
+  ["events.json", "carried_approved", false],
+  ["events.json", "plan_review_approved", false],
+  ["events.json", "changes_requested", false],
+  ["events-person-typed.json", "person_typed_approved", true],
+] as const;
 
 describe("the contract parsers replayed over what Dispatch's routes answered", () => {
   // C1: `ArtifactApprovalSchema` is strict. It reads every approval the default read answered and
@@ -748,16 +761,19 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
   });
 
   // C4: the written review payload is the producer's exact contract: every captured
-  // artifact.approved and artifact.changes_requested payload, a person's own, a carried one, a plan
-  // review's and a request for changes, is one it declares member for member, and it refuses the
+  // artifact.approved and artifact.changes_requested payload declares every member, except that
+  // person_typed is absent on untyped writes and true on the typed approval. It refuses the
   // carry's source version, which a later producer adds with its declaration here.
   test("written review payloads match the producer", () => {
     const schema = contract.WrittenArtifactReviewEventPayloadSchema;
     const declared = Object.keys(contract.artifactReviewEventPayloadFields).sort();
-    for (const scenario of REVIEW_EVENTS) {
-      const payload = payloadOf(scenario);
+    const untyped = declared.filter((member) => member !== "person_typed");
+    for (const [file, scenario, personTyped] of REVIEW_EVENTS) {
+      const payload = answer(file, scenario).payload as Json;
       expect(refused(schema, payload), scenario).toBeUndefined();
-      expect(Object.keys(payload).sort(), scenario).toEqual(declared);
+      expect(Object.keys(payload).sort(), scenario).toEqual(personTyped ? declared : untyped);
+      expect(payload.person_typed, scenario).toBe(personTyped ? true : undefined);
+      expect(refused(schema, { ...payload, [UNNAMED]: true }), scenario).toEqual([UNNAMED]);
       for (const provenance of [1, null]) {
         const added = { ...payload, carried_from_version: provenance };
         expect(refused(schema, added), scenario).toEqual(["carried_from_version"]);
@@ -767,15 +783,18 @@ describe("the contract parsers replayed over what Dispatch's routes answered", (
 
   // C5: the bus's reading of a review payload declares every member optional and drops what it
   // does not declare: the reviewer's kind and a carry's source version among them. It keeps the
-  // content hash and its source, which it declares, and reads frames an older Dispatch wrote, with
-  // no kind and no hash (the envelopes the daemon's intake tests replay, captured from one).
+  // content hash, its source and the optional person-typed mark, which it declares, and reads
+  // frames an older Dispatch wrote, with no kind and no hash (the daemon's captured envelopes).
   test("tolerant review parsing keeps declared provenance and accepts old frames", () => {
     const schema = contract.ArtifactReviewEventPayloadSchema;
-    for (const scenario of REVIEW_EVENTS) {
-      const payload = payloadOf(scenario);
-      const parsed = schema.safeParse({ ...payload, carried_from_version: 1 });
+    for (const [file, scenario, personTyped] of REVIEW_EVENTS) {
+      const payload = answer(file, scenario).payload as Json;
+      const parsed = schema.safeParse({ ...payload, carried_from_version: 1, [UNNAMED]: true });
       const { kind: _kind, ...declared } = payload;
       expect(parsed.success && parsed.data, scenario).toEqual(declared);
+      expect(parsed.success && parsed.data.person_typed, scenario).toBe(
+        personTyped ? true : undefined
+      );
     }
     for (const file of ["artifact-approved.json", "artifact-changes-requested.json"]) {
       const envelope = JSON.parse(

@@ -371,6 +371,20 @@ func TestTheApprovalReaderFixturesAreThisBuildsAnswers(t *testing.T) {
 		capture.keep("events.json", event.scenario, onlyEvent(t, events, event.eventType, event.artifactID, event.version))
 	}
 
+	// Append the typed review after every existing capture so its new ids, times and counters
+	// cannot change the normalization of the untyped fixtures.
+	typed := uploadDocument(t, handler, owner, "person-typed.md", "# Typed review\n\nA person approved this document.\n").Artifact.ID
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+typed+"/reviews",
+		map[string]any{"state": "approved"}, "alice")
+	request.Header.Set("Dispatch-Person-Typed", "1")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("the person-typed review: status=%d body=%s, want 201", response.Code, response.Body.String())
+	}
+	capture.keep("events-person-typed.json", "person_typed_approved",
+		onlyEvent(t, readerEvents(t, handler, issue.Key), "artifact.approved", typed, 1))
+
 	documents := capture.documents()
 	if *updateFixtures {
 		if err := os.MkdirAll(approvalReaderFixtures, 0o755); err != nil {

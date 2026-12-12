@@ -314,6 +314,7 @@ exports_files(
 # keep
 exports_files(
     [
+        "fixtures/approval-readers/events-person-typed.json",
         "fixtures/approval-readers/v1-artifact-trees.json",
         "fixtures/approval-readers/v1-reviews-trees.json",
         "fixtures/approval-readers/v2-artifact.json",

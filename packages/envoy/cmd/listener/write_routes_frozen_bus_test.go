@@ -191,10 +191,12 @@ func wantWriteBusUnanswered(t *testing.T, route string, recorder *httptest.Respo
 
 // Every /v1 route that writes - subscribe, unsubscribe, DELETE /v1/interests/<session_id>, POST
 // /v1/roles/set and DELETE /v1/sessions/<session_id> - does its store work within
-// sendRequestBudget of the request's own context. nats.go's KV reads and writes take no context
-// and wait out the JetStream MaxWait (10 s), as long as this listener's HTTP write timeout, so on a
-// bus that went silent without closing the connection each route must still answer the named 503
-// with Retry-After: 1 inside the caller's 5 s attempt.
+// sendRequestBudget of the request's own context. A read through nats.go's legacy KV handle takes
+// no context and waits out the JetStream MaxWait (10 s), as long as this listener's HTTP write
+// timeout, and the writes and deletes are sent under the request's context (bus.KeyValue's
+// CreateWithin, UpdateWithin, DeleteWithin and DeleteAtRead), so on a bus that went silent without
+// closing the connection each route must still answer the named 503 with Retry-After: 1 inside the
+// caller's 5 s attempt.
 //
 // The record each frozen request needs is not in the interest cache, so the read it makes first
 // goes to the bucket; for subscribe and unsubscribe a second request names a session whose record
@@ -292,9 +294,9 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 // POST /v1/roles/set's claim (store.Registry.SetRoleWithPrevious) and a soft claim's read of the
 // role's holder are role-bucket calls the claimant's registration write does not reach, so each
 // is frozen on its own here: the relay passes everything up to the first protocol line naming the
-// role bucket and swallows that line and every one after it. For the claim's read that is the
-// direct get of the claim, published to $JS.API.DIRECT.GET; for the claim's write it is the
-// hard claim's conditional publish of the claim to its own subject, which nats.go sends after
+// role bucket and swallows that line and every one after it. The hard claim reads the claim from
+// the stream's leader; a soft claim reads a replica with a direct get on $JS.API.DIRECT.GET. For
+// the claim's write it is the hard claim's conditional publish to its own subject, sent after
 // the read and the claimant's interest write have answered, so the write itself is what meets the
 // silent bus, and the rollback that follows a write that did not answer must not take the request
 // past its budget either. The negative control is a hard claim of another role
@@ -344,9 +346,17 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			if !freeze.callerEndsWrite {
 				refusal := answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
 				// A JetStream timeout lacks the store's diagnostic for abandoning the claim read.
-				want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
-				if !strings.HasSuffix(refusal, want) {
-					t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)
+				if freeze.trigger == "role-store-read" {
+					claim := "read role " + freeze.trigger + "'s claim: "
+					leader := "read key " + freeze.trigger + " of KV bucket " + bus.RoleClaimBucket + " from its stream's leader: "
+					if !strings.Contains(refusal, claim) || !strings.Contains(refusal, leader) {
+						t.Fatalf("%s refusal = %q, want the role's claim read (%s) and its key/bucket/leader diagnostic (%s)", route, refusal, claim, leader)
+					}
+				} else {
+					want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
+					if !strings.HasSuffix(refusal, want) {
+						t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)
+					}
 				}
 				return
 			}

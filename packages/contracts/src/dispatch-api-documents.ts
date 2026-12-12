@@ -315,6 +315,7 @@ export const ArtifactReviewEventPayloadSchema = z.object({
   /** Absent from the payload of a Dispatch older than the field (see
    *  `artifactReviewEventPayloadFields`). */
   carries_version: artifactReviewEventPayloadFields.carries_version,
+  ...personTypedFields,
 });
 
 /** A server-owned typed-block attribute was restored from its indexed row. */
