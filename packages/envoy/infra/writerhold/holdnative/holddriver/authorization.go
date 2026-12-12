@@ -105,6 +105,18 @@ func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobse
 			w.Error = fmt.Sprintf("before counters: %v", err)
 		}
 		a.mu.Unlock()
+		// Metric-only fixture stacks have no native row reader. Their probe
+		// phase stays unplaced, which is UNKNOWN on the report path.
+		if attempt.Kind == dialobserve.Probe && len(a.stack.replicas) != 0 && a.stack.replicas[0].proc != nil {
+			// Status reads the signed row over HTTP, not an observed NATS dial.
+			// Read after acquiring the window, immediately before the real dial.
+			status := a.stack.readHoldStatus(ctx, "")
+			a.mu.Lock()
+			if status.ExitCode == 0 {
+				w.RowPhase = status.Phase
+			}
+			a.mu.Unlock()
+		}
 	}
 	var once sync.Once
 	return func(result dialobserve.Result) {
@@ -291,11 +303,7 @@ func authorizationOutcome(changed bool, windows []authorizationWindow, outside b
 
 // reportSocketObservation holds only sockets whose inodes appeared in the
 // inspected generation's fd table. State is the kernel's /proc/net/tcp state.
-type reportSocketObservation struct {
-	Local, Remote netip.AddrPort
-	Inode         uint64
-	State         string
-}
+type reportSocketObservation = holdnative.TCPSocket
 
 // An empty socket list is evidence only when the generation was read on both
 // sides of the socket inspection without an error.
@@ -325,9 +333,32 @@ type unenforcingReplicaDetectionObservation struct {
 	Report   *reportRefusalObservation
 }
 
-// Only explicit probe findings currently supply refusal evidence. Report facts
-// remain separate: a report finding cannot supply a probe-admission label.
+// A probe finding and a physically bound report are distinct detection paths.
+// An admitted held probe followed by report is a failure, not a report detector.
 func unenforcingReplicaDetectionOutcome(o unenforcingReplicaDetectionObservation) (outcome, refusal string) {
+	if o.Changed || o.Exit == 0 {
+		return statusFail, ""
+	}
 	refusal = unenforcingReplicaProbeRefusal(o.Stderr)
-	return authorizationOutcome(o.Changed, o.Windows, o.Outside, o.Supplied, o.Phase, o.Exit, refusal), refusal
+	if refusal != "" {
+		return authorizationOutcome(false, o.Windows, o.Outside, o.Supplied, o.Phase, o.Exit, refusal), refusal
+	}
+	if finding, ok := bucketsCreateFinding(o.Stderr); ok &&
+		(strings.HasPrefix(finding, "report: ") || strings.HasPrefix(finding, "UNKNOWN report: ")) {
+		for _, w := range o.Windows {
+			if w.Kind == dialobserve.Probe && w.RowPhase == "held" &&
+				w.Complete && w.Result.Answer == dialobserve.AnswerPONG && w.Result.Unattributed == "" {
+				return statusFail, ""
+			}
+		}
+	}
+	// Preserve measured operator RETRY precedence even when report facts are unavailable.
+	outcome = authorizationOutcome(false, o.Windows, o.Outside, o.Supplied, o.Phase, o.Exit, physicallyBoundReportRefusal)
+	if outcome != statusPass {
+		return outcome, ""
+	}
+	if !reportProbesRefused(o.Windows) || !physicallyBoundReport(o.Stderr, o.Report) {
+		return statusUnknown, ""
+	}
+	return statusPass, physicallyBoundReportRefusal
 }

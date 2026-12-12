@@ -12,6 +12,8 @@ go_library(
         "observer_topology.go",
         "ports.go",
         "probes.go",
+        "report_binding.go",
+        "report_observation.go",
         "stack.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/writerhold/holdnative/holddriver",

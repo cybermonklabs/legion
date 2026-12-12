@@ -8,6 +8,7 @@ go_library(
         "host_linux.go",
         "keys_linux.go",
         "process_linux.go",
+        "tcp_linux.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/writerhold/holdnative",
     visibility = ["//packages/envoy/infra/writerhold/holdnative/holddriver:__pkg__"],
@@ -29,6 +30,7 @@ go_test(
     srcs = [
         "keys_linux_test.go",
         "process_linux_test.go",
+        "tcp_linux_test.go",
     ],
     embed = [":holdnative"],
     deps = select({

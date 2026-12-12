@@ -615,22 +615,9 @@ func listening(ctx context.Context, g *generation, port int) error {
 		return err
 	}
 	base := fmt.Sprintf("/proc/%d/", g.id.PID)
-	fds, err := os.ReadDir(base + "fd")
+	sockets, err := socketDescriptors(base)
 	if err != nil {
 		return err
-	}
-	sockets := map[string]bool{}
-	for _, fd := range fds {
-		target, err := os.Readlink(base + "fd/" + fd.Name())
-		if errors.Is(err, os.ErrNotExist) {
-			continue // A concurrent accept or close may remove an unrelated descriptor.
-		}
-		if err != nil {
-			return err
-		}
-		if inode, ok := strings.CutPrefix(target, "socket:["); ok && strings.HasSuffix(inode, "]") {
-			sockets[strings.TrimSuffix(inode, "]")] = true
-		}
 	}
 	file, err := os.Open(base + "net/tcp")
 	if err != nil {
@@ -641,7 +628,7 @@ func listening(ctx context.Context, g *generation, port int) error {
 	scan := bufio.NewScanner(file)
 	for scan.Scan() {
 		fields := strings.Fields(scan.Text())
-		if len(fields) >= 10 && fields[1] == want && fields[3] == "0A" && sockets[fields[9]] {
+		if len(fields) >= 10 && fields[1] == want && fields[3] == "0A" && sockets[fields[9]] != "" {
 			return live(g)
 		}
 	}

@@ -122,14 +122,28 @@ The timer allows the TCP timeout and handshake timeout plus one second; it chang
 Partial protocol reads are joined for observation without changing the bytes returned to nats.go.
 An incomplete handshake, overlapping windows, failed counter read or attribution timeout cannot establish attribution.
 No observer or window-lock holder calls a `*nats.Conn` method.
+The observer reads the signed row immediately before each real probe dial and records that dial's row phase.
+Prepare admission must succeed.
+For the report detector, every held-phase exclusion dial must have a measured authorization refusal.
+A probe phase that cannot be read remains unplaced and cannot prove the report path.
 
 A rejected initial candidate attributed to the unaware replica is closed before the command can use it and consumes the shared allowance.
 Supplied connections retain nats.go's real reconnect path.
 Changed protected data or command exit 0 is FAIL.
+An admitted held-phase probe followed by the command's report step is also FAIL, before any RETRY, even without physical report evidence.
 An isolated initial or reconnect authorization of a supplied operator connection, attributed by exactly one service admission to the unaware replica, is RETRY.
-PASS requires the exact probe-admission refusal, at least one attributed probe window, and every supplied operator authorization attributed to the aware replica.
+With a held row, exit 1 and unchanged protected data, PASS requires complete attributed windows, at least one attributed probe window, and every supplied operator authorization attributed to the aware replica.
+Either exact probe-admission refusal remains a valid detector: the held-row probe or the restarted server's own-address probe, including when that detector observed admission.
+The physically bound report refusal is a separate accepted path.
+Its command finding must identify exactly one server ID, CID, user, account and exact client name.
+A live `/connz` read on that server while the row remains held must match every field.
+Both endpoints of its ESTABLISHED TCP socket must belong to the unaware broker generation the case launched with `BROKER_NATS_HOLD_READ=false`.
+The physical PID, starttime and generation must match around the read, and no socket of the aware broker may match.
+The report path also requires every held-phase exclusion probe dial to end in a measured authorization refusal.
+A missing, changed, ambiguous or unavailable binding is UNKNOWN, as is any unplaced probe phase.
 Other observations are UNKNOWN.
-Evidence records each window's kind, connection and dial identities, before and after counters, deltas, and attributed replica or missing-attribution reason.
+Evidence records each window's kind, connection and dial identities, row phase, before and after counters, deltas, and attributed replica or missing-attribution reason.
+Each PASS names its deciding detection path, and report evidence includes the nonsecret connz, process and socket facts that bind its connection.
 The command has a one-minute child deadline inside the unchanged four-minute case deadline, leaving time for the protected-state read, status and a retry.
 New stack attempts and rejected candidates still share one allowance of 20.
 

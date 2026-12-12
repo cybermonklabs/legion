@@ -5,7 +5,10 @@ body: |-
   Each response must match the declared server name and client port and list no client URL outside the declared set.
   Other topologies remain unobserved and UNKNOWN.
   Missing or ambiguous authorization evidence cannot produce PASS, and only one isolated unaware-operator admission permits RETRY.
+  A report refusal can also prove detection when a live connection listing and both TCP endpoints bind its exact connection identity to the launched unaware broker generation, with no aware-owner match.
+  The report path requires successful prepare admission and measured refusals for every held-phase exclusion probe, with each phase read at dial time.
+  An admitted held-phase probe followed by report fails before any retry, and each pass names its deciding detection path.
   Production connections keep their existing behavior and cannot enable the internal harness observer.
 time: 2026-12-12T04:57:41Z
 custom:
-    Issue: writer-hold-observer
+    Issue: pr6707
