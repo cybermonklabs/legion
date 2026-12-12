@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The holds a project's pause puts on its issues' pods (project_pause_pod_holds, decisions 12 and
@@ -274,6 +275,9 @@ func (s *Store) PausePodHoldOf(ctx context.Context, project, issue string) (Paus
 // ends the holds of where a role is live (decision 22, EndLivePausePodHold), and the pods a
 // project release names when it refuses (departure 1). project is the Dispatch key.
 func (s *Store) OpenPausePodHolds(ctx context.Context, project string) ([]PausePodHold, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	var holds []PausePodHold
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `select `+pausePodHoldColumns+` from project_pause_pod_holds h
@@ -415,6 +419,9 @@ func pauseOwesLaunchWhere(project, issue string) string {
 // controller's pod update request) reads that issue's holds and no other's. Named none, it reads
 // every hold of the project, as the minute sweep does.
 func (s *Store) PausePodHoldsSince(ctx context.Context, project string, since, now time.Time, issues []string) ([]PausePodHold, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	var holds []PausePodHold
 	args := []any{project, since, now}
 	ofIssues := ""

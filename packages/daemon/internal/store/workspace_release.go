@@ -604,6 +604,9 @@ func WorkspaceReleaseRecordsOfProjectTx(ctx context.Context, tx pgx.Tx, project 
 // observations and confirmations newest first, as tx reads them: of issue alone, or of every issue
 // where issue is "".
 func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue string) (map[string]WorkspaceReleaseRecords, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	// of names what is read, for the errors; observed and confirmed narrow the observations (`w`)
 	// and the confirmations to issue.
 	of, observed, confirmed, args := "project "+project, "", "", []any{project}

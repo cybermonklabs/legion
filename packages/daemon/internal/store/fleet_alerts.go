@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // FleetAlertLine is a row in fleet_alert_lines, keyed by project, case word and claim.
@@ -18,6 +19,9 @@ type FleetAlertLine struct {
 
 // FleetAlertLines returns every open line of project, in order of case and claim.
 func (s *Store) FleetAlertLines(ctx context.Context, project string) ([]FleetAlertLine, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	return ReadOnly(ctx, s.pool, "read the open fleet alert lines of "+project, func(ctx context.Context, tx pgx.Tx) ([]FleetAlertLine, error) {
 		rows, err := tx.Query(ctx, `select case_word, claim_token from fleet_alert_lines
 		where project = $1 order by case_word, claim_token`, project)

@@ -585,6 +585,9 @@ func OpenOrLastPauseTx(ctx context.Context, tx pgx.Tx, project string) (Pause, b
 // architect-stalled arms read it once per reading for the architects (admit's readPauseLetOuts),
 // so an architect the pause stopped owing a launch counts no time before that launch was let out.
 func PauseLetOutsTx(ctx context.Context, tx pgx.Tx, project string, pause int64, role claim.Role, now time.Time) (map[string]time.Time, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select issue, max(case when queued and first_turn_at is null and closed_at is null
 			then $4::timestamptz else clock_at end) from pod_resumes
 		where project = $1 and pause_id = $2 and role = $3 group by issue`, project, pause, string(role), now)
@@ -612,6 +615,9 @@ func PauseLetOutsTx(ctx context.Context, tx pgx.Tx, project string, pause int64,
 // which the pause never stops (spec Design item 8). A claim of another project's issue, which the
 // operator's spawn makes under this project's token, is one of them: the daemon runs it.
 func liveClaimsOf(ctx context.Context, tx pgx.Tx, project string) ([]PauseStopClaim, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select token, tree, issue, role, generation from claims
 		where project = $1 and not retired and state <> all($2) order by token`, project, goneStates())
 	if err != nil {
