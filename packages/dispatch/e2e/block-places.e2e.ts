@@ -24,6 +24,16 @@
 //   last report must equal a full read made then, and hold the change: the character moves each
 //   mark by one position, and the wrapped text and the new block move each mark down. The first
 //   report of each change that moves the marks must not have read every block.
+// - `placements equal a full read after each seeded step`: in a short document (held at the
+//   editor's minimum height) and a long one, at 1440×900 and at 390×844, one reader's page meets
+//   a seeded order of events that move places: an edit of its own, a fold closed and opened, a
+//   picture that loads, a block with a picture that an agent's edit inserts and whose picture then
+//   loads, a paragraph turned into a heading, and in the long document a diagram the worker
+//   redraws. After each event the page's reports settle, a full read must differ from the one
+//   before the event (the event moved a place), and the last report must equal a full read made
+//   then. Each step prints the editor's height before and after it, so a step that grew the root
+//   is seen not to test the path without a root resize. The pictures' answers are held until
+//   their steps, so each load is an event of its own.
 //
 // The file is a wall-clock file (`clockSpecNames` in `e2e/configurations.ts`), so it runs in
 // `chromium-alone` alone, the one engine with the CDP profiler, which a command names with its
@@ -33,10 +43,11 @@
 //     e2e/block-places.e2e.ts
 import { writeFile } from "node:fs/promises";
 import type { PlacementReport } from "../web/src/features/doc/LiveDocumentBody";
-import { createAsk, createComment, createIssue, createProject } from "./api";
+import { createAsk, createComment, createIssue, createProject, editArtifact } from "./api";
 import { BLOCKS, bigDocument, FIRST, LAST, TYPED } from "./big-document";
-import { documentEditor, expectMark, openSpec, placeCaret } from "./editor";
+import { blockControl, documentEditor, expectMark, openSpec, placeCaret } from "./editor";
 import { frameAndTask } from "./focus";
+import { settledValue } from "./settled";
 import { median } from "./shard-split";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -122,15 +133,20 @@ type CheckWindow = CountWindow & {
     checked: CheckedReport[];
     /** Every block id of the last report, in its order. */
     ids(): string[];
+    /** Every block and mark place of the last report, or null before any. */
+    places(): { blocks: Places; marks: Places } | null;
     /** The last report, read against a full read made at the call, or null before any. */
     last(): LastReport | null;
+    /** Every block and mark place of a full read made at the call, or null before any report. */
+    fresh(): { blocks: Places; marks: Places } | null;
   };
 };
 
 /** The comparison row's init script: it reads every block and mark afresh inside each report and
  *  keeps how the report differs from that read. Playwright runs it before the page's own
- *  scripts. */
-function checkReports(): void {
+ *  scripts. Two tops are one place where they differ by at most `tolerance`: 0 asks for the same
+ *  number, and the seeded rows pass the reader's half pixel. */
+function checkReports(tolerance = 0): void {
   const differs = (
     kind: string,
     reported: ReadonlyMap<string, { pos: number; top: number }>,
@@ -143,7 +159,11 @@ function checkReports(): void {
     }
     for (const [index, [id, place]] of given.entries()) {
       const [freshId, freshPlace] = fresh[index];
-      if (id !== freshId || place.pos !== freshPlace.pos || !Object.is(place.top, freshPlace.top)) {
+      const sameTop =
+        tolerance === 0
+          ? Object.is(place.top, freshPlace.top)
+          : Math.abs(place.top - freshPlace.top) <= tolerance;
+      if (id !== freshId || place.pos !== freshPlace.pos || !sameTop) {
         return `${kind} placement ${index}: ${id} at ${place.pos}, top ${place.top}, where a full read has ${freshId} at ${freshPlace.pos}, top ${freshPlace.top}`;
       }
     }
@@ -162,6 +182,10 @@ function checkReports(): void {
   recorded.placementChecks = {
     checked,
     ids: () => (latest === undefined ? [] : [...latest.blocks.keys()]),
+    places: () =>
+      latest === undefined
+        ? null
+        : { blocks: Object.fromEntries(latest.blocks), marks: Object.fromEntries(latest.marks) },
     last: () =>
       latest === undefined
         ? null
@@ -170,6 +194,11 @@ function checkReports(): void {
             marks: Object.fromEntries(latest.marks),
             mismatch: mismatch(latest),
           },
+    fresh: () => {
+      if (latest === undefined) return null;
+      const read = latest.fullRead();
+      return { blocks: Object.fromEntries(read.blocks), marks: Object.fromEntries(read.marks) };
+    },
   };
   window.__dispatchPlacementReport = (report) => {
     checked.push({
@@ -444,3 +473,379 @@ test(`placements equal a full read ${BLOCKS}`, async ({ browser, page }) => {
     await bob.close();
   }
 });
+
+/** The seeds of the seeded comparison rows: a fixed list, so a failing order runs again as it was. */
+const SEEDS = [11, 23, 37] as const;
+
+/** The two widths the large-document cost row measures. */
+const WIDTHS = [
+  { label: "1440x900", viewport: { height: 900, width: 1440 } },
+  { label: "390x844", viewport: { height: 844, width: 390 } },
+] as const;
+
+/** The agent whose edits insert a block, as `dispatch doc-edit` does. */
+const AGENT = { actor: { id: "e2e-placements", kind: "session" as const }, as: "agent" as const };
+
+/** `items` in an order drawn from `seed` (mulberry32), the same order for the same seed. */
+function seededOrder<T>(items: readonly T[], seed: number): T[] {
+  let state = seed >>> 0;
+  const next = () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  const order = [...items];
+  for (let index = order.length - 1; index > 0; index -= 1) {
+    const other = Math.floor(next() * (index + 1));
+    [order[index], order[other]] = [order[other], order[index]];
+  }
+  return order;
+}
+
+/** A picture whose answer the page waits for until `release`: an SVG of a fixed size, so its load
+ *  grows its block with no edit. */
+async function heldPicture(page: Page, issueKey: string, slug: string) {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  await page.route(`**/api/v1/issues/${issueKey}/artifacts/${slug}/versions/1*`, async (route) => {
+    await promise;
+    await route.fulfill({
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="72"><rect width="160" height="72" fill="#888"/></svg>',
+      contentType: "image/svg+xml",
+      status: 200,
+    });
+  });
+  return { release: resolve };
+}
+
+/** How many places a full read after an event has that differ from the one before it: a place
+ *  added, removed, or with another top. */
+function movedPlaces(
+  before: { blocks: Places; marks: Places },
+  after: { blocks: Places; marks: Places }
+): number {
+  let moved = 0;
+  for (const kind of ["blocks", "marks"] as const) {
+    const ids = new Set([...Object.keys(before[kind]), ...Object.keys(after[kind])]);
+    for (const id of ids) {
+      const from = before[kind][id];
+      const to = after[kind][id];
+      if (from === undefined || to === undefined || Math.abs(from.top - to.top) > 0.5) moved += 1;
+    }
+  }
+  return moved;
+}
+
+/** Two open decisions with the same options, a comment's words between them and one below:
+ *  the caret moving from one into the other hides one option list and shows the other, which
+ *  moves the words between them and leaves the root's height as it was. */
+const DECISIONS = [
+  ':::ask{#first urgency="med" multiple="false" state="open"}\nFirst question?\n\n- Yes\n- No\n:::',
+  "Between the decisions",
+  ':::ask{#second urgency="med" multiple="false" state="open"}\nSecond question?\n\n- Yes\n- No\n:::',
+  "Below the decisions",
+];
+
+/** The documents of the seeded rows. Each short one holds the events whose path has no root
+ *  resize and stays under the editor's 24rem minimum height through all of them; the long one
+ *  holds every event. `last` is the text `openSpec` waits for. */
+const DOCUMENTS = {
+  "fold and edits": {
+    blocks: [
+      "## Folded",
+      "Hidden one",
+      "## Rest",
+      "Local words",
+      "Join me",
+      "Heading-to-be words",
+      "Target words",
+    ],
+    last: "Target words",
+    quotes: ["Target words"],
+  },
+  picture: {
+    blocks: ["Target words", "Below the picture"],
+    last: "Below the picture",
+    quotes: ["Target words", "Below the picture"],
+  },
+  "inserted picture": {
+    blocks: ["Peer anchor words", "Target words"],
+    last: "Target words",
+    quotes: ["Target words"],
+  },
+  decisions: {
+    blocks: ["Intro words", ...DECISIONS],
+    last: "Below the decisions",
+    quotes: ["Between the decisions", "Below the decisions"],
+  },
+  // The page's own face swaps in once its file arrives (`font-display: swap`); the row holds the
+  // file until after the first report, so the swap lands after the first read.
+  font: {
+    blocks: ["Target words", "Below words"],
+    last: "Below words",
+    quotes: ["Target words", "Below words"],
+  },
+  long: {
+    blocks: [
+      "```mermaid\ngraph LR\n  A --> B\n```",
+      "Local words",
+      "Join me",
+      "Peer anchor words",
+      "Heading-to-be words",
+      "Target words",
+      ...DECISIONS,
+      ...Array.from({ length: 30 }, (_, index) => `Filler paragraph ${index + 1}.`),
+      "## Folded",
+      "Hidden one",
+      "## Rest",
+      "Rest words",
+    ],
+    last: "Rest words",
+    quotes: ["Target words", "Between the decisions", "Below the decisions"],
+  },
+} as const;
+
+/** The places of a report that differ from a full read: a place missing from one of them, or
+ *  with another position, or a top more than half a pixel away. Marks come first. */
+function differences(
+  reported: { blocks: Places; marks: Places },
+  read: { blocks: Places; marks: Places }
+): string[] {
+  const found: string[] = [];
+  for (const kind of ["marks", "blocks"] as const) {
+    const ids = new Set([...Object.keys(reported[kind]), ...Object.keys(read[kind])]);
+    for (const id of ids) {
+      const given = reported[kind][id];
+      const fresh = read[kind][id];
+      if (given === undefined || fresh === undefined) {
+        found.push(`${kind} ${id} ${given === undefined ? "missing" : "extra"}`);
+      } else if (given.pos !== fresh.pos || Math.abs(given.top - fresh.top) > 0.5) {
+        found.push(
+          `${kind} ${id} at ${given.pos}, top ${given.top}, read ${fresh.pos}, top ${fresh.top}`
+        );
+      }
+    }
+  }
+  return found;
+}
+
+for (const { label, viewport } of WIDTHS) {
+  test.describe(`at ${label}`, () => {
+    test.use({ viewport });
+    for (const [shape, document] of Object.entries(DOCUMENTS)) {
+      for (const seed of SEEDS) {
+        // SLOW(>=2s): up to nine events, each waiting for the page's reports to settle.
+        test(`placements equal a full read after each seeded step, ${shape} at ${label} (seed ${seed})`, async ({
+          page,
+        }) => {
+          test.setTimeout(240_000);
+          await page.addInitScript(checkReports, 0.5);
+          await createProject({ key: "CORE", name: "CORE" });
+          const has = (text: string) => (document.blocks as readonly string[]).includes(text);
+          const issue = await createIssue({
+            project: "CORE",
+            spec: document.blocks.join("\n\n"),
+            title: "Placements",
+          });
+          const loads = await heldPicture(page, issue.key, "p1-png");
+          const inserted = await heldPicture(page, issue.key, "p2-png");
+          const font = Promise.withResolvers<void>();
+          if (shape === "font") {
+            await page.route("**/*InterVariable-subset*.woff2", async (route) => {
+              await font.promise;
+              await route.continue();
+            });
+          }
+          const pictured = shape === "picture" || shape === "long";
+          if (pictured) {
+            await editArtifact(
+              issue.primary_artifact_id,
+              {
+                ops: [
+                  {
+                    after: "Target words",
+                    markdown: `![p1](dispatch://${issue.key}/artifact/p1-png@v1)`,
+                    op: "insert",
+                  },
+                ],
+              },
+              AGENT
+            );
+          }
+          const marks: { id: string; quote: string }[] = [];
+          for (const quote of document.quotes) {
+            const comment = await createComment(issue.key, {
+              anchor: { artifact: "spec", quote },
+              body: "Does it follow its words?",
+            });
+            const id = comment.anchor?.mark_id;
+            if (id === undefined) throw new Error(`the comment on "${quote}" holds no mark`);
+            marks.push({ id, quote });
+          }
+          const editor = documentEditor(page);
+          await openSpec(page, issue.key, document.last);
+          for (const { id, quote } of marks) await expectMark(page, id, quote);
+          if (pictured) await expect(editor.getByRole("img", { name: "p1" })).toHaveCount(1);
+          await reportsSettled(page);
+          const minimum = await page.evaluate(
+            () => 24 * Number.parseFloat(getComputedStyle(window.document.documentElement).fontSize)
+          );
+          const height = async () =>
+            (await settledValue("editor box", () => editor.boundingBox()))?.height ?? Number.NaN;
+          const read = async (what: "fresh" | "places") => {
+            const places = await page.evaluate(
+              (which) => (window as unknown as CheckWindow).placementChecks[which](),
+              what
+            );
+            if (places === null) throw new Error("no report yet");
+            return places;
+          };
+          const loaded = (name: string) =>
+            expect
+              .poll(() =>
+                editor
+                  .getByRole("img", { name })
+                  .evaluate((image: HTMLImageElement) => image.complete && image.naturalHeight)
+              )
+              .toBeGreaterThan(0);
+          const folded = editor.locator("h2", { hasText: "Folded" });
+          const hidden = editor.locator("p", { hasText: "Hidden one" });
+          const decision = (id: string) => editor.locator(`[data-dispatch-ask-block="${id}"]`);
+          const every: Record<string, () => Promise<void>> = {
+            "an edit of its own joins two paragraphs": async () => {
+              await placeCaret(page, "before", "Join me");
+              await page.keyboard.press("Backspace");
+              await expect(editor).toContainText("Local wordsJoin me");
+            },
+            "a fold closes": async () => {
+              await (await blockControl(page, folded, "Fold block")).click();
+              await expect(hidden).not.toBeVisible();
+            },
+            "the fold opens": async () => {
+              await (await blockControl(page, folded, "Unfold block")).click();
+              await expect(hidden).toBeVisible();
+            },
+            "a paragraph turns into a heading": async () => {
+              await placeCaret(page, "before", "Heading-to-be words");
+              await page.keyboard.type("## ");
+              await expect(editor.locator("h2", { hasText: "Heading-to-be words" })).toHaveCount(1);
+            },
+            "a picture loads": async () => {
+              loads.release();
+              await loaded("p1");
+            },
+            "an agent's edit inserts a block with a picture": async () => {
+              await editArtifact(
+                issue.primary_artifact_id,
+                {
+                  ops: [
+                    {
+                      after: "Peer anchor words",
+                      markdown: `![p2](dispatch://${issue.key}/artifact/p2-png@v1)`,
+                      op: "insert",
+                    },
+                  ],
+                },
+                AGENT
+              );
+              await expect(editor.getByRole("img", { name: "p2" })).toHaveCount(1);
+            },
+            "the inserted block's picture loads": async () => {
+              inserted.release();
+              await loaded("p2");
+            },
+            "the caret moves into the first decision": async () => {
+              await decision("first").getByText("First question?").click();
+              await expect(decision("first")).toHaveAttribute("data-dispatch-ask-editing", "true");
+            },
+            "the caret moves into the second decision": async () => {
+              await decision("second").getByText("Second question?").click();
+              await expect(decision("second")).toHaveAttribute("data-dispatch-ask-editing", "true");
+              await expect(decision("first")).not.toHaveAttribute(
+                "data-dispatch-ask-editing",
+                "true"
+              );
+            },
+            "the worker redraws a diagram": async () => {
+              const drawn = editor.getByRole("img", {
+                exact: true,
+                name: "Rendered Mermaid diagram",
+              });
+              const before = (await settledValue("diagram box", () => drawn.boundingBox()))?.height;
+              await placeCaret(page, "after", "graph LR");
+              await page.keyboard.press("Backspace");
+              await page.keyboard.press("Backspace");
+              await page.keyboard.type("TD");
+              await expect
+                .poll(
+                  async () =>
+                    Math.abs(
+                      ((await settledValue("diagram box", () => drawn.boundingBox()))?.height ??
+                        0) - (before ?? 0)
+                    ),
+                  { timeout: 15_000 }
+                )
+                .toBeGreaterThan(20);
+            },
+            "the page's font arrives": async () => {
+              font.resolve();
+              await page.waitForFunction(() =>
+                [...window.document.fonts].some(
+                  (face) => face.family.includes("Dispatch Inter") && face.status === "loaded"
+                )
+              );
+            },
+          };
+          // Each event runs where its document holds what it acts on.
+          const holds: Record<string, boolean> = {
+            "an edit of its own joins two paragraphs": has("Join me"),
+            "a fold closes": has("## Folded"),
+            "the fold opens": has("## Folded"),
+            "a paragraph turns into a heading": has("Heading-to-be words"),
+            "a picture loads": pictured,
+            "an agent's edit inserts a block with a picture": has("Peer anchor words"),
+            "the inserted block's picture loads": has("Peer anchor words"),
+            "the caret moves into the first decision": has("Between the decisions"),
+            "the caret moves into the second decision": has("Between the decisions"),
+            "the worker redraws a diagram": shape === "long",
+            "the page's font arrives": shape === "font",
+          };
+          const order = seededOrder(
+            Object.keys(every).filter((name) => holds[name]),
+            seed
+          );
+          // A step that needs another's result runs after it, wherever the seed put it.
+          for (const [needs, step] of [
+            ["a fold closes", "the fold opens"],
+            [
+              "an agent's edit inserts a block with a picture",
+              "the inserted block's picture loads",
+            ],
+            ["the caret moves into the first decision", "the caret moves into the second decision"],
+          ] as const) {
+            const a = order.indexOf(needs);
+            const b = order.indexOf(step);
+            if (a >= 0 && b < a) [order[a], order[b]] = [order[b], order[a]];
+          }
+          console.log(`I7750D ${shape} ${label} seed=${seed} order: ${order.join(" | ")}`);
+          for (const [index, name] of order.entries()) {
+            const before = await read("fresh");
+            const rootBefore = await height();
+            await every[name]();
+            await reportsSettled(page);
+            const after = await read("fresh");
+            const rootAfter = await height();
+            const differ = differences(await read("places"), after);
+            const moved = movedPlaces(before, after);
+            console.log(
+              `I7750D ${shape} ${label} seed=${seed} step ${index + 1} ${name}: root ${rootBefore} -> ${rootAfter} (minimum ${minimum}), ${moved} places moved, ${differ.length} differ${differ.length > 0 ? `: ${differ.slice(0, 4).join("; ")}` : ""}`
+            );
+            expect.soft(moved, `${name} moved a place`).toBeGreaterThan(0);
+            expect.soft(differ, `${name}: the last report against a full read`).toEqual([]);
+          }
+        });
+      }
+    }
+  });
+}

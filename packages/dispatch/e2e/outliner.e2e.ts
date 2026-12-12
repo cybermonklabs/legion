@@ -6,6 +6,7 @@
 import { createIssue, createProject, getArtifactText, listComments, patchIssue } from "./api";
 import {
   barAction,
+  blockControl,
   documentEditor,
   documentTexts,
   marginCard,
@@ -44,21 +45,6 @@ function listItems(editor: Locator): Promise<[string, string | null][]> {
       return [text(item), parent ? text(parent) : null];
     })
   );
-}
-
-async function blockControl(page: Page, source: Locator, name?: string) {
-  // Clicking supplies the caret block on touch; hovering supplies the pointed-at block on desktop.
-  await source.click();
-  await source.hover();
-  const controls = page.locator(".proof-outline-controls:visible");
-  const id = await settledValue("source block ID", () =>
-    source.evaluate((element) => (element.closest("li") ?? element).getAttribute("data-block-id"))
-  );
-  if (!id) throw new Error("The target block has no stable ID");
-  await expect(controls).toHaveAttribute("data-outline-block-id", id);
-  return name === undefined
-    ? controls.locator('button[draggable="true"]')
-    : controls.getByRole("button", { name, exact: true });
 }
 
 async function dragBlock(page: Page, source: Locator, target: Locator, edge: "before" | "after") {

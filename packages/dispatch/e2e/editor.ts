@@ -14,7 +14,7 @@ import type { Ask } from "../web/src/api/types";
 import type { DocumentCounts } from "../web/src/features/doc/document-counters";
 
 import { createIssue, createProject, getArtifactBlocks, getArtifactText, getIssue } from "./api";
-import { clickWithRendererDiagnosis, settledState } from "./settled";
+import { clickWithRendererDiagnosis, settledState, settledValue } from "./settled";
 import { asUser } from "./users";
 
 export function documentEditor(page: Page): Locator {
@@ -291,6 +291,22 @@ export async function typeAtEnd(page: Page, text: string): Promise<void> {
 
 export function marginCard(page: Page, id: string): Locator {
   return page.locator(`[data-margin-item="${id}"]`);
+}
+
+/** The outline control of the block `source` stands in: its drag handle, or the button `name`. */
+export async function blockControl(page: Page, source: Locator, name?: string) {
+  // Clicking supplies the caret block on touch; hovering supplies the pointed-at block on desktop.
+  await source.click();
+  await source.hover();
+  const controls = page.locator(".proof-outline-controls:visible");
+  const id = await settledValue("source block ID", () =>
+    source.evaluate((element) => (element.closest("li") ?? element).getAttribute("data-block-id"))
+  );
+  if (!id) throw new Error("The target block has no stable ID");
+  await expect(controls).toHaveAttribute("data-outline-block-id", id);
+  return name === undefined
+    ? controls.locator('button[draggable="true"]')
+    : controls.getByRole("button", { name, exact: true });
 }
 
 /** The card of a margin thread the reader opened: in the Thread dialog on the phone layout, in

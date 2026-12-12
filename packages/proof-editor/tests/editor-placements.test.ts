@@ -1,51 +1,92 @@
 import { expect, mock, test } from "bun:test";
 import { Schema } from "@milkdown/kit/prose/model";
 import { EditorState } from "@milkdown/kit/prose/state";
-import { createPlacementReader } from "../src/editor-placements";
+import { createPlacementReader, type EditorPlacements } from "../src/editor-placements";
 import { OUTLINE_HIDDEN_ATTR } from "../src/fold-anchor";
 import { withDomWindow } from "./dom-window";
 
 const schema = new Schema({
   nodes: {
-    doc: { content: "paragraph+" },
+    doc: { content: "(paragraph | decision)+" },
     paragraph: { attrs: { blockId: { default: null } }, content: "text*" },
+    decision: { attrs: { blockId: { default: null } }, content: "paragraph+" },
     text: {},
   },
   marks: { proofComment: { attrs: { id: {} } }, dispatchAsk: { attrs: { id: {} } } },
 });
 
 /** Lays out `blocks` paragraphs of 20 px each from the root's top. `minHeight` holds the root at
- *  least that tall, as the editor's 24rem minimum height does; `rounded` rounds every box value
- *  as Chromium's single-precision read of a box scaled by 0.8 does. */
+ *  least that tall, as the editor's 24rem minimum height does. `rounded` rounds every box value
+ *  as Chromium does at a zoom of 1.25: to the 1/64 px unit it lays the zoomed page out in, then
+ *  back to CSS px in single precision; `grid` rounds it to the nearest 1/`grid` px instead. The
+ *  last block holds a comment, `below`; each block `asks` names holds an ask, `a<index>`; and
+ *  each block `decisions` names is a decision whose option, `o<index>`, holds an ask, `ao<index>`,
+ *  and has no box, as a decision's option list has while the caret is outside it. */
 function fixture(
   window: Window,
   blocks: number,
-  { minHeight = 0, rounded = false }: { minHeight?: number; rounded?: boolean } = {}
+  {
+    minHeight = 0,
+    rounded = false,
+    grid = 0,
+    asks = [],
+    decisions = [],
+  }: {
+    minHeight?: number;
+    rounded?: boolean;
+    grid?: number;
+    asks?: readonly number[];
+    decisions?: readonly number[];
+  } = {}
 ) {
   const noted = schema.marks.proofComment.create({ id: "below" });
-  const paragraph = (index: number) =>
-    schema.node(
+  const markOf = (index: number) =>
+    index === blocks - 1
+      ? noted
+      : asks.includes(index)
+        ? schema.marks.dispatchAsk.create({ id: `a${index}` })
+        : undefined;
+  const paragraph = (index: number) => {
+    const mark = markOf(index);
+    return schema.node(
       "paragraph",
       { blockId: `b${index}` },
-      schema.text("Words", index === blocks - 1 ? [noted] : [])
+      schema.text("Words", mark ? [mark] : [])
     );
+  };
   let state = EditorState.create({
     doc: schema.node(
       "doc",
       null,
-      Array.from({ length: blocks }, (_, i) => paragraph(i))
+      Array.from({ length: blocks }, (_, i) =>
+        decisions.includes(i)
+          ? schema.node(
+              "decision",
+              { blockId: `b${i}` },
+              schema.node(
+                "paragraph",
+                { blockId: `o${i}` },
+                schema.text("Option", [schema.marks.dispatchAsk.create({ id: `ao${i}` })])
+              )
+            )
+          : paragraph(i)
+      )
     ),
   });
   const root = window.document.createElement("div");
   const markRoot = window.document.createElement("div");
   markRoot.append(root);
   let width = 240;
+  let scrolled = 0;
+  // Layout is keyed by block ID, so each inserted block takes an ID no other block has.
+  let inserted = blocks;
   let reads = 0;
   let visits = 0;
   let indexVisits = 0;
   const heights = Array<number>(blocks).fill(20);
   const margins = Array<number>(blocks).fill(0);
   const tops = new Map<string, { top: number; height: number }>();
+  const markOffsets = new Map<string, number>();
   let totalHeight = 0;
   function layout() {
     totalHeight = 0;
@@ -56,12 +97,17 @@ function fixture(
       totalHeight += height;
     });
   }
-  const box = (value: number) => (rounded ? Math.fround(value * 0.8) / 0.8 : value);
+  const box = (value: number) =>
+    grid
+      ? Math.round(value * grid) / grid
+      : rounded
+        ? Math.fround(Math.round(value * 1.25 * 64) / 64 / 1.25)
+        : value;
   function rect(top: number, height: number) {
     return {
-      top: box(top),
+      top: box(top - scrolled),
       height: box(height),
-      bottom: box(top + height),
+      bottom: box(top - scrolled + height),
       width: box(width),
     } as DOMRect;
   }
@@ -73,7 +119,8 @@ function fixture(
     reads++;
     return rect(0, Math.max(totalHeight, minHeight));
   };
-  function createBlock(id: string) {
+  function createBlock(index: number) {
+    const id = `b${index}`;
     const block = window.document.createElement("p");
     block.dataset.blockId = id;
     block.getBoundingClientRect = () => {
@@ -82,18 +129,34 @@ function fixture(
       if (!placement) throw new Error(`no layout for ${id}`);
       return rect(placement.top, placement.height);
     };
-    if (id === `b${blocks - 1}`) {
+    const markId = markOf(index)?.attrs.id;
+    if (markId !== undefined) {
       const mark = window.document.createElement("span");
-      mark.dataset.id = "below";
+      mark.dataset.id = markId;
       mark.getBoundingClientRect = () => {
         reads++;
-        return rect((tops.get(id)?.top ?? 0) + 3, 10);
+        return rect((tops.get(id)?.top ?? 0) + (markOffsets.get(markId) ?? 3), 10);
       };
       block.append(mark);
     }
+    if (decisions.includes(index)) {
+      const option = window.document.createElement("li");
+      option.dataset.blockId = `o${index}`;
+      const ask = window.document.createElement("span");
+      ask.dataset.id = `ao${index}`;
+      option.append(ask);
+      for (const hidden of [option, ask]) {
+        hidden.getBoundingClientRect = () => {
+          reads++;
+          return { top: 0, bottom: 0, height: 0, width: 0 } as DOMRect;
+        };
+        hidden.getClientRects = () => [] as unknown as DOMRectList;
+      }
+      block.append(option);
+    }
     return block;
   }
-  const elements = Array.from({ length: blocks }, (_, index) => createBlock(`b${index}`));
+  const elements = Array.from({ length: blocks }, (_, index) => createBlock(index));
   root.append(...elements);
   layout();
   const view = {
@@ -131,13 +194,14 @@ function fixture(
       reader.note(tr);
     },
     insertBlock(index: number, remote = false) {
+      const id = inserted++;
       const pos = state.doc.resolve(0).posAtIndex(index);
-      const insert = state.tr.insert(pos, paragraph(blocks));
+      const insert = state.tr.insert(pos, paragraph(id));
       const tr = remote
         ? state.tr.replaceWith(0, state.doc.content.size, insert.doc.content)
         : insert;
       state = state.apply(tr);
-      const block = createBlock(`b${blocks}`);
+      const block = createBlock(id);
       const next = root.children.item(index);
       if (next) next.before(block);
       else root.append(block);
@@ -189,6 +253,38 @@ function fixture(
       });
       layout();
     },
+    /** Grows block `index` by `px`, which may be a fraction of a pixel or below zero, with no
+     *  transaction, as a picture, a diagram or a decision's option list does once it draws. */
+    grow(index: number, px: number) {
+      heights[index] += px;
+      layout();
+    },
+    /** A transaction on block `index` alone, its markup set to what it was, with a top margin of
+     *  `margin` in the same frame, as a paragraph turned into a heading has. */
+    retype(index: number, margin: number) {
+      const pos = state.doc.resolve(0).posAtIndex(index);
+      const tr = state.tr.setNodeMarkup(pos, undefined, state.doc.child(index).attrs);
+      state = state.apply(tr);
+      margins[index] = margin;
+      layout();
+      reader.note(tr);
+    },
+    /** Moves mark `id` by `px` inside its block, with no transaction and no block's box resized,
+     *  as a font face that arrives moves a mark's inline box or the line it stands on. */
+    moveMark(id: string, px: number) {
+      markOffsets.set(id, (markOffsets.get(id) ?? 3) + px);
+    },
+    /** Scrolls the page by `px`: every box moves up by it, the root's and the mark root's with
+     *  the blocks', and a box of nothing stays at zero. */
+    scroll(px: number) {
+      scrolled += px;
+    },
+    blocks: () => state.doc.childCount,
+    block: (index: number) => ({
+      height: heights[index],
+      margin: margins[index],
+      hidden: root.children.item(index)?.hasAttribute(OUTLINE_HIDDEN_ATTR) ?? false,
+    }),
   };
 }
 type Fixture = ReturnType<typeof fixture>;
@@ -323,9 +419,8 @@ test.each([
   }
 );
 
-// Box reads round: Chromium reads a box scaled by 0.8 in single precision (`rounded`), and the
-// first block's 3 px margin puts the boxes where that read rounds them, so the shift of the last
-// block's top and that of its bottom part by a fraction of a pixel.
+// Box reads round: Chromium lays a box out at a zoom of 1.25 in 1/64 px units and reads it back
+// in single precision (`rounded`).
 test("an edit that wraps a line, every box read rounded, moves the block below without reading every block, each top within half a pixel of a fresh read's", async () => {
   await withDomWindow((window) => {
     const document = fixture(window as unknown as Window, 8, { rounded: true });
@@ -359,6 +454,43 @@ test("a fold closed in a document shorter than the editor's minimum height place
     expect([...placements.blocks]).toEqual([...fresh.blocks]);
     expect([...placements.marks]).toEqual([...fresh.marks]);
     expect(placements.readEveryBlock).toBe(true);
+  });
+});
+
+// A font face that arrives can move a mark's inline box, or the line it stands on, and leave every
+// block's box as it was: no transaction says that anything moved, and the last block's bottom
+// stays where the last read found it.
+test("a mark that moves inside a block whose box keeps its size places as a fresh read does", async () => {
+  await withDomWindow((window) => {
+    const document = fixture(window as unknown as Window, 8, { minHeight: 384, asks: [3] });
+    document.read();
+    document.moveMark("a3", 6);
+    const placements = document.read();
+    const fresh = document.readAfresh();
+    expect([...placements.blocks]).toEqual([...fresh.blocks]);
+    expect([...placements.marks]).toEqual([...fresh.marks]);
+  });
+});
+
+// A decision hides its option list while the caret is outside it, and a hidden element has no box:
+// its box reads as zeros, so its top against the root is the root's own top negated, which a
+// scroll changes. A block or a mark with no box stands where its nearest ancestor with a box does,
+// inside its top-level block, as a fold's hidden blocks stand at the fold.
+test("a nested block and its mark with no box, such as a decision's hidden option, stand at their top-level block's top after a scroll and an edit elsewhere, as a fresh read places them", async () => {
+  await withDomWindow((window) => {
+    const document = fixture(window as unknown as Window, 8, { decisions: [2] });
+    const first = document.read();
+    document.scroll(100);
+    document.insertText(5);
+    const placements = document.read();
+    const fresh = document.readAfresh();
+    expect([...placements.blocks]).toEqual([...fresh.blocks]);
+    expect([...placements.marks]).toEqual([...fresh.marks]);
+    for (const read of [first, placements, fresh]) {
+      expect(read.blocks.get("b2")?.top).toBe(40);
+      expect(read.blocks.get("o2")?.top).toBe(40);
+      expect(read.marks.get("ao2")?.top).toBe(40);
+    }
   });
 });
 
@@ -490,3 +622,163 @@ test("a block or a mark inside a fold takes its hidden block's top, reading that
     expect(hiddenBox).toHaveBeenCalledTimes(1);
   });
 });
+
+/** mulberry32: numbers in [0, 1), the same sequence for the same seed. */
+function seeded(seed: number) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), state | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 2 ** 32;
+  };
+}
+
+/** A top within half a pixel of a fresh read's is the same place, as the reader's own
+ *  `samePlace` has it, because box reads round. */
+function firstDifference(read: EditorPlacements, fresh: EditorPlacements) {
+  for (const kind of ["blocks", "marks"] as const) {
+    for (const id of new Set([...read[kind].keys(), ...fresh[kind].keys()])) {
+      const got = read[kind].get(id);
+      const want = fresh[kind].get(id);
+      if (
+        got === undefined ||
+        want === undefined ||
+        got.pos !== want.pos ||
+        Math.abs(got.top - want.top) > 0.5
+      ) {
+        return `${kind} ${id}: read ${JSON.stringify(got)}, fresh read ${JSON.stringify(want)}`;
+      }
+    }
+  }
+  return undefined;
+}
+
+// Six blocks of at most 48 px below a margin of at most 12 px stay shorter than the 384 px
+// minimum height, so a short document's root keeps its box and only its last block's bottom
+// shows that a block moved.
+const documents = {
+  short: { blocks: 4, fewest: 1, most: 6, asks: [0, 2] },
+  long: { blocks: 40, fewest: 30, most: 50, asks: [0, 7, 14, 21, 28, 35] },
+} as const;
+type Shape = (typeof documents)[keyof typeof documents];
+const roundings = {
+  "not rounded": {},
+  "rounded as Chromium at a zoom of 1.25": { rounded: true },
+  "rounded to a 1/4 px grid": { grid: 4 },
+  "rounded to a 1/64 px grid": { grid: 64 },
+} as const;
+const shortest = 4;
+const tallest = 48;
+const growths = [-20, -12, -1.5, -0.4, 0.25, 0.4, 0.6, 1.5, 12, 20];
+const lineGrowths = [0.4, 1.5, 19.2, 20];
+const headingMargins = [0, 6, 9.6, 12];
+
+/** Returns each change it made, named as the fixture's call, for a failure to list. */
+function drawFrame(document: Fixture, random: () => number, shape: Shape): string[] {
+  const below = (count: number) => Math.floor(random() * count);
+  const draw = (values: readonly number[]) => values[below(values.length)];
+  // A block a fold hides is a box of no height whatever it holds (`outliner.css`), and the caret
+  // cannot stand in it, so only a shown block grows, takes the reader's typing or a new margin.
+  const someShown = () => {
+    const shown: number[] = [];
+    for (let index = 0; index < document.blocks(); index++) {
+      if (!document.block(index).hidden) shown.push(index);
+    }
+    return shown.length === 0 ? undefined : shown[below(shown.length)];
+  };
+  const steps: string[] = [];
+  const grow = (index: number, px: number) => {
+    document.grow(index, px);
+    steps.push(`grow(${index}, ${px})`);
+  };
+  const count = document.blocks();
+  if (random() < 0.6) {
+    const kind = below(5);
+    if (kind === 0 || kind === 1) {
+      const remote = kind === 1;
+      const index = remote ? below(count) : someShown();
+      if (index !== undefined) {
+        document.insertText(index, remote);
+        steps.push(`insertText(${index}${remote ? ", remote" : ""})`);
+        const px = draw(lineGrowths);
+        const { height, hidden } = document.block(index);
+        if (random() < 0.5 && !hidden && height + px <= tallest) grow(index, px);
+      }
+    } else if (kind === 2 && count < shape.most) {
+      const index = random() < 0.25 ? count : below(count + 1);
+      const remote = random() < 0.5;
+      document.insertBlock(index, remote);
+      steps.push(`insertBlock(${index}${remote ? ", remote" : ""})`);
+    } else if (kind === 3 && count > shape.fewest) {
+      const index = random() < 0.25 ? count - 1 : below(count);
+      document.deleteBlock(index);
+      steps.push(`deleteBlock(${index})`);
+    } else if (kind === 4) {
+      const index = someShown();
+      if (index !== undefined) {
+        const { margin } = document.block(index);
+        const next = draw(headingMargins.filter((other) => other !== margin));
+        document.retype(index, next);
+        steps.push(`retype(${index}, ${next})`);
+      }
+    }
+  }
+  for (let change = below(4); change > 0; change--) {
+    const kind = below(4);
+    if (kind < 2) {
+      const index = someShown();
+      if (index !== undefined) {
+        const { height } = document.block(index);
+        const px = draw(growths);
+        grow(index, height + px < shortest || height + px > tallest ? -px : px);
+      }
+    } else if (kind === 2 && document.blocks() > 1) {
+      const from = 1 + below(document.blocks() - 1);
+      const to = from + 1 + below(document.blocks() - from);
+      document.fold(from, to);
+      steps.push(`fold(${from}, ${to})`);
+    } else if (kind === 3) {
+      document.unfold();
+      steps.push("unfold()");
+    }
+  }
+  return steps;
+}
+
+// An animation frame applies at most one transaction and any changes of layout that no
+// transaction made, a fold or a picture that finishes drawing, then reads once. Two such moves in
+// one frame can cancel at the last block's bottom, and moves under half a pixel pass each read's
+// tolerance and add up over frames.
+test.each(
+  Array.from({ length: 20 }, (_, index) => index + 1).flatMap((seed) =>
+    (Object.keys(documents) as (keyof typeof documents)[]).flatMap((length) =>
+      (Object.keys(roundings) as (keyof typeof roundings)[]).map(
+        (rounding) => [seed, length, rounding] as const
+      )
+    )
+  )
+)(
+  "a seeded sequence of frames places every block and mark as a fresh read does (seed %i, %s document, box reads %s)",
+  async (seed, length, rounding) => {
+    await withDomWindow((window) => {
+      const shape = documents[length];
+      const document = fixture(window as unknown as Window, shape.blocks, {
+        minHeight: 384,
+        asks: shape.asks,
+        ...roundings[rounding],
+      });
+      const random = seeded(seed);
+      const steps: string[] = [];
+      for (let frame = 0; frame < 40; frame++) {
+        const changes = drawFrame(document, random, shape);
+        steps.push(`frame ${frame}: ${changes.join(", ") || "no change"}`);
+        const difference = firstDifference(document.read(), document.readAfresh());
+        expect(
+          difference,
+          `seed ${seed}, frame ${frame}: ${difference}\n${steps.join("\n")}`
+        ).toBeUndefined();
+      }
+    });
+  }
+);
