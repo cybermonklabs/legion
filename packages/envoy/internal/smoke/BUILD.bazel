@@ -5,6 +5,7 @@ go_test(
     name = "smoke_test",
     srcs = [
         "listener_test.go",
+        "parallel_rule_test.go",
         "rdsbundle_test.go",
         "subject_not_deployed_test.go",
     ],
@@ -27,6 +28,7 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/testparallel",
         "@com_github_docker_docker//api/types/container",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
