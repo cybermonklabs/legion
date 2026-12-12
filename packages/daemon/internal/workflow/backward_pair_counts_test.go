@@ -190,7 +190,7 @@ func TestEveryBackwardMoveIsCountedByItsPair(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	// The cap is set above every round this proof opens: what it posts is another test's subject
-	// (TestTheArchitectIsToldOncePerCapValue), and a cap reached here would say nothing about the
+	// (TestArchitectNoticesFollowCountedRounds), and a cap reached here would say nothing about the
 	// counts.
 	engine := workBackEngine(50)
 	seedWorkBackIssue(t, pool, headOne)

@@ -13,9 +13,9 @@ import (
 
 // ClaudeLaunch is how a pane runs Claude Code for a role `worker_backends` puts on claude, each an
 // absolute path boot resolved: the `claude` executable (LEGION_CLAUDE_PATH, else PATH's), the
-// claude-envoy plugin's package root (LEGION_CLAUDE_PLUGIN_DIR), whose `legion/` directory is the
-// generated Legion plugin and whose `dist/envoy-channel.js` is the MCP server every Claude pane runs,
-// and the `bun` that server runs on.
+// claude-envoy plugin's package root (LEGION_CLAUDE_PLUGIN_DIR), whose `legion/` directory holds
+// each role's generated plugins and whose `dist/envoy-channel.js` is the MCP server every Claude
+// pane runs, and the `bun` that server runs on.
 type ClaudeLaunch struct {
 	Binary, PluginDir, Bun string
 }
@@ -112,6 +112,6 @@ func (l claudeLauncher) Launch(spec runtime.SpawnSpec, host Host, promptFile str
 	if err != nil {
 		return "", nil, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	args := claudelaunch.Args{MCPConfig: mcpConfig, Session: session, Resume: resume, PromptFile: promptFile, Model: spec.Model}
+	args := claudelaunch.Args{Role: spec.Role, MCPConfig: mcpConfig, Session: session, Resume: resume, PromptFile: promptFile, Model: spec.Model}
 	return claudeInnerCommand(host.Legion, l.launch, args), claudeEnvironment(configDir), nil
 }

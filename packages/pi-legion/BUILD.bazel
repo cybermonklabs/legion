@@ -17,17 +17,15 @@ _PACK_DATA = _PACKAGE + [
     "//packages/contracts:daemon_api_fixtures",
     "//packages/envoy-client:srcs",
     "//packages/pi-shared:srcs",
+    "//scripts:bundled-dependencies.ts",
     "//scripts:daemon-contract.sh",
     "//scripts:pi-plugin-prepack.sh",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
 
-# What the skills' guard reads beside the skills: the daemon's prompts, whose skill:// links it
-# resolves, and the two Legion guides whose sentences it holds.
+# What the skills' guard reads beside the skills: the daemon's prompts, whose skill:// links it resolves.
 _GUARD_DATA = [
-    "//docs/site:src/content/docs/legion/concepts.md",
-    "//docs/site:src/content/docs/legion/troubleshooting.md",
     "//packages/daemon/internal/prompts:markdown",
     "//packages/pi-shared:test_support",
 ]
@@ -50,11 +48,12 @@ _COMPILED = [
 # The Go the suite runs with the host go, declared by the
 # go_srcs of the packages that own it: rebuild.test.ts's `go build` of the daemon's legion
 # (//packages/daemon:legion_go_srcs); scripts/skill-scenarios/daemon-pane.ts's `go run -overlay`
-# of daemon-pane.go in packages/daemon (//packages/daemon:daemon_pane_go_srcs); label-texts.sh's
-# `go test -c` of internal/workflow, internal/daemon and internal/api (their test_go_srcs);
-# rig.sh's builds of the listener, the connections reader, loopbackhost, through
-# packages/envoy/scripts/lib/nats-host.sh, and, through packages/dispatch/e2e/run-server.sh, the
-# Dispatch server; dispatch-blocks.ts's `go build -overlay` of its parser in packages/envoy
+# of daemon-pane.go and `go test -c -overlay` of daemon-pane_test.go in packages/daemon;
+# label-texts.sh's `go test -c` of internal/workflow, internal/daemon and internal/api
+# (their test_go_srcs); rig.sh's builds of the listener, the connections reader and loopbackhost
+# through packages/envoy/scripts/lib/nats-host.sh, and of the Dispatch server through
+# packages/dispatch/e2e/run-server.sh, also built by controller-start-omp.test.ts's real
+# open-records cases; dispatch-blocks.ts's `go build -overlay` of its parser in packages/envoy
 # (//packages/envoy:pi_legion_go_srcs).
 _SUITE_GO = [
     "//packages/daemon:daemon_pane_go_srcs",
@@ -105,7 +104,8 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
 
 # The test script's first command (`bun run test:main`: every test file but
 # scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
-# test-timings.json; timeouts and preloads from bunfig.toml).
+# test-timings.json; timeouts and preloads from bunfig.toml). The same run refreshes the copy's
+# timings, which the runner keeps as an undeclared output for updating the committed entries.
 # scripts/skill-scenarios/controller-p0.test.ts reads both Dispatch OpenAPI documents
 # (packages/contracts/schemas/dispatch-openapi*.json), which the install's postinstall assembles
 # from the committed entries, so the copy assembles them after its commit (GEN_API; git ignores
@@ -118,8 +118,10 @@ bun_test(
         exclude = ["scripts/skill-scenarios/score.test.ts"],
     ),
     before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+    bun_args = ["--update-timings"],
     data = _LANE_DATA,
     git_index = True,
+    output_files = ["test-timings.json"],
     script = "test:main",
     tags = [
         "cpu:4",
@@ -211,6 +213,19 @@ filegroup(
     visibility = ["//packages/claude-envoy:__pkg__"],
 )
 
+# The manifests and packaged agent trees community-packages.test.ts reads, besides its sources.
+filegroup(
+    name = "reads_pi_shared_community",
+    srcs = ["package.json"] + glob(
+        [
+            "agents/**",
+            "profiles/*/agents/**",
+        ],
+        allow_empty = True,
+    ),
+    visibility = ["//packages/pi-shared:__pkg__"],
+)
+
 # //:bun_install_inputs holds the manifest of every workspace package.
 exports_files(
     ["package.json"],
@@ -272,4 +287,10 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
     ],
+)
+
+# The guides' layout target reads this package's architecture.
+exports_files(
+    ["ARCHITECTURE.md"],
+    visibility = ["//:__pkg__"],
 )
