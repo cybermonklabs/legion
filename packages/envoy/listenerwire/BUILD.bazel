@@ -6,7 +6,9 @@ go_library(
     srcs = [
         "envelope_generated.go",
         "expects_reply.go",
+        "listener_names.go",
         "listenerwire.go",
+        "match.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
@@ -22,7 +24,10 @@ go_test(
         "fixtures_test.go",
         "health_test.go",
         "legion_handoff_test.go",
+        "listener_names_test.go",
+        "match_test.go",
         "outage_test.go",
+        "release_records_test.go",
     ],
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
@@ -36,6 +41,8 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/releaserecordtest",
         "//packages/envoy/internal/wirecheck",
         "//packages/envoy/testcheckout",
     ],

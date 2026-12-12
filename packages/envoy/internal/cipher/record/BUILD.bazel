@@ -13,10 +13,10 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/githubname",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/proof",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/projectkeys",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
     ],

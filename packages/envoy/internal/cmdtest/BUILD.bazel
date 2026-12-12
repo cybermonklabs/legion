@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "cmdtest.go",
         "constexpr.go",
+        "fullpipe_unix.go",
         "sweep_other.go",
         "sweep_unix.go",
     ],
@@ -69,6 +70,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/internal/fixtureenv",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenfd",
         "//packages/envoy/testparallel",

@@ -1335,6 +1335,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest$
             - github.com/sjawhar/envoy/internal/contracts$
             - github.com/sjawhar/envoy/internal/clock$
+            - github.com/sjawhar/envoy/internal/projectkeys$
             - github.com/sjawhar/envoy/internal/weborigin$
         dispatch-module-order-live:
           list-mode: lax
@@ -2529,17 +2530,13 @@ linters:
       - path: ^internal/dispatch/mergewindow/mergewindowtest/harness\.go$ # cistore: dispatch://INFRA-7179
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(cistore)'
-      # dispatch://INFRA-7347 sends role intents through Envoy's role send and moves the
-      # subscriber route onto the filtered queries.
+      # dispatch://INFRA-7347 sends role intents through Envoy's role send.
       - path: ^cmd/dispatch/boot_config\.go$ # roles: dispatch://INFRA-7347
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(roles)'
       - path: ^cmd/dispatch/startup_outbox\.go$ # roles: dispatch://INFRA-7347
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(roles)'
-      - path: ^internal/dispatch/api/subscribers\.go$ # routing: dispatch://INFRA-7347
-        linters: [depguard]
-        text: ^import 'github\.com/sjawhar/envoy/internal/(routing)'
       - path: ^internal/dispatch/outbox/role\.go$ # roles, session and bus: dispatch://INFRA-7347
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus|roles|session)'

@@ -243,7 +243,6 @@ packages/envoy:
       - internal/roles                          # 5 s
       - internal/legionagents                   # 4 s
       - internal/legionclaim
-      - internal/bus/kvrecords                  # 4 s
       - internal/googleidentity                 # 3 s
       - internal/webhook                        # 3 s
       - cmd/natsprobe                           # 2 s
@@ -301,7 +300,6 @@ packages/envoy:
       - internal/fold
       - internal/goroutinetest
       - internal/principal
-      - internal/routing
       - migrationid
       - ciphertest
       - cmd/mcp
@@ -337,6 +335,9 @@ packages/envoy:
       - internal/alonetest
       - internal/clock
       - internal/clock/clocktest
+      - internal/projectkeys
+      - internal/releaserecordtest
+      - internal/serviceboot
       - internal/shapetest
       - internal/sockettest
       - testparallel

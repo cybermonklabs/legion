@@ -18,7 +18,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 ## Components
 
-- `cmd/listener` with `internal/{webhook,bus,store,session,kvwatch,routing}`:
+- `cmd/listener` with `internal/{webhook,bus,store,session,kvwatch}`:
   the per-machine listener, its webhooks, its `/v1` API and each session's delivery; `deploy/README.md` has its settings and operations.
 
 - `cmd/dispatch` with `internal/dispatch`: the Dispatch server, on Postgres with pgvector; `cmd/dispatch/README.md` and `cmd/dispatch/AGENTS.md` describe it.
@@ -32,7 +32,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   `internal/cipher/proxy` inserts the real credential only into requests its rules allow.
 
 - `internal/contracts`: envelopes and NATS subject names, whose topics and payloads for subscribers are in `docs/site/src/content/docs/dispatch/envoy.md` at the repository root;
-  `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
+  `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses, the listener's durable and queue names, and `Match`, the reference subject matcher that every other matcher of NATS subjects is held to.
 
 - `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
   Dispatch's `internal/dispatch/cireconcile` records commit statuses from GitHub; the listener drops GitHub's `status` event, which names no pull request.
@@ -97,7 +97,9 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 ## Dependency rules
 
-- The envelope, the shared constants, the Dispatch tool specs and the typed-block schema come from `packages/contracts`: `packages/contracts/scripts/gen-go.ts` writes the `*generated.go` files of `listenerwire`, `internal/contracts` and `internal/dispatch/pmdoc`.
+- The envelope, the shared constants, the Dispatch tool specs and the typed-block schema come from `packages/contracts`: `packages/contracts/scripts/gen-go.ts` writes the `*generated.go` files of `listenerwire`, `internal/contracts`, `internal/projectkeys` and `internal/dispatch/pmdoc`.
+
+- `internal/serviceboot` (a program's stop and signal contexts) and `internal/projectkeys` (the project-key pattern, its refusal sentence and the bound of 16 keys) are shared leaves that import only the standard library; each product calls them rather than keeping a copy.
 
 - A topic is compared only through `contracts.TopicForms`, never as one string: issue, agent and role subjects have an old and a project form.
 

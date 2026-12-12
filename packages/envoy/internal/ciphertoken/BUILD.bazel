@@ -21,6 +21,7 @@ go_library(
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/projectkeys",
         "//packages/envoy/internal/ratelimit",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/redirects",

@@ -8,8 +8,8 @@ go_library(
     deps = [
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/fold",
+        "//packages/envoy/internal/projectkeys",
         "//packages/envoy/listenfd",
     ],
 )

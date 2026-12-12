@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  An edge listener now takes a session's own agent subject in the new form under no project
+  (`notifications.agent._.<session>`, `contracts.AgentSubject(contracts.NoProject, session)`): a
+  registration follows it, and the relay and the relay socket hand its messages to the session,
+  whatever projects its token lists (`ownAgentSubject`, `ownFrameAgentSubject`). Before, the edge
+  refused the registration `403 topic_not_in_project` and withheld each such message under
+  `reason="project_not_held"`. A role mark on a frame whose topic is an agent subject under no
+  project counts as one under a project of the token's (`roleMarkOnAgentSubject`). Another
+  session's agent subject under no project is still refused and withheld.
+time: 2026-12-12T18:00:03Z
+custom:
+    Issue: INFRA-8590-edge-no-project

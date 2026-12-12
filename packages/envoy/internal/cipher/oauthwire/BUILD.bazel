@@ -18,5 +18,8 @@ go_test(
         "projects_test.go",
         "valid_for_test.go",
     ],
-    deps = [":oauthwire"],
+    deps = [
+        ":oauthwire",
+        "//packages/envoy/internal/projectkeys",
+    ],
 )

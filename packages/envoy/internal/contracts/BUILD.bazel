@@ -84,6 +84,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/projectkeys",
         "//packages/envoy/listenerwire",
     ],
 )

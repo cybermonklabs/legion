@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `envoy-infra` and `dispatch-seed` end at once on a second SIGINT or SIGTERM. The first signal
+  still cancels the command's work, so a write in flight ends as before and is reported; a second
+  signal, also one that arrives before the first is handled, now ends the process by the signal's
+  default action instead of being ignored.
+time: 2026-12-12T18:00:01Z
+custom:
+    Issue: INFRA-8590-second-signal

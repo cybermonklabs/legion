@@ -116,6 +116,7 @@ go_library(
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/oauthrefusal",
+        "//packages/envoy/internal/projectkeys",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsconn",
@@ -147,6 +148,7 @@ go_test(
     srcs = [
         "accept_test.go",
         "api_test.go",
+        "backlog_test.go",
         "cgroup_test.go",
         "cgrouptables_test.go",
         "cloudsqlcpu_test.go",
