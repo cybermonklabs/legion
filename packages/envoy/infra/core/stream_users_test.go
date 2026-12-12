@@ -186,6 +186,8 @@ type recordedSet struct {
 
 // The entries the sets gained after the record was written, around which sinceRecord adds them.
 const (
+	accountInfo       = "$JS.API.INFO"
+	streamNames       = "$JS.API.STREAM.NAMES"
 	interestPurge     = "$JS.API.STREAM.PURGE.KV_envoy_interests"
 	knownSessionPurge = "$JS.API.STREAM.PURGE.KV_envoy_known_sessions"
 	deliveryJobsAck   = "$JS.ACK.ENVOY_NOTIFICATIONS.delivery-jobs.>"
@@ -193,16 +195,21 @@ const (
 
 // sinceRecord is a publish list of the record with what its set gained after the record was
 // written, as natsgrant's TestEachGrantMatchesTheSetItReplaces adds it, so the list is still compared
-// element for element: every set built on natsgrant's listener grant gained the listener state and
-// last-seen buckets' subjects (natsgrant.ListenerState, natsgrant.LastSeen) just before the interest
-// bucket's purge and the known-session bucket's purge just after it, the listener's two sets
-// (selection) end with the session consumers' selection bucket's leader read and key writes, which
-// main added after them (selectionBucketPublish, spelled out, so a narrowing of
-// natsgrant.KVRecordStore fails here), and Dispatch's publish set (dispatch) gained the Legion state
-// intake's durable, legion-state-events, after delivery-jobs' acknowledgement, then dispatch.rooms.>
-// at its end.
+// element for element: every set built on natsgrant's listener grant gained JetStream's stream
+// names right after the account info, which the record must hold and must not hold the names
+// already, the listener state and last-seen buckets' subjects (natsgrant.ListenerState,
+// natsgrant.LastSeen) just before the interest bucket's purge and the known-session bucket's purge
+// just after it, the listener's two sets (selection) end with the session consumers' selection
+// bucket's leader read and key writes, which main added after them (selectionBucketPublish, spelled
+// out, so a narrowing of natsgrant.KVRecordStore fails here), and Dispatch's publish set (dispatch)
+// gained the Legion state intake's durable, legion-state-events, after delivery-jobs'
+// acknowledgement, then dispatch.rooms.> at its end.
 func sinceRecord(t *testing.T, recorded []string, machineID string, selection, dispatch bool) []string {
 	t.Helper()
+	infoAt := slices.Index(recorded, accountInfo)
+	require.NotEqual(t, -1, infoAt, "the record's set holds no %s to add %s after", accountInfo, streamNames)
+	require.NotContains(t, recorded, streamNames, "the record's set already holds %s", streamNames)
+	recorded = slices.Insert(slices.Clone(recorded), infoAt+1, streamNames)
 	at := slices.Index(recorded, interestPurge)
 	require.NotEqual(t, -1, at, "the record's set holds no %s", interestPurge)
 	publish := slices.Concat(recorded[:at], natsgrant.ListenerState(machineID), natsgrant.LastSeen(),
