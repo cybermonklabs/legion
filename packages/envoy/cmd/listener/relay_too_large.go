@@ -235,11 +235,7 @@ func (m tooLargeMessage) notice(carried noticeTexts) (relayNoticeForm, error) {
 		IssuedAt:       m.issuedAt,
 		PayloadSummary: fmt.Sprintf("a message too large to deliver: %s on %s, %d bytes", named, noticeField(payload.OriginalTopic), payload.Size),
 		Payload:        string(encoded),
-		TraceID:        cmp.Or(carried.traceID, m.noticeID),
 		Role:           carried.role,
-	}
-	if err := notice.Validate(); err != nil {
-		return relayNoticeForm{payload: payload}, fmt.Errorf("validate the too-large notice: %w", err)
 	}
 	data, err := json.Marshal(notice)
 	if err != nil {
