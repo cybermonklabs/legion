@@ -5,11 +5,12 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	envoyaws "github.com/sjawhar/envoy/infra/aws"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 )
 
 // imageByDigest is an image reference pinned by digest, as aws:Dispatch's own image must be.
-const imageByDigest = `^[^\s@]+@sha256:[0-9a-f]{64}$`
+var imageByDigest = envoyaws.DispatchImageShape
 
 // taskImages maps each container of each task definition in children to its image, keyed
 // "<task>/<container>".

@@ -15,12 +15,15 @@ var alarmTopicComponents = []string{"listener", "dispatch", "broker"}
 
 // topicInputs are the inputs a row sets on each component's minimal inputs: alarmTopicEncryption,
 // alarmTopicArn, Dispatch's secretDeployers and secretAdministrators, or the listener's or broker's
-// administrators (admins), and, on Dispatch and the broker, deletionProtection false with disposable.
+// administrators (admins); on Dispatch and the broker, deletionProtection false (unprotected) and
+// disposable; and on the broker, metadataReaders and kmsMetadataReadsSid.
 type topicInputs struct {
-	encryption string
-	topicArn   pulumi.StringInput
-	admins     []string
-	disposable bool
+	encryption              string
+	topicArn                pulumi.StringInput
+	admins                  []string
+	unprotected, disposable bool
+	readers                 []string
+	readersSid              string
 }
 
 // alarmTopicRun is one run of a component with its alarm topic: its children, the topic's and the
@@ -51,17 +54,20 @@ func runAlarmTopic(t *testing.T, component string, in topicInputs) (alarmTopicRu
 		if in.admins != nil {
 			args.SecretDeployers, args.SecretAdministrators = in.admins[1:], in.admins[:1]
 		}
-		if in.disposable {
-			args.DeletionProtection, args.Disposable = &off, true
+		if in.unprotected {
+			args.DeletionProtection = &off
 		}
+		args.Disposable = in.disposable
 		children, err := runDefaultDispatch(t, args)
 		return alarmTopicRun{children, "dispatch-alarms", "dispatch-alarms-key", "arn:aws:test::dispatch-alarms-key", oracleAccount, oracleRegion}, err
 	default:
 		args := minimalBrokerArgs()
 		args.AlarmTopicEncryption, args.AlarmTopicArn, args.Administrators = in.encryption, in.topicArn, in.admins
-		if in.disposable {
-			args.DeletionProtection, args.Disposable = &off, true
+		args.MetadataReaders, args.KmsMetadataReadsSid = in.readers, in.readersSid
+		if in.unprotected {
+			args.DeletionProtection = &off
 		}
+		args.Disposable = in.disposable
 		children, err := runDefaultBroker(t, args)
 		return alarmTopicRun{children, "agent-secrets-alarms", "agent-secrets-alarms-key", "arn:aws:test::agent-secrets-alarms-key",
 			oracleAccount, oracleRegion}, err
@@ -142,6 +148,29 @@ func TestAlarmTopicKeyAdministrators(t *testing.T) {
 			require.Equal(t, want, principalArns(statements["AgentSecretsAdministrators"], "ArnLike"))
 			require.Equal(t, want, principalArns(statements["DenyEveryoneElse"], "ArnNotLike"))
 			require.Len(t, statements, 3, "administrators, CloudWatch and the deny, nothing else")
+		})
+	}
+}
+
+// The broker's metadataReaders describe every key it makes, the alarm topic's among them: the key's
+// root statement admits its administrators alone, so no IAM policy can grant the read. Control:
+// build the alarm key's policy without the broker's readers.
+func TestAlarmTopicBrokerKeyAdmitsMetadataReaders(t *testing.T) {
+	readers := []string{"arn:aws:iam::000000000000:role/example-reader"}
+	for _, row := range []struct{ name, sid, want string }{
+		{"default statement id", "", "MetadataReads"},
+		{"named statement id", "ExampleReads", "ExampleReads"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			statements := keyStatements(t, madeTopic(t, "broker", topicInputs{readers: readers, readersSid: row.sid}))
+			require.Equal(t, map[string]any{
+				"Sid": row.want, "Effect": "Allow",
+				"Principal": map[string]any{"AWS": "arn:aws:iam::" + oracleAccount + ":root"},
+				"Action":    []any{"kms:DescribeKey", "kms:GetKeyPolicy", "kms:GetKeyRotationStatus", "kms:ListResourceTags"},
+				"Resource":  "*",
+				"Condition": map[string]any{"ArnLike": map[string]any{"aws:PrincipalArn": []any{readers[0]}}},
+			}, statements[row.want])
+			require.Len(t, statements, 4, "administrators, CloudWatch, the metadata reads and the deny")
 		})
 	}
 }
@@ -234,8 +263,9 @@ func callerPatterns(account, role string) []string {
 }
 
 // The key is kept as each component keeps its other keys: Dispatch's and the broker's protected
-// under deletionProtection and kept on removal unless disposable; the listener's, which has neither
-// input, protected and kept on removal.
+// under deletionProtection and kept on removal unless disposable, each input on its own; the
+// listener's, which has neither input, protected and kept on removal. Control: take protect from
+// disposable, or retain from deletionProtection.
 func TestAlarmTopicKeyIsKeptAsTheComponentsKeys(t *testing.T) {
 	for _, component := range alarmTopicComponents {
 		t.Run(component, func(t *testing.T) {
@@ -246,12 +276,23 @@ func TestAlarmTopicKeyIsKeptAsTheComponentsKeys(t *testing.T) {
 		})
 	}
 	for _, component := range []string{"dispatch", "broker"} {
-		t.Run(component+" disposable", func(t *testing.T) {
-			run := madeTopic(t, component, topicInputs{disposable: true})
-			require.False(t, run.children[run.key].RPC.GetProtect())
-			require.False(t, run.children[run.key].RPC.GetRetainOnDelete())
-			require.Equal(t, 7.0, inputsOf(t, run.children, run.key)["deletionWindowInDays"])
-		})
+		for _, row := range []struct {
+			name            string
+			in              topicInputs
+			protect, retain bool
+			window          float64
+		}{
+			{"unprotected and disposable", topicInputs{unprotected: true, disposable: true}, false, false, 7},
+			{"unprotected and kept", topicInputs{unprotected: true}, false, true, 30},
+			{"protected and disposable", topicInputs{disposable: true}, true, false, 7},
+		} {
+			t.Run(component+" "+row.name, func(t *testing.T) {
+				run := madeTopic(t, component, row.in)
+				require.Equal(t, row.protect, run.children[run.key].RPC.GetProtect())
+				require.Equal(t, row.retain, run.children[run.key].RPC.GetRetainOnDelete())
+				require.Equal(t, row.window, inputsOf(t, run.children, run.key)["deletionWindowInDays"])
+			})
+		}
 	}
 }
 

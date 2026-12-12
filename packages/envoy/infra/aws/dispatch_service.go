@@ -371,9 +371,7 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			}},
 			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},
 		}}
-		if !args.EcsExec {
-			containers[0] = append(containers[0], rendering.EcsExecOffLabel())
-		}
+		containers[0] = append(containers[0], rendering.EcsExecLabels(args.EcsExec)...)
 		if br := args.Broker; br != nil {
 			containers = append(containers, core.Object{
 				{Key: "name", Value: brokerCallerContainer},

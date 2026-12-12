@@ -299,7 +299,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 			TailnetSecretArn: tailnetSecretArn,
 			LogGroup:         logGroupName,
 			Region:           region,
-			EcsExecOff:       !args.EcsExec,
+			EcsExec:          args.EcsExec,
 		})
 	}).(pulumi.StringOutput)
 	taskArgs := fargateTask{

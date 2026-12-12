@@ -30,7 +30,7 @@ type NatsContainers struct {
 	TailnetSecretArn string // the sidecar's OAuth client secret, injected as TS_OAUTH_SECRET
 	LogGroup         string
 	Region           string
-	EcsExecOff       bool // labels the NATS container EcsExecOffLabel
+	EcsExec          bool // the service's ECS Exec setting, which EcsExecLabels labels the NATS container with
 }
 
 // NatsContainerDefinitions returns a NatsService task's container definitions, the NATS container
@@ -52,9 +52,7 @@ func NatsContainerDefinitions(c NatsContainers) string {
 			fmt.Sprintf("wget -qO- http://%s:%d/healthz || exit 1", c.Launch.monitorHost(), natsMonitorPort), 30)},
 		core.Field{Key: "logConfiguration", Value: logConfiguration(c.LogGroup, c.Region, "nats")},
 	)
-	if c.EcsExecOff {
-		nats = append(nats, EcsExecOffLabel())
-	}
+	nats = append(nats, EcsExecLabels(c.EcsExec)...)
 
 	// The sidecar serves the task's NATS client port on the tailnet. Its auth key is the OAuth
 	// client secret with the key's attributes appended, which containerboot reads from TS_AUTHKEY.

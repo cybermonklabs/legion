@@ -275,6 +275,7 @@ type dispatchSettings struct {
 	protect, scheduleBoundary, disposable  bool
 	startService                           bool
 	runningTaskAlarm                       bool
+	encryptAlarmTopic                      bool // makes its alarm topic encrypted under a key it makes
 	scheduleBoundaryDescription            string
 	taskGroupDescription                   string
 	minCapacity, maxCapacity               float64
@@ -316,7 +317,8 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 	if args.ExistingDatabaseServer != nil && args.DatabaseMasterSecretProtection != "" {
 		return dispatchSettings{}, core.InputErrorf("databaseMasterSecretProtection", "databaseMasterSecretProtection applies only to a database the component makes")
 	}
-	if err := checkAlarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil); err != nil {
+	encryptAlarmTopic, err := alarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil)
+	if err != nil {
 		return dispatchSettings{}, err
 	}
 	if !dispatchImageShape.MatchString(args.Image) {
@@ -439,6 +441,7 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 		disposable:            args.Disposable,
 		startService:          args.StartService == nil || *args.StartService,
 		runningTaskAlarm:      args.RunningTaskAlarm == nil || *args.RunningTaskAlarm,
+		encryptAlarmTopic:     encryptAlarmTopic,
 		taskGroupDescription:  cmp.Or(args.TaskSecurityGroupDescription, "The Fargate tasks of Dispatch "+args.NamePrefix+name),
 		scheduleBoundaryDescription: cmp.Or(args.BackupScheduleBoundaryDescription,
 			"The boundary of the role that starts Dispatch's nightly backup: it may run the backup task and pass its two roles, and nothing else."),

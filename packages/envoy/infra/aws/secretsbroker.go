@@ -69,8 +69,8 @@ type SecretsBrokerArgs struct {
 	// patterns; unset, the identity applying the stack. Every principal but these and the ones a key
 	// grants is refused every use and change of that key.
 	Administrators []string `pulumi:"administrators,optional"`
-	// Who may read both keys' metadata (describe, policy, rotation status, tags) and nothing else,
-	// under the statement id kmsMetadataReadsSid (unset: MetadataReads).
+	// Who may read the metadata (describe, policy, rotation status, tags) of the keys it makes and
+	// nothing else, under the statement id kmsMetadataReadsSid (unset: MetadataReads).
 	MetadataReaders     []string `pulumi:"metadataReaders,optional"`
 	KmsMetadataReadsSid string   `pulumi:"kmsMetadataReadsSid,optional"`
 	// Roles outside the component the agent secrets' key admits, as aws:PrincipalArn patterns: while
@@ -247,6 +247,7 @@ type brokerSettings struct {
 	scheduleBoundaryDescription                      string
 	storageAwsManagedKey                             bool
 	runningTaskAlarm                                 bool
+	encryptAlarmTopic                                bool // makes its alarm topic encrypted under a key it makes
 	publicURL, hostname                              string
 	rulePriority                                     int
 	maxCapacity                                      float64
@@ -281,7 +282,8 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 	if !dispatchImageShape.MatchString(args.Image) {
 		return fail("image", "image %q is not an image by digest, <repository>@sha256:<64 hex>: a tag can move under a running broker", args.Image)
 	}
-	if err := checkAlarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil); err != nil {
+	encryptAlarmTopic, err := alarmTopicEncryption(args.AlarmTopicEncryption, args.AlarmTopicArn != nil)
+	if err != nil {
 		return brokerSettings{}, err
 	}
 	switch {
@@ -470,6 +472,7 @@ func resolveSecretsBroker(name string, args *SecretsBrokerArgs) (brokerSettings,
 		scheduleBoundary:     args.ScheduleRoleBoundary == nil || *args.ScheduleRoleBoundary,
 		disposable:           args.Disposable,
 		runningTaskAlarm:     args.RunningTaskAlarm == nil || *args.RunningTaskAlarm,
+		encryptAlarmTopic:    encryptAlarmTopic,
 		retain:               args.RetainRolesOnDelete,
 		accessTag:            SecretsBrokerAccessTagArgs{Key: "AgentSecretsAccess", Value: "manage"},
 	}

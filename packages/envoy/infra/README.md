@@ -3602,8 +3602,12 @@ keys and decrypt for alarms of the same account (`aws:SourceAccount`, and `aws:S
 `arn:aws:cloudwatch:<region>:<account>:alarm:*`), and denies every other request that carries a
 principal ARN, but the administrators' and CloudWatch's own (`aws:PrincipalServiceName`), every
 use and change of the key: only an administrator can publish to the topic by hand, as a test
-`aws sns publish` does. The administrators are Dispatch's `secretAdministrators` with its
-`secretDeployers`, or the listener's or broker's `administrators`; unset, the applying identity.
+`aws sns publish` does. Only CloudWatch alarms can publish to it otherwise: another AWS service you
+wired to the made topic, such as an EventBridge rule, loses delivery once the topic is encrypted,
+so for such a topic name your own with `alarmTopicArn` or set `alarmTopicEncryption: "none"`. The
+broker's `metadataReaders` read the key's metadata as they read its other keys'. The administrators
+are Dispatch's `secretAdministrators` with its `secretDeployers`, or the listener's or broker's
+`administrators`; unset, the applying identity.
 For a stack applied or refreshed by more than one identity, name each one before the first apply;
 otherwise only the first identity can repair the key policy. Dispatch and the broker protect the
 key under `deletionProtection` and keep it on removal unless `disposable`. The listener always
@@ -4533,7 +4537,7 @@ this package can show.
 | `deletionProtection`, `disposable` | `true`, `false` | Protection of the store, both keys and their aliases, the alarm topic's key, and the backup bucket (`<namePrefix><N>-pg-backups`, with `-<account id>-<region>` when `namePrefix` is unset); `disposable` skips the store's final snapshot, lets a destroy empty the bucket, and gives the agent secrets' key and the alarm topic's key a 7-day window instead of keeping them on removal. |
 | `permissionsBoundaryArn`, `scheduleRoleBoundary`, `retainRolesOnDelete` | none, `true`, `false` | The boundary of every role but the schedule's, which takes a boundary the component makes; `retainRolesOnDelete` keeps the broker's roles on removal, so nobody re-creates one under its name and is trusted as the broker. |
 | `administrators` | the identity applying the stack | `aws:PrincipalArn` patterns holding `kms:*` on the agent secrets, backup and, when made, alarm-topic keys, and the only ones who may change the backup bucket and master secret. |
-| `metadataReaders`, `kmsMetadataReadsSid` | none, `MetadataReads` | Patterns that may describe both keys and nothing else, and that statement's id. |
+| `metadataReaders`, `kmsMetadataReadsSid` | none, `MetadataReads` | Patterns that may describe the keys it makes and nothing else, and that statement's id. |
 | `keyUserRoleArns`, `keyUserAccessTag` | none, `AgentSecretsAccess = manage` | Roles outside the component that, while their session carries the tag, may create and update agent secrets under the key through Secrets Manager. |
 | `secretPolicies` | none | Resource policies you keep on secrets you pass by ARN; the broker's task definition waits for them. |
 | `vpcId` + `subnetIds`, `peers` | own VPC; none | As `aws:Dispatch`: both or neither, and `tailnet` needs them unset. `peers` and `existingDatabase` name groups in your VPC, so each needs `vpcId` and `subnetIds`, and so `certificateArn`: on the component's own VPC no rule could reach them. |
