@@ -34,6 +34,12 @@ var passedOver = map[string]string{
 		"which gives the status GitHub reported; it gives no class or group",
 	"internal/cistore/render.go classify switch c.Status":              "a check run's status before it completes; its conclusion is classed by Conclusion.Class above it",
 	"internal/contracts/normalize.go TerminalStatusState switch state": "a commit status's state (success, failure, error), no conclusion",
+	"internal/dispatch/api/going_plan_run.go AgentListener.rowGate switch row.state": "the state of a command-bar plan row (approved, running, done, failed, waiting, skipped), " +
+		"no conclusion; a person read the site",
+	"internal/dispatch/api/going_plan_run.go AgentListener.beforeRowWrite switch needed.state": "the state of a plan row this row needs, from the same set, no conclusion; " +
+		"a person read the site",
+	"internal/dispatch/api/going_reads.go deliveryPipelineRead map map[string]any": "column names of the command bar's delivery-pipeline table, whose counts " +
+		"measures.Day computed, which classes nothing; a person read the site",
 	"internal/dispatch/delivery/ci_results.go reportingJob switch *named[0].Conclusion": "the exact word skipped, not its class: a job GitHub skipped ran no step and " +
 		"uploaded no report, where a neutral job, of the same class, ran",
 	"internal/dispatch/delivery/containment.go skippedCaller expression *job.Conclusion": "the exact word skipped, not its class: GitHub lists a call of a reusable " +
