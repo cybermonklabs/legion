@@ -194,7 +194,12 @@ func (h *hub) remakeStream(t *testing.T, stream string, change func(*nats.Stream
 // consumer is the admin's read of consumer's configuration on stream.
 func (h *hub) consumer(t *testing.T, stream, consumer string) nats.ConsumerConfig {
 	t.Helper()
-	info, err := h.admin.ConsumerInfo(stream, consumer)
+	var info *nats.ConsumerInfo
+	err := testnats.AwaitReply(t, fmt.Sprintf("read consumer %s on %s", consumer, stream), func(wait time.Duration) error {
+		var err error
+		info, err = h.admin.ConsumerInfo(stream, consumer, nats.MaxWait(wait))
+		return err
+	})
 	if err != nil {
 		t.Fatalf("read consumer %s on %s: %v", consumer, stream, err)
 	}
@@ -234,15 +239,55 @@ func (h *hub) updateConsumer(t *testing.T, stream, consumer string, change func(
 }
 
 // remakeConsumer has the admin delete consumer on stream and make it again with change, for a
-// change the server makes on no update, and waits for the remade consumer's settled copies.
+// change the server makes on no update, and waits for the remade consumer's settled copies. Each
+// of its requests waits testnats' readWait at most, and is sent again while it draws no answer
+// (testnats.AwaitReply): its read of the consumer, the delete and AddConsumer, whose read of the
+// consumer before its create (nats.go v1.55.0 jsm.go:447-471) can draw no answer from any member.
+// The consumer's leader answers the delete once it has applied the removal, and the meta leader
+// can apply it later; until then the meta leader holds the assignment and its copy still counts the
+// deleted leader as the group's, so it leaves the read unanswered, and the other members hold no
+// assignment to answer for (nats-server v2.15.1 jsConsumerInfoRequest).
+//
+// A retry's not-found answer can mean only an in-flight tombstone, before the removal is
+// committed or applied (jsClusteredConsumerDeleteRequest). On that path, read until the applied
+// consumer is absent before AwaitMetaApplied snapshots the commit index and waits for every
+// member, so AddConsumer cannot mistake the old configuration for a conflicting consumer.
 func (h *hub) remakeConsumer(t *testing.T, stream, consumer string, change func(*nats.ConsumerConfig)) {
 	t.Helper()
 	config := h.consumer(t, stream, consumer)
-	if err := h.admin.DeleteConsumer(stream, consumer); err != nil {
+	sends := 0
+	err := testnats.AwaitReply(t, fmt.Sprintf("delete consumer %s on %s", consumer, stream), func(wait time.Duration) error {
+		sends++
+		return h.admin.DeleteConsumer(stream, consumer, nats.MaxWait(wait))
+	})
+	if sends > 1 && errors.Is(err, nats.ErrConsumerNotFound) {
+		// Unlike a successful delete acknowledgement, this answer does not prove the removal
+		// committed. ConsumerInfo prefers the applied assignment over the in-flight tombstone.
+		testwait.Until(t, fmt.Sprintf("consumer %s on %s to be removed after an unanswered delete", consumer, stream), func() (string, bool) {
+			err := testnats.AwaitReply(t, fmt.Sprintf("confirm removal of consumer %s on %s", consumer, stream), func(wait time.Duration) error {
+				_, err := h.admin.ConsumerInfo(stream, consumer, nats.MaxWait(wait))
+				return err
+			})
+			if errors.Is(err, nats.ErrConsumerNotFound) {
+				return "consumer not found", true
+			}
+			if err != nil {
+				t.Fatalf("confirm removal of consumer %s on %s: %v", consumer, stream, err)
+			}
+			return "the applied consumer is still present", false
+		})
+		h.cluster.AwaitMetaApplied(t)
+	} else if err != nil {
 		t.Fatalf("delete consumer %s on %s: %v", consumer, stream, err)
 	}
 	change(&config)
-	h.addConsumer(t, stream, config)
+	err = testnats.AwaitReply(t, fmt.Sprintf("make consumer %s on %s again", consumer, stream), func(wait time.Duration) error {
+		_, err := h.admin.AddConsumer(stream, &config, nats.MaxWait(wait))
+		return err
+	})
+	if err != nil {
+		t.Fatalf("make consumer %s on %s again: %v", consumer, stream, err)
+	}
 	copies := config.Replicas
 	if copies == 0 {
 		copies = h.stream(t, stream).Replicas
@@ -804,6 +849,10 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 			if err := h.admin.DeleteStream(tasks); err != nil {
 				t.Fatalf("delete stream %s: %v", tasks, err)
 			}
+			// The stream's leader answered the delete once it applied the removal. Check's read of
+			// the stream is its own, which the test cannot send again, and only the meta leader
+			// answers it as not found, once it has applied the removal too.
+			h.cluster.AwaitMetaApplied(t)
 		}, tasks, "", "", true},
 		{"a store just made", func(*testing.T, *hub) {}, "", "", "", false},
 	}
@@ -1691,6 +1740,10 @@ func TestFreshConsumerUpdateDoesNotRecreateALostDurable(t *testing.T) {
 			if len(changes) > 0 {
 				t.Errorf("Apply returned changes %v for a vanished durable, want none", changes)
 			}
+			// The meta leader answered Apply's update from the removal it holds in flight
+			// (jsClusteredConsumerRequest), and may not have applied it yet: the consumer list below
+			// is its applied assignments, and Check's read of the durable is Check's own.
+			h.cluster.AwaitMetaApplied(t)
 			if consumers := h.consumersOn(t, topology.CIRevisionsStream); len(consumers) > 0 {
 				t.Errorf("after Apply the stream holds consumers %v, want none", consumers)
 			}

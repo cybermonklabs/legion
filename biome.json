@@ -89,6 +89,7 @@
       "!packages/envoy/internal/dispatch/api/testdata/status-change/**",
       "!packages/envoy/internal/dispatch/delivery/testdata/window_checks_previous_release.json",
       "!packages/envoy/infra/aws/testdata/oracle/**",
+      "!packages/envoy/infra/aws/testdata/legacy/**",
       "!packages/envoy/internal/explaintest/testdata/**"
     ]
   },
