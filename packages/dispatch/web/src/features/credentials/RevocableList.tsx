@@ -1,4 +1,4 @@
-import { heldPress } from "@legion/design/components/held-press";
+import { Button, Tooltip } from "@legion/design";
 import {
   TableBody,
   TableCell,
@@ -8,32 +8,76 @@ import {
   TableRow,
   TableShell,
 } from "@legion/design/components/TableShell";
-import { hoverToDangerText, textMutedOnCanvas } from "@legion/design/theme/classes";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   dangerText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textMutedOnSurface,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
+  textSecondaryOnSurface,
 } from "@legion/design/theme/shell-classes";
 import type { UseQueryResult } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { WriteBounds } from "../../api/client";
 import { QueryError } from "../../components/QueryError";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
+import { Timestamp } from "../refs/Timestamp";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
 
-/** One column of a `RevocableList`: its header, and what a row shows under it. The first column
- *  names the row. */
-export interface RevocableColumn<Row> {
-  cell: (row: Row) => ReactNode;
-  header: string;
+/** One secondary line drawn under a cell's primary words. */
+export interface RevocableDetailLine {
+  readonly line: string;
+  readonly mono?: boolean;
+  readonly tooltip?: string;
 }
 
+/** Typed data a `RevocableList` cell draws: plain text, a timestamp, a monospace identifier, or a
+ *  primary line with secondary detail lines below it. */
+export type RevocableCellData =
+  | string
+  | null
+  | { readonly kind: "timestamp"; readonly at: string }
+  | { readonly kind: "mono"; readonly line: string }
+  | {
+      readonly kind: "titled";
+      readonly details: readonly RevocableDetailLine[];
+      readonly primary: string;
+    };
+
+/** One column of a `RevocableList`: its header, and the typed data a row shows under it. The first
+ *  column names the row. */
+export interface RevocableColumn<Row> {
+  readonly cell: (row: Row) => RevocableCellData;
+  readonly header: string;
+}
+
+function renderCellData(data: RevocableCellData): ReactNode {
+  if (data === null || typeof data === "string") return data;
+  if (data.kind === "timestamp") return <Timestamp at={data.at} />;
+  if (data.kind === "mono") return <span className="font-mono type-meta">{data.line}</span>;
+  return (
+    <>
+      {data.primary}
+      {data.details.map((detail, index) => {
+        const key = `${index}:${detail.line}`;
+        const className = `block ${detail.mono ? "font-mono " : ""}type-meta font-normal ${textSecondaryOnSurface}`;
+        if (detail.tooltip === undefined) {
+          return (
+            <span className={className} key={key}>
+              {detail.line}
+            </span>
+          );
+        }
+        return (
+          <Tooltip content={detail.tooltip} key={key}>
+            <span className={className}>{detail.line}</span>
+          </Tooltip>
+        );
+      })}
+    </>
+  );
+}
 /**
  * The revocable table `GrantsSection` and `MachineLoginsSection` both render: a heading and what
  * the list holds, the list's loading, failed and listed states, one row per item with a Revoke
@@ -69,7 +113,7 @@ export function RevocableList<Row>({
   className: string;
   columns: readonly RevocableColumn<Row>[];
   confirm?: (row: Row) => string;
-  description: ReactNode;
+  description: string;
   empty: string;
   heading: string;
   headingId: string;
@@ -110,11 +154,10 @@ export function RevocableList<Row>({
 
   return (
     <section aria-labelledby={headingId} className={className}>
-      <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id={headingId}>
+      <h2 className={`type-title ${textPrimaryOnCanvas}`} id={headingId}>
         {heading}
       </h2>
-      <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>{description}</p>
-
+      <p className={`mt-1 type-body ${textSecondaryOnCanvas}`}>{description}</p>
       {query.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading {noun}…</p> : null}
       {query.isError ? (
         <div className="mt-6">
@@ -152,22 +195,23 @@ export function RevocableList<Row>({
                       tone={index === 0 ? "primary" : "secondary"}
                       weight={index === 0 ? "medium" : "normal"}
                     >
-                      {column.cell(row)}
+                      {renderCellData(column.cell(row))}
                     </TableCell>
                   ))}
                   <TableCell align="right">
                     {unrevocable?.(row) ? (
-                      <span className={`text-xs whitespace-nowrap ${textMutedOnSurface}`}>
+                      <span className={`type-meta whitespace-nowrap ${textMutedOnSurface}`}>
                         {unrevocable(row)}
                       </span>
                     ) : (
-                      <button
-                        className={`min-h-11 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap refused:cursor-not-allowed refused:opacity-50 ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText} ${hoverToDangerText}`}
-                        {...heldPress(mutation.isPending, () => press(row))}
-                        type="button"
+                      <Button
+                        className="min-h-11 type-meta whitespace-nowrap"
+                        held={mutation.isPending}
+                        onPress={() => press(row)}
+                        variant="danger"
                       >
                         Revoke
-                      </button>
+                      </Button>
                     )}
                   </TableCell>
                 </TableRow>

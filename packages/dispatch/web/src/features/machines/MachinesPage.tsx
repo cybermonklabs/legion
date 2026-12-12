@@ -34,11 +34,9 @@ export function MachinesPage(): ReactNode {
 
   return (
     <section aria-label="Machines" data-testid="machines-page">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <h1 className={`text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}>
-          Machines
-        </h1>
-        <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
+      <header className={`mb-6 border-b pb-4 ${borderDefault}`}>
+        <h1 className={`type-title tracking-tight ${textPrimaryOnCanvas}`}>Machines</h1>
+        <p className={`mt-1 flex flex-wrap items-center gap-2 type-body ${textMutedOnCanvas}`}>
           <span>Every machine a live session names, and how many of its sessions are in tmux.</span>
           <Link className={`${linkText} ${linkHoverText}`} to="/agents">
             Agents

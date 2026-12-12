@@ -1,3 +1,4 @@
+import { Row } from "@legion/design";
 import { TruncatedText } from "@legion/design/components/TruncatedText";
 import {
   inlineWarningText,
@@ -129,16 +130,16 @@ function MachineView({ host }: { host: string }): ReactNode {
 
   return (
     <section aria-label={`Machine ${host}`} data-machine={host} data-testid="machine-page">
-      <header className={`mb-5 border-b pb-4 ${borderDefault}`}>
-        <Link className={`text-sm ${linkText} ${linkHoverText}`} to="/machines">
+      <header className={`mb-6 border-b pb-4 ${borderDefault}`}>
+        <Link className={`type-body ${linkText} ${linkHoverText}`} to="/machines">
           ← Machines
         </Link>
         <h1
-          className={`mt-1 min-w-0 break-words text-[22px] font-semibold tracking-tight ${textPrimaryOnCanvas}`}
+          className={`mt-1 min-w-0 break-words type-title tracking-tight ${textPrimaryOnCanvas}`}
         >
           {host}
         </h1>
-        <p className={`mt-1 flex flex-wrap items-center gap-2 text-sm ${textMutedOnCanvas}`}>
+        <p className={`mt-1 flex flex-wrap items-center gap-2 type-body ${textMutedOnCanvas}`}>
           <span>{sessionCountSentence(model.summary)}</span>
           {agentsLink === null ? null : (
             <Link className={`${linkText} ${linkHoverText}`} to={agentsLink}>
@@ -148,30 +149,30 @@ function MachineView({ host }: { host: string }): ReactNode {
         </p>
       </header>
       {model.sharedName ? (
-        <p className={`mb-3 text-sm ${textSecondaryOnCanvas}`} data-testid="machine-shared-name">
+        <p className={`mb-3 type-body ${textSecondaryOnCanvas}`} data-testid="machine-shared-name">
           {SHARED_NAME}
         </p>
       ) : null}
       {age === undefined ? null : (
-        <p className={`mb-3 text-sm ${textMutedOnCanvas}`} data-testid="machine-drawing-age">
+        <p className={`mb-3 type-body ${textMutedOnCanvas}`} data-testid="machine-drawing-age">
           Oldest report drawn: {oldest}.
         </p>
       )}
       {age?.stale === true ? (
-        <p className={`mb-3 text-sm ${inlineWarningText}`} data-testid="machine-drawing-stale">
+        <p className={`mb-3 type-body ${inlineWarningText}`} data-testid="machine-drawing-stale">
           {DRAWING_STALE}
         </p>
       ) : null}
       {model.summary.sessions === 0 ? (
-        <p className={`text-sm ${textSecondaryOnCanvas}`} data-testid="machine-unknown">
+        <p className={`type-body ${textSecondaryOnCanvas}`} data-testid="machine-unknown">
           {NO_SESSION_REPORTS_IT}
         </p>
       ) : model.noneInTmux ? (
-        <p className={`text-sm ${textSecondaryOnCanvas}`} data-testid="machine-none-in-tmux">
+        <p className={`type-body ${textSecondaryOnCanvas}`} data-testid="machine-none-in-tmux">
           {NONE_IN_TMUX}
         </p>
       ) : (
-        <div className="space-y-5">
+        <div className="space-y-6">
           {model.servers.map((server) => (
             <ServerPart
               counts={counts}
@@ -223,13 +224,18 @@ function ServerPart({
       data-socket={server.socket}
       data-testid="machine-server"
     >
-      <h2 className={`min-w-0 break-words text-sm font-semibold ${textPrimaryOnCanvas}`}>
-        {server.socket}
-        {server.showPid ? ` · pid ${server.serverPid}` : ""}
-      </h2>
-      <p className={`mt-1 text-xs ${textMutedOnCanvas}`} data-testid="machine-windows-with-agents">
-        {WINDOWS_WITH_AGENTS}
-      </p>
+      <Row>
+        <h2 className={`min-w-0 break-words type-body font-semibold ${textPrimaryOnCanvas}`}>
+          {server.socket}
+          {server.showPid ? ` · pid ${server.serverPid}` : ""}
+        </h2>
+        <p
+          className={`mt-1 type-meta ${textMutedOnCanvas}`}
+          data-testid="machine-windows-with-agents"
+        >
+          {WINDOWS_WITH_AGENTS}
+        </p>
+      </Row>
       <ul className="mt-2 mb-3 flex flex-wrap items-center gap-2" data-testid="window-strip">
         {windows.map((entry) => {
           const current = entry.window.windowId === drawn?.window.windowId;
@@ -239,7 +245,7 @@ function ServerPart({
                   is coarse, `styles.css` makes the link an inline-flex box that `block` does
                   not override. */}
               <Link
-                className={`block max-w-full truncate rounded-lg border px-2 py-1 text-xs ${
+                className={`block max-w-full truncate rounded-control border px-2 py-1 type-meta ${
                   current
                     ? `${selectedCardBorder} ${selectedCardBg} ${textPrimaryOnCanvas}`
                     : `${borderDefault} ${textSecondaryOnCanvas}`

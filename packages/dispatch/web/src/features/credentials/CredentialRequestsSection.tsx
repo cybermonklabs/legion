@@ -1,6 +1,6 @@
 import { awaitsDecision, signInScopes } from "@legion/contracts/dispatch-api-constants";
+import { Button, Row } from "@legion/design";
 import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
-import { heldPress } from "@legion/design/components/held-press";
 import { LabelPill } from "@legion/design/components/Pill";
 import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
@@ -8,7 +8,6 @@ import {
   focusVisibleRing,
   linkHoverText,
   linkText,
-  secondaryButtonCompact,
 } from "@legion/design/theme/shell-classes";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
@@ -29,8 +28,8 @@ import { useMachineCodePage } from "./logic/capabilities";
 import { credentialSessionNamesAnyone } from "./logic/session";
 import { type CredentialRequests, credentialPendingQuery } from "./pending";
 
-const rowLineClass = "flex flex-wrap items-center gap-2 text-sm";
-const rowLinkClass = `${rowLineClass} rounded-lg outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+const rowLineClass = "flex flex-wrap items-center gap-2 type-body";
+const rowLinkClass = `${rowLineClass} rounded-control outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /** What a request's kind is called on its line. A machine login's record whose `dispatch_scopes`
  *  is a list is a Dispatch sign-in, decided on the same page but holding no session or secret. */
@@ -51,12 +50,12 @@ function requestIdentifiers(row: CredentialPendingRow): string {
 function RequestSummary({ row }: { row: CredentialPendingRow }): ReactNode {
   const asked = signInScopes(row);
   return (
-    <>
+    <Row className="contents">
       <LabelPill>{requestKindLabel(row)}</LabelPill>
       <span>{requestIdentifiers(row)}</span>
       {asked === null ? null : <span>asks for {signInScopesText(asked)}</span>}
       <Timestamp at={row.requested_at} className={textMutedOnCanvas} />
-    </>
+    </Row>
   );
 }
 
@@ -86,22 +85,34 @@ function PendingRowLine({ row }: { row: CredentialPendingRow }): ReactNode {
   const summary = <RequestSummary row={row} />;
   if (row.kind === "launcher_credential") {
     if (!machineCodePage) {
-      return <span className="flex flex-wrap items-center gap-2 text-sm">{summary}</span>;
+      return (
+        <Row>
+          <div className={rowLineClass}>{summary}</div>
+        </Row>
+      );
     }
     return (
-      <Link className={rowLinkClass} to="/credentials/machine">
-        {summary}
-      </Link>
+      <Row>
+        <Link className={rowLinkClass} to="/credentials/machine">
+          {summary}
+        </Link>
+      </Row>
     );
   }
   const page = brokerPage(row.approve_url);
   if (page === null) {
-    return <div className={rowLineClass}>{summary}</div>;
+    return (
+      <Row>
+        <div className={rowLineClass}>{summary}</div>
+      </Row>
+    );
   }
   return (
-    <a className={rowLinkClass} href={page}>
-      {summary}
-    </a>
+    <Row>
+      <a className={rowLinkClass} href={page}>
+        {summary}
+      </a>
+    </Row>
   );
 }
 
@@ -161,22 +172,23 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
   });
 
   return (
-    <>
+    <Row>
       <div className={rowLineClass}>
         <RequestSummary row={row} />
         <LabelPill selected>Expired</LabelPill>
-        <button
+        <Button
           aria-label={label}
-          className={secondaryButtonCompact}
-          {...heldPress(dismiss.isPending, () =>
+          className="type-meta"
+          held={dismiss.isPending}
+          onPress={() =>
             submitGuard.guard(() => dismiss.mutate({ label, recordId: row.record_id }))
-          )}
-          type="button"
+          }
+          variant="secondary"
         >
           Dismiss
-        </button>
+        </Button>
       </div>
-      <p className={`mt-0.5 text-xs ${textMutedOnCanvas}`}>
+      <p className={`mt-1 type-meta ${textMutedOnCanvas}`}>
         {row.expires_at === undefined ? (
           "Its deadline passed"
         ) : (
@@ -188,7 +200,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
       {/* A dismissal the reader stopped may have been made, and Dismiss is a press of its own,
           under a key of its own: it never makes the stopped dismissal again. */}
       {dismiss.isError ? (
-        <p className={`mt-0.5 text-xs ${dangerText}`}>
+        <p className={`mt-1 type-meta ${dangerText}`}>
           {dismiss.error instanceof SendStoppedError
             ? stoppedWriteNote("the dismissal of this request", "made", {
                 anew: "Pressing Dismiss again sends a new dismissal.",
@@ -203,7 +215,7 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
           {CREDENTIAL_REQUESTS_NOT_LOADED} {unsettled}.
         </p>
       ) : null}
-    </>
+    </Row>
   );
 }
 
@@ -245,7 +257,7 @@ export function CredentialRequestsSection({
   return (
     <section aria-labelledby="credential-requests-heading" className="mb-6">
       <h2
-        className={`text-base font-semibold ${textMutedOnCanvas}`}
+        className={`type-body font-semibold ${textMutedOnCanvas}`}
         id="credential-requests-heading"
         key={elementTiming}
         {...{ elementtiming: elementTiming }}
@@ -256,7 +268,7 @@ export function CredentialRequestsSection({
         {requests.map((row) => (
           <li key={row.record_id}>
             {awaitsDecision(row) ? <PendingRowLine row={row} /> : <ExpiredRowLines row={row} />}
-            <div className="mt-0.5 flex flex-col gap-0.5 text-xs">
+            <div className="mt-1 flex flex-col gap-1 type-meta">
               {signInScopes(row) === null ? (
                 <CredentialSessionLines
                   agents={agents}

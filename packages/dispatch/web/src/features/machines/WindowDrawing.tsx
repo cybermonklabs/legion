@@ -1,3 +1,4 @@
+import { Tooltip } from "@legion/design";
 import {
   inlineWarningText,
   surfaceMutedStrongBg,
@@ -223,23 +224,24 @@ function PaneBody({
         // in the box would read as a second session drawn in the pane, and the box is small. They
         // are named in the tooltip, and each carries its own `data-agent` so a session this page
         // counts is never one the page names nowhere.
-        <span
-          data-testid="window-pane-others"
-          title={`Other sessions naming this pane: ${pane.otherSessions
+        <Tooltip
+          content={`Other sessions naming this pane: ${pane.otherSessions
             .map((other) => agentText.sessionText(other.session_id, other.title))
             .join(", ")}`}
         >
-          {pane.otherSessions.length === 1
-            ? "1 other session names this pane"
-            : `${pane.otherSessions.length} other sessions name this pane`}
-          {pane.otherSessions.map((other) => (
-            <span
-              data-agent={other.session_id}
-              data-testid="window-pane-other"
-              key={other.session_id}
-            />
-          ))}
-        </span>
+          <span data-testid="window-pane-others">
+            {pane.otherSessions.length === 1
+              ? "1 other session names this pane"
+              : `${pane.otherSessions.length} other sessions name this pane`}
+            {pane.otherSessions.map((other) => (
+              <span
+                data-agent={other.session_id}
+                data-testid="window-pane-other"
+                key={other.session_id}
+              />
+            ))}
+          </span>
+        </Tooltip>
       )}
       {compact ? <span>Pane {paneIndex}</span> : null}
     </>
@@ -320,6 +322,11 @@ export function WindowDrawing({
   );
 }
 
+/** One cell dimension or offset as a percentage of its layout root. */
+function layoutPercent(part: number, whole: number): string {
+  return `${(part / whole) * 100}%`;
+}
+
 /** The drawing itself: one filled rectangle per pane, each at the layout's own percentages. It is
  *  the window's panes in the layout's order, as `PaneList` lists them, so each rectangle is an
  *  item of an `<ol>`, placed where the layout puts it. */
@@ -339,7 +346,7 @@ function PaneBoxes({
   const rows = drawnPanes(layout, panes);
   return (
     <ol
-      className={`relative w-full overflow-hidden rounded-lg ${surfaceMutedStrongBg}`}
+      className={`relative w-full overflow-hidden rounded-card ${surfaceMutedStrongBg}`}
       data-columns={layout.root.width}
       data-rows={layout.root.height}
       data-testid="window-layout"
@@ -355,14 +362,14 @@ function PaneBoxes({
           data-zoomed={pane?.zoomed === true ? "true" : "false"}
           key={cell.paneId}
           style={{
-            height: `${(cell.height / layout.root.height) * 100}%`,
-            left: `${(cell.x / layout.root.width) * 100}%`,
-            top: `${(cell.y / layout.root.height) * 100}%`,
-            width: `${(cell.width / layout.root.width) * 100}%`,
+            height: layoutPercent(cell.height, layout.root.height),
+            left: layoutPercent(cell.x, layout.root.width),
+            top: layoutPercent(cell.y, layout.root.height),
+            width: layoutPercent(cell.width, layout.root.width),
           }}
         >
           <div
-            className={`flex h-full flex-col gap-1 overflow-hidden p-2 text-xs ${
+            className={`flex h-full flex-col gap-1 overflow-hidden p-2 type-meta ${
               pane === undefined
                 ? `${surfaceRecessedBg} ${textMutedOnSurface}`
                 : `${surfaceMutedBg} ${textPrimaryOnSurfaceMuted}`
@@ -397,7 +404,7 @@ function PaneRow({
 }): ReactNode {
   return (
     <li
-      className={`flex flex-wrap items-center gap-2 rounded-lg p-2 text-xs ${
+      className={`flex flex-wrap items-center gap-2 rounded-control p-2 type-meta ${
         pane === undefined
           ? `${surfaceRecessedBg} ${textMutedOnSurface}`
           : `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`
@@ -434,7 +441,7 @@ function PaneList({
       : drawnPanes(layout, panes).map((row) => ({ ...row, paneId: row.cell.paneId }));
   return (
     <div data-reason={reason} data-testid="window-pane-list">
-      <p className={`mb-2 text-xs ${inlineWarningText}`} data-testid="window-pane-list-reason">
+      <p className={`mb-2 type-meta ${inlineWarningText}`} data-testid="window-pane-list-reason">
         {LIST_REASON_TEXT[reason]}
       </p>
       <ol className="flex flex-col gap-1">
@@ -467,7 +474,7 @@ function UnnamedPanes({
 }): ReactNode {
   return (
     <div className="mt-2" data-testid="window-unnamed-panes">
-      <p className={`mb-2 text-xs ${inlineWarningText}`} data-testid="window-unnamed-panes-reason">
+      <p className={`mb-2 type-meta ${inlineWarningText}`} data-testid="window-unnamed-panes-reason">
         {UNNAMED_PANES_TEXT}
       </p>
       <ol className="flex flex-col gap-1">

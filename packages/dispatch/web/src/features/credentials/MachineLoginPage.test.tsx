@@ -87,9 +87,12 @@ async function lookUpBoxApprove(check: (user: UserEvent, client: QueryClient) =>
 }
 
 test("a box-approve request shows its machine, its key and an unticked approve choice", async () => {
-  await lookUpBoxApprove(async () => {
+  await lookUpBoxApprove(async (user) => {
     expect(screen.getByText(boxAccount)).toBeInTheDocument();
-    expect(screen.getByText("key NzbLsXh8uDCc…")).toHaveAttribute("title", boxThumbprint);
+    const boxKey = screen.getByText("key NzbLsXh8uDCc…");
+    await user.hover(boxKey);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(boxThumbprint);
+    await user.unhover(boxKey);
     expect(screen.getAllByRole("checkbox")).toHaveLength(1);
     expect(screen.getByRole("checkbox", { name: "Approve as you" })).not.toBeChecked();
     expect(screen.getByText(/Creates and approves no credential/)).toBeInTheDocument();
@@ -237,10 +240,10 @@ test("a Dispatch sign-in shows its asked scopes and sends the ticked subset", as
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const person = (await screen.findByRole("checkbox", {
+    const person = await screen.findByRole("checkbox", {
       name: "Act as you",
-    })) as HTMLInputElement;
-    expect(person.checked).toBe(true);
+    });
+    expect(person).toBeChecked();
     expect(
       screen.getByText(
         "Whatever is ticked, approving lets this session or tool write in Dispatch and work on Envoy as its own session within your projects, and it reads no secret; Act as you adds acting as you."
@@ -393,12 +396,12 @@ test("a Dispatch sign-in's unknown scope shows as its word, unticked, and is sen
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const person = (await screen.findByRole("checkbox", {
+    const person = await screen.findByRole("checkbox", {
       name: "Act as you",
-    })) as HTMLInputElement;
-    const triage = screen.getByRole("checkbox", { name: "triage" }) as HTMLInputElement;
-    expect(person.checked).toBe(true);
-    expect(triage.checked).toBe(false);
+    });
+    const triage = screen.getByRole("checkbox", { name: "triage" });
+    expect(person).toBeChecked();
+    expect(triage).not.toBeChecked();
     expect(
       screen.getByText("This page does not know what this scope allows: tick it only if you do.")
     ).toBeDefined();
@@ -445,10 +448,10 @@ test("a Dispatch sign-in asking for p0 draws it unticked, and Approve without ti
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const p0 = (await screen.findByRole("checkbox", { name: "Set P0" })) as HTMLInputElement;
-    const person = screen.getByRole("checkbox", { name: "Act as you" }) as HTMLInputElement;
-    expect(p0.checked).toBe(false);
-    expect(person.checked).toBe(true);
+    const p0 = await screen.findByRole("checkbox", { name: "Set P0" });
+    const person = screen.getByRole("checkbox", { name: "Act as you" });
+    expect(p0).not.toBeChecked();
+    expect(person).toBeChecked();
     expect(
       screen.getByText("Makes work P0: sets P0, or moves, clears or files work under a P0 issue.")
     ).toBeDefined();
@@ -491,9 +494,9 @@ test("a Dispatch sign-in's p0, once its person ticks it, is sent with the approv
     await user.paste("abcd1234");
     await user.click(screen.getByRole("button", { name: "Look up" }));
 
-    const p0 = (await screen.findByRole("checkbox", { name: "Set P0" })) as HTMLInputElement;
+    const p0 = await screen.findByRole("checkbox", { name: "Set P0" });
     await user.click(p0);
-    expect(p0.checked).toBe(true);
+    expect(p0).toBeChecked();
 
     await user.click(screen.getByRole("button", { name: "Approve" }));
     await waitFor(() =>

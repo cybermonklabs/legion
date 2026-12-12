@@ -1,15 +1,16 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
-import { textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { api } from "../../api/client";
 import type { LauncherCredentialResp } from "../../api/types";
-import { Timestamp } from "../refs/Timestamp";
 import { signInScopesText } from "../settings/dispatch-scope-choices";
 import { credentialGrantsQuery } from "./logic/grants";
 import { machineLoginsQuery, machineName } from "./logic/machineLogins";
-import { type RevocableColumn, RevocableList } from "./RevocableList";
-
+import {
+  type RevocableColumn,
+  type RevocableDetailLine,
+  RevocableList,
+} from "./RevocableList";
 /** Who approved a login, as its "Approved by" cell says: the approver of a login a person
  *  approved, and no one for a token login. A person's pod login (`person` set) says that the
  *  broker's BROKER_POD_OPERATORS maps its Kubernetes account to the viewer, and a service's token
@@ -49,38 +50,31 @@ const columns: readonly RevocableColumn<LauncherCredentialResp>[] = [
   {
     cell: (login) => {
       const approved = signInScopes(login);
-      return (
-        <>
-          {machineName(login)}
-          {approved === null ? null : (
-            <span className={`block text-xs font-normal ${textSecondaryOnSurface}`}>
-              Dispatch sign-in: {signInScopesText(approved)}
-            </span>
-          )}
-          {approved === null || login.reason === "" ? null : (
-            <span className={`block text-xs font-normal ${textSecondaryOnSurface}`}>
-              {/* The reason the sign-in's request gave, as it typed it: the reading list's
-                  `credential-request-reason`. */}
-              {login.reason}
-            </span>
-          )}
-          {login.expired ? (
-            <span className={`block text-xs font-normal ${textSecondaryOnSurface}`}>
-              expired, sessions still running
-            </span>
-          ) : null}
-        </>
-      );
+      const details: RevocableDetailLine[] = [];
+      if (approved !== null) {
+        details.push({ line: `Dispatch sign-in: ${signInScopesText(approved)}` });
+      }
+      if (approved !== null && login.reason !== "") {
+        details.push({
+          // The reason the sign-in's request gave, as it typed it: the reading list's
+          // `credential-request-reason`.
+          line: login.reason,
+        });
+      }
+      if (login.expired) {
+        details.push({ line: "expired, sessions still running" });
+      }
+      return { details, kind: "titled", primary: machineName(login) };
     },
     header: "Machine",
   },
   {
-    cell: (login) => <span className="font-mono text-xs">{login.credential_id}</span>,
+    cell: (login) => ({ kind: "mono", line: login.credential_id }),
     header: "Credential",
   },
   { cell: approvedBy, header: "Approved by" },
-  { cell: (login) => <Timestamp at={login.issued_at} />, header: "Issued" },
-  { cell: (login) => <Timestamp at={login.expires_at} />, header: "Expires" },
+  { cell: (login) => ({ at: login.issued_at, kind: "timestamp" }), header: "Issued" },
+  { cell: (login) => ({ at: login.expires_at, kind: "timestamp" }), header: "Expires" },
 ];
 
 /**

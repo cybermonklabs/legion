@@ -1,5 +1,5 @@
 import { DISPATCH_TOKEN_SCOPES } from "@legion/contracts/dispatch-api-constants";
-import { heldPress } from "@legion/design/components/held-press";
+import { Button, Checkbox, FieldControl } from "@legion/design";
 import {
   TableBody,
   TableCell,
@@ -11,7 +11,6 @@ import {
 } from "@legion/design/components/TableShell";
 import { useCopyFeedback } from "@legion/design/hooks/useCopyFeedback";
 import {
-  checkboxAccent,
   dangerHoverText,
   successText,
   textMutedOnCanvas,
@@ -21,9 +20,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  inputClasses,
-  primaryButtonBg,
-  primaryButtonHoverBg,
   surfaceMutedBg,
   textMutedOnSurface,
   textPrimaryOnCanvas,
@@ -42,7 +38,6 @@ import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { Timestamp } from "../refs/Timestamp";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { settingsSubmitButton } from "./classes";
 import {
   ACT_AS_YOU,
   APPROVE,
@@ -190,25 +185,24 @@ function TokenScopeChoices<Id extends DispatchTokenScope>({
     <div className="space-y-2">
       {offered.map((scope) => (
         <div key={scope.id}>
-          <label
-            className={`flex items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
-          >
-            <input
-              aria-disabled={held || undefined}
-              aria-label={`${scope.label} (${subject})`}
-              checked={chosen.includes(scope.id)}
-              className={`size-4 shrink-0 rounded ${checkboxAccent}${disabled ? "" : " aria-disabled:opacity-50"}`}
-              disabled={disabled}
-              onChange={(event) => {
-                // Held, a change writes nothing, and the box, controlled, shows the set as it was.
-                if (held) return;
-                onChoose(scopesAfterChoice(offered, chosen, scope.id, event.target.checked));
-              }}
-              type="checkbox"
-            />
-            {scope.label}
-          </label>
-          <p className={`mt-0.5 max-w-xs text-xs ${textMutedOnSurface}`}>{scope.allows}</p>
+          <Checkbox
+            {...(held ? { "aria-disabled": true as const } : undefined)}
+            checked={chosen.includes(scope.id)}
+            className={disabled ? undefined : "aria-disabled:opacity-50"}
+            disabled={disabled}
+            label={
+              <>
+                {scope.label}
+                <span className="sr-only">{` (${subject})`}</span>
+              </>
+            }
+            onCheckedChange={(checked) => {
+              // Held, a change writes nothing, and the box, controlled, shows the set as it was.
+              if (held) return;
+              onChoose(scopesAfterChoice(offered, chosen, scope.id, checked));
+            }}
+          />
+          <p className={`mt-1 max-w-xs type-meta ${textMutedOnSurface}`}>{scope.allows}</p>
         </div>
       ))}
     </div>
@@ -227,7 +221,7 @@ function ReadOnlyScopes({
   return (
     <ul aria-label={`What ${subject} may do`} className="space-y-1">
       {MINT_SCOPES.filter((scope) => held.includes(scope.id)).map((scope) => (
-        <li className={`text-sm font-medium ${textSecondaryOnSurface}`} key={scope.id}>
+        <li className={`type-body font-medium ${textSecondaryOnSurface}`} key={scope.id}>
           {scope.label}
         </li>
       ))}
@@ -385,10 +379,10 @@ export function AgentTokensSection(): ReactNode {
 
   return (
     <section aria-labelledby="agent-tokens-heading">
-      <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="agent-tokens-heading">
+      <h2 className={`type-title ${textPrimaryOnCanvas}`} id="agent-tokens-heading">
         Agent tokens
       </h2>
-      <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
+      <p className={`mt-1 type-body ${textSecondaryOnCanvas}`}>
         Create a token for an agent you run. Its writes are attributed to you.
       </p>
 
@@ -465,14 +459,15 @@ export function AgentTokensSection(): ReactNode {
                     </TableCell>
                     <TableCell align="right">
                       {token.revoked_at === null ? (
-                        <button
+                        <Button
                           aria-label={`Revoke ${token.name}`}
-                          className={`min-h-11 px-2 font-medium refused:cursor-not-allowed refused:opacity-50 ${dangerText} ${dangerHoverText}`}
-                          {...heldPress(revokeToken.isPending, () => revoke(token))}
-                          type="button"
+                          className={`min-h-11 px-2 ${dangerText} ${dangerHoverText}`}
+                          held={revokeToken.isPending}
+                          onPress={() => revoke(token)}
+                          variant="ghost"
                         >
                           Revoke
-                        </button>
+                        </Button>
                       ) : (
                         <span className={textMutedOnSurface}>Revoked</span>
                       )}
@@ -486,19 +481,19 @@ export function AgentTokensSection(): ReactNode {
       ) : null}
 
       {signInServed ? (
-        <div className={`mt-6 rounded-xl border p-4 ${borderDefault}`}>
-          <h3 className={`text-base font-semibold ${textPrimaryOnCanvas}`}>
+        <div className={`mt-6 rounded-card border p-4 ${borderDefault}`}>
+          <h3 className={`type-body font-semibold ${textPrimaryOnCanvas}`}>
             Sign in a session or tool
           </h3>
-          <p className={`mt-1 text-sm ${textSecondaryOnCanvas}`}>
+          <p className={`mt-1 type-body ${textSecondaryOnCanvas}`}>
             A session or tool that needs Dispatch alone can use a Dispatch sign-in instead of a
             personal token. Run this in your own terminal, with the secrets broker's address:
           </p>
-          <code className={`mt-2 block text-sm ${textPrimaryOnSurface}`}>
+          <code className={`mt-2 block type-body ${textPrimaryOnSurface}`}>
             AGENT_SECRETS_URL=&lt;broker&gt; dispatch login --device --person &lt;you&gt; --scope
             person
           </code>
-          <p className={`mt-2 text-sm ${textSecondaryOnCanvas}`}>
+          <p className={`mt-2 type-body ${textSecondaryOnCanvas}`}>
             Approve the code it prints on <a href="/credentials/machine">Machine login</a>, then
             start each session with <code>AGENT_SECRETS_MACHINE_IDENTITY=device-login</code>.
             Whatever you approve, the session writes in Dispatch and works on Envoy as its own
@@ -511,17 +506,17 @@ export function AgentTokensSection(): ReactNode {
       ) : null}
 
       <form
-        className={`mt-6 flex flex-col gap-4 rounded-xl border p-4 ${borderDefault}`}
+        className={`mt-6 flex flex-col gap-4 rounded-card border p-4 ${borderDefault}`}
         onSubmit={submit}
       >
         <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
           <label
-            className={`grid flex-1 gap-1 text-sm font-medium ${textSecondaryOnCanvas}`}
+            className={`grid flex-1 gap-1 type-body font-medium ${textSecondaryOnCanvas}`}
             htmlFor="agent-token-name"
           >
             Token label
-            <input
-              className={`min-h-11 rounded-md px-3 py-2 ${inputClasses(false)} ${textPrimaryOnSurface}`}
+            <FieldControl
+              className="min-h-11 px-3 py-2"
               id="agent-token-name"
               onChange={(event) => {
                 createToken.forgetUnanswered();
@@ -532,13 +527,14 @@ export function AgentTokensSection(): ReactNode {
               value={name}
             />
           </label>
-          <button
-            aria-disabled={createToken.isPending || undefined}
-            className={settingsSubmitButton}
+          <Button
+            className="min-h-11 px-4 py-2 md:min-h-9"
+            held={createToken.isPending}
             type="submit"
+            variant="primary"
           >
             New token
-          </button>
+          </Button>
         </div>
         <TokenScopeChoices
           chosen={newScopes}
@@ -555,40 +551,42 @@ export function AgentTokensSection(): ReactNode {
             another.
           </LandedWithoutAnswer>
           {!lost.listed ? (
-            <p className={`text-sm ${textMutedOnCanvas}`} role="status">
+            <p className={`type-body ${textMutedOnCanvas}`} role="status">
               Looking for it…
             </p>
           ) : candidates.length === 0 ? (
-            <p className={`text-sm ${textSecondaryOnCanvas}`} role="status">
+            <p className={`type-body ${textSecondaryOnCanvas}`} role="status">
               No live token “{lost.label}” made since you pressed New token is listed, so none was
               revoked.
             </p>
           ) : candidates.length === 1 ? (
-            <button
-              className={settingsSubmitButton}
-              {...heldPress(replacing, () => {
+            <Button
+              className="min-h-11 px-4 py-2 md:min-h-9"
+              held={replacing}
+              onPress={() => {
                 if (candidates[0] !== undefined) replaceLost(candidates[0]);
-              })}
-              type="button"
+              }}
+              variant="primary"
             >
               Revoke it and mint another
-            </button>
+            </Button>
           ) : (
             <>
-              <p className={`text-sm ${textSecondaryOnCanvas}`}>
+              <p className={`type-body ${textSecondaryOnCanvas}`}>
                 {candidates.length} live tokens “{lost.label}” were made since you pressed New
                 token. Pick the one to revoke:
               </p>
               <ul className="space-y-2">
                 {candidates.map((token) => (
                   <li key={token.id}>
-                    <button
-                      className={settingsSubmitButton}
-                      {...heldPress(replacing, () => replaceLost(token))}
-                      type="button"
+                    <Button
+                      className="min-h-11 px-4 py-2 md:min-h-9"
+                      held={replacing}
+                      onPress={() => replaceLost(token)}
+                      variant="primary"
                     >
                       Revoke the one created {new Date(token.created_at).toLocaleString()}
-                    </button>
+                    </Button>
                   </li>
                 ))}
               </ul>
@@ -609,33 +607,29 @@ export function AgentTokensSection(): ReactNode {
         </div>
       ) : null}
       {shownToken === undefined ? null : (
-        <div className={`mt-4 rounded-xl border p-4 ${card}`} role="status">
+        <div className={`mt-4 rounded-card border p-4 ${card}`} role="status">
           <p className={`font-medium ${textPrimaryOnSurface}`}>
             Copy this token now. It will not be shown again.
           </p>
           <div className="mt-3 flex flex-col gap-3 sm:flex-row sm:items-center">
             <code
-              className={`break-all rounded-md px-3 py-2 select-text ${surfaceMutedBg} ${textPrimaryOnSurface}`}
+              className={`break-all rounded-control px-3 py-2 select-text ${surfaceMutedBg} ${textPrimaryOnSurface}`}
             >
               {shownToken.token}
             </code>
-            <button
-              className={`min-h-11 rounded-md px-4 py-2 font-medium ${primaryButtonBg} ${primaryButtonHoverBg}`}
-              onClick={copyToken}
-              type="button"
-            >
+            <Button className="min-h-11 px-4 py-2" onPress={copyToken} variant="primary">
               Copy token
-            </button>
+            </Button>
           </div>
           {copyStatus === "idle" ? null : (
             <p
               aria-live="polite"
-              className={`mt-2 text-sm ${copyStatus === "copied" ? successText : dangerText}`}
+              className={`mt-2 type-body ${copyStatus === "copied" ? successText : dangerText}`}
             >
               {copyStatus === "copied" ? "Copied" : "Copy failed - select the text"}
             </p>
           )}
-          <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
+          <p className={`mt-4 type-body ${textSecondaryOnSurface}`}>
             Put this in <code>~/.config/legion/envoy.json</code>:
           </p>
           <ScrollingText className={COPY_BLOCK}>
@@ -653,13 +647,13 @@ export function AgentTokensSection(): ReactNode {
               )}
             </code>
           </ScrollingText>
-          <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
+          <p className={`mt-2 type-body ${textSecondaryOnSurface}`}>
             If the file exists, replace its <code>dispatch</code> section with this one and keep the
             rest. A session under a named omp profile, or with <code>CLAUDE_CONFIG_DIR</code> set,
             reads the <code>envoy.json</code> in that directory instead; any other session reads the
             file <code>ENVOY_CONFIG_FILE</code> names when it is set.
           </p>
-          <p className={`mt-4 text-sm ${textSecondaryOnSurface}`}>
+          <p className={`mt-4 type-body ${textSecondaryOnSurface}`}>
             Or set these environment variables:
           </p>
           <ScrollingText className={COPY_BLOCK}>
@@ -673,4 +667,4 @@ export function AgentTokensSection(): ReactNode {
 
 /** A new token's settings to copy, as code: a line of it can run past a narrow screen, and the
  *  block then scrolls sideways (`ScrollingText`). */
-const COPY_BLOCK = `mt-2 overflow-x-auto rounded-md p-3 text-sm ${surfaceMutedBg} ${textPrimaryOnSurface}`;
+const COPY_BLOCK = `mt-2 overflow-x-auto rounded-control p-3 type-body ${surfaceMutedBg} ${textPrimaryOnSurface}`;

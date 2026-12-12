@@ -57,7 +57,7 @@ export function ProjectSelect({
  *  replaced. */
 export function NoProjectPicked(): ReactNode {
   return (
-    <p className={`mt-4 text-sm ${dangerText}`} role="alert">
+    <p className={`mt-4 type-body ${dangerText}`} role="alert">
       Choose a project.
     </p>
   );

@@ -222,8 +222,8 @@ test("Settings copies a new token through the legacy clipboard fallback", async 
 });
 
 /** The box labelled `label` for `subject`, as a checkbox the test can read and click. */
-function box(label: string, subject: string): HTMLInputElement {
-  return screen.getByRole("checkbox", { name: `${label} (${subject})` }) as HTMLInputElement;
+function box(label: string, subject: string): HTMLElement {
+  return screen.getByRole("checkbox", { name: `${label} (${subject})` });
 }
 
 // A token's two scopes are what it may do: act as its person, and settle what its person
@@ -248,8 +248,8 @@ test("a token's row shows the scopes it holds, and each change sends the whole s
     );
 
     await screen.findByRole("cell", { name: "dsp_AbCdEf12…" });
-    expect(box("Act as you", "architect").checked).toBe(true);
-    expect(box("Approve and control credentials", "architect").checked).toBe(false);
+    expect(box("Act as you", "architect")).toBeChecked();
+    expect(box("Approve and control credentials", "architect")).not.toBeChecked();
 
     await user.click(box("Approve and control credentials", "architect"));
     await waitFor(() =>
@@ -260,17 +260,17 @@ test("a token's row shows the scopes it holds, and each change sends the whole s
       )
     );
     await waitFor(() =>
-      expect(box("Approve and control credentials", "architect").checked).toBe(true)
+      expect(box("Approve and control credentials", "architect")).toBeChecked()
     );
-    expect(box("Act as you", "architect").checked).toBe(true);
+    expect(box("Act as you", "architect")).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "Read only (architect)" })).toBeNull();
 
     await user.click(box("Act as you", "architect"));
     await waitFor(() =>
       expect(setAgentTokenScopes).toHaveBeenLastCalledWith(personOnly.id, [], keyedAttempt)
     );
-    await waitFor(() => expect(box("Act as you", "architect").checked).toBe(false));
-    expect(box("Approve and control credentials", "architect").checked).toBe(false);
+    await waitFor(() => expect(box("Act as you", "architect")).not.toBeChecked());
+    expect(box("Approve and control credentials", "architect")).not.toBeChecked();
     for (const call of setAgentTokenScopes.mock.calls) expect(call[1]).not.toContain("read");
   } finally {
     cleanup();
@@ -301,13 +301,12 @@ test("the mint form starts with both scopes and sends the set the reader chose",
       </QueryClientProvider>
     );
 
-    expect(box("Act as you", "new token").checked).toBe(true);
-    expect(box("Approve and control credentials", "new token").checked).toBe(true);
+    expect(box("Act as you", "new token")).toBeChecked();
+    expect(box("Approve and control credentials", "new token")).toBeChecked();
 
     await user.click(box("Approve and control credentials", "new token"));
-    expect(box("Approve and control credentials", "new token").checked).toBe(false);
-    expect(box("Act as you", "new token").checked).toBe(true);
-
+    expect(box("Approve and control credentials", "new token")).not.toBeChecked();
+    expect(box("Act as you", "new token")).toBeChecked();
     await user.click(screen.getByLabelText("Token label"));
     await user.paste("reviewer");
     await user.click(screen.getByRole("button", { name: "New token" }));
@@ -340,19 +339,19 @@ const MINT_BOXES: readonly (readonly [DispatchTokenScope, string])[] = (
 
 /** The Set P0 box for `subject`, or null where none is drawn: the box is drawn only once whoami
  *  names p0, so a row reads its absence here rather than through `box`, which throws. */
-function setP0Box(subject: string): HTMLInputElement | null {
-  return screen.queryByRole<HTMLInputElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
+function setP0Box(subject: string): HTMLElement | null {
+  return screen.queryByRole("checkbox", { name: `${LABELS.p0} (${subject})` });
 }
 
 /** The Set P0 box for `subject`, once it is drawn. */
-function drawnSetP0Box(subject: string): Promise<HTMLInputElement> {
-  return screen.findByRole<HTMLInputElement>("checkbox", { name: `${LABELS.p0} (${subject})` });
+function drawnSetP0Box(subject: string): Promise<HTMLElement> {
+  return screen.findByRole("checkbox", { name: `${LABELS.p0} (${subject})` });
 }
 
 /** The mint form's boxes drawn now, each with its word, in the form's order. Every box but Set
  *  P0 is drawn from the start, and `box` fails the row where one is missing; Set P0 is drawn
  *  only once whoami names p0, and a form that draws none holds no p0. */
-function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLInputElement])[] {
+function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLElement])[] {
   return MINT_BOXES.flatMap(([id, label]) => {
     const drawn = id === "p0" ? setP0Box("new token") : box(label, "new token");
     return drawn === null ? [] : [[id, drawn] as const];
@@ -362,7 +361,7 @@ function drawnMintBoxes(): (readonly [DispatchTokenScope, HTMLInputElement])[] {
 /** The set the mint form's boxes hold now, in the form's order. */
 function formHolds(): DispatchTokenScope[] {
   return drawnMintBoxes()
-    .filter(([, drawn]) => drawn.checked)
+    .filter(([, drawn]) => drawn.getAttribute("aria-checked") === "true")
     .map(([id]) => id);
 }
 
@@ -517,7 +516,10 @@ for (const row of STATE_TABLE) {
 
       await user.click(box(LABELS[row.press], "new token"));
       expect(formHolds()).toEqual([...row.result]);
-      for (const [, drawn] of drawnMintBoxes()) expect(drawn.disabled).toBe(false);
+      for (const [, drawn] of drawnMintBoxes()) {
+        expect(drawn).not.toBeDisabled();
+        expect(drawn).not.toHaveAttribute("aria-disabled", "true");
+      }
     } finally {
       restore();
     }
@@ -616,8 +618,8 @@ test("a read-only token's row shows its scopes and offers no box to change them"
     for (const [, label] of MINT_BOXES) {
       expect(screen.queryByRole("checkbox", { name: `${label} (reader)` })).toBeNull();
     }
-    expect(box("Act as you", "architect").checked).toBe(true);
-    expect(box("Approve and control credentials", "architect").checked).toBe(true);
+    expect(box("Act as you", "architect")).toBeChecked();
+    expect(box("Approve and control credentials", "architect")).toBeChecked();
     expect(screen.queryByRole("checkbox", { name: "Read only (architect)" })).toBeNull();
     expect(setAgentTokenScopes).not.toHaveBeenCalled();
   } finally {
@@ -719,7 +721,7 @@ test("once whoami names p0, the mint form draws Set P0, clear, with the line say
 
   try {
     const setP0 = await drawnSetP0Box("new token");
-    expect(setP0.checked).toBe(false);
+    expect(setP0).not.toBeChecked();
     expect(formHolds()).toEqual(["person", "approve"]);
     expect(
       within(setP0.closest("form") as HTMLFormElement).getByText(SET_P0_ALLOWS)
@@ -748,7 +750,7 @@ test("while whoami has not answered, the mint form draws no Set P0 and mints per
     expect(setP0Box("new token")).toBeNull();
 
     whoami.release();
-    expect((await drawnSetP0Box("new token")).checked).toBe(false);
+    expect(await drawnSetP0Box("new token")).not.toBeChecked();
     expect(formHolds()).toEqual(["person", "approve"]);
   } finally {
     restore();
@@ -777,8 +779,8 @@ for (const [state, answer] of [
       );
       expect(setP0Box("new token")).toBeNull();
       expect(setP0Box("architect")).toBeNull();
-      expect(box("Act as you", "architect").checked).toBe(true);
-      expect(box("Approve and control credentials", "architect").checked).toBe(true);
+      expect(box("Act as you", "architect")).toBeChecked();
+      expect(box("Approve and control credentials", "architect")).toBeChecked();
 
       await pressNewToken(user, "reviewer");
       await waitFor(() =>
@@ -835,8 +837,8 @@ test("with whoami naming p0, a writing token's row shows Set P0 as the token hol
 
   try {
     const architect = await drawnSetP0Box("architect");
-    expect(architect.checked).toBe(false);
-    expect(setP0Box("planner")?.checked).toBe(true);
+    expect(architect).not.toBeChecked();
+    expect(setP0Box("planner")).toBeChecked();
 
     await user.click(architect);
     await waitFor(() =>
@@ -846,9 +848,9 @@ test("with whoami naming p0, a writing token's row shows Set P0 as the token hol
         keyedAttempt
       )
     );
-    await waitFor(() => expect(setP0Box("architect")?.checked).toBe(true));
-    expect(box("Act as you", "architect").checked).toBe(true);
-    expect(box("Approve and control credentials", "architect").checked).toBe(true);
+    await waitFor(() => expect(setP0Box("architect")).toBeChecked());
+    expect(box("Act as you", "architect")).toBeChecked();
+    expect(box("Approve and control credentials", "architect")).toBeChecked();
     for (const call of setAgentTokenScopes.mock.calls) expect(call[1]).not.toContain("read");
   } finally {
     restore();
@@ -879,16 +881,16 @@ for (const [state, answer, held] of [
         expect(whoami.asked(), "the reads of GET /api/v1/whoami").toBeGreaterThan(0)
       );
       expect(setP0Box("planner")).toBeNull();
-      expect(box("Approve and control credentials", "planner").checked).toBe(true);
+      expect(box("Approve and control credentials", "planner")).toBeChecked();
 
       await user.click(box("Approve and control credentials", "planner"));
       await waitFor(() =>
         expect(setAgentTokenScopes).toHaveBeenCalledWith(holdsP0.id, ["person", "p0"], keyedAttempt)
       );
       await waitFor(() =>
-        expect(box("Approve and control credentials", "planner").checked).toBe(false)
+        expect(box("Approve and control credentials", "planner")).not.toBeChecked()
       );
-      expect(box("Act as you", "planner").checked).toBe(true);
+      expect(box("Act as you", "planner")).toBeChecked();
       expect(setP0Box("planner")).toBeNull();
     } finally {
       restore();
@@ -911,7 +913,7 @@ test("with whoami naming p0, a read-only token's row offers no Set P0 box", asyn
   const restore = renderMintForm([reader, token]);
 
   try {
-    expect((await drawnSetP0Box("architect")).checked).toBe(false);
+    expect(await drawnSetP0Box("architect")).not.toBeChecked();
     expect(setP0Box("reader")).toBeNull();
     const shown = screen.getByRole("list", { name: "What reader may do" });
     expect(Array.from(shown.querySelectorAll("li"), (item) => item.textContent)).toEqual([
@@ -937,7 +939,7 @@ test("with whoami naming p0, the mint form after a mint with Set P0 ticked is ba
     await screen.findByText(MINTED);
 
     await waitFor(() => expect(formHolds()).toEqual(["person", "approve"]));
-    expect(setP0Box("new token")?.checked).toBe(false);
+    expect(setP0Box("new token")).not.toBeChecked();
   } finally {
     restore();
     createAgentToken.mockRestore();
@@ -1375,7 +1377,7 @@ test("a list read asked before a scope change answered does not put back the sco
       changed.resolve(both);
     });
     await waitFor(() =>
-      expect(box("Approve and control credentials", "architect").checked).toBe(true)
+      expect(box("Approve and control credentials", "architect")).toBeChecked()
     );
 
     // The read asked before the change answers the token with Act as you alone.
@@ -1383,8 +1385,8 @@ test("a list read asked before a scope change answered does not put back the sco
       page.staleRead.resolve([personOnly]);
       await settle();
     });
-    expect(box("Approve and control credentials", "architect").checked).toBe(true);
-    expect(box("Act as you", "architect").checked).toBe(true);
+    expect(box("Approve and control credentials", "architect")).toBeChecked();
+    expect(box("Act as you", "architect")).toBeChecked();
     expect(page.listAgentTokens).toHaveBeenCalledTimes(3);
   } finally {
     page.restore();
