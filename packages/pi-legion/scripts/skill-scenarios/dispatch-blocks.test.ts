@@ -28,6 +28,8 @@ import {
 } from "./dispatch-blocks";
 import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
 import {
+  ANCHOR_GLUE,
+  anchorGlue,
   BLANK_UPLOAD_GLUE,
   BLOCK_ID_GLUE,
   blankUploadGlue,
@@ -1313,18 +1315,149 @@ test("the layout glue selects buildable forms and refuses a mix", () => {
   expect(fourResultsOverRendered.stderr).toContain("assignment mismatch");
 });
 
+/** The docs package's declarations the anchor glue's forms call or are chosen by, each as a commit
+ *  declares it: markQuoteInTxn, which writes the mark it finds and records the step, and
+ *  (*Service).markAt, whose presence marks a package whose MarkQuote finds and marks in two steps. */
+const ANCHOR_DECLARATIONS = {
+  markQuoteInTxn:
+    'func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence, near *int, spec MarkSpec) (pmdoc.Range, error) { if quote == "missing" { return pmdoc.Range{}, errors.New("quote not found") }; txn.Marks = append(txn.Marks, "markQuoteInTxn "+quote+" "+spec.ID); return pmdoc.Range{}, nil }',
+  markAt:
+    "func (s *Service) markAt(ctx context.Context, artifactID string, mark MarkSpec, find func(*pmdoc.Node) (pmdoc.Range, error)) (Anchored, error) { return Anchored{}, nil }",
+} as const;
+
+/** A planted module whose docs package declares MarkSpec, Service and documentSchemaError and each
+ *  of `names`, with stand-ins of ygo's crdt and of pmdoc's FindQuote and MarkRange, beside a Probe
+ *  that writes three marks through the anchor glue's form: one found and taken, one whose quote is
+ *  missing, and one the mark's schema refuses. */
+function anchorModule(...names: (keyof typeof ANCHOR_DECLARATIONS)[]): string {
+  return plantedModule({
+    "go.mod": [
+      ...GO_MOD,
+      "",
+      "require github.com/reearth/ygo v0.0.0",
+      "",
+      "replace github.com/reearth/ygo => ./ygo",
+    ],
+    "ygo/go.mod": ["module github.com/reearth/ygo", "", "go 1.27.3"],
+    "ygo/crdt/crdt.go": [
+      "package crdt",
+      "",
+      "type Transaction struct{ Marks []string }",
+      "type YXmlFragment struct{}",
+    ],
+    "internal/dispatch/pmdoc/anchor.go": [
+      "package pmdoc",
+      "",
+      'import (\n\t"errors"\n\t"fmt"\n\n\t"github.com/reearth/ygo/crdt"\n)',
+      "",
+      "type Range struct{ From, To int }",
+      "type Mark struct{ Type string }",
+      "",
+      "func FindQuote(doc *Node, quote string, occurrence *int, near *int) (Range, error) {",
+      '\tif quote == "missing" { return Range{}, errors.New("quote not found") }',
+      "\treturn Range{From: len(doc.Type), To: len(quote)}, nil",
+      "}",
+      "",
+      "func MarkRange(txn *crdt.Transaction, frag *crdt.YXmlFragment, r Range, mark Mark) error {",
+      '\tif mark.Type == "refused" { return errors.New("mark refused") }',
+      '\ttxn.Marks = append(txn.Marks, fmt.Sprintf("MarkRange %d-%d %s", r.From, r.To, mark.Type))',
+      "\treturn nil",
+      "}",
+    ],
+    "internal/dispatch/docs/marks.go": [
+      "package docs",
+      "",
+      `import (\n\t"context"\n\t"errors"\n\n\t"github.com/reearth/ygo/crdt"\n\n\t"${DISPATCH}/pmdoc"\n)`,
+      "",
+      "var (",
+      "\t_ context.Context",
+      "\t_ = errors.New",
+      "\t_ *crdt.Transaction",
+      ")",
+      "",
+      "type MarkSpec struct{ Kind, ID string }",
+      "",
+      "func (m MarkSpec) pmMark() pmdoc.Mark { return pmdoc.Mark{Type: m.Kind} }",
+      "",
+      "type Anchored struct{}",
+      "",
+      "type Service struct{}",
+      "",
+      'func documentSchemaError(err error) error { if err == nil { return nil }; return errors.New("schema: " + err.Error()) }',
+      ...names.map((name) => ANCHOR_DECLARATIONS[name]),
+    ],
+    "internal/dispatch/docs/probe.go": [
+      "package docs",
+      "",
+      `import (\n\t"github.com/reearth/ygo/crdt"\n\n\t"${DISPATCH}/pmdoc"\n)`,
+      ...ERROR_TEXT_HELPER,
+      "",
+      "func Probe() []any {",
+      "\ttxn := &crdt.Transaction{}",
+      '\tlive := &pmdoc.Node{Type: "doc"}',
+      '\twritten := skillScenariosMarkQuote(txn, &crdt.YXmlFragment{}, live, "quote", nil, MarkSpec{Kind: "comment", ID: "c1"})',
+      '\tmissing := skillScenariosMarkQuote(txn, &crdt.YXmlFragment{}, live, "missing", nil, MarkSpec{Kind: "comment", ID: "c2"})',
+      '\trefused := skillScenariosMarkQuote(txn, &crdt.YXmlFragment{}, live, "quote", nil, MarkSpec{Kind: "refused", ID: "c3"})',
+      "\treturn []any{txn.Marks, text(written), text(missing), text(refused)}",
+      "}",
+    ],
+  });
+}
+
+// A package that declares no markAt takes the one-step markQuoteInTxn form; one that declares
+// markAt takes the find-then-mark form, whose schema refusal is the document's schema error, as
+// markAt's is. The one-step form does not build against a package that declares no markQuoteInTxn.
+test("the anchor glue selects buildable forms and refuses another markAt", () => {
+  const commit = "d".repeat(40);
+  const { quoteInTxn, markRange } = ANCHOR_GLUE.forms;
+  const inTxn = anchorModule("markQuoteInTxn");
+  const twoSteps = anchorModule("markAt");
+  expect([inTxn, twoSteps].map((module) => anchorGlue(module, commit))).toEqual([
+    quoteInTxn.source,
+    markRange.source,
+  ]);
+  expect(anchorGlue(ENVOY_MODULE, commit)).toBe(markRange.source);
+  const other = anchorModule("markQuoteInTxn");
+  writeFileSync(
+    path.join(other, "internal", "dispatch", "docs", "other.go"),
+    "package docs\nfunc (s *Service) markAt(artifactID string) error { return nil }\n"
+  );
+  expect(() => anchorGlue(other, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${other} at ${commit}: no one form of its anchor glue matches what ${path.join(other, "internal", "dispatch", "docs")} declares of Service.markAt: func (s *Service) markAt(artifactID string) error { return nil }`
+  );
+  const probe = (module: string, source: string) =>
+    runProbe(probedModule(module, [[ANCHOR_GLUE.placed, source]], "docs"));
+  for (const [module, answered] of [
+    [inTxn, [["markQuoteInTxn quote c1", "markQuoteInTxn quote c3"], "", "quote not found", ""]],
+    [twoSteps, [["MarkRange 3-5 comment"], "", "quote not found", "schema: mark refused"]],
+  ] as const) {
+    const called = probe(module, anchorGlue(module, commit));
+    expect(called.exitCode, called.stderr).toBe(0);
+    expect(JSON.parse(called.stdout)).toEqual(answered);
+  }
+  const mismatched = probe(anchorModule("markAt"), quoteInTxn.source);
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("undefined: markQuoteInTxn");
+});
+
 /** The read-back glue's declarations, as a commit declares each: editBatch's readBack, answering
- *  what it reads back of the document it is given, and EditOutcome's Written. */
+ *  what it reads back of the document it is given, EditOutcome's Written, and
+ *  renderValidTextSources, the render with sources of a package that declares it in place of
+ *  documentRenderingValidWithLayout. */
 const READ_BACK_DECLARATIONS = {
   "editBatch.readBack":
     'func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) { return "read back " + written.Text, nil }',
   "editBatch.readBackOffsets":
     'func (b editBatch) readBack(written *pmdoc.Node, markdown string, offsets []pmdoc.BlockOffset) string { reads++; return fmt.Sprintf("read back %s / %s / %d", written.Type, markdown, len(offsets)) }',
   "EditOutcome.Written": "Written string",
+  renderValidTextSources:
+    "func renderValidTextSources(written pmdoc.ValidDocument, warm bool) (renderedTree, error) {",
 } as const;
 
 /** A planted module whose docs package declares editBatch, EditOutcome and each of `names`, beside
- *  a Probe that calls each function a form of the read-back glue defines. */
+ *  a Probe that calls each function a form of the read-back glue defines. A module that declares
+ *  readBack's offsets form renders with documentRenderingValidWithLayout, or with
+ *  renderValidTextSources in its place where `names` holds it. */
 function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): string {
   return plantedModule({
     "internal/dispatch/docs/edits.go": [
@@ -1347,12 +1480,25 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
         ? [READ_BACK_DECLARATIONS["editBatch.readBack"]]
         : []),
       ...(names.includes("editBatch.readBackOffsets")
+        ? ["var reads int", READ_BACK_DECLARATIONS["editBatch.readBackOffsets"]]
+        : []),
+      ...(names.includes("editBatch.readBackOffsets") && !names.includes("renderValidTextSources")
         ? [
-            "var reads int",
-            READ_BACK_DECLARATIONS["editBatch.readBackOffsets"],
             "func documentRenderingValidWithLayout(written pmdoc.ValidDocument) (string, []pmdoc.BlockOffset, *pmdoc.Layout, error) {",
             '\tif written.Text == "bad" { return "", nil, nil, errors.New("render refused") }',
             '\treturn "rendered " + written.Text, []pmdoc.BlockOffset{{}}, nil, nil',
+            "}",
+          ]
+        : []),
+      ...(names.includes("renderValidTextSources")
+        ? [
+            "type renderedTree struct {",
+            "\tmarkdown string",
+            "\toffsets  []pmdoc.BlockOffset",
+            "}",
+            READ_BACK_DECLARATIONS.renderValidTextSources,
+            '\tif written.Text == "bad" { return renderedTree{}, errors.New("render refused") }',
+            '\treturn renderedTree{markdown: "sourced " + written.Text, offsets: []pmdoc.BlockOffset{{}, {}}}, nil',
             "}",
           ]
         : []),
@@ -1386,15 +1532,23 @@ function readBackModule(...names: (keyof typeof READ_BACK_DECLARATIONS)[]): stri
 
 // Every selected API builds and delegates its output. Unknown, missing and mixed declarations
 // are refused, and a native rendering failure reaches the caller without a fabricated Written.
+// A package that renders with renderValidTextSources takes the sources form; the rendered form,
+// which calls documentRenderingValidWithLayout, does not build against it.
 test("the read-back glue selects buildable forms and refuses a mix", () => {
   const commit = "c".repeat(40);
-  const { declared, rendered, undeclared } = READ_BACK_GLUE.forms;
+  const { declared, rendered, sources, undeclared } = READ_BACK_GLUE.forms;
   const both = readBackModule("editBatch.readBack", "EditOutcome.Written");
   const native = readBackModule("editBatch.readBackOffsets", "EditOutcome.Written");
+  const sourced = readBackModule(
+    "editBatch.readBackOffsets",
+    "EditOutcome.Written",
+    "renderValidTextSources"
+  );
   const none = readBackModule();
-  expect([both, native, none].map((module) => readBackGlue(module, commit))).toEqual([
+  expect([both, native, sourced, none].map((module) => readBackGlue(module, commit))).toEqual([
     declared.source,
     rendered.source,
+    sources.source,
     undeclared.source,
   ]);
   const unrelated = readBackModule();
@@ -1413,11 +1567,11 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
   const docs = (module: string) => path.join(module, "internal", "dispatch", "docs");
   const methodOnly = readBackModule("editBatch.readBack");
   expect(() => readBackGlue(methodOnly, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${methodOnly} at ${commit}: no one form of its read-back glue matches what ${docs(methodOnly)} declares of editBatch.readBack, EditOutcome.Written: ${READ_BACK_DECLARATIONS["editBatch.readBack"]}`
+    `dispatch-blocks.go does not build against ${methodOnly} at ${commit}: no one form of its read-back glue matches what ${docs(methodOnly)} declares of editBatch.readBack, EditOutcome.Written, renderValidTextSources: ${READ_BACK_DECLARATIONS["editBatch.readBack"]}`
   );
   const memberOnly = readBackModule("EditOutcome.Written");
   expect(() => readBackGlue(memberOnly, commit)).toThrow(
-    `dispatch-blocks.go does not build against ${memberOnly} at ${commit}: no one form of its read-back glue matches what ${docs(memberOnly)} declares of editBatch.readBack, EditOutcome.Written: Written string`
+    `dispatch-blocks.go does not build against ${memberOnly} at ${commit}: no one form of its read-back glue matches what ${docs(memberOnly)} declares of editBatch.readBack, EditOutcome.Written, renderValidTextSources: Written string`
   );
   const mixed = readBackModule(
     "editBatch.readBack",
@@ -1433,13 +1587,22 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
   expect(() => readBackGlue(unknown, commit)).toThrow("no one form of its read-back glue");
   const probe = (module: string, source: string) =>
     runProbe(probedModule(module, [[READ_BACK_GLUE.placed, source]], "docs"));
-  for (const module of [both, native, none]) {
+  for (const module of [both, native, sourced, none]) {
     const called = probe(module, readBackGlue(module, commit));
     expect(called.exitCode, called.stderr).toBe(0);
     if (module === none) expect(JSON.parse(called.stdout)).toEqual(["", false, true]);
     else if (module === native)
       expect(JSON.parse(called.stdout)).toEqual([
         "read back text / rendered text / 1",
+        true,
+        true,
+        "",
+        "render refused",
+        1,
+      ]);
+    else if (module === sourced)
+      expect(JSON.parse(called.stdout)).toEqual([
+        "read back text / sourced text / 2",
         true,
         true,
         "",
@@ -1455,6 +1618,9 @@ test("the read-back glue selects buildable forms and refuses a mix", () => {
   const mismatched = probe(readBackModule(), declared.source);
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("readBack");
+  const renderedOverSources = probe(sourced, rendered.source);
+  expect(renderedOverSources.exitCode).not.toBe(0);
+  expect(renderedOverSources.stderr).toContain("undefined: documentRenderingValidWithLayout");
 });
 
 // A raw string may describe a struct or a function without declaring either.
