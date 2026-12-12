@@ -212,10 +212,18 @@ pass() { printf 'PASS: %s\n' "$1"; }
 # shellcheck disable=SC2016 # expanded by the command's own bash
 readonly record='for fd in /proc/$$/fd/*; do readlink "$fd"; done >"$FAKE_STATE/command-fds" 2>/dev/null; echo "command ran" >>"$FAKE_CALLS"; printf "%s" "$PPID" >"$FAKE_STATE/launcher"; printf "%s\n%s\n" "$DISPATCH_TEST_DATABASE_URL" "$BROKER_TEST_DATABASE_URL" >"$SEEN"'
 # Starts its arguments with INT, TERM and HUP at their default action, which a shell started with
-# one of them ignored (a background job, nohup) cannot trap.
-readonly default_signals=(python3 -c 'import os, signal, sys
+# one of them ignored (a background job, nohup) cannot trap. START_IGNORED=<signal> then ignores
+# one signal and START_BLOCKED=<signal> blocks one, as a parent can pass on to the launcher; the
+# launcher sees neither variable.
+readonly start_signals=(python3 -c 'import os, signal, sys
 for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
     signal.signal(number, signal.SIG_DFL)
+ignored = os.environ.pop("START_IGNORED", "")
+if ignored:
+    signal.signal(signal.Signals[ignored], signal.SIG_IGN)
+blocked = os.environ.pop("START_BLOCKED", "")
+if blocked:
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.Signals[blocked]})
 os.execvp(sys.argv[1], sys.argv[1:])')
 
 # run_case <launcher> [VAR=value...] -- <command...>: runs bash <launcher> -- <command...> with
@@ -236,7 +244,7 @@ run_case() {
   mkdir "$state"
   status=0
   timeout --kill-after=5s 45s env -u POSTGRES_PASSWORD PATH="${temporary_dir}/bin:${PATH}" FAKE_CALLS="$calls" FAKE_STATE="$state" SEEN="$seen" \
-    "${assignments[@]}" "${default_signals[@]}" bash "$launcher" -- "$@" >"$out" 2>"$err" || status=$?
+    "${assignments[@]}" "${start_signals[@]}" bash "$launcher" -- "$@" >"$out" 2>"$err" || status=$?
   if [ -f "$state/run" ]; then
     local owner
     owner=$(sed -n '/^--label$/{n;p;q;}' "$state/run")
@@ -566,24 +574,45 @@ done
 # or a Ctrl-C and a SIGTERM: the first one's trap exits into cleanup while the second is still
 # pending. Cleanup must still wait for the reaper's report and for its own Docker calls: the
 # container is removed, by the reaper or, once the reaper is dead, by the launcher, and the run
-# prints no shell error and no false report.
-# shellcheck disable=SC2016 # expanded by the command's own bash
-kill_reaper='for c in $(cat "/proc/$PPID/task/$PPID/children"); do [ "$(cat "/proc/$c/comm")" != python3 ] || kill -KILL "$c"; done; sleep 0.3'
-for pair in "HUP TERM:129" "INT TERM:130" "TERM HUP:129"; do
+# prints no shell error and no false report. Nor may it matter which signal the launcher's parent
+# ignored or blocked: one the launcher does not use, such as USR2, or the third ending signal.
+# two_signals <start> <first> <second> <status>: the case with the reaper alive, then with the
+# reaper killed first, the launcher started with <start> (START_IGNORED=<signal> or
+# START_BLOCKED=<signal>, or - for as the harness was), and the script's exit status <status>.
+two_signals() {
+  local start=() at="" reaper pre report
+  case $1 in
+    START_IGNORED=*) start=("$1") at=", ${1#*=} ignored at start" ;;
+    START_BLOCKED=*) start=("$1") at=", ${1#*=} blocked at start" ;;
+  esac
   for reaper in alive dead; do
-    kills=""
-    for s in ${pair%:*}; do kills+="kill -$s \"\$PPID\"; "; done
     pre=""
-    [ "$reaper" = alive ] || pre="$kill_reaper; "
-    run_case "$script" -- bash -c "$record; $pre$kills"
-    if [ "$status" -ne "${pair#*:}" ] || ! removed_after_command \
+    report="no false report"
+    if [ "$reaper" = dead ]; then
+      # shellcheck disable=SC2016 # expanded by the command's own bash
+      pre='kill -KILL "$(cat "$FAKE_STATE/reaper")"; sleep 0.3; '
+      report="the reaper's death reported"
+    fi
+    run_case "$script" "${start[@]}" -- bash -c "$record; ${pre}kill -$2 \"\$PPID\"; kill -$3 \"\$PPID\""
+    if [ "$status" -ne "$4" ] || ! removed_after_command \
       || grep -qE 'No such file or directory|cannot list|: line [0-9]+: ' "$err" \
-      || { [ "$reaper" = alive ] && grep -qF 'did not complete its cleanup' "$err"; }; then
-      fail "signals ${pair%:*} together, reaper $reaper: the script exits ${pair#*:}, the container removed, no false report"
+      || { [ "$reaper" = alive ] && grep -qF 'did not complete its cleanup' "$err"; } \
+      || { [ "$reaper" = dead ] && ! grep -qF 'did not complete its cleanup' "$err"; }; then
+      fail "signals $2 $3 together, reaper $reaper$at: the script exits $4, the container removed, $report"
     else
-      pass "signals ${pair%:*} together, reaper $reaper: the script exits ${pair#*:}, the container removed, no false report"
+      pass "signals $2 $3 together, reaper $reaper$at: the script exits $4, the container removed, $report"
     fi
   done
+}
+for start in - START_IGNORED=SIGUSR2 START_BLOCKED=SIGUSR2; do
+  two_signals "$start" HUP TERM 129
+  two_signals "$start" INT TERM 130
+  two_signals "$start" TERM HUP 129
+done
+for start in START_IGNORED START_BLOCKED; do
+  two_signals "$start=SIGHUP" INT TERM 130
+  two_signals "$start=SIGINT" HUP TERM 129
+  two_signals "$start=SIGTERM" HUP INT 130
 done
 
 for arguments in '' '--' 'true' 'go -- true'; do

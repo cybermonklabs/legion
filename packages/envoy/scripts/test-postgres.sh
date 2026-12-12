@@ -26,8 +26,8 @@ die() {
   say "$*"
   leave 1
 }
-# The signals whose main traps end a run. Each way out of the run ignores them first, and cleanup
-# ignores them throughout, but for its own handling of interrupts.
+# The signals whose main traps end a run. Each way out of the run ignores them first, and none of
+# them acts during cleanup, but for cleanup's own handling of interrupts.
 readonly ending_signals=(HUP INT TERM)
 # leave <status>: exits. The ending signals are ignored first, as every main trap does: once
 # cleanup is the EXIT trap, a main trap that ran before cleanup sets its own traps would exit again
@@ -324,18 +324,24 @@ abandon_cleanup() {
 }
 # shellcheck disable=SC2329 # cleanup runs through the EXIT trap below
 cleanup() {
-  local result=$? reaped=no problem="" unconfirmed="" detail=""
-  # The ending signals and an error output nobody reads cannot stop the cleanup below; an
-  # interrupt can, through cleanup_int.
-  trap '' "${ending_signals[@]}" PIPE
+  local result=$? reaped=no problem="" unconfirmed="" detail="" signal
   # When two ending signals arrive together, the first one's main trap exits before Bash runs the
   # trap of the second, which Bash then still holds as pending. Bash ends every wait at once while
   # a signal is pending, with that signal's status, though the signal is ignored by now. It forgets
-  # a pending signal only when it runs its traps, so cleanup has it run a trap of its own; Bash's
-  # warning about the ignored signal goes nowhere.
-  trap : USR2
-  { kill -USR2 "$$"; :; } 2>/dev/null
-  trap - USR2
+  # a pending signal only in its pass over the pending traps, which a trapped signal sets off. So
+  # cleanup gives the ending signals a trap that does nothing and sends each of them to itself.
+  # Only a signal that could be trapped and delivered can be pending, so sending that same signal
+  # again always sets off the pass. An ending signal ignored at the launcher's start stays ignored,
+  # and one blocked stays held until cleanup ignores it again, which discards it. Bash makes the
+  # pass right after the kill that sets it off, while each ending signal still has the trap that
+  # does nothing, so the pass prints no warning. Any other signal, such as USR2, could fail: a
+  # parent can start the launcher with it ignored, which Bash cannot trap, or blocked, so that it
+  # never arrives.
+  trap : "${ending_signals[@]}"
+  for signal in "${ending_signals[@]}"; do kill -"$signal" "$$"; done
+  # The ending signals and an error output nobody reads cannot stop the cleanup below; an
+  # interrupt can, through cleanup_int.
+  trap '' "${ending_signals[@]}" PIPE
   # shellcheck disable=SC2064 # cleanup_int holds the trap's text
   trap "$cleanup_int" INT
   if [ -n "${reaper_in:-}" ]; then
