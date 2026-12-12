@@ -32,8 +32,7 @@ type recoveryHandle[T recoveryPoint] struct {
 }
 
 // recoveryReplay is how a repeat of a route that keeps a recovery point is answered. One value
-// holds the choice, so no handle both resumes and replays a kept answer: a route that resumes is
-// handed no kept answer (answerHeldKey).
+// holds the choice, so no handle both resumes and replays a kept answer.
 type recoveryReplay int
 
 const (
