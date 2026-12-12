@@ -201,10 +201,10 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       const landed = preparePlaceHold(COLLABORATORS_ROW, FOCUS_FRAMES, landing);
       requestAnimationFrame(() => reachControlInSidebar(COLLABORATORS_ROW, landing, landed));
     }
-    if (opensHistory && route?.kind === "activity") {
-      const landed = preparePlaceHold(HISTORY_IN_DETAILS, DRAWING_FRAMES, landing);
-      requestAnimationFrame(() => reachInDetails(HISTORY_IN_DETAILS, landing, landed));
-    }
+    // `/activity` puts no focus in the history and starts no hold of its place, as `t v` does: a
+    // hold claims the history's scroll box, and while it stands the box's anchor keeps no place
+    // as entries arrive. The history's heading lands itself, once per following and not on Back
+    // (`useHistoryLandings`).
     if (!landing.signal.aborted) openSidebarFold();
     if (turnId !== undefined) {
       const entry = `${ISSUE_SIDEBAR_SELECTOR} [data-history-item="${CSS.escape(turnId)}"]`;
@@ -224,10 +224,8 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     preparePlaceHold,
     location,
     opensCollaborators,
-    opensHistory,
     opensPanel,
     pathname,
-    route?.kind,
     search,
     turnId,
     watchAddress,
@@ -305,6 +303,7 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
           <LegionRunsFollower issueKey={issue.key} />
           <IssueHistory
             activityFollowing={route?.kind === "activity" ? following : undefined}
+            acts={addressActs}
             addressed={inHistory}
             fold={fold}
             issue={issue}

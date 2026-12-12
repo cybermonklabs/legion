@@ -184,7 +184,10 @@ function useLanding(following: string | undefined): Landing {
  * a following of its own - `t v` pressed there, a link to it followed there - so each brings the
  * heading back to the top of Details' view, however far down Details the reader has read. A
  * following the browser steps to itself (`POP`) once this list has landed a heading brings
- * nothing (`Landing.note`). Once the heading has landed it says so
+ * nothing (`Landing.note`). A reader who acted after following the address, before the heading
+ * could land - a key, a press, the wheel or a touch, or the focus moved elsewhere (`acts`) - finds
+ * the page and Details' box where they left them: that following lands nothing, as the outline's
+ * address landing does (`useAddressLanding`). Once the heading has landed it says so
  * (`HISTORY_HEADING_LANDED_EVENT`).
  *
  * A handoff's page address lands on the entry that holds that handoff, and `/steps` on the
@@ -197,6 +200,7 @@ function useLanding(following: string | undefined): Landing {
  */
 export function useHistoryLandings({
   activityFollowing,
+  acts,
   addressed,
   addressedEntry,
   anchor,
@@ -206,6 +210,9 @@ export function useHistoryLandings({
 }: {
   /** The following of `/activity` the reader is on, or undefined at any other address. */
   activityFollowing: string | undefined;
+  /** The following's watch of the reader's acts (`FollowingReaderActsProvider`), absent where
+   *  the history is drawn without the issue page around it. */
+  acts: RefObject<AbortController | undefined> | undefined;
   /** The handoff or the newest run the page address names. */
   addressed: AddressedHistory | undefined;
   /** The id of the entry `addressed` names, where the list holds one. */
@@ -232,7 +239,7 @@ export function useHistoryLandings({
   useEffect(() => {
     const element = drawnHeading(heading.current, listDrawn);
     if (element === null || headingLanding.settled()) return;
-    if (!headingLanding.note()) landHeading(element);
+    if (!headingLanding.note() && acts?.current?.signal.aborted !== true) landHeading(element);
   });
   useEffect(() => {
     const element = drawnHeading(heading.current, listDrawn);

@@ -4,7 +4,15 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
@@ -114,6 +122,7 @@ const DAY_LINE = `py-[5px] text-xs leading-[18px] font-semibold ${pageMutedText}
  */
 export function IssueHistory({
   activityFollowing,
+  acts,
   addressed,
   fold,
   issue,
@@ -126,6 +135,10 @@ export function IssueHistory({
    *  address: each following of `/activity` brings the history's heading into Details' view
    *  once. */
   activityFollowing: string | undefined;
+  /** The following's watch of the reader's acts (`FollowingReaderActsProvider`): an address the
+   *  reader acted after following lands nothing (`useHistoryLandings`). Absent where the history
+   *  is drawn without the issue page around it. */
+  acts?: RefObject<AbortController | undefined>;
   /** The handoff or the newest run the address names, which the list draws and brings into view
    *  once for each following of that address, the handoff's entry marked. */
   addressed: AddressedHistory | undefined;
@@ -483,6 +496,7 @@ export function IssueHistory({
   // (`useHistoryLandings`).
   const landed = useHistoryLandings({
     activityFollowing,
+    acts,
     addressed,
     addressedEntry: addressedHere?.id,
     anchor,
