@@ -1,8 +1,13 @@
 package workflow
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -13,12 +18,96 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+type handoffActor struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+type stepHandoff struct {
+	ID       string       `json:"id"`
+	IssueKey string       `json:"issue_key"`
+	Phase    string       `json:"phase"`
+	Version  int          `json:"version"`
+	Author   handoffActor `json:"author"`
+	Body     string       `json:"body"`
+}
+
 func TestNoMoveSendsPhaseFinishedAndOwnerStepStartsTheAcceptance(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := stepEngine(nil)
 	root := stepRoot(t, pool, phase.Admitted)
-	versions := map[string]int{}
+	// This stand-in supplies the completion facts. Preservation is checked against real Dispatch
+	// in TestOwnerStepsLive; the workflow engine itself has no HTTP connection to this server.
+	var mu sync.Mutex
+	stored := map[string][]stepHandoff{}
+	prefix := "/api/v1/issues/" + root.Key + "/handoffs/"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		name := strings.TrimPrefix(r.URL.Path, prefix)
+		if name == r.URL.Path {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method == http.MethodPost && !strings.Contains(name, "/") {
+			var input struct {
+				Actor handoffActor `json:"actor"`
+				Body  string       `json:"body"`
+			}
+			if json.NewDecoder(r.Body).Decode(&input) != nil || input.Actor.Kind != "session" || input.Actor.ID == "" || !json.Valid([]byte(input.Body)) {
+				http.Error(w, "invalid handoff", http.StatusBadRequest)
+				return
+			}
+			records := stored[name]
+			handoff := stepHandoff{ID: uuid.NewString(), IssueKey: root.Key, Phase: name, Version: len(records) + 1, Author: input.Actor, Body: input.Body}
+			stored[name] = append(records, handoff)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(handoff)
+			return
+		}
+		if r.Method == http.MethodGet && strings.HasSuffix(name, "/latest") {
+			name = strings.TrimSuffix(name, "/latest")
+			records := stored[name]
+			if len(records) == 0 {
+				http.NotFound(w, r)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(records[len(records)-1])
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	writeHandoff := func(word string) stepHandoff {
+		t.Helper()
+		body, err := json.Marshal(map[string]any{"actor": handoffActor{Kind: "session", ID: "session-" + word}, "body": `{"summary":"completed"}`})
+		if err != nil {
+			t.Fatal(err)
+		}
+		response, err := http.Post(server.URL+prefix+word, "application/json", bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = response.Body.Close() }()
+		var written stepHandoff
+		if response.StatusCode != http.StatusCreated || json.NewDecoder(response.Body).Decode(&written) != nil {
+			t.Fatalf("write %s handoff: %s", word, response.Status)
+		}
+		read, err := http.Get(server.URL + prefix + word + "/latest")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = read.Body.Close() }()
+		var got stepHandoff
+		if read.StatusCode != http.StatusOK || json.NewDecoder(read.Body).Decode(&got) != nil || got != written {
+			t.Fatalf("read %s handoff = %+v, want %+v", word, got, written)
+		}
+		return written
+	}
+	// The stand-in records are read back after the moves. This checks only the stand-in's
+	// retention, not the daemon's Dispatch traffic (TestOwnerStepsLive checks real Dispatch).
+	writtenByPhase := map[string]stepHandoff{}
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	for i, step := range []struct {
 		from, to      claim.Role
@@ -34,9 +123,9 @@ func TestNoMoveSendsPhaseFinishedAndOwnerStepStartsTheAcceptance(t *testing.T) {
 		{claim.RoleImplementer, claim.RoleTester, "implement", "", false},
 		{claim.RoleTester, claim.RoleReviewer, "test", "pass", false},
 	} {
-		versions[step.word]++
-		version := versions[step.word]
-		fact := intake.HandoffComplete{Issue: root.Key, Generation: root.Generation, Role: step.from, Claim: wakeTokenOf(t, root.Key, step.from), Summary: "completed", Commit: "head", Verdict: step.verdict, HandoffRecord: uuid.NewString(), HandoffVersion: version}
+		handoff := writeHandoff(step.word)
+		writtenByPhase[step.word] = handoff
+		fact := intake.HandoffComplete{Issue: root.Key, Generation: root.Generation, Role: step.from, Claim: wakeTokenOf(t, root.Key, step.from), Summary: "completed", Commit: "head", Verdict: step.verdict, HandoffRecord: handoff.ID, HandoffVersion: handoff.Version}
 		if result := applyFacts(t, pool, engine)(fmt.Sprintf("completion-%d", i), fact); result.Refusal != nil {
 			t.Fatalf("completion of %s: %+v", step.from, result.Refusal)
 		}
@@ -44,13 +133,14 @@ func TestNoMoveSendsPhaseFinishedAndOwnerStepStartsTheAcceptance(t *testing.T) {
 			reviewRequestsChanges(t, pool, engine, root.Key)
 		}
 		starts := roleStartsOf(t, pool, root.Key, step.to)
-		want := fmt.Sprintf("Handoff: %s version %d", step.word, version)
+		want := fmt.Sprintf("Handoff: %s version %d", step.word, handoff.Version)
 		if len(starts) == 0 || !strings.Contains(starts[len(starts)-1].Task, want) {
 			t.Fatalf("start of %s = %+v, want %q", step.to, starts, want)
 		}
 	}
-	versions["review"]++
-	fact := intake.HandoffComplete{Issue: root.Key, Generation: root.Generation, Role: claim.RoleReviewer, Claim: wakeTokenOf(t, root.Key, claim.RoleReviewer), Summary: "approved", Commit: "head", HandoffRecord: uuid.NewString(), HandoffVersion: versions["review"]}
+	final := writeHandoff("review")
+	writtenByPhase["review"] = final
+	fact := intake.HandoffComplete{Issue: root.Key, Generation: root.Generation, Role: claim.RoleReviewer, Claim: wakeTokenOf(t, root.Key, claim.RoleReviewer), Summary: "approved", Commit: "head", HandoffRecord: final.ID, HandoffVersion: final.Version}
 	if result := applyFacts(t, pool, engine)("final-review", fact); result.Refusal != nil {
 		t.Fatalf("review completion: %+v", result.Refusal)
 	}
@@ -96,6 +186,19 @@ func TestNoMoveSendsPhaseFinishedAndOwnerStepStartsTheAcceptance(t *testing.T) {
 	for _, key := range []string{root.Key, retro.Key} {
 		if got := noticesOf(t, pool, key, "phase-finished"); len(got) != 0 {
 			t.Errorf("%s's moves wrote phase-finished notices: %+v", key, got)
+		}
+	}
+	for _, word := range []string{"plan", "implement", "test", "review"} {
+		response, err := http.Get(server.URL + prefix + word + "/latest")
+		if err != nil {
+			t.Fatalf("read the stand-in's %s handoff after the walk: %v", word, err)
+		}
+		var got stepHandoff
+		decodeErr := json.NewDecoder(response.Body).Decode(&got)
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusOK || decodeErr != nil || got != writtenByPhase[word] {
+			t.Fatalf("the stand-in's %s handoff after the walk = %+v, %s, %v; want %+v",
+				word, got, response.Status, decodeErr, writtenByPhase[word])
 		}
 	}
 }
