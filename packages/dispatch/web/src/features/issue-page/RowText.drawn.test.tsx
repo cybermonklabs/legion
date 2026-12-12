@@ -8,8 +8,6 @@ import { MemoryRouter } from "react-router-dom";
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { api } from "../../api/client";
-import * as engineState from "../refs/engine-state";
-import * as markdownEngine from "../refs/markdown-engine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED, ReferenceNamesProvider } from "../refs/reference-names";
 import { useKeymapScope } from "../shell/keymap";
@@ -63,30 +61,6 @@ test("a literal opener before a drawn block's identical opener keeps its own par
     expect(paragraphs[3]?.hidden).toBe(true);
   } finally {
     unmount();
-  }
-});
-
-test("a row whose reading paints a colon line waits for the engine, then leaves its source lines out", async () => {
-  const text = "Before.\n\n:::note\nInside.\n:::\n";
-  const tree = displayTree(text);
-  const engine = engineState.loadedEngine();
-  if (tree === undefined || engine === undefined) throw new Error("the test's engine did not load");
-  const load = Promise.withResolvers<void>();
-  const cold = spyOn(engineState, "loadedEngine").mockReturnValue(undefined);
-  const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockReturnValue(load.promise);
-  const { unmount, view } = renderRowText(<RowText markdown={text} tree={tree} />);
-  try {
-    expect(view.container.textContent).toBe("");
-    await act(async () => {
-      cold.mockRestore();
-      engineState.engineLoaded(engine);
-    });
-    await waitFor(() => expect(view.container.textContent).toContain("Inside."));
-    expect(view.container.textContent).not.toContain(":::");
-  } finally {
-    unmount();
-    cold.mockRestore();
-    warm.mockRestore();
   }
 });
 

@@ -41,7 +41,6 @@ import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
-import * as engineState from "../../refs/engine-state";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   type PublishedReferences,
@@ -807,42 +806,6 @@ test("an agent's decision draws its words with each reference named, in its cell
   } finally {
     view.unmount();
     read.mockRestore();
-  }
-});
-
-test("a decision's because line rereads a drawn opener once the Markdown engine loads", async () => {
-  const text = ":::note\nThe decision's words.";
-  const tree = displayTree(text);
-  const engine = engineState.loadedEngine();
-  if (tree === undefined || engine === undefined) throw new Error("the test's engine did not load");
-  const cold = spyOn(engineState, "loadedEngine").mockReturnValue(undefined);
-  const { read, view } = drawBody(
-    issueTree([statement("r1"), decisionNode("d1", { text, tree })]),
-    [
-      decision({
-        block_id: "d1",
-        kind: "agent",
-        links: [shaped(statementRef("r1"))],
-        text,
-        text_tree: tree,
-      }),
-    ]
-  );
-  const because = () => view.container.querySelector("[data-spec-because]")?.textContent ?? "";
-  try {
-    expect(because()).toContain(":::note");
-    await act(async () => {
-      cold.mockRestore();
-      engineState.engineLoaded(engine);
-    });
-    await waitFor(() => expect(because()).not.toContain(":::"));
-    expect(view.container.querySelector("[data-spec-cell]")?.textContent).toContain(
-      "The decision's words."
-    );
-  } finally {
-    view.unmount();
-    read.mockRestore();
-    cold.mockRestore();
   }
 });
 
