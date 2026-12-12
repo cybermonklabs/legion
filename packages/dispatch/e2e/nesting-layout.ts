@@ -308,10 +308,11 @@ export function editorOf(page: Page, view: View): Locator {
   return documentEditor(page);
 }
 
-/** The text of what the editor draws, read twice a quarter of a second apart until both reads
- *  agree: the editor shows, the check's handle on it is set (which `createEditor` does once the
- *  editor is built), and on the editable page the document is marked drawn. */
-export async function awaitDrawn(page: Page, view: View, timeout: number): Promise<void> {
+/** The editor `view` draws its document in shows, the check's handle on it is set (which
+ *  `createEditor` does once the editor is built), and on the editable page the document is marked
+ *  drawn. A row then waits for what the editor draws to hold still (`awaitDrawn`,
+ *  `settledBlocks`). */
+export async function awaitEditor(page: Page, view: View, timeout: number): Promise<void> {
   const editor = editorOf(page, view);
   await expect(editor).toBeVisible({ timeout });
   if (view === "editable") {
@@ -327,7 +328,13 @@ export async function awaitDrawn(page: Page, view: View, timeout: number): Promi
       timeout,
     })
     .toBe(true);
-  await settledValue("what the editor draws", () => editor.evaluate(readDrawnShape), {
+}
+
+/** The editor shows (`awaitEditor`), and the text of what it draws, read twice a quarter of a
+ *  second apart, agrees. */
+export async function awaitDrawn(page: Page, view: View, timeout: number): Promise<void> {
+  await awaitEditor(page, view, timeout);
+  await settledValue("what the editor draws", () => editorOf(page, view).evaluate(readDrawnShape), {
     intervals: [250],
     timeout,
   });
@@ -781,21 +788,66 @@ interface Box {
   readonly height: number;
 }
 
-/** The chrome the deep rows hold in place. `sidebar`, `commentsRail` and `priorityMargin` are
- *  read in the document's coordinates; they stretch to the page's height, so their height follows
- *  the document's and only their left edge, top edge and width are compared. `sidebarPanel` and
- *  `commentsPanel`, the sticky panels those columns hold, are read in the window's coordinates and
- *  compared whole: they are what a reader sees of the two columns wherever the page is scrolled. */
+/** The chrome the deep rows hold in place, read with the window at its top-left corner. The outer
+ *  columns, `sidebar`, `commentsRail` and `priorityMargin`, are read in the document's
+ *  coordinates; they stretch to the page's height, so their height follows the document's: it is
+ *  recorded, and only their left edge, top edge and width are compared. `priorityRow` is the row
+ *  that holds the priority's margin, whose height the margin's must equal. `sidebarPanel` and
+ *  `commentsPanel`, the sticky panels the sidebar and the comments column hold, are read in the
+ *  window's coordinates and compared whole: they are what a reader sees of the two columns
+ *  wherever the page is scrolled. */
 interface Chrome {
   readonly sidebar: Box | null;
   readonly sidebarPanel: Box | null;
   readonly commentsRail: Box | null;
   readonly commentsPanel: Box | null;
   readonly priorityMargin: Box | null;
+  readonly priorityRow: Box | null;
 }
 
-/** Reads the chrome. Runs in the page. */
-function readChromeBoxes(): string {
+type OuterColumn = "sidebar" | "commentsRail" | "priorityMargin";
+type StickyPanel = "sidebarPanel" | "commentsPanel";
+
+/** The chrome as step 2 reads it: every box at the top of the page, and the sticky panels again
+ *  once the window has scrolled down `CHROME_SCROLL_PX`, or to the page's bottom where that is
+ *  nearer, with how far it scrolled; `scrolled` is null where the page does not scroll down. */
+export interface ChromeReading {
+  readonly top: Chrome;
+  readonly scrolled: ({ readonly by: number } & Record<StickyPanel, Box | null>) | null;
+}
+
+/** How far step 2 scrolls the page down to read the sticky panels a second time. */
+const CHROME_SCROLL_PX = 720;
+
+/** Where the chrome is. The sidebar is the shell's navigation column, or the rail that stands for
+ *  it where it is collapsed, and its sticky panel is its own `div`. */
+const CHROME_SELECTORS = {
+  commentsPanel: "#review-margin",
+  commentsRail: '[data-testid="desktop-margin-shell"]',
+  priorityMargin: '[data-testid="priority-margin"]',
+  sidebar: 'aside[aria-label="Navigation"]:not([role="dialog"])',
+  sidebarPanel: ":scope > div",
+  sidebarRail: '[data-testid="sidebar-rail"], [data-testid="icon-rail"]',
+} as const;
+
+/** Reads the chrome with the window at its top-left corner, then the sticky panels again `scroll`
+ *  px further down, or at the page's bottom where that is nearer, and puts the window back where
+ *  it stood. A read after a scroll waits two frames, so the page's own answer to the scroll has
+ *  run; `getBoundingClientRect` lays the page out before it answers. Runs in the page. */
+async function readChromeBoxes({
+  scroll,
+  selectors,
+}: {
+  scroll: number;
+  selectors: typeof CHROME_SELECTORS;
+}): Promise<string> {
+  const scrollDownTo = async (top: number): Promise<void> => {
+    if (window.scrollX === 0 && window.scrollY === top) return;
+    window.scrollTo(0, top);
+    const frames = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => frames.resolve()));
+    await frames.promise;
+  };
   const inDocument = (element: Element | null) => {
     if (element === null) return null;
     const box = element.getBoundingClientRect();
@@ -812,49 +864,78 @@ function readChromeBoxes(): string {
     return { height: box.height, left: box.left, top: box.top, width: box.width };
   };
   const sidebar =
-    document.querySelector('aside[aria-label="Navigation"]:not([role="dialog"])') ??
-    document.querySelector('[data-testid="sidebar-rail"], [data-testid="icon-rail"]');
-  return JSON.stringify({
-    commentsPanel: inWindow(document.querySelector("#review-margin")),
-    commentsRail: inDocument(document.querySelector('[data-testid="desktop-margin-shell"]')),
-    priorityMargin: inDocument(document.querySelector('[data-testid="priority-margin"]')),
-    sidebar: inDocument(sidebar),
-    sidebarPanel: inWindow(sidebar?.querySelector(":scope > div") ?? null),
+    document.querySelector(selectors.sidebar) ?? document.querySelector(selectors.sidebarRail);
+  const margin = document.querySelector(selectors.priorityMargin);
+  const panels = () => ({
+    commentsPanel: inWindow(document.querySelector(selectors.commentsPanel)),
+    sidebarPanel: inWindow(sidebar?.querySelector(selectors.sidebarPanel) ?? null),
   });
+  const stood = { left: window.scrollX, top: window.scrollY };
+  try {
+    await scrollDownTo(0);
+    const top = {
+      ...panels(),
+      commentsRail: inDocument(document.querySelector(selectors.commentsRail)),
+      priorityMargin: inDocument(margin),
+      priorityRow: inDocument(margin?.parentElement ?? null),
+      sidebar: inDocument(sidebar),
+    };
+    const page = document.scrollingElement ?? document.documentElement;
+    const room = page.scrollHeight - page.clientHeight;
+    if (room < 1) return JSON.stringify({ scrolled: null, top });
+    await scrollDownTo(Math.min(scroll, room));
+    return JSON.stringify({ scrolled: { by: window.scrollY, ...panels() }, top });
+  } finally {
+    window.scrollTo(stood.left, stood.top);
+  }
 }
 
-/** The chrome `view` must hold: the sidebar on every page, the comments column on a document's
- *  page and the priority's margin on a description's. */
-const CHROME_OF: Record<View, readonly (keyof Chrome)[]> = {
-  description: ["sidebar", "sidebarPanel", "priorityMargin"],
-  editable: ["sidebar", "sidebarPanel", "commentsRail", "commentsPanel"],
-  version: ["sidebar", "sidebarPanel", "commentsRail", "commentsPanel"],
+/** The outer columns and the sticky panels `view` must hold: the sidebar's on every page, the
+ *  comments column's on a document's page and the priority's margin on a description's. */
+const OUTER_OF: Record<View, readonly OuterColumn[]> = {
+  description: ["sidebar", "priorityMargin"],
+  editable: ["sidebar", "commentsRail"],
+  version: ["sidebar", "commentsRail"],
+};
+const PANELS_OF: Record<View, readonly StickyPanel[]> = {
+  description: ["sidebarPanel"],
+  editable: ["sidebarPanel", "commentsPanel"],
+  version: ["sidebarPanel", "commentsPanel"],
 };
 
-const WHOLE: Readonly<Partial<Record<keyof Chrome, true>>> = {
-  commentsPanel: true,
-  sidebarPanel: true,
-};
+const EDGES: readonly (keyof Box)[] = ["left", "top", "width"];
+const WHOLE: readonly (keyof Box)[] = ["left", "top", "width", "height"];
 
-export async function readChrome(page: Page): Promise<Chrome> {
-  return JSON.parse(await page.evaluate(readChromeBoxes)) as Chrome;
+export async function readChrome(page: Page): Promise<ChromeReading> {
+  const text = await page.evaluate(readChromeBoxes, {
+    scroll: CHROME_SCROLL_PX,
+    selectors: CHROME_SELECTORS,
+  });
+  return JSON.parse(text) as ChromeReading;
 }
 
-/** How `now` parts from `reference` on `view`, one line for each box that moved, changed its size
- *  past the tolerance, or is missing. */
-export function chromeDifferences(view: View, reference: Chrome, now: Chrome): string[] {
+/** How `now` parts from `reference` on `view`, one line for each box that is missing or parts past
+ *  the tolerance: each outer column by its left edge, top edge and width; the priority's margin by
+ *  its height against its row's; and each sticky panel whole, at the top of the page and again
+ *  where `now` scrolled, against the reference's at its top. */
+export function chromeDifferences(
+  view: View,
+  reference: ChromeReading,
+  now: ChromeReading
+): string[] {
   const differences: string[] = [];
-  for (const name of CHROME_OF[view]) {
-    const theirs = reference[name];
-    const mine = now[name];
+  const compare = (
+    name: string,
+    fields: readonly (keyof Box)[],
+    theirs: Box | null,
+    mine: Box | null
+  ): void => {
     if (theirs === null || mine === null) {
       differences.push(
         `${name}: ${theirs === null ? "the one-paragraph page draws none" : "the page draws none"}`
       );
-      continue;
+      return;
     }
-    const fields: (keyof Box)[] =
-      WHOLE[name] === true ? ["left", "top", "width", "height"] : ["left", "top", "width"];
     const moved = fields.filter((field) => Math.abs(mine[field] - theirs[field]) > TOLERANCE_PX);
     if (moved.length > 0) {
       const parts = moved.map(
@@ -864,8 +945,71 @@ export function chromeDifferences(view: View, reference: Chrome, now: Chrome): s
       );
       differences.push(`${name}: ${parts.join(", ")}`);
     }
+  };
+  for (const name of OUTER_OF[view]) compare(name, EDGES, reference.top[name], now.top[name]);
+  const { priorityMargin: margin, priorityRow: row } = now.top;
+  if (view === "description" && margin !== null) {
+    if (row === null) {
+      differences.push("priorityMargin: no row holds it");
+    } else if (Math.abs(margin.height - row.height) > TOLERANCE_PX) {
+      differences.push(
+        `priorityMargin: height ${margin.height.toFixed(1)} where its row is ` +
+          `${row.height.toFixed(1)} tall`
+      );
+    }
+  }
+  for (const name of PANELS_OF[view]) {
+    compare(name, WHOLE, reference.top[name], now.top[name]);
+    if (now.scrolled !== null) {
+      compare(
+        `${name} after a ${Math.round(now.scrolled.by)} px scroll`,
+        WHOLE,
+        reference.top[name],
+        now.scrolled[name]
+      );
+    }
   }
   return differences;
+}
+
+/** The changes of the chrome the chrome control makes, each of which step 2 must report: the
+ *  sidebar's outer column moved 2 px right, the priority's margin 2 px shorter, the sidebar's
+ *  sticky panel 2 px shorter, and that panel no longer sticky, so it scrolls with the page. */
+export type ChromeNudge = "column moved" | "margin shorter" | "panel shorter" | "panel scrolls";
+
+/** Makes `nudge` on the page with a style sheet of its own, or takes it off where `nudge` is null.
+ *  It writes nothing into the editor's DOM. Step 2's reader lays the page out as it reads, so a
+ *  read after this one needs no frames of its own. */
+export async function nudgeChrome(page: Page, nudge: ChromeNudge | null): Promise<void> {
+  await page.evaluate(
+    ({ change, selectors }) => {
+      const id = "nesting-layout-chrome-nudge";
+      document.getElementById(id)?.remove();
+      if (change === null) return;
+      const panel = `${selectors.sidebar} > div`;
+      const shorter = (selector: string): string => {
+        const element = document.querySelector(selector);
+        if (element === null) throw new Error(`the page draws no ${selector} to shorten`);
+        const height = element.getBoundingClientRect().height - 2;
+        return (
+          `${selector} { box-sizing: border-box !important; height: ${height}px !important; ` +
+          "min-height: 0 !important; max-height: none !important; }"
+        );
+      };
+      const style = document.createElement("style");
+      style.id = id;
+      style.textContent =
+        change === "column moved"
+          ? `${selectors.sidebar} { left: 2px !important; }`
+          : change === "margin shorter"
+            ? shorter(selectors.priorityMargin)
+            : change === "panel shorter"
+              ? shorter(panel)
+              : `${panel} { position: static !important; }`;
+      document.head.append(style);
+    },
+    { change: nudge, selectors: CHROME_SELECTORS }
+  );
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -920,14 +1064,16 @@ function nestingGates(mode: "count" | "remove" | "restore"): string {
   return JSON.stringify({ count: found.length, selectors: found.map((one) => one.selector) });
 }
 
-/** Counts, takes out or puts back the page's nesting gates (`nestingGates`), and waits for the
- *  frames that lay the page out again where it changed them. */
+/** Counts, takes out or puts back the page's nesting gates (`nestingGates`). Taking them out waits
+ *  for the frames that lay the page out again, since a read of the page without them follows.
+ *  Putting them back waits for none: a row reads the page again only after another change and its
+ *  frames, after a settle (`settledBlocks`) or through a reader that lays the page out itself. */
 export async function setNestingGates(
   page: Page,
   mode: "count" | "remove" | "restore"
 ): Promise<GateCount> {
   const found = JSON.parse(await page.evaluate(nestingGates, mode)) as GateCount;
-  if (mode !== "count") await nextFrames(page);
+  if (mode === "remove") await nextFrames(page);
   return found;
 }
 
@@ -987,13 +1133,21 @@ export interface BlockReading {
 }
 
 /** The boxes of the document's blocks, read until two reads a quarter of a second apart agree, so
- *  a picture or a diagram that draws late has drawn. */
+ *  a picture or a diagram that draws late has drawn: the one wait a shallow row makes for a page
+ *  after it draws a document or resizes the window. */
 export async function settledBlocks(editor: Locator, timeout: number): Promise<BlockReading> {
   const text = await settledValue("the document's blocks", () => editor.evaluate(readBlockBoxes), {
     intervals: [250],
     timeout,
   });
   return JSON.parse(text) as BlockReading;
+}
+
+/** The boxes of the document's blocks, read once, on a page `settledBlocks` read still that has
+ *  since taken a change of its styles and the frames after it (`setNestingGates`, `nudgeIndents`):
+ *  `getBoundingClientRect` lays the page out before it answers. */
+export async function readBlocks(editor: Locator): Promise<BlockReading> {
+  return JSON.parse(await editor.evaluate(readBlockBoxes)) as BlockReading;
 }
 
 /** Each way the head's blocks part from the base's: a count or a node type that differs, or a box
@@ -1036,7 +1190,9 @@ export function treeSignature(tree: DocumentJSON): string[] {
 }
 
 /** The 2 px change of a list's and a quote's indent that the shallow rows' control applies to the
- *  head's page, or takes off it. */
+ *  head's page, or takes off it. Putting it on waits for the frames that lay the page out again,
+ *  since a read of the nudged page follows; taking it off waits for none, as putting the nesting
+ *  gates back does (`setNestingGates`). */
 export async function nudgeIndents(page: Page, on: boolean): Promise<void> {
   await page.evaluate((add) => {
     const id = "nesting-layout-nudge";
@@ -1049,7 +1205,7 @@ export async function nudgeIndents(page: Page, on: boolean): Promise<void> {
       ".milkdown .editor blockquote { padding-left: 18px !important; }";
     document.head.append(style);
   }, on);
-  await nextFrames(page);
+  if (on) await nextFrames(page);
 }
 
 // ------------------------------------------------------------------------------------------------

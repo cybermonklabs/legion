@@ -549,7 +549,7 @@ last three projects of the list run.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
 The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
 
-`e2e/deep-layout.e2e.ts` draws the five deepest documents of the pmdoc corpus on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` draws every other corpus document as a stored version at 1280 by 720 and at 390 by 844.
+`e2e/deep-layout.e2e.ts` draws the five deepest documents of the pmdoc corpus on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` draws every other corpus document as a stored version at 1280 by 720 and reads it again on the same page resized to 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
 Both run in `chromium` on the full lane, each step or document under a deadline the row holds.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.

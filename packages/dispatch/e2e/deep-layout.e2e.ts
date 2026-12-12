@@ -9,9 +9,13 @@
  *     corpus file's text blocks, with their kinds, their text, their count and the deepest level.
  *     A row whose document differs stops here, before it reads any geometry;
  *  1. the layout rule's instrument (`measureLayout`, `e2e/layout-measure.ts`) finds no breach;
- *  2. the sidebar, and the comments column on a document's page or the priority's margin on a
- *     description's, stand where they stand on the same page with a one-paragraph document
- *     (`chromeDifferences` says which of their edges are compared);
+ *  2. the chrome stands as it stands on the same page with a one-paragraph document, both read
+ *     from the window's top-left corner with the same sidebar and margin state: the sidebar's
+ *     column, and the comments column on a document's page or the priority's margin on a
+ *     description's, by their left edge, top edge and width; the priority's margin as tall as its
+ *     row; and the sidebar's sticky panel, and the comments column's on a document's page, whole,
+ *     at the top of the page and again 720 px further down, or at its bottom, where the page
+ *     scrolls (`chromeDifferences`, `e2e/nesting-layout.ts`);
  *  3. every text block that holds text, at every depth, has a content box at least as wide as
  *     twenty zeros of its own font;
  *  4. each list, quote and typed-block level keeps the base's indent from the level that holds it
@@ -27,7 +31,11 @@
  *  The base must fail step 1 or step 3 for `list-nested-33-deep` and `quotes-nested-100-deep` on
  *  each page, which those rows hold, so the rows see the defect they hold the head against. The
  *  control row stores `list-nested-33-deep` with its deepest level taken off and holds that step 0
- *  refuses it before any geometry is read.
+ *  refuses it before any geometry is read. The chrome control row draws `list-nested-33-deep` as a
+ *  priority's description beside a one-paragraph one, holds that step 2 passes there and that the
+ *  page scrolls, and holds that step 2 reports each of four changes made to that page in turn: the
+ *  sidebar's column moved 2 px, the priority's margin 2 px shorter, the sidebar's sticky panel
+ *  2 px shorter, and that panel scrolling with the page (`nudgeChrome`).
  *
  *  Each row attaches what steps 0 to 4 read with its steps' outcomes, and a screenshot of the page,
  *  and on the editable page another after typing.
@@ -46,6 +54,7 @@ import {
   baseName,
   baseSource,
   breachLines,
+  type ChromeNudge,
   caretPlace,
   chromeDifferences,
   DEEP_DOCUMENTS,
@@ -62,6 +71,7 @@ import {
   levelVerdicts,
   NESTING_GATE_RULES,
   narrowTexts,
+  nudgeChrome,
   ONE_PARAGRAPH,
   openLayoutPage,
   readChrome,
@@ -434,7 +444,12 @@ async function checkDeepView(
       record.steps,
       "steps 1 and 2 after typing",
       DEADLINES.layout,
-      async () => ({ chrome: await readChrome(page), layout: await page.evaluate(measureLayout) })
+      async () => {
+        // The layout rule reads the page where the typing left it. Step 2 reads from the window's
+        // top-left corner and puts the window back, so the screenshot after typing shows the caret.
+        const layout = await page.evaluate(measureLayout);
+        return { chrome: await readChrome(page), layout };
+      }
     );
     if (again.ok) {
       record.readings.afterTyping = again.value;
@@ -517,4 +532,72 @@ test(CONTROL_TITLE, async ({ browser }, testInfo) => {
     record.failures.some((failure) => failure.includes(`${shallower}${expected.deepest}`)),
     record.failures.join("\n")
   ).toBe(true);
+});
+
+const CHROME_CONTROL_TITLE =
+  "step 2 reports a column moved 2 px, a margin or panel 2 px shorter, and a panel that scrolls";
+
+/** The document the chrome control draws: its page scrolls down at the window, so a sticky panel
+ *  that scrolls with the page leaves its place. */
+const CHROME_CONTROL_DOCUMENT = "list-nested-33-deep";
+
+/** The changes the chrome control makes to its page, each with the start of the line of step 2
+ *  that must report it. */
+const CHROME_NUDGES: readonly { readonly nudge: ChromeNudge; readonly reported: string }[] = [
+  { nudge: "column moved", reported: "sidebar: left " },
+  { nudge: "margin shorter", reported: "priorityMargin: height " },
+  { nudge: "panel shorter", reported: "sidebarPanel: height " },
+  { nudge: "panel scrolls", reported: "sidebarPanel after a " },
+];
+
+// SLOW(>=2s): two priorities stored through the API, both drawn on their page, and the chrome read
+// around each of four changes of it.
+test(CHROME_CONTROL_TITLE, async ({ browser }, testInfo) => {
+  // Two pages' draws, each ending at its own deadline, with room for the seeds and the reads.
+  test.setTimeout(2 * DEADLINES.draw + 60_000);
+  const view: View = "description";
+  const referenceSeed = await seedView(
+    view,
+    fixture(ONE_PARAGRAPH).markdown,
+    "the chrome control beside one paragraph"
+  );
+  const seeded = await seedView(view, fixture(CHROME_CONTROL_DOCUMENT).markdown, "chrome control");
+  const { context, page } = await openLayoutPage(browser, WINDOW);
+  const record: Record<string, unknown> = {};
+  try {
+    await visit(page, referenceSeed.path);
+    await awaitDrawn(page, view, DEADLINES.draw);
+    const oneParagraph = await readChrome(page);
+    record.oneParagraph = oneParagraph;
+    await visit(page, seeded.path);
+    await awaitDrawn(page, view, DEADLINES.draw);
+    const drawn = await readChrome(page);
+    record.drawn = drawn;
+    // What decides the control's scope: step 2 holds on the page as drawn, and the page scrolls
+    // down, so step 2 reads its sticky panels a second time.
+    expect(chromeDifferences(view, oneParagraph, drawn), "step 2 on the page as drawn").toEqual([]);
+    expect(drawn.scrolled, "step 2's read of the sticky panels after a scroll").not.toBeNull();
+    const failures: string[] = [];
+    const controls: { readonly nudge: ChromeNudge; readonly lines: readonly string[] }[] = [];
+    record.controls = controls;
+    for (const { nudge, reported } of CHROME_NUDGES) {
+      await nudgeChrome(page, nudge);
+      try {
+        const lines = chromeDifferences(view, oneParagraph, await readChrome(page));
+        controls.push({ lines, nudge });
+        if (!lines.some((line) => line.startsWith(reported))) {
+          failures.push(`${nudge}: step 2 reports no line that starts "${reported}"`);
+        }
+      } finally {
+        await nudgeChrome(page, null);
+      }
+    }
+    const restored = chromeDifferences(view, oneParagraph, await readChrome(page));
+    record.restored = restored;
+    expect(failures, JSON.stringify(controls)).toEqual([]);
+    expect(restored, "step 2 once every change is taken off").toEqual([]);
+  } finally {
+    await attachRecord(testInfo, CHROME_CONTROL_TITLE, record);
+    await context.close();
+  }
 });
