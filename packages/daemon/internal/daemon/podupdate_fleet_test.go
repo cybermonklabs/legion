@@ -211,7 +211,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 	rt := fake.NewRuntime()
 	rt.Now = clock.Now
 	conns := fake.NewConns()
-	sup := newSupervisor(ctx, st, podUpdateProject, t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, podUpdateProject, "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: conns, Store: st, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
@@ -377,7 +377,7 @@ func (r *fleetRig) restart() *fleetRig {
 	rt := fake.NewRuntime()
 	rt.Now = r.clock.Now
 	conns := fake.NewConns()
-	sup := newSupervisor(r.ctx, st, podUpdateProject, r.t.TempDir(), quietLogger())
+	sup := newSupervisor(r.ctx, st, podUpdateProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = r.sup.deps
 	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = rt, conns, st
 	// The copy carries the first supervisor's wiring, whose answers read that supervisor's

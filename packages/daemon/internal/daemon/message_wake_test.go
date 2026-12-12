@@ -59,7 +59,7 @@ func (r *priorityWakeRig) open() {
 	r.clock = &waveClock{now: wakeOrigin}
 	r.rt, r.logged = newWaveRuntime(r.clock), &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(r.logged, nil))
-	sup := newSupervisor(r.t.Context(), r.st, "legion", r.t.TempDir(), log)
+	sup := newSupervisor(r.t.Context(), r.st, "legion", "LEGION", r.t.TempDir(), log)
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.st, Specs: outboxSpecs{}, Clock: r.clock, Log: log,
 		Limits:         supervise.Limits{LaunchFailures: 3, PromptFailures: 3, PromptRetires: 3},

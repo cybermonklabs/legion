@@ -7,10 +7,13 @@ import (
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -21,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -349,10 +353,29 @@ func awaitStrandedReport(t *testing.T, reported <-chan struct{}) {
 	}
 }
 
-// The report reads the issue record only after supervision has restored every claim. That read is
-// advisory: a held database lock must not put it between boot restoration and the API, which is
-// the same boot-cycle deadlock unfinished relaunches used to cause. Holding `issues` exclusively
-// makes the report's read wait on a real Postgres connection; /healthz must still answer.
+type strandedGateContextKey struct{}
+
+type strandedQueryGate struct {
+	entered chan uint32
+	release chan struct{}
+	seen    atomic.Bool
+}
+
+func (g *strandedQueryGate) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(strandedGateContextKey{}) == true && strings.HasPrefix(strings.TrimSpace(data.SQL), "with retired_tokens as materialized") && g.seen.CompareAndSwap(false, true) {
+		g.entered <- conn.PgConn().PID()
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+		}
+	}
+	return ctx
+}
+
+func (*strandedQueryGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// The report's shown-claims read must not hold the already-started API. The gate lets boot's
+// essential reads finish, then a real table lock holds the report's own query inside Postgres.
 func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
@@ -369,14 +392,18 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the report lock: %v", err)
 	}
-	locked := true
-	if _, err := lock.Exec(ctx, "lock table issues in access exclusive mode"); err != nil {
-		t.Fatalf("lock the report's issues read: %v", err)
-	}
+	locked := false
+	gate := &strandedQueryGate{entered: make(chan uint32, 1), release: make(chan struct{})}
 
 	runCtx, cancel := context.WithCancel(context.Background())
+	deadline := time.Now().Add(3 * time.Second)
 	done := make(chan error, 1)
-	go func() { done <- run(runCtx, cfg, quietLogger(), fakeRuntime(fake.NewRuntime(), &built{})) }()
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.strandedReportContext = func(ctx context.Context) context.Context {
+		return context.WithValue(ctx, strandedGateContextKey{}, true)
+	}
+	o.storeTracer = gate
+	go func() { done <- run(runCtx, cfg, quietLogger(), o) }()
 	t.Cleanup(func() {
 		if locked {
 			_ = lock.Rollback(context.Background())
@@ -392,8 +419,35 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 		}
 	})
 
+	var reportPID uint32
+	select {
+	case reportPID = <-gate.entered:
+	case err := <-done:
+		t.Fatalf("the daemon exited before the report's read: %v", err)
+	case <-time.After(time.Until(deadline)):
+		t.Fatal("the stranded report did not start its shown-claims read")
+	}
+	lockCtx, cancelLock := context.WithDeadline(ctx, deadline)
+	defer cancelLock()
+	if _, err := lock.Exec(lockCtx, "lock table issues in access exclusive mode"); err != nil {
+		t.Fatalf("lock the report's issues read: %v", err)
+	}
+	locked = true
+	close(gate.release)
+	testwait.Eventually(t, "the stranded report's Postgres connection to wait for the lock", func() bool {
+		var waiting bool
+		if time.Now().After(deadline) {
+			t.Fatal("the stranded report did not reach the database lock within the boot deadline")
+		}
+		err := st.Pool().QueryRow(ctx, `select exists(select 1 from pg_stat_activity
+			where pid = $1 and `+lockwaittest.WaitingOn("relation")+`)`, reportPID).Scan(&waiting)
+		if err != nil {
+			t.Fatalf("read the report connection's wait: %v", err)
+		}
+		return waiting
+	})
+
 	base := "http://127.0.0.1:" + strconv.Itoa(cfg.Port)
-	deadline := time.Now().Add(3 * time.Second)
 	for !answersHealthz(base) {
 		select {
 		case err := <-done:

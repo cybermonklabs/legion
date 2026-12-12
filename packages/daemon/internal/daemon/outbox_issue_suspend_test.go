@@ -83,7 +83,7 @@ func TestIssueCloseDeletesTheSandboxAfterARestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sup := newSupervisor(runtimeCtx, nil, "legion", t.TempDir(), quietLogger())
+		sup := newSupervisor(runtimeCtx, nil, "legion", "LEGION", t.TempDir(), quietLogger())
 		sup.deps.Runtime = rt
 		t.Cleanup(sup.stop)
 		return sup, stopRuntime
@@ -690,7 +690,7 @@ func newFenceRig(t *testing.T, setup fenceSetup) *fenceRig {
 	if err := os.WriteFile(prompt, []byte("You are the role.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	sup := newSupervisor(runtimeCtx, st, "legion", t.TempDir(), logger)
+	sup := newSupervisor(runtimeCtx, st, "legion", "LEGION", t.TempDir(), logger)
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: issueLaunchSpecs{prompt: prompt}, Clock: stillClock{}, Log: logger,
 		Limits:         supervise.Limits{LaunchFailures: 1, PromptFailures: 2, PromptRetires: 2},

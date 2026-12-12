@@ -1180,7 +1180,7 @@ func (r *keptRun) restart() {
 		r.sup.stop()
 	}
 	answers := &workflowRuntime{pool: r.pool, records: r.records, engine: r.engine}
-	sup := newSupervisor(r.ctx, nil, "legion", r.stateDir, quietLogger())
+	sup := newSupervisor(r.ctx, nil, "legion", "LEGION", r.stateDir, quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: r.claims, Specs: outboxSpecs{}, Clock: &hourClock{}, Log: quietLogger(),
 		// The daemon's own readings of whether a root architect's task may be sent and of what that

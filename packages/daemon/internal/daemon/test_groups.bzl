@@ -25,7 +25,7 @@ GROUPS = [
         "TestTheIdleTickReadsOnlyItsCandidatesAndEachPodsOwnClaims",
         "TestTheOrphanSweepReadsOnlyLiveClaimsAmongTenThousandRetired",
         "TestTheRecordRouteReadsOnlyItsTreesAndTheLiveClaims",
-        "TestTheStateReadsEveryClaimOfTheProjectInOneStatement",
+        "TestTheStateReadsShownClaimsInOneStatement",
         "TestTheStrandedReportReadsTheProjectsClaimsInOneStatement",
         "TestABackwardMoveStartsTheImplementerWhileTheTesterIsStillInItsTurn",
         "TestABasePushReadsItsOwedPullRequestsByNumberInChunks",

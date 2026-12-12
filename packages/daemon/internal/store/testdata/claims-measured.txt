@@ -6,8 +6,8 @@
 # statement, one of the reads of claims that took the most statement time in production, its
 # identifiers there, each labelled with its source. A problem line is such a statement, by the
 # current code's read of the same answer where main no longer holds the text; a changed line is a
-# statement whose texts this change wrote, a set of texts other than main's (claims-statements.txt
-# marks it changed), measured in a form main's texts of it lack.
+# statement whose texts differ from main's; a same line retains a measured comparison against the
+# same statement at the integration base.
 problem	internal/record Postgres.SessionClaimsTree 1	internal/record Postgres.SessionClaimsTree 1	pg_stat_statements 1107445273577531898
 problem	internal/record Postgres.ArchitectIssueOfSession 1	internal/record Postgres.ArchitectIssueOfSession 1	pg_stat_statements 1107445273577531898
 problem	internal/store Store.EveryClaimOfProjectTx 1	internal/store Store.Claims 1	pg_stat_statements -6680175974217491167, Query Insights 4833663105834479403
@@ -19,21 +19,24 @@ problem	internal/record Postgres.StepAgentClaims 1	internal/record Postgres.Step
 changed	internal/record Postgres.ArchitectLaunches 1	internal/record Postgres.ArchitectLaunches 1
 changed	internal/record Postgres.ArchitectServed 1	internal/record Postgres.ArchitectServed 1
 changed	internal/record Postgres.HolderClaimsOfIssue 1	internal/record Postgres.HolderClaims 1
+changed	internal/record Postgres.RecentClaimIssues 1	internal/record Postgres.RecentClaimIssues 1
 changed	internal/record Postgres.SessionOfTree 1	internal/record Postgres.SessionOfTree 1
 changed	internal/store PodRecords.ClaimBySession 1	internal/store PodRecords.ClaimBySession 1
 changed	internal/store PodRecords.ClaimInReleaseBySession 1	internal/store PodRecords.ClaimInReleaseBySession 1
 changed	internal/store Store.ClaimOfProjectTx 1	internal/store Store.ClaimsTx 1
-changed	internal/store Store.ClaimsPage 1	internal/store Store.Claims 1
+changed	internal/store Store.ShownClaimsPage 1	internal/store Store.Claims 1
+changed	internal/store Store.ShownClaimsTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.GrantClaim 1	internal/store Store.Claims 1
 changed	internal/store Store.IdlePods 1	internal/store Store.IdlePods 1
 changed	internal/store Store.IssueClaimsTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.IssuesClaimsTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.LiveClaimsTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.MergedHeads 1	internal/store Store.MergedHeads 1
-changed	internal/store Store.PausePodHoldsSince 1	internal/store Store.PausePodHoldsSince 1
+same	internal/store Store.PausePodHoldsSince 1	internal/store Store.PausePodHoldsSince 1
 changed	internal/store Store.RecordClaimsTx 1	internal/store Store.ClaimsTx 1
 changed	internal/store Store.ReleasedOwnersWithNoBackstop 1	internal/store Store.ReleasedOwnersWithNoBackstop 1
 changed	internal/store Store.TreeLiveClaims 1	internal/store Store.Claims 1
 changed	internal/store liveClaimsOf 1	internal/store liveClaimsOf 1
 changed	internal/store pendingTreeClaims 1	internal/store pendingTreeClaims 1
+changed	internal/store recordedNames 1	internal/store recordedNames 1
 changed	internal/store upsertClaim 1	internal/store upsertClaim 1

@@ -434,12 +434,12 @@ func (c retriedClaims) Create(_ context.Context, created supervise.Claim, _ stri
 // The claims reads, each the store's own with retriedProject in SQL, as the daemon's supervisor
 // reads them (internal/daemon's supervisor).
 
-func (c retriedClaims) EveryClaimOfProject(ctx context.Context) ([]supervise.Claim, error) {
-	return c.store.EveryClaimOfProject(ctx, retriedProject)
+func (c retriedClaims) ShownClaims(ctx context.Context) ([]supervise.Claim, error) {
+	return c.store.ShownClaims(ctx, retriedProject, retriedProject, time.Now().UTC())
 }
 
-func (c retriedClaims) ClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
-	return c.store.ClaimsPage(ctx, retriedProject, after, limit)
+func (c retriedClaims) ShownClaimsPage(ctx context.Context, after claim.Token, limit int) ([]supervise.Claim, bool, error) {
+	return c.store.ShownClaimsPage(ctx, retriedProject, retriedProject, time.Now().UTC(), after, limit)
 }
 
 func (c retriedClaims) ClaimOfProject(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {

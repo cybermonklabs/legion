@@ -97,7 +97,7 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 	}
 	st := outboxTreeStore(t, pool, issues[0].Tree)
 	rt := fake.NewRuntime()
-	sup := newSupervisor(ctx, st, "legion", t.TempDir(), quietLogger())
+	sup := newSupervisor(ctx, st, "legion", "LEGION", t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
 		RootHears:            (&workflowRuntime{pool: pool, records: records}).rootHears,
@@ -675,7 +675,7 @@ func TestARetroAfterACloseSurvivesARestart(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stored claims: %v", err)
 	}
-	restarted := newSupervisor(r.ctx, r.st, "legion", t.TempDir(), quietLogger())
+	restarted := newSupervisor(r.ctx, r.st, "legion", "LEGION", t.TempDir(), quietLogger())
 	restarted.deps = r.sup.deps
 	t.Cleanup(restarted.stop)
 	if _, err := restarted.restore(r.ctx, stored); err != nil {
