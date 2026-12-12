@@ -57,6 +57,7 @@ go_test(
         "requires-network",
     ],  # keep
     deps = [
+        "//packages/daemon/internal/clock/clocktest",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/fixturegit",

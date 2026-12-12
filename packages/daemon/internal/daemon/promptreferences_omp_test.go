@@ -3,13 +3,13 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -133,7 +133,7 @@ func installPlugins(t *testing.T, omp string, environ []string, roots ...string)
 
 // The plugins this checkout releases, packed as the release packs them and installed into a
 // pane's profile on the real Oh My Pi. With pi-envoy alone — every session that is not a Legion
-// pane — the probe reads no Legion marker and the Envoy interface at version 9, and the gate
+// pane — the probe reads no Legion marker and the Envoy interface at version 10, and the gate
 // refuses, naming the pi-legion release to install; with both, it reads pi-legion loaded,
 // speaking the interface version pi-envoy publishes, and the gate passes on the skills and agents
 // the two packages ship between them. Only the real bundles show that the symbol strings the probe
@@ -142,13 +142,7 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
 	// TMPDIR at its directory).
 	omp := testbin.OMP(t)
-	// The packed plugins sit outside the checkout as well as off a path that holds a '?' or a '\'
-	// (Bun loads no module from the one and reads the other as a separator, testbin.OMPDir), so Oh
-	// My Pi resolves none of their imports from the repository's node_modules: a bundle missing a
-	// dependency fails here as it would where it is installed.
-	checkout := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
-	plugins := testtmp.WithoutAccepting(t, "", "?\\", func(dir string) error { return outsideCheckout(checkout, dir) })
-	envoy, legion := packedPlugin(t, plugins, "pi-envoy", "envoy"), packedPlugin(t, plugins, "pi-legion", "legion")
+	envoy, legion := packedPlugin(t, "pi-envoy"), packedPlugin(t, "pi-legion")
 	for _, testCase := range []struct {
 		name      string
 		installed []string
@@ -156,9 +150,9 @@ func TestTheRealPluginsOnTheRealOhMyPi(t *testing.T) {
 		answer  []string
 		refusal string
 	}{
-		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=9\n"},
+		{"pi-envoy alone", []string{envoy}, []string{"LEGION_PLUGIN_LOADED=no\n", "LEGION_ENVOY_INTERFACE=10\n"},
 			"pi-legion manifest at @MANIFEST could not be read"},
-		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=9\n", "LEGION_ENVOY_INTERFACE=9\n"}, ""},
+		{"both", []string{envoy, legion}, []string{"LEGION_PLUGIN_LOADED=yes\n", "LEGION_PLUGIN_ENVOY_INTERFACE=10\n", "LEGION_ENVOY_INTERFACE=10\n"}, ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			dir := testbin.OMPDir(t)
@@ -259,70 +253,124 @@ func outsideCheckout(checkout, dir string) error {
 	return nil
 }
 
-// packedPlugin packs the plugin under packages/<name> as its release is packed — the committed
-// manifest's `omp.extensions` rewritten to the one built bundle, dist/<entry>.js, and pi-legion's
-// `legion.daemonApiVersion` written, then `bun pm pack`, which runs the package's prepack (the
-// build, the notices, the staged skills) — and unpacks the tarball into base, a directory of the
-// test's own outside the checkout (testtmp.WithoutAccepting), which it answers. The rewrite is in
-// place, since bun packs the manifest it finds, so the committed manifest is restored byte for
-// byte whatever the pack did, and no two packs of one package may run at once; the one test that
-// packs does so one package after the other.
-func packedPlugin(t *testing.T, base, name, entry string) string {
+// pluginDir is a fresh directory of the test's own for a packed plugin, removed when the test
+// ends: testtmp.WithoutAccepting's, off a path that holds a '?' or a '\' and outside the checkout
+// (outsideCheckout).
+func pluginDir(t *testing.T) string {
 	t.Helper()
-	// The checkout's package (testcheckout), where the job's bun install wrote node_modules and
-	// whose root manifest's workspaces are all there: a runfiles tree holds neither.
-	pkg := testcheckout.In(t, filepath.Join("..", "..", "..", name))
-	path := filepath.Join(pkg, "package.json")
-	committed, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var manifest map[string]any
-	if err := json.Unmarshal(committed, &manifest); err != nil {
-		t.Fatalf("read %s: %v", path, err)
-	}
-	manifest["omp"].(map[string]any)["extensions"] = []string{"dist/" + entry + ".js"}
-	// pi-legion's committed manifest declares no daemon API contract: every pack writes the
-	// build's number into it (scripts/e2e/lib/pack-plugin.sh, release.yaml, worker.Dockerfile),
-	// and the bundle the prepack builds inlines it. This pack writes it as they do.
-	if name == "pi-legion" {
-		manifest["legion"] = map[string]any{"daemonApiVersion": api.DaemonAPIVersion()}
-	}
-	rewritten, err := json.Marshal(manifest)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, rewritten, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	out := filepath.Join(base, "pack-"+name)
-	mkdir(t, out)
-	pack := exec.Command("bun", "pm", "pack", "--destination", out, "--quiet")
-	pack.Dir = pkg
-	output, packErr := pack.CombinedOutput()
-	if err := os.WriteFile(path, committed, 0o644); err != nil {
-		t.Fatalf("restore %s: %v", path, err)
-	}
-	if packErr != nil {
-		t.Fatalf("bun pm pack in %s: %v\n%s", pkg, packErr, output)
-	}
-	// The tarballs are the names in out that end in .tgz, read from the directory rather than with
-	// filepath.Glob: a pattern made from out's path reads a '\' there as an escape and a '[' as the
-	// start of a class.
-	entries, err := os.ReadDir(out)
-	var tarballs []string
-	for _, entry := range entries {
-		if strings.HasSuffix(entry.Name(), ".tgz") {
-			tarballs = append(tarballs, filepath.Join(out, entry.Name()))
-		}
-	}
-	if err != nil || len(tarballs) != 1 {
-		t.Fatalf("bun pm pack wrote %v (%v), want one tarball", tarballs, err)
-	}
-	unpacked := filepath.Join(base, name)
+	checkout := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
+	return testtmp.WithoutAccepting(t, "", "?\\", func(dir string) error { return outsideCheckout(checkout, dir) })
+}
+
+// packedPlugin is the plugin under packages/<name>, packed as the release packs it
+// (packedRelease) and unpacked into a directory of the test's own, which it answers. Every caller
+// gets its own unpack, so a test may take a file out of the release it was handed and reach no
+// other test's copy of it. The unpack (pluginDir) sits outside the checkout as well as off a path
+// that holds a '?' or a '\' (Bun loads no module from the one and reads the other as a separator,
+// testbin.OMPDir), so Oh My Pi resolves none of the plugin's imports from the repository's
+// node_modules: a bundle missing a dependency fails here as it would where it is installed.
+func packedPlugin(t *testing.T, name string) string {
+	t.Helper()
+	tarball := packedRelease(t, name)
+	unpacked := filepath.Join(pluginDir(t), name)
 	mkdir(t, unpacked)
-	if output, err := exec.Command("tar", "xzf", tarballs[0], "-C", unpacked, "--strip-components=1").CombinedOutput(); err != nil {
-		t.Fatalf("unpack %s: %v\n%s", tarballs[0], err, output)
+	if output, err := exec.Command("tar", "xzf", tarball, "-C", unpacked, "--strip-components=1").CombinedOutput(); err != nil {
+		t.Fatalf("unpack %s: %v\n%s", tarball, err, output)
 	}
 	return unpacked
+}
+
+// packedRelease is the tarball of packages/<name>, packed as the release packs it:
+// scripts/e2e/lib/pack-plugin.sh, the one pack step every branch-built install shares — the
+// committed manifest's `omp.extensions` rewritten to the one built bundle, pi-legion's
+// `legion.daemonApiVersion` written to this tree's contract, then `bun pm pack`, whose prepack
+// builds the bundle, writes the notices and stages the skills, and whose tarball carries whole
+// the community packages the manifest bundles. That script packs in a staged copy of the
+// checkout, so parallel pack calls never modify the source manifest.
+//
+// A pack is shared while at least one test holds it, since packing builds Bun bundles and
+// tarballs. It is packed into a directory of the test that made it (pluginDir), which testtmp
+// removes when that test ends, so no holder may outlive that test. None of its callers does: each
+// of them, or a subtest of it, calls testbin.OMPDir, which sets TMPDIR for the whole process
+// (t.Setenv), so they run serially and a parent test outlives its subtests. The last holder
+// removes the pack's directory as well.
+func packedRelease(t *testing.T, name string) string {
+	t.Helper()
+	repository := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
+	// packs is unlocked by a defer, which runs even when pluginDir ends the test with t.Fatal.
+	held := func() *packedTarball {
+		t.Helper()
+		packs.Lock()
+		defer packs.Unlock()
+		held := packs.byName[name]
+		if held == nil {
+			dir := pluginDir(t)
+			held = &packedTarball{dir: dir, done: make(chan struct{})}
+			packs.byName[name] = held
+			go func() {
+				held.tarball, held.err = packRelease(name, repository, dir)
+				close(held.done)
+			}()
+		}
+		held.holders++
+		return held
+	}()
+	t.Cleanup(func() {
+		packs.Lock()
+		defer packs.Unlock()
+		if held.holders--; held.holders > 0 {
+			return
+		}
+		delete(packs.byName, name)
+		<-held.done
+		if err := os.RemoveAll(held.dir); err != nil {
+			t.Errorf("remove the pack of %s: %v", name, err)
+		}
+	})
+	<-held.done
+	if held.err != nil {
+		t.Fatalf("pack %s: %v", name, held.err)
+	}
+	return held.tarball
+}
+
+// packs are the packs this test process has made, by package name (packedRelease).
+var packs = struct {
+	sync.Mutex
+	byName map[string]*packedTarball
+}{byName: map[string]*packedTarball{}}
+
+// packedTarball is one package's pack: the directory it was packed into, the tarball in it, and
+// how many tests still hold it. done is closed once the pack has answered, so a second test
+// waits for the first test's pack rather than making one of its own.
+type packedTarball struct {
+	done         chan struct{}
+	dir, tarball string
+	err          error
+	holders      int
+}
+
+// packRelease packs packages/<name> into dir, which lies outside the checkout, as the script
+// requires: a tarball inside the checkout is one jj would snapshot. It answers the tarball in dir.
+// It takes no *testing.T, since it runs on a goroutine of its own, where a t.Fatal would end a
+// test that is not waiting on it.
+func packRelease(name, repository, dir string) (tarball string, err error) {
+	pack := exec.Command("bash", filepath.Join(repository, "scripts", "e2e", "lib", "pack-plugin.sh"), name, dir)
+	// The script stages its copy of the package under ${TMPDIR:-/tmp} and runs Bun's build in that
+	// copy, which fails under a TMPDIR holding a '\' (Bun reads it as a path separator) or a '?'
+	// (Bun loads no module from such a path). dir holds neither.
+	pack.Env = append(os.Environ(), "TMPDIR="+dir)
+	var stderr bytes.Buffer
+	pack.Stderr = &stderr
+	// The script's one line of standard output is the tarball's path; every step's own output is
+	// on its standard error, which a failed pack is reported with.
+	out, err := pack.Output()
+	if err != nil {
+		return "", fmt.Errorf("%s: %w\n%s", strings.Join(pack.Args, " "), err, stderr.String())
+	}
+	tarball = strings.TrimSpace(string(out))
+	if _, err := os.Stat(tarball); err != nil {
+		return "", fmt.Errorf("%s answered %q, which is no tarball: %w", strings.Join(pack.Args, " "), tarball, err)
+	}
+	return tarball, nil
 }

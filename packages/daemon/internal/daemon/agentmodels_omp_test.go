@@ -3,11 +3,11 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -15,8 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-
-	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // agentModelPlugin lays out a pi-legion under dir whose one skill dispatches three task agents
@@ -42,11 +40,13 @@ func agentModelPlugin(t *testing.T, dir string) string {
 // build-time probe skips the check, and a key command slower than the 2 s Oh My Pi gives the
 // probe's shutdown handler still answers. The operator's override counts only when it expands to a model,
 // as the task tool takes it, and an agent that declares no model runs on the session's own and is
-// not judged. On the prompts this checkout ships, with the daemon's own role prompts, the probe
-// passes a route that gives every role Legion's shipped agents name a model. The profile's
-// providers listen nowhere, so no model is called and no credential the machine carries decides
-// the run. Its paths sit under testbin.OMPDir, which a '?' in TMPDIR cannot reach: Bun, which Oh
-// My Pi runs on, loads no module from a path holding one.
+// not judged. On the daemon's own role prompts, against the two releases this checkout packs, the
+// probe passes a route that gives every role Legion's shipped agents name a model, and a release
+// that ships one skill of the role table less is refused. The profile's providers listen nowhere,
+// so no model is called and no credential the machine carries decides the run. Each row's
+// directory, with its home and test plugins, sits under testbin.OMPDir, and the packed releases
+// under pluginDir (promptreferences_omp_test.go). Neither holds a '?' or a '\': Bun, which Oh My
+// Pi runs on, loads no module from a path holding a '?' and reads a '\' as a separator.
 func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (testbin.OMPDir points
 	// TMPDIR at its directory).
@@ -59,6 +59,8 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 		"  slowkey:\n    baseUrl: http://127.0.0.1:9\n    auth: apiKey\n    api: anthropic-messages\n    apiKey: \"!sleep 3; echo k\"\n" +
 		"    models:\n      - id: m4\n        name: M4\n"
 	const dispatched = "(dispatched by dist/skills/legion-worker/SKILL.md)"
+	packedRelease(t, "pi-legion")
+	packedRelease(t, "pi-envoy")
 	for _, testCase := range []struct {
 		name  string
 		roles string
@@ -67,10 +69,13 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 		env    map[string]string
 		pane   bool
 		skip   bool
-		// shipped probes shippedPromptPlugin with the daemon's own role prompts in place of
-		// agentModelPlugin.
+		// shipped probes the releases this checkout packs — the real @sjawhar/pi-legion and
+		// @sjawhar/pi-envoy — with the daemon's own role prompts, in place of agentModelPlugin.
 		shipped bool
-		want    []string
+		// missingSkill is a path under the packed pi-legion the row takes out before it probes:
+		// the release of a build that did not ship that skill.
+		missingSkill string
+		want         []string
 	}{
 		{name: "every agent's role configured", roles: "  default: fake/m1\n  review: fake/m1\n  oracle: fake/m1\n"},
 		{name: "a role not configured", roles: "  default: fake/m1\n  review: fake/m1\n",
@@ -95,8 +100,17 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 		// process outlives it, so a key slower than that still answers. A pin that ends the process
 		// with the handler would refuse this boot.
 		{name: "a key command slower than the shutdown handler's 2 s", roles: "  default: fake/m1\n  review: fake/m1\n  oracle: slowkey/m4\n"},
-		{name: "the shipped prompts, on a route that gives deep a model", roles: "  default: fake/m1\n  review: fake/m1\n  oracle: fake/m1\n  deep: fake/m1\n",
+		{name: "the shipped prompts on the packed releases, on a route that gives deep a model",
+			roles:   "  default: fake/m1\n  review: fake/m1\n  oracle: fake/m1\n  deep: fake/m1\n",
 			shipped: true},
+		// Refuse a release missing one required bundled skill. This rules out a probe
+		// that passes because it never read the packaged skills.
+		{name: "the shipped prompts, on a release that ships one community skill less",
+			roles:        "  default: fake/m1\n  review: fake/m1\n  oracle: fake/m1\n  deep: fake/m1\n",
+			shipped:      true,
+			missingSkill: filepath.Join("node_modules", "superpowers", "skills", "brainstorming"),
+			want: []string{"could not resolve skills for the load probe", `superpowers skill "brainstorming" is not at`,
+				"the role skill table names it, and this plugin must ship it"}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			dir := testbin.OMPDir(t)
@@ -109,12 +123,26 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			root, references := "", promptrefs.New()
-			envoyRoot := testEnvoyPlugin(t, dir, nil)
+			// Probe the packaged plugins as a pod loads them, with the tree's daemon API contract.
+			// The other cases use test plugins with contract 3.
+			var root, envoyRoot string
+			references, contract := promptrefs.New(), 3
 			if testCase.shipped {
-				root, references = shippedPromptPlugin(t, dir, envoyRoot), prompts.RoleReferences()
+				root, envoyRoot = packedPlugin(t, "pi-legion"), packedPlugin(t, "pi-envoy")
+				references, contract = prompts.RoleReferences(), api.DaemonAPIVersion()
+				if testCase.missingSkill != "" {
+					skill := filepath.Join(root, testCase.missingSkill)
+					// The release ships it: a row that took out nothing would pass on a probe
+					// that never read the package.
+					if _, err := os.Stat(filepath.Join(skill, "SKILL.md")); err != nil {
+						t.Fatalf("the packed release ships no %s to take out: %v", testCase.missingSkill, err)
+					}
+					if err := os.RemoveAll(skill); err != nil {
+						t.Fatalf("take %s out of the packed release: %v", skill, err)
+					}
+				}
 			} else {
-				root = agentModelPlugin(t, dir)
+				root, envoyRoot = agentModelPlugin(t, dir), testEnvoyPlugin(t, dir, nil)
 			}
 			env := map[string]string{"HOME": home, "OMP_PROFILE": "legion", "PATH": "/usr/local/bin:/usr/bin:/bin", "AWS_EC2_METADATA_DISABLED": "true"}
 			for name, value := range testCase.env {
@@ -131,9 +159,9 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 				// A pane loads the plugins through discovery, as the daemon's boot gate on tmux
 				// probes it.
 				err = pluginGate{env: env, workDir: dir, invocation: shellprefix.Word(omp), timeout: defaultProbeTimeout, retry: bootprobe.Image,
-					contract: 3, roleReferences: references, skipAgentModels: testCase.skip, log: log}.verify(context.Background())
+					contract: contract, roleReferences: references, skipAgentModels: testCase.skip, log: log}.verify(context.Background())
 			} else {
-				err = ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Contract: 3, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot,
+				err = ProbeImage(context.Background(), ImageProbe{Omp: shellprefix.Word(omp), Contract: contract, Env: env, WorkDir: dir, PluginRoot: root, EnvoyPluginRoot: envoyRoot,
 					SkipAgentModels: testCase.skip, RoleReferences: references, Log: log})
 			}
 
@@ -152,33 +180,6 @@ func TestTheAgentModelCheckOnTheRealOhMyPi(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-// shippedPromptPlugin lays out a pi-legion under dir with the prompts this checkout ships — the
-// package's own agents/ and its partition of the repository's skills as its dist/skills, staged as
-// the package's prepack stages them (scripts/pi-plugin-prepack.sh --stage-skills) — under
-// testPlugin's manifest and load marker, and stages the Envoy plugin's partition into envoyRoot, a
-// testEnvoyPlugin, so the two roots together ship every skill the prompts load.
-func shippedPromptPlugin(t *testing.T, dir, envoyRoot string) string {
-	t.Helper()
-	// The checkout's (testcheckout): a runfiles tree's files are links, which the staging's cp -R
-	// copies as links, so the staged plugin would hold no file of its own.
-	repository := testcheckout.In(t, filepath.Join("..", "..", "..", ".."))
-	root := testPlugin(t, dir, nil)
-	copyDir(t, filepath.Join(repository, "packages", "pi-legion", "agents"), filepath.Join(root, "agents"))
-	stageSkills(t, repository, "@sjawhar/pi-legion", filepath.Join(root, "dist", "skills"))
-	stageSkills(t, repository, "@sjawhar/pi-envoy", filepath.Join(envoyRoot, "dist", "skills"))
-	return root
-}
-
-// stageSkills stages the named plugin's partition of the repository's skills into dest, the one
-// place that partition is written down (scripts/pi-plugin-prepack.sh).
-func stageSkills(t *testing.T, repository, pkg, dest string) {
-	t.Helper()
-	stage := exec.Command("bash", filepath.Join(repository, "scripts", "pi-plugin-prepack.sh"), "--stage-skills", pkg, dest)
-	if out, err := stage.CombinedOutput(); err != nil {
-		t.Fatalf("stage %s's skills: %v\n%s", pkg, err, out)
 	}
 }
 

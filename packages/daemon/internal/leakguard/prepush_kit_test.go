@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // The variables a push carries for the harness: the stand-in's log directory, the wrappers and the
@@ -273,7 +274,8 @@ type kitBuild struct {
 // rest as b says. Its hooks directory holds the head's prepush-check and prepush-work, since
 // prepush-check runs the prepush-work beside it, each copied byte for byte but for the line of
 // prepush-check that names its bound, which must be the production bound's line exactly once
-// (prepushProductionBound) and which a kit on another bound rewrites to that bound's.
+// (prepushProductionBound) and which a kit on another bound rewrites to that bound's. Its copy of
+// the jj wrapper names the kit's git wrapper in the wrapper's force word as well (prepushJJForce).
 func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	t.Helper()
 	k := &prepushKit{
@@ -317,17 +319,30 @@ func buildKit(t *testing.T, dir string, b kitBuild) *prepushKit {
 	}
 	leakguard.RepointedCopy(t, "githooks/pre-push", filepath.Join(k.hooks, "pre-push"), 0o755, [2]string{"exec '/opt/legion/bin/legion'", execs})
 	leakguard.RepointedCopy(t, "git", filepath.Join(k.bin, "git"), 0o755,
-		[2]string{"real=/usr/bin/git", "real=" + k.git},
-		[2]string{"hooks=/opt/legion/githooks", "hooks=" + k.hooks},
-		[2]string{"legion=/opt/legion/bin/legion", "legion=" + k.legion},
+		[2]string{"real=/usr/bin/git", "real=" + shellprefix.Literal(k.git)},
+		[2]string{"hooks=/opt/legion/githooks", "hooks=" + shellprefix.Literal(k.hooks)},
+		[2]string{"legion=/opt/legion/bin/legion", "legion=" + shellprefix.Literal(k.legion)},
 	)
+	gitWrapper := filepath.Join(k.bin, "git")
+	if n := strings.Count(prepushFile(t, "../../docker/jj"), prepushJJForce); n != 1 {
+		t.Fatalf("docker/jj holds %q %d times, want once: the harness repoints that one assignment", prepushJJForce, n)
+	}
 	leakguard.RepointedCopy(t, "jj", filepath.Join(k.bin, "jj"), 0o755,
-		[2]string{"real=/usr/local/bin/jj", "real=" + k.jj},
-		[2]string{"wrapper=/opt/legion/bin/git", "wrapper=" + filepath.Join(k.bin, "git")},
-		[2]string{"legion=/opt/legion/bin/legion", "legion=" + k.legion},
+		[2]string{"real=/usr/local/bin/jj", "real=" + shellprefix.Literal(k.jj)},
+		[2]string{"wrapper=/opt/legion/bin/git", "wrapper=" + shellprefix.Literal(gitWrapper)},
+		[2]string{"legion=/opt/legion/bin/legion", "legion=" + shellprefix.Literal(k.legion)},
+		[2]string{prepushJJForce, "force=" + shellprefix.Literal("--config=git.executable-path="+workspace.TOMLString(gitWrapper))},
 	)
 	return k
 }
+
+// prepushJJForce is docker/jj's assignment of its force word, the `--config=git.executable-path=`
+// layer it gives every jj it runs. The pod's script writes $wrapper between two quotes, which is
+// the TOML string of its own /opt/legion/bin/git but of no path that holds a `"` or a `\`, as a
+// kit's git wrapper under the test's TMPDIR may: jj then refuses the value before the push. So
+// buildKit's copy assigns the word as one single-quoted shell word whose value is the kit's git
+// wrapper as one TOML basic string (workspace.TOMLString), which jj reads back byte for byte.
+const prepushJJForce = `force="--config=git.executable-path=\"$wrapper\""`
 
 // writeExecutable writes body to path as a program under the fork lock (testexec.WriteFile), since
 // the harness's tests run beside each other (docs/testing.md, "A file a test runs").
