@@ -880,6 +880,8 @@ test("the person's refused Approve in the Inbox's reading column that comes afte
     const columnCard = paneCardOf(page, tree.asks.card);
     const approveControl = columnCard.getByRole("button", { exact: true, name: "Approve" });
     await expect(approveControl, "the reading column's card draws no one Approve").toHaveCount(1);
+    // The count above waited for exactly one Approve, and `elementHandle` waits for a match
+    // itself, so the handle read here is never null.
     const approve = await approveControl.elementHandle();
     if (approve === null) throw new Error("the reading column's card draws no Approve");
     const answers = await approve.evaluate((button) => {

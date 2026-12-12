@@ -48,6 +48,8 @@ import { SEND_DEADLINE_MS } from "../web/src/features/writes/keyed-write";
 import { KEPT_SEND_RESUME_MS } from "../web/src/features/writes/write-storage";
 import { framePageInset, frameRailOffset } from "../web/src/theme/shell-classes";
 import { answerAsk, getArtifact, getAsk, getIssue, patchIssue } from "./api";
+import { drawnField, readAtHostWidth, readBylineName } from "./ask-header-reader";
+import { CARD_BYLINE } from "./ask-header-rows";
 import { recordClipboard } from "./clipboard";
 import { pageIds } from "./dismissed-seed";
 import { documentEditor, marginCard } from "./editor";
@@ -246,7 +248,7 @@ async function expectInboxRead(page: Page, message: string): Promise<void> {
 /** The page's own completed Inbox read after a write response, as
  *  `inbox-answer-dismisses.e2e.ts`'s `inboxReadAfter` observes it. Register before the press;
  *  only a request started after `after` resolves answers this observer. The response lets the
- *  caller check that the page's refresh actually carries the removal. */
+ *  caller check which rows the page's refresh actually carries. */
 function inboxReadAfter(page: Page, after: Promise<unknown>): Promise<Response> {
   let asking = false;
   void after.then(() => {
@@ -721,52 +723,76 @@ const MARKS = "svg, img, [role='img'], input[type='checkbox'], input[type='radio
  *
  *  A capped group's "+N" control (`CappedGroup`, marked `data-layout-more`) is a 44 px press box
  *  around the pill it draws, which is the box of the control's height: the audit reads the pill,
- *  and the press-square audit still reads the press box around it. */
+ *  and the press-square audit still reads the press box around it.
+ *
+ *  A control inside an `inert` subtree that draws nothing is a copy the page lays out only to
+ *  measure, and no control a reader meets: the byline lays out every state of the rewrite badge
+ *  at once, invisible, inert and out of the accessibility tree (`inbox/RewriteBadge.tsx`'s
+ *  `RewriteBadgeSizes`), and none of its buttons takes the focus or a press. So a box is passed
+ *  over where it stands inside an `inert` subtree and also draws nothing: its computed
+ *  `visibility` is not `visible`, or it or a box above it up to the subtree's root draws at
+ *  opacity 0, or its own box is empty. `visibility` is inherited, and a box under a hidden one
+ *  that sets it back to `visible` is drawn, so the box's own value is read; opacity is not
+ *  inherited, and any box between hides what it holds, so each is read. `inert` alone is not
+ *  enough: a control made inert while it still shows is one a reader sees, and it is read. The
+ *  spacing walk (`findings`) and the press-square audit (`hitTargetsOf`) pass over the same
+ *  boxes, each with its own copy of the test, since each runs in the page. */
 async function controlsOf(page: Page, selector: string) {
-  return page.evaluate(
-    (controls) =>
-      [...document.querySelectorAll<HTMLElement>(controls)]
-        .filter((element) => {
-          const own = element.getBoundingClientRect();
-          return (
-            element.tagName !== "LABEL" &&
-            element.getClientRects().length > 0 &&
-            (own.width > 1 || own.height > 1)
-          );
-        })
-        .map((element) => {
-          const mark =
-            element instanceof HTMLInputElement &&
-            (element.type === "checkbox" || element.type === "radio");
-          const pill =
-            element.matches("button[data-layout-more], [data-layout-more] > button") &&
-            element.firstElementChild instanceof HTMLElement
-              ? element.firstElementChild
-              : null;
-          const box = (
-            mark
-              ? element
-              : pill !== null
-                ? pill
-                : element.classList.contains("ds-overlay")
-                  ? (element.parentElement ?? element)
-                  : (element.closest<HTMLElement>("label.ds-control") ?? element)
-          ).getBoundingClientRect();
-          const label =
-            element.getAttribute("aria-label") ??
-            (mark ? element.closest("label") : element)?.textContent?.trim();
-          const tag = mark
-            ? `input[type=${(element as HTMLInputElement).type}]`
-            : element.tagName.toLowerCase();
-          return {
-            height: Math.round(box.height),
-            mark,
-            name: `${tag} "${(label ?? "").slice(0, 30)}"`,
-            width: Math.round(box.width),
-          };
-        }),
-    selector
-  );
+  return page.evaluate((controls) => {
+    const unseenInert = (element: Element) => {
+      const root = element.closest("[inert]");
+      if (root === null) return false;
+      const box = element.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0) return true;
+      if (getComputedStyle(element).visibility !== "visible") return true;
+      for (let at: Element | null = element; at !== null; at = at.parentElement) {
+        if (Number(getComputedStyle(at).opacity) === 0) return true;
+        if (at === root) break;
+      }
+      return false;
+    };
+    return [...document.querySelectorAll<HTMLElement>(controls)]
+      .filter((element) => {
+        const own = element.getBoundingClientRect();
+        return (
+          element.tagName !== "LABEL" &&
+          element.getClientRects().length > 0 &&
+          (own.width > 1 || own.height > 1) &&
+          !unseenInert(element)
+        );
+      })
+      .map((element) => {
+        const mark =
+          element instanceof HTMLInputElement &&
+          (element.type === "checkbox" || element.type === "radio");
+        const pill =
+          element.matches("button[data-layout-more], [data-layout-more] > button") &&
+          element.firstElementChild instanceof HTMLElement
+            ? element.firstElementChild
+            : null;
+        const box = (
+          mark
+            ? element
+            : pill !== null
+              ? pill
+              : element.classList.contains("ds-overlay")
+                ? (element.parentElement ?? element)
+                : (element.closest<HTMLElement>("label.ds-control") ?? element)
+        ).getBoundingClientRect();
+        const label =
+          element.getAttribute("aria-label") ??
+          (mark ? element.closest("label") : element)?.textContent?.trim();
+        const tag = mark
+          ? `input[type=${(element as HTMLInputElement).type}]`
+          : element.tagName.toLowerCase();
+        return {
+          height: Math.round(box.height),
+          mark,
+          name: `${tag} "${(label ?? "").slice(0, 30)}"`,
+          width: Math.round(box.width),
+        };
+      });
+  }, selector);
 }
 
 /** Every control `selector` names whose press square - the square a finger is owed (Part 5,
@@ -801,7 +827,8 @@ async function controlsOf(page: Page, selector: string) {
  *  Each control is brought to the middle of the window before its presses: a press can only
  *  land on a point the window shows, and on a phone the sidebar stands after the body. A
  *  control under an open dialog (the Inbox drawer) takes no press while the dialog stands over
- *  it, so it is not read there. */
+ *  it, so it is not read there. A control inside an `inert` subtree that draws nothing is a copy
+ *  laid out only to measure, which takes no press, and is not read either (`controlsOf`). */
 async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
   return page.evaluate((controls) => {
     const findings: string[] = [];
@@ -908,11 +935,25 @@ async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
       }
       return null;
     };
+    // A box inside an `inert` subtree that draws nothing, as `controlsOf` passes over it.
+    const unseenInert = (element: Element) => {
+      const root = element.closest("[inert]");
+      if (root === null) return false;
+      const box = element.getBoundingClientRect();
+      if (box.width === 0 || box.height === 0) return true;
+      if (getComputedStyle(element).visibility !== "visible") return true;
+      for (let at: Element | null = element; at !== null; at = at.parentElement) {
+        if (Number(getComputedStyle(at).opacity) === 0) return true;
+        if (at === root) break;
+      }
+      return false;
+    };
     const read = [...document.querySelectorAll<HTMLElement>(controls)].filter(
       (element) =>
         element.tagName !== "LABEL" &&
         element.getClientRects().length > 0 &&
-        (dialog === null || dialog.contains(element))
+        (dialog === null || dialog.contains(element)) &&
+        !unseenInert(element)
     );
     // Every square as the window shows them now, for the overlap below: a control scrolled into
     // the middle of the window for its presses would be read in another place than its
@@ -1757,6 +1798,50 @@ async function expectTurnLine(
   await expectHandOnInMenu(page, card, named, check);
 }
 
+/** Checks the answer line of an open question that offers options while no option is picked:
+ *  the card's split action asks back until an option is picked, so the card draws no Answer,
+ *  one Ask back (that action, with no second one beside it) and one Decline to answer
+ *  (`useAskCardMenu`'s `asksBack`; `AskBody.test.tsx`, "on a question that offers options the
+ *  action reads Ask back until an option is picked"). */
+async function expectNoAnswerBeforePick(
+  card: Locator,
+  named: string,
+  check: typeof expect = expect
+): Promise<void> {
+  for (const [name, count] of [
+    [ASK_FORM_WORDS.answer, 0],
+    [ASK_FORM_WORDS.ask_back, 1],
+    [ASK_DECLINE_WORDS.decline, 1],
+  ] as const) {
+    await check(
+      card.getByRole("button", { exact: true, name }),
+      `${named}: ${count === 0 ? "no" : "one"} ${name} before a pick`
+    ).toHaveCount(count);
+  }
+}
+
+/** Picks the first option of the open question `askId` in `card` with a press on its radio, as
+ *  the reader picks it, and checks that the pick sends no answer: it makes the card's action
+ *  Answer, and the answer goes only when the reader presses it. */
+async function pickFirstOption(
+  page: Page,
+  card: Locator,
+  askId: string,
+  named: string,
+  check: typeof expect = expect
+): Promise<void> {
+  const sent = watchWrites(page, "POST", `/api/v1/asks/${askId}/answer`);
+  const option = card.locator("[data-ask-option]").first();
+  await check(option, `${named}: the first option`).toBeVisible();
+  // A soft read above waited for the option; this says whether that wait held.
+  if (!(await option.isVisible())) return;
+  await option.click();
+  await check(option, `${named}: the first option, picked`).toBeChecked();
+  // One frame and one task after the pick, a write the press started has gone out.
+  await frameAndTask(page);
+  check(sent, `${named}: the pick sends no answer`).toEqual([]);
+}
+
 /** The card the Inbox's reading column draws for `askId`. */
 function inboxCard(page: Page, askId: string): Locator {
   return page.locator(`[data-ask-card="${askId}"]`).filter({ visible: true }).first();
@@ -1855,6 +1940,15 @@ function writingBoxOf(card: Locator, settled: boolean): Locator {
   return settled
     ? card.getByRole("textbox", { name: "Reply" }).first()
     : card.locator("[data-ask-answer]").first();
+}
+
+/** A settled card's reply box's own send, Reply, which submits the box's form
+ *  (`AskReplyComposer`). Threads also draws a Reply under each reply's words, a plain button
+ *  that opens a box under that reply, so the send is told from those by its submit type. */
+function replySendOf(card: Locator): Locator {
+  return card
+    .getByRole("button", { exact: true, name: "Reply" })
+    .and(card.locator('[type="submit"]'));
 }
 
 /** The newest reply as the card draws it: the box that holds its byline and its words, which
@@ -2073,9 +2167,11 @@ test("row 12: the card draws the question, its options, the thread and then the 
   page,
 }) => {
   // Open questions on the five places, each in both orders - the one handed to bob on four,
-  // and absent from her Dashboard - plus a hand-on held in each place. Each Inbox layout also
-  // reads and replies to its own settled question, then reads that reply in Threads; each issue
-  // page place reads a settled question of its own; and the approval request is read everywhere.
+  // and absent from her Dashboard - plus a hand-on held in each place. Each open question offers
+  // options, so its card draws no Answer until the reader picks one (`readCard`). Each Inbox
+  // layout also reads and replies to its own settled question, then reads that reply in Threads;
+  // each issue page place reads a settled question of its own; and the approval request is read
+  // everywhere.
   test.slow();
   const open = await seedOpenAsk({ replies: 3 });
   const turns = await seedTurnLines();
@@ -2087,10 +2183,20 @@ test("row 12: the card draws the question, its options, the thread and then the 
     [turns.handedBack, { handedOnBy: "bob", label: null }],
     [turns.othersTurn, { handedOnBy: "alice", label: `${ASK_LINE_WORDS.waiting_on} bob` }],
   ];
+  /** The open questions whose first option the row has picked in this tab (`readCard`). */
+  const picked = new Set<string>();
   /** Reads one card whole, in both thread orders: the open question's parts, with the turn line
    *  `turn` names, or the settled question's record and its reply box. `disclosure` is a place
    *  that draws a settled question's reply box behind its own Write a reply, opened already,
-   *  whose box is that control and its composer (`expectDisclosureBesideNewest`). */
+   *  whose box is that control and its composer (`expectDisclosureBesideNewest`).
+   *
+   *  An open question is read in both orders before a pick: no Answer, one Ask back and one
+   *  Decline to answer (`expectNoAnswerBeforePick`). Its first option is then picked, which sends
+   *  nothing (`pickFirstOption`), and its parts are read in both orders after the pick. A pick is
+   *  the ask's draft, which the tab keeps for every card of the ask, on every page and through a
+   *  reload (`inbox/answer-drafts.ts`), and no press takes back the pick of a single choice. So
+   *  the reading before a pick runs at the first place that reads the question (`picked`), and
+   *  every later place draws the pick made there. */
   const readCard = async (
     askId: string,
     where: string,
@@ -2099,6 +2205,17 @@ test("row 12: the card draws the question, its options, the thread and then the 
     disclosure = false
   ): Promise<void> => {
     const card = inboxCard(page, askId);
+    if (!settledHere) {
+      if (!picked.has(askId)) {
+        for (const order of ["oldest", "newest"] as const) {
+          const named = `${where}, the open question, ${order} first`;
+          await readInOrder(card, order, named);
+          await expectNoAnswerBeforePick(card, named);
+        }
+      }
+      await pickFirstOption(page, card, askId, `${where}, the open question`);
+      picked.add(askId);
+    }
     for (const order of ["oldest", "newest"] as const) {
       const named = `${where}, ${settledHere ? "the settled question" : "the open question"}, ${order} first`;
       await readInOrder(card, order, named);
@@ -2143,7 +2260,7 @@ test("row 12: the card draws the question, its options, the thread and then the 
       );
       // Every send stays under its field, and in Newest first every control ends before replies.
       const controls: readonly (readonly [string, Locator])[] = settledHere
-        ? [["Reply", card.getByRole("button", { exact: true, name: "Reply" })]]
+        ? [["Reply", replySendOf(card)]]
         : [
             [
               ASK_FORM_WORDS.answer,
@@ -2219,11 +2336,13 @@ test("row 12: the card draws the question, its options, the thread and then the 
     }
   };
   /** Reads the settled record, thread and box in both orders in this Inbox layout, then sends
-   *  from that box. The reader's write removes its Reply row: register the page's Inbox-read
-   *  observer before the press, await the successful write and its completed Inbox read, and a
-   *  render turn, before checking removal or opening Threads (`inbox-answer-dismisses.e2e.ts`).
-   *  Threads then draws that same reply newest, beside the box, in both orders (Verification v96,
-   *  row 12). Each layout takes its own question, since the reader's own reply dismisses the thread. */
+   *  from that box. The reader's own reply keeps its thread in the Inbox, drawn read, until
+   *  somebody else writes (Verification v103, row 12): register the page's Inbox-read observer
+   *  before the press, await the successful write and its completed Inbox read, and a render
+   *  turn, before checking that the Reply row stays or opening Threads
+   *  (`inbox-answer-dismisses.e2e.ts`). Threads then draws that same reply newest, beside the
+   *  box, in both orders (Verification v96, row 12). Each layout takes its own question, so the
+   *  next layout does not read this layout's reply in the thread it reads. */
   const readSettledInInbox = async (where: string): Promise<void> => {
     const settled = await seedAnsweredThread();
     await openCard(page, "inbox", settled, replyRowId(settled.askId));
@@ -2238,7 +2357,7 @@ test("row 12: the card draws the question, its options, the thread and then the 
         new URL(response.url()).pathname === `/api/v1/issues/${settled.issueKey}/comments`
     );
     const refreshed = inboxReadAfter(page, answered);
-    await card.getByRole("button", { exact: true, name: "Reply" }).click();
+    await replySendOf(card).click();
     const response = await answered;
     expect(response.ok(), `${where}: the reply is accepted`).toBe(true);
     await response.finished();
@@ -2246,12 +2365,16 @@ test("row 12: the card draws the question, its options, the thread and then the 
     expect(inbox.ok(), `${where}: the Inbox's post-send read succeeds`).toBe(true);
     const rows = pageIds((await inbox.json()) as MyRepliesResponse);
     await frameAndTask(page);
-    expect(rows, `${where}: the completed Inbox read removes the Reply row`).not.toContain(
+    expect(rows, `${where}: the completed Inbox read keeps the Reply row`).toContain(
       replyRowId(settled.askId)
     );
+    const kept = inboxRow(page, replyRowId(settled.askId));
+    await expect(kept, `${where}: the Reply row stays in the Inbox`).toHaveCount(1);
+    // At 390 px the reading view stands over the list, which stays mounted but hidden, so the
+    // row's Unread mark is read with `includeHidden`: without it a hidden row shows no mark.
     await expect(
-      inboxRow(page, replyRowId(settled.askId)),
-      `${where}: the Reply row leaves the Inbox`
+      kept.getByRole("img", { exact: true, includeHidden: true, name: "Unread" }),
+      `${where}: the Reply row is drawn read`
     ).toHaveCount(0);
     const { replies } = await getAsk(settled.askId);
     if (replies === null) {
@@ -2359,9 +2482,7 @@ test("row 12: the card draws the question, its options, the thread and then the 
         named
       );
       // Approve and the request for changes stand under the box, in the thread's slot with it,
-      // and nowhere else: not in the pane's head. The check below also names the reading view's
-      // More panel (`[data-inbox-more-menu]`), which the view no longer draws, so that half of
-      // it finds nothing.
+      // and nowhere else: not in the pane's head.
       for (const name of ["Approve", "Request changes"]) {
         const control = card.getByRole("button", { exact: true, name }).first();
         await expect(control, `${named}: ${name} in the card`).toBeVisible();
@@ -2375,10 +2496,8 @@ test("row 12: the card draws the question, its options, the thread and then the 
             .toBeLessThanOrEqual(replyBox.y);
         }
         await expect(
-          page.locator(
-            `:is([data-testid="inbox-pane"] > header, [data-inbox-more-menu]) >> text="${name}"`
-          ),
-          `${named}: ${name} stands in the pane's head or behind More`
+          page.locator(`[data-testid="inbox-pane"] > header >> text="${name}"`),
+          `${named}: ${name} stands in the pane's head`
         ).toHaveCount(0);
       }
     }
@@ -3306,6 +3425,12 @@ test("row 21: the Decisions view draws each question as the card, whole @phone",
       open.locator("textarea[data-ask-answer]").first(),
       named("the open question's box")
     ).toBeVisible();
+    // Answer stands once an option is picked: until then the card's split action asks back
+    // (`expectNoAnswerBeforePick`). So the first option is picked, which sends nothing
+    // (`pickFirstOption`). A pick is the ask's draft, which the tab keeps for every card of the
+    // ask (`inbox/answer-drafts.ts`), so at the next width the view draws it picked already, and
+    // a press on a radio already picked keeps it picked.
+    await pickFirstOption(page, open, seed.openAskId, named("the open question"));
     await expect(
       open.getByRole("button", { exact: true, name: ASK_FORM_WORDS.answer }),
       named("the open question's Answer")
@@ -3717,9 +3842,20 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
       // state, then "· asked ‹age›", and no blue dot beside it (CR-4).
       const byline = card.locator("[data-ask-byline]").first();
       await expect(byline, `${named}: the asker's byline`).toBeVisible();
-      await expect(byline, `${named}: "· asked ‹age›"`).toContainText(
-        new RegExp(`· ${ASK_LINE_WORDS.asked}\\s`)
+      // "· asked ‹age›", read in the byline's own marks: its parts stand side by side with no
+      // space between them in its text, where a pattern for the word "asked" finds no word. The
+      // dot stands before the word in `[data-byline-asked]`. The age after it is the text the
+      // time in `[data-byline-time]` draws: where tooltips are drawn that time holds a long and
+      // a short form of the age and hides one of them at any width (`AskBody.tsx`'s
+      // `BylineTime`), and its text holds both.
+      const asked = byline.locator("[data-byline-asked]").first();
+      await expect(asked, `${named}: "· asked"`).toHaveText(
+        new RegExp(`^·\\s*${ASK_LINE_WORDS.asked}$`)
       );
+      await expect(
+        byline.locator("[data-byline-asked] ~ * [data-byline-time] time[datetime]").first(),
+        `${named}: "‹age›" after "asked"`
+      ).toHaveText(/\S/, { useInnerText: true });
       await expect(byline.locator("time").first(), `${named}: when it was asked`).toBeVisible();
       const avatar = await boxOf(
         byline.locator(":scope > span").first(),
@@ -3780,6 +3916,15 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
       // One box: the field, then one line with what the box reaches at its left and what sends
       // it at its right (CR-8).
       const settledHere = seed === seeds.settled;
+      // Answer stands once an option is picked: until then the card's split action asks back
+      // (`expectNoAnswerBeforePick`). So the open question's first option is picked, which sends
+      // nothing (`pickFirstOption`), before its box and controls are read. The pick opens no
+      // field of its own: only an approval's Request changes asks for a reason, so the box after
+      // the pick is the answer box it was before, and the card still draws one box. A pick is
+      // the ask's draft, which the tab keeps for every card of the ask
+      // (`inbox/answer-drafts.ts`), so at the next width the card draws it picked already, and a
+      // press on a radio already picked keeps it picked.
+      if (!settledHere) await pickFirstOption(page, card, seed.askId, named);
       const box = writingBoxOf(card, settledHere);
       await expect(box, `${named}: the box`).toBeVisible();
       await expect(card.getByRole("textbox"), `${named}: the card draws one box`).toHaveCount(1);
@@ -3881,7 +4026,12 @@ test("on a phone the card holds its own actions and the view draws no More @phon
   await expect(actions, "the card's own actions stand in the card").toBeVisible();
   await expect(actions.locator("[data-ask-priority]")).toBeVisible();
   await expect(actions.locator("[data-inbox-snooze]")).toBeVisible();
-  await expect(page.locator("[data-inbox-more]"), "the view draws a More").toHaveCount(0);
+  const strip = readingView(page).locator("[data-inbox-reading-bar]");
+  await expect(strip, "the reading view's strip").toBeVisible();
+  await expect(
+    strip.getByRole("button", { exact: true, name: "More" }),
+    "the strip draws a More"
+  ).toHaveCount(0);
   // What that More held is the card's own "⋯", which repeats neither the title nor the
   // controls standing beside it on the head's line.
   await actions.getByRole("button", { name: /^More for / }).click();
@@ -4489,8 +4639,22 @@ async function findings(
               beside !== element && drawn(beside) && getComputedStyle(beside).lineHeight === "20px"
           );
         };
+        // A box inside an `inert` subtree that draws nothing is a copy laid out only to measure,
+        // whose gaps and padding no reader sees, as `controlsOf` passes over it.
+        const unseenInert = (element: Element) => {
+          const root = element.closest("[inert]");
+          if (root === null) return false;
+          const box = element.getBoundingClientRect();
+          if (box.width === 0 || box.height === 0) return true;
+          if (getComputedStyle(element).visibility !== "visible") return true;
+          for (let at: Element | null = element; at !== null; at = at.parentElement) {
+            if (Number(getComputedStyle(at).opacity) === 0) return true;
+            if (at === root) break;
+          }
+          return false;
+        };
         for (const element of elements) {
-          if (!drawn(element)) continue;
+          if (!drawn(element) || unseenInert(element)) continue;
           const style = getComputedStyle(element);
           for (const [property, side] of properties) {
             // A margin Tailwind sets to `auto` pushes the element to the line's end: its used
@@ -5452,17 +5616,12 @@ const CARD_FIELDS: readonly CardField[] = [
   },
   {
     check: async ({ host, named, page, scope }) => {
-      const more = scope
-        .locator("[data-ask-card-head] button[data-ask-more], button[data-inbox-more]")
-        .first();
+      const more = scope.locator("[data-ask-card-head] button[data-ask-more]").first();
       await soft(more, `${named}: the control`).toBeVisible();
       // The soft read above waited for the control; this says whether that wait held.
       if (!(await more.isVisible())) return;
       await more.click();
-      const menu = page
-        .locator("[data-ask-more-menu], [data-inbox-more-menu]")
-        .filter({ visible: true })
-        .first();
+      const menu = page.locator("[data-ask-more-menu]").filter({ visible: true }).first();
       await soft(menu, `${named}: its menu, opened by its press`).toBeVisible();
       // Open page is the Inbox's: on the issue's own page the card opens no page.
       if (host === "inbox") {
@@ -5513,16 +5672,34 @@ const CARD_FIELDS: readonly CardField[] = [
     shapes: SHAPES,
   },
   {
-    // The source line: the asker's name, "for ‹owner›" where there is one (no seeded session
-    // acts for anybody), and "asked ‹age›".
-    check: ({ named, page, scope }) =>
-      soft(
-        scope
-          .locator(":is(p, div)")
-          .filter({ has: page.locator("time"), hasText: /\S.*\basked\b/ })
-          .first(),
-        named
-      ).toBeVisible(),
+    // The byline, read part by part in its own marks: the asker's name in `[data-byline-asker]`,
+    // the word "asked" alone in `[data-byline-asked]` (after the dot it draws hidden from a
+    // screen reader), and in `[data-byline-time]` a `time` whose `datetime` is a date. Each seed
+    // is asked by a session with no title, which acts for nobody, so the name is the word for
+    // an agent nothing names: the card's own in the Inbox (`AskAgent`'s `unnamedAs`), the page's
+    // inside the new page's `NoTooltips` (`drawnSessionName`). The marks are read, and not the
+    // line's text, because they stand side by side with no space between them: the line's text
+    // runs "An agent·askedjust now", where a pattern for the word "asked" finds no word.
+    check: async ({ host, named, page, scope }) => {
+      const asker =
+        host === "dashboard" ? CONTROL_LABELS.unnamed_author : ASK_CARD_WORDS.unnamed_agent;
+      const byline = scope
+        .locator("[data-ask-byline]")
+        .filter({ visible: true })
+        .filter({ has: page.locator("[data-byline-asker]").getByText(asker, { exact: true }) })
+        .filter({
+          has: page.locator("[data-byline-asked]", {
+            hasText: new RegExp(`^\\W*${ASK_LINE_WORDS.asked}$`),
+          }),
+        })
+        .filter({ has: page.locator('[data-byline-time] time[datetime]:not([datetime=""])') })
+        .first();
+      await soft(byline, named).toBeVisible();
+      // The soft read above waited for the byline; this says whether that wait held.
+      if (!(await byline.isVisible())) return;
+      const at = await byline.locator("[data-byline-time] time").first().getAttribute("datetime");
+      expect.soft(Date.parse(at ?? ""), `${named}: its time's datetime, a date`).not.toBeNaN();
+    },
     name: "who asked, for whom, and when",
     shapes: SHAPES,
   },
@@ -5606,7 +5783,15 @@ const CARD_FIELDS: readonly CardField[] = [
     shapes: OPEN_SHAPES,
   },
   {
-    check: async ({ named, scope, shape }) => {
+    // An approval request's Approve and Request changes, with no Other. A question's options,
+    // Other and the box, and its answer line on each side of a pick: the split action asks back
+    // until an option is picked, so before the pick the card draws no Answer, one Ask back and
+    // one Decline to answer, and after a pick of its first option, which sends nothing, Answer,
+    // Ask back and Decline to answer. A pick is the ask's draft, which the tab keeps for every
+    // card of the ask (`inbox/answer-drafts.ts`), and no press takes back the pick of a single
+    // choice: the first host a case opens each ask in (`CARD_HOSTS`) reads the card before the
+    // pick, and the host read after it draws the pick made there.
+    check: async ({ host, named, page, scope, seed, shape }) => {
       const button = (name: string) => scope.getByRole("button", { exact: true, name }).first();
       if (shape === "approval") {
         for (const name of ["Approve", "Request changes"]) {
@@ -5623,6 +5808,8 @@ const CARD_FIELDS: readonly CardField[] = [
           `${named}: Other`
         ).toBeVisible();
         await soft(scope.locator("[data-ask-answer]").first(), `${named}: the box`).toBeVisible();
+        if (host === CARD_HOSTS[0]) await expectNoAnswerBeforePick(scope, named, soft);
+        await pickFirstOption(page, scope, seed.askId, named, soft);
         for (const name of [
           ASK_FORM_WORDS.answer,
           ASK_FORM_WORDS.ask_back,
@@ -6827,11 +7014,23 @@ test("the approval pane draws the source line, the earlier approval, a tab for e
     await openInboxAt(page, seed.askId, page.getByTestId("pane-approval-question"));
     const pane = inboxPane(page);
     const named = (what: string) => `${what} at ${width} px`;
-    // Who asked, and "asked ‹age›" with its time (the design's 9.2 row 4 and 9.6 row 1).
+    // Who asked, and "asked ‹age›" with its time (the design's 9.2 row 4 and 9.6 row 1), read in
+    // the byline's own marks, as the inventory's "who asked, for whom, and when" reads them: the
+    // asker's name, the word "asked" after its dot and the time stand side by side with no space
+    // between them in the line's text. The seed asks as a session with no title, which the Inbox
+    // names by the card's word for it (`AskAgent`'s `unnamedAs`).
+    const asker = ASK_CARD_WORDS.unnamed_agent;
     await expect(
       pane
-        .locator(":is(p, div)")
-        .filter({ has: page.locator("time"), hasText: /\S.*\basked\b/ })
+        .locator("[data-ask-byline]")
+        .filter({ visible: true })
+        .filter({ has: page.locator("[data-byline-asker]").getByText(asker, { exact: true }) })
+        .filter({
+          has: page.locator("[data-byline-asked]", {
+            hasText: new RegExp(`^\\W*${ASK_LINE_WORDS.asked}$`),
+          }),
+        })
+        .filter({ has: page.locator("[data-byline-time] time[datetime]") })
         .first(),
       named("the source line")
     ).toBeVisible();
@@ -7399,33 +7598,28 @@ async function expectKindOnce(pane: Locator, named: string): Promise<void> {
 
 /** Reads that the card's own "⋯" in the phone's reading view does not hold what answers the
  *  approval, opened and closed in turn (PreviewSmoke's smoke-inbox-approval-more-menu-390-png,
- *  where Approve and Request changes stand behind "⋯"). The list also names the view's More,
- *  which the view no longer draws: a menu the page does not draw hides nothing, so it is passed
- *  over. */
+ *  where Approve and Request changes stand behind "⋯"). The card draws its "⋯" at every width:
+ *  its frame head holds it whenever the menu has an item (`AskFrameHead.tsx`'s `AskMoreMenu`),
+ *  and an approval a session asked always has one, the session's Copy ID. So the row asserts
+ *  that the "⋯" is drawn before it opens it, and fails where it is not. */
 async function expectNotBehindAMenu(page: Page, named: string): Promise<void> {
-  for (const [what, control, panel] of [
-    ["the card's ⋯", "[data-ask-more]", "[data-ask-more-menu]"],
-    ["the view's More", "[data-inbox-more]", "[data-inbox-more-menu]"],
-  ] as const) {
-    const opener = page.locator(control).filter({ visible: true }).first();
-    // Which of the two openers the page draws is the width's own answer, drawn with the item.
-    if ((await opener.count()) === 0) continue;
-    await opener.click();
-    const menu = page.locator(panel).first();
-    await expect(menu, `${named}: ${what} opens`).toBeVisible();
-    for (const name of APPROVAL_CONTROLS) {
-      await expect(
-        menu.getByRole("button", { exact: true, name }),
-        `${named}: ${what} holds ${name}`
-      ).toHaveCount(0);
-    }
+  const opener = page.locator("[data-ask-more]").filter({ visible: true }).first();
+  await expect(opener, `${named}: the card's ⋯ is drawn`).toBeVisible();
+  await opener.click();
+  const menu = page.locator("[data-ask-more-menu]").first();
+  await expect(menu, `${named}: the card's ⋯ opens`).toBeVisible();
+  for (const name of APPROVAL_CONTROLS) {
     await expect(
-      menu.locator("[data-ask-answer]"),
-      `${named}: ${what} holds the note box`
+      menu.getByRole("button", { exact: true, name }),
+      `${named}: the card's ⋯ holds ${name}`
     ).toHaveCount(0);
-    await opener.click();
-    await expect(menu, `${named}: ${what} closes again`).toBeHidden();
   }
+  await expect(
+    menu.locator("[data-ask-answer]"),
+    `${named}: the card's ⋯ holds the note box`
+  ).toHaveCount(0);
+  await opener.click();
+  await expect(menu, `${named}: the card's ⋯ closes again`).toBeHidden();
 }
 
 // Row 18 of Verification v29, "a long approval's answer is in reach from its top": the card that
@@ -7790,10 +7984,11 @@ test("row 24: Escape closes each list of the new page's header @phone", async ({
   }
 });
 
-/** What row 25 reads of an agent's name inside its chip: how many lines the name's own text
- *  takes, the whole text it carries, and the box that cuts it - the first box above the name,
- *  inside the card, that clips what runs past it - with how that box cuts, whether the name
- *  runs past it and whether the box itself stays inside the card.
+/** What row 25 reads of an agent's name inside the turn line's chip, which holds it to one
+ *  line: how many lines the name's own text takes, the whole text it carries, and the box that
+ *  cuts it - the first box above the name, inside the card, that clips what runs past it - with
+ *  how that box cuts, whether the name runs past it and whether the box itself stays inside the
+ *  card.
  *
  *  The lines are counted off the text's own rectangles, one per line box, so a name on two
  *  lines reads as two whatever the box around it is; rectangles whose tops stand within 6 px
@@ -7836,20 +8031,56 @@ async function agentChip(name: Locator) {
   });
 }
 
-// Verification v38 row 25: an agent's name wraps inside its chip at 390 px, on `main` too.
-// The card's layout rule governs this. A Legion role's title holds an issue key, so a wrap
-// inside it reads as another name.
-test("row 25: at 390 px an agent's name stands on one line in its chip @phone @phone-only", async ({
+/** Holds the byline's asker name in `card` to Verification v104's rule, as rows 25 and 63 read
+ *  it: the name is drawn whole and never cut, with no ellipsis and none of its text clipped by
+ *  its box; where it takes more than one line, each break falls between whole words, never
+ *  inside a word or the issue key, and each wrapped line starts at the byline's 28 px text
+ *  indent; and its link is named by the whole name, `title`. */
+async function expectBylineNameWhole(card: Locator, named: string, title: string): Promise<void> {
+  const says = (read: string) => `${named}: ${read}`;
+  const byline = card.locator("[data-ask-byline]").first();
+  const name = byline.locator("[data-agent-name]").first();
+  await expect(name, says("the name")).toBeVisible();
+  const read = await readBylineName(byline);
+  expect(
+    read.breaks,
+    says("each line of the name breaks between whole words, never inside a word or the issue key")
+  ).toEqual([]);
+  expect(read.cut, says("nothing in the asker's box draws an ellipsis or clamps it")).toEqual([]);
+  const reading = await readAtHostWidth(byline, CARD_BYLINE);
+  const asker = drawnField(reading, "asker");
+  expect(
+    asker.drawn,
+    says("the name's whole text is drawn, none of it clipped by its box")
+  ).toBeGreaterThanOrEqual(asker.whole - 0.5);
+  expect(
+    reading.failures,
+    says("the shared reader: the asker whole, each wrapped line at the 28 px indent")
+  ).toEqual([]);
+  await expect(
+    name.getByRole("link").first(),
+    says("the name's accessible name is the whole name")
+  ).toHaveAccessibleName(title);
+}
+
+// Verification v104 row 25: at 390 px the byline's asker name is drawn whole and never cut;
+// where the run does not fit, it wraps only between whole words at the 28 px indent, never
+// inside a word or the issue key. The turn line's chip, the agent the question waits on, which
+// Verification calls the Asked of chip, keeps its one-line cut. A Legion role's title holds an
+// issue key, so a break inside it reads as another issue.
+test("row 25: at 390 px the byline draws an agent's name whole, wrapping between words, and the turn's chip cuts it on one line @phone @phone-only", async ({
   page,
 }) => {
   // Five surfaces, seven cards, each let go quiet before it is read.
   test.slow();
   const seed = await seedNamedAgents();
   await at(page, 390);
-  /** Reads every chip of `card` that names an agent: the byline's, who asked, and the turn's,
-   *  the agent the question waits on, which the card's turn line names over its thread, "Waiting
-   *  on ‹agent›" (`ask-body/AskTurnLine.tsx`). `turn` is the title that chip names, or undefined
-   *  where the question waits on the reader and the card draws no turn line. */
+  /** Reads every chip of `card` that names an agent. The byline's, who asked, draws the whole
+   *  name and wraps it between words (`expectBylineNameWhole`). The turn's, the agent the
+   *  question waits on, which the card's turn line names over its thread, "Waiting on ‹agent›"
+   *  (`ask-body/AskTurnLine.tsx`), holds the name to one line and cuts it with an ellipsis.
+   *  `turn` is the title that chip names, or undefined where the question waits on the reader
+   *  and the card draws no turn line. */
   const readChips = async (
     card: Locator,
     askId: string,
@@ -7857,27 +8088,17 @@ test("row 25: at 390 px an agent's name stands on one line in its chip @phone @p
     titles: { byline: string; turn?: string }
   ): Promise<void> => {
     await expect(card, `${where}: the card`).toBeVisible();
-    const chips: [string, string, Locator][] = [
-      ["the byline's chip", titles.byline, card.locator("[data-ask-byline] [data-agent-name]")],
-    ];
-    if (titles.turn !== undefined) {
-      chips.push([
-        "the turn's chip",
-        titles.turn,
-        card.locator(`[data-testid="turn-${askId}"] [data-agent-name]`),
-      ]);
-    }
-    for (const [what, title, chip] of chips) {
-      const named = (read: string) => `${where}, ${what}: ${read}`;
-      const drawn = chip.first();
-      await expect(drawn, named("the name")).toBeVisible();
-      const read = await agentChip(drawn);
-      expect(read.lines, named(`the name stands on ${read.lines} lines`)).toBe(1);
-      expect(read.nowrap, named("its box holds it on one line")).toBe(true);
-      expect(read.ellipsis, named("what does not fit is cut with an ellipsis")).toBe("ellipsis");
-      expect(read.inTheCard, named("the chip stays inside the card")).toBe(true);
-      expect(read.text, named("the whole name is the chip's own text")).toContain(title);
-    }
+    await expectBylineNameWhole(card, `${where}, the byline's chip`, titles.byline);
+    if (titles.turn === undefined) return;
+    const named = (read: string) => `${where}, the turn's chip: ${read}`;
+    const drawn = card.locator(`[data-testid="turn-${askId}"] [data-agent-name]`).first();
+    await expect(drawn, named("the name")).toBeVisible();
+    const read = await agentChip(drawn);
+    expect(read.lines, named(`the name stands on ${read.lines} lines`)).toBe(1);
+    expect(read.nowrap, named("its box holds it on one line")).toBe(true);
+    expect(read.ellipsis, named("what does not fit is cut with an ellipsis")).toBe("ellipsis");
+    expect(read.inTheCard, named("the chip stays inside the card")).toBe(true);
+    expect(read.text, named("the whole name is the chip's own text")).toContain(titles.turn);
   };
   const both = { byline: AGENT_TITLES.askedBack, turn: AGENT_TITLES.askedBack };
   const open = { byline: AGENT_TITLES.open };
@@ -12645,16 +12866,17 @@ test("row 62: at 390 px every phone Inbox row's key starts on one column and eve
 // The triage's item 12 (CDM 1, CIA 1, CTA 2, VIA 9, VDM 3, VTB1 10, all BLOCKING): a byline cut
 // inside the issue key its role's title ends in reads as another issue
 // (`doc-block-ask-linux1622-390x844.png`, `margin-anchored-1196-1440x900.png`). The design's
-// 9.2 row 4 ("The name is never cut") and c-fixes row 25 ("never broken inside a word or inside
-// the issue key") hold it: the name gives way in its role's words and keeps the key whole
-// (`refs/SessionName.tsx`'s `splitKeyTail`). Row 25 reads the chips at 390 px; this reads the
-// two surfaces the pictures name, the block's byline on a phone and the margin's card at
-// 1440 px.
-test("row 63: a byline cuts an agent's name in its words and never inside its key @phone", async ({
+// 9.2 row 4 ("The name is never cut") and Verification v104 row 25 hold it: the byline draws the
+// name whole and never cuts it, and where the name wraps, it wraps only between whole words and
+// never inside the issue key, which stands in a run of its own (`refs/SessionName.tsx`'s
+// `splitKeyTail`). Row 25 reads the chips at 390 px; this reads the two surfaces the pictures
+// name, the block's byline on a phone and the margin's card at 1440 px.
+test("row 63: a byline draws an agent's name whole, wrapping only between its words and never inside its key @phone", async ({
   page,
 }) => {
   const seed = await seedKeyNamedAsks();
-  /** What the byline's name draws: the words the cut falls in, and the key beside them. */
+  /** What the byline's name draws: the whole name, the key apart from the role's words, and the
+   *  name held whole, wrapped only between its words (`expectBylineNameWhole`). */
   const readName = async (card: Locator, named: string) => {
     const name = card.locator("[data-ask-byline] [data-agent-name]").first();
     await expect(name, `${named}: the byline's name`).toBeVisible();
@@ -12662,13 +12884,11 @@ test("row 63: a byline cuts an agent's name in its words and never inside its ke
     // this row reads: nothing under the name is waiting on a read of its own.
     const read = await name.evaluate((node) => {
       const key = node.querySelector("[data-name-key]");
-      const lead = node.querySelector("[data-name-cut]");
       const box = (part: Element | null) =>
         part === null ? null : { clientWidth: part.clientWidth, scrollWidth: part.scrollWidth };
       return {
         key: key === null ? null : (key.textContent ?? ""),
         keyBox: box(key),
-        lead: lead === null ? null : (lead.textContent ?? ""),
         whole: node.textContent ?? "",
       };
     });
@@ -12682,7 +12902,7 @@ test("row 63: a byline cuts an agent's name in its words and never inside its ke
       read.keyBox === null ? 0 : read.keyBox.scrollWidth - read.keyBox.clientWidth,
       `${named}: the key is drawn whole, never cut`
     ).toBeLessThanOrEqual(1);
-    expect(read.lead, `${named}: the role's words are the part the cut falls in`).not.toBeNull();
+    await expectBylineNameWhole(card, named, KEY_ENDED_TITLE);
   };
 
   // The margin's card on the Spec view at 1440 px, where the picture showed a cut issue key.
@@ -12892,6 +13112,11 @@ test("row 66: at 390 px the margin's card and its controls stand inside the wind
     page.locator(`[data-margin-item="${seed.decidedAskId}"]`).first(),
     "the margin's settled card"
   ).toBeAttached();
+  // The card's Answer, which the picture's card pushed off the screen, stands once an option is
+  // picked: until then the card's split action asks back (`expectNoAnswerBeforePick`). So the
+  // first option is picked, which sends nothing (`pickFirstOption`), before the card is read,
+  // and every read below reads the card with Answer drawn beside Ask back.
+  await pickFirstOption(page, card, seed.askId, "the margin's card");
   await page.waitForLoadState("networkidle");
   await nextFrames(page);
 
@@ -12925,7 +13150,7 @@ test("row 66: at 390 px the margin's card and its controls stand inside the wind
     // What a box holds past the window is drawn there only where nothing between it and the
     // card cuts it: a line the card clips with its own ellipsis (`truncate`) keeps a box as
     // wide as its whole text and draws none of it past the cut (the design's Part 5, 21.2
-    // rule 4, which row 63 reads for the byline's own name).
+    // rule 4), as the turn line's Asked-of chip does with an agent's name.
     const clipped = (part: Element): boolean => {
       for (let box = part.parentElement; box !== null; box = box.parentElement) {
         const style = getComputedStyle(box);

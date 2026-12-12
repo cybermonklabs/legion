@@ -82,8 +82,9 @@ export function AskAgent({
   markAfterName?: boolean;
   marks?: TextMarks;
   /** Whether the host draws the name on one line and cuts it (`AgentName`'s `oneLine`): the
-   *  byline does, and the name then keeps whole the issue key its title ends in, and gives way
-   *  after a whole word of its role's words, never inside one (`AgentName`'s `wholeWords`). */
+   *  turn line's Asked-of chip does (`AskTurnLine`), and the name then keeps whole the issue key
+   *  its title ends in, and gives way after a whole word of its role's words, never inside one
+   *  (`AgentName`'s `wholeWords`). */
   oneLine?: boolean;
   unnamedAs?: string;
 }): ReactNode {

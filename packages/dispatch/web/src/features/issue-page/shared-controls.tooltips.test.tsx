@@ -2244,14 +2244,16 @@ const NOT_VALUES: readonly (readonly [what: string, selector: string])[] = [
 
 /**
  * The one chip a value is held to one line in on purpose, passed over by the ancestor walk:
- * an agent's name (`data-one-line-name`, `ask-body/AskBody.tsx`). Verification's
- * row 25 holds it to one line, cut with an ellipsis, with the whole name in the chip's own text,
- * which is what a screen reader reads out and what the chip's accessible name carries: an
- * agent's name is a session title of about sixty characters holding an issue key, and wrapped at
- * its spaces it read as two names on a phone and broke inside the key (c-fixes row 25).
- * Other names wrap inside their row. The chip cuts the name inside
- * the name's own run (`data-name-cut`, `refs/SessionName.tsx`), so the state mark after the name
- * stays whole beside the cut; that run is passed over inside the chip alone.
+ * the turn line's Asked-of chip, the name of the agent the question waits on
+ * (`data-one-line-name`, `ask-body/AskTurnLine.tsx`). Verification's row 25 still holds it to
+ * one line, cut with an ellipsis, with the whole name in the chip's own text, which is what a
+ * screen reader reads out and what the chip's accessible name carries: an agent's name is a
+ * session title of about sixty characters holding an issue key, and wrapped at its spaces it
+ * read as two names on a phone and broke inside the key (c-fixes row 25). The ask card's byline
+ * draws its asker's name whole and wraps it only between whole words, and other names wrap
+ * inside their row. The chip cuts the name inside the name's own run (`data-name-cut`,
+ * `refs/SessionName.tsx`), so what follows the name stays whole beside the cut; that run is
+ * passed over inside the chip alone.
  */
 const ONE_LINE_BY_ROW_25 = "[data-one-line-name], [data-one-line-name] [data-name-cut]";
 

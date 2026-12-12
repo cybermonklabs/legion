@@ -25,6 +25,10 @@ import { AskCard } from "../features/inbox/AskCard";
 import { AskReplyComposer } from "../features/inbox/AskThread";
 import type { OwnedAsk } from "../features/inbox/ask-name";
 import { Inbox } from "../features/inbox/Inbox";
+import {
+  AskAnswerWritesContext,
+  useOutstandingAnswerWrites,
+} from "../features/inbox/outstanding-answers";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
@@ -152,6 +156,14 @@ function renderCard(node: ReactNode) {
     </MemoryRouter>
   );
   return { queryClient, view };
+}
+
+/** The Inbox's answer writes (`useOutstandingAnswerWrites`), which a card drawn under an Inbox
+ *  answers through: its form reads whether its answer is out from them, not from a write of its
+ *  own. */
+function AnswerWrites({ children }: { children: ReactNode }): ReactNode {
+  const writes = useOutstandingAnswerWrites();
+  return <AskAnswerWritesContext value={writes}>{children}</AskAnswerWritesContext>;
 }
 
 /** One document of CORE-1 as a header reads it, with the approval the row gives it: its slug and
@@ -1579,6 +1591,43 @@ for (const variant of ["full", "compact"] as const) {
     }
   });
 }
+
+// The same refusal of a card drawn under an Inbox, whose form reads whether its answer is out from
+// the Inbox's writes (`useOutstandingAnswerWrites`). Those writes keep the refusal and mark the
+// answer refused in the same turn (`useAskWrites`), so the first commit that draws the refusal
+// draws the form no longer held, with Approve still standing and holding the focus. The refusal's
+// pick of Request changes lands in that commit's layout effect, and only the next commit stands
+// Send request for changes in Approve's place. The focus the press owes waits for that commit
+// (`useAnswerFormFocus`): given on the first, it stays on Approve and falls to the body as Approve
+// leaves the page. Outside an Inbox the card's own write is still out in that first commit, and
+// the focus waits for the next one anyway.
+test("an approval card under an Inbox refused for the form gives the focus to the reason once Approve has left", async () => {
+  const user = userEvent.setup();
+  const input = ask({
+    kind: "approval",
+    options: [{ label: "Approve" }, { label: "Request changes" }],
+  });
+  answerAskAnswers().mockRejectedValue(specFormRefusal());
+  const { view } = renderCard(
+    <AnswerWrites>
+      <AskCard ask={input} getAskThread={emptyThread(input)} variant="compact" />
+    </AnswerWrites>
+  );
+
+  try {
+    const card = view.getByTestId("ask-ask-1");
+    const approve = await within(card).findByRole("button", { name: "Approve" });
+    await user.click(approve);
+    expect((await within(card).findByRole("alert")).textContent).toBe(cardRefusal);
+    expect(
+      within(card).getByRole("button", { name: "Send request for changes" })
+    ).toBeInTheDocument();
+    expect(approve).not.toBeInTheDocument();
+    await waitFor(() => expect(within(card).getByLabelText("Reason (required)")).toHaveFocus());
+  } finally {
+    view.unmount();
+  }
+});
 
 // A press whose refusal comes after the reader moved the focus out of the card, to a control a
 // live update then takes away: the focus fell to the body for no act of the press's, and the

@@ -279,7 +279,8 @@ export function OpenedRecord({
    * send name, so a draft stays as in every other record. Each reads the question's asks and its
    * card's thread again as it lands, by the question's own id (`askId`). The record's own
    * controls and boxes stand out of a quote of the card's thread (`data-quote-skip`), and the
-   * whole body carries the reply's id (`data-thread-reply`).
+   * whole body carries the reply's id (`data-thread-reply`). Its Reply and Edit are drawn as the
+   * card draws its own text actions (`look="card"`), at the card's control height.
    */
   const cardReplyBody = (post: CommentWithTrees, words: ReactNode): ReactNode => {
     const editing = open?.kind === "edit" && open.id === post.id;
@@ -302,6 +303,7 @@ export function OpenedRecord({
         {editing || postDeletion(post) !== null ? null : (
           <div className="mt-1" data-quote-skip="">
             <EntryControls
+              look="card"
               onEdit={editable(post) ? () => setOpen({ id: post.id, kind: "edit" }) : undefined}
               onReply={() => setOpen({ id: post.id, kind: "reply" })}
             />

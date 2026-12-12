@@ -1,7 +1,7 @@
 import { hashKey } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useId, useRef, useState } from "react";
 
-import { linkHoverText, linkText } from "../../theme/shell-classes";
+import { dsTextAction } from "../../components/design-controls";
 import { quoteWaiting } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
 import {
@@ -72,7 +72,7 @@ export function AskThreadDisclosure({
       <QuoteRecoveryPlace pending={false} quiet={quietQuote} ref={recoveryPlace} region={region}>
         <button
           aria-expanded="false"
-          className={`ds-control mt-3 inline-flex h-9 items-center text-sm font-medium layout-md:h-7 ${linkText} ${linkHoverText}`}
+          className={`${dsTextAction} mt-3`}
           onClick={() => {
             retried();
             void thread.refetch();
@@ -141,7 +141,7 @@ export function AskThreadDisclosure({
       <button
         aria-controls={composerId}
         aria-expanded={composerOpen}
-        className={`ds-control mt-3 inline-flex h-9 items-center text-sm font-medium first:mt-0 layout-md:h-7 ${linkText} ${linkHoverText}`}
+        className={`${dsTextAction} mt-3 first:mt-0`}
         onClick={() => setComposerOpen((open) => !open)}
         ref={toggle}
         type="button"

@@ -133,7 +133,13 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
-import { detailsRow, filesList, liveUpdateTakesTheParentLink, pinsList } from "./issue-page-h";
+import {
+  detailsRow,
+  filesList,
+  liveUpdateTakesTheParentLink,
+  parentIssueLink,
+  pinsList,
+} from "./issue-page-h";
 import { focusedNodeId, focusInside, openEveryDeeperBranch, pickPreset } from "./issue-page-i";
 import {
   clearOfBox,
@@ -1865,20 +1871,17 @@ test("Show more by keyboard keeps the focus in view when the older page it reads
   }
 });
 
-// The history stands in the sidebar now (the design's 11.2), and the sidebar keeps the focus by
-// the page's own rule (decision 216, `focus-keeper.ts`): a control of it taken away under the
-// focus hands the focus on to the nearest control the sidebar still draws, so a keyboard reader
-// goes on from where they were rather than from the top of the page (root R22). `main` read the
-// Details panel's own rule here - a loss no press of the reader's caused left the focus on the
-// page's body (`margin/details-focus-keeper.ts`) - and that panel is gone (11.4), so the rule
-// the row reads is the sidebar's (rule 2). What the row holds unchanged is the second half:
-// nothing scrolls, because the reader asked for no move. Here another session's write takes the
-// focused control away: when a person writes in a thread only agents wrote, the thread leaves
-// the history for the outline, and the control of it that held the reader's focus goes with it.
-// The thread stands near the foot of the sidebar, which the focus scrolled to its end, so the
-// thread's going shortens what the page can scroll: the browser brings the page back by as much
-// as it lost there, and the page moves it no further.
-test("a control of the sidebar that another session takes away under the focus hands the focus on in the sidebar, and nothing scrolls", async ({
+// The history stands in the sidebar (the design's 11.2), whose focus keeper hands the focus on
+// to the nearest control the sidebar still draws only after a loss the reader's own press or key
+// caused (`focus-keeper.ts`). A loss no act of the reader's caused - another session's write, a
+// live update, a late read - leaves the focus on the page's body, and nothing scrolls, because
+// the reader asked for no move. Here another session's write takes the focused control away:
+// when a person writes in a thread only agents wrote, the thread leaves the history for the
+// outline, and the control of it that held the reader's focus goes with it. The thread stands
+// near the foot of the sidebar, which the focus scrolled to its end, so the thread's going
+// shortens what the page can scroll: the browser brings the page back by as much as it lost
+// there, and the page moves it no further.
+test("a control of the sidebar that another session's write takes away under the focus leaves the focus on the page's body, and nothing scrolls", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -1918,15 +1921,13 @@ test("a control of the sidebar that another session takes away under the focus h
     const focus = await page.evaluate(() => {
       const active = document.activeElement;
       return {
-        inSidebar:
-          active !== null &&
-          document.querySelector("[data-issue-sidebar]")?.contains(active) === true,
         name: `${active?.tagName} "${(active?.getAttribute("aria-label") ?? active?.textContent ?? "").trim().slice(0, 40)}"`,
+        onBody: active === document.body,
       };
     });
     expect(
-      focus.inSidebar,
-      `another session's write took the focused control away, and the focus went to ${focus.name}, outside the sidebar the keeper hands it on in`
+      focus.onBody,
+      `another session's write took the focused control away, and the focus went to ${focus.name} rather than staying on the page's body`
     ).toBe(true);
     const after = await historyScrollRange(page);
     expect(
@@ -5311,6 +5312,51 @@ test("/activity read cold opens Details with the history's heading at the top of
           return box === null ? Number.POSITIVE_INFINITY : Math.round(box.y - view.top - padding);
         },
         { message: "/activity left the history's group below the top of Details' view" }
+      )
+      .toBeLessThanOrEqual(24);
+  });
+});
+
+// At 390 px the sidebar stands after the body in the page's flow, so the page itself is the box
+// `/activity` lands the history's heading in (`bringToThePort`), where the row above lands it in
+// the sidebar's own box. The reader does nothing while the log is read, so the landing still runs
+// once the list is drawn: a key, a press, the wheel, a touch or a focus moved elsewhere would
+// cancel it (`useHistoryLandings`). The heading comes to the top of the band the page places
+// content in, or as near it as the page's end lets it come. The load opens the page at its top,
+// with the history below the view, so a page that has not moved has landed nothing. The log's
+// answer is held for 1.5 s, as in the row above.
+test("/activity read cold at 390 px, with no act of the reader's, lands the history's heading at the top of the page's view", async ({
+  browser,
+}) => {
+  await phase(browser, seedAgentsThread, async (page, seeded) => {
+    await page.setViewportSize(PHONE);
+    await page.route(new RegExp(`/api/v1/issues/${seeded.key}/events`), async (route) => {
+      const held = Promise.withResolvers<void>();
+      setTimeout(held.resolve, 1_500);
+      await held.promise;
+      await route.continue();
+    });
+    await gotoIssue(page, `/issues/${seeded.key}/activity`);
+    await expect(historyPanel(page), "/activity drew no whole history").toBeVisible();
+    await newestHistoryEntry(page);
+    await expect(historyEntries(page).first(), "the history drew no entry").toBeAttached();
+    await nextFrames(page);
+    const heading = historyHeading(page);
+    await expect
+      .poll(
+        async () => {
+          const box = await heading.boundingBox();
+          const { end, top } = await historyScrollRange(page);
+          if (box === null || top === 0) return Number.POSITIVE_INFINITY;
+          // At its end the page can bring the heading no higher.
+          if (top >= end - 1) return 0;
+          const view = await historyViewport(page);
+          return Math.round(box.y - view.top);
+        },
+        {
+          message:
+            "/activity at 390 px left the history's heading below the top of the page's view",
+        }
       )
       .toBeLessThanOrEqual(24);
   });
@@ -9917,6 +9963,8 @@ test("at 1024 px a delayed /collaborators address after native focus loss keeps 
         FOLDED_BODY_SENTENCE
       );
       await expect.poll(() => recorder.evaluate((watch) => watch.ready())).toBe(true);
+      // The poll above saw `ready()`, which holds only once `first` is recorded, and nothing
+      // clears `first` again, so this read's `first` is never null.
       const mounted = await recorder.evaluate((watch) => watch.read());
       if (mounted.first === null) throw new Error("the issue read drew no first body frame");
       expectBodySentenceStill(
@@ -10215,19 +10263,13 @@ test("a cached Collaborators address followed back through real in-app links kee
     async (page, seeded) => {
       await page.setViewportSize(DESKTOP);
       await gotoIssue(page, `/issues/${seeded.key}/collaborators`);
-      const collaborators = marginShell(page).getByRole("button", {
-        exact: true,
-        name: PROPERTY_LABELS.collaborators,
-      });
+      const collaborators = collaboratorsControl(page);
       await expect(collaborators, "the first visit did not reach Collaborators").toBeFocused();
       await nextFrames(page);
       await page.evaluate(() => {
         window.__stayed = true;
       });
-      const parent = detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", {
-        exact: true,
-        name: seeded.other,
-      });
+      const parent = parentIssueLink(page, seeded.other);
       await expect(parent).toHaveCount(1);
       await parent.click();
       await expect(page).toHaveURL(`/issues/${seeded.other}`);

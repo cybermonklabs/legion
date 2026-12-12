@@ -4329,8 +4329,9 @@ for (const address of ["collaborators", "activity"] as const) {
         }
         act(() => page.hold.draw?.());
         await nextFrames(4);
-        const target =
-          address === "collaborators" ? page.control() : screen.getByTestId("issue-history");
+        // `/collaborators` reaches its control in the sidebar; `/activity` puts no focus in the
+        // history (`DetailsHistory`), so a reader who stays keeps the focus where it was.
+        const target = address === "collaborators" ? page.control() : page.source;
         expect(document.activeElement, "the phone sidebar renewed an expired address landing").toBe(
           after === "reader's Tab" ? page.reader : target
         );

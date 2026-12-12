@@ -3251,7 +3251,7 @@ const KEY_NAMED_BLOCK = "key-named";
 /** Two questions asked by one session whose title ends in an issue key: one anchored to a quote
  *  of the issue's spec, which the Spec view's comments margin draws as a card, and one a
  *  document's ask block holds. Each card's byline names that session, so a byline too narrow
- *  for the whole name cuts it, and the cut must fall in the role's words (row 63). */
+ *  for the whole name wraps it, only between its words and never inside its key (row 63). */
 export async function seedKeyNamedAsks(): Promise<{
   anchoredAskId: string;
   blockId: string;

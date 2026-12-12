@@ -177,16 +177,24 @@ test("a hold from an answered write does not keep a later press alive", async ()
 test.each(["cancelled touch", "right", "middle", "unfinished touch"] as const)(
   "a %s press without activation gives no handoff to an unsolicited removal",
   async (press) => {
+    const user = userEvent.setup();
     const view = render(<Region />);
     try {
       const save = button("Save");
       act(() => save.focus());
-      const pointer = press.includes("touch")
-        ? { button: 0, pointerType: "touch" }
-        : { button: press === "right" ? 2 : 1, pointerType: "mouse" };
-      fireEvent.pointerDown(save, pointer);
-      if (press === "cancelled touch") fireEvent.pointerCancel(save, pointer);
-      else fireEvent.pointerUp(save, pointer);
+      if (press === "right" || press === "middle") {
+        await user.pointer({
+          keys: press === "right" ? "[MouseRight]" : "[MouseMiddle]",
+          target: save,
+        });
+      } else {
+        const touch = { button: 0, pointerType: "touch" };
+        // user-event sends no pointercancel, and a touch it lifts sends its mousedown and click
+        // at once, so a cancelled touch, or one lifted with its click to come, is fired by hand.
+        fireEvent.pointerDown(save, touch);
+        if (press === "cancelled touch") fireEvent.pointerCancel(save, touch);
+        else fireEvent.pointerUp(save, touch);
+      }
       expect(save).toHaveFocus();
       view.rerender(<Region save="removed" />);
       await afterFrameAndTasks();

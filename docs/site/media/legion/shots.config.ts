@@ -190,7 +190,9 @@ const legion: ShotSet<LegionJourney> = {
           const control = controls.getByRole("button", { exact: true, name });
           await expect(control).toBeInViewport({ ratio: 1 });
         }
-        await expect(card.getByRole("textbox", { exact: true, name: "Reason" })).toBeVisible();
+        await expect(
+          card.getByRole("textbox", { exact: true, name: "Note (optional)" })
+        ).toBeVisible();
       },
     },
     {

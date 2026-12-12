@@ -336,11 +336,10 @@ async function expectRow(body: Locator, question: string, author: string | Locat
   const line = body.locator("[data-ask-byline]").first();
   const named = line.locator("[data-ask-asker-name]");
   for (const part of [words, asker, time, line, named]) await expect(part).toBeVisible();
-  const {
-    first,
-    parts: boxes,
-    words: wordsBox,
-  } = await readFirstLine(words, [line, asker, time, named]);
+  // One read is the point: every part was waited visible above, `readFirstLine` measures them
+  // in one layout, and the loop below walks one box per part passed, four at any instant.
+  const firstLine = await readFirstLine(words, [line, asker, time, named]);
+  const { first, parts: boxes, words: wordsBox } = firstLine;
   const [lineBox, authorBox, timeBox, namedBox] = boxes;
   for (const box of boxes) {
     expect(

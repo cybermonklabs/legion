@@ -124,8 +124,10 @@ const dispatch: ShotSet<DispatchWorkspace> = {
         for (const option of [/^Cookie/, /^Header/, /^Other$/]) {
           await expect(card.getByRole("radio", { name: option })).toBeVisible();
         }
-        await expect(card.getByRole("textbox", { exact: true, name: "Your answer" })).toBeVisible();
-        await expect(card.getByRole("button", { exact: true, name: "Answer" })).toBeVisible();
+        await expect(
+          card.getByRole("textbox", { exact: true, name: "Ask a question back" })
+        ).toBeVisible();
+        await expect(card.getByRole("button", { exact: true, name: "Ask back" })).toBeVisible();
       },
       element: (page) => signInRow(inboxDrawer(page)),
     },

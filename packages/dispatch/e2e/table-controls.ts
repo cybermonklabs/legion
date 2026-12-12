@@ -3037,19 +3037,31 @@ async function expectSurfaceNoGrowth(
     // press lands on the panel until one of its retries scrolls it away.
     if (run === surface.panel) {
       await escapeFilterPanel(page, surface, where);
-      const trigger = control(rowControls(surface.root), CONTROL.panelTrigger);
-      if (unmoved) {
-        await expect(trigger, `${at}: Escape left the filter panel open`).toHaveAttribute(
+      if (surface.openOptions === undefined) {
+        const trigger = control(rowControls(surface.root), CONTROL.panelTrigger);
+        if (unmoved) {
+          await expect(trigger, `${at}: Escape left the filter panel open`).toHaveAttribute(
+            "aria-expanded",
+            "false"
+          );
+          actSpot?.ran("Escape shuts the filter panel");
+        }
+        await expect(trigger, `${where}: Escape left the filter panel open`).toHaveAttribute(
           "aria-expanded",
           "false"
         );
-        actSpot?.ran("Escape shuts the filter panel");
+        actSpot?.ran("Escape shuts the filter panel, naming the bar's layout");
+      } else {
+        // On the Inbox page's phone layout the filter fields, and the Filter trigger with them,
+        // stand in the Inbox options sheet, so what Escape shuts there is the sheet itself.
+        const sheet = phoneOptions(page);
+        if (unmoved) {
+          await expect(sheet, `${at}: Escape left the Inbox options open`).toHaveCount(0);
+          actSpot?.ran("Escape shuts the filter panel");
+        }
+        await expect(sheet, `${where}: Escape left the Inbox options open`).toHaveCount(0);
+        actSpot?.ran("Escape shuts the filter panel, naming the bar's layout");
       }
-      await expect(trigger, `${where}: Escape left the filter panel open`).toHaveAttribute(
-        "aria-expanded",
-        "false"
-      );
-      actSpot?.ran("Escape shuts the filter panel, naming the bar's layout");
     }
     if (run === surface.display) {
       await shutDisplayMenu(page, surface.root);

@@ -484,7 +484,7 @@ test("the margin card's byline keeps its fit-based layout at each age and while 
     const drawn = async (card: Locator, createdAt: string, what: string): Promise<number> => {
       const byline = card.locator("[data-ask-byline]").first();
       // The asker is the session, drawn as its name linking to its live conversation
-      // (`SessionName`'s inline variant), inside the byline's one-line chip.
+      // (`SessionName`'s inline variant), whole, in the byline's asker box.
       await expect(byline.locator("[data-agent-name]")).toBeVisible();
       // The body's actual 32rem boundary selects the short or long age.
       const time = byline.locator("time");
