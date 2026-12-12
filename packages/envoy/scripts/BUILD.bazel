@@ -94,6 +94,14 @@ harness_test(
     data = [":files"],
 )
 
+# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the argument test for
+# capture-release-records.sh (a stand-in go records any call; no archive or build).
+harness_test(
+    name = "capture_release_records_test",
+    src = "capture-release-records.test.sh",
+    data = [":files"],
+)
+
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the corpus copy's launch and
 # stopped-container refusal, with stand-in storage and Docker commands.
 harness_test(

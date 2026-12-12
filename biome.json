@@ -87,7 +87,11 @@
       "!packages/envoy/internal/dispatch/api/testdata/status-change/**",
       "!packages/envoy/infra/aws/testdata/oracle/**",
       "!packages/envoy/infra/aws/testdata/legacy/**",
-      "!packages/envoy/internal/explaintest/testdata/**"
+      "!packages/envoy/internal/explaintest/testdata/**",
+      "!packages/envoy/listenerwire/testdata/release-records/**",
+      "!packages/envoy/internal/bus/testdata/release-records/**",
+      "!packages/envoy/internal/cistore/testdata/release-records/**",
+      "!packages/envoy/topology/testdata/release-records/**"
     ]
   },
   "linter": {

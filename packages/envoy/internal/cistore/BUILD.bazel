@@ -82,7 +82,7 @@ go_test(
         "-test.skip",
         anchored(ALONE),
     ],  # keep
-    data = [
+    data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
     ],
     embed = [":cistore"],

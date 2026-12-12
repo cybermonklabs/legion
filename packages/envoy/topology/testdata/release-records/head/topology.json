@@ -1,0 +1,244 @@
+{
+  "tag": "head",
+  "command": "go test ./topology -run '^TestTheDeployedReleaseReadsTheHeadsTopology$' -update",
+  "record": "topology",
+  "cases": [
+    {
+      "name": "stream:ENVOY_CI_REVISIONS",
+      "key": "$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS",
+      "bytes": "{\"name\":\"ENVOY_CI_REVISIONS\",\"subjects\":[\"envoy.ci.revisions.\\u003e\"],\"retention\":\"interest\",\"max_consumers\":0,\"max_msgs\":0,\"max_bytes\":50776244224,\"discard\":\"new\",\"max_age\":0,\"max_msgs_per_subject\":0,\"storage\":\"file\",\"num_replicas\":3,\"duplicate_window\":120000000000,\"compression\":\"none\",\"allow_direct\":false,\"mirror_direct\":false,\"consumer_limits\":{},\"metadata\":{\"envoy.topology.inputs\":\"sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a\",\"envoy.topology.version\":\"1\"},\"allow_msg_ttl\":false}",
+      "reading": {
+        "fields": {
+          "AllowDirect": null,
+          "AllowMsgTTL": null,
+          "AllowRollup": null,
+          "Compression": null,
+          "ConsumerLimits": null,
+          "DenyDelete": null,
+          "DenyPurge": null,
+          "Description": null,
+          "Discard": "new",
+          "DiscardNewPerSubject": null,
+          "Duplicates": 120000000000,
+          "FirstSeq": null,
+          "MaxAge": null,
+          "MaxBytes": 50776244224,
+          "MaxConsumers": null,
+          "MaxMsgSize": null,
+          "MaxMsgs": null,
+          "MaxMsgsPerSubject": null,
+          "Metadata": {
+            "envoy.topology.inputs": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+            "envoy.topology.version": "1"
+          },
+          "Mirror": null,
+          "MirrorDirect": null,
+          "Name": "ENVOY_CI_REVISIONS",
+          "NoAck": null,
+          "Placement": null,
+          "RePublish": null,
+          "Replicas": 3,
+          "Retention": "interest",
+          "Sealed": null,
+          "Sources": null,
+          "Storage": null,
+          "SubjectDeleteMarkerTTL": null,
+          "SubjectTransform": null,
+          "Subjects": [
+            "envoy.ci.revisions.\u003e"
+          ],
+          "Template": null
+        },
+        "derived": {
+          "inputs": "sha256:44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+          "version": "1"
+        }
+      }
+    },
+    {
+      "name": "consumer:ENVOY_CI_REVISIONS:dispatch-ci-revisions",
+      "key": "$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions",
+      "bytes": "{\"durable_name\":\"dispatch-ci-revisions\",\"deliver_policy\":\"all\",\"ack_policy\":\"explicit\",\"ack_wait\":120000000000,\"filter_subject\":\"envoy.ci.revisions.\\u003e\",\"replay_policy\":\"instant\",\"num_replicas\":3}",
+      "reading": {
+        "fields": {
+          "AckPolicy": "explicit",
+          "AckWait": 120000000000,
+          "BackOff": null,
+          "DeliverGroup": null,
+          "DeliverPolicy": null,
+          "DeliverSubject": null,
+          "Description": null,
+          "Durable": "dispatch-ci-revisions",
+          "FilterSubject": "envoy.ci.revisions.\u003e",
+          "FilterSubjects": null,
+          "FlowControl": null,
+          "HeadersOnly": null,
+          "Heartbeat": null,
+          "InactiveThreshold": null,
+          "MaxAckPending": null,
+          "MaxDeliver": null,
+          "MaxRequestBatch": null,
+          "MaxRequestExpires": null,
+          "MaxRequestMaxBytes": null,
+          "MaxWaiting": null,
+          "MemoryStorage": null,
+          "Metadata": null,
+          "Name": null,
+          "OptStartSeq": null,
+          "OptStartTime": null,
+          "RateLimit": null,
+          "ReplayPolicy": null,
+          "Replicas": 3,
+          "SampleFrequency": null
+        }
+      }
+    },
+    {
+      "name": "stream:KV_envoy_listener",
+      "key": "$JS.API.STREAM.INFO.KV_envoy_listener",
+      "bytes": "{\"name\":\"KV_envoy_listener\",\"subjects\":[\"$KV.envoy_listener.\\u003e\"],\"retention\":\"limits\",\"max_consumers\":-1,\"max_msgs\":-1,\"max_bytes\":-1,\"discard\":\"new\",\"max_age\":1200000000000,\"max_msgs_per_subject\":1,\"max_msg_size\":-1,\"storage\":\"file\",\"num_replicas\":3,\"duplicate_window\":120000000000,\"deny_delete\":true,\"allow_rollup_hdrs\":true,\"compression\":\"none\",\"allow_direct\":true,\"mirror_direct\":false,\"consumer_limits\":{},\"allow_msg_ttl\":false}",
+      "reading": {
+        "fields": {
+          "AllowDirect": true,
+          "AllowMsgTTL": null,
+          "AllowRollup": true,
+          "Compression": null,
+          "ConsumerLimits": null,
+          "DenyDelete": true,
+          "DenyPurge": null,
+          "Description": null,
+          "Discard": "new",
+          "DiscardNewPerSubject": null,
+          "Duplicates": 120000000000,
+          "FirstSeq": null,
+          "MaxAge": 1200000000000,
+          "MaxBytes": -1,
+          "MaxConsumers": -1,
+          "MaxMsgSize": -1,
+          "MaxMsgs": -1,
+          "MaxMsgsPerSubject": 1,
+          "Metadata": null,
+          "Mirror": null,
+          "MirrorDirect": null,
+          "Name": "KV_envoy_listener",
+          "NoAck": null,
+          "Placement": null,
+          "RePublish": null,
+          "Replicas": 3,
+          "Retention": null,
+          "Sealed": null,
+          "Sources": null,
+          "Storage": null,
+          "SubjectDeleteMarkerTTL": null,
+          "SubjectTransform": null,
+          "Subjects": [
+            "$KV.envoy_listener.\u003e"
+          ],
+          "Template": null
+        },
+        "derived": {
+          "inputs": "",
+          "version": ""
+        }
+      }
+    },
+    {
+      "name": "stream:ENVOY_MEASURE",
+      "key": "$JS.API.STREAM.INFO.ENVOY_MEASURE",
+      "bytes": "{\"name\":\"ENVOY_MEASURE\",\"subjects\":[\"envoy-measure.\\u003e\"],\"retention\":\"limits\",\"max_consumers\":0,\"max_msgs\":0,\"max_bytes\":1048576,\"discard\":\"old\",\"max_age\":0,\"max_msgs_per_subject\":0,\"storage\":\"file\",\"num_replicas\":3,\"compression\":\"none\",\"allow_direct\":false,\"mirror_direct\":false,\"consumer_limits\":{},\"allow_msg_ttl\":false}",
+      "reading": {
+        "fields": {
+          "AllowDirect": null,
+          "AllowMsgTTL": null,
+          "AllowRollup": null,
+          "Compression": null,
+          "ConsumerLimits": null,
+          "DenyDelete": null,
+          "DenyPurge": null,
+          "Description": null,
+          "Discard": null,
+          "DiscardNewPerSubject": null,
+          "Duplicates": null,
+          "FirstSeq": null,
+          "MaxAge": null,
+          "MaxBytes": 1048576,
+          "MaxConsumers": null,
+          "MaxMsgSize": null,
+          "MaxMsgs": null,
+          "MaxMsgsPerSubject": null,
+          "Metadata": null,
+          "Mirror": null,
+          "MirrorDirect": null,
+          "Name": "ENVOY_MEASURE",
+          "NoAck": null,
+          "Placement": null,
+          "RePublish": null,
+          "Replicas": 3,
+          "Retention": null,
+          "Sealed": null,
+          "Sources": null,
+          "Storage": null,
+          "SubjectDeleteMarkerTTL": null,
+          "SubjectTransform": null,
+          "Subjects": [
+            "envoy-measure.\u003e"
+          ],
+          "Template": null
+        },
+        "derived": {
+          "inputs": "",
+          "version": ""
+        }
+      }
+    },
+    {
+      "name": "stream:KV_legion_tasks",
+      "key": "$JS.API.STREAM.INFO.KV_legion_tasks",
+      "bytes": "{\"name\":\"KV_legion_tasks\",\"subjects\":[\"$KV.legion_tasks.\\u003e\"],\"retention\":\"limits\",\"max_consumers\":-1,\"max_msgs\":-1,\"max_bytes\":-1,\"discard\":\"new\",\"max_age\":0,\"max_msgs_per_subject\":1,\"max_msg_size\":-1,\"storage\":\"file\",\"num_replicas\":3,\"duplicate_window\":120000000000,\"deny_delete\":true,\"allow_rollup_hdrs\":true,\"compression\":\"none\",\"allow_direct\":true,\"mirror_direct\":false,\"consumer_limits\":{},\"allow_msg_ttl\":false}",
+      "reading": {
+        "fields": {
+          "AllowDirect": true,
+          "AllowMsgTTL": null,
+          "AllowRollup": true,
+          "Compression": null,
+          "ConsumerLimits": null,
+          "DenyDelete": true,
+          "DenyPurge": null,
+          "Description": null,
+          "Discard": "new",
+          "DiscardNewPerSubject": null,
+          "Duplicates": 120000000000,
+          "FirstSeq": null,
+          "MaxAge": null,
+          "MaxBytes": -1,
+          "MaxConsumers": -1,
+          "MaxMsgSize": -1,
+          "MaxMsgs": -1,
+          "MaxMsgsPerSubject": 1,
+          "Metadata": null,
+          "Mirror": null,
+          "MirrorDirect": null,
+          "Name": "KV_legion_tasks",
+          "NoAck": null,
+          "Placement": null,
+          "RePublish": null,
+          "Replicas": 3,
+          "Retention": null,
+          "Sealed": null,
+          "Sources": null,
+          "Storage": null,
+          "SubjectDeleteMarkerTTL": null,
+          "SubjectTransform": null,
+          "Subjects": [
+            "$KV.legion_tasks.\u003e"
+          ],
+          "Template": null
+        },
+        "derived": {
+          "inputs": "",
+          "version": ""
+        }
+      }
+    }
+  ]
+}

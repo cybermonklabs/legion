@@ -2113,6 +2113,21 @@ After every run, remove the release's two exact directories created above:
 rm -rf -- "$released" "$captures"
 ```
 
+## capture-release-records.sh
+
+Captures one deployed release's bytes of each retained shared record, and that release's reading of the head's bytes, as the fixtures of the head tests that hold each record's compatibility rule in both directions (`release_records_test.go` in `listenerwire`, `internal/bus`, `internal/cistore` and `topology`, over one body, `internal/releaserecordtest`).
+A `legion-envoy-v*` tag captures the envelope, the kept-copy expiry notice, the stream configuration metadata and the CI records; an `envoy-infra-v*` tag captures the topology.
+The script extracts the tag with `git archive`, copies `scripts/testdata/release-records/<family>` and the head's `internal/releaserecordtest` over it, and builds and runs the capture program with the release's own module (`GOWORK=off`).
+It writes `<package>/testdata/release-records/<tag>/<record>.json` and `<record>.head-read.json` under `--out`; copy that tree into `packages/envoy`.
+Run it once for each release a production pin names: the `legion-envoy` tag at the `org.opencontainers.image.revision` of each `envoyImage` and `listenerImage` pin, and the `envoy-infra` release a deployment program pins that carries `packages/envoy/topology`, else the newest `envoy-infra` tag.
+When a head test says its head bytes changed, run it with `-update`, then this script for each tag in a builds Job, since it builds each release:
+
+```sh
+legion-remote-test.sh --ref <pushed head> --sh 'git fetch --no-tags https://github.com/cybermonklabs/legion.git refs/tags/<tag>:refs/tags/<tag> && bash packages/envoy/scripts/capture-release-records.sh --tag <tag> --out "$RUNNER_TEMP/records" && echo RECORDS-BEGIN && tar -C "$RUNNER_TEMP" -czf - records | base64 -w0 && echo && echo RECORDS-END'
+```
+
+Then decode the line between the two markers (`base64 -d | tar -xz`) and copy `records/` into `packages/envoy`.
+
 ## Measuring the related-item check on a project's duplicates
 
 `related-recall.sh` copies one project's pairs of issues closed one into the other, and every other
