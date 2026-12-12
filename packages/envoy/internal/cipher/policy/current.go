@@ -392,12 +392,13 @@ func catchUpBudget(ctx context.Context) *atomic.Bool {
 // commit over nor adopt. A head this process already publishes, validated at its revision, is one
 // another operation's catch-up, queued ahead of this one on the writer lock, has loaded: CatchUp
 // answers nil, listing nothing, and the operation runs again under the published set, fencing it
-// again. Otherwise it is Refresh from that head: the full load commits over it, or confirms and
-// validates it, publishes the set, and reads the values that set calls for. A load whose start head
-// moved meanwhile (policyrev.ErrHeadMoved), and one that failed, answer ErrPolicyStale wrapping
-// that error, since the operation still cannot use the head; a ctx that ended answers its own
-// error. It writes no LoadFailedMessage line: the operation's refusal reports it. An unbound
-// Current has no head to reach and answers ErrPolicyStale.
+// again. Otherwise it is Refresh from that head: the full load commits over it or confirms it,
+// validating it only where its List read the store (Current.commit), publishes the set, and reads
+// the values that set calls for. A load whose start head moved meanwhile (policyrev.ErrHeadMoved),
+// and one that failed, answer ErrPolicyStale wrapping that error, since the operation still cannot
+// use the head; a ctx that ended answers its own error. It writes no LoadFailedMessage line: the
+// operation's refusal reports it. An unbound Current has no head to reach and answers
+// ErrPolicyStale.
 func (c *Current) CatchUp(ctx context.Context) error {
 	if !catchUpBudget(ctx).CompareAndSwap(false, true) {
 		return fmt.Errorf("%w: this operation has already taken its one catch-up load", ErrPolicyStale)
