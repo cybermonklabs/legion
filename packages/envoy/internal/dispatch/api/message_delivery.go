@@ -1210,9 +1210,9 @@ const roleHolderWait = roleholder.KeptRoleWindow
 // message is for and kept nothing (sendOutcome.roleNotKept): either the listener refused it because
 // no Legion daemon took it and the send named no source session (dispatchenvoy.ErrRoleNotKept), and
 // raised the role's wake report with that answer, so that a released pod the wake brings back
-// claims the role again; or Dispatch withheld the publish for the role's next holder while a sight
-// rule could refuse a session the post (publishForRole, sightMayRefuse), which reaches the listener
-// with nothing and raises no wake. The delivery sweep then sends the attempt again
+// claims the role again; or the transport or session-sight checks withheld the publish for the
+// role's next holder (publishForRole, sightMayRefuse), which reaches the listener with nothing
+// and raises no wake. The delivery sweep then sends the attempt again
 // (owedMessageAttempt), about once a minute, the maintenance loop's interval
 // (MaintenanceSweepInterval), and its send reaches whichever session holds the role by then, judged
 // by that session's sight as every send to a session is (withheldFromMessage).

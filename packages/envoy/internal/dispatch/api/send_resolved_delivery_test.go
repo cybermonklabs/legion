@@ -368,14 +368,15 @@ func (f *statementFailer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data
 
 func (f *statementFailer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
-// A role kept for its next holder is published only once Dispatch has read that no sight rule could
-// refuse a session its post (sightMayRefuse), so a read of that which fails publishes nothing: the
-// read of whether the post's project is closing or private, and, while another project is private
-// (deliverymask.Limits), the read of whether its project could withhold a session
-// (postSightMayWithholdQuery). Either answers as a withheld publish does, the listener's no-holder
-// answer refused with roleNotKept, so the attempt waits for the role's holder and the delivery
-// sweep reads again. The control is the same publish once the read answers: no project row holds
-// TEST and no person is a limited member, so it is published, and the listener keeps it.
+// A role kept for its next holder is published only when its post needs no private transport and
+// no sight rule could refuse a session its post (sightMayRefuse). A failed read of either check
+// publishes nothing: the read of whether the post's project is closing or private (the transport
+// check), and, while another project is private (deliverymask.Limits), the read of whether its
+// project could withhold a session (postSightMayWithholdQuery). Each failure refuses the listener's
+// no-holder answer with roleNotKept, as a withheld publish does, so the attempt waits for the
+// role's holder and the delivery sweep reads again. The control is the same publish once the
+// read answers: no project row holds TEST and no person is a limited member, so it is published,
+// and the listener keeps it.
 func TestAPublishForARoleWhoseSightReadFailsIsWithheld(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -558,10 +558,11 @@ func TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt(t *testing.T) 
 }
 
 // A publish for a role no live session holds names no session, so no session's sight
-// (access.SessionSeesProjectClause) judges whoever takes the role's copy. While a sight rule could
-// refuse a session the post - its project closing or private, or, for a post of a project, a
-// person a limited member - Dispatch publishes nothing for the role, and the attempt waits for a
-// holder of the role, whose sight then judges it as every send to a session is judged
+// (access.SessionSeesProjectClause) judges whoever takes the role's copy. A closing or private
+// project requires private transport, which a role publish cannot select (dispatchenvoy.RolePublishInput).
+// For a post of a project, private visibility or a person's limited membership can also let a
+// sight rule refuse a session. In either case Dispatch publishes nothing for the role, and the
+// attempt waits for a holder, whose sight then judges it as every send to a session is judged
 // (publishForRole, sightMayRefuse). No route creates a role post on no issue, so a role publish is
 // always of a post with a project.
 

@@ -34,7 +34,8 @@ const (
 	RowSecurityMessages RowSecurityClass = "M"
 	// RowSecurityThroughMessage (MC): through the message the row names.
 	RowSecurityThroughMessage RowSecurityClass = "MC"
-	// RowSecurityCommentOrMessage (PB): the comment arm or the message arm, whichever is set.
+	// RowSecurityCommentOrMessage (PB): through the comment or message the row names, selected by
+	// alternate owner columns or a post_kind/post_id discriminator (kept_delivery_expiries).
 	RowSecurityCommentOrMessage RowSecurityClass = "PB"
 	// RowSecurityEvents (E): the event's owner (project, issue or document), and for an event of
 	// no owner its key: agent:<session> through SessionContentClause, priority: and
