@@ -84,6 +84,12 @@ judge_case("a driver result without a race option is refused", [IDENTITY], race=
 WORK = Path(sys.argv[2])
 SCRIPT = Path(sys.argv[1]) / "writer_hold_proofs.py"
 HEAD = "a" * 40
+# A pull_request run's GITHUB_SHA is GitHub's test merge of HEAD into BASE_SHA. CI stamps that
+# merge commit on the configured plan and each Bazel invocation, and HEAD on the forced-order
+# manifest. OTHER is a commit that is neither.
+BASE_SHA = "c" * 40
+MERGE = "d" * 40
+OTHER = "b" * 40
 RUN = "9"
 WORKFLOW = ".github/workflows/ci-job-envoy-infra-go.yaml"
 NOW = "2026-12-12T00:00:20Z"
@@ -116,6 +122,7 @@ def job(name, identifier, attempt=2):
 def fixture(folder):
     dump(folder / "run.json", {"head_sha": HEAD, "id": int(RUN), "run_attempt": 2,
          "path": hold.WORKFLOW, "event": "pull_request", "status": "completed"})
+    dump(folder / "merge-commit.json", {"sha": MERGE, "parents": [{"sha": BASE_SHA}, {"sha": HEAD}]})
     changes = job("changes", 100, 1)
     writers = [job(hold.JOB_PREFIX + str(leg) + ")", 100 + leg) for leg in range(1, 6)]
     runtime = job(hold.JOB_PREFIX + hold.RUNTIME_UNIT + ")", 106)
@@ -133,7 +140,7 @@ def fixture(folder):
         return directory
 
     configured = artifact("configured-plan")
-    plan = {"schema": 1, "head": HEAD, "run_id": RUN, "run_attempt": "1",
+    plan = {"schema": 1, "head": MERGE, "ci_base_sha": BASE_SHA, "run_id": RUN, "run_attempt": "1",
             "selection_complete": True, "profile": "pull-request", "placement_error": "",
             "outputs": {"planner_failed": "false"}, "entries": [], "requested": {}}
     selections = [("writer-hold", leg, [label]) for leg, label in enumerate(WRITER_LABELS, 1)]
@@ -155,7 +162,7 @@ def fixture(folder):
     digest = hashlib.sha256((configured / "configured-plan.json").read_bytes()).hexdigest()
     for entry, (unit, leg, labels) in zip(plan["entries"], selections):
         directory = artifact(hold.ci.artifact_prefix(hold.BAZEL_JOB + "/" + unit) + f"-{leg}")
-        dump(directory / "invocation.json", {"head": HEAD, "run_id": RUN, "plan_run_attempt": "1",
+        dump(directory / "invocation.json", {"head": MERGE, "run_id": RUN, "plan_run_attempt": "1",
              "run_attempt": "2", "plan_sha256": digest, "workflow": WORKFLOW,
              "entry": entry["entry"], "configuration": entry["groups"][0]["configuration"]})
         (directory / "targets.txt").write_text("\n".join(labels) + "\n")
@@ -209,16 +216,18 @@ def fixture(folder):
     dump(folder / "artifacts.json", artifacts)
 
 
-def cli_case(description, folder, check="writer-hold", refusal=None):
+def cli_case(description, folder, check="writer-hold", refusal=None, only=False):
+    """A refusal case passes when some reason names the refusal, or with only, when every one does."""
     completed = subprocess.run([sys.executable, str(SCRIPT), check, "--offline", str(folder)],
                                capture_output=True, text=True, check=False)
     try:
         report = json.loads(completed.stdout)
+        named = [refusal in reason for reason in report["reasons"]] if refusal is not None else []
         passed = (completed.returncode == (0 if refusal is None else 1)
                   and report["state"] == ("parser-passed" if refusal is None else "refused")
                   and report["live_ci_proof"] is False
                   and (not report["reasons"] if refusal is None else
-                       any(refusal in reason for reason in report["reasons"])))
+                       bool(named) and (all(named) if only else any(named))))
     except (ValueError, KeyError, TypeError):
         passed = False
     if not passed:
@@ -237,6 +246,105 @@ def variant(name):
     shutil.copytree(BASE, folder)
     return folder
 
+
+def change_plan(folder, function):
+    """Rewrite the configured plan and give every invocation its new digest."""
+    path = folder / "configured-plan/configured-plan.json"
+    change_json(path, function)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    for invocation in folder.glob("bazel-bep-*/invocation.json"):
+        change_json(invocation, lambda item: item.update(plan_sha256=digest))
+
+
+def merge_record(sha=MERGE, parents=(BASE_SHA, HEAD)):
+    return {"sha": sha, "parents": [{"sha": parent} for parent in parents]}
+
+
+def receipt_heads(folder):
+    """The commits the configured plan, the Bazel invocations and the forced-order manifest carry."""
+    return (json.loads((folder / "configured-plan/configured-plan.json").read_text())["head"],
+            {json.loads(path.read_text())["head"] for path in folder.glob("bazel-bep-*/invocation.json")},
+            json.loads((folder / "go-test-events-1107/writer-hold-forced-order.json").read_text())["head"])
+
+
+# A live pull_request run's receipts: the plan and the invocations carry the run's test merge
+# commit, unlike its head_sha, and the forced-order manifest carries the head.
+print("the fixture's plan and invocations carry the test merge commit and its manifest the head_sha\t"
+      + str(receipt_heads(BASE) == (MERGE, {MERGE}, HEAD)).lower())
+for check in hold.CHECKS:
+    cli_case(f"{check}: a plan and invocations at the run's test merge commit, unlike its head_sha, pass",
+             BASE, check)
+
+# The reader proves the merge commit from GitHub's record of it in merge-commit.json: that record
+# names the plan's head and exactly two parents, the plan's ci_base_sha and then the run's head_sha.
+for slug, description, record, checks, refusal in (
+    ("merge-second-parent", "a merge commit whose second parent is another commit refuses",
+     merge_record(parents=(BASE_SHA, OTHER)), hold.CHECKS,
+     f"second parent '{OTHER}' is not the run's head_sha {HEAD}"),
+    ("merge-first-parent", "a merge commit whose first parent is not the plan's ci_base_sha refuses",
+     merge_record(parents=(OTHER, HEAD)), hold.CHECKS,
+     f"first parent '{OTHER}' is not the configured plan's ci_base_sha {BASE_SHA}"),
+    ("merge-swapped-parents", "a merge commit with the head as its first parent refuses",
+     merge_record(parents=(HEAD, BASE_SHA)), ("writer-hold",),
+     f"first parent '{HEAD}' is not the configured plan's ci_base_sha {BASE_SHA}"),
+    ("merge-one-parent", "a commit with one parent refuses",
+     merge_record(parents=(HEAD,)), ("writer-hold",), "expected two parents"),
+    ("merge-three-parents", "a commit with three parents refuses",
+     merge_record(parents=(BASE_SHA, HEAD, OTHER)), ("writer-hold",), "expected two parents"),
+    ("merge-another-commit", "a commit record naming another sha than the plan's head refuses",
+     merge_record(sha=OTHER), ("writer-hold",),
+     f"records commit '{OTHER}', not the configured plan's head {MERGE}"),
+    ("merge-no-parents", "a commit record without parents refuses",
+     {"sha": MERGE}, ("writer-hold",), "merge-commit.json: missing or malformed commit record"),
+):
+    folder = variant(slug)
+    dump(folder / "merge-commit.json", record)
+    for check in checks:
+        cli_case(f"{check}: {description}", folder, check, refusal, only=True)
+
+folder = variant("merge-record-missing")
+(folder / "merge-commit.json").unlink()
+cli_case("a missing merge commit record refuses", folder,
+         refusal="merge-commit.json: missing or malformed commit record", only=True)
+
+folder = variant("merge-record-malformed")
+(folder / "merge-commit.json").write_text("{\n")
+cli_case("a merge commit record that is not JSON refuses", folder,
+         refusal="merge-commit.json: missing or malformed commit record", only=True)
+
+folder = variant("plan-another-base")
+change_plan(folder, lambda plan: plan.update(ci_base_sha=OTHER))
+for check in hold.CHECKS:
+    cli_case(f"{check}: a plan whose ci_base_sha is not the merge commit's first parent refuses", folder, check,
+             refusal=f"first parent '{BASE_SHA}' is not the configured plan's ci_base_sha {OTHER}", only=True)
+
+folder = variant("plan-without-base")
+change_plan(folder, lambda plan: plan.pop("ci_base_sha"))
+cli_case("a plan without a 40-hex ci_base_sha refuses", folder,
+         refusal="configured plan: ci_base_sha must contain 40 lowercase hexadecimal digits", only=True)
+
+# Receipts stamped with the run's head_sha, which no pull_request run's GITHUB_SHA is: that commit
+# is no merge of the head into the base.
+folder = variant("plan-and-invocations-at-head")
+change_plan(folder, lambda plan: plan.update(head=HEAD))
+for invocation in folder.glob("bazel-bep-*/invocation.json"):
+    change_json(invocation, lambda item: item.update(head=HEAD))
+dump(folder / "merge-commit.json", merge_record(sha=HEAD, parents=(BASE_SHA,)))
+for check in hold.CHECKS:
+    cli_case(f"{check}: a plan and invocations at the run's head_sha refuse", folder, check,
+             refusal="expected two parents", only=True)
+
+folder = variant("invocation-at-head")
+change_json(folder / f"{WRITER_ARTIFACT}-1/invocation.json", lambda item: item.update(head=HEAD))
+for check in hold.CHECKS:
+    cli_case(f"{check}: a leg invocation at the run's head_sha, not the test merge commit, refuses",
+             folder, check, refusal="native evidence belongs to another run, head", only=True)
+
+folder = variant("manifest-at-merge-commit")
+change_json(folder / "go-test-events-1107/writer-hold-forced-order.json", lambda item: item.update(head=MERGE))
+for check in ("writer-hold", "streams-operator-made"):
+    cli_case(f"{check}: a forced-order manifest at the test merge commit, not the head_sha, refuses",
+             folder, check, refusal="forced-order manifest belongs to another schema, head", only=True)
 
 for defect, mutate, refusal in (
     ("missing-producer", lambda jobs: jobs.pop(5), "expected one job"),

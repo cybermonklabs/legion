@@ -4,14 +4,27 @@
 The reader uses ci.yaml's configured plan, bound Bazel invocations, terminal BEP
 results, test.xml reports and test.log files. A runner manifest binds concurrent
 forced-order Go event files to their commands, hashes and execution intervals.
-Retained metadata is run.json, jobs.json (the latest jobs API array) and
-artifacts.json. Each configured unit/leg binds to its own successful matrix job
+Retained metadata is run.json, jobs.json (the latest jobs API array),
+artifacts.json and merge-commit.json (GitHub's record of the run's test merge
+commit). Each configured unit/leg binds to its own successful matrix job
 and attempt, artifact creation interval and native Bazel invocation interval.
 Every producer job of a proof, each Bazel leg and the forced-order leg, must
 belong to the run's current attempt. Only changes, whose configured plan a later
 attempt of the same run reuses, may belong to an earlier attempt.
 The configured-plan artifact belongs to changes; forced-order events belong only
 to the forced-order leg's check run.
+
+On a pull_request run, GITHUB_SHA is GitHub's test merge of the pull request's
+head into its base, not the head. CI stamps that merge commit on the configured
+plan (its head, beside ci_base_sha) and on each Bazel leg's invocation.json, so
+the reader binds those receipts to it. Before it uses the commit, the reader
+proves it: online mode keeps GitHub's record of the commit in merge-commit.json,
+and both modes require that record to name the plan's head with exactly two
+parents, the plan's ci_base_sha and then the run's head_sha. The run, its jobs,
+its artifacts and the forced-order manifest, whose step records the pull
+request's head, bind to the run's head_sha. On any other event GITHUB_SHA is the
+head itself and every receipt would carry head_sha; the reader refuses every run
+that is not a pull_request run, so it needs no rule for that case.
 
 writer-hold requires four executed Bazel targets, five error-path tests in both
 the native and 2.15.3 wrapper reports, and five forced-order rows on each server.
@@ -48,6 +61,8 @@ import ci_unit_results as ci  # noqa: E402
 
 REPOSITORY = "cybermonklabs/legion"
 WORKFLOW = ".github/workflows/ci.yaml"
+PLAN = Path("configured-plan", "configured-plan.json")
+MERGE_COMMIT = "merge-commit.json"
 JOB_PREFIX = "envoy-infra-hold / envoy-infra-hold (leg "
 FORCED_JOB = JOB_PREFIX + "forced-order)"
 BAZEL_JOB = "envoy-infra-hold"
@@ -275,11 +290,53 @@ def bind_bazel_invocation(events, results, invocation, job):
             "run_attempt": job["run_attempt"]}
 
 
+def plan_commit(plan, field):
+    value = plan.get(field) if isinstance(plan, dict) else None
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise ci.Refused(f"configured plan: {field} must contain 40 lowercase hexadecimal digits, found {value!r}")
+    return value
+
+
+def fetch_merge_commit(evidence):
+    """Keep GitHub's record of the commit the configured plan names as its head in MERGE_COMMIT,
+    which prove_merge_commit reads in both modes."""
+    commit = plan_commit(ci.read_json(evidence / PLAN), "head")
+    # Only the sha and parents count; per_page=1 keeps one file of the commit's diff, not 300.
+    (evidence / MERGE_COMMIT).write_text(gh("api", f"repos/{REPOSITORY}/commits/{commit}?per_page=1"))
+
+
+def prove_merge_commit(evidence, head):
+    """Return the commit a pull_request run's configured plan and Bazel invocations carry, once
+    GitHub's record of it in MERGE_COMMIT proves it the test merge of head into the plan's base.
+
+    The record must name the plan's head and exactly two parents: the plan's ci_base_sha, then
+    head, the run's head_sha."""
+    plan = ci.read_json(evidence / PLAN)
+    commit, base = plan_commit(plan, "head"), plan_commit(plan, "ci_base_sha")
+    try:
+        record = ci.read_json(evidence / MERGE_COMMIT)
+        sha, parents = record["sha"], [parent["sha"] for parent in record["parents"]]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise ci.Refused(f"{MERGE_COMMIT}: missing or malformed commit record: "
+                         f"{type(error).__name__}: {error}") from error
+    if sha != commit:
+        raise ci.Refused(f"{MERGE_COMMIT}: records commit {sha!r}, not the configured plan's head {commit}")
+    if len(parents) != 2:
+        raise ci.Refused(f"merge commit {commit}: expected two parents, the configured plan's ci_base_sha "
+                         f"then the run's head_sha, found {parents}")
+    if parents[0] != base:
+        raise ci.Refused(f"merge commit {commit}: first parent {parents[0]!r} is not "
+                         f"the configured plan's ci_base_sha {base}")
+    if parents[1] != head:
+        raise ci.Refused(f"merge commit {commit}: second parent {parents[1]!r} is not the run's head_sha {head}")
+    return commit
+
+
 def selected_plan(evidence, unit, report):
     selected = guarded(
         report, f"{unit} configured plan", ci.selected_plan,
-        f"{BAZEL_JOB}/{unit}", evidence / "configured-plan" / "configured-plan.json",
-        report["head"], positive_id(report["run_id"]), report["current_run_attempt"],
+        f"{BAZEL_JOB}/{unit}", evidence / PLAN,
+        report["merge_commit"], positive_id(report["run_id"]), report["current_run_attempt"],
     )
     if selected is not None:
         _, state, reasons, _, _, _ = selected
@@ -427,7 +484,7 @@ def judge_units(evidence, jobs, specification, plan_attempt_expected, report):
                 continue
             evaluated = guarded(
                 report, f"{unit} leg {leg}", ci.evaluate_leg, folder, planned,
-                report["head"], positive_id(report["run_id"]), plan_attempt,
+                report["merge_commit"], positive_id(report["run_id"]), plan_attempt,
                 report["current_run_attempt"], plan_sha256,
             )
             if evaluated is None:
@@ -547,6 +604,7 @@ def judge_forced(evidence, job, specification, report):
     manifest = ci.read_json(manifest_path)
     if not isinstance(manifest, dict) or set(manifest) != {"schema", "head", "run_id", "run_attempt", "invocations"}:
         raise ci.Refused("forced-order manifest fields do not match schema 1")
+    # The forced-order step records the pull request's head, not the test merge commit.
     if (type(manifest["schema"]) is not int or manifest["schema"] != 1
             or manifest["head"] != report["head"]
             or manifest["run_id"] != positive_id(report["run_id"])
@@ -640,6 +698,7 @@ def judge(evidence, specification, report):
     validate_job(changes, "changes", report["head"], report["run_id"], report["current_run_attempt"])
     report["jobs"]["changes"] = changes
     artifact_binding(evidence, "configured-plan", changes, report["head"], report["run_id"], report)
+    report["merge_commit"] = prove_merge_commit(evidence, report["head"])
     judge_units(evidence, jobs, specification, positive_id(changes["run_attempt"]), report)
     if specification["forced"]:
         def forced():
@@ -696,6 +755,8 @@ def online(args, evidence, specification, report):
 
     changes = unique_job(jobs, "changes")
     download("configured-plan", changes, validate_job)
+    fetch_merge_commit(evidence)
+    report["merge_commit"] = prove_merge_commit(evidence, args.head)
     for unit in specification["units"]:
         selected = selected_plan(evidence, unit, report)
         if selected is not None:
@@ -732,7 +793,7 @@ def main():
             parser.error(str(error))
     specification = CHECKS[args.check]
     report = {"check": args.check, "proof": specification["proof"], "head": args.head,
-              "run_id": args.run, "current_run_attempt": None,
+              "run_id": args.run, "current_run_attempt": None, "merge_commit": None,
               "requested_head": args.head, "requested_run_id": args.run,
               "mode": "parser-only" if args.offline is not None else "live-ci",
               "live_ci_proof": False, "jobs": {}, "bindings": {}, "evidence_dir": None,
