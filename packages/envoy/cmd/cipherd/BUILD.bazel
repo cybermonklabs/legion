@@ -136,6 +136,7 @@ go_test(
         "proxy_chain_test.go",
         "proxy_url_port_zero_test.go",
         "rdsauth_test.go",
+        "released_scalar_client_test.go",
         "requester_rule_e2e_test.go",
         "restricted_member_test.go",
         "result_entry_digest_test.go",
