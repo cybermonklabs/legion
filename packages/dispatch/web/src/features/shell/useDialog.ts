@@ -135,7 +135,7 @@ const markedAncestors = new WeakMap<HTMLElement, HTMLElement>();
  *  its frame or its cleanup takes the `tabindex` off again; whether its first frame, which
  *  points every record that gives the focus back to its element at its field (`giveBackToField`),
  *  is still to run; and whether the text field the dialog names took the focus in the commit that
- *  opened it, after which its first frame moves no focus that is on the page or the body. */
+ *  opened it, after which its first frame moves only a focus on its element. */
 interface FocusRecord {
   firstFramePending: boolean;
   giveBackTo: HTMLElement | null;
@@ -250,7 +250,9 @@ function ownField(container: HTMLElement): HTMLElement | undefined {
 
 /** Frame phase, by a dialog whose frame found the focus its own (`dialogOwnsFocus`) and not on
  *  its element - inside it, where a dialog opened inside it holds the focus, or in a panel of its
- *  own: every record that gives the focus back to `container` gives it back to `field` instead. */
+ *  own - or found it on the page or the body after the dialog's named text field took the focus
+ *  as it opened: every record that gives the focus back to `container` gives it back to `field`
+ *  instead. */
 function giveBackToField(container: HTMLElement, field: HTMLElement): void {
   for (const record of focusRecords.values()) {
     if (record.giveBackTo === container) {
@@ -525,19 +527,20 @@ export function useDialog<T extends HTMLElement>({
     // in an effect once it is on screen (`MentionComposer`'s `autoFocus` prop). Only a focus still
     // on the dialog itself, or one the dialog does not own, is moved: on the page, on the body, or
     // in a panel the dialog is drawn inside. A dialog whose named text field took the focus in the
-    // commit that opened it moves no focus that is on the page or the body: the field has held the
-    // focus since that commit, so such a move of the focus is the reader's, such as an Escape that
+    // commit that opened it moves only a focus on its element: the field has held the focus since
+    // that commit, so a move of the focus out of the dialog is the reader's, such as an Escape that
     // took the caret out of the field and left the focus on the body (`ThreadRecord.tsx`), and a
     // frame drawn late does not undo it. A focus on its element is the hook's own, where a dialog
     // inside it gave the focus back (`giveBackToEnclosing`), and goes to the field as for any other
     // dialog. A focus the dialog owns stays (`dialogOwnsFocus`): elsewhere inside its element, or
     // in a panel of its own, portalled to the body outside that element, such as the search bar's
     // Filter panel and the Status list opened from inside it, in which the reader may already be
-    // when a loaded machine draws the frame late. Every record that gives the focus back to the
-    // element then gives it back to the field instead (`giveBackToField`). The field is the
-    // dialog's own: a control inside an open dialog inside this one is not it (`ownField`). The
-    // element then stops being focusable, unless the focus is on it, so a press on the dialog's
-    // text puts the focus on the page's body, as before this hook took the focus at once.
+    // when a loaded machine draws the frame late. Where the frame moves no focus, an owned one or
+    // one the reader moved out of the dialog, every record that gives the focus back to the element
+    // then gives it back to the field instead (`giveBackToField`). The field is the dialog's own: a
+    // control inside an open dialog inside this one is not it (`ownField`). The element then stops
+    // being focusable, unless the focus is on it, so a press on the dialog's text puts the focus on
+    // the page's body, as before this hook took the focus at once.
     const initialFocusFrame = window.requestAnimationFrame(() => {
       // First, on every path: from now on no frame points a record at this dialog's field, so a
       // dialog that opens inside it later chains to it no more (`giveBackToEnclosing`).

@@ -94,8 +94,14 @@ test("Escape closes the most recently opened of two sibling (non-nested) open di
 });
 
 /** The issue header's Approve, with Request changes over it that Shift+R opens, its focus to start
- *  on the reason field below its Cancel. */
-function ApproveOrRequestChanges({ onApprove }: { onApprove: () => void }): ReactNode {
+ *  on the reason field below its Cancel, and `children` drawn inside it after that field. */
+function ApproveOrRequestChanges({
+  children,
+  onApprove,
+}: {
+  children?: ReactNode;
+  onApprove: () => void;
+}): ReactNode {
   const [open, setOpen] = useState(false);
   const reason = useRef<HTMLTextAreaElement>(null);
   useKeymap("global", [
@@ -121,6 +127,7 @@ function ApproveOrRequestChanges({ onApprove }: { onApprove: () => void }): Reac
         <div aria-label="Request changes" ref={dialog.containerRef} role="dialog">
           <button type="button">Cancel</button>
           <textarea aria-label="What should change" ref={reason} />
+          {children}
         </div>
       ) : null}
     </>
@@ -478,12 +485,12 @@ test("an Enter or a Space typed in the first frame of a dialog that names its Co
 });
 
 // A dialog that names a text field gives it the focus in the commit that opens it, so the field
-// holds the focus from then on, and a move of the focus before the dialog's first frame is the
-// reader's: an Escape that the page takes from the field for itself takes the caret out of it and
-// leaves the focus on the body (`ThreadRecord.tsx`). A first frame drawn after that, as a loaded
-// machine draws it, leaves the focus there and does not hand it back to the field. The row holds
-// the frame while the focus moves.
-test("a focus moved off a dialog's named text field before its first frame stays where it was moved", async () => {
+// holds the focus from then on, and a move of the focus from it to the page or the body before the
+// dialog's first frame is the reader's: an Escape that the page takes from the field for itself
+// takes the caret out of it and leaves the focus on the body (`ThreadRecord.tsx`). A first frame
+// drawn after that, as a loaded machine draws it, leaves the focus there and does not hand it back
+// to the field. The row holds the frame while the focus moves.
+test("a focus moved off a dialog's named text field to the body before its first frame stays on the body", async () => {
   const user = userEvent.setup();
   const view = render(
     <KeymapProvider>
@@ -508,53 +515,26 @@ test("a focus moved off a dialog's named text field before its first frame stays
   }
 });
 
-/** Request changes, its focus to start on its reason field, with a Pick a status button that
- *  opens a dialog inside it holding its own Status list, open from the commit that opens that
- *  dialog, whose box takes the focus as it mounts (`AutofocusedStatusList`). */
-function ReasonOverAnInnerDialog(): ReactNode {
-  const [open, setOpen] = useState(false);
-  const [inner, setInner] = useState(false);
-  const reason = useRef<HTMLTextAreaElement>(null);
-  const dialog = useDialog<HTMLDivElement>({
-    initialFocusRef: reason,
-    onClose: () => setOpen(false),
-    open,
-  });
-  return (
-    <>
-      <button onClick={() => setOpen(true)} type="button">
-        Opener
-      </button>
-      {open ? (
-        <div aria-label="Request changes" ref={dialog.containerRef} role="dialog">
-          <textarea aria-label="What should change" ref={reason} />
-          <button onClick={() => setInner(true)} type="button">
-            Pick a status
-          </button>
-          <Dialog label="Inner" onClose={() => setInner(false)} open={inner}>
-            <AutofocusedStatusList />
-          </Dialog>
-        </div>
-      ) : null}
-    </>
-  );
-}
-
 // A dialog that opens inside one whose first frame is still to run, with the focus in a panel of
 // its own, gives the focus back to that dialog's element (`giveBackToEnclosing`), and closed before
-// that frame it puts the focus there. That focus is the hook's, not the reader's, also where the
-// outer dialog's named text field took the focus as it opened: the frame hands it to the field,
-// and the element stops being focusable.
+// that frame it puts the focus there. That focus is the hook's, not the reader's, even in a dialog
+// whose named text field took the focus as it opened: the frame hands it to the field, and the
+// element stops being focusable.
 test("a focus a dialog inside gives back to a dialog's element before its first frame goes to the dialog's named text field", async () => {
   const user = userEvent.setup();
   const view = render(
     <KeymapProvider>
-      <ReasonOverAnInnerDialog />
+      <ApproveOrRequestChanges onApprove={() => {}}>
+        <ChildDialog label="Inner" opener="Pick a status">
+          <AutofocusedStatusList />
+        </ChildDialog>
+      </ApproveOrRequestChanges>
     </KeymapProvider>
   );
   const frames = holdFrames();
   try {
-    await user.click(view.getByRole("button", { name: "Opener" }));
+    act(() => view.getByRole("button", { name: "Approve" }).focus());
+    await user.keyboard("{Shift>}R{/Shift}");
     const outer = view.getByRole("dialog", { name: "Request changes" });
     const reason = view.getByRole("textbox", { name: "What should change" });
     expect(document.activeElement, "the reason took no focus as the dialog opened").toBe(reason);
@@ -563,18 +543,24 @@ test("a focus a dialog inside gives back to a dialog's element before its first 
       view.getByRole("textbox", { name: "Status words" })
     );
     await user.keyboard("{Escape}");
+    expect(
+      view.queryByRole("dialog", { name: "Status" }),
+      "the first Escape left the Status list open"
+    ).toBeNull();
+    expect(
+      view.queryByRole("dialog", { name: "Inner" }),
+      "the first Escape closed the inner dialog with its list"
+    ).not.toBeNull();
     await user.keyboard("{Escape}");
     expect(
       view.queryByRole("dialog", { name: "Inner" }),
-      "two Escapes left the inner dialog open"
+      "the second Escape left the inner dialog open"
     ).toBeNull();
     expect(document.activeElement, "the inner dialog gave the focus to no outer element").toBe(
       outer
     );
     frames.run();
-    expect(document.activeElement, "the first frame left the focus on the dialog's element").toBe(
-      reason
-    );
+    expect(document.activeElement, "the first frame gave the reason no focus").toBe(reason);
     expect(
       outer.getAttribute("tabindex"),
       "the dialog's element stayed focusable after its first frame"
@@ -1167,8 +1153,9 @@ for (const { control, opens, where } of [
 }
 
 /** A More panel on the page, with a control of its own, a Labels list opened from inside it, and
- *  a Search that opens the palette drawn inside the panel's element, as Request changes is drawn
- *  among a phone reading view's More controls (`usePanelDismiss`). */
+ *  a Search that opens the palette drawn inside the panel's element, as a dialog is drawn among a
+ *  phone reading view's More controls (`usePanelDismiss`). The palette names no text field: the
+ *  frame of a dialog that names one, as Request changes does, takes no such focus. */
 function PaletteInsideAPanel() {
   const [more, setMore] = useState(false);
   const [labels, setLabels] = useState(false);
@@ -1192,8 +1179,8 @@ function PaletteInsideAPanel() {
 }
 
 // The panel a dialog is drawn inside, and a panel opened from inside that one, stay open under the
-// dialog, but neither is the dialog's own: a focus there when the dialog's late frame comes is
-// outside the dialog, and the frame puts it on the dialog's field.
+// dialog, but neither is the dialog's own: a focus there when the late frame of a dialog that names
+// no text field comes is outside the dialog, and the frame puts it on the dialog's field.
 for (const { control, list, where } of [
   { control: "Snooze", list: "More", where: "the panel the dialog is drawn inside" },
   { control: "bug", list: "Labels", where: "a panel opened inside the panel it is drawn inside" },
@@ -1227,8 +1214,8 @@ for (const { control, list, where } of [
   });
 }
 
-// A control of the page that holds the focus when a dialog's late frame comes is no control of the
-// dialog's: the frame puts the focus on the dialog's field.
+// A control of the page that holds the focus when the late frame of a dialog that names no text
+// field comes is no control of the dialog's: the frame puts the focus on the dialog's field.
 test("a dialog's late frame takes the focus from a control of the page to its field", async () => {
   const user = userEvent.setup();
   const view = render(
