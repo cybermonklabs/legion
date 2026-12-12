@@ -26,8 +26,8 @@ const maxQueuedConditionalEdits = 32
 // locks' (copiedAsksLockNamespace), the owner locks' (store.OwnerLockNamespace), the owner lock
 // gate's (store.OwnerLockGateNamespace), the loop leases' (duty.leaseNamespace), the test hooks'
 // (the api package's testHookLockNamespace), a person's marks' (the api package's
-// personMarksLockNamespace), the issue dependencies' (api's lockProjectIssueDependencies), the
-// deployment's own issue dependencies' (api's lockDeploymentIssueDependencies) and the boot's
+// personMarksLockNamespace), the issue dependencies' (store.LockProjectIssueDependencies), the
+// deployment's own issue dependencies' (store.LockDeploymentIssueDependencies) and the boot's
 // repository rename pass's (the store package's repoRenameLockNamespace), none of them this one.
 const conditionalEditQueueLockNamespace int32 = 0x51554555
 

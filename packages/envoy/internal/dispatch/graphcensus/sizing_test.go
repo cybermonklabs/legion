@@ -536,13 +536,19 @@ func seedSizedHistory(t *testing.T, database *store.Store) {
 // seedSizedRelations writes, beside the history seedSizedHistory writes, one row for each further
 // table a term counts: a mention of the comment that resolved to a session and its attempt, which
 // the listener took, two body blocks of the comment of which one is removed, a link out of the
-// live one, a child issue that waits on its parent, a failed result with two screenshots and its
-// retraction, a Keep, two components of one imported snapshot, one under and depending on the
-// other, with CORE-1 affecting the first, alice's dismissal of the message's thread, her snooze
-// of an ask the session ses_asker opened before the window, so that inside the window the snooze
-// is the one write of it a term counts, a copy in the spec of an ask block of a document written
-// before the window, and an answered ask asked before the window whose block, Dropped, the spec's
-// second version took out.
+// live one, a child issue that waits on its parent with the events of its dependency list, a
+// failed result with two screenshots and its retraction, a Keep, two components of one imported
+// snapshot, one under and depending on the other, with CORE-1 affecting the first, alice's
+// dismissal of the message's thread, her snooze of an ask the session ses_asker opened before the
+// window, so that inside the window the snooze is the one write of it a term counts, a copy in the
+// spec of an ask block of a document written before the window, and an answered ask asked before
+// the window whose block, Dropped, the spec's second version took out.
+//
+// The child's events are its issue.created, which names its parent as its one blocker, an
+// issue.updated that clears the list, one that names the parent again, its issue.closed, which
+// keeps the list, and an issue.updated whose payload, of a shape that holds no list, names no
+// blocked_by, so the term issue_relation reads an assertion, a retraction and an assertion off
+// them and nothing off the last two. Each was published long ago, as the history's other events.
 func seedSizedRelations(t *testing.T, database *store.Store, document, comment, message string) {
 	t.Helper()
 	ctx := context.Background()
@@ -582,6 +588,18 @@ func seedSizedRelations(t *testing.T, database *store.Store, document, comment, 
 				returning key
 			)
 			insert into issue_links (issue_key, kind, target_key) select key, 'blocked_by', 'CORE-1' from child`, nil},
+		{"write the child issue's dependency changes", `
+			insert into events (issue_key, seq, type, actor, payload, notify, published_at) values
+				('CORE-2', 1, 'issue.created', '{"kind":"user","id":"alice"}',
+				 jsonb_build_object('key', 'CORE-2', 'blocked_by', jsonb_build_array('CORE-1')), false, now()),
+				('CORE-2', 2, 'issue.updated', '{"kind":"user","id":"alice"}',
+				 jsonb_build_object('key', 'CORE-2', 'blocked_by', jsonb_build_array()), false, now()),
+				('CORE-2', 3, 'issue.updated', '{"kind":"user","id":"alice"}',
+				 jsonb_build_object('key', 'CORE-2', 'blocked_by', jsonb_build_array('CORE-1')), false, now()),
+				('CORE-2', 4, 'issue.closed', '{"kind":"user","id":"alice"}',
+				 jsonb_build_object('key', 'CORE-2', 'blocked_by', jsonb_build_array('CORE-1')), false, now()),
+				('CORE-2', 5, 'issue.updated', '{"kind":"user","id":"alice"}',
+				 jsonb_build_object('key', 'CORE-2', 'title', 'Two'), false, now())`, nil},
 		{"write the result and its retraction", `
 			with result as (
 				insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version,
@@ -1208,8 +1226,9 @@ func TestTheSizingCountsEveryTupleTheWritersAppend(t *testing.T) {
 		"ask_asked_of": {tuples: 4, writes: 1}, "body_block": {tuples: 3, writes: 2}, "body_block_gone": {tuples: 1, writes: 1},
 		// The attempts are the mention's and the message's.
 		"body_block_ref": {tuples: 2, writes: 1}, "delivery_attempt": {tuples: 14, writes: 2},
-		// CORE-2 is a child of CORE-1 and waits on it. The archive was written before the window.
-		"issue": {tuples: 3, writes: 2}, "issue_relation": {tuples: 1, writes: 2}, "artifact": {tuples: 3, writes: 1},
+		// CORE-2 is a child of CORE-1, and its events assert its wait on CORE-1, retract it and
+		// assert it again. The archive was written before the window.
+		"issue": {tuples: 3, writes: 2}, "issue_relation": {tuples: 1, writes: 4}, "artifact": {tuples: 3, writes: 1},
 		"artifact_part_of": {tuples: 1, writes: 1},
 		// The scratch document removed in the window.
 		"artifact_removed": {tuples: 1, writes: 1},

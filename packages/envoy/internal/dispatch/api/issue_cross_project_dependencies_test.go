@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // crossProjectRaceRounds is how many times each concurrent scenario below is replayed. The
@@ -226,7 +227,7 @@ func TestBlockedByCrossesAProjectAndStillRefusesACycle(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer gate.Rollback(context.Background())
-				if err := lockDeploymentIssueDependencies(context.Background(), gate); err != nil {
+				if err := store.LockDeploymentIssueDependencies(context.Background(), gate); err != nil {
 					t.Fatal(err)
 				}
 				responses := make(chan *httptest.ResponseRecorder, len(writes))
@@ -536,7 +537,7 @@ func TestAnAcceptanceWriteTakesTheDependencyLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := lockDeploymentIssueDependencies(context.Background(), gate); err != nil {
+	if err := store.LockDeploymentIssueDependencies(context.Background(), gate); err != nil {
 		t.Fatal(err)
 	}
 	plain := make(chan *httptest.ResponseRecorder, 1)
@@ -749,7 +750,7 @@ func TestAParentWriteTakesTheParentsProjectLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer gate.Rollback(context.Background())
-	if err := lockProjectIssueDependencies(context.Background(), gate, "ALPHA"); err != nil {
+	if err := store.LockProjectIssueDependencies(context.Background(), gate, "ALPHA"); err != nil {
 		t.Fatal(err)
 	}
 	waiting := make(chan *httptest.ResponseRecorder, 2)

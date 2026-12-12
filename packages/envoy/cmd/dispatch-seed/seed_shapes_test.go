@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -28,7 +29,8 @@ type shapeCount struct {
 //   - each markdown size band's versions as the run counted them (run.bands), as
 //     "size band <band>";
 //   - the comments and the asks of each anchor shape the plan hangs them on (anchorShapes), as
-//     "anchor <shape> comments" and "anchor <shape> asks".
+//     "anchor <shape> comments" and "anchor <shape> asks";
+//   - the issue/needs/issue tuples that stand, as "issue needs tuples".
 //
 // Every name is fixed by the schema and the code, never by the draw, so the census of a seed at
 // one scale and the census of a seed at another under the same schema name the same shapes. A
@@ -81,6 +83,22 @@ func seedShapes(t *testing.T, database *store.Store, run *seedRun) []shapeCount 
 			shapes = append(shapes, shapeCount{"anchor " + shape.name + " " + table, count})
 		}
 	}
+
+	// The newest tuple of each (issue, waiter, needs, issue, target), where it asserts
+	// (graphstore.CurrentTupleRead). Both ends are bound to the issue kind, so a plan task's
+	// needs, which the block index states between block nodes, is none of them.
+	var needs int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from (
+			`+graphstore.CurrentTupleRead(`t.from_id, t.to_id`, `t.asserted`,
+		`t.from_kind = '`+graphstore.KindIssue+`' and t.kind = '`+graphstore.TupleNeeds+`'
+				and t.to_kind = '`+graphstore.KindIssue+`' and t.to_kind <> '`+graphstore.KindValue+`'`)+`
+		) held
+		where held.asserted
+	`).Scan(&needs); err != nil {
+		t.Fatalf("count the issue needs tuples: %v", err)
+	}
+	shapes = append(shapes, shapeCount{"issue needs tuples", needs})
 
 	slices.SortFunc(shapes, func(a, b shapeCount) int { return strings.Compare(a.name, b.name) })
 	return shapes

@@ -156,6 +156,13 @@ var storeWriteCallSites = map[string]string{
 	// the retractions. graphcensus' TestEveryBackfillBatchTakesTheStoreLockOrder holds it to those
 	// steps.
 	"graphcensus/backfill.go#writeEndedPreventions": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	// The finite conversion of each issue's dependency list into needs tuples (graphcensus'
+	// BackfillIssueNeeds, `envoy-dispatch backfill-issue-needs`), one transaction for each issue:
+	// the dependency locks through store.LockIssueDependencies, then the issue's owner lock,
+	// its rows, tuples and state events read again under them, then one Caused for each cause,
+	// an insert that takes no node row, and no event.
+	// graphcensus' TestEveryBackfillBatchTakesTheStoreLockOrder holds it to those steps.
+	"graphcensus/backfill_issue_needs.go#writeIssueNeeds": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
 	// The node of every issue, document, ask and message a request creates, in the project or
 	// between the parties it belongs to: written before its row, and caused by the event the
 	// create appends after it. createIssueFrom, storeArtifact with docs' QueueNewArtifact, and openAsk
@@ -207,7 +214,10 @@ var storeWriteCallSites = map[string]string{
 	// The seed's comments, with their author's person node and each comment's authored_by
 	// tuple, which its one batch write states as a seeded database's own writer, the session
 	// nodes of the followers its ask batch copies, and its issues', asks' and messages' nodes,
-	// each written in the batch that copies their rows, in its project, before any row of it.
+	// each written in the batch that copies their rows, in its project, before any row of it; and
+	// the needs tuple of each blocked_by link, appended out of the issue nodes the issues' batches
+	// wrote, in the batch that copies the links, before any row of it.
+	"cmd/dispatch-seed/write_core.go#writeIssueLinks":     "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 	"cmd/dispatch-seed/write_core.go#writeIssues":         "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeAsks":          "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeComments":      "cmd/dispatch-seed#TestTheSeedsCommentWriteTakesTheStoreLockOrder",

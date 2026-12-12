@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -41,7 +43,9 @@ const linkSeedPointer = "serves"
 
 // writeLinkSeedIssues writes, into tx, the project project and four issues of it: <project>-1,
 // the counted issue; <project>-2, its child; <project>-3, which it blocks; and <project>-4, the
-// host of the sources that cite it; and two open asks of <project>-1.
+// host of the sources that cite it; and two open asks of <project>-1. The block is stated in the
+// store before the blocked_by row that projects it (writeNeedsTwins): the nodes of <project>-3 and
+// <project>-1, and the needs tuple between them.
 func writeLinkSeedIssues(t testing.TB, tx pgx.Tx, project string) linkSeedIssues {
 	t.Helper()
 	ctx := context.Background()
@@ -56,6 +60,18 @@ func writeLinkSeedIssues(t testing.TB, tx pgx.Tx, project string) linkSeedIssues
 		`, project, number+1, parent, linkSeedAuthor); err != nil {
 			t.Fatalf("link seed: create issue %d: %v", number+1, err)
 		}
+	}
+	// What the store states of the block is signed by the seed's author, who wrote the issues'
+	// rows, at the transaction's start, which the rows take as their created_at.
+	var at time.Time
+	if err := tx.QueryRow(ctx, `select now()`).Scan(&at); err != nil {
+		t.Fatalf("link seed: read the seed's time: %v", err)
+	}
+	author, blocked := model.Actor{Kind: "user", ID: "alice"}, project+"-3"
+	if err := writeNeedsTwins(ctx, tx, []graphstore.Node{
+		graphstore.IssueNode(blocked, project, author, at), graphstore.IssueNode(issue, project, author, at),
+	}, [][2]string{{blocked, issue}}, author, at); err != nil {
+		t.Fatalf("link seed: state the needs of %s: %v", blocked, err)
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into issue_links (issue_key, kind, target_key) values ($1 || '-3', 'blocked_by', $2)

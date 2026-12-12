@@ -1,7 +1,10 @@
 //go:build basebuild
 
-// The basebuild tag holds per-change tools, not standing tests. Each is run at a child's head
-// against a base its Verification document names, never on its own as a check of main: this
+// The basebuild tag holds per-change tools, not standing tests, with one exception: CI's
+// dispatch-two-builds job runs TestNoReadReachesTheDecisionsDocument (document_gone_test.go)
+// against a base release pinned by its commit (.github/workflows/ci-job-dispatch-two-builds.yaml).
+// Each tool is run at a child's head against a base its Verification document names, never on
+// its own as a check of main: this
 // file's TestTheStoreCensusReadsZeroDifferences, and the predicate-and-lens read cost of the
 // branches that carry predicate_lens_read_cost_test.go.
 // That read cost runs only where LEGION_SCALE_TEST=1 is set.
@@ -21,7 +24,7 @@
 //
 //	git rev-parse "$(git log --first-parent --diff-filter=A -1 --format=%H <fork point> -- ':/packages/envoy/internal/dispatch/store/migrations/*.up.sql')^"
 //
-// They carry a build tag of their own and no CI job runs it: each is run on the pod, one at a
+// They carry a build tag of their own, and no CI job runs them: each is run on the pod, one at a
 // time and by name, as
 //
 //	BASELINE_SHA=<that base> go test -tags basebuild ./cmd/dispatch/ -run '^TestTheStoreCensusReadsZeroDifferences$' -count=1 -v
@@ -73,7 +76,9 @@ const censusSigningKey = "store-census-signing-key"
 // population in this run: a census that checked no row of a kind proves nothing about it, so a
 // kind that checks zero rows fails this test with that kind reported. The list is the test's
 // own, so a kind the census stops checking is read by a person before this test agrees with it.
-var censusKinds = []string{"comment", "block", "block_ref", "person", "session", "role", "page"}
+// issue_needs is an issue's dependencies, whose one row the older build writes
+// (seedThroughTheOlderBuild) and whose tuple backfill-issue-needs states (runIssueNeedsBackfill).
+var censusKinds = []string{"comment", "block", "block_ref", "person", "session", "role", "page", "issue_needs"}
 
 // addedCensusKinds are the kinds `census --store` prints a line for that this change adds: the
 // interaction and frame projections of the command bar's runs (going_requests, going_events), and
@@ -125,8 +130,9 @@ type inventoryRow struct {
 // the database R4 takes its readings from: it must say the store is absent and pass on its growth
 // pass alone (requireTheSizingRunsBeforeTheMigration).
 //
-// This build then boots over the same database, runs this child's migrations and its backfill,
-// and is held to that inventory twice - once for the store and once for the projections. The two
+// This build then boots over the same database, runs this child's migrations, its backfill and the
+// conversion of the older build's issue dependencies (backfill-issue-needs), and is held to that
+// inventory twice - once for the store and once for the projections. The two
 // comparisons are reported apart, because a row the migration lost shows in the first and never
 // in the second.
 //
@@ -182,6 +188,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	})
 	now.waitHealthy(t)
 	runBackfill(t, databaseURL)
+	runIssueNeedsBackfill(t, databaseURL)
 	waitForTheBlockIndex(t, databaseURL)
 	addressTheRole(t, now, seeded.issue)
 	addressALongRole(t, now)
@@ -329,9 +336,10 @@ type seededRows struct {
 
 // seedThroughTheOlderBuild drives the older build's own API: a project, two issues whose specs
 // are documents of several blocks, a block that cites the other issue and one that cites its
-// document, comments by a person and by a session, an ask, and a document of the project's own
-// with a comment on it. No write here names a role: the older build records the delivery and
-// writes no node, so a role addressed here would be a row the backfill cannot answer for.
+// document, the one issue made to wait on the other, comments by a person and by a session, an
+// ask, and a document of the project's own with a comment on it. No write here names a role: the
+// older build records the delivery and writes no node, so a role addressed here would be a row
+// the backfill cannot answer for.
 func seedThroughTheOlderBuild(t *testing.T, server *dispatchProcess) seededRows {
 	t.Helper()
 	const project = "CENSUS"
@@ -349,6 +357,9 @@ func seedThroughTheOlderBuild(t *testing.T, server *dispatchProcess) seededRows 
 			"- a list item\n- another item\n")
 
 	seeded := seededRows{project: project, issue: issue, artifact: artifact, mentioned: mentioned}
+	// A dependency the older build writes as its blocked_by row and an issue.updated naming it, with
+	// no needs tuple, which backfill-issue-needs states under that event (runIssueNeedsBackfill).
+	server.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"blocked_by":["`+mentioned+`"]}`, http.StatusOK)
 	seeded.comments = append(seeded.comments,
 		server.mention(t, issue, "A comment a person wrote on "+issue+"."),
 		server.mention(t, issue, "A second comment, which cites "+mentioned+"."))
@@ -697,10 +708,26 @@ func requireInventoryCarriesEveryKind(t *testing.T, inventory []inventoryRow) {
 // deployment runs once the new binary serves.
 func runBackfill(t *testing.T, databaseURL string) {
 	t.Helper()
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, "backfill-graph-store")
-	t.Logf("backfill-graph-store:\n%s", out)
+	runBackfillCommand(t, databaseURL, "backfill-graph-store")
+}
+
+// runIssueNeedsBackfill runs `envoy-dispatch backfill-issue-needs` on this build, after
+// backfill-graph-store, which writes the issue nodes the conversion requires: the command a
+// deployment runs once the new binary serves alone, which states the dependency the older build
+// wrote with no tuple. It must convert every issue and refuse none.
+func runIssueNeedsBackfill(t *testing.T, databaseURL string) {
+	t.Helper()
+	runBackfillCommand(t, databaseURL, "backfill-issue-needs")
+}
+
+// runBackfillCommand runs the backfill subcommand command of this build over databaseURL, logs
+// what it printed and fails the test unless it exits 0.
+func runBackfillCommand(t *testing.T, databaseURL, command string) {
+	t.Helper()
+	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch"), databaseURL, command)
+	t.Logf("%s:\n%s", command, out)
 	if code != 0 {
-		t.Fatalf("backfill-graph-store exited %d", code)
+		t.Fatalf("%s exited %d", command, code)
 	}
 }
 
@@ -1503,7 +1530,11 @@ func readOnlySession(t *testing.T, ctx context.Context, databaseURL string) stri
 // for that release. withoutTheAddedFields removes each of the four from this build's answer only
 // where the older build's answer does not hold it, and one it removes that is missing or holds
 // another value than this build's rule gives fails the run; one the older build's answer holds
-// stays, and is compared. Every other difference fails, printing both answers.
+// stays, and is compared. The issue read and the issue list answer `needs` beside `blocked_by`, which
+// a build of the release before the dependency-spelling bridge answers without:
+// withoutTheAddedNeeds removes it from this build's answer only where the older build's answer
+// holds none on the same issue, and one it removes that is missing or differs from the issue's
+// `blocked_by` fails the run. Every other difference fails, printing both answers.
 //
 // A read counts as compared only where the older build's answer holds something
 // (answerElements): two empty lists agree field for field and prove nothing, so each read that
@@ -1526,17 +1557,19 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 	// own comment read is the one here. lists names the fields of an object answer that hold
 	// what the read lists; a read that names none lists its own items, or is one object.
 	// issueReferences marks the one read whose answer holds graph nodes and closure members, the
-	// answer withoutTheAddedFields reads.
+	// answer withoutTheAddedFields reads; issueAnswers marks the two whose answers are issues, the
+	// answers withoutTheAddedNeeds reads.
 	reads := []struct {
 		path            string
 		lists           []string
 		issueReferences bool
+		issueAnswers    bool
 	}{
-		{path: "/api/v1/issues/" + seeded.issue},
+		{path: "/api/v1/issues/" + seeded.issue, issueAnswers: true},
 		{path: "/api/v1/issues/" + seeded.issue + "/comments"},
 		{path: "/api/v1/issues/" + seeded.issue + "/references", lists: []string{"members"}, issueReferences: true},
 		{path: "/api/v1/issues/" + seeded.issue + "/asks"},
-		{path: "/api/v1/issues?project=" + seeded.project},
+		{path: "/api/v1/issues?project=" + seeded.project, issueAnswers: true},
 		{path: "/api/v1/artifacts/" + seeded.artifact},
 		{path: "/api/v1/artifacts/" + seeded.artifact + "/text", lists: []string{"markdown"}},
 		{path: "/api/v1/artifacts/" + seeded.artifact + "/blocks"},
@@ -1559,6 +1592,9 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 		if read.issueReferences {
 			withoutTheAddedFields(t, read.path, was, is)
 		}
+		if read.issueAnswers {
+			withoutTheAddedNeeds(t, read.path, was, is)
+		}
 		if !reflect.DeepEqual(was, is) {
 			differing++
 			t.Errorf("GET %s answers differently on the two builds:\nthe older build %s\nthis build     %s",
@@ -1570,6 +1606,65 @@ func compareTheOldReadWithTheNew(t *testing.T, older, databaseURL string, now *d
 	t.Logf("the old read beside the new: %d of %d read(s) compared an answer that holds something, %d of the %d answering differently",
 		compared, len(reads), differing, len(reads))
 	requireADenominator(t, "the old read beside the new read", compared)
+}
+
+// withoutTheAddedNeeds removes from answer, this build's decoded answer to path, an issue read
+// (model.Issue) or an issue list (model.IssueSummary items), the `needs` member each issue answers
+// beside `blocked_by` since the dependency-spelling bridge, where was, the older build's answer to
+// the same read, holds no `needs` on the issue of the same key. Each `needs` it removes must be
+// present and equal that issue's `blocked_by` in this build's answer, since both are read from the
+// same issue_links rows (model.NormalizeIssueDependencies); one absent or holding another value
+// fails the run, naming the issue and both values. A `needs` the older build answers stays in
+// answer and is compared field for field. It logs how many it removed and how many it left.
+func withoutTheAddedNeeds(t *testing.T, path string, was, answer any) {
+	t.Helper()
+	read := "GET " + path + ": this build's answer"
+	// issues answers the issue objects of an answer: the one object, or each item of a list.
+	issues := func(whose string, value any) []map[string]any {
+		switch held := value.(type) {
+		case map[string]any:
+			return []map[string]any{held}
+		case []any:
+			objects := make([]map[string]any, 0, len(held))
+			for index, item := range held {
+				issue, isObject := item.(map[string]any)
+				if !isObject {
+					t.Errorf("GET %s: %s item %d is %s, not an issue", path, whose, index, mustEncode(t, item))
+					continue
+				}
+				objects = append(objects, issue)
+			}
+			return objects
+		}
+		t.Errorf("GET %s: %s is %s, neither an issue nor a list of them", path, whose, mustEncode(t, value))
+		return nil
+	}
+	older := map[string]map[string]any{}
+	for _, issue := range issues("the older build's answer", was) {
+		key, _ := issue["key"].(string)
+		older[key] = issue
+	}
+	removed, left := 0, 0
+	for _, issue := range issues("this build's answer", answer) {
+		key, _ := issue["key"].(string)
+		if _, served := older[key]["needs"]; served {
+			left++
+			continue
+		}
+		needs, held := issue["needs"]
+		if !held {
+			t.Errorf("%s: issue %s holds no \"needs\"", read, key)
+			continue
+		}
+		if !reflect.DeepEqual(needs, issue["blocked_by"]) {
+			t.Errorf("%s: issue %s answers needs %s beside blocked_by %s, want the two equal",
+				read, key, mustEncode(t, needs), mustEncode(t, issue["blocked_by"]))
+		}
+		delete(issue, "needs")
+		removed++
+	}
+	t.Logf("GET %s: removed %d \"needs\" member(s) of this build's issues, each equal to its blocked_by, where the older build's answer holds none, and left %d where it holds one",
+		path, removed, left)
 }
 
 // answerElements counts what one read's answer holds: the items of a list answer, and an object

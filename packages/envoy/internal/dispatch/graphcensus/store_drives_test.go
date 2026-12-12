@@ -238,14 +238,25 @@ const (
 // to a run this build gave its node, which the term frame counts; and the gone state of a run whose
 // row it deleted, which the term interaction counts. Then the backfill's retraction of the
 // prevented_by at a check of a document that process retired and at a check its version dropped
-// (seedEndedPreventions), which the term risk counts. Last, the block-index tick's sweep of the
+// (seedEndedPreventions), which the term risk counts. Then the block-index tick's sweep of the
 // stale lenses (StateStaleLensesGone) over one lens on a document that process removed, stating
-// nothing (seedOrphan): the lens's gone state, which the term lens counts.
+// nothing (seedOrphan): the lens's gone state, which the term lens counts. Last, the conversion of
+// an issue's dependencies (writeIssueNeeds) twice, each over an issue of its own
+// (readyNeedsConversion): once over a dependency that process wrote, which it asserts alone, and
+// once over one that process cleared after this build stated it, which it retracts alone, each
+// read back by its sign (requireNeedsConverted), and each a needs tuple the term issue_relation
+// counts.
 func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
+	// The drives of the conversion, and the issue whose dependency each converts.
+	const (
+		needsAssertedDrive  = "graphcensus/backfill_issue_needs.go#writeIssueNeeds, asserting a dependency an older pod wrote"
+		needsRetractedDrive = "graphcensus/backfill_issue_needs.go#writeIssueNeeds, retracting a dependency an older pod cleared"
+	)
+	var asserting, retracting string
 	pass := func(backfill func(context.Context, *store.Store) (KindBackfill, error)) func(*testing.T) {
 		return func(t *testing.T) {
 			t.Helper()
@@ -337,6 +348,18 @@ func runAndCatalogueDrives(t *testing.T) []StoreDrive {
 			}
 		},
 		Counts: map[StoredKind][]string{{graphstore.KindLens, graphstore.AttributeState}: {graphstore.KindLens}},
+	}, {
+		Name: needsAssertedDrive, Sites: []string{"graphcensus/backfill_issue_needs.go#writeIssueNeeds"},
+		Database: database,
+		Ready:    func(t *testing.T) { asserting = readyNeedsConversion(t, database, "NEEDA", false) },
+		Drive:    func(t *testing.T) { requireNeedsConverted(t, database, asserting, 1, 0) },
+		Counts:   map[StoredKind][]string{{graphstore.KindIssue, graphstore.TupleNeeds}: {"issue_relation"}},
+	}, {
+		Name: needsRetractedDrive, Sites: []string{"graphcensus/backfill_issue_needs.go#writeIssueNeeds"},
+		Database: database,
+		Ready:    func(t *testing.T) { retracting = readyNeedsConversion(t, database, "NEEDR", true) },
+		Drive:    func(t *testing.T) { requireNeedsConverted(t, database, retracting, 0, 1) },
+		Counts:   map[StoredKind][]string{{graphstore.KindIssue, graphstore.TupleNeeds}: {"issue_relation"}},
 	}}
 }
 
@@ -453,17 +476,18 @@ var seedStatementSpace = regexp.MustCompile(`\s+`)
 //
 // One run writes all three, in this order and each in transactions of its own: its documents
 // (writeDocument), then its asks, with what each states and the session nodes of their followers
-// (writeAsks, writeFollowerNodes), then its comments (writeComments). Before the run starts the
-// test holds the asks and the comments tables in share mode, which no read and no row lock
-// conflicts with and every insert does, so the seed writes its documents and queues at its first
-// insert into asks: what it appended by then is writeDocument's. Let go, it writes its asks and
-// their followers' nodes and queues at its first insert into comments, whose batch's store write
-// comes before that insert and has not committed: what it appended by then is writeAsks' and
-// writeFollowerNodes'. Let go of that hold, it writes its comments, its messages and the rest of
-// its data set, whose deliveries answer and decline asks through asks.Settle, and exits: what it
-// appended since is writeComments', writeMessages' and Settle's. A scale too small to reach one of
-// the three would leave that drive appending none of what its Counts say it does, and the test
-// fails on it.
+// (writeAsks, writeFollowerNodes), then its comments (writeComments). Its issues and their links
+// (writeIssues, writeIssueLinks) come before its documents. Before the run starts the test holds
+// the asks and the comments tables in share mode, which no read and no row lock conflicts with
+// and every insert does, so the seed writes its issues, their links and its documents and queues
+// at its first insert into asks: what it appended by then is writeIssues', writeIssueLinks' and
+// writeDocument's. Let go, it writes its asks and their followers' nodes and queues at its first
+// insert into comments, whose batch's store write comes before that insert and has not committed:
+// what it appended by then is writeAsks' and writeFollowerNodes'. Let go of that hold, it writes
+// its comments, its messages and the rest of its data set, whose deliveries answer and decline
+// asks through asks.Settle, and exits: what it appended since is writeComments', writeMessages'
+// and Settle's. A scale too small to reach one of the three would leave that drive appending none
+// of what its Counts say it does, and the test fails on it.
 func seedRunDrives(t *testing.T) []StoreDrive {
 	t.Helper()
 	database := storetest.Open(t)
@@ -514,7 +538,7 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 	return []StoreDrive{{
 		Name: seedDocumentsDrive, Database: database,
 		Sites: []string{"cmd/dispatch-seed/write_docs.go#writeDocument", "cmd/dispatch-seed/write_core.go#writeIssues",
-			"refs/blocks.go#Queue", "graphstore/write.go#Caused"},
+			"cmd/dispatch-seed/write_core.go#writeIssueLinks", "refs/blocks.go#Queue", "graphstore/write.go#Caused"},
 		Ready: func(t *testing.T) {
 			t.Helper()
 			binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "dispatch-seed", Dir: "../../../cmd/dispatch-seed"})
@@ -526,13 +550,15 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 				"--database-url", database.Pool.Config().ConnString(), "--scale", seedScale, "--no-migrate"))
 			queuedAt(t, asks, "asks", "insert into asks")
 		},
-		// The issues' nodes, which the seed writes before their documents, each document's node,
-		// and each document's latest version, indexed as its first: the blocks it states afresh and
-		// the references they hold. Every node of the seed is in its project.
+		// The issues' nodes, which the seed writes before their documents, the needs tuple of each
+		// blocked_by link, which it writes after the issues and before the documents, each
+		// document's node, and each document's latest version, indexed as its first: the blocks it
+		// states afresh and the references they hold. Every node of the seed is in its project.
 		Counts: map[StoredKind][]string{
 			{graphstore.KindIssue, graphstore.AttributeVisibility}:    {graphstore.KindIssue},
 			{graphstore.KindIssue, graphstore.AttributeState}:         {graphstore.KindIssue},
 			{graphstore.KindIssue, graphstore.AttributeProject}:       {graphstore.KindIssue},
+			{graphstore.KindIssue, graphstore.TupleNeeds}:             {"issue_relation"},
 			{graphstore.KindArtifact, graphstore.AttributeVisibility}: {graphstore.KindArtifact},
 			{graphstore.KindArtifact, graphstore.AttributeState}:      {graphstore.KindArtifact},
 			{graphstore.KindArtifact, graphstore.AttributeProject}:    {graphstore.KindArtifact},

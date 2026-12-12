@@ -49,6 +49,13 @@ func NodeStates() []string { return slices.Clone(nodeStates[:]) }
 // an address.
 const KindValue = "value"
 
+// TupleNeeds is a dependency: one relation from the node that waits to the node it waits on. An
+// issue's wait on another issue is keyed (issue, waiter, needs, issue, target), both ends of the
+// issue kind, and api's issue create and PATCH append it under the request's own issue event,
+// before the issue_links rows that project it. A plan task's needs, which the block index states
+// between block nodes under the same kind, is told from it by its ends.
+const TupleNeeds = "needs"
+
 // NoEvent is the source_event of a write no event recorded. `events.id` is a bigserial, so no
 // event ever carries 0, and both repeat keys are partial on `source_event <> 0`: a tuple at this
 // sentinel is appended unconditionally, since there is no event to state a fact twice.

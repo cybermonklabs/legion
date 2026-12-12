@@ -22,8 +22,9 @@ import (
 // TestTheBlockBatchTakesEveryOwnerRowBeforeAnyFenceRow do not prove: writeBlockRefBatch,
 // writeCommentBatch, writeRoleBatch and writeSessionBatch, the two batches of the passes over
 // the project of every node, writeObjectBatch and writeScopeBatch (projects_lock_steps_test.go),
-// the three writers of an older pod's runs, writeOwedRun, writeRunFrames and writeGoneRun, and
-// writeEndedPreventions, each a store write call site graphstore's
+// the three writers of an older pod's runs, writeOwedRun, writeRunFrames and writeGoneRun,
+// writeEndedPreventions, and the conversion of an issue's dependencies, writeIssueNeeds
+// (backfill_issue_needs_test.go), each a store write call site graphstore's
 // TestEveryStoreWriteCallSiteIsListed lists. graphstore's TestEveryStoreWriteTakesOneLockOrder
 // cannot run them, since this package imports graphstore.
 //
@@ -49,6 +50,7 @@ func TestEveryBackfillBatchTakesTheStoreLockOrder(t *testing.T) {
 	t.Run("writeRunFrames takes no owner row and no run row, then the run's interaction node row and the tuple append", requireTheRunFramesLockOrder)
 	t.Run("writeGoneRun takes no owner row, then the run's interaction node row, which it moves", requireTheGoneRunLockOrder)
 	t.Run("writeEndedPreventions takes the checks' owner row, then the tuple append, and no node row", requireTheEndedPreventionsLockOrder)
+	t.Run("writeIssueNeeds takes its projects' dependency locks in lock order, the deployment's, the issue's owner lock, then the tuple append, and no node row, projection row or event", requireTheIssueNeedsBatchLockOrder)
 }
 
 // requireTheBlockRefBatchLockOrder holds writeBlockRefBatch to its steps. The batch is one of the

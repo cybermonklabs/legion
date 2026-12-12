@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  An issue's dependency list is now stated in the node and tuple store as `needs` tuples, from the
+  issue that waits to the issue it waits on. The issue create and `PATCH /api/v1/issues/{key}`
+  (and the v2 writes) assert each dependency they add and retract each one they drop, under the
+  request's own issue event, before the `issue_links` rows that project them, and `dispatch-seed`
+  states a tuple for each link it writes. Reads still read `issue_links`.
+
+  `envoy-dispatch backfill-issue-needs` states, once, the dependencies a build of the release before
+  wrote with no tuple: run it once this release serves alone and every transaction of the release
+  before has ended, after `envoy-dispatch backfill-graph-store`, then run `envoy-dispatch census
+  --store`, whose new `issue_needs` kind must read zero differences in both directions. It exits 1
+  on an issue it refuses, which it names, and on a run that did not finish, and is safe to run
+  again. A rollback to the release before and back needs it run again.
+time: 2026-12-12T02:00:00Z
+custom:
+    Issue: issue-needs-tuples

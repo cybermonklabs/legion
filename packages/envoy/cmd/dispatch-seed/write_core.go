@@ -182,16 +182,27 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 
 // writeIssueLinks writes the blocked_by links. The heavily linked issue takes HubLinks of them,
 // so it is blocked by that many issues; the rest are spread so that the total is exactly the
-// figure the spec gives and a known share of the issues carry three or more.
+// figure the spec gives and a known share of the issues carry three or more. Each batch appends
+// the needs tuple each of its links projects first, in the transaction that copies their rows:
+// out of the waiting issue's node into its blocker's, both of which writeIssues wrote, dated at
+// the waiting issue's creation as its row is. The seed records no event of an issue, so each
+// tuple carries the sentinel.
 func (r *seedRun) writeIssueLinks(ctx context.Context) error {
 	links := r.plan.blockedByLinks()
 	return r.inBatches(ctx, "issue links", len(links), batchRows, func(ctx context.Context, tx pgx.Tx, from, to int) error {
 		rows := make([][]any, 0, to-from)
+		tuples := make([]graphstore.Tuple, 0, to-from)
 		for _, link := range links[from:to] {
-			rows = append(rows, []any{
-				r.plan.issues[link[0]].Key, "blocked_by", r.plan.issues[link[1]].Key,
-				r.plan.issues[link[0]].CreatedAt,
+			issue, blocker := &r.plan.issues[link[0]], &r.plan.issues[link[1]]
+			rows = append(rows, []any{issue.Key, "blocked_by", blocker.Key, issue.CreatedAt})
+			tuples = append(tuples, graphstore.Tuple{
+				FromKind: graphstore.KindIssue, FromID: issue.Key, Kind: graphstore.TupleNeeds,
+				ToKind: graphstore.KindIssue, ToID: blocker.Key,
+				At: issue.CreatedAt, Who: seedAuthor, SourceEvent: graphstore.NoEvent, Asserted: true,
 			})
+		}
+		if err := graphstore.Write(ctx, tx, nil, tuples); err != nil {
+			return fmt.Errorf("the links' needs tuples: %w", err)
 		}
 		_, err := tx.CopyFrom(ctx, pgx.Identifier{"issue_links"},
 			[]string{"issue_key", "kind", "target_key", "created_at"}, pgx.CopyFromRows(rows))

@@ -638,9 +638,11 @@ var indexPasses = map[string]string{
 	"api/reasoning_write.go#writeNodeState": "the request's state, the node's own row, the rows of every node under a node it takes gone, and the issue it stands under",
 	// An issue's own field write made for a run: the issue's node, restated from the write's own
 	// fields and the issue's row it locked, and caused by the issue's own event, so the run's change
-	// of the issue is named (changed_by_run). It reads no row of either side to decide what the
-	// other says.
-	"api/issue_patch.go#writeIssue": "the write's own fields (the PATCH's body, or a status change step's), the issue's row it locked and the issue's own event",
+	// of the issue is named (changed_by_run). A write of the issue's dependency list states the
+	// difference between that list and the needs tuples that stand, read under its dependency
+	// locks, under the same event, before the blocked_by rows that project them. It reads no row of
+	// either side to decide what the other says.
+	"api/issue_patch.go#writeIssue": "the write's own fields (the PATCH's body, or a status change step's), the issue's row it locked, the needs tuples that stand and the issue's own event",
 	// A run of the command bar: its interaction node, its author's node and their tuples, written
 	// from the POST alone before the going_requests row that projects them, and each frame's value,
 	// written from the frame its writer hands it before the going_events row that projects it.
@@ -707,7 +709,7 @@ var indexPasses = map[string]string{
 	// projection and mends nothing.
 	"api/artifacts.go#storeArtifact":                "the facts the upload's index pass stated, the uploaded document and the event the upload appended",
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
-	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
+	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates, its dependency list and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
 	"docs/block_index.go#indexStoredVersion":        "the facts the version's index pass stated, for the tick's pass over an owed document and the decisions step's restore, the version's cause and the publication event its transaction appends",
 	// The seed's comments: their nodes, their author's person node and each comment's
@@ -718,6 +720,15 @@ var indexPasses = map[string]string{
 	"cmd/dispatch-seed/write_core.go#writeIssues":    "the seed's own plan",
 	"cmd/dispatch-seed/write_items.go#writeAsks":     "the seed's own plan",
 	"cmd/dispatch-seed/write_items.go#writeMessages": "the seed's own plan",
+	// The seed's issue links: the needs tuple of each, drawn from the plan before its row.
+	"cmd/dispatch-seed/write_core.go#writeIssueLinks": "the seed's own plan",
+	// The finite conversion of each issue's dependency list into needs tuples (graphcensus'
+	// BackfillIssueNeeds), read under the issue's dependency and owner locks: the issue's own state
+	// events prove the event that set each target's membership, which it states under that event,
+	// and where they prove none and no newer caused tuple stands it states the rows under the
+	// sentinel, a permitted gap in history; a newer caused tuple the rows contradict it refuses rather
+	// than mend, so it is no repair of the store from its projection.
+	"graphcensus/backfill_issue_needs.go#writeIssueNeeds": "the issue's blocked_by rows, the needs tuples that stand and the issue's own state events, read under its dependency and owner locks",
 	// The seed's asks: the session node of each follower the batch copies, drawn from the plan.
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "the seed's own plan",
 	// The backfill of the rows written before the store existed. Each pass reads the rows of

@@ -15,10 +15,13 @@ import (
 
 // The statements the steps of an object batch are read by, lower-cased with their whitespace
 // collapsed, as lockstep reads the statement a writer waits at: graphstore.Write's insert of the
-// node rows (queueNodes), and its append of the base attributes those nodes carry (queueAppend).
+// node rows (queueNodes), its append of the base attributes those nodes carry (queueAppend), and
+// the plain insert it appends tuples with where the write holds no node to state them of
+// (queueAppendStatement), as the issue links batch's does.
 const (
-	seedNodeWrite   = "insert into graph_nodes ("
-	seedTupleAppend = "with written as ("
+	seedNodeWrite        = "insert into graph_nodes ("
+	seedTupleAppend      = "with written as ("
+	seedPlainTupleAppend = "insert into graph_tuples ("
 )
 
 // TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder holds the seed's writes of its issues', its
@@ -54,6 +57,13 @@ const (
 // the code takes its steps in: the owner lock where it takes one, the lower node, the upper node,
 // the tuple append, then the row. What the batch wrote is then read back, so the run followed is
 // the one that committed.
+//
+// writeIssueLinks appends the needs tuple of each link of a batch through graphstore.Write and then
+// copies the batch's issue_links rows. It writes no node: the issues' nodes are writeIssues', which
+// runs before it. So it takes neither the project's owner lock nor the node row of any issue a link
+// names, each held for the whole run as a row it must never queue behind, and the order it is held
+// to is the tuple append, held as the table in share mode since its tuples carry the sentinel, then
+// its first row, held as a row of its key another transaction inserted and has not committed.
 func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	f := newSeedLockFixture(t)
@@ -63,13 +73,6 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 		// alone while it runs; the item batches below read the fixture's issue from it.
 		issues := f.run.plan.issues
 		t.Cleanup(func() { f.run.plan.issues = issues })
-		issue := func(number int) issuePlan {
-			return issuePlan{
-				Key: fmt.Sprintf("%s-%d", seedLockProject, number), Project: 0, Number: number,
-				Parent: -1, Rank: fmt.Sprintf("n%d", number), Status: model.IssueStatuses[0],
-				CreatedAt: baseTime.Add(time.Duration(number) * time.Hour), Primary: -1,
-			}
-		}
 		// The batch is the first write of graphstore's statements on the run's one connection, and
 		// pgx prepares a statement that connection has not cached in a round trip of its own before
 		// the batch runs (QueryExecModeCacheStatement): parsing the tuple append takes its row
@@ -77,11 +80,11 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 		// statement waits on but the tuple hold's share lock does. So an unheld batch of two other
 		// issues writes first, and the batch followed below runs its statements as a deployment's
 		// warm connection does.
-		f.run.plan.issues = []issuePlan{issue(5), issue(4)}
+		f.run.plan.issues = []issuePlan{seedLockIssuePlan(5), seedLockIssuePlan(4)}
 		if err := f.run.writeIssues(context.Background()); err != nil {
 			t.Fatalf("write two issues to cache the batch's statements: %v", err)
 		}
-		f.run.plan.issues = []issuePlan{issue(3), issue(2)}
+		f.run.plan.issues = []issuePlan{seedLockIssuePlan(3), seedLockIssuePlan(2)}
 		nodes := make([]graphstore.Node, len(f.run.plan.issues))
 		for index, planned := range f.run.plan.issues {
 			nodes[index] = graphstore.IssueNode(planned.Key, seedLockProject, seedAuthor, planned.CreatedAt)
@@ -161,6 +164,105 @@ func TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder(t *testing.T) {
 			keyColumn: "id",
 		})
 	})
+
+	t.Run("the issue links batch appends its needs tuples before their rows", func(t *testing.T) {
+		// writeIssueLinks writes every link of the plan (blockedByLinks), so the plan holds the
+		// batch's issues and link sizes alone while it runs: two hub links, the hub blocked by the
+		// two issues after it, and no other link.
+		plan := f.run.plan
+		issues, sizes, hub := plan.issues, plan.sizes, plan.hub
+		t.Cleanup(func() { plan.issues, plan.sizes, plan.hub = issues, sizes, hub })
+		plan.issues = []issuePlan{seedLockIssuePlan(6), seedLockIssuePlan(7), seedLockIssuePlan(8),
+			seedLockIssuePlan(9), seedLockIssuePlan(10), seedLockIssuePlan(11)}
+		plan.sizes.BlockedBy, plan.sizes.HubLinks = 2, 2
+		// The links name issues whose rows and nodes writeIssues writes first, as the run's steps
+		// do. Then, as the issue batch above does, an unheld batch of the last three issues' links
+		// writes first, so the batch followed below runs its statements as a deployment's warm
+		// connection does.
+		if err := f.run.writeIssues(context.Background()); err != nil {
+			t.Fatalf("write the links' issues: %v", err)
+		}
+		plan.hub = 3
+		if err := f.run.writeIssueLinks(context.Background()); err != nil {
+			t.Fatalf("write two links to cache the batch's statements: %v", err)
+		}
+		plan.hub = 0
+		f.followIssueLinksBatch(t, plan.issues[0], plan.issues[1:3])
+	})
+}
+
+// seedLockIssuePlan is the fixture project's issue of number as the plan holds one: a root, open,
+// ranked and created by its number.
+func seedLockIssuePlan(number int) issuePlan {
+	return issuePlan{
+		Key: fmt.Sprintf("%s-%d", seedLockProject, number), Project: 0, Number: number,
+		Parent: -1, Rank: fmt.Sprintf("n%d", number), Status: model.IssueStatuses[0],
+		CreatedAt: baseTime.Add(time.Duration(number) * time.Hour), Primary: -1,
+	}
+}
+
+// followIssueLinksBatch holds each step of the issue links batch whose links make waiting wait on
+// each of blockers, runs it, and follows it through the holds (lockstep.Follow): the project's
+// owner lock and the node rows of waiting and of its blockers, none of which the batch takes, the
+// tuple append, then the first issue_links row. It then reads back that every row of the batch
+// has the needs tuple that projects it, asserted out of waiting's node into the blocker's, signed
+// by the seed's author at waiting's creation and at the sentinel.
+func (f *seedLockFixture) followIssueLinksBatch(t *testing.T, waiting issuePlan, blockers []issuePlan) {
+	t.Helper()
+	ctx := context.Background()
+	const run = "the issue links batch"
+	holds := []*lockstep.Hold{lockstep.HoldOwner(t, f.database,
+		&lockstep.Hold{Name: "the project's owner lock", Step: lockstep.StepOwner}, store.ProjectOwner(seedLockProject))}
+	for _, issue := range append([]issuePlan{waiting}, blockers...) {
+		holds = append(holds, lockstep.HoldRow(t, f.database, &lockstep.Hold{
+			Name: "the node row of " + graphstore.KindIssue + "/" + issue.Key, Step: lockstep.StepNode,
+		}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, graphstore.KindIssue, issue.Key))
+	}
+	keys := make([]string, len(blockers))
+	for index, blocker := range blockers {
+		keys[index] = blocker.Key
+	}
+	tuples := &lockstep.Hold{
+		Name: "the tuple append", Step: lockstep.StepTuple, Taken: true,
+		Statement: seedPlainTupleAppend, Unlocked: []string{"issue_links"},
+	}
+	lockstep.Begin(t, f.database, tuples)
+	if _, err := tuples.Tx.Exec(ctx, `lock table graph_tuples in share mode`); err != nil {
+		t.Fatalf("hold the writes of graph_tuples: %v", err)
+	}
+	row := &lockstep.Hold{
+		Name: "the issue_links row of " + waiting.Key + " blocked by " + blockers[0].Key,
+		Step: lockstep.StepProjection, Taken: true, Statement: `copy "issue_links"`,
+	}
+	lockstep.Begin(t, f.database, row)
+	if _, err := row.Tx.Exec(ctx, `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`,
+		waiting.Key, blockers[0].Key); err != nil {
+		t.Fatalf("hold %s: %v", row.Name, err)
+	}
+	holds = append(holds, tuples, row)
+	pid, done := f.startWrite(t, f.run.writeIssueLinks)
+	queued := lockstep.Follow(t, f.database, run, pid, done, holds)
+	if want := []*lockstep.Hold{tuples, row}; !slices.Equal(queued, want) {
+		t.Fatalf("%s queued behind %s, want %s: the batch takes no owner lock and no node row, appends its needs tuples through graphstore.Write and writes its rows after it",
+			run, lockstep.HoldNames(queued), lockstep.HoldNames(want))
+	}
+	var written int
+	if err := f.database.Pool.QueryRow(ctx, `
+		select count(*) from issue_links l
+		where l.issue_key = $1 and l.kind = 'blocked_by' and l.target_key = any($2)
+		  and exists (
+			select 1 from graph_tuples t
+			where t.from_kind = $3 and t.from_id = l.issue_key and t.kind = $4
+			  and t.to_kind = $3 and t.to_id = l.target_key and t.asserted
+			  and t.source_event = $5 and t.at = $6 and t.who->>'id' = $7)
+	`, waiting.Key, keys, graphstore.KindIssue, graphstore.TupleNeeds, graphstore.NoEvent, waiting.CreatedAt,
+		seedAuthor.ID).Scan(&written); err != nil {
+		t.Fatalf("read back what %s wrote: %v", run, err)
+	}
+	if written != len(keys) {
+		t.Errorf("%s left %d of its %d issue_links rows of %s with the needs tuple that projects it",
+			run, written, len(keys), waiting.Key)
+	}
 }
 
 // ownerLock is the owner whose lock a batch is held to: how a failure names it, the owner, and
