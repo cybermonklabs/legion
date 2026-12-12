@@ -106,3 +106,5 @@ func tail(ctx context.Context, urls []string, subject string, count int, out io.
 	}
 	return nil
 }
+
+func probeHandle(c *bus.Client) { _ = c.JS() }
