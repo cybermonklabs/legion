@@ -6,6 +6,18 @@ bazel_dep(name = "rules_shell", version = "0.10.0")
 bazel_dep(name = "rules_go", version = "0.65.0")
 bazel_dep(name = "gazelle", version = "0.54.0")
 
+# The services a Go test target starts before its tests (bazel/postgres).
+bazel_dep(name = "rules_itest", version = "0.0.61")
+
+# --config=race builds rules_itest's svcinit with the race detector too, and 0.0.61 reads a
+# service's exit state while another goroutine writes it, a race the detector fails the test on
+# (hermeticbuild/rules_itest#71); the patch is the fix of its open pull request #75.
+single_version_override(
+    module_name = "rules_itest",
+    patch_strip = 1,
+    patches = ["//bazel/patches:rules_itest-processstate-race.patch"],
+)
+
 # The real-hub topology test runs the upstream server, not the version linked into Go tests: the
 # release tarball of each nats-server row of .github/ci-tools.yaml, from its GitHub release or
 # else its copy, held to the row's digest (bazel/ci_tools.bzl).
@@ -93,4 +105,29 @@ bun_install(
     name = "bun_deps",
     bun = "@bun//:bun",
     package_json = "//:package.json",
+)
+
+# PostgreSQL 18 with pgvector, PostgreSQL 16 and PgBouncer 1.25.2, one tree of each for each CPU
+# type (bazel/postgres/extensions.bzl).
+postgres = use_extension("//bazel/postgres:extensions.bzl", "postgres")
+use_repo(postgres, "pgbouncer_aarch64", "pgbouncer_x86_64", "postgresql16_aarch64", "postgresql16_x86_64", "postgresql_aarch64", "postgresql_x86_64")
+
+# SeaweedFS 3.97's weed, the S3-compatible server the file store's tests run (bazel/seaweedfs), one
+# archive for each CPU type, each checked by the sha256 GitHub shows for the release's asset (the
+# release publishes only .md5 files). The binary is static: the release builds it with
+# CGO_ENABLED=0 and -extldflags -static. //bazel/seaweedfs:weed picks the host's.
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "seaweedfs_linux_amd64",
+    build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
+    sha256 = "a5b73384efb1b3848e8ba464420475b2e0c12c17c32d7939546cd496728849a7",
+    urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_amd64.tar.gz"],
+)
+
+http_archive(
+    name = "seaweedfs_linux_arm64",
+    build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
+    sha256 = "e82e23057f9d1a917cb3a41464f6e6b5ca65c7095d11df0b287626b399471931",
+    urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
 )
