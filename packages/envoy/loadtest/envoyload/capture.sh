@@ -643,7 +643,7 @@ start_dispatch() {
 		DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=18411 NATS_URLS="$(nats_urls envoy-dispatch-dispatch-a)" \
 		DISPATCH_NATS_INBOX_PREFIX=_INBOX.dispatch-a ENVOY_NATS_REPLICAS=3 DISPATCH_AGENT_TOKEN="$TOKEN" \
 		DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SIGNING_KEY=capture-signing-key \
-		DISPATCH_PROJECT_OWNER_FALLBACK=capture-person ENVOY_URL="http://${ADDR[m0a]}" ENVOY_TOKEN="$TOKEN"
+		DISPATCH_PROJECT_OWNER_FALLBACK=capture-person@example.invalid ENVOY_URL="http://${ADDR[m0a]}" ENVOY_TOKEN="$TOKEN"
 	ADDR[dispatch-a]=127.0.0.1:18411
 	dispatch_healthy() { running dispatch-a && curl -sS -m 5 "http://${ADDR[dispatch-a]}/healthz" 2>/dev/null | jq -e '.ok == true' >/dev/null; }
 	wait_for 120 dispatch_healthy || err "Dispatch did not answer /healthz ok within 120 s"
@@ -1324,7 +1324,7 @@ baseline_case() {
 			DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_PORT=18411 NATS_URLS="$(nats_urls capture-baseline-dispatch)" DISPATCH_NATS_INBOX_PREFIX=_INBOX.bdispatch \
 			ENVOY_NATS_REPLICAS=3 DISPATCH_AGENT_TOKEN="$TOKEN" DISPATCH_IDENTITY=header:X-Dispatch-User \
 			DISPATCH_IDENTITY_HEADER_TRUSTED=1 DISPATCH_SIGNING_KEY=capture-signing-key \
-			DISPATCH_PROJECT_OWNER_FALLBACK=capture-person ENVOY_URL="http://${ADDR[bl0a]}" ENVOY_TOKEN="$TOKEN"
+			DISPATCH_PROJECT_OWNER_FALLBACK=capture-person@example.invalid ENVOY_URL="http://${ADDR[bl0a]}" ENVOY_TOKEN="$TOKEN"
 		ADDR[bdispatch]=127.0.0.1:18411
 		bd_ready() { running bdispatch && [ "$(curl -sS -m 5 -o /dev/null -w '%{http_code}' "http://${ADDR[bdispatch]}/healthz" 2>/dev/null)" = 200 ]; }
 		wait_for 120 bd_ready || err "the baseline Dispatch did not answer /healthz 200 within 120 s"
