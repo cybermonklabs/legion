@@ -63,8 +63,11 @@ Each item below names a function, then what it does.
 
   writes the stub Oh My Pi ([`lib/pane-stub.py`](./pane-stub.md#libpane-stubpy) after the line that names this run's instructions), this run's `legion.yaml` and the daemon's operator bearer, starts the outer tmux server and `legion start` inside it, and waits for the daemon to answer.
   With no PANE_USER it writes the plugin manifests the boot gate reads under the daemon's own `HOME`.
+  They stand in for an install, under `.omp/plugins/node_modules/@sjawhar`: `pi-envoy/package.json` holds pi-envoy's name and version, and `pi-legion/package.json` holds pi-legion's name, version and `legion` object, with this checkout's daemon API contract.
+  Beside that manifest, each skills directory its `legion.skills` names is made empty, since the gate reads each for the task agents and skills the plugin's own skills name.
+  A release ships its skills there, but the stub loads no plugin, so this stand-in ships none, and the gate's load probe asks the stub for the role prompts' names alone.
   With PANE_USER, `runtime.tmux.pane_user` names that user, and every directory the run made above what a pane reads is opened for that user to walk down.
-  The gate runs as that user through the operator's sudo rule and reads the manifests of that user's own profile, which the caller installed as that user's own (`pane_user_box_provision`), so the run writes none and fails where it finds none.
+  The gate runs as that user through the operator's sudo rule and reads the manifests of that user's own profile, which the caller installed as that user's own in the same layout (`pane_user_box_provision`), so the run writes none and fails where it finds none.
   `pane_rig_gate_manifest` is the pi-legion manifest the gate reads, from then on
 
 - `pane_rig_reads PATH…` and `pane_rig_ignores_sigterm ISSUE`

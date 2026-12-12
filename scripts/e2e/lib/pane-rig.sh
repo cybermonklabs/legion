@@ -706,9 +706,14 @@ with open(path, "w", encoding="utf-8") as writing:
 # boot gate reads: pi-legion's, carrying the daemon API contract this checkout speaks, which is
 # what the gate holds the plugin to, and pi-envoy's, which owns the Envoy entry the load probe
 # names. The checkout's own pi-legion manifest declares no contract, so the contract is read from
-# the working tree the way a pack writes it (lib/pack-plugin.sh). pane_rig_daemon installs them
-# under the daemon's HOME for a run with no pane user, and lib/pane-user-box.sh's provisioning,
-# as root, under the pane user's, which it then gives to that user.
+# the working tree the way a pack writes it (lib/pack-plugin.sh). pi-legion's keeps the checkout's
+# `legion.skills`, the directories the gate reads for the task agents and skills the plugin's own
+# skills name (promptReferences, packages/daemon/internal/daemon), so each is made beside it,
+# empty: a release ships its skills there, but the stub Oh My Pi loads no plugin, so this
+# stand-in ships none, and the gate's load probe asks the stub for the role prompts' names alone.
+# pane_rig_daemon installs them under the daemon's HOME for a run with no pane user, and
+# lib/pane-user-box.sh's provisioning, as root, under the pane user's, which it then gives to that
+# user.
 pane_rig_write_plugin_manifests() {
   local home=$1 plugins contract
   plugins=$home/$pane_rig_plugins
@@ -716,15 +721,17 @@ pane_rig_write_plugin_manifests() {
     fail "scripts/daemon-contract.sh did not print the daemon API contract this checkout speaks"
   mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy" ||
     fail "the plugin manifests the gate reads could not be made under $home"
-  python3 -c 'import json, sys
+  python3 -c 'import json, os, sys
 with open(sys.argv[1], encoding="utf-8") as opened:
     package = json.load(opened)
 legion = dict(package.get("legion", {}))
 legion["daemonApiVersion"] = int(sys.argv[3])
+for skills in legion.get("skills") or []:
+    os.makedirs(os.path.join(os.path.dirname(sys.argv[2]), skills), exist_ok=True)
 with open(sys.argv[2], "w", encoding="utf-8") as writing:
     json.dump({"name": package["name"], "version": package["version"], "legion": legion}, writing)
 ' "$root/packages/pi-legion/package.json" "$plugins/pi-legion/package.json" "$contract" ||
-    fail "the gate's pi-legion manifest could not be written"
+    fail "the gate's pi-legion manifest and its skills directories could not be written"
   python3 -c 'import json, sys
 with open(sys.argv[1], encoding="utf-8") as opened:
     package = json.load(opened)
