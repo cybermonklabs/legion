@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -14,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // wantUnread fails the test unless line, a RankUnreadLine, names unread, the state the record
@@ -405,4 +408,40 @@ func TestTheUnreadLineThatClosesADecisionNamesItsAskBeforeTheTakesHooksRun(t *te
 		t.Fatalf("%d unread lines, want the boot's and the expiry's:\n%s", len(lines), logs.String())
 	}
 	lines[1].WantValues(t, map[string]any{"askId": float64(ask.ID), "reason": record.RankReasonExpired, "setAside": false, "written": true})
+}
+
+// A take whose COMMIT lands while the store cannot say so hands the fact turn on with every one of
+// its commit hooks waiting for the store's answer, those it asked to run before the next fact among
+// them (intake.ApplyFact, store.OnCommitOutcomeUnknown). The next fact then reads the decision the
+// take stored and writes it unread: here the decision's expiry. That unread line closes the take's
+// decision, so it names the take's ask.
+func TestTheUnreadLineThatClosesADecisionWhoseTakeHasAnUnknownOutcomeNamesItsAsk(t *testing.T) {
+	t.Parallel()
+	r := newOutcomeRig(t)
+	a := r.admission
+	seedSlotted(t, r.direct, "LEGION-9", "B")
+	rankBoot(t, r.direct, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, r.direct, a, ask, record.PriorityFirst)
+	answer.HiddenInputs, answer.RequestedAt = true, fixedNow
+
+	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
+	take := applying(r.faulted, "test-rank", "take-outcome-unknown", intake.RankDecisionRead{Ask: ask, Answer: &answer}, a)
+	testdb.Met(t, fired)
+	if err := testwait.Receive(t, "the take to return", take); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+		t.Fatalf("the take whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
+	}
+	deadline := fixedNow.Add(record.HiddenRankTTL)
+	r.clock.Set(deadline)
+	applyUnsettled(t, r.shared, "rank-test", "expired-while-the-take-waits", intake.RankExpired{At: deadline}, a)
+	stored := readTestRank(t, r.direct, a)
+	if stored.Unread == nil || stored.Unread.Reason != record.RankReasonExpired || stored.Decision == nil {
+		t.Fatalf("the rank state is %+v, want the take's decision written unread by its expiry: the case's premise", stored)
+	}
+	lines := testlog.LoggedLines(t, r.logs.String(), RankUnreadLine)
+	if len(lines) != 2 {
+		t.Fatalf("%d unread lines, want the boot's and the expiry's:\n%s", len(lines), r.logs.String())
+	}
+	lines[1].WantValues(t, map[string]any{"askId": float64(ask.ID), "reason": record.RankReasonExpired, "setAside": false, "written": true})
+	r.fault.Refuse(false)
 }
