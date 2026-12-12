@@ -658,9 +658,10 @@ test("private and internal reader authority", async ({ page }) => {
       await expectReads(bob, source, version, "none", "bob, whom GitHub denies");
     }
     const href = linkTo(privateV1);
+    const internalHref = linkTo(internalV1);
     const sentence = linkTo(privateV1, privateV1.commit, "L1-L2");
     const written = await writeEverywhere(
-      [href, `The vault opens at ${sentence} inside a sentence.`].join("\n\n"),
+      [href, internalHref, `The vault opens at ${sentence} inside a sentence.`].join("\n\n"),
       talk
     );
     const bobPage = await bob.newPage();
@@ -669,9 +670,16 @@ test("private and internal reader authority", async ({ page }) => {
       const drawn = snippet(aliceScope, href);
       await expect(drawn, `alice's ${surface}`).toHaveCount(1);
       await expect(drawn.locator("pre code")).toHaveText(tenToTwelve.join("\n"));
+      const drawnInternal = snippet(aliceScope, internalHref);
+      await expect(drawnInternal, `alice's ${surface}, INTERNAL`).toHaveCount(1);
+      await expect(drawnInternal.locator("pre code")).toHaveText(tenToTwelve.join("\n"));
       await expect(snippet(aliceScope, sentence)).toHaveCount(0);
       const bobScope = await openSurface(bobPage, surface, written);
       await expect(bobScope.locator(`a[href="${href}"]`).first(), `bob's ${surface}`).toBeVisible();
+      await expect(
+        bobScope.locator(`a[href="${internalHref}"]`).first(),
+        `bob's ${surface}, INTERNAL`
+      ).toBeVisible();
       await expect(bobScope.locator("figure[data-github-snippet]"), `bob's ${surface}`).toHaveCount(
         0
       );

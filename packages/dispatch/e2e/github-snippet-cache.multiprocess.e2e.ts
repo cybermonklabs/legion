@@ -7,7 +7,7 @@
  *  which reach Postgres through the notification relay (e2e/pg-notify-relay.ts) */
 import { randomBytes, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { BrowserContext, Page } from "@playwright/test";
+import type { BrowserContext, Page, Route } from "@playwright/test";
 
 import {
   changeFakeGithubUser,
@@ -762,168 +762,251 @@ test("browser gets only remaining lifetime", async ({ page }) => {
   expect(asked.length, "reads once the remaining hour has passed").toBe(2);
 });
 
-// SLOW(>=2s): strips and delays answers in the page, and changes the link under a retained and a held answer.
+/** Fetches the page's snippet read `route` holds through `version`: the page's client asks only
+ *  /api/v1, so for version 2 the route sends the read's own query to /api/v2, and the page's own
+ *  decision is made on the version-2 answer. */
+function answerThrough(route: Route, version: 1 | 2) {
+  const url = new URL(route.request().url());
+  if (version === 2) url.pathname = url.pathname.replace(/^\/api\/v1\//, "/api/v2/");
+  return route.fetch({ url: url.href });
+}
+
+/** Sends every read the page makes of `repo` from now on through `version`, beneath any route a
+ *  step then adds for it: nothing for version 1, which is the version the page asks. */
+async function readThrough(page: Page, repo: string, version: 1 | 2): Promise<void> {
+  if (version === 2) {
+    await page.route(
+      (url) => url.pathname.endsWith(`/repositories/${repo}/snippet`),
+      async (route) => route.fulfill({ response: await answerThrough(route, version) })
+    );
+  }
+}
+
+/** The API version, `v1` or `v2`, of each snippet read of `repo` the round-robin proxy forwarded
+ *  to Dispatch (`GET /_proxy/requests`, e2e/round-robin-proxy.ts). */
+async function forwardedVersions(repo: string): Promise<string[]> {
+  const response = await fetch(`${dispatchOrigin()}/_proxy/requests`);
+  expect(response.status, "GET /_proxy/requests").toBe(200);
+  const forwarded = (await response.json()) as { path: string }[];
+  return forwarded.flatMap(({ path }) => {
+    const read = /^\/api\/(v[12])\/repositories\/([^?]+)\/snippet\?/.exec(path);
+    return read !== null && read[2] === repo ? [read[1] ?? ""] : [];
+  });
+}
+
+/** Waits until the proxy forwarded at least `count` reads of `repo`, then expects each read it
+ *  forwarded to have reached Dispatch through `/api/v${version}`. */
+async function expectForwardedThrough(repo: string, version: 1 | 2, count: number): Promise<void> {
+  await expect
+    .poll(
+      async () => (await forwardedVersions(repo)).length,
+      `the reads of ${repo} the proxy forwarded`
+    )
+    .toBeGreaterThanOrEqual(count);
+  const forwarded = await forwardedVersions(repo);
+  expect(forwarded, `the API version each read of ${repo} reached Dispatch through`).toEqual(
+    forwarded.map(() => `v${version}`)
+  );
+}
+
+// SLOW(>=2s): strips and delays answers in the page, and changes the link under a retained and a held answer, through each API version.
 test("late or metadata-free answers give no reusable grant", async ({ page }) => {
   const alice = githubUsers.alice;
-  const sources = await seedSources([
-    { label: "no-metadata", visibility: "PUBLIC" },
-    { label: "late", visibility: "PUBLIC" },
-    { label: "retained", visibility: "PRIVATE" },
-    { label: "in-flight", visibility: "PRIVATE" },
-  ]);
-  const [bare, late, retained, inFlight] = sources;
-  if (
-    bare === undefined ||
-    late === undefined ||
-    retained === undefined ||
-    inFlight === undefined
-  ) {
-    throw new Error("four sources");
-  }
+  const sources = await seedSources(
+    versions.flatMap((version) => [
+      { label: `no-metadata-v${version}`, visibility: "PUBLIC" as const },
+      { label: `late-v${version}`, visibility: "PUBLIC" as const },
+      { label: `retained-v${version}`, visibility: "PRIVATE" as const },
+      { label: `in-flight-v${version}`, visibility: "PRIVATE" as const },
+    ])
+  );
   const projects: string[] = [];
   for (const source of sources) projects.push(await projectNaming(source.repo, "alice"));
+  // Each version's own four sources, with the projects naming them: the first version's first.
+  const cases = versions.map((version, at) => {
+    const [bare, late, retained, inFlight] = sources.slice(4 * at, 4 * at + 4);
+    if (
+      bare === undefined ||
+      late === undefined ||
+      retained === undefined ||
+      inFlight === undefined
+    ) {
+      throw new Error("four sources a version");
+    }
+    return {
+      bare,
+      inFlight,
+      late,
+      projects: projects.slice(4 * at, 4 * at + 4),
+      retained,
+      version,
+    };
+  });
   const drawnSnippets = await watchDrawnSnippets(page);
 
-  await test.step("an answer with no validity", async () => {
-    await page.route(
-      (url) => url.pathname.endsWith(`/repositories/${bare.repo}/snippet`),
-      async (route) => {
-        const response = await route.fetch();
-        const headers = Object.fromEntries(
-          Object.entries(response.headers()).filter(
-            ([name]) => name !== "x-dispatch-snippet-validity-ms"
-          )
-        );
-        await route.fulfill({ body: await response.body(), headers, status: response.status() });
-      }
-    );
-    const asked = snippetRequests(page, bare.repo);
-    const answered = page.waitForResponse((response) =>
-      response.url().includes(`/repositories/${bare.repo}/snippet`)
-    );
-    const drawn = await drawLinks(page, projects[0] ?? "", [linkOf(bare)], "unchecked");
-    await answered;
-    expect(asked.length, "the page's read of the bare answer").toBe(1);
-    await navigateInApp(page, "/settings");
-    await navigateInApp(page, `/issues/${drawn.issue}/conversation`);
-    await expect
-      .poll(() => asked.length, "reads after a draw of an answer with no validity")
-      .toBe(2);
-  });
+  for (const { bare, projects: own, version } of cases) {
+    await test.step(`an answer with no validity through /api/v${version}`, async () => {
+      await readThrough(page, bare.repo, version);
+      await page.route(
+        (url) => url.pathname.endsWith(`/repositories/${bare.repo}/snippet`),
+        async (route) => {
+          const response = await answerThrough(route, version);
+          const headers = Object.fromEntries(
+            Object.entries(response.headers()).filter(
+              ([name]) => name !== "x-dispatch-snippet-validity-ms"
+            )
+          );
+          await route.fulfill({ body: await response.body(), headers, status: response.status() });
+        }
+      );
+      const asked = snippetRequests(page, bare.repo);
+      const answered = page.waitForResponse((response) =>
+        response.url().includes(`/repositories/${bare.repo}/snippet`)
+      );
+      const drawn = await drawLinks(page, own[0] ?? "", [linkOf(bare)], "unchecked");
+      await answered;
+      expect(asked.length, "the page's read of the bare answer").toBe(1);
+      await navigateInApp(page, "/settings");
+      await navigateInApp(page, `/issues/${drawn.issue}/conversation`);
+      await expect
+        .poll(() => asked.length, "reads after a draw of an answer with no validity")
+        .toBe(2);
+      await expectForwardedThrough(bare.repo, version, asked.length);
+    });
+  }
 
-  await test.step("an answer whose remaining authority ran out on its way", async () => {
-    await expectBoth(page.context(), late, 1, "lines", "the late source's warm decision");
-    // The page is prepared first (its issue, its comment, its route); the decision is aged as the
-    // page's own request is intercepted, so the interval the server answers is measured from that
-    // moment, and the answer is held past that interval before the page receives it.
-    let interval: number | null = null;
-    const lateRoute = (url: URL) => url.pathname.endsWith(`/repositories/${late.repo}/snippet`);
-    await page.route(lateRoute, async (route) => {
-      await ageGithubState({
-        ageMs: hours(24) - seconds(2),
-        kind: "visibility",
-        repository: late.repo,
+  for (const { late, projects: own, version } of cases) {
+    await test.step(`an answer whose remaining authority ran out on its way through /api/v${version}`, async () => {
+      await expectBoth(page.context(), late, version, "lines", "the late source's warm decision");
+      // The page is prepared first (its issue, its comment, its route); the decision is aged as the
+      // page's own request is intercepted, so the interval the server answers is measured from that
+      // moment, and the answer is held past that interval before the page receives it.
+      let interval: number | null = null;
+      const lateRoute = (url: URL) => url.pathname.endsWith(`/repositories/${late.repo}/snippet`);
+      await readThrough(page, late.repo, version);
+      await page.route(lateRoute, async (route) => {
+        await ageGithubState({
+          ageMs: hours(24) - seconds(2),
+          kind: "visibility",
+          repository: late.repo,
+        });
+        const response = await answerThrough(route, version);
+        const validity = response.headers()["x-dispatch-snippet-validity-ms"] ?? "";
+        interval = /^\d+$/.test(validity) ? Number(validity) : null;
+        // Hold the answer 1.5 s past the interval it carries, beyond any transit or timer skew, so
+        // the page receives an answer whose remaining authority already ran out on its way.
+        await sleep((interval ?? 0) + 1_500);
+        await route.fulfill({ response });
       });
-      const response = await route.fetch();
-      const validity = response.headers()["x-dispatch-snippet-validity-ms"] ?? "";
-      interval = /^\d+$/.test(validity) ? Number(validity) : null;
-      // Hold the answer 1.5 s past the interval it carries, beyond any transit or timer skew, so
-      // the page receives an answer whose remaining authority already ran out on its way.
-      await sleep((interval ?? 0) + 1_500);
-      await route.fulfill({ response });
-    });
-    const asked = snippetRequests(page, late.repo);
-    const answered = page.waitForResponse((response) =>
-      response.url().includes(`/repositories/${late.repo}/snippet`)
-    );
-    const href = linkOf(late);
-    const drawn = await drawLinks(page, projects[1] ?? "", [href], "unchecked");
-    await answered;
-    expect(interval, "the remaining interval the server answered").not.toBeNull();
-    expect(interval ?? 0).toBeGreaterThan(0);
-    expect(interval ?? 0).toBeLessThanOrEqual(seconds(2));
-    // The answer arrived past its interval: once the page has had it, the first draw keeps the
-    // link plain, with no source, and the observer saw no figure of it at any moment.
-    await page.waitForTimeout(500);
-    await expect(drawn.scope.locator(`a[href="${href}"]`)).toBeVisible();
-    await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
-    expect(await drawnSnippets(), "snippets the page drew at any moment").not.toContain(href);
-    expect(asked.length, "the page's read of the late answer").toBe(1);
-    await page.unroute(lateRoute);
-    await navigateInApp(page, "/settings");
-    await navigateInApp(page, `/issues/${drawn.issue}/conversation`);
-    await expect
-      .poll(() => asked.length, "reads after a draw of an answer that arrived expired")
-      .toBe(2);
-  });
-
-  await test.step("a link change under a retained and an in-flight answer", async () => {
-    await seedGithubLinking([withReads(alice, [retained.repo, inFlight.repo])]);
-    await linkThroughSettings(page, alice);
-    // The in-flight read is answered by the server at once, under the link it started with, and
-    // its answer is held in the page's network until the link has changed: what the page then
-    // does with it is the browser's own decision.
-    const fetched = Promise.withResolvers<unknown>();
-    const gate = Promise.withResolvers<void>();
-    const inFlightRoute = (url: URL) =>
-      url.pathname.endsWith(`/repositories/${inFlight.repo}/snippet`);
-    await page.route(inFlightRoute, async (route) => {
-      const response = await route.fetch();
-      fetched.resolve(await response.json());
-      await gate.promise;
-      await route.fulfill({ response });
-    });
-    const retainedHref = linkOf(retained);
-    const inFlightHref = linkOf(inFlight);
-    const drawn = await drawLinks(page, projects[2] ?? "", [retainedHref, inFlightHref], 1);
-    await expect(
-      drawn.scope.locator(`figure[data-github-snippet] figcaption a[href="${retainedHref}"]`)
-    ).toHaveCount(1);
-    expect(await fetched.promise, "the in-flight answer, made under the old link").toEqual({
-      snippet: expect.objectContaining({ lines: tenToTwelve }),
-    });
-
-    // Another page of the same browser unlinks and links again, and GitHub then denies Alice: the
-    // first page keeps its module state, its retained answer and its held request.
-    const before = await githubAccount(page.context());
-    const other = await page.context().newPage();
-    try {
-      await other.goto(`${dispatchOrigin()}/settings`);
-      await githubAction(other, "Disconnect GitHub").click();
-      await expect(githubAction(other, "Connect GitHub")).toBeVisible();
-      await linkThroughSettings(other, alice);
-    } finally {
-      await other.close();
-    }
-    const after = await githubAccount(page.context());
-    expect(
-      BigInt(after.connection_generation),
-      "the link generation after the change"
-    ).toBeGreaterThan(BigInt(before.connection_generation));
-    await changeFakeGithubUser(alice.login, withReads(alice, []));
-    const delivered = page.waitForResponse((response) =>
-      response.url().includes(`/repositories/${inFlight.repo}/snippet`)
-    );
-    gate.resolve();
-    await delivered;
-    // The route holds only the read it gated: the reads the navigations below start go to the
-    // server, and none is left in a handler when the test ends.
-    await page.unroute(inFlightRoute);
-    // Neither the answer the page retained nor the one that arrived after the change draws.
-    await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
-    for (const href of [retainedHref, inFlightHref])
+      const asked = snippetRequests(page, late.repo);
+      const answered = page.waitForResponse((response) =>
+        response.url().includes(`/repositories/${late.repo}/snippet`)
+      );
+      const href = linkOf(late);
+      const drawn = await drawLinks(page, own[1] ?? "", [href], "unchecked");
+      await answered;
+      expect(interval, "the remaining interval the server answered").not.toBeNull();
+      expect(interval ?? 0).toBeGreaterThan(0);
+      expect(interval ?? 0).toBeLessThanOrEqual(seconds(2));
+      // The answer arrived past its interval: once the page has had it, the first draw keeps the
+      // link plain, with no source, and the observer saw no figure of it at any moment.
+      await page.waitForTimeout(500);
       await expect(drawn.scope.locator(`a[href="${href}"]`)).toBeVisible();
-    expect(await drawnSnippets(), "snippets the page drew at any moment").not.toContain(
-      inFlightHref
-    );
-    const asked = snippetRequests(page, retained.repo);
-    await navigateInApp(page, "/settings");
-    await navigateInApp(page, `/issues/${drawn.issue}/conversation`);
-    await expect
-      .poll(() => asked.length, "reads of the retained link after the change")
-      .toBeGreaterThan(0);
-    await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
-  });
+      await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
+      expect(await drawnSnippets(), "snippets the page drew at any moment").not.toContain(href);
+      expect(asked.length, "the page's read of the late answer").toBe(1);
+      await page.unroute(lateRoute);
+      await navigateInApp(page, "/settings");
+      await navigateInApp(page, `/issues/${drawn.issue}/conversation`);
+      await expect
+        .poll(() => asked.length, "reads after a draw of an answer that arrived expired")
+        .toBe(2);
+      // The page's reads, after the two warm reads both processes answered.
+      await expectForwardedThrough(late.repo, version, asked.length + 2);
+    });
+  }
+
+  for (const { inFlight, projects: own, retained, version } of cases) {
+    await test.step(`a link change under a retained and an in-flight answer through /api/v${version}`, async () => {
+      if (version === 1) {
+        await seedGithubLinking([withReads(alice, [retained.repo, inFlight.repo])]);
+        await linkThroughSettings(page, alice);
+      } else {
+        // The first version's step left Alice linked and GitHub denying her: GitHub permits her
+        // this version's two sources again, and the change below is this version's own.
+        await changeFakeGithubUser(alice.login, withReads(alice, [retained.repo, inFlight.repo]));
+      }
+      await readThrough(page, retained.repo, version);
+      await readThrough(page, inFlight.repo, version);
+      const retainedReads = snippetRequests(page, retained.repo);
+      const inFlightReads = snippetRequests(page, inFlight.repo);
+      // The in-flight read is answered by the server at once, under the link it started with, and
+      // its answer is held in the page's network until the link has changed: what the page then
+      // does with it is the browser's own decision.
+      const fetched = Promise.withResolvers<unknown>();
+      const gate = Promise.withResolvers<void>();
+      const inFlightRoute = (url: URL) =>
+        url.pathname.endsWith(`/repositories/${inFlight.repo}/snippet`);
+      await page.route(inFlightRoute, async (route) => {
+        const response = await answerThrough(route, version);
+        fetched.resolve(await response.json());
+        await gate.promise;
+        await route.fulfill({ response });
+      });
+      const retainedHref = linkOf(retained);
+      const inFlightHref = linkOf(inFlight);
+      const drawn = await drawLinks(page, own[2] ?? "", [retainedHref, inFlightHref], 1);
+      await expect(
+        drawn.scope.locator(`figure[data-github-snippet] figcaption a[href="${retainedHref}"]`)
+      ).toHaveCount(1);
+      expect(await fetched.promise, "the in-flight answer, made under the old link").toEqual({
+        snippet: expect.objectContaining({ lines: tenToTwelve }),
+      });
+
+      // Another page of the same browser unlinks and links again, and GitHub then denies Alice:
+      // the first page keeps its module state, its retained answer and its held request.
+      const before = await githubAccount(page.context());
+      const other = await page.context().newPage();
+      try {
+        await other.goto(`${dispatchOrigin()}/settings`);
+        await githubAction(other, "Disconnect GitHub").click();
+        await expect(githubAction(other, "Connect GitHub")).toBeVisible();
+        await linkThroughSettings(other, alice);
+      } finally {
+        await other.close();
+      }
+      const after = await githubAccount(page.context());
+      expect(
+        BigInt(after.connection_generation),
+        "the link generation after the change"
+      ).toBeGreaterThan(BigInt(before.connection_generation));
+      await changeFakeGithubUser(alice.login, withReads(alice, []));
+      const delivered = page.waitForResponse((response) =>
+        response.url().includes(`/repositories/${inFlight.repo}/snippet`)
+      );
+      gate.resolve();
+      await delivered;
+      // The route holds only the read it gated: the reads the navigations below start go to the
+      // server, and none is left in a handler when the test ends.
+      await page.unroute(inFlightRoute);
+      // Neither the answer the page retained nor the one that arrived after the change draws.
+      await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
+      for (const href of [retainedHref, inFlightHref])
+        await expect(drawn.scope.locator(`a[href="${href}"]`)).toBeVisible();
+      expect(await drawnSnippets(), "snippets the page drew at any moment").not.toContain(
+        inFlightHref
+      );
+      const asked = snippetRequests(page, retained.repo);
+      await navigateInApp(page, "/settings");
+      await navigateInApp(page, `/issues/${drawn.issue}/conversation`);
+      await expect
+        .poll(() => asked.length, "reads of the retained link after the change")
+        .toBeGreaterThan(0);
+      await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
+      await expectForwardedThrough(retained.repo, version, retainedReads.length);
+      await expectForwardedThrough(inFlight.repo, version, inFlightReads.length);
+    });
+  }
 });
 
 // SLOW(>=2s): ages null and denied answers to each side of their minute.

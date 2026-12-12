@@ -1758,22 +1758,22 @@ right after the server's build, measured in a two-CPU build pod on 2026-12-08; 5
 binaries job's longest build step, five commands on a restored cache, for the listener, the
 issuer and natsd.
 
-The browser step: (58 x 10 + 5 x 15 + 33 + 10) s = 698 s, x 1.15 = 803 s -> 14 min. 58 rows:
-UI's 18, ACCOUNT's 19 with its four signed-IAP rows, CACHE's 21, each marked SLOW (2 s or more).
+The browser step: (62 x 10 + 7 x 15 + 33 + 10) s = 768 s, x 1.15 = 883 s -> 15 min. 62 rows:
+UI's 19, ACCOUNT's 22 with its six signed-IAP rows, CACHE's 21, each marked SLOW (2 s or more).
 10 s a row is three to five times the 2.0 to 3.6 s that one-process rows of the same harness
 took in a two-CPU build pod on 2026-12-08, since each of these signs a person in through the
 issuer, links through the fake GitHub and reads through two processes; the runner has four CPUs.
-15 s for each start of the signed-IAP pair (four rows start one, and one more row starts one
+15 s for each start of the signed-IAP pair (six rows start one, and one more row starts one
 over the stack's database). 33 s for the two runs' stacks: 13 s, the two-process sign-in step's
 longest whole run, for the first, and 20 s for the second, which also starts natsd, the relay
 and the listener. 10 s for the two `--list` passes before the two runs.
 
 The steps with a budget: the two dashboard downloads at the two-minute floor, the build at 6,
 the Chromium install at its 4 ([why](#chromium-install)), the connections read at the floor and
-the browser step at 14: 30 min. The steps without one count as the two-process job counts them:
+the browser step at 15: 31 min. The steps without one count as the two-process job counts them:
 135 s for the checkout, Go, the restore, Bun, contracts and the placement, 120 s for the image's
-pull, and that job's 2 s and 43 s for the two Bazel steps: 300 s. 30 min plus 300 s is the job's
-35 minutes.
+pull, and that job's 2 s and 43 s for the two Bazel steps: 300 s. 31 min plus 300 s is the job's
+36 minutes.
 
 ## Verified GitHub environment
 
