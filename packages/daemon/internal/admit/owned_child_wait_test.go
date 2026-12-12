@@ -345,7 +345,7 @@ func TestAnUnrelatedTaskKeepsAdmissionWhileItsSiblingWaitsForChildren(t *testing
 
 				got := issue(t, pool, spParent)
 				if got.Phase != phase.AwaitingChildren || !owSameWait(got.ChildrenWait, wait) {
-					t.Fatalf("%s after its last free task's stop = phase %s holding %+v, want awaiting_children, not done, verifying or admitted, "+
+					t.Errorf("%s after its last free task's stop = phase %s holding %+v, want awaiting_children, not done, verifying or admitted, "+
 						"its owner a still waiting: %+v", spParent, got.Phase, got.ChildrenWait, wait)
 				}
 				if a := owTask(t, pool, "a"); a.State != record.TaskRunning || a.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {

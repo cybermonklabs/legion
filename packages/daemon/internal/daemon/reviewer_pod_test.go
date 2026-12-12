@@ -16,7 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// setPodUpdatePhase changes the real workflow record the rig's phase predicate reads.
+// setPodUpdatePhase stands the rig's issue at at through the one seed of an issue at a phase
+// (seedIssueAt), so its task and the open run of at's role are where a delivery's check of its
+// step (workflowRuntime.stepStands) reads them.
 func setPodUpdatePhase(t *testing.T, rig *podUpdateRig, at phase.Phase) {
 	t.Helper()
 	if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -27,8 +29,8 @@ func setPodUpdatePhase(t *testing.T, rig *podUpdateRig, at phase.Phase) {
 		if issue == nil {
 			return fmt.Errorf("read the issue %s: no record", podUpdateIssue)
 		}
-		issue.Phase = at
-		return rig.records.PutIssue(ctx, tx, *issue)
+		_, err = seedIssueAt(ctx, tx, rig.records, *issue, at)
+		return err
 	}); err != nil {
 		t.Fatalf("set %s to %s: %v", podUpdateIssue, at, err)
 	}

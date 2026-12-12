@@ -241,6 +241,9 @@ func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 		!strings.Contains(starts[0].Task, "Resume the existing phase work.") {
 		t.Fatalf("entry repair queued %+v, want one resume of b's step 2 on its own branch at entry %d", starts, seededEntry)
 	}
+	if got, err := starts[0].ClaimOf(project, key); err != nil || got != token {
+		t.Fatalf("entry repair queued %+v on claim %s (%v), want b's reviewer claim %s", starts[0], got, err, token)
+	}
 	if starts := roleStarts(t, pool, key, claim.RoleImplementer); len(starts) != 0 {
 		t.Fatalf("entry repair queued %+v for the implementer, which is owed no entry", starts)
 	}
