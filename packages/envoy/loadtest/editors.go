@@ -188,12 +188,17 @@ type connectError struct {
 func (e *connectError) Error() string { return e.reason + ": " + e.err.Error() }
 
 // dialEditor connects an editor to d's room at url, the document websocket's full address with
-// its schema_version, as login, and starts its reader. As @hocuspocus/provider does, it sends
-// the token (the dashboard's is its schema version) and then sync step 1; the room's sync step 2
-// makes it synced. The connection keeps the process its upgrade answer names.
-func dialEditor(ctx context.Context, url, login, token string, d *editorDoc, st *editorStats) (*editorConn, error) {
+// its schema_version, as login named as people says (personAuth), and starts its reader; a login
+// people signed no session in for is refused before anything is sent. As @hocuspocus/provider
+// does, it sends the token (the dashboard's is its schema version) and then sync step 1; the
+// room's sync step 2 makes it synced. The connection keeps the process its upgrade answer names.
+func dialEditor(ctx context.Context, url, login, token string, people *personAuth, d *editorDoc, st *editorStats) (*editorConn, error) {
+	header, err := people.header(login, http.MethodGet)
+	if err != nil {
+		return nil, &connectError{reason: "not signed in", err: err}
+	}
 	dialer := gws.Dialer{HandshakeTimeout: 10 * time.Second}
-	ws, resp, err := dialer.DialContext(ctx, url, http.Header{"X-Dispatch-User": []string{login}})
+	ws, resp, err := dialer.DialContext(ctx, url, header)
 	if err != nil {
 		reason := "dial"
 		if resp != nil {
@@ -536,11 +541,11 @@ func (st *step) startEditors(ctx context.Context) *editorWorkload {
 	for i := range cfg.editors {
 		d := w.docs[i%cfg.docs]
 		url := base + "/ws/doc/" + d.artifactID + "?schema_version=" + schema
-		login := fmt.Sprintf("person-%d", i)
+		login := personName(i)
 		var current atomic.Pointer[editorConn]
 		w.all.Go(func() {
 			for ctx.Err() == nil {
-				c, err := dialEditor(ctx, url, login, schema, d, w.stats)
+				c, err := dialEditor(ctx, url, login, schema, st.people, d, w.stats)
 				if err != nil {
 					if ctx.Err() == nil {
 						w.stats.recordDialFailure(err)

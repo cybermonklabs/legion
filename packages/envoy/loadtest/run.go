@@ -42,6 +42,13 @@ type runConfig struct {
 	allowForeign bool
 	name, out    string
 	seedPath     string
+	// signin is stack.json's signin (readSignInMode): signInCookie signs in every name the step
+	// can send as before its window (signInRun) and sends each person's session cookie, never the
+	// identity header; signInHeader sends the header, as every step before cookie sign-in did.
+	signin string
+	// signInExtra are names beyond the route mix's, the writers', the editors' and the
+	// dashboard's that a cookie step signs in before its window and may send as (runSignInNames).
+	signInExtra []string
 	// loopSeedPath is the -loop-seed file and loop what it holds: the Verified Linux spec loop's
 	// own seed, whose proposals are the step's issues (loopseed_export.go). Both are empty
 	// without the flag, where every path is seed.json's.
@@ -248,6 +255,13 @@ func runLoad(args []string) error {
 	ep, err := ef.resolve()
 	if err != nil {
 		return err
+	}
+	signin, err := readSignInMode(ep.stack, ef.allowForeign)
+	if err != nil {
+		return err
+	}
+	if replay && signin == signInCookie {
+		return fmt.Errorf("-source replay sends as the replay roster's people, whom loadgen run does not sign in: under stack.json's signin %s, run a replay on a stack started with LOADTEST_SIGNIN=%s", signInCookie, signInHeader)
 	}
 	mix, err := parseEventMix(*mixFlag)
 	if err != nil {
@@ -468,7 +482,7 @@ func runLoad(args []string) error {
 		return err
 	}
 	return execute(runConfig{
-		ep: ep, allowForeign: ef.allowForeign, name: *name, out: *out, seedPath: *seedPath,
+		ep: ep, allowForeign: ef.allowForeign, signin: signin, name: *name, out: *out, seedPath: *seedPath,
 		loopSeedPath: *loopSeedPath, loop: loop,
 		pollsSeedPath: *pollsSeedPath, polls: polls,
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
@@ -880,7 +894,18 @@ func execute(cfg runConfig, sf seedFile) error {
 			return err
 		}
 	}
-	dashboard, dashURL, err := probeDashboard(ctx, cfg.ep.dispatch)
+	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
+	if cfg.signin == signInCookie {
+		// Every name the step sends as, the probe's viewer among them, signs in here, before the
+		// window and one at a time; signins.json records each before meta.json has a window.
+		people, err := signInRun(ctx, cfg, a, lg)
+		if err != nil {
+			lg.Print(err)
+			return err
+		}
+		a.people = people
+	}
+	dashboard, dashURL, err := probeDashboard(ctx, cfg.ep.dispatch, a.people)
 	if err != nil {
 		return err
 	}
@@ -899,11 +924,11 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	logSamplerStart(lg, cfg.ep)
 	st := newStep(cfg, sf, lg, nonce)
+	st.people = a.people
 	for _, p := range st.pops {
 		lg.Printf("population %s: seed %s, %g events/s with mix %s, %g requests/s over %s, streams %d and %d",
 			p.name, p.seedPath, p.events, p.mix.Name, p.requests, p.routes.Source, p.eventStream, p.requestStream)
 	}
-	a := newAPI(cfg.ep.dispatch, cfg.ep.token, 2048)
 	if cfg.replay != nil {
 		if err := st.prepareReplay(ctx, a); err != nil {
 			return err
@@ -1013,6 +1038,11 @@ func execute(cfg runConfig, sf seedFile) error {
 	if sum.SetAside != nil {
 		lg.Printf("step %s SET ASIDE, neither a pass nor a failure: %s (summary.json set_aside, arrivals.json)", cfg.name, sum.SetAside.Why)
 	}
+	if name := a.people.refusedName(); name != "" {
+		err := fmt.Errorf("step %s tried to send as %s, whom it never signed in; nothing was sent in that name, so the step's load is short of its configuration", cfg.name, name)
+		lg.Print(err)
+		return err
+	}
 	if err := stepFailure(sum); err != nil {
 		lg.Print(err)
 		return err
@@ -1051,6 +1081,10 @@ type step struct {
 	restart *restarter
 	// replay is the replay's run state under -source replay.
 	replay *replayRun
+	// people names the step's dashboard viewers and editors at their dials (personAuth): the
+	// cookies its sign-in kept under cookie sign-in, nil (the identity header) otherwise. Its
+	// requests are named by the api's own, the same value.
+	people *personAuth
 }
 
 // The populations a step can drive, as summary.json names them.
@@ -1229,7 +1263,8 @@ type dashboard struct {
 // dashboard tab does, until ctx ends. Every event frame is timed on arrival (readLive, readSSE),
 // and those that arrive in the window are kept. With -live-resume each live socket reopens as the
 // dashboard does, and each reconnect whose subscription did not replay in full refetches the
-// dashboard's routes through a.
+// dashboard's routes through a. Each stream's viewer is named as st.people says (personAuth), and
+// a viewer it signed no session in for opens no stream.
 func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboard {
 	d := &dashboard{frames: newCollector[liveFrame](1 << 14), refetch: refetchRoutes(st.cfg.routes), head: &eventHead{url: st.cfg.ep.pg}}
 	onFrame := func(f liveFrame) {
@@ -1241,6 +1276,7 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 		url: url,
 		// A browser offers permessage-deflate, and Dispatch accepts it.
 		dialer: &websocket.Dialer{HandshakeTimeout: 10 * time.Second, EnableCompression: true},
+		people: st.people,
 		nonce:  st.nonce, retry: time.Second, seed: st.cfg.rngSeed,
 		resume: st.cfg.liveResume, stale: st.cfg.liveStale,
 		head:         d.head.read,
@@ -1263,7 +1299,11 @@ func (st *step) startDashboard(ctx context.Context, url string, a *api) *dashboa
 	client := &http.Client{}
 	for i := range st.cfg.live {
 		if st.cfg.dashboard == dashboardSSE {
-			header := http.Header{"X-Dispatch-User": {viewerName(i)}, "Accept": {"text/event-stream"}}
+			header, err := st.people.header(viewerName(i), http.MethodGet)
+			if err != nil {
+				continue
+			}
+			header.Set("Accept", "text/event-stream")
 			d.done.Go(func() {
 				followSSE(ctx, client, url, header, st.nonce, time.Second, onFrame, func(n int64) { d.sockets.bytes.Add(n) })
 			})
@@ -1393,7 +1433,7 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 			rt, path := st.requestPath(p, r)
 			id := who{}
 			if rt.Person {
-				id.person = fmt.Sprintf("person-%d", r.IntN(7))
+				id.person = personName(r.IntN(personCount))
 			}
 			if in {
 				rs := load.routes[rt.Name]

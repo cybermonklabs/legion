@@ -18,14 +18,16 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `page-scenario-build`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `page-scenario-build`, `polls-maps-check`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer, whether an answer is an attachment (a stored file's bytes, `isAttachment`), and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
+| `signin.go` | Cookie sign-in: `stack.json`'s `signin`, the sign-in of each name at the stack's `dev-oidc-issuer`, the cookie each request, socket and stream of a signed-in name carries in place of the identity header (`personAuth`), the names `loadgen run` signs in and `signins.json` (Cookie sign-in, below) |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
 | `seed_polls.go` | `loadgen seed-polls`: the polls run's fixtures planned from `seed.json`, written through Dispatch, read back, and recorded in `polls-seed.json`, then the question page's graph seeded and recorded under its `page` key (The polls run, below) |
 | `seed_polls_write.go` | Its writes: each fixture class through Dispatch's API under an idempotency key, the question page's graph in its own order, and the id of a write that landed with no answer to give, read back from its route's own list |
 | `seed_polls_check.go` | Its waits for Dispatch's settlement of the block asks and the copied_from tuples, its read-back of every fixture class before it writes `polls-seed.json`, and the question page's wait for its block asks and check of its anchored comment |
+| `polls_maps_check.go` | `loadgen polls-maps-check`: under cookie sign-in, `polls-check.sh`'s check that Dispatch takes no identity header and that every fixture's and page source's question map answers a signed-in person as the seed recorded (The question maps under cookie sign-in, below) |
 | `page_scenario.go` | The question page's fixture: the page graph's reader, the capture trace's reader, `scenario.json`'s reader and `loadgen page-scenario-build` (The question page's scenario, below) |
 | `loopseed.go` | `loadgen loop-seed-plan`: the Verified Linux spec loop's own seed, planned from `proposals-64796913-byid.tsv` alone, with no stack and no network, under the caps a Dispatch document and a comment body have (The spec loop's seed, below). `-rehearsal n` cuts the plan to its first n proposals. `loopseed_test.go` pins the totals and the cut. |
 | `loopseed_write.go` | `loadgen loop-seed-write`: that plan sent through Dispatch's API — the project, one issue per proposal, its part documents in order, the requirement threads anchored on their own quote rows with their replies and resolves, and each live proposal's review pages and review index. Every created object is recorded in `public.loadtest_loop_ids` the moment it exists, so a second run of the same plan writes exactly the objects that map lacks; a refusal is counted by route and error code and the run goes on. |
@@ -122,7 +124,7 @@ same step before and after its change, and compares the two rows.
 | `run-series.sh` | The series of six steps, 0.25x to 10x |
 | `polls-limits.sh` | The polls' limits at a base and a head commit on one seed, and the negative control (The polls run, below) |
 | `capture-pages.sh` | The paired browser capture of the question-map page at two pinned builds, and the frozen scenario `loadgen page-scenario-build` makes of it (The paired page capture, below) |
-| `polls-check.sh` | The polls steps' `--before-window` check: the poll fixtures' counts in the database that takes the load (The polls run, below) |
+| `polls-check.sh` | The polls steps' `--before-window` check: the poll fixtures' counts in the database that takes the load, and under cookie sign-in `loadgen polls-maps-check` (The polls run, below) |
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
 | `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
 | `*_test.go` | Unit tests. They need no Postgres and no NATS: `cd packages/envoy && go test ./loadtest/` |
@@ -231,6 +233,7 @@ Do not copy a PostgreSQL 16 data directory or stale seed/replay metadata into th
 | `LOADTEST_PROXY_RTT` | `1ms` | The round trip that the proxy adds, as a Go duration. Read when the proxy starts. |
 | `LOADTEST_PG_DIRECT` | unset (`1` for a `--replay` step) | `1` connects Dispatch to Postgres directly, without the proxy. Read when Dispatch starts, so set it on `run-step.sh`. `stack.json` and `meta.json` record it as `pg_direct`. |
 | `LOADTEST_ENVOY_RTT` | unset | A Go duration: Dispatch's `ENVOY_URL` goes through `envoy_proxy` with that round trip. Read when `stack.sh reset` starts Dispatch. `run-step.sh` sets it from `--envoy-rtt` and clears it otherwise. `stack.json` and `meta.json` record it as `envoy_rtt`. |
+| `LOADTEST_SIGNIN` | `header` | How the Dispatch that `stack.sh reset` starts names a person: `header`, the trusted identity header (`DISPATCH_IDENTITY=header:X-Dispatch-User`), or `cookie`, the session cookie of a person signed in at the stack's `dev-oidc-issuer` (Cookie sign-in, below). Any other value is refused, before anything stops. `stack.json` records it as `signin`, `stack.sh restart-dispatch` keeps it, and `stack.sh seed`'s Dispatch takes the header whatever it says. |
 | `LOADTEST_DISPATCH_COMMIT` | unset | `stack.sh setup` builds `envoy-dispatch` alone from that commit of `LOADTEST_SRC`, ahead of `LOADTEST_DISPATCH_SRC` (`run-step.sh --replay --dispatch-commit`). |
 | `LOADTEST_DISPATCH_ENV` | unset | A file of `NAME=value` lines appended to Dispatch's environment when `stack.sh` starts it, which is how the spec loop's stack points Dispatch at `loadgen stub-embed` (The embedding gate and the stub embedder, below). A line that is not `NAME=value`, and a file that cannot be read, are refused naming the file. It is a file rather than a variable so a key never reaches another process's argv or environment listing. |
 | `LOADTEST_GOMAXPROCS` | the number of CPUs in `LOADTEST_SERVER_CPUS` when that is set, else nproc | Dispatch's `GOMAXPROCS` (`run-step.sh --replay --gomaxprocs`), which `stack.sh` sets in Dispatch's environment. An explicit `GOMAXPROCS` overrides Go's own default, which since Go 1.25 follows the CPU affinity mask and the cgroup quota. The unpinned shell's nproc gave Dispatch `GOMAXPROCS` values of 32 and 48 when it was pinned to two CPUs. #2402's server change sizes admission lanes by `runtime.GOMAXPROCS`; this tree's Dispatch has no such lanes. With the server list set, `GOMAXPROCS` is the list's CPU count, each CPU counted once (`common.sh` `gomaxprocs`), and a value that differs from that count is refused, naming both numbers, before anything starts (`run-step.sh`, `run-series.sh`, and every `stack.sh` command that starts Dispatch). `meta.json` records the `GOMAXPROCS` Dispatch runs with, read back from its process, beside `server_cpus` and `server_cpu_count`, and a step where it is not that count is refused before its window opens (The step directory, below). |
@@ -898,6 +901,35 @@ every connection and the 5 s sampler skips every metrics sample. `polls-limits.s
 cache's two gauges at `http://127.0.0.1:<dispatch port>/metrics` instead, a read that writes no
 request line.
 
+### The question maps under cookie sign-in (`polls-maps-check`)
+
+```bash
+"$LOADTEST_ROOT/bin/loadgen" polls-maps-check -out <step dir> [-polls-seed <polls-seed.json>]
+```
+
+`polls-check.sh` counts the poll fixtures' rows in SQL and reads the answers poll as the agent; it
+reads no question map, and under header sign-in that is all it does. On a stack whose Dispatch
+signs people in by cookie (`stack.json`'s `signin` is `cookie`, from `LOADTEST_SIGNIN=cookie`;
+Cookie sign-in, below) it then runs `stack.sh loadgen polls-maps-check -out <step dir>`, whose
+summary line it adds to `polls-check.txt`, and a refusal of it refuses the step before its window.
+`polls-maps-check` refuses a stack whose `signin` is not `cookie`, then:
+
+1. sends `GET /auth/whoami` with `X-Dispatch-User: person-seed` and no cookie, and refuses any
+   answer but 401: a Dispatch that answers it takes the identity header;
+2. signs `person-seed` in as `person-seed@loadtest.test` and records the sign-in in the step's
+   `signins.json`;
+3. reads, as that person, by its cookie, `GET /api/v1/references/questions` of every id of the six
+   question-map placeholders of `polls-seed.json` (`qmap_doc_blocks`, `qmap_doc_copies` and
+   `qmap_doc_plain` as `kind=artifact`, then `qmap_comment`, `qmap_ask` and `qmap_message`) and of
+   the page graph's four sources (`s_comment_q1`, `s_ask_q2`, `s_message_q3` and `s_anchored_n1`,
+   by the real ids of the seed's `page` key), eight at a time.
+
+It refuses the step, naming the id, where a read answers other than 200, a `qmap_doc_blocks` or
+`qmap_doc_copies` document's map names no question, a `qmap_doc_plain` document's names one, or a
+source's map names another `document` than the one `testdata/map-page-seed.json` binds it to; and
+it refuses a `polls-seed.json` with no `page` key, or one that is not the seed of the graph built
+into `loadgen`. `polls_maps_check_test.go` holds each refusal against an `httptest` stand-in.
+
 ### The server's time per route (`server-latency`)
 
 ```bash
@@ -1110,12 +1142,12 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 
 | Command | What it does |
 | --- | --- |
-| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener` and `loadgen` into `$LOADTEST_ROOT/bin`, with `bin/envoy-dispatch.json`, the build's record. Installs `nats-server` at the version that `packages/envoy/go.mod` pins, with `go install`. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
+| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer` and `loadgen` into `$LOADTEST_ROOT/bin`, with `bin/envoy-dispatch.json`, the build's record. Installs `nats-server` at the version that `packages/envoy/go.mod` pins, with `go install`. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`, and, once, the sign-in client's random secret, `$LOADTEST_ROOT/issuer/signin-client.secret` (mode 600; Cookie sign-in, below). Later builds are incremental and compatible existing data is kept. |
 | `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
 | `stack.sh seed [--force] [--min-events N] [--polls]` | Makes the seed template `dispatch_seed` (The seed, below). It does nothing when `dispatch_seed` and `seed.meta.json` exist. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). |
-| `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
+| `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`), under the identity `LOADTEST_SIGNIN` names (Cookie sign-in, below). `run-step.sh` does this before each step. |
 | `stack.sh reset --replay [LOG]` | The same from this build's prepared replay template (The replay, below), refused without one; before Dispatch starts, `loadgen replay-checksum -db dispatch` into `$LOADTEST_ROOT/replay/last-reset.json`. |
-| `stack.sh restart-dispatch` | Stops Dispatch by the pid in its pidfile (SIGTERM, then SIGKILL after 60 s) and starts it again as the last `reset` started it: the binary and database, the Postgres path (`pg_direct`), the listener path (`envoy_rtt`) and the log (`dispatch_log`) that `stack.json` recorded, the log appended after a `stack.sh: restart-dispatch` line. It waits for `/healthz`, and writes the new pid into `stack.json` and the pidfile. The listener's latency proxy keeps running. `loadgen run -restart-at` calls it. |
+| `stack.sh restart-dispatch` | Stops Dispatch by the pid in its pidfile (SIGTERM, then SIGKILL after 60 s) and starts it again as the last `reset` started it: the binary and database, the Postgres path (`pg_direct`), the listener path (`envoy_rtt`), the sign-in (`signin`, whatever `LOADTEST_SIGNIN` now says) and the log (`dispatch_log`) that `stack.json` recorded, the log appended after a `stack.sh: restart-dispatch` line. It waits for `/healthz`, and writes the new pid into `stack.json` and the pidfile. The listener's latency proxy keeps running. `loadgen run -restart-at` calls it. |
 | `stack.sh replay-manifest --bundle-pack FILE --bundle DIR [--seed-dir DIR] [--part-version N]` | Prints a replay manifest from `replay-pack`'s JSON, the bundle's `bundle.meta.json` and `replay-seed`'s `seed.meta.json` (`"seed": null` without `--seed-dir`), every part at version N (default 1). |
 | `stack.sh replay-get [--manifest FILE] [--from-dir DIR]` | Gets, verifies and unpacks the manifest's bundle, and restores its seed dump into the template `dispatch_replay_seed` (The replay, below). |
 | `stack.sh replay-prepare` | Makes this build's replay template `dispatch_replay_<key>` from `dispatch_replay_seed` (The replay, below). |
@@ -1158,9 +1190,13 @@ The processes:
   refuses while a stack process runs: `stack.sh stop` first.
 - **NATS** with JetStream: `nats-server -js -a 127.0.0.1 -n <stack name> -m <monitor port>`, on a
   fresh store directory at each start.
-- **The listener**, with `ENVOY_MACHINE_ID=<stack name>` and a random API token.
-- **Dispatch**, with a random agent token and header identity
-  (`DISPATCH_IDENTITY=header:X-Dispatch-User`, `DISPATCH_IDENTITY_HEADER_TRUSTED=1`). It reaches
+- **The listener**, with `ENVOY_MACHINE_ID=<stack name>` and a random API token, beside
+  `dev-oidc-issuer`, which mints Dispatch's token for the listener and serves the sign-in code
+  flow of the client `loadtest`, whose one callback is `http://127.0.0.1:<dispatch port>/auth/callback`
+  (Cookie sign-in, below).
+- **Dispatch**, with a random agent token and, by default, header identity
+  (`DISPATCH_IDENTITY=header:X-Dispatch-User`, `DISPATCH_IDENTITY_HEADER_TRUSTED=1`); under
+  `LOADTEST_SIGNIN=cookie`, cookie identity in its place (Cookie sign-in, below). It reaches
   the stack's listener (`ENVOY_URL`) and NATS. It gets no `AWS_*` variables, so it calls no
   embedding model. `DISPATCH_WEB_DIST` is an empty directory. `DISPATCH_PPROF_PORT` is the pprof
   port. The harness sets `DISPATCH_METRICS_ADDR=127.0.0.1:<metrics port>` for #2402's server-side
@@ -1173,11 +1209,56 @@ The processes:
 
 `stack.json` holds the stack name (`loadtest-<random>`), the two random tokens, every port,
 every pid, `pg_bindir` and `postgres_version` (the version observed at setup).
-It also records how the running Dispatch was started: `pg_direct`, `envoy_rtt` and `dispatch_log`.
+It also records how the running Dispatch was started: `pg_direct`, `envoy_rtt`, `dispatch_log`
+and `signin` (`header` or `cookie`; a file without it reads as `header`).
 A patch upgrade within PostgreSQL 18 at the recorded binary directory is allowed.
 The data major and installation identity must still match.
 Postgres process identity also checks `-D` against this root's data directory because native executables are shared across roots.
 The file is mode 600. `loadgen` reads every endpoint and token from it.
+
+### Cookie sign-in (`LOADTEST_SIGNIN=cookie`)
+
+One Dispatch process names its people one way: under header identity it reads no cookie, and it
+refuses every `DISPATCH_SIGNIN_*` setting beside it (`cmd/dispatch` `checkSignInSettings`). So a
+step that measures the cookie path runs on a Dispatch of its own, which `stack.sh reset` starts
+under `LOADTEST_SIGNIN=cookie`:
+
+- **Dispatch** takes `DISPATCH_IDENTITY=cookie` in place of the two header settings, and the
+  settings `cmd/dispatch/served_addresses_e2e_test.go` gives a cookie server that signs people in
+  at `dev-oidc-issuer`: `DISPATCH_SIGNIN_ISSUER` (the issuer's URL), `DISPATCH_SIGNIN_CLIENT_ID=loadtest`,
+  `DISPATCH_SIGNIN_CLIENT_SECRET` (the secret `setup` wrote) and
+  `DISPATCH_SIGNIN_GROUP=loadtest-people`. Its signing key stays the one under the stack's HOME,
+  and its cookies stay `Secure`: no `DISPATCH_INSECURE_COOKIE`.
+- **The issuer** runs with no `--sign-in-as`, so an authorization signs in only the person queued
+  at its loopback `POST /_dev/sign-in-as`, and is refused with none queued. It restarts at every
+  reset with a new key and no refresh token, so each step signs its people in after its reset.
+- **The seed** keeps header identity: `stack.sh seed` writes as header persons, whatever
+  `LOADTEST_SIGNIN` says. Agent requests carry the stack's bearer in both modes.
+
+`loadgen` reads `stack.json`'s `signin`. Under `cookie`, each command that sends as a person
+signs in, before its window and one person at a time, every name it can send as, each as the
+address `<name>@loadtest.test` (a cookie login is an address; `identity.GroupRule` reads it from
+the pool username): it queues the claims `dev-oidc-issuer`'s `person(<address>, loadtest-people)`
+builds at the issuer's `POST /_dev/sign-in-as`, runs `GET /auth/start`, the issuer's authorization
+(whose address, less its `/authorize`, is the issuer it queues at) and `GET /auth/callback`
+without following a redirect, carries the start's state cookie to the callback by hand, keeps the
+`dsession` cookie the callback sets, and refuses the sign-in where `GET /auth/whoami` with that
+cookie names another address. It asks a start or a whoami that answers 503 again for up to 30 s,
+while Dispatch discovers its issuer. Every request, live socket (resuming or not, and the
+dashboard probe), SSE stream and document socket of a signed-in name then carries
+`Cookie: dsession=…` and no `X-Dispatch-User`, and an unsafe method also carries
+`Origin: http://127.0.0.1:<dispatch port>`, which Dispatch requires beside a session cookie
+(`routes.enforceCookieOrigin`). A cookie set `Secure` reaches no plain-http address through a
+cookie jar, so `loadgen` keeps each one itself. One for a name that never signed in is refused
+before anything is sent, never sent in the header, and fails the command.
+
+`loadgen run` signs in, before its probe and its window: `person-0` to `person-6` when its route
+mix reads as a person or its writes are partly a person's (`-human`), the editors' `person-0` to
+`person-<editors-1>`, each dashboard stream's viewer `viewer-0` to `viewer-<live-1>` (who also make
+a reconnect's refetch), and `viewer-probe`, the probe's; a polls step (`-live` 34) signs in 42.
+It refuses `-source replay`, whose roster's people it does not sign in. `polls-check.sh` signs in
+`person-seed` (The question maps under cookie sign-in, above). Each records its sign-ins in the
+step's `signins.json` (The step directory, below).
 
 ## The seed
 
@@ -3200,6 +3281,7 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | --- | --- |
 | `summary.json` | The step's results. Every table cell comes from it (The tables, below). `config.marker_nonce` is the run's marker nonce (Event kinds, above). `config.schedule` is the `--schedule`, absent without one. `config.dashboard` is the dashboard stream the build under test served, `live` or `sse` (The dashboard stream, above), and `config.live` their count. `config.server_cpus` and `config.generator_cpus` are `LOADTEST_SERVER_CPUS` and `LOADTEST_GENERATOR_CPUS`, the CPU lists the stack and `loadgen` were pinned to, the generator's as `check_cpu_lists` settled it, `""` when not pinned (Environment, above). `sessions.stream_consumers` is `ENVOY_NOTIFICATIONS`'s own `consumer_count` at the step's `start` and `end`, beside `sessions.registered`; a count `null`, with `start_error` or `end_error`, is a read that failed. `metrics` is the Pools and admission table's source; `box_busy_before` and `box_busy_gate` are `meta.json`'s two readings of the box, side by side (`null` when not read, the gate's for a step run without it); `resources.cpu_throttled_periods` and `resources.cpu_throttled_ms` are how often and how long CFS throttled the pod `loadgen run` runs in over the window, the server's too on the local stack and the runner pod alone on a cluster copy (`null` when `cpu.stat` was not read: Throttling, Environment, above). `pacing` is what the generators sent against their schedule, `set_aside` is there only when that sets the step aside, and `accept` is the API listener's accept backlog and the box's TCP opens (The set-aside rule, above). `recovery` is present only when the schedule has a drop: a segment whose factor is lower than the preceding segment's factor (Load schedule and recovery, above). `stack_exits` is there only when a stack process exited during the step: each entry's `name`, `pid` and `first_seen_gone`. Such a step failed. `events.commits_error` is there only when the run's commit rows could not be read (Delivery latency, above). Such a step failed too, and so did a step whose `sessions.stream_consumers.end` is above twice `sessions.registered` (Run one step, above). `live_reconnects`, `restart` and `comment_mentions` are `null` without `--live-resume`, `--restart-at` and `--mention-frac`. |
 | `TABLES.md` | The tables of this step. `loadgen tables` writes it. |
+| `signins.json` | Of a step on a cookie stack alone (Cookie sign-in, above): every sign-in made for the step, in sign-in order, each `{"name": "person-0", "login": "person-0@loadtest.test", "signed_in_at": "<RFC 3339 with nanoseconds>"}`, the header name, the address it signed in as and when Dispatch issued its session. `polls-check.sh`'s `polls-maps-check` records `person-seed` first, then `loadgen run` adds every name it can send as; each writer adds to the list the file holds, so every entry is before `meta.json`'s `window_start`. A step on a header stack writes none. |
 | `meta.json` | Mode 600 (owner only). The step name and arguments (`args`: the normalized flag list, each flag given to `loadgen run` once as `-name=value` in name order, the URL of each of `-url`, `-listener`, `-nats-mon`, `-pprof` and `-metrics` read whole by Go's `net/url` and written without its userinfo and its `password` parameter, and `-nats` split at commas as nats.go splits it, each server without its own userinfo; the user name goes too, since nats.go takes a user name with no password as the NATS token. `-pg` is written from pgx's own parse of it (`pgconn.ParseConfig`, the parser `pgx.Connect` uses), never from the text given: `postgres://`, each host and port pgx would try, comma-separated (a port the URL leaves out as pgx fills it in, such as 5432), then `/` and the database, such as `postgres://127.0.0.1:15432/dispatch`; never its user, password, `sslpassword` or any other parameter, and `<redacted>` when pgx does not read it as a URL. The two tokens come only from their files (`-token-file`, `-listener-token-file`), and a Postgres URL with a password only from `-pg-file` (The guard, above); each of those flags is recorded as the path it names, which is no credential. No file of the step, and no line that `loadgen run` prints, holds a token, a URL password or a NATS token), `start`, `window_start`, `window_end`, `end`, `nproc`, CPU model, kernel, `box_busy_before` and `box_busy_before_window_s` (5), `box_busy_gate`, `box_busy_gate_readings` and `box_busy_gate_max` (the quiet-box gate's reading the step started on, every reading it took and its bar: A quiet box before each step, Environment, above; `null` for a step run without the gate), `gomaxprocs`, the `GOMAXPROCS` Dispatch runs with, read back from the running process's `/proc/<pid>/environ` (`unset` when its environment holds none; `""` when it could not be read, and then `gomaxprocs_error` says why: no Dispatch pid under `-allow-foreign`, or the read failed), beside `server_cpus` (`LOADTEST_SERVER_CPUS`, `""` unpinned) and `server_cpu_count` (its CPU count, `null` unpinned): with the list set, a step whose `gomaxprocs` is not that count is refused before its window (CPU pinning, Environment, above), `generator_cpus` (the list the generator ran on, as `check_cpu_lists` settled it; `""` unpinned), `cpu_quota` (the CPU quota of the pod `loadgen run` runs in, the server's too on the local stack and the runner's alone on a cluster copy: cgroup v2's `cpu.max` text, `max 100000` for none, else cgroup v1's `cpu.cfs_quota_us` and `cpu.cfs_period_us` as `<quota> <period>`, `-1 100000` for none; `null` when neither can be read) and `quota_cpus` (that quota in whole CPUs, rounded down; `null` without a quota: The pod's CPU quota, Environment, above), the Postgres version (`postgres_version`: empty when it could not be read, and then `postgres_version_error` says why), `build_commit` and `build_dirty` (the Dispatch checkout `stack.sh` built from), `dispatch_commit`, `dispatch_binary_sha256` and `dispatch_build` (the whole of `$LOADTEST_ROOT/bin/envoy-dispatch.json`: the Dispatch binary this step ran, which `--dispatch-commit`/`LOADTEST_DISPATCH_COMMIT` makes another commit than `build_commit`; empty, and `run.log` says so, when that file is absent), the seed meta, the `stack.json` path, `pg_direct` (always `false` under `-allow-foreign`, which takes nothing about the target from `stack.json`), `envoy_rtt` (`--envoy-rtt`; `""` without it, and always under `-allow-foreign`), `allow_foreign`, the pids at the start and `marker_nonce`. `box_busy_before` is the share of the box's CPU time, all CPUs, that was not idle or I/O wait over 5 s just before the step, from two `/proc/stat` reads: `run-step.sh` reads it with `loadgen box-busy` before its reset, after the quiet-box gate's own readings (`-box-busy-gate`, `-box-busy-gate-max`), and passes it as `-box-busy-before`; a `loadgen run` without that flag reads it itself (Requirements, above). `null` when `/proc/stat` gave no ticks. |
 | `run.log` | `loadgen run`'s log: the configuration with the schedule and the marker nonce, the guard, the dashboard choice (the stream count, `live` or `sse`, and the URL), the `meta: quiet-box gate:` line of the gate's readings and bar, a warning when `box_busy_before` is above 10%, the `meta:` line of Dispatch's `GOMAXPROCS` and the server CPU list (and the refusal of a step whose `GOMAXPROCS` is not that list's count), the sampler's metrics endpoint and pids, the NATS subscriptions, the registrations, the stream's consumer count at the step's start and at its end (or why that read failed), the window, the refetch routes under `--live-resume`, the restart's `restart:` lines, failed writes, the first three failed reads of each Postgres probe and of the 5 s sampler's Postgres, pprof, metrics and NATS reads (and each one's total, past three), the first three failed readings of the accept backlog (and their total, past three) or why it is not read at all, a failed read of the commit rows, of the transaction ids or of the Postgres version, the result line, the `pacing:` and `accept:` lines, the `SET ASIDE` line of a set-aside step, and the failure line when a stack process exited, the commit rows were not read or the stream gained more consumers over the step than its sessions allow. An endpoint that a line names is written without its URL password. |
 | `samples.json` | The 5 s samples: CPU ticks (each process's ticks across its pids) and RSS per process, `/proc/stat` ticks, Postgres connections by state, goroutines, pool waiters, the heap (every 15 s, under `-heap-samples` alone), Dispatch's `/metrics` (`metrics`: every `dispatch_*` series, keyed `name{label="value",...}` with the labels sorted by name), NATS `/varz`. With `--restart-at`, one more sample at the restart's start. The heap is `heap_live_bytes` and `heap_live_objects`: the sums of `inuse_space` and `inuse_objects` in Dispatch's binary heap profile (`/debug/pprof/heap`), which the runtime scales from its sampled records to estimates of the live heap as of its last GC. It is not runtime.MemStats `HeapInuse`, and the sampler never reads `?debug=1`: that text formats every heap record, grew past 500 MB, and its reads took 29% of Dispatch's CPU in the r16 replay. Without `-heap-samples`, which is the default, no sample holds a heap read at all and the harness asks Dispatch for no heap profile inside the window (Resources, below). An older run's `samples.json` holds `heap_inuse` (with `heap_alloc` and `heap_sys`, read in each sample, with no `heap_at`), runtime.MemStats from `?debug=1`; `loadgen curves` still reads it, under its own name. `failed_reads` names a sample's reads that failed (`postgres`, `goroutines`, `heap`, `metrics`, `nats`); their values in that sample are 0 (`metrics` absent, `nats` empty) and enter no statistic. A read that failed once the run had ended is neither named nor counted. Dispatch's pprof reads fail while `--restart-at` restarts it. The heap read runs on its own, one at a time with up to 2 minutes each, so a slow read of a large heap delays no sample: each read lands in the first sample after it ends, with its end in `heap_at`, and enters the window (`heap_in_window`, `resources.heap_live_mib`, `pprof_read_errors`) by that time. |

@@ -26,6 +26,10 @@ commands:
   page-scenario-build
                    the question page's frozen scenario.json from two arms' capture traces and the
                    page graph, its real ids replaced by the graph's synthetic ids
+  polls-maps-check under the stack's cookie sign-in (polls-check.sh): check that Dispatch takes no
+                   identity header, sign person-seed in, and read as that person the question map of
+                   every polls-seed.json fixture and page source; exit 1 naming an id that answers
+                   other than the seed recorded
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
@@ -116,6 +120,8 @@ func main() {
 		err = runSeedPolls(os.Args[2:])
 	case "page-scenario-build":
 		err = runPageScenarioBuild(os.Args[2:])
+	case "polls-maps-check":
+		err = runPollsMapsCheck(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":

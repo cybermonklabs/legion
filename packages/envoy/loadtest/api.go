@@ -20,12 +20,14 @@ import (
 )
 
 // api is a Dispatch HTTP client: agent requests use the stack's shared bearer and name a session
-// actor in a write's body; a person's request names the person in the trusted identity header
-// (DISPATCH_IDENTITY=header:X-Dispatch-User).
+// actor in a write's body; a person's request names the person as people says (personAuth): in
+// the trusted identity header (DISPATCH_IDENTITY=header:X-Dispatch-User) when people is nil, else
+// by the session cookie the person's sign-in kept.
 type api struct {
 	base   string
 	token  string
 	client *http.Client
+	people *personAuth
 }
 
 func newAPI(base, token string, maxIdle int) *api {
@@ -127,9 +129,10 @@ func (r callResult) landed() bool {
 }
 
 // transient is a failure worth retrying: a transport error or an outage status
-// (httpoutage.Is: a 408, a 429 or a 5xx).
+// (httpoutage.Is: a 408, a 429 or a 5xx). A request for a person never signed in was not sent,
+// and sending it again sends nothing either.
 func (r callResult) transient() bool {
-	return r.err != nil || httpoutage.Is(r.status)
+	return (r.err != nil && !errors.Is(r.err, errNotSignedIn)) || httpoutage.Is(r.status)
 }
 
 // arrival is when the request reached Dispatch's socket, or its start when the trace never saw
@@ -314,7 +317,10 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 		req.Header.Set("Content-Type", contentType)
 	}
 	if w.person != "" {
-		req.Header.Set("X-Dispatch-User", w.person)
+		if err := a.people.apply(req.Header, w.person, method); err != nil {
+			now := time.Now().UnixNano()
+			return callResult{start: now, end: now, err: err}
+		}
 	} else {
 		req.Header.Set("Authorization", "Bearer "+a.token)
 	}

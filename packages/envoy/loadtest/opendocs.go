@@ -562,7 +562,7 @@ func (dr *openDocsDrive) keepOpen(ctx context.Context, s *openDocsDriveSocket, s
 		case <-ctx.Done():
 			return
 		}
-		c, err := dialEditor(ctx, s.url, s.login, schema, s.ed, stats)
+		c, err := dialEditor(ctx, s.url, s.login, schema, nil, s.ed, stats)
 		<-inFlight
 		if err != nil {
 			if ctx.Err() == nil {
