@@ -200,4 +200,3 @@ test("the Go renderer's table of typed block id spellings is the same table", as
   );
   expect(JSON.parse(await Bun.file(path).text())).toEqual([...DISPATCH_TYPED_BLOCK_ID_SPELLINGS]);
 });
-

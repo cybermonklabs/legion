@@ -403,7 +403,11 @@ describe("an id is read as the server reads attributes", () => {
   // and the last of two ids; the server refuses each such line in a write, after the gate.
   test.each([
     ["an empty id", 'id=""', [undefined]],
-    ["blockId, the tree's name for the id, which the markdown may not write", 'blockId="window"', [undefined]],
+    [
+      "blockId, the tree's name for the id, which the markdown may not write",
+      'blockId="window"',
+      [undefined],
+    ],
     ["an id written twice", '#window id="window"', ["window"]],
   ])("the engine reads %s as the server's question-block reader does", (_, attributes, read) => {
     expect(ids(askBlocks(`:::ask{${attributes}}\nWhich?\n:::`))).toEqual(read);

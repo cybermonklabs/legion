@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { directiveOpeningLine } from "../markdown";
 import { storedUpload } from "../dispatch-commands/stored-spelling";
+import { directiveOpeningLine } from "../markdown";
 
 test("the parser supplies each directive attribute's spelling and the gaps around it", () => {
   const line = '> :::ask{ #a  state="open" answer="R&amp;D a b" }';

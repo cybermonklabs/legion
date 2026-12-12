@@ -1,8 +1,8 @@
 import { PATH_KEEPS_BYTES, pathKeepsBytesOf } from "@legion/contracts";
 import {
+  type WrittenDirectiveAttribute as DirectiveAttribute,
   type DirectiveOpeningLine as HeadedOpener,
   directiveOpeningLine as headedOpener,
-  type WrittenDirectiveAttribute as DirectiveAttribute,
 } from "../markdown";
 
 /** The names of `attributes` as a map to each one's written text, or undefined when a name

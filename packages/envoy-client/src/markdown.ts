@@ -95,7 +95,12 @@ export function readMarkdown(markdown: string, frontMatter = true): MarkdownRead
   if (!frontMatter && /^---[ \t]*(?:\r?\n|\r|$)/.test(source)) source = `\n${source}`;
   // `parseSyntax` answers mdast's root, whose node types this package does not depend on; a
   // reader here walks it by the fields `MarkdownNode` names.
-  const root = documentEngine.parseSyntax(source, "space", "refuse", "none") as unknown as MarkdownNode;
+  const root = documentEngine.parseSyntax(
+    source,
+    "space",
+    "refuse",
+    "none"
+  ) as unknown as MarkdownNode;
   return { source, root };
 }
 
@@ -200,7 +205,11 @@ export function questionBlocks(markdown: string, frontMatter = true): QuestionBl
     const attributes = writtenAttributes(node);
     const { id } = attributes;
     const text = blockText(reading.source, node, prefixes, quotesAround.get(node) ?? 0);
-    return { id: id === undefined || id === "" ? undefined : id, attributes, text: goTrimSpace(text) };
+    return {
+      id: id === undefined || id === "" ? undefined : id,
+      attributes,
+      text: goTrimSpace(text),
+    };
   });
 }
 
@@ -245,7 +254,9 @@ function blockText(
   for (let start = from; ; ) {
     let end = start;
     while (end < to && !"\n\r".includes(source.charAt(end))) end++;
-    lines.push(start === from ? source.slice(start, end) : pastIndent(pastQuotes(start, end), indent));
+    lines.push(
+      start === from ? source.slice(start, end) : pastIndent(pastQuotes(start, end), indent)
+    );
     if (end >= to) break;
     start = end + (source.startsWith("\r\n", end) ? 2 : 1);
   }
@@ -317,7 +328,8 @@ export function directiveOpeningLine(line: string): DirectiveOpeningLine | undef
   if (reading.source !== line) return undefined;
   let found: DirectiveOpeningLine | undefined;
   walk(reading.root, (node) => {
-    if (found !== undefined || node.type !== "containerDirective" || node.name === undefined) return;
+    if (found !== undefined || node.type !== "containerDirective" || node.name === undefined)
+      return;
     const facts = node.data?.directiveAttributes;
     if (facts === undefined || facts.end !== line.length) return;
     const attributes: WrittenDirectiveAttribute[] = [];
