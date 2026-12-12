@@ -6,12 +6,13 @@ package native
 
 import "regexp"
 
-// The domain tags of the native digests (digest.go, gap.go).
+// The domain tags of the native digests (digest.go, gap.go, header.go).
 const (
 	PublicationDigestTag = "envoy-publication-digest-v1"
 	CopyIDTag            = "envoy-copy-id-v1"
 	GapDigestTag         = "envoy-gap-digest-v1"
 	GapRangeDigestTag    = "envoy-gap-range-digest-v1"
+	FanoutMarkerIDTag    = "envoy-fanout-marker-id-v1"
 )
 
 // PublicationIDKind is the kind byte of a publication id, which the publication digest hashes

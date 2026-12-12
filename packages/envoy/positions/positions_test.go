@@ -65,35 +65,112 @@ func nativeRecordOf(p native.NativePosition) map[string]any {
 	return record
 }
 
-// The position writes on a three-server cluster store each shared position vector's record under
-// the vector's key as its exact bytes, which native's codec decodes back to the vector's record,
-// every field, outcome, repeats, accounted_seq and accounted_at included: the legacy positions
-// under <sid>.legacy, and the native positions of a session's two contexts under two keys, each
-// <sid>.<ctx>. The move tool's writes of <sid>.legacy compare and set: a write and a delete at the
-// revision the key holds are taken, at a revision it has moved past are refused as
+// refusedPositionVector is a value of position.json both decoders refuse: a legacy or a native
+// position.
+type refusedPositionVector struct {
+	Kind  string `json:"kind"`
+	Name  string `json:"name"`
+	Value string `json:"value"`
+}
+
+// sharedVectors are the vectors of position.json: the legacy positions, the native ones and the
+// values both decoders refuse.
+type sharedVectors struct {
+	Legacy  []positionVector        `json:"legacy"`
+	Native  []positionVector        `json:"native"`
+	Refused []refusedPositionVector `json:"refused"`
+}
+
+// unsourcedHalf is the native position a refused vector's value names when that value differs
+// from a position the codec takes only in its source, one half of the no-source pair alone (an
+// empty source_stream_id with a source_seq above 0, or a stream identity with source_seq 0), read
+// with encoding/json rather than the codec, which refuses it; false for any other vector.
+func unsourcedHalf(t *testing.T, v refusedPositionVector) (native.NativePosition, bool) {
+	t.Helper()
+	var wire struct {
+		MailboxStreamID string                 `json:"mailbox_stream_id"`
+		MailboxSubject  string                 `json:"mailbox_subject"`
+		MailboxSeq      uint64                 `json:"mailbox_seq"`
+		RegistrationSeq uint64                 `json:"registration_seq"`
+		ReadSeq         uint64                 `json:"read_seq"`
+		SourceStreamID  string                 `json:"source_stream_id"`
+		SourceSeq       uint64                 `json:"source_seq"`
+		AccountedSeq    uint64                 `json:"accounted_seq"`
+		AccountedAt     string                 `json:"accounted_at"`
+		Outcome         native.PositionOutcome `json:"outcome"`
+		Repeats         uint64                 `json:"repeats"`
+	}
+	if v.Kind != "native" || json.Unmarshal([]byte(v.Value), &wire) != nil || (wire.SourceStreamID == "") == (wire.SourceSeq == 0) {
+		return native.NativePosition{}, false
+	}
+	position := native.NativePosition{
+		MailboxStreamID: wire.MailboxStreamID,
+		MailboxSubject:  wire.MailboxSubject,
+		MailboxSeq:      wire.MailboxSeq,
+		RegistrationSeq: wire.RegistrationSeq,
+		ReadSeq:         wire.ReadSeq,
+		SourceStreamID:  wire.SourceStreamID,
+		SourceSeq:       wire.SourceSeq,
+		AccountedSeq:    wire.AccountedSeq,
+		Outcome:         wire.Outcome,
+		Repeats:         wire.Repeats,
+	}
+	if wire.AccountedAt != "" {
+		at, err := time.Parse(time.RFC3339Nano, wire.AccountedAt)
+		require.NoError(t, err, v.Name)
+		position.AccountedAt = at
+	}
+	// The same position naming no source, or naming a source in full, is one the codec takes, so
+	// the source is all that refuses it.
+	for _, source := range []struct {
+		id  string
+		seq uint64
+	}{{"", 0}, {"n7Kd2pQwZr9xLmTa", 1203}} {
+		whole := position
+		whole.SourceStreamID, whole.SourceSeq = source.id, source.seq
+		_, err := native.EncodeNativePosition(whole)
+		require.NoError(t, err, "%s with the source %q at %d", v.Name, source.id, source.seq)
+	}
+	return position, true
+}
+
+// positionVectors are the shared position vectors, at least the two legacy ones and the four
+// native ones the tests rely on.
+func positionVectors(t *testing.T) sharedVectors {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "contracts", "fixtures", "envoy-native", "position.json"))
+	require.NoError(t, err)
+	var vectors sharedVectors
+	require.NoError(t, json.Unmarshal(raw, &vectors))
+	require.GreaterOrEqual(t, len(vectors.Legacy), 2, "the shared legacy positions")
+	require.GreaterOrEqual(t, len(vectors.Native), 4, "the shared native positions")
+	return vectors
+}
+
+// The position writes, each a conditional publish to its key's subject on the admin's connection,
+// on a three-server cluster store each shared position vector's record under the vector's key as
+// its exact bytes, each at the revision the key holds (0 for a key whose subject holds nothing),
+// which native's codec decodes back to the vector's record, every field, outcome, repeats,
+// accounted_seq and accounted_at included: the legacy positions under <sid>.legacy, and the native
+// positions of a session's two contexts under two keys, each <sid>.<ctx>. The position a context's
+// first registration writes, outcome registered and no source yet, is its key's first write, at
+// revision 0; the position a later registration writes, outcome registered with the source the
+// context had handled, follows an earlier position under its key, at the revision that write
+// answered. A native position whose source names one half of the no-source pair alone (an empty
+// source_stream_id with a source_seq above 0, or a stream identity with source_seq 0) is refused
+// before it is sent. The move tool's writes of <sid>.legacy compare and set: a write and a delete
+// at the revision the key holds are taken, at a revision it has moved past are refused as
 // jetstream.ErrKeyRevisionMismatch with the key unchanged, a write at revision 0 creates a key
 // whose subject holds nothing and is refused once it holds one, and a delete at revision 0 is
 // refused before it is sent. Each read is the stream leader's, so it follows the writes at once.
 func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "contracts", "fixtures", "envoy-native", "position.json"))
-	require.NoError(t, err)
-	var vectors struct {
-		Legacy []positionVector `json:"legacy"`
-		Native []positionVector `json:"native"`
-	}
-	require.NoError(t, json.Unmarshal(raw, &vectors))
-	require.GreaterOrEqual(t, len(vectors.Legacy), 2, "the shared legacy positions")
-	require.GreaterOrEqual(t, len(vectors.Native), 4, "the shared native positions")
+	vectors := positionVectors(t)
 
 	cluster := testnats.StartCluster(t, 3)
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
 	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: native.PositionsBucket, Replicas: 3})
-	js, err := jetstream.New(conn, testnats.RequestTimeout(t))
-	require.NoError(t, err)
 	ctx := testnats.Context(t)
-	kv, err := js.KeyValue(ctx, native.PositionsBucket)
-	require.NoError(t, err)
 	legacyJS, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	// last is key's last message, read by a stream message get, which the stream's leader alone
@@ -114,12 +191,15 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 		return string(message.Data)
 	}
 
+	// revisions is the revision each key holds after this test's writes, 0 before its first.
+	revisions := map[string]uint64{}
 	for _, v := range vectors.Legacy {
 		t.Run(v.Name, func(t *testing.T) {
 			position, err := native.DecodeLegacyPosition([]byte(v.Value))
 			require.NoError(t, err)
-			revision, err := positions.WriteLegacy(ctx, kv, v.SID, position)
+			revision, err := positions.UpdateLegacy(ctx, conn, v.SID, position, revisions[v.Key])
 			require.NoError(t, err)
+			revisions[v.Key] = revision
 			value := stored(t, v.Key, revision)
 			require.Equal(t, v.Value, value)
 			read, err := native.DecodeLegacyPosition([]byte(value))
@@ -128,12 +208,24 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 		})
 	}
 	contexts := map[string]map[string]bool{}
+	firstRegistrations, laterRegistrations := 0, 0
 	for _, v := range vectors.Native {
 		t.Run(v.Name, func(t *testing.T) {
 			position, err := native.DecodeNativePosition([]byte(v.Value))
 			require.NoError(t, err)
-			revision, err := positions.WriteNative(ctx, kv, position)
+			switch {
+			case position.Outcome == native.OutcomeRegistered && position.SourceStreamID == "":
+				// A context's first registration writes its position first, naming no source yet.
+				require.Zero(t, revisions[v.Key], "a write before the registration-time position under %s", v.Key)
+				firstRegistrations++
+			case position.Outcome == native.OutcomeRegistered:
+				// A later registration writes over the position of the copies the context handled.
+				require.NotZero(t, revisions[v.Key], "no earlier position under %s before the later registration's", v.Key)
+				laterRegistrations++
+			}
+			revision, err := positions.UpdateNative(ctx, conn, position, revisions[v.Key])
 			require.NoError(t, err)
+			revisions[v.Key] = revision
 			value := stored(t, v.Key, revision)
 			require.Equal(t, v.Value, value)
 			read, err := native.DecodeNativePosition([]byte(value))
@@ -145,37 +237,56 @@ func TestPositionWritesMatchTheSharedVectors(t *testing.T) {
 			contexts[v.SID][v.Key] = true
 		})
 	}
+	require.NotZero(t, firstRegistrations, "the native vectors hold a registration-time position, written at revision 0")
+	require.NotZero(t, laterRegistrations, "the native vectors hold a later registration's position, written over an earlier one")
 	session := vectors.Native[0].SID
 	require.Len(t, contexts[session], 2, "the native vectors hold two contexts of session %s", session)
 	for key := range contexts[session] {
 		last(t, key)
 	}
 
+	t.Run("a native position naming one half of the no-source pair alone is refused before it is sent", func(t *testing.T) {
+		halves := 0
+		for _, v := range vectors.Refused {
+			position, ok := unsourcedHalf(t, v)
+			if !ok {
+				continue
+			}
+			halves++
+			// No connection: a write that sent anything would fail as an *Outage, never the
+			// *Refused of a position the codec refuses.
+			_, err := positions.UpdateNative(ctx, nil, position, 0)
+			var refused *positions.Refused
+			require.ErrorAs(t, err, &refused, v.Name)
+		}
+		require.Equal(t, 2, halves, "the shared refusals of each half of the no-source pair alone")
+	})
+
 	t.Run("the move tool's legacy writes compare and set", func(t *testing.T) {
 		from, to := vectors.Legacy[0], vectors.Legacy[1]
 		position, err := native.DecodeLegacyPosition([]byte(to.Value))
 		require.NoError(t, err)
 		current := last(t, from.Key).Sequence
-		moved, err := positions.UpdateLegacy(ctx, kv, from.SID, position, current)
+		moved, err := positions.UpdateLegacy(ctx, conn, from.SID, position, current)
 		require.NoError(t, err)
 		require.Equal(t, to.Value, stored(t, from.Key, moved))
 
-		_, err = positions.UpdateLegacy(ctx, kv, from.SID, position, current)
+		_, err = positions.UpdateLegacy(ctx, conn, from.SID, position, current)
 		require.ErrorIs(t, err, jetstream.ErrKeyRevisionMismatch, "a write at a revision the key moved past")
-		require.ErrorIs(t, positions.DeleteLegacy(ctx, kv, from.SID, current), jetstream.ErrKeyRevisionMismatch,
+		require.ErrorIs(t, positions.DeleteLegacy(ctx, conn, from.SID, current), jetstream.ErrKeyRevisionMismatch,
 			"a delete at a revision the key moved past")
 		require.Equal(t, to.Value, stored(t, from.Key, moved), "the refused writes changed the key")
 
-		require.Error(t, positions.DeleteLegacy(ctx, kv, from.SID, 0), "a delete at revision 0, which DeleteLegacy refuses")
+		require.Error(t, positions.DeleteLegacy(ctx, conn, from.SID, 0), "a delete at revision 0, which DeleteLegacy refuses")
 		require.Equal(t, to.Value, stored(t, from.Key, moved), "a delete at revision 0 changed the key")
 
-		require.NoError(t, positions.DeleteLegacy(ctx, kv, from.SID, moved))
+		require.NoError(t, positions.DeleteLegacy(ctx, conn, from.SID, moved))
 		require.Equal(t, "DEL", last(t, from.Key).Header.Get("KV-Operation"), "the delete left the key's value last")
 
-		created, err := positions.UpdateLegacy(ctx, kv, "ses_new", position, 0)
+		created, err := positions.UpdateLegacy(ctx, conn, "ses_new", position, 0)
 		require.NoError(t, err, "a write at revision 0 of a key whose subject holds nothing")
 		require.Equal(t, to.Value, stored(t, "ses_new."+native.LegacyPositionToken, created))
-		_, err = positions.UpdateLegacy(ctx, kv, "ses_new", position, 0)
+		_, err = positions.UpdateLegacy(ctx, conn, "ses_new", position, 0)
 		require.ErrorIs(t, err, jetstream.ErrKeyRevisionMismatch, "a write at revision 0 of a key that holds one")
 	})
 }

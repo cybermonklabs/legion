@@ -206,11 +206,11 @@ export const CATCHUP_REQUEST_MAX_BYTES = 2061720;
 
 /**
  * The largest encoded queued request, the record of ENVOY_CATCHUP_REQUESTS, measured by the same
- * test: a merged-view catch-up request of a session id at its bound, a reply subject of
- * SUBJECT_MAX_BYTES, every byte of both one JSON writes as two, and a receipt time with nine
- * fractional digits.
+ * test: a merged-view catch-up request of a session id at its bound, whose alphabet JSON writes as
+ * it is, a reply subject of SUBJECT_MAX_BYTES, every byte of it one JSON writes as two, and a
+ * receipt time with nine fractional digits.
  */
-export const CATCHUP_QUEUED_REQUEST_MAX_BYTES = 8921;
+export const CATCHUP_QUEUED_REQUEST_MAX_BYTES = 8668;
 
 /** The response threshold of the session export: the program's setting R, never a fixed number. */
 export const CATCHUP_RESPONSE_THRESHOLD_SETTING = "ENVOY_CATCHUP_RESPONSE_THRESHOLD" as const;

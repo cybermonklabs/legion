@@ -4,19 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
-	"strings"
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Outage is a failure of an operation that asking again can clear: NATS down or the connection
 // closed, a request no answer reached within its context, a stream or consumer with no leader or
-// offline, and a publish no stream answered while a read of the bucket's stream does not show the
-// bucket gone.
+// offline, a publish of Write no stream answered, and a delete of StopIf no stream answered while
+// a read of the bucket's stream does not show the bucket gone.
 type Outage struct {
 	// Op is the operation and the step of it that failed.
 	Op  string
@@ -29,8 +28,9 @@ func (e *Outage) Unwrap() error { return e.Err }
 
 // Refused is a failure of an operation that asking again cannot clear: a request the connection's
 // grant does not cover, which the server drops and reports to the connection as a permissions
-// violation; a request the server answers with a refusal, the bucket missing among them; and a
-// request this package refuses before sending it, such as a record the codec refuses.
+// violation; a request the server answers with a refusal, the bucket missing among them where a
+// read or a stream info shows it; and a request this package refuses before sending it, such as a
+// record the codec refuses.
 type Refused struct {
 	// Op is the operation and the step of it that failed.
 	Op  string
@@ -41,44 +41,24 @@ func (e *Refused) Error() string { return "presence: " + e.Op + ": refused: " + 
 
 func (e *Refused) Unwrap() error { return e.Err }
 
-// unavailable are the JetStream error codes of a server that cannot answer the request now and can
-// later (nats-server v2.15.1 server/jetstream_errors_generated.go): incomplete results (10004), the
-// system temporarily unavailable (10008), a cluster member that cannot handle the request (10009),
-// insufficient resources (10023), a store that failed (10077), a stream or consumer offline (10118,
-// 10119, 10194, 10195), and an expected last sequence per subject not ready yet (10163). Every
-// other code is the server's refusal of the request.
-var unavailable = []uint16{10004, 10008, 10009, 10023, 10077, 10118, 10119, 10163, 10194, 10195}
-
 // grantRefusal is the permissions violation the server sent conn since before, the asynchronous
 // error conn held when the operation began, when it names a subject of the presence bucket: the
 // server's answer to a request the grant does not cover, which it drops unanswered, so the request
 // itself ends only as its context does. It is nil when conn is nil or holds no such violation.
 func grantRefusal(conn *nats.Conn, before error) error {
-	if conn == nil {
-		return nil
-	}
-	// errors.Is compares two errors only where their type is comparable, which == does not check.
-	last := conn.LastError()
-	if last == nil || errors.Is(last, before) || !errors.Is(last, nats.ErrPermissionViolation) {
-		return nil
-	}
-	text := last.Error()
-	if !strings.Contains(text, "KV_"+native.PresenceBucket) && !strings.Contains(text, "$KV."+native.PresenceBucket+".") {
-		return nil
-	}
-	return last
+	return kvpublish.GrantRefusal(conn, before, "KV_"+native.PresenceBucket, "$KV."+native.PresenceBucket+".")
 }
 
 // serverRefused reports whether err is a JetStream API error, of nats.go's jetstream package or of
-// its legacy JetStream context, whose code is not one of unavailable.
+// its legacy JetStream context, whose code is not kvpublish.Unavailable.
 func serverRefused(err error) bool {
 	var apiErr *jetstream.APIError
 	if errors.As(err, &apiErr) {
-		return !slices.Contains(unavailable, uint16(apiErr.ErrorCode))
+		return !kvpublish.Unavailable(uint16(apiErr.ErrorCode))
 	}
 	var legacy *nats.APIError
 	if errors.As(err, &legacy) {
-		return !slices.Contains(unavailable, uint16(legacy.ErrorCode))
+		return !kvpublish.Unavailable(uint16(legacy.ErrorCode))
 	}
 	return false
 }
@@ -102,10 +82,19 @@ func failure(op string, err error, conn *nats.Conn, before error) error {
 	return &Outage{Op: op, Err: err}
 }
 
-// publishFailure is failure for a publish to a key of the presence bucket. A publish no stream
-// answered is a refusal when readStream, a read of the bucket's stream, shows the bucket gone,
-// since no stream then captures the key, and an outage otherwise: a stream electing a leader
-// answers no publish either.
+// writeFailure is err, the failure of op's publish through kvpublish, as the *Outage or *Refused
+// its class is (kvpublish.IsOutage).
+func writeFailure(op string, err error) error {
+	if kvpublish.IsOutage(err) {
+		return &Outage{Op: op, Err: err}
+	}
+	return &Refused{Op: op, Err: err}
+}
+
+// publishFailure is failure for StopIf's delete, a publish to a key of the presence bucket through
+// the caller's JetStream client. A publish no stream answered is a refusal when readStream, a read
+// of the bucket's stream, shows the bucket gone, since no stream then captures the key, and an
+// outage otherwise: a stream electing a leader answers no publish either.
 func publishFailure(ctx context.Context, op string, err error, conn *nats.Conn, before error, readStream func(context.Context) error) error {
 	if errors.Is(err, jetstream.ErrNoStreamResponse) && grantRefusal(conn, before) == nil {
 		if streamErr := readStream(ctx); errors.Is(streamErr, jetstream.ErrStreamNotFound) {

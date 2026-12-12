@@ -11,6 +11,7 @@
 //
 // Each operation answers a failure as *Outage, which asking again can clear, or as *Refused, which
 // asking again cannot. The package creates no bucket: the provisioning table owns the bucket and
-// its settings. Write takes the bucket's handle the caller opened, and ReadSession and StopIf the
-// caller's JetStream client.
+// its settings. Write takes a NATS connection and publishes to its key's subject alone
+// (internal/kvpublish), so a native session's account, which has no JetStream, can write its own
+// presence; ReadSession and StopIf take the caller's JetStream client.
 package presence

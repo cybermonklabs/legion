@@ -82,10 +82,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 15
       INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ github.sha }}
-      BAZEL_UNIT: intake-images/amd64
-      BAZEL_TARGETS: >-
-        //packages/envoy:intake_receiver_image
-        //.github/ci/jobs:intake-images_steps
+      CONFIGURED_GROUP: intake-images/amd64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,7 +101,6 @@ jobs:
           job: intake-images
           changes: ${{ inputs.ci-ok-changes }}
           unit: amd64
-          flags: --test_env=INTAKE_RECEIVER_IMAGE
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -120,10 +116,7 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 15
       INTAKE_RECEIVER_IMAGE: legion-intake-receiver:${{ github.sha }}
-      BAZEL_UNIT: intake-images/arm64
-      BAZEL_TARGETS: >-
-        //packages/envoy:intake_receiver_image
-        //.github/ci/jobs:intake-images_steps
+      CONFIGURED_GROUP: intake-images/arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -142,7 +135,6 @@ jobs:
           job: intake-images
           changes: ${{ inputs.ci-ok-changes }}
           unit: arm64
-          flags: --test_env=INTAKE_RECEIVER_IMAGE
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

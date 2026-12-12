@@ -5,25 +5,32 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/internal/kvpublish"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Write is the one write of a client instance's presence: record, which must be session sid's,
-// encoded by native.EncodePresence and put under its key (native.PresenceKey) in kv, the
-// envoy_presence bucket the caller opened. It returns the revision the bucket stored it at. A
-// record the codec refuses, or one of another session, is refused before anything is sent.
+// encoded by native.EncodePresence and published to its key's subject,
+// $KV.envoy_presence.<key> (native.PresenceKeySubject), on conn as a request under ctx
+// (kvpublish.Put). It returns the revision the bucket's stream stored it at, the sequence its
+// publish acknowledgement names. A record the codec refuses, or one of another session, is
+// refused before anything is sent.
 //
-// Write takes the bucket's handle alone, which gives no reach to the connection's asynchronous
-// errors. The server drops a put the connection's grant does not cover and tells only the
-// connection, so Write answers such a put as an *Outage once ctx ends, never as *Refused.
-func Write(ctx context.Context, kv jetstream.KeyValue, sid string, record native.Presence) (uint64, error) {
+// Write opens no bucket handle and sends no $JS.API subject, so it runs on a connection of an
+// account without JetStream that imports the bucket's key subjects as a service, a native
+// session's, as it runs on one of the account that holds the bucket. A put conn's grant does not
+// cover draws no reply: the server drops it and tells conn alone, by a permissions violation, so
+// Write ends as ctx does and answers *Refused naming that violation. A put no stream answered, or
+// no answer before ctx ended with no such violation, is an *Outage.
+func Write(ctx context.Context, conn *nats.Conn, sid string, record native.Presence) (uint64, error) {
 	op := "write the presence of " + sid
 	if record.SessionID != sid {
 		return 0, &Refused{Op: op, Err: fmt.Errorf("the record is the presence of session %q", record.SessionID)}
 	}
-	key, err := record.Key()
+	subject, err := native.PresenceKeySubject(record.SessionID, record.ClientInstanceID)
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
@@ -31,12 +38,9 @@ func Write(ctx context.Context, kv jetstream.KeyValue, sid string, record native
 	if err != nil {
 		return 0, &Refused{Op: op, Err: err}
 	}
-	revision, err := kv.Put(ctx, key, value)
+	revision, err := kvpublish.Put(ctx, conn, subject, value)
 	if err != nil {
-		return 0, publishFailure(ctx, op, err, nil, nil, func(ctx context.Context) error {
-			_, err := kv.Status(ctx)
-			return err
-		})
+		return 0, writeFailure(op, err)
 	}
 	return revision, nil
 }

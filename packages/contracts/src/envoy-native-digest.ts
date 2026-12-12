@@ -3,10 +3,10 @@ import { sha256Hex } from "./sha256";
 
 /**
  * The digests of Envoy's native delivery: the publication digest every mailbox copy carries, the
- * copy id fan-out stores a copy under, and the gap digest that names a role gap, in its scalar form
- * and in the range form of a retention descriptor. The Go twins are in
- * packages/envoy/listenerwire/native (digest.go and gap.go), and fixtures/envoy-native/digest.json
- * and fixtures/envoy-native/frames.json are the vectors both run.
+ * copy id fan-out stores a copy under, the id of a marker fan-out writes, and the gap digest that
+ * names a role gap, in its scalar form and in the range form of a retention descriptor. The Go
+ * twins are in packages/envoy/listenerwire/native (digest.go, gap.go and header.go), and
+ * fixtures/envoy-native/digest.json and fixtures/envoy-native/frames.json are the vectors both run.
  *
  * Every digest is SHA-256 over one byte string, written as 64 lowercase hexadecimal characters.
  * The string starts with the digest's domain tag, then holds each input in order: a text input as
@@ -24,6 +24,8 @@ export const COPY_ID_TAG = "envoy-copy-id-v1";
 export const GAP_DIGEST_TAG = "envoy-gap-digest-v1";
 /** The domain tag of `gapRangeDigest`, the range form of a retention descriptor. */
 export const GAP_RANGE_DIGEST_TAG = "envoy-gap-range-digest-v1";
+/** The domain tag of a fan-out marker's id (`fanoutMarkerId` in envoy-native-frames.ts). */
+export const FANOUT_MARKER_ID_TAG = "envoy-fanout-marker-id-v1";
 
 /** The copy header that carries a copy's publication digest as 64 lowercase hexadecimal
  *  characters. */
@@ -166,6 +168,24 @@ function digestBytes(digest: string): Uint8Array {
 export function copyId(digest: string, mailboxSubject: string): string {
   return domainDigest(COPY_ID_TAG, [
     { raw: digestBytes(decodePublicationDigestHeader(digest)) },
+    { text: mailboxSubject },
+  ]);
+}
+
+/**
+ * SHA-256 over `FANOUT_MARKER_ID_TAG`, a fan-out marker's kind, the inputs of its kind in order (a
+ * text as a text input, a bigint as a sequence) and its mailbox subject. It checks nothing of the
+ * marker: `fanoutMarkerId` (envoy-native-frames.ts) refuses a marker its kind does not take, and
+ * hands this only the inputs its kind reads.
+ */
+export function fanoutMarkerDigest(
+  kind: string,
+  kindInputs: readonly (string | bigint)[],
+  mailboxSubject: string
+): string {
+  return domainDigest(FANOUT_MARKER_ID_TAG, [
+    { text: kind },
+    ...kindInputs.map((input) => (typeof input === "bigint" ? { seq: input } : { text: input })),
     { text: mailboxSubject },
   ]);
 }
