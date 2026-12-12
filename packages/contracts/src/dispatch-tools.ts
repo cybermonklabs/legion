@@ -1189,8 +1189,9 @@ export const PROJECT_KEY_RULE =
 export const DISPATCH_PLANS_DEFAULT_COUNT = 20;
 
 /** The refusal of a `project` argument that is not a project key, for the tools that hold their
- *  key to the rule before it is sent: `dispatch_related`, `dispatch_delivery_rank` and
- *  `dispatch_plans`, which send it in the request path, and `dispatch_search` past an empty one.
+ *  key to the rule before it is sent: `dispatch_related`, `dispatch_delivery_rank`,
+ *  `dispatch_plans` and `dispatch_config`, which send it in the request path, and
+ *  `dispatch_search` past an empty one.
  *  A missing project is each schema's own refusal. */
 const projectKeyValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {
