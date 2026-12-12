@@ -20,6 +20,7 @@ import remarkParse from "remark-parse";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 import remarkStringify from "remark-stringify";
 import { unified } from "unified";
+import { autolinkHandlers } from "./autolink-address.js";
 import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
@@ -292,6 +293,8 @@ export async function createHeadlessProof(
         // change its paragraph is read off this engine's own syntax tree, without the typed-block
         // step (./hard-break-before-html.ts).
         ...hardBreakHandlers((source) => syntaxOf(processorOf("space", "refuse", false), source)),
+        // An autolink's address is written without escapes (./autolink-address.ts).
+        ...autolinkHandlers,
         // Text and the delimiter-run marks, as the live editor writes them: a character beside a
         // run that would keep it from opening or closing is a character reference, and a line
         // ending beside it is as it is (./inline-attention.ts).

@@ -318,12 +318,18 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib-headless.ts`'s `createHeadlessProof` takes `schema`, a schema to read into and write from in place of the one it builds, `typedBlocks: 'live'`, the parse list's `'live'` typed-block step (21), and `blockId: null`, which mints no block id.
     Its `parseMarkdown` takes the soft-break policy `'inline'` too (38), one processor per set of policies (`buildProcessor`, `processorOf`, keyed by `ReadPolicy`) serves it and the new `parseSyntax`, which answers the syntax tree once every remark plugin of the parse has run (`SyntaxTree`, `syntaxOf`), and it hands `hardBreakHandlers` the syntax read of the same processor list without the typed-block step (74), so a strict refusal that decides no paragraph's end cannot stop a write.
     `src/lib.ts` builds one such engine on its own schema (`schemaCtx`) once Milkdown's parser and serializer are ready, with its `blockSchema`, `typedBlocks: 'live'` and `blockId: null`, with a comment saying why; it sets `parserCtx` to its `parseMarkdown` with soft breaks `'inline'`, under the creation gate (27), and `serializerCtx` to its `serializeMarkdown`, and its `setMarkdown` parses through it with soft breaks `'space'`.
-    In their place `src/lib.ts` drops its own reader and writer: the fork's `remarkStringifyOptionsCtx` handlers and `setMarkdown` processor, `milkdownRemarkPlugins`, `withoutEmptyTextsPlugin`, `wholeCharacterReferencesPlugin`, the `remarkStringifyOptionsCtx` handlers and join of kinds 68, 74, 80 and 83, `installSelfHealingParser`, and the imports of each; `PRESET_REMARK_PLUGINS`' comment says that no read or write of the editor passes through the presets' remark plugins.
+    In their place `src/lib.ts` drops its own reader and writer: the fork's `remarkStringifyOptionsCtx` handlers and `setMarkdown` processor, `milkdownRemarkPlugins`, `withoutEmptyTextsPlugin`, `wholeCharacterReferencesPlugin`, the `remarkStringifyOptionsCtx` handlers and join of kinds 68, 74, 80, 83 and 87, `installSelfHealingParser`, and the imports of each; `PRESET_REMARK_PLUGINS`' comment says that no read or write of the editor passes through the presets' remark plugins.
 
-85. The JSON engine host's tracing seams.
+86. The JSON engine host's tracing seams.
     `src/lib-headless.ts` accepts `blockId: null`, which skips `withBlockIds`, so a parsed block keeps only the id its Markdown names.
     It takes `wrapSpec`, composed after `withCountedRunner` on the specs `createProofSchema` builds, and `wrapHandlers`, applied to its Markdown writer's handler map.
     The wrappers of legion's own `src/engine-host.ts` record which mdast node each parsed block came from and where each written block's output stands, without changing the parser, serializer or bytes they write.
+
+87. An autolink's address, through legion's own `./autolink-address`.
+    `src/lib-headless.ts` imports `autolinkHandlers` from `./autolink-address` and spreads it in `serializeProcessor`'s remark-stringify `handlers` right after `hardBreakHandlers` (74), as its `link` handler, with a comment naming the module; the live editor writes through that writer (85).
+    A link that mdast-util-to-markdown's own handler writes as an autolink is written `<`, its address and `>`, with no backslash escape, since the reader reads none inside `<…>`.
+    In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped.
+    Upstream's handler writes every link and decides which are autolinks; the writer's own `text` handler writes the text of every other link.
 
 ## The two micromark copies
 
