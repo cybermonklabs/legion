@@ -582,33 +582,40 @@ func TestAHandoffCompletionsResultNamesTheStartItQueued(t *testing.T) {
 				seedReviveTree(t, pool, phase.Implementing)
 				seedIssuesArchitect(t, pool, key, "failed", "")
 			}
-			seedIssue(t, pool, reviveIssue(key, tc.at, PhaseStatus(tc.at)))
+			if tc.held || tc.busy {
+				stepRoot(t, pool, tc.at)
+			} else {
+				seedAt(t, pool, reviveIssue(key, tc.at, PhaseStatus(tc.at)), tc.at)
+			}
 			pr := record.PullRequest{Issue: key, Repo: "sjawhar/legion", Number: 42, State: record.PullRequestOpen, HeadSHA: headOne}
 			if tc.merged {
 				pr.State, pr.MergeSHA = record.PullRequestMerged, "merged"
 			}
 			seedPR(t, pool, pr)
-			task := ""
 			if tc.held {
-				seedIssue(t, pool, reviveIssue(reviveChild, phase.Implementing, "in_progress"))
+				seedAt(t, pool, reviveIssue(reviveChild, phase.Implementing, "in_progress"), phase.Implementing)
 				seedKeyed(t, pool, key, 1,
 					keyedTask{id: "a", steps: []string{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)})
-				task = "a"
+				seedRunAt(t, pool, key, 1, stepPlace(2).StepPlace("a"), wakeTokenOf(t, key, tc.role),
+					record.RunEntry{Entry: 1}, stepClock, true)
 			}
 			if tc.busy {
 				seedKeyed(t, pool, key, 1,
 					keyedTask{id: "x", steps: []string{"implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
 					keyedTask{id: "y", steps: []string{"planner", "implementer:k"}, state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
-				task = "y"
+				seedRunAt(t, pool, key, 1, stepPlace(1).StepPlace("y"), wakeTokenOf(t, key, tc.role),
+					record.RunEntry{Entry: 1}, stepClock, true)
 			}
 			row := record.PhaseRow{Issue: key, Role: tc.role}
 			if tc.child {
 				row.Decision = &record.ReviewDecision{State: "approved", Head: headOne}
 			}
 			seedPhase(t, pool, row)
+			run := claimRunOf(t, pool, key, 1, wakeTokenOf(t, key, tc.role))
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			got := applyFacts(t, pool, engine)("completed", intake.HandoffComplete{
-				Generation: 1, Issue: key, Task: task, Role: tc.role, Commit: headOne, Verdict: "pass", HandoffRecord: "handoff", HandoffVersion: 1,
+				Generation: run.Ref.Generation(), Issue: key, Task: run.Ref.Task().String(), Role: tc.role, Claim: run.Claim, Entry: run.Entry.Entry,
+				Commit: headOne, Verdict: "pass", HandoffRecord: "handoff", HandoffVersion: 1,
 			})
 			if got.Refusal != nil {
 				t.Fatalf("completion refused: %+v", got.Refusal)
