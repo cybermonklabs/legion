@@ -46,3 +46,13 @@
 -- INVALID index of the same name, which `if not exists` skips and the planner never uses, so the
 -- operator checks pg_index.indisvalid for the index and drops an invalid one before the deploy.
 create index if not exists oauth_refresh_tokens_redeemable on oauth_refresh_tokens (request_id, coalesce(grace_until, 'infinity'::timestamptz));
+--
+-- CREATE INDEX gathers no statistics of the indexed expression; only ANALYZE does, and until it
+-- has, the planner prices the range at a third of a family's rows as it does for a partial index.
+-- Measured on the seeded table above: right after the create index, the generic plan read each
+-- family through oauth_refresh_tokens_request, and after an ANALYZE it read this index. So the
+-- migration analyzes the table itself rather than leaving the sweep on the old index until an
+-- autovacuum next analyzes it. ANALYZE takes no lock that holds off writes, but it runs in the
+-- migration's transaction after the create index, whose SHARE lock does, so writes also wait out
+-- the sampling of the table.
+analyze oauth_refresh_tokens;
