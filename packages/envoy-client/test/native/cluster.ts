@@ -1,0 +1,917 @@
+import {
+  accessSync,
+  constants,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+import {
+  AGENT_TOPIC_PREFIX,
+  agentStreamControlSubject,
+  agentStreamFramesSubject,
+  CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS,
+  CATCHUP_SESSION_EXPORTS,
+  ENVOY_CATCHUP_PREFIX,
+  ENVOY_MAILBOX_FENCE_PREFIX,
+  ENVOY_MAILBOXES_STREAM,
+  ENVOY_POSITIONS_BUCKET,
+  ENVOY_PRESENCE_BUCKET,
+  ENVOY_ROLE_MAILBOX_PREFIX,
+  ENVOY_SESSION_LIVE_PREFIX,
+  ENVOY_SESSION_MAILBOX_PREFIX,
+  envoyNativePositionKey,
+  type NativeHeaders,
+  ROLE_TOPIC_PREFIX,
+  sessionLiveSubject,
+  sessionReplyPrefix,
+} from "@legion/contracts";
+import { holdRefusedPort, type RefusedPort } from "@legion/test-fixtures/refused-port";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { timeLeft } from "@legion/test-fixtures/wait";
+import {
+  type JetStreamManager,
+  jetstream,
+  jetstreamManager,
+  type StreamConfig,
+} from "@nats-io/jetstream";
+import { Kvm } from "@nats-io/kv";
+import {
+  type ConnectionOptions,
+  headers,
+  type MsgHdrs,
+  type NatsConnection,
+} from "@nats-io/nats-core";
+import { connect } from "@nats-io/transport-node";
+import type { Subprocess } from "bun";
+import { randomId128 } from "../../src/native/ids";
+import {
+  connectedClients,
+  docker,
+  NATS_AUTH_TIMEOUT_SECONDS,
+  NATS_REMOVAL_MS,
+} from "../nats-server";
+
+/**
+ * The real NATS cluster the native library's tests run on: three nats-server 2.15.3 servers in
+ * one cluster, in the two-account layout of Envoy's native delivery (the parent design's "Accounts
+ * and what a client accepts"). The store account has JetStream and holds ENVOY_MAILBOXES,
+ * ENVOY_NOTIFICATIONS and the position and presence buckets, and the users of the stand-ins and
+ * the test harness. The session account has JetStream disabled and holds one user for each
+ * session context a test file declares, whose grant keeps it on its own subjects. Every request,
+ * send and KV put of a session crosses into the store account through a same-name wildcard
+ * service import, and its live frames through the stream import of `envoy.live.session.>`.
+ *
+ * A test file makes one cluster, at the scope that uses it, starts it in a `beforeAll` bounded by
+ * NATS_START_HOOK_MS and stops it in an `afterAll` bounded by NATS_STOP_HOOK_MS (both from
+ * `test/nats-server.ts`), and closes every connection it opened before the stop.
+ *
+ * Two ways to run it:
+ * - Under Docker (CI's envoy-client job, which sets LEGION_E2E=1 and pulls the image first): one
+ *   container whose shell starts the three servers on fixed ports inside it, each client and
+ *   monitor port published on 127.0.0.1 on a port Docker takes from the kernel.
+ * - Natively, when LEGION_NATS_SERVER_BIN names a nats-server executable (an issue pod has one and
+ *   no Docker): three processes under the test's temporary directory, each on ports it takes from
+ *   the kernel and reports in its ports file, each ended by its own pid.
+ */
+
+const { LEGION_E2E, LEGION_NATS_SERVER_BIN } = process.env;
+
+/** The nats-server the cluster runs natively, when the environment names one. */
+const SERVER_BIN =
+  LEGION_NATS_SERVER_BIN === undefined || LEGION_NATS_SERVER_BIN === ""
+    ? undefined
+    : LEGION_NATS_SERVER_BIN;
+
+/**
+ * Whether the native cluster's tests run: LEGION_E2E=1, as the package's other NATS rows are
+ * gated, which runs the cluster under Docker, or LEGION_NATS_SERVER_BIN alone, which runs it from
+ * that binary. A test file hands it to its `describe.skipIf`.
+ */
+export const nativeClusterEnabled = LEGION_E2E === "1" || SERVER_BIN !== undefined;
+
+/**
+ * The image the cluster runs under Docker: ghcr.io/cybermonklabs/legion/ci's copy of
+ * nats:2.15.3-alpine (.github/ci-images.yaml, tag nats-2.15.3-alpine-558394a2). The nats:2.10
+ * copy `test/nats-server.ts` runs predates a per-message `Nats-TTL`, which every session copy
+ * carries. The envoy-client job pulls it before its tests.
+ */
+const NATIVE_CLUSTER_IMAGE =
+  "ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a";
+
+/** The cluster's servers. */
+export const CLUSTER_SERVERS = 3;
+const SERVER_INDEXES = [0, 1, 2] as const;
+
+/** The cluster's name, which every server's cluster block names. */
+const CLUSTER_NAME = "envoy-native";
+
+/** The store account: JetStream, every stream and bucket, and the trusted services. */
+export const STORE_ACCOUNT = "STORE";
+/** The session account: JetStream disabled, one user for each declared session context. */
+export const SESSION_ACCOUNT = "SESSION";
+
+/**
+ * The store account's users: the test harness, which stores copies and reads streams, and one for
+ * each stand-in. Each may publish and subscribe anything in the store account; the boundary these
+ * tests prove is the session account's.
+ */
+export const STORE_USERS = ["harness", "catchup", "roles"] as const;
+export type StoreUser = (typeof STORE_USERS)[number];
+
+/** The role service's subjects, `envoy.roles.v1.<verb>.<kind>.<caller>`. The contracts name each
+ *  in prose (`src/envoy-native-roles.ts`) and declare no constant for the prefix. */
+export const ROLE_SERVICE_PREFIX = "envoy.roles.v1." as const;
+
+/** Envoy's notification stream (`bus.Stream`, packages/envoy/internal/bus/stream.go), which here
+ *  captures the send subjects of the cluster's sessions alone. */
+export const NOTIFICATIONS_STREAM = "ENVOY_NOTIFICATIONS";
+
+/** The metadata key a stream's identity is kept under (`consumernames.StreamIdentityMetadataKey`,
+ *  which `bus.StreamIDMetadataKey` names); the contracts declare none. */
+export const STREAM_ID_METADATA_KEY = "envoy_stream_id";
+
+/** The send subjects a session publishes when a cluster names none: direct mail to an agent and
+ *  mail to a role. */
+const DEFAULT_SENDS = [`${AGENT_TOPIC_PREFIX}>`, `${ROLE_TOPIC_PREFIX}>`] as const;
+
+/** The CPU and memory of the container that runs the three servers: each holds a few small
+ *  streams. */
+const CONTAINER_CPUS = "1.5";
+const CONTAINER_MEMORY = "768m";
+
+/** The ports each server listens on inside the container, server `i` at the base plus `i`. */
+const CONTAINER_CLIENT_PORT = 4222;
+const CONTAINER_CLUSTER_PORT = 6222;
+const CONTAINER_MONITOR_PORT = 8222;
+
+/** A create's refusal that a cluster which has just elected its meta leader can still give, and
+ *  that a later create does not. */
+const STARTING_REFUSAL = /temporarily unavailable|insufficient resources|no responders|timeout/i;
+
+/** One session context the cluster has a user for. */
+export interface NativeSessionUser {
+  readonly sid: string;
+  readonly ctx: string;
+}
+
+export interface NativeClusterOptions {
+  /** The session contexts that get a user: the configuration is written once, at the start. */
+  readonly sessions: readonly NativeSessionUser[];
+  /**
+   * The send subjects every session user may publish, each a service export of the store account
+   * and a subject ENVOY_NOTIFICATIONS captures; `notifications.agent.>` and
+   * `notifications.role.>` unless given.
+   */
+  readonly sends?: readonly string[];
+  /** The catch-up export's response threshold, the program's setting R: its default unless
+   *  given. */
+  readonly responseThresholdMs?: number;
+}
+
+/**
+ * A NATS cluster, not started. Each docker call and each wait of `start`, `restart` and `stop` is
+ * bounded by the deadline its hook hands it (`natsHookDeadline`, a `performance.now()` reading).
+ */
+export interface NativeCluster {
+  /** `docker` under Docker, `native` from LEGION_NATS_SERVER_BIN. */
+  readonly mode: "docker" | "native";
+  /** The container's name, which is also the name of the cluster's directory and every error's. */
+  readonly name: string;
+  /**
+   * The three servers' client URLs, `nats://127.0.0.1:<port>`, server 0 first. They throw until
+   * `start` has read them. A native `restart` gives its server a new port, so read them again
+   * after one; under Docker they stay.
+   */
+  readonly urls: readonly string[];
+  /**
+   * Writes each server's configuration, starts the three servers, waits until each answers its
+   * monitor's /healthz, and creates ENVOY_MAILBOXES (R3, a new identity), ENVOY_NOTIFICATIONS
+   * and the position and presence buckets in the store account. A start that fails leaves what
+   * it got to for `stop`.
+   */
+  start(deadline: number): Promise<void>;
+  /**
+   * Closes the cluster's own connection, reads each server's clients (its monitor's /connz) until
+   * none is left, then removes the container or ends each server by its pid, and removes the
+   * cluster's files. It throws after that cleanup when a server still had a client: every client a
+   * test opens is closed before the stop, as `test/nats-server.ts`'s stop requires.
+   */
+  stop(deadline: number): Promise<void>;
+  /** The options of a store-account connection as `user`: every server, the user's password. */
+  storeOptions(user: StoreUser): ConnectionOptions;
+  /** A connection as `user` in the store account, with `options` laid over storeOptions. */
+  connectStore(user: StoreUser, options?: ConnectionOptions): Promise<NatsConnection>;
+  /**
+   * The options of a session-account connection for a declared session context: every server,
+   * its user's password and `inboxPrefix` set to `sessionReplyPrefix(sid, ctx)`, the context
+   * inbox its grant names. It throws for a context the cluster was not made with.
+   */
+  sessionOptions(sid: string, ctx: string): ConnectionOptions;
+  /** A connection as the session context's user, with `options` laid over sessionOptions. */
+  connectSession(sid: string, ctx: string, options?: ConnectionOptions): Promise<NatsConnection>;
+  /**
+   * Stops server `index` (SIGTERM, then waits for it to end), starts it again on its own
+   * JetStream store and waits until it answers /healthz. A client connected to it moves to
+   * another server in its server list meanwhile.
+   */
+  restart(index: number, deadline: number): Promise<void>;
+  /**
+   * Deletes ENVOY_MAILBOXES and creates it again, as a restore that the stream's writers did not
+   * see does: every copy is gone and the stream has a new identity, which it returns.
+   */
+  replaceMailboxes(): Promise<string>;
+  /** ENVOY_MAILBOXES' identity as the catch-up service reads it, from the stream's metadata. */
+  mailboxStreamId(): Promise<string>;
+  /** Server `index`'s own log so far, where it names each publish and subscription it refused. */
+  log(index: number, deadline: number): Promise<string>;
+}
+
+/**
+ * Reserves the directory one test file's clusters keep their files in and returns its path: call
+ * it once at the file's module scope, for the reason `useNatsServerDirectory` in
+ * `test/nats-server.ts` gives (the `afterAll` that removes it then runs after the `describe`'s
+ * stop, and a container mounts the configuration until then).
+ */
+export function useNativeClusterDirectory(): string {
+  return temporaryDirectory("nats-native-cluster");
+}
+
+/** What a failed step's error says, for the message that wraps it. */
+function reason(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The milliseconds left before `deadline`, at least 1, for a call that takes a timeout. */
+function remaining(deadline: number): number {
+  return Math.max(1, Math.ceil(deadline - performance.now()));
+}
+
+/** A probe's failure that ends the poll at once rather than at its deadline. */
+class Abandoned extends Error {}
+
+/**
+ * The first value `probe` gives that is not undefined, asked every 100 ms until `deadline` (a
+ * `performance.now()` reading). A probe that throws is asked again, and its error is the reason a
+ * poll that runs out names; one that throws {@link Abandoned} ends the poll with that error.
+ */
+async function poll<T>(
+  what: string,
+  deadline: number,
+  probe: () => Promise<T | undefined> | T | undefined
+): Promise<T> {
+  let last = "";
+  for (;;) {
+    try {
+      const value = await probe();
+      if (value !== undefined) return value;
+    } catch (error) {
+      if (error instanceof Abandoned) throw error;
+      last = reason(error);
+    }
+    if (performance.now() >= deadline) {
+      throw new Error(`${what} had not happened when the time ran out${last ? `: ${last}` : ""}`);
+    }
+    await Bun.sleep(100);
+  }
+}
+
+/** A KV put's subject: NATS's `$KV.<bucket>.<key>`. */
+export function kvSubject(bucket: string, key: string): string {
+  return `$KV.${bucket}.${key}`;
+}
+
+/** ENVOY_MAILBOXES as a reader sees it at one read: its identity, from the stream's metadata, and
+ *  its last sequence, read together from the stream's leader. */
+export interface MailboxesState {
+  readonly identity: string;
+  readonly tail: number;
+}
+
+/** ENVOY_MAILBOXES' identity and tail through `jsm`; it throws for a stream with no identity. */
+export async function mailboxesState(jsm: JetStreamManager): Promise<MailboxesState> {
+  const { config, state } = await jsm.streams.info(ENVOY_MAILBOXES_STREAM);
+  const identity = config.metadata?.[STREAM_ID_METADATA_KEY];
+  if (identity === undefined) {
+    throw new Error(`${ENVOY_MAILBOXES_STREAM} carries no ${STREAM_ID_METADATA_KEY}`);
+  }
+  return { identity, tail: state.last_seq };
+}
+
+/** A message's header block as the contracts read one: each name with each of its values, in the
+ *  order nats.js holds them; none for a message with no headers. */
+export function nativeHeaders(block: MsgHdrs | undefined): NativeHeaders {
+  if (block === undefined) return [];
+  return block.keys().flatMap((name) => block.values(name).map((value) => [name, value] as const));
+}
+
+/** A header block for nats.js to send, from the contracts' entries. */
+export function msgHeaders(entries: NativeHeaders): MsgHdrs {
+  const block = headers();
+  for (const [name, value] of entries) block.append(name, value);
+  return block;
+}
+
+/** ENVOY_MAILBOXES under `identity`: R3, every mailbox family, `Nats-TTL` allowed and no age
+ *  limit, and the session mailboxes republished to their live subjects. */
+function mailboxesConfig(identity: string): Partial<StreamConfig> & { name: string } {
+  return {
+    name: ENVOY_MAILBOXES_STREAM,
+    subjects: [
+      `${ENVOY_SESSION_MAILBOX_PREFIX}>`,
+      `${ENVOY_ROLE_MAILBOX_PREFIX}>`,
+      `${ENVOY_MAILBOX_FENCE_PREFIX}>`,
+    ],
+    num_replicas: CLUSTER_SERVERS,
+    allow_msg_ttl: true,
+    max_age: 0,
+    republish: { src: `${ENVOY_SESSION_MAILBOX_PREFIX}>`, dest: `${ENVOY_SESSION_LIVE_PREFIX}>` },
+    metadata: { [STREAM_ID_METADATA_KEY]: identity },
+  };
+}
+
+/** The grant of a session context's user: its own catch-up and role requests, its own KV keys and
+ *  the sends; its own live subject, its session's agent-stream control subject and its context
+ *  inbox; and the answers to the requests it receives (the agent stream's controls). */
+function sessionPermissions(user: NativeSessionUser, sends: readonly string[]) {
+  const { sid, ctx } = user;
+  return {
+    publish: {
+      allow: [
+        `${ENVOY_CATCHUP_PREFIX}*.session.${sid}.${ctx}`,
+        `${ROLE_SERVICE_PREFIX}*.session.${sid}.${ctx}`,
+        kvSubject(ENVOY_POSITIONS_BUCKET, envoyNativePositionKey(sid, ctx)),
+        kvSubject(ENVOY_PRESENCE_BUCKET, `${sid}.*`),
+        ...sends,
+      ],
+    },
+    subscribe: {
+      allow: [
+        sessionLiveSubject(sid, ctx),
+        agentStreamControlSubject(sid),
+        `${sessionReplyPrefix(sid, ctx)}.>`,
+      ],
+    },
+    allow_responses: true,
+  };
+}
+
+interface Credentials {
+  readonly user: string;
+  readonly pass: string;
+}
+
+/** The accounts block every server of the cluster carries. */
+function accountsBlock(
+  store: ReadonlyMap<StoreUser, Credentials>,
+  sessions: ReadonlyMap<string, Credentials & NativeSessionUser>,
+  sends: readonly string[],
+  thresholdMs: number
+): string {
+  const catchupExports = CATCHUP_SESSION_EXPORTS.map((entry) => entry.subject);
+  const otherServices = [
+    `${ROLE_SERVICE_PREFIX}>`,
+    kvSubject(ENVOY_POSITIONS_BUCKET, ">"),
+    kvSubject(ENVOY_PRESENCE_BUCKET, ">"),
+    ...sends,
+  ];
+  const liveStream = `${ENVOY_SESSION_LIVE_PREFIX}>`;
+  const control = agentStreamControlSubject("*");
+  const frames = agentStreamFramesSubject("*");
+  // Every service import is a same-name wildcard import, `to` equal to the subject, never a
+  // literal or a mapped one: a response aimed at a subject under a literal import is forwarded
+  // into the exporting account as a request.
+  const serviceImport = (account: string, subject: string) => ({
+    service: { account, subject },
+    to: subject,
+  });
+  const accounts = {
+    [STORE_ACCOUNT]: {
+      jetstream: "enabled",
+      users: [...store.values()].map(({ user, pass }) => ({ user, password: pass })),
+      exports: [
+        ...catchupExports.map((subject) => ({
+          service: subject,
+          response_threshold: `${thresholdMs}ms`,
+        })),
+        ...otherServices.map((subject) => ({ service: subject })),
+        { stream: liveStream },
+      ],
+      // The agent stream crosses the other way: Dispatch, in the store account, asks a session's
+      // control subject and reads its frames.
+      imports: [
+        serviceImport(SESSION_ACCOUNT, control),
+        { stream: { account: SESSION_ACCOUNT, subject: frames } },
+      ],
+    },
+    [SESSION_ACCOUNT]: {
+      jetstream: "disabled",
+      users: [...sessions.values()].map((session) => ({
+        user: session.user,
+        password: session.pass,
+        permissions: sessionPermissions(session, sends),
+      })),
+      exports: [{ service: control }, { stream: frames }],
+      imports: [
+        ...[...catchupExports, ...otherServices].map((subject) =>
+          serviceImport(STORE_ACCOUNT, subject)
+        ),
+        { stream: { account: STORE_ACCOUNT, subject: liveStream } },
+      ],
+    },
+  };
+  return `accounts: ${JSON.stringify(accounts, null, 2)}\n`;
+}
+
+/** Where one server listens and keeps its files, and the routes it dials. */
+interface ServerLayout {
+  readonly name: string;
+  readonly listen: string;
+  readonly http: string;
+  readonly clusterListen: string;
+  readonly routes: readonly string[];
+  readonly storeDir: string;
+  readonly logFile: string;
+  readonly pidFile?: string;
+  readonly portsDir?: string;
+}
+
+/** One server's configuration file: its own listeners and files, then the cluster's accounts. */
+function serverConfig(layout: ServerLayout, accounts: string): string {
+  const q = JSON.stringify;
+  return [
+    `server_name: ${q(layout.name)}`,
+    `listen: ${q(layout.listen)}`,
+    `http: ${q(layout.http)}`,
+    `log_file: ${q(layout.logFile)}`,
+    ...(layout.pidFile === undefined ? [] : [`pid_file: ${q(layout.pidFile)}`]),
+    ...(layout.portsDir === undefined ? [] : [`ports_file_dir: ${q(layout.portsDir)}`]),
+    `authorization { timeout: ${NATS_AUTH_TIMEOUT_SECONDS} }`,
+    `jetstream { store_dir: ${q(layout.storeDir)}, max_memory_store: 64MB, max_file_store: 512MB }`,
+    // no_advertise: a client dials the URLs the cluster gives it and learns no others, since a
+    // server inside the container would advertise a port of the container's own.
+    `cluster { name: ${q(CLUSTER_NAME)}, listen: ${q(layout.clusterListen)}, no_advertise: true, routes: ${q(layout.routes)} }`,
+    accounts,
+  ].join("\n");
+}
+
+/** `host:port` of a URL a ports file names (`nats://127.0.0.1:4222`, `http://127.0.0.1:8222`). */
+function hostPort(url: string | undefined, what: string): string {
+  const match = url === undefined ? null : /^[a-z-]+:\/\/([^/]+)/.exec(url);
+  if (match?.[1] === undefined) throw new Error(`the ports file names no ${what}: ${url}`);
+  return match[1];
+}
+
+/** One server's state: its addresses once read, and its process when it runs natively. */
+interface Server {
+  url?: string;
+  monitor?: string;
+  route?: string;
+  child?: Subprocess;
+  starts: number;
+}
+
+/**
+ * A cluster of three servers, not started, with a user for each of `options.sessions`.
+ * `directory` is the one the caller reserved with {@link useNativeClusterDirectory}; the cluster
+ * keeps its files in a directory of its own there, which `stop` removes.
+ */
+export function nativeCluster(directory: string, options: NativeClusterOptions): NativeCluster {
+  const mode = SERVER_BIN === undefined ? "docker" : "native";
+  const name = `legion-nats-native-${crypto.randomUUID()}`;
+  const root = join(directory, name);
+  const sends = options.sends ?? DEFAULT_SENDS;
+  const thresholdMs = options.responseThresholdMs ?? CATCHUP_RESPONSE_THRESHOLD_DEFAULT_MS;
+  const store = new Map<StoreUser, Credentials>(
+    STORE_USERS.map((user) => [user, { user, pass: randomId128() }])
+  );
+  const sessions = new Map<string, Credentials & NativeSessionUser>();
+  for (const [index, session] of options.sessions.entries()) {
+    // sessionLiveSubject refuses an id that is no session id or context id of the native path.
+    const key = sessionLiveSubject(session.sid, session.ctx);
+    if (sessions.has(key)) throw new Error(`session context ${key} is declared twice`);
+    sessions.set(key, { ...session, user: `session-${index}`, pass: randomId128() });
+  }
+  const accounts = accountsBlock(store, sessions, sends, thresholdMs);
+  const servers: Server[] = SERVER_INDEXES.map(() => ({ starts: 0 }));
+  // The port the first native server's one route names, held bound and never listening (start).
+  let seedRoute: RefusedPort | undefined;
+  let containerRun = false;
+  let admin: NatsConnection | undefined;
+  let started = false;
+  let stopped = false;
+
+  const label = (index: number) => `server ${index} of NATS cluster ${name}`;
+
+  function checkIndex(index: number): void {
+    if (!SERVER_INDEXES.includes(index as 0 | 1 | 2)) {
+      throw new RangeError(`NATS cluster ${name} has no server ${index}`);
+    }
+  }
+
+  function urls(): string[] {
+    return servers.map((server, index) => {
+      if (!started || server.url === undefined) throw new Error(`${label(index)} has not started`);
+      return server.url;
+    });
+  }
+
+  function storeOptions(user: StoreUser): ConnectionOptions {
+    const credentials = store.get(user);
+    if (credentials === undefined) throw new Error(`no store user ${user}`);
+    return { servers: urls(), user, pass: credentials.pass, name: `native-${user}` };
+  }
+
+  function sessionOptions(sid: string, ctx: string): ConnectionOptions {
+    const session = sessions.get(sessionLiveSubject(sid, ctx));
+    if (session === undefined) {
+      throw new Error(`NATS cluster ${name} has no user for session ${sid} context ${ctx}`);
+    }
+    return {
+      servers: urls(),
+      user: session.user,
+      pass: session.pass,
+      name: `native-session-${sid}`,
+      inboxPrefix: sessionReplyPrefix(sid, ctx),
+    };
+  }
+
+  /** The JetStream manager of the cluster's own connection, its calls bounded by `timeout`. */
+  async function manager(timeout: number): Promise<JetStreamManager> {
+    if (admin === undefined) throw new Error(`NATS cluster ${name} has not started`);
+    return jetstreamManager(admin, { timeout: Math.max(1, Math.floor(timeout)), checkAPI: false });
+  }
+
+  /** The last lines of native server `index`'s log and of its stderr, for an error. */
+  function tail(index: number): string {
+    const dir = join(root, `n${index}`);
+    const read = (file: string) => {
+      try {
+        return readFileSync(join(dir, file), "utf-8").trim().split("\n").slice(-5).join("\n");
+      } catch {
+        return "";
+      }
+    };
+    const starts = servers[index]?.starts ?? 0;
+    return [read("server.log"), read(`stderr-${starts}.log`)].filter((text) => text).join("\n");
+  }
+
+  /** Throws {@link Abandoned} once native server `index` has exited, which ends a wait on it. */
+  function checkRunning(index: number): void {
+    const child = servers[index]?.child;
+    if (child !== undefined && child.exitCode !== null) {
+      throw new Abandoned(`${label(index)} exited ${child.exitCode}: ${tail(index)}`);
+    }
+  }
+
+  /** Waits until server `index` answers its monitor's /healthz, which needs a meta leader and
+   *  every stream it holds current. A server that exited, or a container that stopped, ends the
+   *  wait at once. */
+  async function healthy(index: number, deadline: number): Promise<void> {
+    const monitor = servers[index]?.monitor;
+    if (monitor === undefined) throw new Error(`${label(index)} has no monitor address`);
+    let polls = 0;
+    await poll(`${label(index)} answering /healthz`, deadline, async () => {
+      polls += 1;
+      try {
+        const response = await fetch(`http://${monitor}/healthz`, {
+          signal: AbortSignal.timeout(remaining(deadline)),
+        });
+        if (response.ok) return true;
+        throw new Error(`/healthz answered ${response.status}: ${await response.text()}`);
+      } catch (error) {
+        checkRunning(index);
+        // A container's state is asked once a second, not at every poll.
+        if (mode === "docker" && polls % 10 === 0) {
+          const running = await docker(
+            deadline,
+            "the wait's",
+            "inspect",
+            "--format",
+            "{{.State.Running}}",
+            name
+          ).catch((inspect: unknown) => ({ stdout: reason(inspect) }));
+          if (running.stdout !== "true") {
+            throw new Abandoned(`the container is not running (${running.stdout})`);
+          }
+        }
+        throw error;
+      }
+    });
+  }
+
+  /**
+   * Starts native server `index` dialing `routes`, on ports it takes from the kernel, and reads
+   * them from its ports file. Its store, log and ports file live under the cluster's directory.
+   */
+  async function startNative(index: number, routes: readonly string[], deadline: number) {
+    const server = servers[index] as Server;
+    const dir = join(root, `n${index}`);
+    const portsDir = join(dir, "ports");
+    mkdirSync(portsDir, { recursive: true });
+    const config = join(dir, "server.conf");
+    writeFileSync(
+      config,
+      serverConfig(
+        {
+          name: `n${index}`,
+          listen: "127.0.0.1:-1",
+          http: "127.0.0.1:-1",
+          clusterListen: "127.0.0.1:-1",
+          routes,
+          storeDir: join(dir, "jetstream"),
+          logFile: join(dir, "server.log"),
+          portsDir,
+        },
+        accounts
+      ),
+      { mode: 0o600 }
+    );
+    server.starts += 1;
+    const child = Bun.spawn([SERVER_BIN as string, "-c", config], {
+      stdin: "ignore",
+      stdout: "ignore",
+      // A configuration nats-server refuses is named here, before it opens its log file.
+      stderr: Bun.file(join(dir, `stderr-${server.starts}.log`)),
+    });
+    server.child = child;
+    const ports = await poll(`${label(index)} writing its ports file`, deadline, () => {
+      checkRunning(index);
+      const file = readdirSync(portsDir).find((entry) => entry.endsWith(`_${child.pid}.ports`));
+      if (file === undefined) return undefined;
+      // A ports file read while it is written does not parse yet: the poll reads it again.
+      return JSON.parse(readFileSync(join(portsDir, file), "utf-8")) as {
+        nats?: string[];
+        monitoring?: string[];
+        cluster?: string[];
+      };
+    });
+    server.url = `nats://${hostPort(ports.nats?.[0], "client port")}`;
+    server.monitor = hostPort(ports.monitoring?.[0], "monitor port");
+    server.route = `nats-route://${hostPort(ports.cluster?.[0], "cluster port")}`;
+  }
+
+  /** Native server `index`'s end: SIGTERM to its pid, then SIGKILL once `deadline` passes. */
+  async function endProcess(index: number, deadline: number): Promise<void> {
+    const child = servers[index]?.child;
+    if (child === undefined) return;
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+    const ended = await Promise.race([
+      child.exited.then(() => true),
+      Bun.sleep(remaining(deadline)).then(() => false),
+    ]);
+    if (!ended) {
+      child.kill("SIGKILL");
+      await child.exited;
+    }
+  }
+
+  async function startDocker(deadline: number): Promise<void> {
+    mkdirSync(root, { recursive: true });
+    for (const index of SERVER_INDEXES) {
+      writeFileSync(
+        join(root, `n${index}.conf`),
+        serverConfig(
+          {
+            name: `n${index}`,
+            listen: `0.0.0.0:${CONTAINER_CLIENT_PORT + index}`,
+            http: `0.0.0.0:${CONTAINER_MONITOR_PORT + index}`,
+            clusterListen: `127.0.0.1:${CONTAINER_CLUSTER_PORT + index}`,
+            // Each names all three; a server drops the route to itself.
+            routes: SERVER_INDEXES.map(
+              (other) => `nats-route://127.0.0.1:${CONTAINER_CLUSTER_PORT + other}`
+            ),
+            storeDir: `/data/n${index}`,
+            logFile: `/data/n${index}.log`,
+            pidFile: `/data/n${index}.pid`,
+          },
+          accounts
+        ),
+        { mode: 0o644 }
+      );
+    }
+    const publishPorts = SERVER_INDEXES.flatMap((index) => [
+      "-p",
+      `127.0.0.1::${CONTAINER_CLIENT_PORT + index}`,
+      "-p",
+      `127.0.0.1::${CONTAINER_MONITOR_PORT + index}`,
+    ]);
+    containerRun = true;
+    await docker(
+      deadline,
+      "the start's",
+      "run",
+      "-d",
+      // A container that dies on its own is gone with it, so the readiness wait ends at once.
+      "--rm",
+      "--name",
+      name,
+      "--cpus",
+      CONTAINER_CPUS,
+      "--memory",
+      CONTAINER_MEMORY,
+      ...publishPorts,
+      "-v",
+      `${root}:/etc/nats:ro`,
+      "--entrypoint",
+      "/bin/sh",
+      NATIVE_CLUSTER_IMAGE,
+      "-c",
+      // The shell waits on the three servers, so the container lives while any of them does.
+      "for i in 0 1 2; do nats-server -c /etc/nats/n$i.conf & done; wait"
+    ).catch((error: unknown) => {
+      throw new Error(`NATS cluster ${name}: its docker run failed: ${reason(error)}`);
+    });
+    for (const index of SERVER_INDEXES) {
+      const server = servers[index] as Server;
+      const published = async (inside: number) => {
+        const { stdout } = await docker(
+          deadline,
+          "the start's",
+          "port",
+          name,
+          `${inside}/tcp`
+        ).catch((error: unknown) => {
+          throw new Error(`${label(index)}: its docker port failed: ${reason(error)}`);
+        });
+        return stdout.split("\n")[0] ?? "";
+      };
+      server.url = `nats://${await published(CONTAINER_CLIENT_PORT + index)}`;
+      server.monitor = await published(CONTAINER_MONITOR_PORT + index);
+    }
+  }
+
+  /** Runs `create` until JetStream takes it, asking again only after a refusal a cluster that
+   *  has just started can give (STARTING_REFUSAL). */
+  function created<T>(what: string, deadline: number, create: () => Promise<T>): Promise<T> {
+    return poll(`NATS cluster ${name} creating ${what}`, deadline, () =>
+      create().catch((error: unknown) => {
+        if (STARTING_REFUSAL.test(reason(error))) throw error;
+        throw new Abandoned(`NATS cluster ${name} could not create ${what}: ${reason(error)}`);
+      })
+    );
+  }
+
+  async function createStreams(deadline: number): Promise<void> {
+    admin = await connect({
+      ...storeOptions("harness"),
+      name: "native-cluster",
+      timeout: remaining(deadline),
+    });
+    const jsm = await manager(remaining(deadline));
+    await created(ENVOY_MAILBOXES_STREAM, deadline, () =>
+      jsm.streams.add(mailboxesConfig(randomId128()))
+    );
+    await created(NOTIFICATIONS_STREAM, deadline, () =>
+      jsm.streams.add({
+        name: NOTIFICATIONS_STREAM,
+        subjects: [...sends],
+        num_replicas: CLUSTER_SERVERS,
+      })
+    );
+    const kvm = new Kvm(jetstream(admin, { timeout: remaining(deadline) }));
+    for (const bucket of [ENVOY_POSITIONS_BUCKET, ENVOY_PRESENCE_BUCKET]) {
+      await created(bucket, deadline, () => kvm.create(bucket, { replicas: CLUSTER_SERVERS }));
+    }
+  }
+
+  return {
+    mode,
+    name,
+    get urls() {
+      return urls();
+    },
+    async start(deadline) {
+      if (mode === "native") {
+        const bin = SERVER_BIN as string;
+        try {
+          accessSync(bin, constants.X_OK);
+        } catch (error) {
+          throw new Error(
+            `LEGION_NATS_SERVER_BIN names ${bin}, which is no executable: ${reason(error)}`
+          );
+        }
+        // nats-server refuses to start a JetStream cluster member that names no route, and the
+        // first server cannot name the others' ports before they take them from the kernel. So
+        // it names a port held bound and never listening, whose dial is refused for the
+        // cluster's life, and the mesh forms from the routes the later servers dial.
+        seedRoute = holdRefusedPort();
+        for (const index of SERVER_INDEXES) {
+          const routes =
+            index === 0
+              ? [`nats-route://127.0.0.1:${seedRoute.port}`]
+              : servers.slice(0, index).map((server) => server.route as string);
+          await startNative(index, routes, deadline).catch((error: unknown) => {
+            throw new Error(`${label(index)} did not start: ${reason(error)}`);
+          });
+        }
+      } else {
+        await startDocker(deadline);
+      }
+      started = true;
+      await Promise.all(SERVER_INDEXES.map((index) => healthy(index, deadline)));
+      await createStreams(deadline);
+    },
+    async stop(deadline) {
+      if (stopped) return;
+      stopped = true;
+      await admin?.close().catch(() => {});
+      admin = undefined;
+      // The reads end before the removal's own bound, and the removal runs whatever they gave.
+      const window = AbortSignal.timeout(
+        Math.max(1, Math.ceil(deadline - NATS_REMOVAL_MS - performance.now()))
+      );
+      const reads = await Promise.all(
+        servers.map((server, index) =>
+          server.monitor === undefined
+            ? Promise.resolve<string[] | Error>([])
+            : connectedClients(server.monitor, window).catch(
+                (error: unknown) =>
+                  new Error(`${label(index)}: its clients could not be read: ${reason(error)}`)
+              )
+        )
+      );
+      for (const server of servers) server.monitor = undefined;
+      try {
+        if (mode === "native") {
+          await Promise.all(SERVER_INDEXES.map((index) => endProcess(index, deadline)));
+        } else if (containerRun) {
+          // With -v, the container's anonymous volumes go too; with -f, a container `--rm`
+          // already removed is no error.
+          await docker(deadline, "the removal's", "rm", "-f", "-v", name).catch(
+            (error: unknown) => {
+              throw new Error(`NATS cluster ${name}: its docker rm failed: ${reason(error)}`);
+            }
+          );
+        }
+      } finally {
+        seedRoute?.release();
+        rmSync(root, { recursive: true, force: true });
+      }
+      const errors = reads.filter((read): read is Error => read instanceof Error);
+      if (errors.length > 0) throw new Error(errors.map((error) => error.message).join("; "));
+      const clients = reads.flatMap((read, index) =>
+        Array.isArray(read) ? read.map((client) => `${client} on server ${index}`) : []
+      );
+      if (clients.length > 0) {
+        throw new Error(
+          `NATS cluster ${name} still had ${clients.length} client(s) connected when its test stopped it (${clients.join(", ")}): ` +
+            "a client left open keeps dialing its servers' addresses after they are gone, where another test's server can listen; " +
+            "close every client before stopping its cluster"
+        );
+      }
+    },
+    storeOptions,
+    connectStore: (user, extra = {}) => connect({ ...storeOptions(user), ...extra }),
+    sessionOptions,
+    connectSession: (sid, ctx, extra = {}) => connect({ ...sessionOptions(sid, ctx), ...extra }),
+    async restart(index, deadline) {
+      checkIndex(index);
+      if (mode === "native") {
+        await endProcess(index, deadline);
+        const others = servers.flatMap((server, other) =>
+          other !== index && server.route !== undefined ? [server.route] : []
+        );
+        await startNative(index, others, deadline);
+      } else {
+        const exec = (...args: string[]) =>
+          docker(deadline, "the restart's", "exec", ...args).catch((error: unknown) => {
+            throw new Error(`${label(index)} did not restart: ${reason(error)}`);
+          });
+        const pid = (await exec(name, "cat", `/data/n${index}.pid`)).stdout;
+        if (!/^[1-9][0-9]*$/.test(pid)) throw new Error(`${label(index)}'s pid file holds ${pid}`);
+        await exec(name, "kill", pid);
+        await exec(name, "sh", "-c", `while kill -0 ${pid} 2>/dev/null; do sleep 0.1; done`);
+        await exec("-d", name, "nats-server", "-c", `/etc/nats/n${index}.conf`);
+      }
+      await healthy(index, deadline);
+    },
+    async replaceMailboxes() {
+      const jsm = await manager(timeLeft());
+      await jsm.streams.delete(ENVOY_MAILBOXES_STREAM);
+      const identity = randomId128();
+      await jsm.streams.add(mailboxesConfig(identity));
+      return identity;
+    },
+    async mailboxStreamId() {
+      return (await mailboxesState(await manager(timeLeft()))).identity;
+    },
+    async log(index, deadline) {
+      checkIndex(index);
+      if (mode === "native") return readFileSync(join(root, `n${index}`, "server.log"), "utf-8");
+      const { stdout } = await docker(
+        deadline,
+        "the log read's",
+        "exec",
+        name,
+        "cat",
+        `/data/n${index}.log`
+      ).catch((error: unknown) => {
+        throw new Error(`${label(index)}: its log read failed: ${reason(error)}`);
+      });
+      return stdout;
+    },
+  };
+}

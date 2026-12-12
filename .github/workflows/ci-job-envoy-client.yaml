@@ -52,12 +52,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Pre-pull the NATS image the credential tests run
-        # The nats:2.10 copy in .github/ci-images.yaml matches NATS_IMAGE in
-        # packages/envoy-client/test/nats-server.ts.
+      - name: Pre-pull the NATS images the credential and native cluster tests run
+        # ci-images.yaml's nats:2.10 copy: NATS_IMAGE of packages/envoy-client/test/nats-server.ts;
+        # its nats:2.15.3 copy: the image of packages/envoy-client/test/native/cluster.ts.
         uses: ./.github/actions/pull-test-images
         with:
-          images: ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
+          images: |
+            ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
+            ghcr.io/cybermonklabs/legion/ci@sha256:558394a23dd3c36f2d3a64b51865fd09908010e80a542cea5e75c2af543ed62a
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -67,7 +69,7 @@ jobs:
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The contracts build, the two typechecks (approve-check's session.ts loads this package's
       # broker credential and Dispatch client, and no other job typechecks it), the package's two
-      # test runs (test:main, whose NATS rows use the image above through the runner's Docker, and
+      # test runs (test:main, whose NATS rows use the images above through the runner's Docker, and
       # test:long; each checks first that the package's test script is the two, and after that its
       # suite left nothing in its own TMPDIR) and the build, on Bazel's own Bun and install.
       - name: Run the reached Envoy client targets with Bazel

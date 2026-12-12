@@ -20,9 +20,10 @@ const NATS_IMAGE =
  * two CPUs, 8 GiB, 109 busy loops, row A 38.4 s, at 1d69eeb2, with the native nats-server
  * v2.10.29 in the image's place), a connect to the reply-grant row's server as its session or its
  * requester user, from the dial to the server's answer to the client's CONNECT, took at most
- * 4 769.13 ms over 600 connects. 30 s is 6.29 times that.
+ * 4 769.13 ms over 600 connects. 30 s is 6.29 times that. The native cluster
+ * (`test/native/cluster.ts`) gives its servers the same hang guard.
  */
-const NATS_AUTH_TIMEOUT_SECONDS = 30;
+export const NATS_AUTH_TIMEOUT_SECONDS = 30;
 
 /**
  * A NATS server container of its own, uniquely named, with JetStream. A test file makes it at
@@ -142,8 +143,9 @@ export function sessionReplySubject(inbox: string, sessionID: string): string {
 
 /** Runs `docker args…` and returns its stdout and stderr, trimmed. It throws on a non-zero exit,
  *  naming the exit and what docker printed on stderr, and kills the call once `deadline` (a
- *  `performance.now()` reading) has passed, naming what it ran and that `whose` time ran out. */
-async function docker(
+ *  `performance.now()` reading) has passed, naming what it ran and that `whose` time ran out.
+ *  The native cluster (`test/native/cluster.ts`) drives its container through it too. */
+export async function docker(
   deadline: number,
   whose: string,
   ...args: string[]
@@ -221,9 +223,10 @@ export const NATS_START_HOOK_MS = 510_000;
 
 /**
  * The bound of a removal: a hang guard. `docker rm -f -v` took 133.1 s, 26.1 s and 8.9 s after
- * those same three starts, and a removal has 270 s, twice the slowest.
+ * those same three starts, and a removal has 270 s, twice the slowest. The native cluster's stop
+ * keeps the same bound for its container's removal and its servers' ends.
  */
-const NATS_REMOVAL_MS = 270_000;
+export const NATS_REMOVAL_MS = 270_000;
 
 /**
  * The bound of a stop's read of the server's clients, a hang guard that no correct close comes
@@ -246,14 +249,15 @@ export const NATS_STOP_HOOK_MS = NATS_CLIENTS_READ_MS + NATS_REMOVAL_MS + HOOK_R
  * (`host:port`), read from its /connz once none is left or once `window` aborts. A client's close
  * is asynchronous, so one closed a moment ago can still be counted: the read polls the server's own
  * count, which no fake clock advances, until none is left or the window ends. A client with no name
- * is named by its connection id. `stop` passes a window that ends {@link NATS_REMOVAL_MS} before its
+ * is named by its connection id. Each stop that reads it, this module's and the native cluster's
+ * (`test/native/cluster.ts`), passes a window that ends {@link NATS_REMOVAL_MS} before its
  * deadline.
  *
  * Each poll's request is cut when `window` aborts. A poll the window cuts after an earlier poll
  * answered gives that earlier answer, so a client left open is named rather than lost to "could not
  * be read"; a first poll that fails throws.
  */
-async function connectedClients(monitor: string, window: AbortSignal): Promise<string[]> {
+export async function connectedClients(monitor: string, window: AbortSignal): Promise<string[]> {
   let last: string[] | undefined;
   for (;;) {
     let open: string[];
