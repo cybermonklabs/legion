@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -55,22 +54,13 @@ func (c Config) releaseBound() time.Duration {
 }
 
 type runner struct {
+	// seams are the worker's test seams (runnerSeams in testhooks.go), which only the testhooks
+	// build holds; the production build's runnerSeams is struct{}. They come first because a
+	// final zero-sized field can still pad the production struct.
+	seams runnerSeams
 	Config
-	holder               uuid.UUID
-	warnedOlder          bool
-	afterIssueMarks      func(context.Context) error
-	beforeBatchCommit    func(context.Context) error
-	beforeActivationFill func(context.Context) error
-	beforeReconcileWrite func(context.Context) error
-	// afterPendingBatch runs after each batch of the reconcile's first pass commits, with the
-	// pass's cursor, and reconcileBatchSize replaces batchSize in the reconcile (reconcileLimit):
-	// test seams, unset outside tests.
-	afterPendingBatch  func(ctx context.Context, at pgtype.Timestamptz, kind, id string) error
-	reconcileBatchSize int
-	// activity is the relation the activation's wait set reads backends from in place of
-	// pg_catalog.pg_stat_activity, with its pid, datname, usesysid and backend_type: a test seam
-	// that stands in a backend of another type, unset outside tests.
-	activity string
+	holder      uuid.UUID
+	warnedOlder bool
 }
 
 // Run runs search upkeep until ctx ends. Start it after the process begins serving.

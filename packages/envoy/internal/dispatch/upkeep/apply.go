@@ -27,7 +27,7 @@ type issueApplied struct {
 func (r *runner) applyIssues(ctx context.Context, tx pgx.Tx, keys []string) (issueApplied, error) {
 	var applied issueApplied
 	states, err := ReadIssueTextStates(ctx, tx, keys, IssueTextReadOptions{
-		Texts: true, Lock: true, includeItemMarks: true, afterMarks: r.afterIssueMarks,
+		Texts: true, Lock: true, includeItemMarks: true, afterMarks: r.seams.issueMarksHook(),
 	})
 	if err != nil {
 		return applied, fmt.Errorf("read the search upkeep issues: %w", err)

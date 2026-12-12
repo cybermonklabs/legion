@@ -67,7 +67,7 @@ func (r *runner) awaitWriters(ctx context.Context) error {
 	// worker, which holds its virtual xid through the whole run of a table, is not waited for.
 	var writers []string
 	if err := r.Leases.QueryRow(ctx, `select coalesce(array_agg(l.virtualxid), '{}')
-		from pg_catalog.pg_locks l join `+cmp.Or(r.activity, "pg_catalog.pg_stat_activity")+` a on a.pid = l.pid
+		from pg_catalog.pg_locks l join `+cmp.Or(r.seams.activityRelation(), "pg_catalog.pg_stat_activity")+` a on a.pid = l.pid
 		where a.datname = current_database() and l.pid <> pg_backend_pid()
 		  and l.locktype = 'virtualxid' and l.granted and l.mode = 'ExclusiveLock'
 		  and `+store.ClientBackend).Scan(&writers); err != nil {
@@ -210,10 +210,8 @@ func (r *runner) reconcile(ctx context.Context) error {
 			break
 		}
 		pending = last
-		if r.afterPendingBatch != nil {
-			if err := r.afterPendingBatch(ctx, pending.at, pending.kind, pending.id); err != nil {
-				return err
-			}
+		if err := r.seams.pendingBatchHook(ctx, pending.at, pending.kind, pending.id); err != nil {
+			return err
 		}
 	}
 	for cursor := (item{}); ; {
@@ -239,7 +237,7 @@ func (r *runner) reconcile(ctx context.Context) error {
 // reconcileLimit is the number of items each reconcile batch reads: batchSize, unless a test set
 // another.
 func (r *runner) reconcileLimit() int {
-	return cmp.Or(r.reconcileBatchSize, batchSize)
+	return cmp.Or(r.seams.reconcileBatch(), batchSize)
 }
 
 // reconcileBatch reconciles one batch of items with the old shape. read reads the batch once
@@ -287,10 +285,8 @@ func (r *runner) reconcileBatch(ctx context.Context, read func(pgx.Tx) ([]item, 
 			order by e.kind, e.id for share of e`, kinds, ids); err != nil {
 			return err
 		}
-		if r.beforeReconcileWrite != nil {
-			if err := r.beforeReconcileWrite(ctx); err != nil {
-				return err
-			}
+		if err := r.seams.reconcileWriteHook(ctx); err != nil {
+			return err
 		}
 		if err := r.requireActivation(ctx, tx, true); err != nil {
 			return err
@@ -479,10 +475,8 @@ func (r *runner) fillCounts(ctx context.Context) error {
 	if _, err := tx.Exec(ctx, `delete from search_upkeep_marks where source = any($1) and source in ('count', 'window')`, OwnSources); err != nil {
 		return err
 	}
-	if r.beforeActivationFill != nil {
-		if err := r.beforeActivationFill(ctx); err != nil {
-			return err
-		}
+	if err := r.seams.activationFillHook(ctx); err != nil {
+		return err
 	}
 	// The state holder fences this repeatable-read fill. Locking duty_holds at
 	// this snapshot would either block renewal throughout the fill or fail when

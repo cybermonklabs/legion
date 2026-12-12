@@ -131,10 +131,7 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		if !active {
 			return errGateChanged
 		}
-		if r.beforeBatchCommit != nil {
-			return r.beforeBatchCommit(ctx)
-		}
-		return nil
+		return r.seams.batchCommitHook(ctx)
 	})
 	// superseded_marks are the batch's issue_text marks that a later mark of the same issue
 	// followed, and superseded_markdown_bytes the markdown the batch read for them (both reads of
