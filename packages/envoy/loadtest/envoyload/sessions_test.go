@@ -1,8 +1,10 @@
 package envoyload
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"math"
 	"net/http"
@@ -410,6 +412,143 @@ func TestTheAdmissionFilterRejectsEachSelectedFrameOnEveryRetry(t *testing.T) {
 		if r.FrameIdentity != dropped[i] || r.At.IsZero() {
 			t.Errorf("rejected frame %d is %+v, want %+v with its time", i, r, dropped[i])
 		}
+	}
+}
+
+// A driver that keeps arrivals keeps each relay frame a session's subscription receives, with its
+// session, its time of arrival and its headers, before anything drops it: an absent session's
+// frame and a frame the admission filter rejects are in it beside an answered one, and a
+// connection probe is not. A driver that does not keep them keeps none, and records and answers
+// its frames as before.
+func TestTheDriverKeepsEachRelayFrameOnArrival(t *testing.T) {
+	t.Parallel()
+	srv := sessionsTestServer(t)
+	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body listenerwire.SubscribeRequest
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		_ = json.NewEncoder(w).Encode(listenerwire.SubscribeResponse{Delivery: &listenerwire.DeliveryAnswer{
+			Mode: "consumer", Subject: bus.DeliverSubject(body.SessionID), StreamID: "stream-a", ConsumerStart: 1,
+		}})
+	}))
+	t.Cleanup(listener.Close)
+	relay, err := nats.Connect(srv.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(relay.Close)
+	storedAt := time.Date(2026, 12, 12, 17, 0, 0, 123456789, time.UTC)
+	for _, keep := range []bool{true, false} {
+		t.Run(fmt.Sprintf("arrivals kept %v", keep), func(t *testing.T) {
+			const subject = "notifications.team.squad"
+			suffix := strconv.FormatBool(keep)
+			answering, absent := "ses_answering_"+suffix, "ses_absent_"+suffix
+			driver, err := NewListenerSessions(ListenerSessionsConfig{
+				Connect:        func(string) (*nats.Conn, error) { return nats.Connect(srv.ClientURL()) },
+				Listeners:      map[string]*listenerclient.Client{"listener-a": {URL: listener.URL, HTTP: listener.Client()}},
+				Seed:           3,
+				RecordArrivals: keep,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = driver.Close() })
+			ctx := testwait.Context(t)
+			for _, spec := range []SessionSpec{
+				{ID: answering, Listener: "listener-a", Topics: []string{subject}, Policy: AnswerPolicy{ReceivedShare: 1}, RegistrationInterval: time.Hour},
+				{ID: absent, Listener: "listener-a", Topics: []string{subject}, Policy: AnswerPolicy{Absent: true}, RegistrationInterval: time.Hour},
+			} {
+				if err := driver.StartSession(ctx, spec); err != nil {
+					t.Fatal(err)
+				}
+			}
+			driver.SetFrameAdmission(func(f FrameIdentity) bool { return f.StreamSeq != 2 })
+			inbox := "inbox-" + suffix + ".relay"
+			var answersMu sync.Mutex
+			answers := map[string]string{}
+			if _, err := relay.Subscribe(inbox+".*", func(m *nats.Msg) {
+				answersMu.Lock()
+				answers[m.Subject] = string(m.Data)
+				answersMu.Unlock()
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if err := relay.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			publish := func(session string, seq uint64, delivered int, gap bool) RelayFrameArrival {
+				t.Helper()
+				m := nats.NewMsg(bus.DeliverSubject(session))
+				m.Reply = fmt.Sprintf("%s.%s-%d", inbox, session, seq)
+				m.Data = []byte(`{}`)
+				m.Header.Set(listenerclient.HeaderSubject, subject)
+				m.Header.Set(listenerclient.HeaderStreamSeq, strconv.FormatUint(seq, 10))
+				m.Header.Set(listenerclient.HeaderStreamID, "stream-a")
+				m.Header.Set(listenerclient.HeaderDelivered, strconv.Itoa(delivered))
+				m.Header.Set(listenerclient.HeaderStoredAt, storedAt.Add(time.Duration(seq)*time.Second).Format(time.RFC3339Nano))
+				if gap {
+					m.Header.Set(listenerclient.HeaderGap, "true")
+				}
+				if err := relay.PublishMsg(m); err != nil {
+					t.Fatal(err)
+				}
+				return RelayFrameArrival{SessionID: session, Subject: subject, StreamID: "stream-a", StreamSeq: seq, Delivered: delivered,
+					StoredAt: storedAt.Add(time.Duration(seq) * time.Second), Gap: gap}
+			}
+			probe := func(session string) string {
+				t.Helper()
+				m := nats.NewMsg(bus.DeliverSubject(session))
+				m.Reply = inbox + ".probe-" + session
+				m.Header.Set(bus.ConnectionProbeHeader, "1")
+				if err := relay.PublishMsg(m); err != nil {
+					t.Fatal(err)
+				}
+				return m.Reply
+			}
+			want := []RelayFrameArrival{
+				publish(answering, 1, 1, true),
+				publish(answering, 2, 1, false),
+				publish(absent, 3, 2, false),
+			}
+			// A subscription takes its messages in order, so once a session's probe, sent last, is
+			// answered, it has taken each frame sent to it before.
+			for _, reply := range []string{probe(answering), probe(absent)} {
+				testwait.Until(t, "the probe "+reply+" answered", func() (string, bool) {
+					answersMu.Lock()
+					defer answersMu.Unlock()
+					word, ok := answers[reply]
+					return word, ok
+				})
+			}
+
+			frames := driver.Transcripts()
+			if len(frames) != 1 || frames[0].SessionID != answering || frames[0].StreamSeq != 1 || frames[0].AnswerWord != bus.RelayReplyReceived {
+				t.Errorf("the transcripts are %+v, want the answering session's first frame alone, answered received", frames)
+			}
+			if rejected := driver.RejectedFrames(); len(rejected) != 1 || rejected[0].StreamSeq != 2 {
+				t.Errorf("the rejected frames are %+v, want the second frame alone", rejected)
+			}
+			got := driver.Arrivals()
+			if !keep {
+				if len(got) != 0 {
+					t.Errorf("a driver that keeps no arrivals kept %+v", got)
+				}
+				return
+			}
+			slices.SortFunc(got, func(a, b RelayFrameArrival) int { return cmp.Compare(a.StreamSeq, b.StreamSeq) })
+			if len(got) != len(want) {
+				t.Fatalf("the arrivals are %+v, want the %d frames sent and no probe: %+v", got, len(want), want)
+			}
+			for i := range want {
+				arrived := got[i]
+				if arrived.ArrivedAt.IsZero() || !arrived.StoredAt.Equal(want[i].StoredAt) {
+					t.Errorf("arrival %d is %+v, want its time of arrival and stored at %v", i, arrived, want[i].StoredAt)
+				}
+				arrived.ArrivedAt, arrived.StoredAt = time.Time{}, want[i].StoredAt
+				if arrived != want[i] {
+					t.Errorf("arrival %d is %+v, want %+v", i, arrived, want[i])
+				}
+			}
+		})
 	}
 }
 

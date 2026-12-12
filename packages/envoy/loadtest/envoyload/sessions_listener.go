@@ -57,6 +57,9 @@ type ListenerSessions struct {
 	// frames it rejected since it was set (RejectedFrames).
 	admit    atomic.Pointer[func(FrameIdentity) bool]
 	rejected []RejectedFrame
+	// arrivals is each relay frame a session's subscription received since the driver was made,
+	// where the config asks for them (RecordArrivals); ResetRecords keeps them.
+	arrivals []RelayFrameArrival
 }
 
 // FrameIdentity is the stored identity of one relay frame as the driver reads it
@@ -81,15 +84,32 @@ type RejectedFrame struct {
 	At       time.Time `json:"at"`
 }
 
+// RelayFrameArrival is one relay frame as a session's own subscription on its relay subject
+// received it, before the session's answer policy, the admission filter or an absent session's
+// drop applied: the session, when it arrived, and the frame's Envoy-* headers
+// (listenerclient.ReadRelayFrame).
+type RelayFrameArrival struct {
+	SessionID string
+	ArrivedAt time.Time
+	Subject   string
+	StreamID  string
+	StreamSeq uint64
+	Delivered int
+	StoredAt  time.Time
+	Gap       bool
+}
+
 // ListenerSessionsConfig is what ListenerSessions needs: how a session connects to NATS, with its
 // own credentials; the listeners a session can be assigned to, by instance; the run's seed, from
-// which each session draws its answers on a stream of its own; and the clock its transcripts read,
-// nil for time.Now.
+// which each session draws its answers on a stream of its own; the clock its transcripts read,
+// nil for time.Now; and whether it keeps each relay frame's arrival (Arrivals), which only a run
+// whose observers read the record so far needs.
 type ListenerSessionsConfig struct {
-	Connect   func(sessionID string) (*nats.Conn, error)
-	Listeners map[string]*listenerclient.Client
-	Seed      int64
-	Now       func() time.Time
+	Connect        func(sessionID string) (*nats.Conn, error)
+	Listeners      map[string]*listenerclient.Client
+	Seed           int64
+	Now            func() time.Time
+	RecordArrivals bool
 }
 
 var _ Sessions = (*ListenerSessions)(nil)
@@ -341,11 +361,12 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 }
 
 // frameHandler takes sess's relay messages one at a time. A connection probe is answered done and
-// is no frame. An absent session reads nothing. A stored message's frame the admission filter
-// rejects (SetFrameAdmission) gets no answer and no transcript, and goes to RejectedFrames. Every
-// other frame is recorded with its headers and its gap notice, and answered with the word the
-// session's policy draws, a slow session's no sooner than its interval after its last answer; a
-// silent session answers nothing.
+// is no frame. Every frame's arrival is kept first, where the config asks for it (Arrivals). An
+// absent session reads nothing. A stored message's frame the admission filter rejects
+// (SetFrameAdmission) gets no answer and no transcript, and goes to RejectedFrames. Every other
+// frame is recorded with its headers and its gap notice, and answered with the word the session's
+// policy draws, a slow session's no sooner than its interval after its last answer; a silent
+// session answers nothing.
 func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 	return func(m *nats.Msg) {
 		if listenerclient.IsConnectionProbe(m) {
@@ -353,6 +374,13 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 			return
 		}
 		frame := listenerclient.ReadRelayFrame(m)
+		if s.cfg.RecordArrivals {
+			arrival := RelayFrameArrival{SessionID: sess.id, ArrivedAt: s.now(), Subject: frame.Subject, StreamID: frame.StreamID,
+				StreamSeq: frame.StreamSeq, Delivered: frame.Delivered, StoredAt: frame.StoredAt, Gap: frame.Gap}
+			s.mu.Lock()
+			s.arrivals = append(s.arrivals, arrival)
+			s.mu.Unlock()
+		}
 		admit := s.admit.Load()
 		sess.mu.Lock()
 		if sess.disconnected {
@@ -804,6 +832,16 @@ func (s *ListenerSessions) RejectedFrames() []RejectedFrame {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.rejected)
+}
+
+// Arrivals is each relay frame the sessions' subscriptions received since the driver was made, in
+// the order they arrived, an absent session's and a rejected frame's among them; it is empty unless
+// the config asks for them (RecordArrivals). A session the driver disconnected holds no
+// subscription, so a frame sent to it is in none.
+func (s *ListenerSessions) Arrivals() []RelayFrameArrival {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.arrivals)
 }
 
 // Registrations is every registration the sessions sent in the record period, in the order they

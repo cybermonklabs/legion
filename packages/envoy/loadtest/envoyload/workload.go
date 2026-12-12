@@ -3146,7 +3146,7 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 					return nil, fmt.Errorf("load workload: no authorization for session %s", id)
 				}
 				return nats.Connect(w.natsURLs(user.Name), nats.Name(sessionConnectionName(id)), nats.Timeout(5*time.Second))
-			}, Listeners: listeners, Seed: schedule.Seed,
+			}, Listeners: listeners, Seed: schedule.Seed, RecordArrivals: w.driver().observed(),
 		})
 		if err != nil {
 			return err
@@ -6596,18 +6596,21 @@ func (w *loadWorkload) readCensus(ctx context.Context) (read CensusRead) {
 // DriverRecord is the run's record so far, each part a copy. Frames and Registrations are the
 // frames the run's sessions read, each with its answer, and the registrations they sent, since the
 // current step began; each earlier step's are in its entry of Phases (recipient_transcripts and
-// registration_transcripts). LiveSessions is each running session's spec, its assigned listener
-// among it. The JSON parts are as results.json holds them: Programs, the program map with each
-// generation's start and end, a kill's among them; Processes; Events, Faults and Drives, the record
-// of each event, fault and drive of the steps that ended, with the moves and evidence each recorded;
-// ConsumerReads and the last consumer read, as its consumers line holds it; Phases, each step's live
-// sessions, offered load and counts; and the rule evaluator's section, its intervals among it.
-// BaselineSeries is each series a generation of a baseline build (`commit: baseline`) served at the
-// evaluator's start, by instance id.
+// registration_transcripts). Arrivals is each relay frame the sessions' own subscriptions received
+// since the run's first step began, before an answer policy, the admission filter or an absent
+// session's drop (ListenerSessions.Arrivals); connection probes are not frames. LiveSessions is
+// each running session's spec, its assigned listener among it. The JSON parts are as results.json
+// holds them: Programs, the program map with each generation's start and end, a kill's among them;
+// Processes; Events, Faults and Drives, the record of each event, fault and drive of the steps that
+// ended, with the moves and evidence each recorded; ConsumerReads and the last consumer read, as
+// its consumers line holds it; Phases, each step's live sessions, offered load and counts; and the
+// rule evaluator's section, its intervals among it. BaselineSeries is each series a generation of a
+// baseline build (`commit: baseline`) served at the evaluator's start, by instance id.
 type DriverRecord struct {
 	At               time.Time
 	Frames           []FrameTranscript
 	Registrations    []RegistrationTranscript
+	Arrivals         []RelayFrameArrival
 	LiveSessions     []SessionSpec
 	Programs         json.RawMessage
 	Processes        json.RawMessage
@@ -6625,9 +6628,10 @@ type DriverRecord struct {
 func (v *DriverView) Record() DriverRecord {
 	w := v.w
 	rec := DriverRecord{At: time.Now().UTC(), Frames: []FrameTranscript{}, Registrations: []RegistrationTranscript{},
-		LiveSessions: []SessionSpec{}, BaselineSeries: map[string][]string{}}
+		Arrivals: []RelayFrameArrival{}, LiveSessions: []SessionSpec{}, BaselineSeries: map[string][]string{}}
 	if sessions := w.currentSessions(); sessions != nil {
 		rec.Frames, rec.Registrations = nonNilSlice(sessions.Transcripts()), nonNilSlice(sessions.Registrations())
+		rec.Arrivals = nonNilSlice(sessions.Arrivals())
 		sessions.mu.Lock()
 		for _, spec := range sessions.specs {
 			spec.Topics = slices.Clone(spec.Topics)
