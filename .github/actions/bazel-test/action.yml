@@ -304,7 +304,7 @@ runs:
         elif [ "$JOB/$UNIT/$LEG" = text-checks/text-checks/1 ]; then
           python3 .github/scripts/pi-ownership-pilot.py require-text --targets "$out/targets.txt"
           python3 .github/scripts/own-servers-capture.py metadata \
-            --workflow "$WORKFLOW_FILE" --out "$out/pre-test" --targets "$out/targets.txt" \
+            --workflow "$WORKFLOW_FILE" --out "$out/pre-test" \
             --bazel-command "$COMMAND" -- "${flags[@]}" "${extra[@]}"
           status=0
           bazel "${startup[@]}" "$COMMAND" --config=ci "${flags[@]}" "${extra[@]}" || status=$?

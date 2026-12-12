@@ -1924,7 +1924,7 @@ def capture(args):
                 differences = field_differences(first, last)
             if differences:
                 stability["surface_differences"].append({"surface": path.name, "fields": differences})
-            if first.get("status") == "incomplete" or (path.name == "compiler-header-links.json" and not first.get("complete")):
+            if isinstance(first, dict) and (first.get("status") == "incomplete" or (path.name == "compiler-header-links.json" and not first.get("complete"))):
                 stability["incomplete_surfaces"].append(path.name)
         for words, document in real_documents:
             done = attempt_command(recorder, ["docker", *words])
