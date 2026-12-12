@@ -1395,10 +1395,14 @@ release that carries pull request #4274, is the one to call: every list answers
 declare is refused `400 QUERY_KEY_UNKNOWN`, and every write takes an `Idempotency-Key`.
 `GET /api/v2/delivery/measures`,
 `GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
-`PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
+`PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
+`GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
 lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
-and `DELETE` take no `Idempotency-Key`. The test hooks under `/api/v2/_test/`, which a server
+and `DELETE` take no `Idempotency-Key`.
+The observation-history route validates its own windows and paging at both versions.
+Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
+The test hooks under `/api/v2/_test/`, which a server
 serves only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
 `GET /api/v2` lists every route with its method, who may call it, what it serves and a
 description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is
@@ -1610,7 +1614,10 @@ Each item below names an answer a write or a read about a session can get, then 
   A mention's or a message's later send, by its sender's lane, a Retry or the delivery sweep, the send to a role's holder the send's resolution names (a reply that takes its thread's role target, a message to a role nobody held when it was written), and the copy Dispatch queues for a session no listener knows, go only to a session that sees the project:
   any other attempt settles failed with a reason that starts `withheld: `, which no later try outlasts;
   a send whose session's sight Dispatch could not read sends nothing and is tried again, and settles under `sight unread: `, or under `envoy listener: ` when the listener did not answer a read of the expired record, only once its tries have run out.
-  A mention of or a message to a role no live session holds, which Dispatch publishes for the role's next holder where the role's lookup says its project answers ([Topics and subscriptions](/legion/dispatch/envoy/#topics-and-subscriptions)), names no session whose sight a send could judge, so while its project (its issue's or its document's, or, for a message on no issue, the project whose text it carries) is closing or private, or it has a project and a person is a limited member, nothing is published: the attempt stays pending until a session holds the role, and the delivery sweep then sends it to that session, judged as above, or fails it with the listener's no-holder answer once an hour passes with none.
+  A mention of or a message to a role no live session holds, which Dispatch publishes for the role's next holder where the role's lookup says its project answers ([Topics and subscriptions](/legion/dispatch/envoy/#topics-and-subscriptions)), names no session whose sight a send could judge.
+  A closing or private project (the post's issue's or document's, or, for a message on no issue, the project whose text it carries) requires private transport, which a role publish cannot select.
+  For a post of a project, private visibility or a person's limited membership can also cause a session-sight refusal.
+  Either reason withholds the publish: the attempt stays pending until a session holds the role, and the delivery sweep then sends it to that session, judged as above, or fails it with the listener's no-holder answer once an hour passes with none.
   A post with no project is published as before.
 
   The outbox applies this same rule to every event copy bound for a session, including role-holder forwards and held fallback copies.
@@ -1625,6 +1632,7 @@ Each item below names an answer a write or a read about a session can get, then 
   A stop of such a session's turn (`POST /api/v1/agents/{session_id}/interrupts`, `POST /api/v2/agents/{session_id}/interrupts`) answers `409 AGENT_NO_ANSWER`, as a stop of such an id does, and Dispatch sends the session no stop request.
   A mention of or a message to a role whose holder the reader does not see reads as one to a role nobody holds.
   A broadcast (`POST /api/v1/broadcasts`, `POST /api/v2/broadcasts`) lists a session its writer does not see under `excluded`, with the reason `no live session` and no title, as it lists an id no session store holds, and sends it nothing.
+  `GET /api/v1/comments/{id}/followers` and `GET /api/v2/comments/{id}/followers` leave such a session out of a comment thread's followers, whichever way it follows the thread: as one of its writers, through a document's or the issue spec's credit, or by its own follow.
 
 - `no live session` for a session the reader does not see, as an actor, an act, a role holder or a claim's holder
 

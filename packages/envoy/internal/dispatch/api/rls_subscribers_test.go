@@ -244,8 +244,9 @@ const subscriberSightRefusal = "the session rule was asked about " + sightHidden
 // by its OID, and a statement or a function body that names the rule calls the replacement. Of the
 // statements bob's read of a list runs, only the list's read of the session rule
 // (agentSessionsSeenQuery), whose ids are T and U, asks about T. That read comes after his sign-in,
-// the person scope, the read of the document or the /api/v2 issue the list names, and both
-// listener reads. It is the one statement refused, and it is refused with subscriberSightRefusal.
+// the read of the issue's project (readsProjectOf) or the person scope and the read of the document
+// the list names, and both listener reads. It is the one statement refused, and it is refused with
+// subscriberSightRefusal.
 // Once the rule is back, bob's list answers U, then T as a session id no listener store knows, and
 // the listener's stored interests are unchanged.
 func TestASubscriberListWhoseSessionSightReadFailsAnswersNoList(t *testing.T) {

@@ -1640,6 +1640,38 @@ func TestDispatchRLSReadsWritesAndSearch(t *testing.T) {
 		}
 		requireNothingHidden(t, "bob's board of OPEN", board.Body.String(), hidden)
 	})
+	// Both versions of a project's Legion observations read the project as every Legion route of
+	// one project does (legionProject: loadProject on the request store, under the caller's
+	// viewer), and their two statements read legion_observations under that viewer too. Bob reads
+	// HUSH's history on each version as the 404 PROJECT_NOT_FOUND of a project nobody holds, and
+	// OPEN's observation; alice reads HUSH's. Each observation has a field of this row's alone, which
+	// the reads filter on.
+	//
+	// Control: legionProject reading the project on the system store (s.deps.System.Pool) fails the
+	// row: bob's read of HUSH passes the project check and answers 200 with an empty page, the
+	// table's policy hiding HUSH's observation, where a project nobody holds answers 404.
+	t.Run("legion_observations_hold_no_hidden_project", func(t *testing.T) {
+		const field = "rls_observation_probe"
+		at := time.Now().UTC().Truncate(time.Microsecond)
+		seedLegionObservation(t, w.database, rlsHush, hush.issue, field, `"hushed"`, at)
+		seedLegionObservation(t, w.database, rlsOpen, open.issue, field, `"open"`, at)
+		query := "?" + url.Values{
+			"from": {at.Add(-time.Hour).Format(time.RFC3339)}, "to": {at.Add(time.Hour).Format(time.RFC3339)}, "field": {field},
+		}.Encode()
+		for _, version := range []string{"v1", "v2"} {
+			observations := func(project string) string {
+				return "/api/" + version + "/projects/" + project + "/legion/observations" + query
+			}
+			answeredAsMissing(t, "bob's "+version+" observations of a hidden project", bob(t, http.MethodGet, observations(rlsHush), nil),
+				bob(t, http.MethodGet, observations(rlsMissingProject), nil), rlsHush, rlsMissingProject)
+			for _, read := range []struct{ login, project, issue string }{{rlsMember, rlsOpen, open.issue}, {rlsOwner, rlsHush, hush.issue}} {
+				items := decodeBody[page[legionObservationItem]](t, w.asOK(t, read.login, http.MethodGet, observations(read.project), nil, http.StatusOK)).Items
+				if len(items) != 1 || items[0].Issue != read.issue {
+					t.Errorf("%s's %s observations of %s = %+v, want the one observation of %s", read.login, version, read.project, items, read.issue)
+				}
+			}
+		}
+	})
 	t.Run("viewer_resolved_once_per_request", func(t *testing.T) {
 		recorder := &storetest.StatementRecorder{}
 		traced := newRLSServer(t, w.database, rlsServerConfig{system: storetest.TracedStore(t, w.database, recorder)})

@@ -1124,11 +1124,18 @@ func renewStep(
 // storedSessionTitle is what Dispatch's own session-title read names sessionID by
 // (delivery.ResolveSessionTitles): the newest title the session stamped, "" where it stamped
 // none. It names, on its attempt's receipt (messageDeliveryReceipt), the session a role publish
-// reached (sendOutcome.reached), which the listener's answer names by its id alone. A read that
-// fails is logged and names no title: the publish reached the session, and the attempt records
-// it all the same.
+// reached (sendOutcome.reached), which the listener's answer names by its id alone. That one
+// session's title is read as the owner, since the stored receipt must name it even when the
+// writer cannot see it; each reader's copy is masked by maskDeliveryEvents. A read that fails is
+// logged and names no title: the publish reached the session, and the attempt records it all
+// the same.
 func (s *server) storedSessionTitle(ctx context.Context, sessionID string) string {
-	titles, err := delivery.ResolveSessionTitles(ctx, s.deps.Store.Pool, []string{sessionID})
+	var titles map[string]string
+	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, func(q store.Queryer) error {
+		var err error
+		titles, err = delivery.ResolveSessionTitles(ctx, q, []string{sessionID})
+		return err
+	})
 	if err != nil {
 		slog.Warn("dispatch: read the title of the session a role publish reached; its attempt names none",
 			"session", sessionID, "error", err)
@@ -1203,9 +1210,9 @@ const roleHolderWait = roleholder.KeptRoleWindow
 // message is for and kept nothing (sendOutcome.roleNotKept): either the listener refused it because
 // no Legion daemon took it and the send named no source session (dispatchenvoy.ErrRoleNotKept), and
 // raised the role's wake report with that answer, so that a released pod the wake brings back
-// claims the role again; or Dispatch withheld the publish for the role's next holder while a sight
-// rule could refuse a session the post (publishForRole, sightMayRefuse), which reaches the listener
-// with nothing and raises no wake. The delivery sweep then sends the attempt again
+// claims the role again; or the transport or session-sight checks withheld the publish for the
+// role's next holder (publishForRole, rolePublishWithheld), which reaches the listener with nothing
+// and raises no wake. The delivery sweep then sends the attempt again
 // (owedMessageAttempt), about once a minute, the maintenance loop's interval
 // (MaintenanceSweepInterval), and its send reaches whichever session holds the role by then, judged
 // by that session's sight as every send to a session is (withheldFromMessage).
