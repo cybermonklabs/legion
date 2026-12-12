@@ -119,7 +119,11 @@ func (op *Operator) dialProbe(ctx context.Context, url, token string) error {
 	}
 	timeout := ProbeTimeout
 	options := probeOptions(token, timeout)
-	dialer, observed := op.observer.Options(dialobserve.Probe, connectURLs(url), timeout)
+	var urls []string
+	if op.observer != nil {
+		urls = connectURLs(url)
+	}
+	dialer, observed := op.observer.Options(dialobserve.Probe, urls, timeout)
 	options = append(options, observed...)
 	nc, err := nats.Connect(url, options...)
 	dialer.Connected(err)
