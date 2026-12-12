@@ -1253,7 +1253,9 @@ Production stays in off or print mode until the owner's cutover approval.
 `DISPATCH_MERGE_BOT_RETRY_RECORD` has no separate component input and remains unset, so flaky-test retries stay off. The generated server configuration reference describes its activation and refusals.
 
 `mergeBotGroupSizes` is a map of repository names to their fixed maximum N, rendered in `DISPATCH_MERGE_BOT_GROUP_SIZES` as name-sorted `owner/name=<N>` entries.
-Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be from 1 through 2147483647; the component refuses any other entry and the map with `clusterOnly`.
+Each name must be in `mergeWindowRepos`, named once without regard to case, and N must be from 1 through 2147483647.
+Stage and land repositories require N at most 64, matching the staging worker.
+The component refuses any other entry and the map with `clusterOnly`.
 Every repository in print, stage or land mode needs N: cybermonklabs/legion uses 4.
 With every repository off, an empty map is allowed and renders no variable.
 GitHub's queue capacity, concurrent builds and the merge-window queue cap are separate settings; neither GitHub's maximum nor failed groups change N.
