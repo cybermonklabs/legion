@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Splitting a list item before an inline HTML tag no longer lets an HTML block absorb the next
+  items. The Go renderer and both Proof editor writers protect the first line of a paragraph or
+  setext heading with an empty link, `[]()`, when the line would otherwise open an HTML block.
+  Complete inline constructs keep their HTML node; composite values, unclosed values and mark
+  spans are written as escaped text of their exact characters. Other shapes keep their bytes.
+  Stored documents whose rendered text Go refused are rendered again at the new renderer
+  version on their next read. While old and new server builds coexist, an old build can refuse
+  an edit of an affected document until the release completes.
+time: 2026-12-12T04:18:01Z
+custom:
+    Issue: html-first-line
