@@ -5,10 +5,12 @@ package harness
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -275,7 +277,7 @@ func TestIntakeTenfoldNative(t *testing.T) {
 		}
 	}
 	inventoryEvidence := map[string]any{"pairs": len(pairs), "pairs_wanted": 2 * corpus.Minutes, "volume": len(volume), "volume_wanted": len(corpus.Volume),
-		"all_2xx": sentWhole, "copies_found": stored.found, "copies_missing": stored.missing, "pending_read_after_inventory": pendingRead}
+		"all_2xx": sentWhole, "copies_found": stored.found, "copies_missing": stored.missing, "copy_read_errors": stored.readErrors, "pending_read_after_inventory": pendingRead}
 	evidence.set("failing_lane_inventory", inventoryEvidence)
 	verdict.Assert(t, "failing-lane-inventory-stored-and-read", sentWhole && len(stored.missing) == 0, inventoryEvidence)
 
@@ -329,8 +331,11 @@ func TestIntakeTenfoldNative(t *testing.T) {
 	verdict.Assert(t, "failing-lane-slack-lane-publishes", len(slackSent) > 0 && lanes.slackMissing(slackSent) == 0 && slackErr == nil, slackResult)
 
 	// The copies drain once the lane answers; the load goes on.
-	emptyAt, emptied := tenfoldAwaitPendingEmpty(js, restoredAt.Add(tenfoldDrainBound))
+	emptyAt, emptied, emptyErr := tenfoldAwaitPendingEmpty(js, restoredAt.Add(tenfoldDrainBound))
 	drain := map[string]any{"restored_at": restoredAt, "empty_at": emptyAt, "within": emptyAt.Sub(restoredAt).String(), "bound": tenfoldDrainBound.String()}
+	if emptyErr != nil {
+		drain["error"] = emptyErr.Error()
+	}
 	evidence.set("pending_drain", drain)
 	verdict.Assert(t, "pending-stores-empty-within-2h", emptied && emptyAt.Sub(restoredAt) <= tenfoldDrainBound, drain)
 
@@ -470,9 +475,12 @@ func tenfoldQuiescedStop(t testing.TB, stack *Stack, jsx jetstream.JetStream, js
 		g.ResumedAt = time.Now()
 	}
 	defer resume()
-	idle := tenfoldAwait(time.Now().Add(5*time.Minute), func() bool {
+	idleDeadline := time.Now().Add(5 * time.Minute)
+	idleCtx, cancelIdle := context.WithDeadline(context.Background(), idleDeadline)
+	defer cancelIdle()
+	idle := tenfoldAwait(idleDeadline, func() bool {
 		for _, durable := range []string{bus.IntakeGitHubDurable, bus.IntakeSlackDurable} {
-			if d := tenfoldReadDurable(context.Background(), js, bus.IntakeDeliveriesStream, durable); d.Error != "" || d.NumAckPending != 0 {
+			if d := tenfoldReadDurable(idleCtx, js, bus.IntakeDeliveriesStream, durable); d.Error != "" || d.NumAckPending != 0 {
 				return false
 			}
 		}
@@ -497,13 +505,19 @@ func tenfoldQuiescedStop(t testing.TB, stack *Stack, jsx jetstream.JetStream, js
 func tenfoldWholeCounters(address string, generation int) tenfoldMetrics {
 	var previous tenfoldMetrics
 	end := time.Now().Add(2 * time.Minute)
-	for time.Now().Before(end) {
-		current := tenfoldScrape(context.Background(), address, generation)
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
+	for ctx.Err() == nil {
+		current := tenfoldScrape(ctx, address, generation)
 		if current.Error == "" && previous.Error == "" && previous.Series != nil && reflect.DeepEqual(tenfoldCounters(previous), tenfoldCounters(current)) {
 			return current
 		}
 		previous = current
-		time.Sleep(2 * time.Second)
+		wait := min(2*time.Second, time.Until(end))
+		if wait <= 0 {
+			break
+		}
+		time.Sleep(wait)
 	}
 	previous.Error = fmt.Sprintf("the counters of generation %d did not hold still for two reads within 2m: %s", generation, previous.Error)
 	return previous
@@ -553,49 +567,126 @@ func tenfoldLaneWorking(t testing.TB, js nats.JetStreamContext, scrapes *tenfold
 
 // tenfoldCopies is the failing-lane inventory's copies found in the pending stream.
 type tenfoldCopies struct {
-	found   int
-	missing []string
+	found      int
+	missing    []string
+	readErrors []string
+}
+
+// tenfoldStreamLeaderErr verifies that a clustered StreamInfo answer came from the stream's leader.
+func tenfoldStreamLeaderErr(info *nats.StreamInfo, what string) error {
+	if info == nil {
+		return fmt.Errorf("%s returned no stream info", what)
+	}
+	if info.Cluster == nil {
+		return nil
+	}
+	if info.Cluster.Leader == "" {
+		return fmt.Errorf("%s has no stream leader", what)
+	}
+	for _, replica := range info.Cluster.Replicas {
+		if replica != nil && replica.Name == info.Cluster.Leader {
+			return fmt.Errorf("%s came from a stream follower", what)
+		}
+	}
+	return nil
 }
 
 // tenfoldAwaitCopies waits until each inventory send's copy is in ENVOY_INTAKE_CI_PENDING, read
 // by its sender's token on the copy's subject from the stream's leader.
 func tenfoldAwaitCopies(t testing.TB, js nats.JetStreamContext, sends []tenfoldSend, deadline time.Time) tenfoldCopies {
 	t.Helper()
-	left := map[string]bool{}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	// The filter has exactly a sender token, attempt and copy ID, never a fence or a
+	// similarly prefixed sender. StreamInfo follows all subject-detail pages under asking.
+	prefix := bus.IntakeCIPendingSubjects + ".github."
+	left := map[string]string{}
 	for _, send := range sends {
-		left[send.SenderID] = true
+		left[bus.SenderToken(send.SenderID)] = send.SenderID
 	}
-	found := 0
-	for len(left) > 0 && time.Now().Before(deadline) {
-		for id := range left {
-			info, err := js.StreamInfo(bus.IntakeCIPendingStream, &nats.StreamInfoRequest{SubjectsFilter: bus.IntakeCIPendingSubjects + ".github." + bus.SenderToken(id) + ".>"})
-			if err == nil && len(info.State.Subjects) > 0 {
-				delete(left, id)
-				found++
+	result := tenfoldCopies{}
+	for len(left) > 0 && ctx.Err() == nil {
+		asking, cancel := context.WithTimeout(ctx, 30*time.Second)
+		info, err := js.StreamInfo(bus.IntakeCIPendingStream, &nats.StreamInfoRequest{SubjectsFilter: prefix + "*.*.*"}, nats.Context(asking))
+		cancel()
+		if err == nil {
+			err = tenfoldStreamLeaderErr(info, "pending subject list")
+		}
+		if err != nil {
+			result.readErrors = append(result.readErrors, fmt.Sprintf("%s: %v", time.Now().UTC().Format(time.RFC3339Nano), err))
+		} else {
+			for subject, count := range info.State.Subjects {
+				tail, ok := strings.CutPrefix(subject, prefix)
+				if !ok || count == 0 {
+					continue
+				}
+				token, tail, ok := strings.Cut(tail, ".")
+				if !ok {
+					continue
+				}
+				attempt, copyID, ok := strings.Cut(tail, ".")
+				if !ok || len(attempt) == 0 || len(attempt) > 22 || len(copyID) == 0 || len(copyID) > 22 || strings.Contains(copyID, ".") {
+					continue
+				}
+				if _, expected := left[token]; expected {
+					delete(left, token)
+					result.found++
+				}
 			}
 		}
 		if len(left) > 0 {
-			time.Sleep(5 * time.Second)
+			wait := min(5*time.Second, time.Until(deadline))
+			if wait <= 0 {
+				break
+			}
+			time.Sleep(wait)
 		}
 	}
-	result := tenfoldCopies{found: found}
-	for id := range left {
+	if len(left) > 0 && ctx.Err() != nil && len(result.readErrors) == 0 {
+		result.readErrors = append(result.readErrors, fmt.Sprintf("%s: %v", time.Now().UTC().Format(time.RFC3339Nano), ctx.Err()))
+	}
+	for _, id := range left {
 		result.missing = append(result.missing, id)
 	}
+	sort.Strings(result.missing)
 	return result
 }
 
 // tenfoldAwaitPendingEmpty waits until both pending stores hold nothing, read from their leaders.
-func tenfoldAwaitPendingEmpty(js nats.JetStreamContext, deadline time.Time) (time.Time, bool) {
-	for time.Now().Before(deadline) {
-		pending, errPending := js.StreamInfo(bus.IntakeCIPendingStream)
-		bodies, errBodies := js.StreamInfo("OBJ_" + bus.IntakeCIPendingBodiesBucket)
-		if errPending == nil && errBodies == nil && pending.State.Msgs == 0 && bodies.State.Msgs == 0 {
-			return time.Now(), true
+func tenfoldAwaitPendingEmpty(js nats.JetStreamContext, deadline time.Time) (time.Time, bool, error) {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	var last error
+	for ctx.Err() == nil {
+		asking, cancel := context.WithTimeout(ctx, 3*time.Second)
+		pending, errPending := js.StreamInfo(bus.IntakeCIPendingStream, nats.Context(asking))
+		if errPending == nil {
+			errPending = tenfoldStreamLeaderErr(pending, bus.IntakeCIPendingStream)
 		}
-		time.Sleep(time.Second)
+		var bodies *nats.StreamInfo
+		var errBodies error
+		if errPending == nil && asking.Err() == nil {
+			bodies, errBodies = js.StreamInfo("OBJ_"+bus.IntakeCIPendingBodiesBucket, nats.Context(asking))
+			if errBodies == nil {
+				errBodies = tenfoldStreamLeaderErr(bodies, "OBJ_"+bus.IntakeCIPendingBodiesBucket)
+			}
+		}
+		cancel()
+		last = errors.Join(errPending, errBodies)
+		if last == nil && bodies != nil && pending.State.Msgs == 0 && bodies.State.Msgs == 0 {
+			now := time.Now()
+			if !now.After(deadline) {
+				return now, true, nil
+			}
+			break
+		}
+		wait := min(time.Second, time.Until(deadline))
+		if wait <= 0 {
+			break
+		}
+		time.Sleep(wait)
 	}
-	return time.Time{}, false
+	return time.Time{}, false, errors.Join(last, ctx.Err())
 }
 
 // tenfoldPublished is each CI-lane publication read from ENVOY_CI_EVENTS, by message id.
@@ -729,13 +820,15 @@ func tenfoldSleepUntil(at time.Time) {
 
 // tenfoldAwait asks condition each second until it holds or deadline passes.
 func tenfoldAwait(deadline time.Time, condition func() bool) bool {
-	for {
+	for time.Now().Before(deadline) {
 		if condition() {
 			return true
 		}
-		if time.Now().After(deadline) {
+		wait := min(time.Second, time.Until(deadline))
+		if wait <= 0 {
 			return false
 		}
-		time.Sleep(time.Second)
+		time.Sleep(wait)
 	}
+	return false
 }

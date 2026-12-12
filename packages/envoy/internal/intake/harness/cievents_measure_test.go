@@ -3,9 +3,12 @@
 package harness
 
 import (
+	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +20,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/intake/cilane"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/loadtest/envoyload"
 )
@@ -29,16 +32,67 @@ const ciMeasureSinkBytes = 1 << 30
 
 // ciShape is the measured stored size of the CI-lane publications of one delivery kind.
 type ciShape struct {
-	Event            string `json:"event"`
-	Action           string `json:"action"`
-	Deliveries       int    `json:"deliveries_sent"`
-	Publications     int    `json:"publications"`
-	MinStoredBytes   uint64 `json:"min_stored_bytes"`
-	MaxStoredBytes   uint64 `json:"max_stored_bytes"`
-	TotalStoredBytes uint64 `json:"total_stored_bytes"`
-	MaxSubjectBytes  int    `json:"max_subject_bytes"`
-	MaxHeaderBytes   int    `json:"max_header_bytes"`
-	MaxPayloadBytes  int    `json:"max_payload_bytes"`
+	Event                   string         `json:"event"`
+	Action                  string         `json:"action"`
+	Deliveries              int            `json:"deliveries_sent"`
+	ExpectedPublications    int            `json:"expected_publications"`
+	ExpectedNoOutput        int            `json:"expected_no_output"`
+	ExpectedNoOutputReasons map[string]int `json:"expected_no_output_reasons,omitempty"`
+	Publications            int            `json:"publications"`
+	MinStoredBytes          uint64         `json:"min_stored_bytes"`
+	MaxStoredBytes          uint64         `json:"max_stored_bytes"`
+	TotalStoredBytes        uint64         `json:"total_stored_bytes"`
+	MaxSubjectBytes         int            `json:"max_subject_bytes"`
+	MaxHeaderBytes          int            `json:"max_header_bytes"`
+	MaxPayloadBytes         int            `json:"max_payload_bytes"`
+}
+
+// ciMeasureInput records one sent delivery and its independent expected CI-lane outcome.
+type ciMeasureInput struct {
+	ID             string `json:"id"`
+	Source         string `json:"source"`
+	Event          string `json:"event"`
+	Action         string `json:"action"`
+	BodyBytes      int    `json:"body_bytes"`
+	Projectable    bool   `json:"projectable"`
+	NoOutputReason string `json:"no_output_reason,omitempty"`
+}
+
+// ciMeasureNoOutput is one input the independent contract marks as producing no CI publication.
+type ciMeasureNoOutput struct {
+	ID     string `json:"id"`
+	Source string `json:"source"`
+	Event  string `json:"event"`
+	Action string `json:"action"`
+	Reason string `json:"reason"`
+}
+
+// ciMeasureSummary is the complete raw-byte and expected-delivery reconciliation of ENVOY_CI_EVENTS.
+type ciMeasureSummary struct {
+	Accounted               uint64
+	StreamBytes             uint64
+	StreamMsgs              uint64
+	Unmapped                int
+	ExpectedCount           int
+	NoOutputCount           int
+	NoOutputReasons         map[string]int
+	NoOutputInputs          []ciMeasureNoOutput
+	MissingExpected         []string
+	DuplicateExpected       []string
+	NonProjectablePublished []string
+	Kinds                   map[string]bool
+	Shapes                  []*ciShape
+}
+
+// Complete reports whether at least one projectable input was expected, every expected delivery ID
+// published exactly once, no non-projectable input published, and the stream holds no other message.
+func (s ciMeasureSummary) Complete() bool {
+	return s.ExpectedCount > 0 &&
+		len(s.MissingExpected) == 0 &&
+		len(s.DuplicateExpected) == 0 &&
+		len(s.NonProjectablePublished) == 0 &&
+		s.Unmapped == 0 &&
+		int(s.StreamMsgs) == s.ExpectedCount
 }
 
 // TestIntakeCIEventsStoredBytes measures the stored bytes NATS accounts for each actual CI-lane
@@ -73,14 +127,13 @@ func TestIntakeCIEventsStoredBytes(t *testing.T) {
 		t.Fatalf("read the NATS server's version: %v", err)
 	}
 
-	type sent struct{ event, action string }
-	sends := map[string]sent{}
+	sends := map[string]ciMeasureInput{}
 	refused := 0
 	n := 0
-	send := func(event, action string, body []byte) {
+	send := func(source, event, action string, body []byte) {
 		n++
 		id := fmt.Sprintf("%08x-0000-4000-8000-%012x", 0xc1a5, n)
-		sends[id] = sent{event, action}
+		sends[id] = ciMeasurePlanInput(id, source, event, action, body)
 		if status := stack.SendGitHub(t, id, event, body); status/100 != 2 {
 			refused++
 		}
@@ -94,10 +147,10 @@ func TestIntakeCIEventsStoredBytes(t *testing.T) {
 		if event == "" {
 			event = d.Headers["X-GitHub-Event"]
 		}
-		send(event, d.Action, body)
+		send(d.BodyFile, event, d.Action, body)
 	}
 	for _, body := range append(append([]tenfoldBody(nil), corpus.Templates...), corpus.Volume...) {
-		send(body.Line.Event, body.Line.Action, body.Bytes)
+		send(body.Line.Body, body.Line.Event, body.Line.Action, body.Bytes)
 	}
 	verdict.Assert(t, "every-measurement-delivery-answered-2xx", refused == 0, map[string]any{"sent": len(sends), "not_2xx": refused})
 
@@ -106,19 +159,32 @@ func TestIntakeCIEventsStoredBytes(t *testing.T) {
 	_, js := stack.Provisioning(t)
 	var last uint64
 	stableSince := time.Now()
-	drained := testwait.Holds(waitBound(t, 30*time.Minute), time.Second, func() bool {
+	drainDeadline := time.Now().Add(waitBound(t, 30*time.Minute))
+	drainCtx, cancelDrain := context.WithDeadline(context.Background(), drainDeadline)
+	defer cancelDrain()
+	drained := testwait.Holds(time.Until(drainDeadline), time.Second, func() bool {
+		if drainCtx.Err() != nil {
+			return false
+		}
 		for _, durable := range []string{bus.IntakeGitHubDurable, bus.IntakeCIPendingDurable} {
 			stream := bus.IntakeDeliveriesStream
 			if durable == bus.IntakeCIPendingDurable {
 				stream = bus.IntakeCIPendingStream
 			}
-			info, err := js.ConsumerInfo(stream, durable)
+			asking, cancel := context.WithTimeout(drainCtx, 3*time.Second)
+			info, err := js.ConsumerInfo(stream, durable, nats.Context(asking))
+			cancel()
 			if err != nil || info.NumPending != 0 || info.NumAckPending != 0 {
 				stableSince = time.Now()
 				return false
 			}
 		}
-		info, err := js.StreamInfo(bus.CIEventsStream)
+		if drainCtx.Err() != nil {
+			return false
+		}
+		asking, cancel := context.WithTimeout(drainCtx, 3*time.Second)
+		info, err := js.StreamInfo(bus.CIEventsStream, nats.Context(asking))
+		cancel()
 		if err != nil {
 			return false
 		}
@@ -135,26 +201,89 @@ func TestIntakeCIEventsStoredBytes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	summary := ciMeasureCollect(t, nc, info, sends)
+	verdict.Assert(t, "file-store-accounting-equals-stored-bytes", summary.Accounted == summary.StreamBytes, map[string]any{
+		"accounted_bytes": summary.Accounted, "stream_stored_bytes": summary.StreamBytes, "messages": summary.StreamMsgs})
+	verdict.Assert(t, "every-publication-mapped-to-its-delivery", summary.Unmapped == 0, map[string]any{"unmapped": summary.Unmapped})
+	verdict.Assert(t, "every-expected-ci-delivery-published-once", summary.Complete(), map[string]any{
+		"expected_publications":     summary.ExpectedCount,
+		"stream_messages":           summary.StreamMsgs,
+		"expected_no_output":        summary.NoOutputCount,
+		"no_output_reasons":         summary.NoOutputReasons,
+		"missing_expected_count":    len(summary.MissingExpected),
+		"missing_expected":          tenfoldFirst(summary.MissingExpected, 100),
+		"duplicate_expected":        tenfoldFirst(summary.DuplicateExpected, 100),
+		"non_projectable_published": tenfoldFirst(summary.NonProjectablePublished, 100),
+	})
+	writeJSON(t, filepath.Join(run, "ci-events-measurement.json"), map[string]any{
+		"nats_server_version":               strings.TrimSpace(string(version)),
+		"corpus_manifest_sha256":            corpus.ManifestSHA256,
+		"corpus_name":                       corpus.Name,
+		"formula":                           "stored = 22 + subject + message (+ 4 + headers where headers are present) + 8: nats-server file store per-message accounting",
+		"deliveries_sent":                   len(sends),
+		"expected_publications":             summary.ExpectedCount,
+		"expected_no_output":                summary.NoOutputCount,
+		"expected_no_output_reasons":        summary.NoOutputReasons,
+		"expected_no_output_inputs":         summary.NoOutputInputs,
+		"ci_kinds":                          summary.Kinds,
+		"stream_stored_bytes":               summary.StreamBytes,
+		"stream_messages":                   summary.StreamMsgs,
+		"sink_max_bytes":                    ciMeasureSinkBytes,
+		"publications_per_delivery_at_most": 1,
+		"publication_message_id":            "github.<X-GitHub-Delivery>",
+		"shapes":                            summary.Shapes,
+	})
+}
+
+// ciMeasurePlanInput classifies one sent delivery independently of production projection code.
+func ciMeasurePlanInput(id, source, event, action string, body []byte) ciMeasureInput {
+	projectable, reason := ciMeasureExpectation(event, body)
+	return ciMeasureInput{
+		ID:             id,
+		Source:         source,
+		Event:          event,
+		Action:         action,
+		BodyBytes:      len(body),
+		Projectable:    projectable,
+		NoOutputReason: reason,
+	}
+}
+
+// ciMeasureCollect reads every raw message stored in ENVOY_CI_EVENTS and reconciles raw byte
+// accounting, per-shape sizes, and exact expected-delivery completeness against sends.
+func ciMeasureCollect(t testing.TB, nc *nats.Conn, info *nats.StreamInfo, sends map[string]ciMeasureInput) ciMeasureSummary {
+	t.Helper()
+	summary := ciMeasureSummary{
+		StreamBytes:     info.State.Bytes,
+		StreamMsgs:      info.State.Msgs,
+		NoOutputReasons: map[string]int{},
+		Kinds:           map[string]bool{},
+	}
 	shapes := map[string]*ciShape{}
-	var accounted uint64
-	unmapped := 0
+	seenCounts := map[string]int{}
 	for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
 		subject, headers, data := ciRawMessage(t, nc, seq)
 		stored := ciFileStoreSize(len(subject), len(headers), len(data))
-		accounted += stored
+		summary.Accounted += stored
 		header, err := nats.DecodeHeadersMsg(headers)
 		if err != nil {
 			t.Fatalf("decode the headers of CI message %d: %v", seq, err)
 		}
-		origin, ok := sends[strings.TrimPrefix(header.Get(nats.MsgIdHdr), "github.")]
-		if !ok {
-			unmapped++
+		msgID := header.Get(nats.MsgIdHdr)
+		deliveryID, hasPrefix := strings.CutPrefix(msgID, "github.")
+		origin, ok := sends[deliveryID]
+		if !hasPrefix || !ok {
+			summary.Unmapped++
 			continue
 		}
-		key := origin.event + "/" + origin.action
+		seenCounts[deliveryID]++
+		if !origin.Projectable {
+			summary.NonProjectablePublished = append(summary.NonProjectablePublished, fmt.Sprintf("%s (%s/%s: %s)", deliveryID, origin.Event, origin.Action, origin.NoOutputReason))
+		}
+		key := origin.Event + "/" + origin.Action
 		shape := shapes[key]
 		if shape == nil {
-			shape = &ciShape{Event: origin.event, Action: origin.action, MinStoredBytes: stored}
+			shape = &ciShape{Event: origin.Event, Action: origin.Action, MinStoredBytes: stored}
 			shapes[key] = shape
 		}
 		shape.Publications++
@@ -165,32 +294,203 @@ func TestIntakeCIEventsStoredBytes(t *testing.T) {
 		shape.MaxHeaderBytes = max(shape.MaxHeaderBytes, len(headers))
 		shape.MaxPayloadBytes = max(shape.MaxPayloadBytes, len(data))
 	}
-	kinds := map[string]bool{}
 	for _, origin := range sends {
-		key := origin.event + "/" + origin.action
-		if shapes[key] == nil {
-			shapes[key] = &ciShape{Event: origin.event, Action: origin.action}
+		key := origin.Event + "/" + origin.Action
+		shape := shapes[key]
+		if shape == nil {
+			shape = &ciShape{Event: origin.Event, Action: origin.Action}
+			shapes[key] = shape
 		}
-		shapes[key].Deliveries++
-		kinds[origin.event] = cilane.IsKind(origin.event)
+		shape.Deliveries++
+		if origin.Projectable {
+			summary.ExpectedCount++
+			shape.ExpectedPublications++
+			switch count := seenCounts[origin.ID]; {
+			case count == 0:
+				summary.MissingExpected = append(summary.MissingExpected, origin.ID)
+			case count > 1:
+				summary.DuplicateExpected = append(summary.DuplicateExpected, fmt.Sprintf("%s (seen %d)", origin.ID, count))
+			}
+		} else {
+			summary.NoOutputCount++
+			summary.NoOutputReasons[origin.NoOutputReason]++
+			summary.NoOutputInputs = append(summary.NoOutputInputs, ciMeasureNoOutput{
+				ID:     origin.ID,
+				Source: origin.Source,
+				Event:  origin.Event,
+				Action: origin.Action,
+				Reason: origin.NoOutputReason,
+			})
+			shape.ExpectedNoOutput++
+			if shape.ExpectedNoOutputReasons == nil {
+				shape.ExpectedNoOutputReasons = map[string]int{}
+			}
+			shape.ExpectedNoOutputReasons[origin.NoOutputReason]++
+		}
+		summary.Kinds[origin.Event] = ciMeasureIsCIEvent(origin.Event)
 	}
+	sort.Strings(summary.MissingExpected)
+	sort.Strings(summary.DuplicateExpected)
+	sort.Strings(summary.NonProjectablePublished)
+	sort.Slice(summary.NoOutputInputs, func(i, j int) bool {
+		return summary.NoOutputInputs[i].ID < summary.NoOutputInputs[j].ID
+	})
 	rows := make([]*ciShape, 0, len(shapes))
 	for _, shape := range shapes {
 		rows = append(rows, shape)
 	}
-	sort.Slice(rows, func(i, j int) bool { return rows[i].Event+rows[i].Action < rows[j].Event+rows[j].Action })
-	verdict.Assert(t, "file-store-accounting-equals-stored-bytes", accounted == info.State.Bytes, map[string]any{
-		"accounted_bytes": accounted, "stream_stored_bytes": info.State.Bytes, "messages": info.State.Msgs})
-	verdict.Assert(t, "every-publication-mapped-to-its-delivery", unmapped == 0, map[string]any{"unmapped": unmapped})
-	writeJSON(t, filepath.Join(run, "ci-events-measurement.json"), map[string]any{
-		"nats_server_version":    strings.TrimSpace(string(version)),
-		"corpus_manifest_sha256": corpus.ManifestSHA256, "corpus_name": corpus.Name,
-		"formula":         "stored = 22 + subject + message (+ 4 + headers where headers are present) + 8: nats-server file store per-message accounting",
-		"deliveries_sent": len(sends), "ci_kinds": kinds,
-		"stream_stored_bytes": info.State.Bytes, "stream_messages": info.State.Msgs, "sink_max_bytes": ciMeasureSinkBytes,
-		"publications_per_delivery_at_most": 1, "publication_message_id": "github.<X-GitHub-Delivery>",
-		"shapes": rows,
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].Event != rows[j].Event {
+			return rows[i].Event < rows[j].Event
+		}
+		return rows[i].Action < rows[j].Action
 	})
+	summary.Shapes = rows
+	return summary
+}
+
+func ciMeasureIsCIEvent(event string) bool {
+	switch event {
+	case "workflow_job", "workflow_run", "check_run":
+		return true
+	default:
+		return false
+	}
+}
+
+// ciMeasureExpectation independently decides whether a sent App-hook GitHub delivery
+// must produce a CI-lane publication under the compact CI observation contract, without
+// invoking production projection code.
+func ciMeasureExpectation(event string, body []byte) (bool, string) {
+	if !ciMeasureIsCIEvent(event) {
+		return false, "event_not_ci_kind:" + event
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	var doc map[string]any
+	if err := dec.Decode(&doc); err != nil {
+		return false, "invalid_json_body"
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return false, "invalid_json_body"
+	}
+	if doc == nil {
+		return false, "null_json_body"
+	}
+	if action, present := doc["action"]; present && action != nil {
+		if _, ok := action.(string); !ok {
+			return false, "non_string_action"
+		}
+	}
+	repoObj, ok := doc["repository"].(map[string]any)
+	if !ok || repoObj == nil {
+		return false, "missing_repository_object"
+	}
+	if _, ok := ciMeasurePositiveInt64(repoObj["id"]); !ok {
+		return false, "invalid_repository_id"
+	}
+	fullName, ok := repoObj["full_name"].(string)
+	if !ok {
+		return false, "invalid_repository_full_name"
+	}
+	owner, repo, hasSlash := strings.Cut(fullName, "/")
+	if !hasSlash || owner == "" || repo == "" || strings.Contains(repo, "/") {
+		return false, "invalid_repository_full_name"
+	}
+	subject := bus.CISubjects + "." + contracts.SanitizeSubjectSegment(owner) + "." + contracts.SanitizeSubjectSegment(repo) + "." + event
+	if strings.ContainsAny(subject, " \t\r\n*>\x00") || strings.Contains(subject, "..") {
+		return false, "invalid_ci_subject"
+	}
+	kindObj, ok := doc[event].(map[string]any)
+	if !ok || kindObj == nil {
+		return false, "missing_" + event + "_object"
+	}
+	if _, ok := ciMeasurePositiveInt64(kindObj["id"]); !ok {
+		return false, "invalid_" + event + "_id"
+	}
+	switch event {
+	case "workflow_job":
+		if reason := ciMeasureOptionalInt64s(kindObj, event, "run_id", "run_attempt", "runner_id"); reason != "" {
+			return false, reason
+		}
+		if reason := ciMeasureOptionalStrings(kindObj, event, "check_run_url", "status", "conclusion", "created_at", "started_at", "completed_at", "runner_name", "runner_group_name"); reason != "" {
+			return false, reason
+		}
+		if labels, present := kindObj["labels"]; present && labels != nil {
+			items, ok := labels.([]any)
+			if !ok {
+				return false, "invalid_workflow_job_labels"
+			}
+			for _, item := range items {
+				if item != nil {
+					if _, ok := item.(string); !ok {
+						return false, "invalid_workflow_job_label_element"
+					}
+				}
+			}
+		}
+	case "workflow_run":
+		if reason := ciMeasureOptionalInt64s(kindObj, event, "run_attempt"); reason != "" {
+			return false, reason
+		}
+		if reason := ciMeasureOptionalStrings(kindObj, event, "path", "event", "status", "conclusion", "run_started_at", "updated_at"); reason != "" {
+			return false, reason
+		}
+	case "check_run":
+		if reason := ciMeasureOptionalStrings(kindObj, event, "status", "completed_at"); reason != "" {
+			return false, reason
+		}
+		if app, present := kindObj["app"]; present && app != nil {
+			appObj, ok := app.(map[string]any)
+			if !ok {
+				return false, "invalid_check_run_app"
+			}
+			if reason := ciMeasureOptionalInt64s(appObj, "check_run_app", "id"); reason != "" {
+				return false, reason
+			}
+		}
+	}
+	return true, ""
+}
+
+func ciMeasurePositiveInt64(v any) (int64, bool) {
+	num, ok := v.(json.Number)
+	if !ok {
+		return 0, false
+	}
+	n, err := num.Int64()
+	return n, err == nil && n > 0
+}
+
+func ciMeasureOptionalInt64s(obj map[string]any, prefix string, fields ...string) string {
+	for _, field := range fields {
+		v, present := obj[field]
+		if !present || v == nil {
+			continue
+		}
+		num, ok := v.(json.Number)
+		if !ok {
+			return "invalid_" + prefix + "_" + field
+		}
+		if _, err := num.Int64(); err != nil {
+			return "invalid_" + prefix + "_" + field
+		}
+	}
+	return ""
+}
+
+func ciMeasureOptionalStrings(obj map[string]any, prefix string, fields ...string) string {
+	for _, field := range fields {
+		v, present := obj[field]
+		if !present || v == nil {
+			continue
+		}
+		if _, ok := v.(string); !ok {
+			return "invalid_" + prefix + "_" + field
+		}
+	}
+	return ""
 }
 
 // ciRawMessage reads one stored message of ENVOY_CI_EVENTS as the server holds it: its subject,

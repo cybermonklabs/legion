@@ -349,41 +349,58 @@ func tenfoldStartDurableSampler(t testing.TB, js nats.JetStreamContext, log *ten
 }
 
 func (s *tenfoldDurableSampler) readAll(ctx context.Context) {
-	reads := []struct{ stream, durable string }{
+	reads := [...]struct{ stream, durable string }{
 		{bus.IntakeDeliveriesStream, bus.IntakeGitHubDurable},
 		{bus.IntakeDeliveriesStream, bus.IntakeSlackDurable},
 		{bus.IntakeCIPendingStream, bus.IntakeCIPendingDurable},
 	}
-	got := map[string]tenfoldDurable{}
-	for _, r := range reads {
-		d := tenfoldReadDurable(ctx, s.js, r.stream, r.durable)
-		got[r.durable] = d
+	var got [len(reads)]tenfoldDurable
+	var requests sync.WaitGroup
+	requests.Add(len(reads))
+	for i, r := range reads {
+		go func() {
+			defer requests.Done()
+			got[i] = tenfoldReadDurable(ctx, s.js, r.stream, r.durable)
+		}()
+	}
+	requests.Wait()
+	// Request completion order must not change the evidence's GitHub, Slack, pending order.
+	for _, d := range got {
 		s.log.Write(d)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for name, d := range got {
+	for _, d := range got {
 		if d.Error == "" {
-			s.latest[name] = d
+			s.latest[d.Durable] = d
 		}
 	}
-	github, slack := got[bus.IntakeGitHubDurable], got[bus.IntakeSlackDurable]
-	if s.armed.IsZero() || !s.zeroAt.IsZero() || github.Error != "" || slack.Error != "" || github.ReadAt.Before(s.armed) {
+	github, slack := got[0], got[1]
+	if s.armed.IsZero() || !s.zeroAt.IsZero() || github.Error != "" || slack.Error != "" || github.ReadAt.Before(s.armed) || slack.ReadAt.Before(s.armed) {
 		return
 	}
-	if gap := github.ReadAt.Sub(s.previousOK); gap > s.longestGap {
+	readAt := github.ReadAt
+	if slack.ReadAt.After(readAt) {
+		readAt = slack.ReadAt
+	}
+	if gap := readAt.Sub(s.previousOK); gap > s.longestGap {
 		s.longestGap = gap
 	}
-	s.previousOK = github.ReadAt
+	s.previousOK = readAt
 	if github.NumPending == 0 && slack.NumPending == 0 {
-		s.zeroAt, s.github, s.slack = github.ReadAt, github, slack
+		s.zeroAt, s.github, s.slack = readAt, github, slack
 	}
 }
 
 func tenfoldReadDurable(ctx context.Context, js nats.JetStreamContext, stream, durable string) tenfoldDurable {
+	d := tenfoldDurable{Durable: durable}
+	if err := ctx.Err(); err != nil {
+		d.ReadAt = time.Now()
+		d.Error = err.Error()
+		return d
+	}
 	asking, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
-	d := tenfoldDurable{Durable: durable}
 	info, err := js.ConsumerInfo(stream, durable, nats.Context(asking))
 	d.ReadAt = time.Now()
 	if err != nil {
@@ -471,6 +488,11 @@ func (m tenfoldMetrics) Sum(name string, labels ...string) float64 {
 // tenfoldScrape reads the selected series from a program's metrics address.
 func tenfoldScrape(ctx context.Context, address string, generation int) tenfoldMetrics {
 	m := tenfoldMetrics{Generation: generation, Series: map[string]float64{}}
+	if err := ctx.Err(); err != nil {
+		m.ReadAt = time.Now()
+		m.Error = err.Error()
+		return m
+	}
 	asking, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	request, err := http.NewRequestWithContext(asking, http.MethodGet, "http://"+address+"/metrics", nil)
@@ -608,7 +630,6 @@ func (s *tenfoldMetricsSampler) MaxGaps() (float64, tenfoldMetrics) {
 // tenfoldStreamReader follows a stream from a sequence on with an ordered consumer of the
 // provisioning connection, which changes no retention, and hands each message to visit.
 type tenfoldStreamReader struct {
-	sub     *nats.Subscription
 	mu      sync.Mutex
 	lastSeq uint64
 	count   int64
@@ -624,39 +645,39 @@ func tenfoldFollow(t testing.TB, js nats.JetStreamContext, stream, filter string
 	}
 	sub, err := js.Subscribe(filter, func(msg *nats.Msg) {
 		metadata, err := msg.Metadata()
-		r.mu.Lock()
 		if err != nil {
+			r.mu.Lock()
 			if r.err == nil {
 				r.err = err
 			}
 			r.mu.Unlock()
 			return
 		}
+		visit(msg, metadata)
+		r.mu.Lock()
 		r.lastSeq = metadata.Sequence.Stream
 		r.count++
 		r.mu.Unlock()
-		visit(msg, metadata)
 	}, options...)
 	if err != nil {
 		t.Fatalf("follow %s from %d: %v", stream, from, err)
 	}
-	r.sub = sub
 	t.Cleanup(func() { _ = sub.Unsubscribe() })
 	return r
 }
 
-// Seen answers the last stream sequence and count the reader has handed on, and its error.
+// Seen answers the last stream sequence and count whose visits have completed, and its error.
 func (r *tenfoldStreamReader) Seen() (uint64, int64, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.lastSeq, r.count, r.err
 }
 
-// tenfoldAwaitReader waits until the reader has handed on every message the stream held up to
-// last, or until bound passes.
+// tenfoldAwaitReader waits until the reader has completed every visit through the stream's
+// sequence last, or until bound passes.
 func tenfoldAwaitReader(r *tenfoldStreamReader, last uint64, bound time.Duration) bool {
 	end := time.Now().Add(bound)
-	for time.Now().Before(end) {
+	for {
 		seen, _, err := r.Seen()
 		if err != nil {
 			return false
@@ -664,9 +685,12 @@ func tenfoldAwaitReader(r *tenfoldStreamReader, last uint64, bound time.Duration
 		if seen >= last {
 			return true
 		}
-		time.Sleep(200 * time.Millisecond)
+		wait := min(200*time.Millisecond, time.Until(end))
+		if wait <= 0 {
+			return false
+		}
+		time.Sleep(wait)
 	}
-	return false
 }
 
 // tenfoldPause pauses or resumes a delivery durable through the provisioning connection: the
