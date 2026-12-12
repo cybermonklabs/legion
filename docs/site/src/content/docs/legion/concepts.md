@@ -295,9 +295,10 @@ A task with no implementation step, such as `:::plan_task{#t needs="a b" steps="
 Legion opens its pull request on that joined work, and each of its `tester` and `reviewer` steps reads that work and reports on each of those tasks: a failed report names in `failed_tasks` each task it fails, and every other task it attests passed that read.
 Legion sends each failed task that is not done back to its own last implementation step with the report, then joins the work again and has the step read it again in its own session.
 Each time a step passes the final work of an implementation task, Legion tells the head that step read to the agent of each started implementation task that needs that work, and starts or stops none of them.
+A task is done only once each task it needs is done, its head holds the heads at which they passed, and each step that attests it passed at its current head.
 A task that is done keeps its verdicts, and a later failure of a step that attests it is a defect of the issue, which Legion records.
 A task whose only step is `acceptance:owner` and that needs other tasks is the owner's acceptance of their joined work, at its own head.
-The task that no task needs is the one that merges: the pass of its last step starts the merger and the retro.
+The task that no task needs is the one that merges: it moves to its merge, where the merger and the retro start together, only once every other task of the plan is done and the same holds for it.
 Legion refuses, among other plans, a plan with a `needs` or `attests` word that names no task of the plan, a `needs` word that names another issue, an `attests` word for a task the task does not reach through its needs, tasks that need each other or waits that form a cycle, an implementation task that no step attests, a step that attests a task while it names the key of that task's implementation step, a step that attests a task that merges by itself while its task needs a task that waits for that merge, a task whose only step is `acceptance:owner` and that needs no task, and a step a later version adds that attests a task that is done.
 This release carries out one task that no task needs and one task that merges, and refuses a plan with more of either.
 
