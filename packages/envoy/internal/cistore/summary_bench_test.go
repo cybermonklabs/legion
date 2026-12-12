@@ -29,7 +29,7 @@ var benchSizes = [...]int{12000, 30000}
 var benchCheckNames = [...]string{"build", "test", "lint", "typecheck", "e2e"}
 
 // benchRepos spreads the benchmark records over repositories, two of them named with a dot so
-// their keys go through keyCleaner.
+// their keys' segments spell the dot (cievidence.Segment).
 var benchRepos = [...]string{"widgets", "gadgets", ".github", "sprockets", "widgets.v2", "cogs", "levers", "pulleys"}
 
 // benchState is record i of a cache of production shape: five completed, successful checks with

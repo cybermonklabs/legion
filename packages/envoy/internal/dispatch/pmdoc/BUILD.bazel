@@ -239,6 +239,7 @@ go_test(
         "tasks_test.go",
         "timed_row_test.go",
         "token_test.go",
+        "typed_block_parity_test.go",
         "typed_blocks_test.go",
         "typed_nesting_test.go",
         "typed_splice_test.go",
@@ -419,8 +420,8 @@ filegroup(
 # near-set, live-policy and paste tables for tests/task-form-paste.test.ts and
 # tests/task-form-fixtures.ts, the hard-break grid for tests/hard-break-before-html.test.ts, the
 # directive-like text table for tests/directive-like-text.test.ts, the paragraph line verdicts
-# table for tests/paragraph-line-verdicts.test.ts, and the span escape table for
-# tests/span-escape.test.ts.
+# table for tests/paragraph-line-verdicts.test.ts, the span escape table for
+# tests/span-escape.test.ts, and the typed-block parity table for tests/typed-block-parity.test.ts.
 # keep
 filegroup(
     name = "reads_proof_editor",
@@ -433,6 +434,7 @@ filegroup(
         "testdata/task-form-live.json",
         "testdata/task-form-near.json",
         "testdata/task-form-paste.json",
+        "testdata/typed-block-parity.json",
     ],
     visibility = ["//packages/proof-editor:__pkg__"],
 )

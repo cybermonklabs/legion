@@ -11,25 +11,22 @@ first sections below.
 
 ## The suite, its two lanes and the budget rule every job follows
 
-Every browser job of the Dispatch suite, in one place. ci.yaml calls it from two jobs, each
-with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request, and
-dispatch-browser with the full lane in the merge queue, on a dispatched run and on a pull request
-labelled `lane:dispatch_browser`; the nightly workflow calls it with
-the full lane, under the job id dispatch-browser. Each caller passes its own id as `job`, which
-GitHub puts before every job name of this file (`dispatch-browser-pr / shard-share (1)`) and which
-starts every artifact name, so two callers of one run share no artifact. Separate jobs build the
-Go binaries and the dashboard. The rows run on the shards, the three `-alone` projects, the
-`chromium-bus` project, and the two-process, two-process witness, fake-embedder, ask-card and visual jobs. The merge
-job combines the reports from the shard and alone legs and publishes the run's flake rate.
+Every browser job of the Dispatch suite is in one place.
+ci.yaml calls it from two jobs, each with a literal lane: dispatch-browser-pr with the pull-request lane on a pull request, and dispatch-browser with the full lane.
+The nightly workflow calls it with the full lane, under the job id dispatch-browser.
+On a pull request the full lane holds its slow shard and two-process witness jobs; its reached fast jobs still run.
+Each caller passes its own id as `job`, which GitHub puts before every job name of this file (`dispatch-browser-pr / shard-share (1)`) and which starts every artifact name, so two callers of one run share no artifact.
+Separate jobs build the Go binaries and the dashboard.
+The rows run on the admitted shards, the three `-alone` projects, the `chromium-bus` project, and the two-process, two-process witness, fake-embedder, ask-card and visual jobs.
+The merge job combines the reports from the admitted shard and alone legs and publishes the run's flake rate.
 
 Two lanes, one input.
 `pull-request` runs the projects a pull request is held to (.github/ci-notes/ci.md#what-the-lane-input-reads) over the rows tagged `@pr` and no others, with the fake-embedder job, which holds a check of the pull request it is on, and the ask-card job, which runs the ask card's rows the full real-stack share of the `@pr` rows cannot hold ([its section](#ask-card)); `full` runs every parallel project, the three `-alone` ones, `chromium-bus`, the two-process job, the two-process witness job ([its section](#two-process-witness-job)), the visual review and that same embedder job, over every row, the ask card's among them.
-If a pull-request run selects `full`, the router does not also select `pull-request`: its rows and embedder already run in `full` on that same head.
-A pull request without that full selection still runs its ordinary `pull-request` lane.
-The merge queue, a labelled pull request, a workflow_dispatch and the nightly run pay for the rest,
-each of which has the wall time for them. The reference rows are a preview on a pull request that
-gates nothing; the pull-request lane's own legs run them after their rows
-([their section](#the-third-lane-references)).
+The pull-request lane stays admitted when the full lane's fast jobs run on the same pull request: those jobs do not cover the held shard rows.
+Scheduled main also runs that caller alongside the full lane for the daily target pairs.
+Its grouped pull-request-or-schedule gate is read by the central ci-ok classifier, so a selected caller that skips, fails, is cancelled or is absent fails the daily verdict too.
+The merge queue, a workflow_dispatch and the nightly run run the full lane's slow shards too.
+The reference rows are a preview on a pull request that gates nothing; the pull-request lane's own legs run them after their rows ([their section](#the-third-lane-references)).
 
 A reusable workflow, not a composite action, for the reason docs-site.yaml's head comment
 gives: `services:` is a job-level key and a composite action's step keys do not include
@@ -155,10 +152,10 @@ The reference rows are a second selection of the pull-request lane's shard legs:
 project over every row of the eleven spec files the reference framework's Verification document
 names and the nine of the reading list's walk, with main's parse-count walk beside them, so a pull
 request that changes the reference framework gets those rows from CI at its head rather than from
-a run by hand. They run only where the pull-request lane runs, so not where the run runs the full
-lane, whose `chromium` project already holds every one of them, and they gate nothing:
-.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs
-says why. The selection's spec files are written in one place, the `references)` arm of
+a run by hand.
+They run only where the pull-request lane runs; the full lane's held shards do not replace them on a pull request.
+They gate nothing, as .github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs explains.
+The selection's spec files are written in one place, the `references)` arm of
 .github/scripts/dispatch-browser-shard-suite.sh, the script the leg's browser steps run.
 
 Where they run. A leg of the shard job runs the pull-request rows (the unit `shard`, the target
@@ -1698,6 +1695,10 @@ This job runs on the full lane alone, as the multiprocess job does, and needs on
 How the file is held to this job.
 e2e/playwright.config.ts runs the file only in a run that names it, `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode, `DISPATCH_E2E_WITNESS=1` (`packages/dispatch/e2e/playwright.config.ts#namesTwoProcessWitness`), as it runs the two-builds spec only where a B is named.
 //packages/dispatch:e2e_multiprocess_witness sets the first and names the file (`bun run e2e:multiprocess:run -- concurrent-witness.multiprocess`); //packages/dispatch:e2e_multiprocess names neither, so the multiprocess job leaves the file out.
+The `dispatch-browser-multiprocess-witness` configuration in `.github/ci/configurations.json` owns that target and its invocation flags.
+The job identifies it with `CONFIGURED_GROUP: dispatch-browser/multiprocess-witness`; the Bazel action reads its digest-bound selection from the configured plan, as the multiprocess sibling does.
+The configuration keeps this job's 37-minute ceiling and the workflow keeps its 21-minute browser-step bound.
+The pull-request held-back policy names `multiprocess-witness` beside `shard`, keeping this slow producer out of ordinary pull-request runs as it was before the configured-plan cutover.
 The witness collection runs `DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_WITNESS=1` with `--project=chromium`, the one project two-process mode declares, and so takes the file with no second variable.
 
 What it reads, and the steps it leaves out.
@@ -1775,8 +1776,12 @@ multiprocess job's step that builds the same binary.
 
 ## Ask card
 
-It retains the existing full-lane replacement rule and the `inputs.lane == 'pull-request'` condition.
-`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`.
+The ask card's four spec files run in the pull-request lane's native ask-card job when the configured plan selects `dispatch-browser-pr/ask-card`.
+They carry no `@pr`, so the normal pull-request shards do not duplicate them.
+The full lane's Chromium and iPhone shards cover them with the other untagged rows.
+The references lane covers different spec files.
+The job requires `inputs.lane == 'pull-request'` and its unit's selection; an empty `ci-ok-changes` input runs it directly for that lane.
+`bazel/coverage-list.py` lists the native command with Playwright's `--list --reporter=json`, retaining its files, projects and pull-request-only eligibility.
 
 It is the embedder job's shape: one Chromium install, one stack on the harness's own Postgres, the server built once so the harness finds it current, its own contracts build, and the dashboard job's build, downloaded and placed as every job that runs rows takes it ([that section](#dashboard-downloads)), so the job needs the dashboard job.
 

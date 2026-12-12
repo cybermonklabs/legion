@@ -663,7 +663,7 @@ func (f meaningDocumentDateFixture) statements(t *testing.T) []meaningDocumentAr
 		{name: "relatedMeaningJoinedExcludingQuery", live: fullRelatedMeaningArmStatement(meaningOneProjectJoined, true),
 			main: mainAt4975RelatedMeaningJoinedExcludingQuery, project: f.project, arguments: related(f.project, true)},
 	} {
-		check.mainArguments = withoutViewer(check.arguments)
+		check.mainArguments = withoutViewer(searchArgumentsWithoutOrigins(check.arguments))
 		statements = append(statements, check)
 	}
 	return statements
