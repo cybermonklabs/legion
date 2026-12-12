@@ -870,3 +870,70 @@ func TestIdentifiedVerifyClaimPublishCrashRecoveryPreservesIdentityAndFencesEarl
 			settled, h.claimed.Generation, h.claimed.Hash())
 	}
 }
+
+// A record that expires, or is deleted, and that an observation then makes again numbers its
+// generations from 0 again, so its settlement of the same snapshot carries the earlier record's
+// Generation, DedupeKey and Payload. The daemon keeps every EventID it applied, so the new record's
+// settlement must carry another EventID, or the daemon would skip it as applied. Each row settles
+// the head, deletes its record, makes it again with the same run and settles it again: with verify
+// off, where the claim publishes at once, and with verify on, where Dispatch's answer to the claim's
+// own request publishes it. The row's store stamps on one fake that stands, so both records also
+// hold the same times.
+func TestARecreatedRecordUsesANewSettlementIdentity(t *testing.T) {
+	for _, verify := range []bool{false, true} {
+		name := "verify off"
+		if verify {
+			name = "verify on"
+		}
+		t.Run(name, func(t *testing.T) {
+			conn, cleanup := connectNATS(t)
+			defer cleanup()
+			fake := verifyFake()
+			s := openStore(t, conn, WithVerify(verify), WithClock(stampsOn(t, fake)))
+			var writer *Writer
+			if verify {
+				writer = dispatchWriter(t, conn)
+			}
+			pub := &recPub{}
+			// settle makes the head's record with its one finished run, settles it as the row's
+			// settlements-th settlement, and returns that settlement and the record it marked.
+			settle := func(settlements int) (contracts.Envelope, State) {
+				t.Helper()
+				readyHead(t, s)
+				waitHeadCached(t, func(st State) bool { return st.Claim == nil && !st.SettledEmitted }, s)
+				z, now := testSummarizer(s, 0), fake.Now().UnixMilli()
+				z.pass(pub, logging.New("test"), now)
+				if verify {
+					answer(t, writer, asked(t, z), s)
+					z.pass(pub, logging.New("test"), now)
+				}
+				settled, _ := recordRunsStored(t, s)
+				if pub.count() != settlements || !settled.SettledEmitted || settled.Claim != nil || settled.SettlementSeed == "" {
+					t.Fatalf("settlement %d left %d settlements and record %+v; want it published and marked under a settlement seed",
+						settlements, pub.count(), settled)
+				}
+				env := pub.last()
+				if err := env.Validate(); err != nil {
+					t.Fatalf("settlement %d is not a valid envelope: %v", settlements, err)
+				}
+				return env, settled
+			}
+
+			first, firstRecord := settle(1)
+			deleteRecord(t, s)
+			waitCacheStateMissing(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA)
+			second, secondRecord := settle(2)
+
+			if secondRecord.Generation != firstRecord.Generation || secondRecord.Hash() != firstRecord.Hash() ||
+				second.DedupeKey != first.DedupeKey || second.Payload != first.Payload {
+				t.Fatalf("the record made again settled generation %d of snapshot %s as %q with payload %s; the row needs the earlier record's generation %d, snapshot %s, dedupe key %q and payload %s",
+					secondRecord.Generation, secondRecord.Hash(), second.DedupeKey, second.Payload,
+					firstRecord.Generation, firstRecord.Hash(), first.DedupeKey, first.Payload)
+			}
+			if secondRecord.SettlementSeed == firstRecord.SettlementSeed || second.EventID == first.EventID {
+				t.Fatalf("the record made again settled under seed %q and EventID %q, the earlier record's %q and %q; want new ones",
+					secondRecord.SettlementSeed, second.EventID, firstRecord.SettlementSeed, first.EventID)
+			}
+		})
+	}
+}

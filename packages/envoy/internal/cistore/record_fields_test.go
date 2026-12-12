@@ -251,7 +251,7 @@ func TestAFieldPreservingWriterSettlesEachVerifiedClaimOnOneAnswer(t *testing.T)
 
 // The fields are seeded for preservation; each operation uses the real bucket, including the
 // listener's claim-refresh CAS, rather than testing JSON marshaling alone.
-func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
+func TestThisBuildKeepsTheFiveRecordFields(t *testing.T) {
 	for _, operation := range []string{"a verify answer", "a newer status in the same state", "a listener claim refresh"} {
 		t.Run(operation, func(t *testing.T) {
 			conn, cleanup := connectNATS(t)
@@ -269,6 +269,7 @@ func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
 				st.LastEventAt = fake.Now().Add(-time.Minute).UnixMilli()
 				st.SettledHash = st.Hash()
 				st.Claim = &SettlementClaim{ID: "holder-identity", Hash: st.Hash(), Generation: st.Generation, ClaimedAt: fake.Now().UnixMilli(), Verify: true}
+				st.SettlementSeed = "record-seed"
 			})
 			before, revision := recordRunsStored(t, s)
 			waitRecordFieldsRevision(t, s, revision)
@@ -293,7 +294,8 @@ func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
 				t.Fatal("the preservation row made no write")
 			}
 			check := after.Checks["merge-window"]
-			if check.AppID != run.AppID || !check.MergeWindow || after.Claim == nil || after.Claim.ID != "holder-identity" || after.SettledHash != before.SettledHash {
+			if check.AppID != run.AppID || !check.MergeWindow || after.Claim == nil || after.Claim.ID != "holder-identity" || after.SettledHash != before.SettledHash ||
+				after.SettlementSeed != before.SettlementSeed {
 				t.Fatalf("the write lost preserved record fields: before %+v, after %+v", before, after)
 			}
 			if after.Claim.ClaimedAt != wantClaimedAt {
@@ -322,8 +324,12 @@ func TestThisBuildKeepsTheFourRecordFields(t *testing.T) {
 			if err := json.Unmarshal(wire["settled_hash"], &settledHash); err != nil {
 				t.Fatalf("decode the durable settled_hash: %v", err)
 			}
+			var settlementSeed string
+			if err := json.Unmarshal(wire["settlement_seed"], &settlementSeed); err != nil {
+				t.Fatalf("decode the durable settlement_seed: %v", err)
+			}
 			if checks["merge-window"]["app_id"] != run.AppID || checks["merge-window"]["merge_window"] != true ||
-				claim["id"] != "holder-identity" || settledHash != before.SettledHash {
+				claim["id"] != "holder-identity" || settledHash != before.SettledHash || settlementSeed != "record-seed" {
 				t.Fatalf("the durable write lost compatible wire fields: %s", entry.Value())
 			}
 		})

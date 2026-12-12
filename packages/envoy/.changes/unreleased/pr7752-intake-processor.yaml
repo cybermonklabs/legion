@@ -81,11 +81,18 @@ body: |-
   Crash proofs decode reclaim filters, inspect every accepted CI head, compare persisted metadata,
   and require exactly one publication for each expected topic.
   Incomplete log inspections fail, and real reader evidence is exported even after a fatal row.
-  Every CI settlement claim carries a non-empty claim ID and derives its settlement EventID from
-  its dedupe key, so recovery after a publish-before-mark crash or a publish-error release takes
-  over or retries under the same Generation, EventID and DedupeKey while fencing earlier holders;
-  legacy unidentified claims keep reclaim-and-generation-advance fencing.
-  `SessionRegistry.GetRevision` reads the watcher epoch under `r.mu.RLock()`, preventing a data
-  race against watcher replacement.
+  Every CI settlement claim carries a non-empty claim ID. A record's first claim also writes the
+  record's settlement seed (`settlement_seed`), which every later write of this release keeps, and
+  a settlement's EventID hashes that seed with its dedupe key. So recovery after a
+  publish-before-mark crash or a publish-error release takes over or retries under the same
+  Generation, EventID and DedupeKey while fencing earlier holders, and a record made again after
+  it expired or was deleted, which numbers its generations from 0 again, settles under new
+  EventIDs that the daemon does not skip as already applied. A writer of an earlier release drops
+  the seed; the ID of the record's claim then stands in, and the record's next claim writes a new
+  seed. A claim whose ID was dropped keeps reclaim-and-generation-advance fencing, with verify on
+  or off.
+  `SessionRegistry.GetRevision` reads the watcher's epoch inside the registry's lock, with the
+  cached entry and its revision fence, so it compares that epoch with the epoch of the copy's read
+  at one moment.
 custom:
   Issue: pr7752

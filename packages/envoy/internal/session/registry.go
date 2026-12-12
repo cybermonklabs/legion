@@ -1525,7 +1525,10 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 func (r *SessionRegistry) GetRevision(sessionID string) (SessionEntry, uint64, error) {
 	now := r.now()
 	r.mu.RLock()
-	// The watcher is read under mu too, the lock its replacement takes.
+	// The epoch is read inside mu, beside the entry and the fence: the copy takes a new read's
+	// epoch (sessionCache.BeginRead) and moves its fence only under mu, so FenceFor compares this
+	// epoch with the copy's own as of one moment. The field is set once when the registry opens;
+	// only a test replaces it, and it does so under mu (useKV).
 	var epoch uint64
 	if r.watcher != nil {
 		epoch = r.watcher.Epoch()

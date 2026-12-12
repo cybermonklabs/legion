@@ -348,10 +348,21 @@ Keep the claim-ID fence enabled throughout the rollout.
    The architect accepts the listener PR only after Dispatch's `/healthz` reports a commit that includes the record-writer PR's merge.
    Only then may this listener deploy.
 
-With an older Dispatch that drops claim IDs, this listener settles no head with `ENVOY_CI_VERIFY=on`.
+Every claim this listener writes has an ID.
+A writer that drops the ID leaves a claim that no listener of this release publishes under or takes over.
+With `ENVOY_CI_VERIFY` on or off, once that claim is stale, the listener reclaims it, moves the record's generation and claims the record again with a fresh ID.
+With `ENVOY_CI_VERIFY=off`, the head settles once a claim keeps its ID until it publishes.
+With `ENVOY_CI_VERIFY=on`, a settlement also waits for Dispatch's answer to its claim's request, and a Dispatch older than the record-writer release drops the ID of the claim it answers for, so this listener settles no head with such a Dispatch.
 Before a Dispatch rollback below the record-writer release, roll the listener back first.
 A first-release replica can still hold a claim during a rolling listener update.
 After a newer replica writes a marked run, that holder can wait up to `verifyClaimWindow` (4 minutes).
+
+A record's first claim also writes its settlement seed (`settlement_seed`), which the record keeps until it expires or is deleted.
+A settlement's `event_id` hashes that seed with its `dedupe_key`, so every copy of one settlement carries one `event_id`.
+A record made again after it expired or was deleted starts at generation 0 with no seed, and its first claim writes a new one, so the daemon, which keeps every `event_id` it applied, applies the new record's settlements.
+A listener replica of the release before this one drops the seed at its next write of a record during a rolling update, and so does a Dispatch rolled back to the record-writer release.
+The ID of the claim the record carries then stands in for the seed, and the record's next claim writes a new one.
+A settlement published again after such a drop can carry another `event_id`, which the daemon applies as a second copy, as it applied every copy of a settlement before this release.
 
 ### Listener settings
 

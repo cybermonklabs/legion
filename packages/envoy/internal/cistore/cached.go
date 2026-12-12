@@ -51,10 +51,14 @@ type cachedRecord struct {
 	snapshot [sha256.Size]byte
 }
 
-// cachedOf is the row of st, the record at revision.
+// cachedOf is the row of st, the record at revision. It spells the snapshot in hex only for a
+// record that holds a snapshot to compare it with (VerifyStopped, SettledHash).
 func cachedOf(st State, revision uint64) cachedRecord {
 	snapshot := st.snapshot()
-	hash := hex.EncodeToString(snapshot[:])
+	var hash string
+	if st.VerifyStopped != "" || st.SettledHash != "" {
+		hash = hex.EncodeToString(snapshot[:])
+	}
 	return cachedRecord{
 		CIHead:         st.head(),
 		Revision:       revision,

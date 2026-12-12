@@ -723,7 +723,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 				if state.Claim.Verify {
 					z.ask(logger, key, state.head(), now, waitFor(state, now))
 				} else {
-					z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), state.Claim.ID, state.Claim.ClaimedAt, 0, now)
+					z.publish(pub, logger, key, state.SHA, state.Generation, hash, state.Claim.ID, state.Claim.ClaimedAt, 0, now)
 				}
 			}
 			return
@@ -753,7 +753,7 @@ func (z *summarizer) settle(pub Publisher, logger *logging.Logger, key string, c
 		z.ask(logger, key, state.head(), now, waitFor(state, now))
 		return
 	}
-	z.publish(pub, logger, key, state.SHA, state.Generation, state.Hash(), state.Claim.ID, state.Claim.ClaimedAt, 0, now)
+	z.publish(pub, logger, key, state.SHA, state.Generation, hash, state.Claim.ID, state.Claim.ClaimedAt, 0, now)
 }
 
 // publishOutcome is how a publication ended (publish): it ended for good -- published, or refused
@@ -867,10 +867,19 @@ func (z *summarizer) publish(pub Publisher, logger *logging.Logger, key, sha str
 	return publishEnded
 }
 
-// settlementEventID derives a deterministic event ID from a settlement's dedupe key so every copy
-// of the same head and generation carries identical EventID and DedupeKey.
-func settlementEventID(dedupeKey string) string {
-	sum := sha256.Sum256([]byte("cistore.settlement.v1\x00" + dedupeKey))
+// settlementEventID is the EventID of the settlement whose dedupe key is dedupeKey. It hashes that
+// key with seed, the record's SettlementSeed: every copy of one generation's settlement of one
+// record carries the same EventID, and a record made again, which numbers its generations from 0
+// again under a new seed, carries other ones. Where a writer of an earlier release dropped the
+// seed, the ID of claim, the claim the record carries, stands in for it: a takeover keeps that ID,
+// and no other incarnation's claim or seed has it. A record with neither carries no claim with an
+// ID, under which alone a settlement is published (publish), so only settlementSize builds its
+// envelope. Every EventID has the same length, so the size of a settlement does not depend on it.
+func settlementEventID(seed string, claim *SettlementClaim, dedupeKey string) string {
+	if seed == "" && claim != nil {
+		seed = claim.ID
+	}
+	sum := sha256.Sum256([]byte("cistore.settlement.v2\x00" + seed + "\x00" + dedupeKey))
 	return "ci-settle-" + hex.EncodeToString(sum[:16])
 }
 
@@ -890,7 +899,7 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
 		state.Generation,
 	)
 	return contracts.Envelope{
-		EventID:        settlementEventID(dedupeKey),
+		EventID:        settlementEventID(state.SettlementSeed, state.Claim, dedupeKey),
 		Source:         "github",
 		SourceEventID:  id.New(),
 		Topic:          contracts.GithubSubject(state.Owner, state.Repo, "pr."+state.Number+".checks"),
