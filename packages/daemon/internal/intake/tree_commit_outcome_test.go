@@ -32,6 +32,10 @@ const treeCommitMatch = "legion_take_trees"
 // treeFactIssue is the recorded issue the rows' facts name, a tree of its own.
 const treeFactIssue = "LEGION-208"
 
+// treeFact is the rows' fact: an update of treeFactIssue at work that carries the legion label,
+// which takes its tree's key (ScopeOf; an update without the label runs exclusive).
+var treeFact = DispatchIssue{Key: treeFactIssue, Status: "in_progress", HandedOver: true}
+
 // newTreeFactFaultRig is newFactFaultRig with treeFactIssue recorded, so a fact naming it takes
 // its tree's key and runs shared.
 func newTreeFactFaultRig(t *testing.T) *factFaultRig {
@@ -110,7 +114,7 @@ func TestAStateChangeAndItsOutboxRowCommitTogetherOnce(t *testing.T) {
 		fired := rig.fault.Cut(treeCommitMatch, testdb.CutBeforeCommit)
 		done := make(chan error, 1)
 		go func() {
-			_, err := ApplyFact(context.Background(), rig.counted, "dispatch", "event-tree-cut", DispatchIssue{Key: treeFactIssue}, stateAndOutbox(&ran, &runs))
+			_, err := ApplyFact(context.Background(), rig.counted, "dispatch", "event-tree-cut", treeFact, stateAndOutbox(&ran, &runs))
 			done <- err
 		}()
 		testdb.Met(t, fired)
@@ -120,7 +124,7 @@ func TestAStateChangeAndItsOutboxRowCommitTogetherOnce(t *testing.T) {
 		if w, o := writeCount(t, rig.direct), outboxCount(t, rig); w != 0 || o != 0 {
 			t.Fatalf("after the cut, %d state changes and %d outbox rows committed, want neither", w, o)
 		}
-		if _, err := ApplyFact(context.Background(), rig.counted, "dispatch", "event-tree-cut", DispatchIssue{Key: treeFactIssue}, stateAndOutbox(&ran, &runs)); err != nil {
+		if _, err := ApplyFact(context.Background(), rig.counted, "dispatch", "event-tree-cut", treeFact, stateAndOutbox(&ran, &runs)); err != nil {
 			t.Fatalf("the retry = %v, want nil", err)
 		}
 		if w, o, hooks := writeCount(t, rig.direct), outboxCount(t, rig), ran.Load(); w != 1 || o != 1 || hooks != 1 {
@@ -139,7 +143,7 @@ func TestAStateChangeAndItsOutboxRowCommitTogetherOnce(t *testing.T) {
 		fired := rig.fault.HoldReply(treeCommitMatch, time.Hour)
 		done := make(chan error, 1)
 		go func() {
-			_, err := ApplyFact(ctx, rig.counted, "dispatch", "event-tree-lost-reply", DispatchIssue{Key: treeFactIssue}, stateAndOutbox(&ran, &runs))
+			_, err := ApplyFact(ctx, rig.counted, "dispatch", "event-tree-lost-reply", treeFact, stateAndOutbox(&ran, &runs))
 			done <- err
 		}()
 		testdb.Met(t, fired)
@@ -148,7 +152,7 @@ func TestAStateChangeAndItsOutboxRowCommitTogetherOnce(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatalf("the fact whose commit landed = %v, want nil", err)
 		}
-		retry, err := ApplyFact(context.Background(), rig.counted, "dispatch", "event-tree-lost-reply", DispatchIssue{Key: treeFactIssue}, stateAndOutbox(&ran, &runs))
+		retry, err := ApplyFact(context.Background(), rig.counted, "dispatch", "event-tree-lost-reply", treeFact, stateAndOutbox(&ran, &runs))
 		if err != nil || !retry.Duplicate {
 			t.Fatalf("the retry = %+v, %v, want a duplicate", retry, err)
 		}
@@ -175,7 +179,7 @@ func TestAnAmbiguousCommitIsNotRunAgain(t *testing.T) {
 	fired := rig.fault.Cut(treeCommitMatch, testdb.CutAfterCommitRefusing)
 	done := make(chan error, 1)
 	go func() {
-		_, err := ApplyFact(context.Background(), rig.counted, "dispatch", "event-tree-ambiguous", DispatchIssue{Key: treeFactIssue}, stateAndOutbox(&ran, &runs))
+		_, err := ApplyFact(context.Background(), rig.counted, "dispatch", "event-tree-ambiguous", treeFact, stateAndOutbox(&ran, &runs))
 		done <- err
 	}()
 	testdb.Met(t, fired)
@@ -187,7 +191,7 @@ func TestAnAmbiguousCommitIsNotRunAgain(t *testing.T) {
 	}
 	rig.fault.Refuse(false)
 	testwait.Eventually(t, "the fact's hook to run once the store says it committed", func() bool { return ran.Load() == 1 })
-	retry, err := ApplyFact(context.Background(), rig.counted, "dispatch", "event-tree-ambiguous", DispatchIssue{Key: treeFactIssue}, stateAndOutbox(&ran, &runs))
+	retry, err := ApplyFact(context.Background(), rig.counted, "dispatch", "event-tree-ambiguous", treeFact, stateAndOutbox(&ran, &runs))
 	if err != nil || !retry.Duplicate {
 		t.Fatalf("the retry once the store answers = %+v, %v, want a duplicate", retry, err)
 	}

@@ -60,8 +60,9 @@ func (m *todoCheckMeeting) reached(string) {
 // (admit's holdTodoWake). Two such events of two issues are applied at once from two goroutines
 // through intake.ApplyFact (store.TransactScoped), each on a store pool of its own on the same
 // database, so they meet only at the database's barrier, and the hook after the check forces their
-// interleaving (todoCheckMeeting). Each issue is unrecorded, so its fact's scope raises LGT03 at
-// the take and it runs exclusive: the second waits on the barrier, the first holds the wake and
+// interleaving (todoCheckMeeting). Each update is of an issue that does not carry the legion label,
+// so its scope is exclusive (intake.ScopeOf; were it labelled, its unrecorded issue would raise
+// LGT03 at the take): the second waits on the barrier, the first holds the wake and
 // commits, and the second's check finds it pending. Exactly one held wake is in the outbox. The
 // negative control gives DispatchIssue the shared barrier with no fence
 // (treelock.SharedUnfencedForTests): both checks answer none before either inserts, two wakes are

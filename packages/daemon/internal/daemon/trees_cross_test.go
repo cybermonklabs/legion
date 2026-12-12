@@ -194,7 +194,7 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		seedWaitingRoot(t, pool, queued, "B")
 		held := newTreesHold()
 		t.Cleanup(held.let)
-		fact := applyingAsync(t.Context(), w.pool, "test", "x-held", intake.DispatchIssue{Key: queued}, heldWrite{hold: held})
+		fact := applyingAsync(t.Context(), w.pool, "test", "x-held", labelledUpdate(queued), heldWrite{hold: held})
 		held.await(t, "the fact of tree A")
 		adopted := applyingAsync(t.Context(), w.pool, "api", "waves/adopt", adoption, w.handlers...)
 		time.Sleep(500 * time.Millisecond)
@@ -230,7 +230,7 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		adopting.await(t, "the adoption")
 		// The late fact runs on a pool of its own, under the copy runtime's pool's project, so it
 		// meets the adoption at the database's barrier, where pg_locks shows its wait.
-		late := applyingAsync(markHold(t.Context(), "late"), secondPool(t, pool, w.pool.Project()), "test", "x-late", intake.DispatchIssue{Key: queued},
+		late := applyingAsync(markHold(t.Context(), "late"), secondPool(t, pool, w.pool.Project()), "test", "x-late", labelledUpdate(queued),
 			heldWrite{key: queued, title: "written by the late fact"})
 		testwait.Eventually(t, "the late fact of X to wait on the barrier", func() bool { return barrierWaiting(t, pool, w.pool.Project(), "ShareLock") })
 		adopting.let()
@@ -365,7 +365,7 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		// holds the tree's key and no row lock: only the key orders the grant behind it.
 		held := newTreesTakeHold(marked("bump"))
 		useTakeHolds(t, nil, held)
-		bump := applyingAsync(markHold(t.Context(), "bump"), w.pool, "test", "x-generation", intake.DispatchIssue{Key: queued}, generationBump{key: queued})
+		bump := applyingAsync(markHold(t.Context(), "bump"), w.pool, "test", "x-generation", labelledUpdate(queued), generationBump{key: queued})
 		held.await(t, "the fact that moves the granted tree's generation")
 		// The grant comes of a Dispatch fact of the granted tree, run on a pool of its own so it
 		// meets the held fact at the database alone: it waits for the tree's key, so it has not
@@ -411,7 +411,7 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 		var dones []<-chan error
 		for _, pair := range [][2]string{{queued, other}, {other, queued}} {
 			name := "fact of " + pair[0]
-			dones = append(dones, applyingAsync(markHold(t.Context(), name), w.pool, "test", name, intake.DispatchIssue{Key: pair[0]},
+			dones = append(dones, applyingAsync(markHold(t.Context(), name), w.pool, "test", name, labelledUpdate(pair[0]),
 				crossWrite{own: pair[0], other: pair[1], meeting: meeting}))
 		}
 		for _, done := range dones {
@@ -483,6 +483,12 @@ func TestCrossTreeOperationsStayCorrect(t *testing.T) {
 			t.Fatalf("the exclusive operation held the barrier %s after its request, want within 5s", waited.Round(time.Millisecond))
 		}
 	})
+}
+
+// labelledUpdate is a Dispatch update of key in todo that carries the legion label: a fact that
+// takes key's tree (intake.ScopeOf), where an update without the label runs exclusive.
+func labelledUpdate(key string) intake.DispatchIssue {
+	return intake.DispatchIssue{Key: key, Status: "todo", HandedOver: true}
 }
 
 // generationBump is a fact's one planted handler: it moves the issue key to its next generation.
