@@ -3,7 +3,8 @@
 // The harness of this package's live proofs of one issue on an open pull request, whose roles the
 // fake runtime launches and the driver plays over the daemon's worker stream and HTTP routes:
 // behind_entry_fence_live_test.go, conflict_no_takeover_live_test.go,
-// conflict_merger_live_test.go, phase_entry_converge_live_test.go and parent_waits_live_test.go,
+// conflict_merger_live_test.go, phase_entry_converge_live_test.go, parent_waits_live_test.go and
+// held_merge_close_live_test.go,
 // each built with `-tags e2e` by the script under scripts/e2e/ that bears its name. Each driver
 // embeds liveIssueProof, liveProof (live_proof_test.go) grown for that one issue: the issue's seed
 // and the daemon's boot over the fake runtime; the reads of a claim's token, its launch and the

@@ -135,6 +135,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [parent-waits.sh](docs/parent-waits.md)
 
+## [held-merge-close.sh](docs/held-merge-close.md)
+
 ## [approved-version-news.sh](docs/approved-version-news.md)
 
 ### [Part one](docs/approved-version-news.md#part-one)

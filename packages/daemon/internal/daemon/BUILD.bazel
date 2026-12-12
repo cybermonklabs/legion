@@ -445,6 +445,7 @@ go_test(
         "hash_gate_starts_test.go",
         "heard_republish_test.go",
         "held_catch_ups_boot_budget_test.go",
+        "held_merge_close_live_test.go",
         "held_merge_close_scratch_dispatch_test.go",
         "held_role_publisher_test.go",
         "held_root_todo_status_test.go",
