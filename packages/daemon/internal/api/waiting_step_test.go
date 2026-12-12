@@ -121,7 +121,10 @@ func TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls(t *testing.T) {
 		seedAWaitsForTheTester(t, h, key)
 		tester := newLiveClaim(t, h, key, claim.RoleTester)
 
-		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
+		// The tester's completion names the head it tested, and the check state Dispatch
+		// publishes there passes: the testing move, not a verdict, ends m's step.
+		testedAs(t, h, key, headSHA, true)
+		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Commit: headSHA,
 			HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}))
 		tasks := plannedTasks(t, h, key)
 		assertStands(t, tasks, "m", record.TaskDone, 2)

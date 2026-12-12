@@ -87,3 +87,36 @@ func (s *Postgres) HeadStates(ctx context.Context, tx pgx.Tx, issue, repo, head 
 	}
 	return held, nil
 }
+
+// PutCheckStateSerial records that the daemon applied the issue's state event of serial, even if
+// the payload supplied no readable set or state.
+func (s *Postgres) PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue string, serial int64) error {
+	if serial < 1 {
+		return fmt.Errorf("put the check states serial %d of %s: a serial counts from 1", serial, issue)
+	}
+	if _, err := tx.Exec(ctx, `insert into check_state_serials (issue, serial) values ($1, $2) on conflict do nothing`,
+		issue, serial); err != nil {
+		return fmt.Errorf("put the check states serial %d of %s: %w", serial, issue, err)
+	}
+	return nil
+}
+
+// StatesFenceReached: true where serial is 0, or where the daemon holds every serial of the issue
+// from 1 through serial. A serial counts from 1 and is held once (the table's check and key), so
+// the count of those held at or below serial is serial only then. A serial is held once the
+// daemon applied its event, from the live consumer or from the catch-up's read of the issue's
+// event log (PutCheckStateSerial), so an event the live consumer took before the workflow recorded
+// the issue, which it held nowhere, keeps the fence below it until that read applies it. An event
+// with a readable identity counts even if its set or state cannot be read. An otherwise readable
+// event with an unknown state word does not count until a release that reads the word applies it.
+func (s *Postgres) StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error) {
+	if serial <= 0 {
+		return true, nil
+	}
+	var held int64
+	if err := tx.QueryRow(ctx, `select count(*) from check_state_serials where issue = $1 and serial <= $2`,
+		issue, serial).Scan(&held); err != nil {
+		return false, fmt.Errorf("read the check states serials of %s through %d: %w", issue, serial, err)
+	}
+	return held == serial, nil
+}

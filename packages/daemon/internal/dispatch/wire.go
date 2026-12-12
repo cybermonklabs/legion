@@ -301,22 +301,26 @@ type askReadResponse struct {
 }
 
 // handoffResponse is a handoff record as Dispatch answers it, its body left undecoded: Handoff's
-// callers hold a completion to who wrote which record, never to what it says.
+// callers hold a completion to who wrote which record, never to what it says. CheckStatesSerial is
+// absent on every record but a test record Dispatch stored a serial on, and handoff keeps it
+// absent: a test record that carries none is told from one whose serial is 0.
 type handoffResponse struct {
-	ID       string `json:"id"`
-	IssueKey string `json:"issue_key"`
-	Phase    string `json:"phase"`
-	Version  int    `json:"version"`
-	Author   actor  `json:"author"`
+	ID                string `json:"id"`
+	IssueKey          string `json:"issue_key"`
+	Phase             string `json:"phase"`
+	Version           int    `json:"version"`
+	Author            actor  `json:"author"`
+	CheckStatesSerial *int64 `json:"check_states_serial"`
 }
 
 func (r handoffResponse) handoff() Handoff {
 	return Handoff{
-		ID:       r.ID,
-		IssueKey: r.IssueKey,
-		Phase:    r.Phase,
-		Version:  r.Version,
-		Author:   HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
+		ID:                r.ID,
+		IssueKey:          r.IssueKey,
+		Phase:             r.Phase,
+		Version:           r.Version,
+		Author:            HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
+		CheckStatesSerial: r.CheckStatesSerial,
 	}
 }
 

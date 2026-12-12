@@ -275,7 +275,7 @@ func TestTheMoveIntoMergingMarksOnlyTheMergerStartAfterTheOwnersSignOff(t *testi
 			if err != nil {
 				return err
 			}
-			if err := engine.transition(ctx, tx, s, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{}, pr, "the retro's end"); err != nil {
+			if err := engine.transition(ctx, tx, s, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{}, pr, moveWhy{Reason: "the retro's end"}); err != nil {
 				return err
 			}
 			if err := tx.QueryRow(ctx, `select coalesce(bool_or((payload->>'afterSignOff')::boolean), false) from outbox

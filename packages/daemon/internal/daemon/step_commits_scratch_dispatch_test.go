@@ -20,9 +20,10 @@ const stepCommitsTested = "0123456789abcdef0123456789abcdef01234567"
 // The issue's pull request stands open at stepRecordsHead throughout. The walk runs the tester's
 // step twice: its first run starts at that head and its completion reports stepCommitsTested, a
 // person's request for changes sends the work back, and its second run starts at that head again
-// and its completion names no commit. So the first record starts at the head and ends at the
-// commit its completion named, and the second, whose completion named none, ends at the task's
-// head when it ended (workflow's endRun), the pull request's head.
+// and its completion names that head (the rig's testCompletion). So the first record starts at the
+// head and ends at the commit its completion named, and the second starts and ends at the pull
+// request's head. The second completion names its commit, so it does not reach endRun's fallback
+// for a completion that names none.
 //
 // Catches: the end of a run that writes no end commit (workflow's endRun), where the first
 // record's end names none, and the outbox's step record arm that sends no commits to Dispatch's
@@ -33,7 +34,7 @@ func TestAStepRunsCommitsReachDispatchThroughTheStepsRead(t *testing.T) {
 	r := newStepRecordsRig(t, 1)
 	r.plan()
 	r.implement()
-	r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: stepCommitsTested},
+	r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "every criterion holds", Commit: stepCommitsTested},
 		phase.Reviewing)
 	r.review("CHANGES_REQUESTED", phase.Implementing)
 	r.implement()

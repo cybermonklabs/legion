@@ -1,0 +1,159 @@
+package store
+
+import (
+	"context"
+	"reflect"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// phaseVerdictGoneVersion is the version of the migration this file tests, so the test can migrate
+// through everything before it whatever lands beside it.
+const phaseVerdictGoneVersion = 20261207134405
+
+// phaseVerdictGoneRelease names the release whose way back the migration's header carries, as a
+// failure to read that block names it.
+const phaseVerdictGoneRelease = "the release whose record keeps no verdict of the tester's"
+
+// 20261207134405 keeps phases.verdict, gives it the empty string as a default, and adds
+// phases.states_serial at 0 on every row the release before wrote. The way back its header gives
+// (migrations.WayBack), run as an operator runs it through psql, empties tester verdicts, reopens
+// each tester whose completion stands while its issue is in testing (the next test holds which),
+// drops states_serial, strips the new testing fields and translates step_verdict for the earlier
+// decoder, keeps deployment roles' results, and deletes the migration's row. The earlier
+// release's write naming a verdict still takes, and
+// the roll-forward's Migrate then applies the migration again, and only it.
+func TestThePhaseVerdictGoneMigrationAndItsWayBack(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	migrateThrough(t, store, phaseVerdictGoneVersion-1)
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := store.Pool().Exec(ctx, statement, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("run %q: %v", statement, err)
+		}
+	}
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'testing', 'A', 3)`)
+	// The release before's write of a tester's row names the verdict.
+	exec(`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, summary)
+		values ('ACME-1', 'tester', 'tester-claim', 'head', 0, 'pass', 'tested')`)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate through the phase verdict's removal: %v", err)
+	}
+	const columns = `select column_name::text from information_schema.columns where table_schema = current_schema()
+		and table_name = 'phases' and column_name in ('verdict', 'states_serial') order by column_name`
+	if got, want := rowsAsText(t, store, columns), []string{"states_serial", "verdict"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the phases columns after the migration = %v, want %v: verdict kept for the release before", got, want)
+	}
+	if got, want := rowsAsText(t, store, `select row(role, verdict, states_serial, summary)::text from phases`), []string{"(tester,pass,0,tested)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the tester's row after the migration = %v, want %v: kept as the release before wrote it, at serial 0", got, want)
+	}
+	// An insert that names no verdict takes the new default, '', which the release before reads as
+	// no verdict. PutPhase, the one insert of either release, names the column, so the default holds
+	// for any other statement that writes a phases row.
+	exec(`insert into phases (issue, role, claim, handoff_commit, rounds, summary) values ('ACME-1', 'reviewer', 'reviewer-claim', '', 0, '')`)
+	if got, want := rowsAsText(t, store, `select row(role, verdict)::text from phases where role = 'reviewer'`), []string{"(reviewer,\"\")"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the reviewer's row this release inserted = %v, want %v", got, want)
+	}
+	exec(`insert into phases (issue, role, claim, handoff_commit, rounds, verdict, summary)
+		values ('ACME-1', 'checker', 'checker-claim', '', 0, 'pass', 'checked')`)
+	if _, err := store.Pool().Exec(ctx, `update phases set states_serial = -1 where role = 'tester'`); err == nil {
+		t.Fatal("states_serial took -1, want the column's check to refuse a serial below 0")
+	}
+	exec(`update phases set states_serial = 7 where role = 'tester'`)
+	// This release's tester's notices of a move back and of a wait carry the testing move's head,
+	// wait and checks as fields, and a notice of another kind carries none of them.
+	exec(`insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
+		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "tester", "phase": "testing", "reason": "k2 does not pass", "head": "h1", "failing": [{"check": "k2", "state": "no", "reason": "fail"}]}', 0, now(), ''),
+		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "tester", "phase": "testing", "reason": "the move waits for k1", "head": "h1", "waits_for": "checks", "waiting": ["k1"]}', 0, now(), ''),
+		('notice', 'ACME-1', '{"kind": "held", "role": "tester", "reason": "escalated"}', 0, now(), ''),
+		('notice', 'ACME-1', '{"kind": "phase-finished", "role": "checker", "phase": "step", "step_verdict": "pass"}', 0, now(), '')`)
+	const notices = `select payload::text from outbox where kind = 'notice' order by id`
+
+	exec(wayBackOf(t, phaseVerdictGoneVersion, phaseVerdictGoneRelease))
+	if got, want := rowsAsText(t, store, columns), []string{"verdict"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the phases columns after the way back = %v, want %v", got, want)
+	}
+	if got, want := rowsAsText(t, store, `select row(role, verdict)::text from phases order by role`), []string{"(checker,pass)", "(reviewer,\"\")", "(tester,\"\")"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the phase rows after the way back = %v, want %v: only the tester's verdict emptied", got, want)
+	}
+	if got, want := rowsAsText(t, store, notices), []string{
+		`{"kind": "phase-finished", "role": "tester", "phase": "testing", "reason": "k2 does not pass"}`,
+		`{"kind": "phase-finished", "role": "tester", "phase": "testing", "reason": "the move waits for k1"}`,
+		`{"kind": "held", "role": "tester", "reason": "escalated"}`,
+		`{"kind": "phase-finished", "role": "checker", "phase": "step", "verdict": "pass"}`,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the queued notices after the way back = %v, want %v: testing fields stripped and the deployment role's verdict translated", got, want)
+	}
+	// The release before's write after the way back takes, naming the verdict.
+	exec(`update phases set verdict = 'fail' where issue = 'ACME-1' and role = 'tester'`)
+	if got, want := rowsAsText(t, store, `select count(*)::text from schema_version where version = 20261207134405`), []string{"0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the migration's rows after the way back = %v, want %v", got, want)
+	}
+
+	applied, err := store.Migrate(ctx)
+	if err != nil || applied != 1 {
+		t.Fatalf("the roll-forward's migrate applied %d, %v; want the phase verdict's removal alone", applied, err)
+	}
+	if got, want := rowsAsText(t, store, columns), []string{"states_serial", "verdict"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the phases columns after the roll-forward = %v, want %v", got, want)
+	}
+	if got, want := rowsAsText(t, store, `select row(role, states_serial)::text from phases order by role`), []string{"(checker,0)", "(reviewer,0)", "(tester,0)"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the phase rows after the roll-forward (role, states_serial) = %v, want %v: the column again, at 0 on every row", got, want)
+	}
+}
+
+// This release keeps a tested issue in testing until its check states decide, with the tester's
+// completion standing on its row, and the release before moves a tested issue only at that
+// completion and owes a completed row nothing (record.PhaseOwed there), so after a rollback such a
+// tester would never be prompted and its issue would sit in testing. The way back reopens each
+// such row: a tester's row whose completion stands (a handoff commit or a handoff record) while its
+// issue is in testing loses the handoff that completion recorded — the commit, the record and its
+// version, the summary, the review decision and the completion time, the columns the release
+// before's own clear at a phase's start empties — and keeps its claim, its rounds and the record
+// it last named. Every other row keeps its handoff: a tester's row in testing that names no
+// completion, a tester's row whose issue moved on (one the release before completed), and the
+// row of another role of the issue in testing. Without the reopening statement ACME-1's tester
+// keeps its completion and the test fails at the first read; with a statement that reopens every
+// tester, or every row in testing, ACME-3's tester or ACME-1's implementer loses its handoff and
+// the same read fails.
+func TestTheVerdictWayBackReopensEachTesterWhoseIssueWaitsInTesting(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := emptyStore(t)
+	if _, err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	exec := func(statement string) {
+		t.Helper()
+		if _, err := store.Pool().Exec(ctx, statement, pgx.QueryExecModeSimpleProtocol); err != nil {
+			t.Fatalf("run %q: %v", statement, err)
+		}
+	}
+	exec(`insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+		('ACME-1', 'ACME-1', 'ACME', 'root', 'testing', 1, 'testing', 'A', 3),
+		('ACME-2', 'ACME-2', 'ACME', 'root', 'testing', 1, 'testing', 'B', 3),
+		('ACME-3', 'ACME-3', 'ACME', 'root', 'reviewing', 1, 'in_progress', 'C', 3)`)
+	exec(`insert into phases (issue, role, claim, handoff_commit, handoff_record, handoff_version, rounds, summary, last_handoff,
+		decision, completed_at, states_serial) values
+		('ACME-1', 'tester', 'tester-1', 'h1', 'test-ACME-1', 2, 1, 'tested', 'test-ACME-1', '{"state": "approved"}', now(), 7),
+		('ACME-1', 'implementer', 'implementer-1', 'h0', 'impl-ACME-1', 1, 1, 'built', 'h0', null, now(), 0),
+		('ACME-2', 'tester', 'tester-2', '', '', 0, 0, '', '', null, '0001-01-01 00:00:00+00', 0),
+		('ACME-3', 'tester', 'tester-3', 'h3', 'test-ACME-3', 1, 1, 'tested', 'test-ACME-3', null, now(), 0)`)
+	exec(`update phases set verdict = 'pass' where issue = 'ACME-3' and role = 'tester'`)
+
+	exec(wayBackOf(t, phaseVerdictGoneVersion, phaseVerdictGoneRelease))
+	const rows = `select row(issue, role, claim, handoff_commit, handoff_record, handoff_version, rounds, summary, last_handoff,
+		decision is null, completed_at = '0001-01-01 00:00:00+00', verdict)::text from phases order by issue, role`
+	if got, want := rowsAsText(t, store, rows), []string{
+		`(ACME-1,implementer,implementer-1,h0,impl-ACME-1,1,1,built,h0,t,f,"")`,
+		`(ACME-1,tester,tester-1,"","",0,1,"",test-ACME-1,t,t,"")`,
+		`(ACME-2,tester,tester-2,"","",0,0,"","",t,t,"")`,
+		`(ACME-3,tester,tester-3,h3,test-ACME-3,1,1,tested,test-ACME-3,t,f,"")`,
+	}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the phase rows after the way back = %v, want %v: only the completed tester of the issue in testing reopened, every verdict emptied", got, want)
+	}
+}

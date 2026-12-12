@@ -550,6 +550,73 @@ func TestAProcessWhoseOnlyUnreadHeadIsCarriedAndWaitsOnAnEndReadsItInItsFirstPas
 	}
 }
 
+// A retained old-name row is the only head of its pull request after an incomplete boot rename.
+// Its marked running record is keyed under the canonical repository's GitHub case. The first
+// pass finds that record through the whole spelling scan, asks for its canonical rollup and reads
+// the completed run. It repairs the canonical record and stamps the old row without requesting
+// the old repository. A raw start-record lookup misses the carrier and skips the lone rollup.
+// A raw rollup lookup instead asks the old repository, which the stand-in does not serve.
+func TestAProcessReadsARetainedOldNameHeadUnderItsCanonicalNameInItsFirstPass(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, verdictAppID)
+	h.restart()
+	const oldRepository = "acme/gadgets"
+	// restart does not copy Renames: install the stored pair on the new process.
+	h.rename(oldRepository, rowRepository)
+	h.logs = &syncBuffer{}
+	h.reconciler.Logger = slog.New(slog.NewJSONHandler(h.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	pull := head(302)
+	h.storeRow(oldRepository, pull.number, pull.sha, longAgo, "")
+	h.putRecordAt(gitHubOwner, gitHubName, pull, h.marked(h.runningRecord()))
+	run := atHead(gitHubRepository, pull.sha, checkRun(runningRunID, "ci-ok", "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
+	suite := atHead(gitHubRepository, pull.sha, checkSuite(900, "completed", "success", otherApp, "2026-11-05T03:06:00Z"))
+	suite["repository"] = object{"full_name": gitHubRepository}
+	for _, repository := range []string{rowRepository, gitHubRepository} {
+		h.github.setRepository(repository, gitHubRepository, repositoryID)
+		h.github.setCheckRuns(repository, pull.sha, run)
+		h.github.setCheckSuites(repository, pull.sha, suite)
+	}
+	var rows, retained int
+	if err := h.pool.QueryRow(h.ctx, `select count(*), count(*) filter (where repo = $1) from pull_request_heads`, oldRepository).Scan(&rows, &retained); err != nil || rows != 1 || retained != 1 {
+		t.Fatalf("the head rows are %d total, %d under the old name (%v), want only the retained old-name row", rows, retained, err)
+	}
+
+	from := h.github.count()
+	h.pass()
+
+	wantStartMissing(t, h)
+	summary := startSummary(t, h)
+	wantStartCounts(t, summary, 1, 0, 0, true)
+	if failure, named := summary["error"]; named {
+		t.Errorf("the start read names the error %v, want none", failure)
+	}
+	rollups := startRollups(t, h)
+	wantRollups(t, rollups, rollupCounts{heads: 1, queries: 1, concluded: 1})
+	if failure, named := rollups["error"]; named {
+		t.Errorf("the canonical rollup names the error %v, want none", failure)
+	}
+	reads := 0
+	for _, request := range h.github.received()[from:] {
+		if request.route == checkRunsRoute {
+			reads++
+		}
+		if strings.HasPrefix(request.url, "/repos/"+oldRepository+"/") {
+			t.Errorf("the first pass requested the renamed-away repository: %s %s", request.method, request.url)
+		}
+	}
+	if reads != 1 {
+		t.Errorf("the first pass read check runs %d times, want once for the concluded carried head", reads)
+	}
+	wantRunCompleted(t, h.stateAt(gitHubRepository, pull.number, pull.sha), "the canonical record after the first pass")
+	if read := h.ciReadSHA(oldRepository, pull.number); read != pull.sha {
+		t.Errorf("the retained row is stamped at %q, want %q", read, pull.sha)
+	}
+	repairs := h.lines(repairedLine)
+	if len(repairs) != 1 || repairs[0]["repository"] != oldRepository || repairs[0]["sha"] != pull.sha || number(t, repairs[0], "pr") != int(pull.number) {
+		t.Errorf("the repairs are %v, want only %s#%d at %s under the raw row name", repairs, oldRepository, pull.number, pull.sha)
+	}
+}
+
 // settlerReader is a reader of the harness's CI bucket opened as the check states settler's is
 // (cmd/dispatch's ciRecordReaders): it folds every key of a head under any case of its
 // repository's name and under each alias the Reconciler's rename pairs give it.

@@ -32,8 +32,14 @@ import { staleGitLockNote } from "./git-lock";
  * evidence is older. A record whose body does not parse, holds no `head`, or holds one of another
  * shape reports no commit for the planner, the tester and the reviewer, whose completion still
  * goes; the daemon refuses it `HANDOFF_STALE_ENTRY` when it is of an earlier phase entry, and
- * `HANDOFF_HEAD_MERGED_FORWARD` when it is of planning, testing or reviewing once a merge forward of the
- * issue's pull request has landed, since a completion naming no commit says nothing about a head.
+ * `HANDOFF_HEAD_MERGED_FORWARD` when it is of planning, testing or reviewing once a merge forward
+ * of the issue's pull request has landed, since a completion naming no commit says nothing about
+ * a head. The tester's `test` record goes as it stands in testing too, and the tool relays what
+ * the daemon answers: it refuses a new completion whose record carries no check states serial
+ * (`CHECK_STATES_SERIAL_REQUIRED`) and then one naming no head (`TESTED_HEAD_REQUIRED`), each
+ * naming the record to write again, and answers a completion the release before recorded, sent
+ * again with its record unchanged, `HANDOFF_ALREADY_RECORDED`. Only the daemon's record tells
+ * those two apart, so this module refuses neither.
  *
  * While the issue stands in implementing, the phase the implementer works, its round is the
  * commit its workspace stands on, `@-`, so its record and its branch are held to that commit:

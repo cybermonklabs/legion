@@ -20,10 +20,13 @@ The client is `executePhaseOp` with `createLegionDaemonClient`, run under Bun by
 - `control-client-look-unnamed` sends a report without `check_opened_at`.
   It must throw `409 CHECK_LOOK_NOT_SERVED`, and the operator's `legion state --json` must still show look 1 open.
 
+- `client-look-unnamed-verdict-not-taken` sends the same report with the verdict `pass`.
+  A phase completion carries no verdict, so the client must throw `VERDICT_NOT_TAKEN`, and the operator's `legion state --json` must still show look 1 open.
+
 - `client-look-named` reads the opening time and the look id from the task the fake runtime received, never from the store.
   A `pending` with that `check_opened_at`, that `look_id` and a `wake_at` must answer `{}`.
   The same CLI must show the check still open, `lookOpen: false`, and `nextWakeAt` equal to the wake.
 
-The refused call runs before the named call.
+The refused calls run before the named call.
 A daemon that chooses a report from the claim's served look records that unnamed report, so the control fails before the named call can pass.
 The proof stands in for GitHub and each worker's runtime; Dispatch, the daemon, its operator CLI, and the plugin's phase operation and HTTP client are real.

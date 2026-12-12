@@ -599,6 +599,7 @@ const transactSeam =
 const taskSeam = "packages/daemon/internal/daemon/approved_version_news_control_task_live_test.go";
 const contractSeam =
   "packages/daemon/internal/daemon/approved_version_news_control_contract_live_test.go";
+const passSeam = "packages/daemon/internal/daemon/approved_version_news_control_pass_live_test.go";
 // The checkout the script's own root names, whose scripts/e2e/lib holds the Go of each seam that
 // control_compat copies.
 const checkout = join(import.meta.dir, "../../..");
@@ -654,31 +655,33 @@ control_compat ${JSON.stringify(tree)}`,
 }
 
 /** Runs control_compat over a scratch base tree that holds the head's seams of other packages
- * (headSeams) and whose package daemon holds three Go files, the first defining seedTransact
- * where TRANSACT says so, the second recordTaskAt where TASK says so and the third
- * versionNewsPluginContract where CONTRACT says so, and answers the tree, the run's output and its
- * exit. */
-function controlCompat(transact: boolean, task: boolean, contract: boolean) {
+ * (headSeams) and whose package daemon holds four Go files, the first defining seedTransact
+ * where TRANSACT says so, the second recordTaskAt where TASK says so, the third
+ * versionNewsPluginContract where CONTRACT says so and the fourth versionNewsTesterPass where PASS
+ * says so, and answers the tree, the run's output and its exit. */
+function controlCompat(transact: boolean, task: boolean, contract: boolean, pass: boolean) {
   const tree = scratch();
   writeTree(tree, headSeams);
   writeTree(tree, {
     "packages/daemon/internal/daemon/store_test.go": `package daemon\n\n${transact ? "func seedTransact() error { return nil }\n" : "func seed() {}\n"}`,
     "packages/daemon/internal/daemon/seed_test.go": `package daemon\n\n${task ? "func recordTaskAt() error { return nil }\n" : "func startRoles() {}\n"}`,
     "packages/daemon/internal/daemon/claims_test.go": `package daemon\n\n${contract ? "func versionNewsPluginContract() int { return 0 }\n" : "func registerClaims() {}\n"}`,
+    "packages/daemon/internal/daemon/testing_test.go": `package daemon\n\n${pass ? "func versionNewsTesterPass() {}\n" : "func completeTesting() {}\n"}`,
   });
   return runControlCompat(tree);
 }
 
 // Part one's control builds this checkout's part-one driver in a scratch copy of the base, and
-// the driver calls three seams an older base lacks: seedTransact and recordTaskAt, which its seed
-// calls, and versionNewsPluginContract, the contract its claims register with. The control copies
+// the driver calls four seams an older base lacks: seedTransact and recordTaskAt, which its seed
+// calls, versionNewsPluginContract, the contract its claims register with, and
+// versionNewsTesterPass, a tester's completion of a testing phase that passes. The control copies
 // the base's version of each, a test file of package daemon under //go:build e2e that
 // scripts/e2e/lib holds as a .go.txt file, where the base tree defines no such function, and
 // writes no file where it does; its transcript names each file it writes and each seam the base
 // already defines.
 describe("the control's seam files", () => {
   test("are written where the base defines no seam", () => {
-    const run = controlCompat(false, false, false);
+    const run = controlCompat(false, false, false, false);
     expect(run.code).toBe(0);
     expect(run.err).toBe("");
     const transact = readFileSync(join(run.tree, transactSeam), "utf8");
@@ -710,31 +713,44 @@ describe("the control's seam files", () => {
     expect(contract).toContain(
       "\nfunc versionNewsPluginContract() int { return api.DaemonAPIVersion }\n"
     );
+    const pass = readFileSync(join(run.tree, passSeam), "utf8");
+    expect(pass).toBe(
+      readFileSync(join(import.meta.dir, "approved-version-news-control-pass.go.txt"), "utf8")
+    );
+    expect(pass.startsWith("//go:build e2e\n")).toBe(true);
+    expect(pass).toContain("\npackage daemon\n");
+    expect(pass).toContain(
+      "\nfunc versionNewsTesterPass(_ *testing.T, _ *store.Pool, _, _, id string, version int) api.HandoffCompleteRequest {\n" +
+        '\treturn api.HandoffCompleteRequest{Summary: "every check passes", Verdict: "pass", HandoffID: id, HandoffVersion: version}\n'
+    );
     expect(run.out).toBe(
       `   wrote ${join(run.tree, transactSeam)}: the base's package daemon defines no seedTransact, which part one's driver takes its transaction through\n` +
         `   wrote ${join(run.tree, taskSeam)}: the base's package daemon defines no recordTaskAt, which part one's driver calls\n` +
-        `   wrote ${join(run.tree, contractSeam)}: the base's package daemon defines no versionNewsPluginContract, which part one's driver registers its claims' contract through\n`
+        `   wrote ${join(run.tree, contractSeam)}: the base's package daemon defines no versionNewsPluginContract, which part one's driver registers its claims' contract through\n` +
+        `   wrote ${join(run.tree, passSeam)}: the base's package daemon defines no versionNewsTesterPass, which part one's driver builds a tester's passing completion through\n`
     );
   });
 
-  test("are not written where the base defines all three seams", () => {
-    const run = controlCompat(true, true, true);
+  test("are not written where the base defines all four seams", () => {
+    const run = controlCompat(true, true, true, true);
     expect(run.code).toBe(0);
     expect(run.err).toBe("");
     expect(existsSync(join(run.tree, transactSeam))).toBe(false);
     expect(existsSync(join(run.tree, taskSeam))).toBe(false);
     expect(existsSync(join(run.tree, contractSeam))).toBe(false);
+    expect(existsSync(join(run.tree, passSeam))).toBe(false);
     expect(run.out).toBe(
       "   the base's package daemon defines seedTransact, so the control writes no file for it\n" +
         "   the base's package daemon defines recordTaskAt, so the control writes no file for it\n" +
-        "   the base's package daemon defines versionNewsPluginContract, so the control writes no file for it\n"
+        "   the base's package daemon defines versionNewsPluginContract, so the control writes no file for it\n" +
+        "   the base's package daemon defines versionNewsTesterPass, so the control writes no file for it\n"
     );
   });
 
   test("are written for the one seam the base lacks", () => {
-    const seams = [transactSeam, taskSeam, contractSeam];
+    const seams = [transactSeam, taskSeam, contractSeam, passSeam];
     for (const lacking of seams.keys()) {
-      const run = controlCompat(lacking !== 0, lacking !== 1, lacking !== 2);
+      const run = controlCompat(lacking !== 0, lacking !== 1, lacking !== 2, lacking !== 3);
       expect(run.code).toBe(0);
       for (const [place, seam] of seams.entries()) {
         expect(existsSync(join(run.tree, seam))).toBe(place === lacking);
@@ -743,7 +759,7 @@ describe("the control's seam files", () => {
   });
 });
 
-/** Runs control_compat over a scratch base tree that defines the three seams of package daemon
+/** Runs control_compat over a scratch base tree that defines the four seams of package daemon
  * and none of the head's seams of other packages, whose Dispatch refuses an issue on a repository
  * no mapping gives its project, and that holds part one's driver files as COPIED gives each by its
  * path, and answers the tree, the run's output and its exit. */
@@ -756,6 +772,8 @@ function controlAdapt(copied: (path: string) => string) {
       "package daemon\n\nfunc recordTaskAt() error { return nil }\n",
     "packages/daemon/internal/daemon/claims_test.go":
       "package daemon\n\nfunc versionNewsPluginContract() int { return 0 }\n",
+    "packages/daemon/internal/daemon/testing_test.go":
+      "package daemon\n\nfunc versionNewsTesterPass() {}\n",
     "packages/envoy/internal/dispatch/api/issue_repo.go":
       'package api\n\nconst refusal = "REPO_NOT_MAPPED"\n',
   });
@@ -823,7 +841,7 @@ describe("the control's adaptations", () => {
   });
 
   test("leave the copied files as they are where the base holds every seam", () => {
-    const run = controlCompat(true, true, true);
+    const run = controlCompat(true, true, true, true);
     expect(run.code).toBe(0);
     expect(run.out).not.toContain("adapted");
   });

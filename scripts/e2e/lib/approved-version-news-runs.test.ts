@@ -165,6 +165,7 @@ const controlSeamFiles = [
   "transact",
   "task",
   "contract",
+  "pass",
   "verifying",
   "promoted",
   "fact",

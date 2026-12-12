@@ -225,9 +225,9 @@ func (r *handoffRecordsLive) seed() {
 	// the head the record holds until its implementer pushes a round. A7's tester passes, and the
 	// reviewer that pass starts is launched at the head the record holds, a full commit ID, over the
 	// base tip GitHub answers for that pull request (readReviewBase), so GitHub answers A7's.
-	renew := handoffRecordsPull{number: int(number) + 2, branch: claim.IssueBranch(r.renew), head: "head-" + r.renew}
+	renew := handoffRecordsPull{number: int(number) + 2, branch: claim.IssueBranch(r.renew), head: headCommit(r.renew, "test")}
 	r.renewHead.pushed(renew.head)
-	a7 := handoffRecordsPull{number: int(number) + 1, branch: claim.IssueBranch(r.a7), head: headCommit(r.a7, "test round"), base: headCommit(r.a7, "base tip")}
+	a7 := handoffRecordsPull{number: int(number) + 1, branch: claim.IssueBranch(r.a7), head: headCommit(r.a7, "test"), base: headCommit(r.a7, "base tip")}
 	r.github = handoffRecordsDaemonGitHub(t, renew.branch, renew.number, &r.renewHead, a7)
 	r.seedIssues([]dispatchSeed{
 		{key: r.a3, phase: phase.Planning, role: claim.RolePlanner},
@@ -426,7 +426,10 @@ func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 	}
 	r.note("Dispatch's test record of %s: version %d (id %s) by session %s, the body written byte for byte", r.a7, daemonRecord.Version, daemonRecord.ID, daemonRecord.Author.ID)
 
-	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "tested", Verdict: "pass", HandoffID: daemonRecord.ID, HandoffVersion: daemonRecord.Version})
+	// The head the tester tested, the one the issue's pull request was seeded at: a full commit id,
+	// since the check state its completion is decided by names its head as one.
+	head := headCommit(r.a7, "test")
+	status, failure := tester.complete(api.HandoffCompleteRequest{Summary: "tested", Commit: head, HandoffID: daemonRecord.ID, HandoffVersion: daemonRecord.Version})
 	if status != http.StatusForbidden || failure.Code != "HANDOFF_SESSION_MISMATCH" ||
 		!strings.Contains(failure.Error, daemonSession) || !strings.Contains(failure.Error, tester.session) {
 		t.Fatalf("the tester's completion naming the daemon session's record = %d %+v, want 403 HANDOFF_SESSION_MISMATCH naming %s and %s",
@@ -442,11 +445,12 @@ func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 	if again := r.dispatch.latest(r.a7, "test"); again.Body != daemonRecord.Body || again.Author.ID != tester.session {
 		t.Fatalf("the rewritten test record = %+v, want the same body under %s", again, tester.session)
 	}
-	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "tested", Verdict: "pass", HandoffID: rewritten.id, HandoffVersion: rewritten.version})
+	testedAs(t, r.st.Pool(), r.a7, head, true)
+	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "tested", Commit: head, HandoffID: rewritten.id, HandoffVersion: rewritten.version})
 	if status != http.StatusOK {
 		t.Fatalf("the tester's completion naming its own record = %d %+v, want 200", status, failure)
 	}
-	r.note("POST /legion/v1/handoff/complete as %s naming %s (verdict pass): %d", tester.session, rewritten.id, status)
+	r.note("the state of %s's check at its head held as yes from the tester; POST /legion/v1/handoff/complete as %s naming %s: %d", r.a7, tester.session, rewritten.id, status)
 	// The tester's turn ends with its completion, as a worker's does. Main's supervision holds a
 	// phase task while another role of the issue is in a turn, since the two would share the
 	// working copy (supervise's sendPending), so the reviewer is prompted only once it has.
@@ -501,12 +505,14 @@ func (r *handoffRecordsLive) notNew() {
 	r.note("the tester's shim was prompted: %q", task.Message)
 	test := r.write(tester.session, r.renew, "test", r.smallBody(r.renew, "test", "round 1 fails"))
 	r.note("handoff-write as %s: %s", tester.session, test.line)
-	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "a criterion fails", Verdict: "fail", HandoffID: test.id, HandoffVersion: test.version})
+	head := headCommit(r.renew, "test")
+	testedAs(t, r.st.Pool(), r.renew, head, false)
+	status, failure = tester.complete(api.HandoffCompleteRequest{Summary: "a criterion fails", Commit: head, HandoffID: test.id, HandoffVersion: test.version})
 	if status != http.StatusOK {
 		t.Fatalf("the tester's failing completion = %d %+v, want 200", status, failure)
 	}
 	tester.endTurn()
-	r.note("POST /legion/v1/handoff/complete as %s naming %s (verdict fail): %d", tester.session, test.id, status)
+	r.note("the state of %s's check at its head held as no for fail; POST /legion/v1/handoff/complete as %s naming %s: %d", r.renew, tester.session, test.id, status)
 	r.waitPhase(r.renew, phase.Implementing)
 	r.note("read back: %s is back in implementing", r.renew)
 	task = implementer.awaitPrompt()

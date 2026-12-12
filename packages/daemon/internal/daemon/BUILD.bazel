@@ -322,11 +322,21 @@ go_test(
         "catchup_duplicate_bus_test.go",
         "changes_request_delivery_test.go",
         "check_states_catchup_test.go",
+        "check_states_live_broker_test.go",
+        "check_states_live_ci_move_test.go",
         "check_states_live_ci_results_test.go",
+        "check_states_live_drive_test.go",
         "check_states_live_github_test.go",
         "check_states_live_listener_test.go",
+        "check_states_live_move_reads_test.go",
+        "check_states_live_move_test.go",
+        "check_states_live_panes_test.go",
         "check_states_live_reads_test.go",
+        "check_states_live_records_test.go",
+        "check_states_live_serial_test.go",
         "check_states_live_test.go",
+        "check_states_test.go",
+        "check_states_wiring_test.go",
         "check_wake_test.go",
         "child_adoption_live_test.go",
         "child_architect_backlog_test.go",
@@ -596,6 +606,7 @@ go_test(
         "notice_exceptions_no_reader_order_test.go",
         "notice_exceptions_no_reader_test.go",
         "notice_exceptions_test.go",
+        "notice_exceptions_verdict_test.go",
         "notice_routing_architect_test.go",
         "notice_routing_test.go",
         "numbered_agent_start_test.go",
@@ -997,6 +1008,7 @@ go_test(
         "//packages/daemon/internal/bootprobe",
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/capabilities/capabilitiestest",
+        "//packages/daemon/internal/checkstatetest",
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
@@ -1160,8 +1172,8 @@ go_test_part(
     ],
 )
 
-# The check-states job's race unit (daemon-go/check-states-race): the two catch-up tests a check
-# names that job for, under one name at every head. daemon_group2_test runs them too.
+# The check-states job's race unit (daemon-go/check-states-race): the two boot catch-up tests and
+# the testing-move wiring test its checks name. The ordinary package groups run them too.
 # keep
 go_test_part(
     name = "daemon_check_states_test",
@@ -1171,6 +1183,7 @@ go_test_part(
         anchored([
             "TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed",
             "TestTheCheckStatesCatchUpResumesPageByPage",
+            "TestTheDaemonWiresTheTestingMoveToReadEveryCheck",
         ]),
     ],
 )

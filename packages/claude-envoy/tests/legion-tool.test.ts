@@ -186,7 +186,7 @@ const grantRequest = {
 const scratch = temporaryDirectories("claude-envoy-legion-tool-")
 
 test("answerLegionTool tells the host an update answered, after marking it in the session's state directory, and nothing of a completion or a look", async () => {
-  const { client } = await daemon({ state: stateAtPhase("testing") })
+  const { client, requests } = await daemon({ state: stateAtPhase("testing") })
   const stateDirectory = join(scratch(), "sessions", SESSION_OF_THE_PANE)
   const calls: string[] = []
   const warned: string[] = []
@@ -217,11 +217,14 @@ test("answerLegionTool tells the host an update answered, after marking it in th
     },
     hook,
   )
-  await answerLegionTool(
-    runtime,
-    { op: "handoff_complete", summary: "tested", verdict: "pass" },
-    hook,
-  )
+  await answerLegionTool(runtime, { op: "handoff_complete", summary: "tested" }, hook)
+  // A step's completion carrying a verdict is refused before it reaches the daemon, and tells the
+  // host nothing.
+  const sent = requests.length
+  await expect(
+    answerLegionTool(runtime, { op: "handoff_complete", summary: "tested", verdict: "pass" }, hook),
+  ).rejects.toThrow("VERDICT_NOT_TAKEN")
+  expect(requests).toHaveLength(sent)
   expect(calls).toEqual([])
   expect(updateAnsweredMarked(stateDirectory)).toBe(false)
   await answerLegionTool(runtime, { op: "ready_for_update", round: "update-1" }, hook)
@@ -438,22 +441,23 @@ test("declares the seven phase-worker operations under one op, and names the Env
 test("handoff_complete finds the record and commit for the issue's phase and the claim's role, then mints its grant and posts them", async () => {
   const { client, requests } = await daemon()
   const lookups: string[] = []
-  const answer = await executeLegionTool(
-    {
-      daemon: client,
-      claim: () => implementer,
-      handoffReport: async (phase: LegionPhase, role: LegionStepRole) => {
-        lookups.push(`${phase} ${role}`)
-        return {
-          commit: "a".repeat(40),
-          handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-          handoffVersion: 2,
-        }
-      },
-      branchHead: noBranchHead,
+  const runtime = {
+    daemon: client,
+    claim: () => implementer,
+    handoffReport: async (phase: LegionPhase, role: LegionStepRole) => {
+      lookups.push(`${phase} ${role}`)
+      return {
+        commit: "a".repeat(40),
+        handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
+        handoffVersion: 2,
+      }
     },
-    { op: "handoff_complete", summary: "Implemented it.", verdict: "pass" },
-  )
+    branchHead: noBranchHead,
+  }
+  const answer = await executeLegionTool(runtime, {
+    op: "handoff_complete",
+    summary: "Implemented it.",
+  })
   expect(lookups).toEqual(["implementing implementer"])
   expect(answer).toEqual(await daemonFixture("handoff-complete.json"))
   expect(requests).toEqual([
@@ -465,13 +469,23 @@ test("handoff_complete finds the record and commit for the issue's phase and the
       body: {
         grantId: "grant-for-one-command",
         summary: "Implemented it.",
-        verdict: "pass",
+        verdict: "",
         commit: "a".repeat(40),
         handoffId: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
         handoffVersion: 2,
       },
     },
   ])
+  // The same completion carrying a verdict is refused before any lookup or request.
+  await expect(
+    executeLegionTool(runtime, {
+      op: "handoff_complete",
+      summary: "Implemented it.",
+      verdict: "pass",
+    }),
+  ).rejects.toThrow("VERDICT_NOT_TAKEN")
+  expect(lookups).toEqual(["implementing implementer"])
+  expect(requests).toHaveLength(3)
 })
 
 // The agent that does the retro rates the plan in the completion that ends it, through this tool
@@ -508,9 +522,7 @@ test("the retro's handoff_complete sends its rating of the plan as planRating an
   })
 })
 
-// A tester's fail names the step its task returns to through this tool as through every host's
-// (contract 219): `return_to` reaches the daemon as its own `returnTo`.
-test("a tester's fail sends return_to as returnTo", async () => {
+test("a tester's completion sends return_to as returnTo", async () => {
   const { client, requests } = await daemon({ state: stateAtPhase("testing") })
   const tested = "d".repeat(40)
   await executeLegionTool(
@@ -520,15 +532,15 @@ test("a tester's fail sends return_to as returnTo", async () => {
       handoffReport: async () => ({ commit: tested }),
       branchHead: noBranchHead,
     },
-    { op: "handoff_complete", summary: "Red.", verdict: "fail", return_to: 1 },
+    { op: "handoff_complete", summary: "Tests finished.", return_to: 1 },
   )
   expect(requests.at(-1)).toEqual({
     method: "POST",
     path: "/legion/v1/handoff/complete",
     body: {
       grantId: "grant-for-one-command",
-      summary: "Red.",
-      verdict: "fail",
+      summary: "Tests finished.",
+      verdict: "",
       commit: tested,
       returnTo: 1,
     },

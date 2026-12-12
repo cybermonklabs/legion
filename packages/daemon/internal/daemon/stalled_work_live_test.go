@@ -254,7 +254,7 @@ func (r *stalledRounds) implement(head string) {
 			r.pushAs(from, head, subject, implementerLogin)
 		}
 	}
-	if status, failure := r.imp.complete("implemented the round's findings", head, "", r.imp.handoff("implement")); status != http.StatusOK {
+	if status, failure := r.imp.complete("implemented the round's findings", head, r.imp.handoff("implement")); status != http.StatusOK {
 		t.Fatalf("the implementer's completion at %s = %d %+v, want 200", head, status, failure)
 	}
 	r.imp.endTurn()
@@ -268,7 +268,8 @@ func (r *stalledRounds) test(head string) {
 		r.tester = r.claimantWithin(claim.RoleTester, "ses_tester")
 	}
 	r.tester.takeTask("Phase: testing")
-	if status, failure := r.tester.complete("tested", head, "pass", r.tester.handoff("test")); status != http.StatusOK {
+	testedAs(t, r.st.Pool(), r.key, head, true)
+	if status, failure := r.tester.complete("tested", head, r.tester.handoff("test")); status != http.StatusOK {
 		t.Fatalf("the tester's completion at %s = %d %+v, want 200", head, status, failure)
 	}
 	r.tester.endTurn()
@@ -299,7 +300,7 @@ func (r *stalledRounds) review(head string, conflict bool) {
 		})
 	}
 	before := len(r.loggedFor(conflictAskedLine, r.key))
-	if status, failure := r.reviewer.complete("technical review: the round's findings stand", head, "", r.reviewer.handoff("review")); status != http.StatusOK {
+	if status, failure := r.reviewer.complete("technical review: the round's findings stand", head, r.reviewer.handoff("review")); status != http.StatusOK {
 		t.Fatalf("the reviewer's technical completion at %s = %d %+v, want 200", head, status, failure)
 	}
 	if conflict {

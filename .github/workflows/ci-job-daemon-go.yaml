@@ -708,7 +708,7 @@ jobs:
         with:
           job: daemon-go
           export-go-env: 'true'
-      - name: Test the newest state of each check at each head
+      - name: Test stored check states and the state-driven tester completion
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states'] != null
         timeout-minutes: 10
         uses: ./.github/actions/bazel-test
@@ -717,7 +717,7 @@ jobs:
           job: daemon-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: check-states
-      - name: Test the check-state decode and the boot's catch-up under the race detector
+      - name: Test the check-state decode, boot catch-up and testing-move wiring under the race detector
         if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['check-states-race'] != null
         timeout-minutes: 25
         uses: ./.github/actions/bazel-test

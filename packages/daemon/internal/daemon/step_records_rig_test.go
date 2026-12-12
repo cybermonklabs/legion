@@ -568,8 +568,8 @@ func (r *stepRecordsRig) implement() {
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 }
 
-// testCompletion is the tester's completion of a round it passes.
-var testCompletion = api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass"}
+// testCompletion identifies the head the tester drove. The check states decide the move.
+var testCompletion = api.HandoffCompleteRequest{Summary: "every criterion holds", Commit: stepRecordsHead}
 
 // test is one round of the tester, which passes.
 func (r *stepRecordsRig) test() {
@@ -681,12 +681,16 @@ func (r *stepRecordsRig) finish(c *stepClaimant, word string, req api.HandoffCom
 
 // finishOf is the end of c's turn on issue: it writes issue's handoff record of word to Dispatch
 // under c's own session (none for word ""), completes, ends its turn, and waits for issue to reach
-// next.
+// next. A tester's round passes on the check state of the head it tests, which the store holds
+// before its completion, as Dispatch's event of the tester's result puts it there.
 func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase) {
 	t := r.t
 	t.Helper()
 	if word != "" {
 		req.HandoffID, req.HandoffVersion = r.writeHandoffOf(issue, c.session, word)
+	}
+	if c.role == claim.RoleTester && next == phase.Reviewing {
+		testedAs(t, r.st.Pool(), issue, req.Commit, true)
 	}
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the %s's completion of %s = %d %s, want 200", c.role, issue, status, body)
@@ -1315,6 +1319,9 @@ type stepClaimant struct {
 	// inTurn is whether the session is in a turn the walk began on it (send's agent_start, until
 	// its agent_end): a task the daemon sends meanwhile joins that turn (workAlone).
 	inTurn bool
+	// taken is the message of each prompt take returned, oldest first: every task the walk took for
+	// this claim (tasksTaken).
+	taken []string
 	// alone is the delivery of each task the pane took to work in a turn of its own (workAlone),
 	// oldest first.
 	alone      []string
@@ -1665,10 +1672,13 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 // model answering first (answer, startTurn): the claim's machine reads a connection's frames in
 // order, so once the turn's start shows the claim working, the answer before it has been read too.
 // It answers the prompt that carried the task, which a walk reads where it holds what the claim
-// was told.
+// was told, and keeps its message among the tasks taken (tasksTaken).
 func (c *stepClaimant) take() shimwire.Prompt {
 	c.r.t.Helper()
 	prompt := c.receive()
+	c.mu.Lock()
+	c.taken = append(c.taken, prompt.Message)
+	c.mu.Unlock()
 	c.answer()
 	c.startTurn(prompt)
 	return prompt
@@ -1703,6 +1713,13 @@ func (c *stepClaimant) startTurn(prompt shimwire.Prompt) {
 	if err != nil {
 		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, prompt.DeliveryID, err)
 	}
+}
+
+// tasksTaken is the message of every task take returned for this claim, oldest first.
+func (c *stepClaimant) tasksTaken() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.taken)
 }
 
 // receive waits for the daemon's next task of this claim, the prompt the pane has acknowledged

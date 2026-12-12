@@ -210,7 +210,7 @@ func TestTheIdleViewReadsTheEntryServedAndTheRecordOfEachClaimsRole(t *testing.T
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: rootIssue, Role: claim.RoleTester, Claim: token,
-			Entry: 4, HandoffCommit: "c0de"}); err != nil {
+			Entry: 4, HandoffCommit: "c0de", StatesSerial: new(int64(0))}); err != nil {
 			return err
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: rootIssue,

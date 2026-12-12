@@ -446,7 +446,8 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 
 // versionNewsHead is the head of key's pull request: a full commit ID, as GitHub spells a head,
 // since a reviewer the seed starts is launched at the head the record holds, which its launch
-// reads as nothing else (readReviewBase).
+// reads as nothing else (readReviewBase), and the check state the tester's completion is decided
+// by names its head as one (versionNewsTesterPass).
 func versionNewsHead(key string) string { return versionNewsCommit("the head of " + key) }
 
 // versionNewsBase is the base tip key's pull request is on, which GitHub's stand-in answers

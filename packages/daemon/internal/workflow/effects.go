@@ -429,19 +429,12 @@ func refusedLingering(issue record.Issue, request string) intake.Result {
 }
 
 // clearHandoff empties the handoff a role reported for its previous phase — its commit, the
-// Dispatch handoff record it named, its verdict and summary, and the review round's decision,
-// which ends with the round — keeping its claim, the record it last named (LastHandoff) and the
-// review rounds, when a transition starts it on a new phase. A role's recorded handoff is then
-// always its current phase's: the implementer's round-1 commit cannot advance round 2, a reviewer
-// starting round 2 or a tester starting a new round reads as not completed until it completes
-// again (record.PhaseRow.Completed), a merger sent back has no summary until its next one, and no
-// round inherits an earlier decision. The architect reports no handoff, so it has none to clear:
-// its phases row holds only the entry it was handed work on (EnterArchitect), which no move
-// between phases clears. The row cleared is role's row where w's task stands (phaseRowOn), so a
-// step that runs again clears its own row and leaves the report of every other step of the role.
-// It answers the row it leaves: that row as the store holds it after the clear, the row it read
-// where there was nothing to clear, and the zero row for no role and for the architect, whose row
-// it reads not.
+// Dispatch record and its check states serial, the named return step, the summary, the
+// deployment role's verdict and the review round's decision — keeping its claim, LastHandoff
+// and the review rounds. The row cleared is the role's row where w's task stands (phaseRowOn).
+// A step that runs again clears its own row and leaves every other step's report alone.
+// It returns the row as left in the store, or a zero row for no role or the architect,
+// whose entry is not cleared.
 func (e *Engine) clearHandoff(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, role claim.Role) (record.PhaseRow, error) {
 	if role == "" || role == claim.RoleArchitect {
 		return record.PhaseRow{}, nil
@@ -512,8 +505,10 @@ type phaseHandoff struct {
 	commit         string
 	dispatchRecord string
 	version        int
-	verdict        string
+	statesSerial   *int64
+	returnTo       int
 	summary        string
+	verdict        string
 	decision       *record.ReviewDecision
 	completedAt    time.Time
 }
@@ -521,7 +516,8 @@ type phaseHandoff struct {
 // handoffOf is the handoff row carries.
 func handoffOf(row record.PhaseRow) phaseHandoff {
 	return phaseHandoff{commit: row.HandoffCommit, dispatchRecord: row.HandoffRecord, version: row.HandoffVersion,
-		verdict: row.Verdict, summary: row.Summary, decision: row.Decision, completedAt: row.CompletedAt,
+		statesSerial: row.StatesSerial, returnTo: row.ReturnTo, summary: row.Summary, verdict: row.Verdict,
+		decision: row.Decision, completedAt: row.CompletedAt,
 	}
 }
 
@@ -529,7 +525,7 @@ func handoffOf(row record.PhaseRow) phaseHandoff {
 // named, its rounds and their counts — left as it stands.
 func (h phaseHandoff) onto(row record.PhaseRow) record.PhaseRow {
 	row.HandoffCommit, row.HandoffRecord, row.HandoffVersion = h.commit, h.dispatchRecord, h.version
-	row.Verdict, row.Summary, row.Decision = h.verdict, h.summary, h.decision
+	row.StatesSerial, row.ReturnTo, row.Summary, row.Verdict, row.Decision = h.statesSerial, h.returnTo, h.summary, h.verdict, h.decision
 	row.CompletedAt = h.completedAt
 	return row
 }
@@ -560,9 +556,6 @@ func (e *Engine) suspend(ctx context.Context, tx pgx.Tx, issue record.Issue, rol
 	}
 	return e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "suspend", Tree: issue.Tree, Role: role, Generation: issue.Generation, Reason: reason})
 }
-
-// testerVerdictLabel labels the tester's verdict a started worker's task carries.
-const testerVerdictLabel = "Tester's verdict"
 
 // start is startWith with no mark of its caller's.
 func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
@@ -954,6 +947,7 @@ func childArchitectStart(issue record.Issue) record.SuperviseRequest {
 // Where the start begins its worker's working copy is started's one rule, as for every start of a
 // phase worker: the branch of a next change until the start there has run in the generation.
 //
+// A tester started again loses its old handoff so the next check state does not decide its move.
 // s is the scope of the held task the retry releases. The phases rows are read once, for the
 // standing's text (standingText, which a step's text reads them for) and the role's row, since
 // nothing between the two writes.
@@ -980,6 +974,9 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	}
 	at.links = links
 	row := phaseRowIn(rows, issue, w, role)
+	if role == claim.RoleTester {
+		row = phaseHandoff{}.onto(row)
+	}
 	work := told(at)
 	row.Given = record.GivenTask{Task: work, Entry: row.Entry, Generation: issue.Generation}
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
@@ -1825,8 +1822,7 @@ func (e *Engine) EnterArchitect(ctx context.Context, tx pgx.Tx, root record.Issu
 // text before the colon of one of the task's lines. Every line of the task is built from its
 // label here, and TestEachTaskLabelIsALineTheTaskWrites holds each label's text, so a label renamed
 // here alone fails there.
-// testerVerdictLabel, above, and reviewround's CommitLabel and EntryLabel are three more, tied by
-// tests of their own.
+// reviewround's CommitLabel and EntryLabel are two more, tied by tests of their own.
 const (
 	phaseLabel       = "Phase"
 	workingCopyLabel = "Working copy"
@@ -1848,20 +1844,12 @@ const (
 // its task's block, which the owner of the issue wrote, last of all (Standing.owners).
 // The handoff a phase ended with is a Dispatch handoff record on the issue. The line names it by
 // its phase word and the version the daemon accepted, with the command that reads that version,
-// because `Handoff commit:` and the verdict are that version's. It also names the command that
-// reads the phase's newest version, because a writer may record a correction after the daemon
-// accepted its record, and a reader given only the pinned command would never read it
-// (dispatch://INFRA-2980); where a commit is named too, the line says that head stands whatever a
-// later version names. A commit is named, as `Handoff commit:`, whenever the completion reported
-// one: the head the planner's, the implementer's, the tester's or the reviewer's record names, and
-// the commit retro and the merger stand on.
-// A verdict of one of Legion's roles is always the tester's, since the daemon accepts one from no
-// other of them on a phase completion (api/handoff.go, VERDICT_ROLE_FORBIDDEN; the implementer's
-// check report is no phase completion and starts nobody), so the line names the tester: the
-// reviewer it starts on a pass reads it as the tester's report, never as a field of its own
-// completion. A role the deployment defines reports a verdict and writes no handoff record, so its
-// report is named by its own step and role, ` Step <i> (<role>) reported: <verdict>.`, with its
-// summary after it: <i> is the place of the step the row's entry was raised for (StepPlace).
+// because `Handoff commit:` is that version's. It also names the command that reads the phase's
+// newest version: a writer may record a correction after the daemon accepted its record, but
+// the task still works the head it names. Retro and merger completions name their workspace commit.
+// The task names no tester verdict: the testing move reads the check states at the tested head.
+// A deployment role reports a verdict instead of writing a handoff record. The task names its
+// report as ` Step <i> (<role>) reported: <verdict>.`, with its summary after it.
 //
 // A merger started in merging at the head a merge forward left (mergedForwardHead) is told that
 // this head restarts no phase and how it merges (record.MergedHeadApproval).
@@ -1926,15 +1914,11 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
 			text += " Where a later version names another head, the head this task names is still " + handoff.HandoffCommit + "."
 		}
 	}
-	switch {
-	case handoff.Verdict == "":
-	case claim.IsDeploymentRole(handoff.Role):
+	if claim.IsDeploymentRole(handoff.Role) && handoff.Verdict != "" {
 		text += fmt.Sprintf(" Step %d (%s) %s: %s.", handoff.StepPlace, handoff.Role, reportedLabel, handoff.Verdict)
 		if summary := strings.TrimSpace(handoff.Summary); summary != "" {
 			text += " " + sentence(summary)
 		}
-	default:
-		text += " " + testerVerdictLabel + ": " + handoff.Verdict + "."
 	}
 	text += pullRequestPart(issue, pr, scopedPulls{})
 	if issue.Phase == phase.Retro && record.IssueMerged(pr) {

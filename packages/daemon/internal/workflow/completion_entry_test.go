@@ -24,6 +24,9 @@ func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 	token := wakeTokenOf(t, key, role)
 	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: summary, Commit: stepHead,
 		HandoffRecord: handoffRecord, HandoffVersion: 1}
+	if role == claim.RoleTester && handoffRecord != "" {
+		fact.StatesSerial = new(int64(0))
+	}
 	if result := applyFacts(t, pool, engine)(string(role)+"-"+handoffRecord+"-"+summary, fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion of %s was refused: %+v", role, key, result.Refusal)
 	}
@@ -77,7 +80,7 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 
 			entry := tc.entry(first, second.Entry)
 			result := applyFacts(t, pool, engine)("tester-late", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
-				Claim: tester, Summary: "tested", Commit: stepHead, Verdict: "pass", Entry: entry, HandoffRecord: "test-late", HandoffVersion: 1})
+				Claim: tester, Summary: "tested", Commit: stepHead, Entry: entry, HandoffRecord: "test-late", HandoffVersion: 1, StatesSerial: new(int64(0))})
 			after := roleRowOf(t, pool, engine, root.Key, claim.RoleTester)
 			assertPhase(t, pool, phase.Implementing)
 			if tc.recorded {
@@ -113,7 +116,8 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 // request has left. At the head the pull request is at, it is taken after the forward entry, as
 // the route takes it, and refused after the move back, which asks for testing's work to be done
 // again at the head already there. Each refusal is unspent and writes nothing on the row. The
-// controls are the completions of the entry that stands, which move the issue on to reviewing.
+// controls are the completions of the entry that stands, which move the issue on to reviewing
+// once Dispatch's check states at the tested head pass.
 func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -129,15 +133,18 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 		then phase.Phase
 	}{
 		{"the tester's pass of the entry the forward entry left, at a commit the pull request left", false, true, stepHead, "HANDOFF_STALE_ENTRY", phase.Testing},
-		{"the tester's pass of the entry the forward entry left, at the pull request's head", false, true, "head", "", phase.Reviewing},
+		{"the tester's pass of the entry the forward entry left, at the pull request's head", false, true, headOne, "", phase.Reviewing},
 		{"the control: the tester's pass of the entry the forward entry raised", false, false, stepHead, "", phase.Reviewing},
-		{"the tester's pass of the entry the reviewer's move back left, at the pull request's head", true, true, "head", "HANDOFF_STALE_ENTRY", phase.Testing},
-		{"the control: the tester's pass of the entry the reviewer's move back raised, at the pull request's head", true, false, "head", "", phase.Reviewing},
+		{"the tester's pass of the entry the reviewer's move back left, at the pull request's head", true, true, headOne, "HANDOFF_STALE_ENTRY", phase.Testing},
+		{"the control: the tester's pass of the entry the reviewer's move back raised, at the pull request's head", true, false, headOne, "", phase.Reviewing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRoot(t, pool, phase.Admitted)
+			pr := recordedPR(t, pool, root.Key)
+			pr.HeadSHA = headOne
+			seedPR(t, pool, pr)
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			stepReports(t, pool, engine, root.Key, claim.RoleImplementer, "built", "impl-1")
@@ -165,9 +172,10 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 			if tc.stale {
 				entry = first
 			}
+			testedAs(t, pool, engine, root.Key, tc.commit, true)
 			result := applyFacts(t, pool, engine)("tester-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
-				Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester)), Summary: "checked", Commit: tc.commit, Verdict: "pass", Entry: entry,
-				HandoffRecord: "test-2", HandoffVersion: 1})
+				Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester)), Summary: "checked", Commit: tc.commit, Entry: entry,
+				HandoffRecord: "test-2", HandoffVersion: 1, StatesSerial: new(int64(0))})
 			got := issueOf(t, pool, engine, root.Key)
 			if refusalCode(result) != tc.refused || got.Phase != tc.then {
 				t.Fatalf("the tester's pass of entry %d at %s, with entry %d standing at step 2: refusal %+v, %s now stands in %s; want refusal %q and %s",

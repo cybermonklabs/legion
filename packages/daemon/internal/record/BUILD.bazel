@@ -199,6 +199,7 @@ go_test(
         "session_claims_index_test.go",
         "session_held_test.go",
         "settled_heads_test.go",
+        "shared_counters_test.go",
         "sign_off_payload_test.go",
         "sign_off_pending_test.go",
         "slot_binding_lookup_test.go",
@@ -262,14 +263,17 @@ go_test(
     ],
 )
 
-# The check-states job's plain unit (daemon-go/check-states): the store test a check names that
-# job for, under one name at every head. record_test runs it too.
+# The check-states job's plain unit (daemon-go/check-states): the state-store and stored-notice
+# migration tests its checks name, under one name at every head. record_test runs them too.
 # keep
 go_test_part(
     name = "record_check_states_test",
     of = "record_test",
     args = [
         "-test.run",
-        anchored(["TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead"]),
+        anchored([
+            "TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead",
+            "TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices",
+        ]),
     ],
 )

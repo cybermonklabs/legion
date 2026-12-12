@@ -941,18 +941,39 @@ test("read_release_records reads the window with this session's claim, and repor
   });
 });
 
-// Every phase worker reads one description of the tool, whatever its role, and the daemon alone
-// decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
-// no phase worker is given a description of its own. That one description names the `verdict`
-// field and its two values, each once in it. The tester, the role the verdict is taken from, is not
-// held: the description names the tester in other sentences too, so a check of it could not fail.
-// The case holds no word of it.
-test("every phase worker is given the same description of the legion tool", () => {
+// Every phase worker receives the same tool description. Role-specific request rules are enforced
+// when the tool runs.
+test("every phase worker is given the same description of the legion tool", async () => {
   const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
     (role) => toolFor(claimSession(role)).description
   );
   expect(new Set(described).size).toBe(1);
-  expect(namesMissing(described[0] ?? "", ["`verdict`", "pass|fail"])).toEqual([]);
+  // Each worker's tool, built as toolFor builds it, refuses a step's completion carrying a
+  // verdict before it asks the daemon anything.
+  for (const role of ["planner", "implementer", "tester", "reviewer", "merger"] as const) {
+    const { calls, daemon } = recordingDaemon({});
+    const result = await createLegionTool({
+      pi,
+      daemon,
+      controllerGrant: noControllerGrant,
+      onUpdateAnswered: () => undefined,
+      handoffReport: noHandoffReport,
+      branchHead: noBranchHead,
+      dispatch: noDispatch,
+      session: () => claimSession(role),
+    }).execute(
+      "",
+      { op: "handoff_complete", summary: "Done.", verdict: "pass" },
+      undefined,
+      undefined,
+      context()
+    );
+    expect(result).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+    });
+    expect(calls).toEqual([]);
+  }
 });
 
 test("a workflow refusal tells the agent both its code and message", async () => {
@@ -2055,13 +2076,27 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
   ]);
   await tool.execute(
     "",
-    { op: "handoff_complete", summary: "tested", verdict: "pass" },
+    { op: "handoff_complete", summary: "tested" },
     undefined,
     undefined,
     context()
   );
   expect(calls.at(-1)?.[1]).not.toHaveProperty("checkOpenedAt");
   expect(calls.at(-1)?.[1]).not.toHaveProperty("lookId");
+  // A step's completion carrying a verdict is refused before any daemon call.
+  const sent = calls.length;
+  const refused = await tool.execute(
+    "",
+    { op: "handoff_complete", summary: "tested", verdict: "pass" },
+    undefined,
+    undefined,
+    context()
+  );
+  expect(refused).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+  });
+  expect(calls).toHaveLength(sent);
 });
 
 /** A report_defect call whose every field holds, at the head `TIP`. */
@@ -2321,17 +2356,17 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
   expect(reads).toEqual(["LEGION-208 implement"]);
 
   // A role that does not work the issue's phase reports its own newest record of the phase it
-  // left: the tester at implementing its test record and the head it names, with the verdict as
-  // given. A role whose left phase writes no record reports the commit the workspace stands on and
+  // left: the tester at implementing reports its test record and the head it names.
+  // A role whose left phase writes no record reports the commit the workspace stands on and
   // no record: the merger, and a sub-architect, which leaves no phase, each posting @- (the daemon
   // then refuses the sub-architect's, ACCEPTANCE_IS_SIGN_OFF; this stand-in daemon records it).
-  await run(claimSession("tester"), { op: "handoff_complete", summary: "Red.", verdict: "fail" });
+  await run(claimSession("tester"), { op: "handoff_complete", summary: "Tests finished." });
   expect(calls.at(-1)).toEqual([
     "handoffComplete",
     {
       grantId: "grant-208",
-      summary: "Red.",
-      verdict: "fail",
+      summary: "Tests finished.",
+      verdict: "",
       commit: TIP,
       handoffId: RECORD.id,
       handoffVersion: RECORD.version,
@@ -2387,7 +2422,7 @@ test("handoff_complete finds the phase's handoff record and the pushed tip, and 
   expect(pendingOnPhase.content).toEqual([
     {
       type: "text",
-      text: "handoff_complete's pending verdict reports a production check. Send check_opened_at and look_id from the task of the look. To complete a step, send pass or fail.",
+      text: expect.stringContaining("VERDICT_NOT_TAKEN"),
     },
   ]);
   expect(calls).toHaveLength(before);
@@ -2449,7 +2484,7 @@ test("the planner, the tester and the reviewer post their phase's handoff record
   ] as const) {
     const reads: string[] = [];
     const { calls, daemon } = recordingDaemon({ state: stateAt(phase) });
-    const result = await createLegionTool({
+    const tool = createLegionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -2467,12 +2502,12 @@ test("the planner, the tester and the reviewer post their phase's handoff record
       branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession(role),
-    }).execute(
+    });
+    const result = await tool.execute(
       "",
       {
         op: "handoff_complete",
         summary: "Done.",
-        ...(role === "tester" ? { verdict: "pass" } : {}),
       },
       undefined,
       undefined,
@@ -2485,12 +2520,27 @@ test("the planner, the tester and the reviewer post their phase's handoff record
       {
         grantId: "grant-208",
         summary: "Done.",
-        verdict: role === "tester" ? "pass" : "",
+        verdict: "",
         commit: TIP,
         handoffId: RECORD.id,
         handoffVersion: RECORD.version,
       },
     ]);
+    // The same completion carrying a verdict is refused before any read or daemon call.
+    const sent = calls.length;
+    const refused = await tool.execute(
+      "",
+      { op: "handoff_complete", summary: "Done.", verdict: "pass" },
+      undefined,
+      undefined,
+      context()
+    );
+    expect(refused).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+    });
+    expect(calls).toHaveLength(sent);
+    expect(reads).toEqual([`LEGION-208 ${word}`]);
   }
 });
 
@@ -2557,7 +2607,7 @@ test("a completion once the issue moved on posts the role's own newest record of
     const { calls, daemon } = recordingDaemon({
       state: { issues: { [issue]: { key: issue, phase } } },
     });
-    const result = await createLegionTool({
+    const tool = createLegionTool({
       pi,
       daemon,
       controllerGrant: noControllerGrant,
@@ -2573,12 +2623,12 @@ test("a completion once the issue moved on posts the role's own newest record of
       branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession(role, issue),
-    }).execute(
+    });
+    const result = await tool.execute(
       "",
       {
         op: "handoff_complete",
         summary: "Done.",
-        ...(role === "tester" ? { verdict: "pass" } : {}),
       },
       undefined,
       undefined,
@@ -2591,10 +2641,25 @@ test("a completion once the issue moved on posts the role's own newest record of
       {
         grantId: "grant-208",
         summary: "Done.",
-        verdict: role === "tester" ? "pass" : "",
+        verdict: "",
         ...report,
       },
     ]);
+    // The same completion carrying a verdict is refused before any read or daemon call.
+    const sent = calls.length;
+    const refused = await tool.execute(
+      "",
+      { op: "handoff_complete", summary: "Done.", verdict: "pass" },
+      undefined,
+      undefined,
+      context()
+    );
+    expect(refused).toMatchObject({
+      isError: true,
+      content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+    });
+    expect(calls).toHaveLength(sent);
+    expect(reads).toEqual([...read]);
   }
 });
 
@@ -2660,7 +2725,7 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
     state: stateAt("held"),
     answers: { handoffComplete: refusal },
   });
-  const result = await createLegionTool({
+  const tool = createLegionTool({
     pi,
     daemon,
     controllerGrant: noControllerGrant,
@@ -2678,9 +2743,10 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
     branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
-  }).execute(
+  });
+  const result = await tool.execute(
     "",
-    { op: "handoff_complete", summary: "Tests pass.", verdict: "pass" },
+    { op: "handoff_complete", summary: "Tests finished." },
     undefined,
     undefined,
     context()
@@ -2688,12 +2754,28 @@ test("a tester with no record on a held issue posts @-, and the daemon's answer 
   expect(reads).toEqual(["LEGION-208 test"]);
   expect(calls.at(-1)).toEqual([
     "handoffComplete",
-    { grantId: "grant-208", summary: "Tests pass.", verdict: "pass", commit: STANDING },
+    { grantId: "grant-208", summary: "Tests finished.", verdict: "", commit: STANDING },
   ]);
   expect(result).toMatchObject({
     isError: true,
     content: [{ type: "text", text: expect.stringContaining("409 HANDOFF_NOT_CURRENT_PHASE") }],
   });
+  // The same completion carrying a verdict is refused before any read or daemon call: the agent
+  // is told VERDICT_NOT_TAKEN, not the daemon's answer.
+  const sent = calls.length;
+  const refused = await tool.execute(
+    "",
+    { op: "handoff_complete", summary: "Tests finished.", verdict: "pass" },
+    undefined,
+    undefined,
+    context()
+  );
+  expect(refused).toMatchObject({
+    isError: true,
+    content: [{ type: "text", text: expect.stringContaining("VERDICT_NOT_TAKEN") }],
+  });
+  expect(calls).toHaveLength(sent);
+  expect(reads).toEqual(["LEGION-208 test"]);
 });
 
 /** LEGION-208, which an earlier release closed at its merge, with its production check open on its

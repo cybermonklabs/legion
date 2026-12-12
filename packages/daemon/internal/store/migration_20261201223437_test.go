@@ -360,10 +360,10 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
 // the rows the release before cannot decode and keeps every other. The test migrates the store
-// through 20261207134403_check_states_seq, and a rollback to a release before this one first runs
+// through 20261207134406_phase_return_to, and a rollback to a release before this one first runs
 // the way back of each migration above this one that the store recorded, newest first
-// (runTheWaysBack), including both check-state migrations and workspace-no-reader. The tree run's
-// way back gives each pod row of the outbox its root's generation, 3, and
+// (runTheWaysBack), including the testing move, both check-state migrations and workspace-no-reader.
+// The tree run's way back gives each pod row of the outbox its root's generation, 3, and
 // 20261201223438_merged_new_work's, the last of them, changes this migration's table of defects.
 // 20261205105245_claims_reads carries no way back: a rollback leaves its stored column
 // claims.retired, its four indexes claims_issue, claims_live, claims_project and claims_session,
@@ -391,11 +391,11 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
-	migrateThrough(t, store, checkStatesSeqVersion)
+	migrateThrough(t, store, phaseReturnToVersion)
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
-	runTheWaysBack(t, conn, doneByChecksVersion, checkStatesSeqVersion, "ACME")
+	runTheWaysBack(t, conn, doneByChecksVersion, phaseReturnToVersion, "ACME")
 	execAll(t, store,
 		doneByChecksRow("notice", "ACME-1", `{"kind": "branch-refused", "role": "architect", "reason": "GitHub refused the move of legion/ACME-1"}`),
 		doneByChecksRow("controller_notice", "ACME-1", `{"kind": "branch-refused", "reason": "GitHub refused the move of legion/ACME-1"}`),

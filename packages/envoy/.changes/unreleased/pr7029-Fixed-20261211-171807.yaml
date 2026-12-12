@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  CI reconcile's first pass resolves retained old-name pull-request rows to their canonical
+  repository before reading CI records and GitHub rollups. A marked running record whose rollup
+  has concluded is repaired instead of stamped without a read. The stamp and repair log still
+  name the retained row, and startup makes no request under the repository's old name.
+time: 2026-12-11T17:18:07Z
+custom:
+  Issue: pr7029

@@ -33,6 +33,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ## [claude-backend-tmux.sh](docs/claude-backend-tmux.md)
 
+### [Prebuilt public inputs](docs/claude-backend-tmux.md#prebuilt-public-inputs)
+
 ## [role-profile-tmux.sh](docs/role-profile-tmux.md)
 
 ## [dispatch-live-stop.sh](docs/dispatch-live-stop.md)
@@ -176,6 +178,8 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 ## [plan-guidance.sh](docs/plan-guidance.md)
 
 ## [step-models-check.sh](docs/step-models-check.md)
+
+### [Running the complete step-models chain](docs/step-models-check.md#running-the-complete-step-models-chain)
 
 ## [review-range.sh](docs/review-range.md)
 

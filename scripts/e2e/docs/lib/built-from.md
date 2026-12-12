@@ -30,4 +30,5 @@ The helper fails, naming both sides, when a binary:
 - has a modified flag that disagrees with the tree now.
 
 The stamp does not hash a changed tree, so an edit made after the build to a tree that was already changed goes unseen.
-Every caller runs the helper right after its build.
+Inline-build callers run the helper right after their build.
+The prebuilt-input modes of [`claude-backend-tmux.sh`](../claude-backend-tmux.md#prebuilt-public-inputs) supplement that stamp with the arm's effective tree and recorded output digests; ordinary callers keep the original interface.

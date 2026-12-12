@@ -241,8 +241,9 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // request: it keeps its newest review, which orders every review it will have, and its pushes and
 // head run, which are facts about commits. A reopen at
 // another head than the recorded one - commits pushed while the pull request was closed, which no
-// synchronize reports - is judged as a synchronize to that head would be
-// (classify.AdvancePullRequestHead). A reopen keeps the record's merge forward too, and at a head
+// synchronize reports - advances the head as a synchronize would (classify.Reopen), and decides a
+// completed tester's move again only where the pull request is its task's own (redecideTestingOn),
+// as a synchronize does. A reopen keeps the record's merge forward, and at a head
 // its open ask was not made of records the merge landing, as that synchronize would
 // (mergeForwardLanded). Where the merge of the head is still owed, it queues the ask for a launch
 // it did not reach and the hold for the worker the merge keeps waiting (askAtReopen). A new generation
@@ -369,6 +370,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 			return intake.Result{}, err
 		}
 	}
+	if s.issue.Phase == phase.Testing && recorded != nil && classify.MovesBy(*recorded, pr.HeadSHA) {
+		return intake.Result{}, e.redecideTestingOn(ctx, tx, s, &pr)
+	}
 	if s.issue.Phase != phase.Implementing {
 		// A reopen lands under whatever phase the task stands in, a reviewing round with an
 		// approval standing among them, and GitHub recomputes the merge state of a pull request
@@ -448,7 +452,11 @@ func (e *Engine) ownOfTask(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 // record never held waits for it. Late, it records that alone, and moves and sets nothing else. In
 // implementing a head that arrives at the commit the implementer's held completion reports is the
 // pull request that completion waited for, and a head it moves to at any other commit moves
-// nothing and is told to the architect (heldImplementationReady).
+// nothing and is told to the architect (heldImplementationReady). In testing a head of the task's
+// own pull request that moves after the tester has completed decides the move again
+// (redecideTestingOn): a check waiting for CI at the tested head no longer waits once the pull
+// request stands at another head. A move of any other pull request of the issue, a linked one
+// included, moves nothing.
 //
 // A synchronize rebuilt by a read also names the head and HeadUpdatedAt its lookup found
 // (ReadHeadSHA and ReadHeadUpdatedAt). Both must still match here, in this transaction, or the
@@ -513,6 +521,11 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, nil
 		}
 		return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byPush)
+	case phase.Testing:
+		if !moved {
+			return intake.Result{}, nil
+		}
+		return intake.Result{}, e.redecideTestingOn(ctx, tx, s, pr)
 	case phase.Implementing:
 		return intake.Result{}, e.ownPullRequestReady(ctx, tx, s, pr, moved)
 	}
@@ -1213,7 +1226,7 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 		return nil, err
 	}
 	if !lingers {
-		return nil, e.transition(ctx, tx, s, TriggerPullRequestMerged, record.TaskPlace{}, record.PhaseRow{}, pr, "")
+		return nil, e.transition(ctx, tx, s, TriggerPullRequestMerged, record.TaskPlace{}, record.PhaseRow{}, pr, moveWhy{})
 	}
 	w := s.walk
 	now := e.now()

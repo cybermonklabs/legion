@@ -36,11 +36,16 @@ func seedTaskPRs(t *testing.T, pool *pgxpool.Pool, key string, tasks ...string) 
 
 // completedBy is the completion of the step agent runs on key, of role, naming task as the route
 // reads it from the claim's agent (intake.HandoffComplete.Task): with a handoff record of its own,
-// the commit head-<task> and verdict, and at no phase entry, which no entry fence judges.
+// the commit head-<task> and verdict, and at no phase entry, which no entry fence judges. A
+// tester's record carries the check states serial 0.
 func completedBy(t *testing.T, key string, role claim.Role, agent claim.Agent, task, verdict string) intake.HandoffComplete {
 	t.Helper()
-	return intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: agentClaim(t, key, agent), Task: task,
+	completion := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: agentClaim(t, key, agent), Task: task,
 		Summary: "done", Verdict: verdict, Commit: "head-" + task, HandoffRecord: string(agent) + "-" + task, HandoffVersion: 1}
+	if role == claim.RoleTester {
+		completion.StatesSerial = new(int64(0))
+	}
+	return completion
 }
 
 // mustRefuse fails unless result is a spent refusal with code and message.
@@ -102,7 +107,12 @@ func TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks(t *testing.T) {
 		seedTaskPRs(t, pool, root.Key, "a", "b")
 		apply := applyFacts(t, pool, engine)
 
-		mustTake(t, "the tester's pass", apply("b-tested", completedBy(t, root.Key, claim.RoleTester, "tester", "b", "pass")))
+		// The tester's completion names the head it tested, a full commit, and the check state
+		// Dispatch publishes there passes, so the testing move passes b's step.
+		tested := completedBy(t, root.Key, claim.RoleTester, "tester", "b", "")
+		tested.Commit = headOne
+		testedAs(t, pool, engine, root.Key, headOne, true)
+		mustTake(t, "the tester's pass", apply("b-tested", tested))
 		tasks := tasksOf(t, pool, engine, root.Key)
 		assertTask(t, tasks, "b", record.TaskDone, stepPlace(2))
 		assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))

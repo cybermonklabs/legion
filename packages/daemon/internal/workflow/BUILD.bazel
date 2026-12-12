@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
@@ -97,6 +97,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/timewords",
         "//packages/daemon/internal/wait",
+        "//packages/envoy/cicase",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
@@ -146,7 +147,12 @@ go_test(
         "check_backoff_test.go",
         "check_late_report_test.go",
         "check_of_each_merge_test.go",
+        "check_states_judge_test.go",
+        "check_states_move_test.go",
+        "check_states_restart_test.go",
         "check_states_store_test.go",
+        "check_states_tasks_test.go",
+        "check_states_test.go",
         "check_task_test.go",
         "check_test.go",
         "check_wake_test.go",
@@ -215,6 +221,7 @@ go_test(
         "handoff_tasks_test.go",
         "handoff_test.go",
         "hash_gate_test.go",
+        "held_cause_test.go",
         "held_for_children_lines_test.go",
         "held_task_test.go",
         "held_work_test.go",
@@ -463,6 +470,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
+        "//packages/daemon/internal/checkstatetest",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/config",
@@ -499,6 +507,27 @@ go_test(
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+# The check-states job's plain unit (daemon-go/check-states): the testing move's tests its checks
+# name, under one name at every head. workflow_test runs them too.
+# keep
+go_test_part(
+    name = "workflow_check_states_test",
+    of = "workflow_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestOnlyTheStateEventMovesTheTester",
+            "TestTheMoveReadsTheStatesAtTheTestedHead",
+            "TestJudgeStates",
+            "TestTheTestingMoveStateTable",
+            "TestATestingStepPassesWhenItsChecksPass",
+            "TestAFailStateBeforeTheTesterCompletesStartsNothing",
+            "TestTheTestingMoveWaitsForCanonicalRepositoryStates",
+            "TestTheTestingMoveReadsTheCanonicalRepositoryKey",
+        ]),
     ],
 )
 

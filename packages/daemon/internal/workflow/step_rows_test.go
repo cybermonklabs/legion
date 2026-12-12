@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -307,6 +308,9 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		pool := migratedPool(t)
 		engine := textEngine()
 		root := stepRoot(t, pool, phase.Admitted)
+		pr := recordedPR(t, pool, root.Key)
+		pr.HeadSHA = stepHead
+		seedPR(t, pool, pr)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
 		approves := func(n int) func() {
 			return func() {
@@ -332,6 +336,14 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 				return err
 			})
 		})
+		// A tester's pass, sent as a plugin before the check states sends it, at a head the pull
+		// request is not at, moves nothing: the testing move reads no verdict and waits for
+		// Dispatch's states at the head the completion names.
+		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleTester,
+			Claim: wakeTokenOf(t, root.Key, claim.RoleTester), Summary: "done", Verdict: "pass", Commit: headOne, HandoffRecord: "test-0", HandoffVersion: 1, StatesSerial: new(int64(0))})
+		if got := storedIssue(t, pool, root.Key).Phase; got != phase.Testing {
+			t.Fatalf("after a tester's pass with no state at %s, the head it names, %s stands in %s, want testing", headOne, root.Key, got)
+		}
 		entered(t, pool, engine, root.Key, claim.RoleReviewer, stepPlace(3), "the tester's pass", func() {
 			completes(t, pool, engine, claim.RoleTester, "test", 1)
 		})
@@ -366,6 +378,9 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		pool := migratedPool(t)
 		engine := textEngine()
 		root := stepRoot(t, pool, phase.Admitted)
+		pr := recordedPR(t, pool, root.Key)
+		pr.HeadSHA = stepHead
+		seedPR(t, pool, pr)
 		seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "tester", "reviewer")
 		// approves is the reviewer's completion of round n and its approval, which moves the task
 		// into its merge, failing the test where it raised a row of the implementer's: the retro

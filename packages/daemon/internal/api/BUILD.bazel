@@ -41,6 +41,7 @@ go_library(
         "contract_20261130065724_architect-escalation.go",
         "contract_20261130090804_stall-stopped.go",
         "contract_20261130093045_owner-acts-task.go",
+        "contract_20261130212544_testing-moves-by-check-states.go",
         "contract_20261130235917_verifying.go",
         "contract_20261201103851_review-shared-workspace.go",
         "contract_20261201105125_retro-beside-merge.go",
@@ -67,9 +68,11 @@ go_library(
         "contract_20261206033633_working-holder-times.go",
         "contract_20261206051627_launch-due-and-failure-hour.go",
         "contract_20261207043452_workspace-release-confirmation.go",
+        "contract_20261207081611_check-states-serial-required.go",
         "contract_20261207092854_plan-stored-file.go",
         "contract_20261207105549_completion-phase.go",
         "contract_20261207143754_reviewer-no-auto-maintenance.go",
+        "contract_20261208004537_testing-completion.go",
         "contract_20261208050656_unread-merger-completion.go",
         "contract_20261209115026_watched-workflows-alert-route.go",
         "contract_20261209150614_retired-merger-retries.go",
@@ -179,6 +182,7 @@ go_test(
         "backward_moves_test.go",
         "cause_times_test.go",
         "check_role_retry_test.go",
+        "check_states_test.go",
         "child_status_record_test.go",
         "claim_retry_step_test.go",
         "claim_retry_task_test.go",
@@ -243,6 +247,7 @@ go_test(
         "handoff_merger_merging_test.go",
         "handoff_merger_retry_test.go",
         "handoff_rating_test.go",
+        "handoff_recorded_before_test.go",
         "handoff_rename_test.go",
         "handoff_retro_beside_merge_test.go",
         "handoff_retro_rating_test.go",
@@ -252,6 +257,7 @@ go_test(
         "handoff_task_key_test.go",
         "handoff_tasks_test.go",
         "handoff_test.go",
+        "handoff_verdict_test.go",
         "harness_test.go",
         "hash_gate_test.go",
         "held_test.go",
@@ -383,6 +389,7 @@ go_test(
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/blockers",
         "//packages/daemon/internal/capabilities",
+        "//packages/daemon/internal/checkstatetest",
         "//packages/daemon/internal/cipher",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
@@ -467,6 +474,21 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+)
+
+# The check-states job's plain unit (daemon-go/check-states): the two route tests its checks name,
+# under one name at every head. api_test runs them too.
+# keep
+go_test_part(
+    name = "api_check_states_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestTheTesterMoveReadsNothingOfDispatchButTheHandoff",
+            "TestAPhaseCompletionCarriesNoVerdict",
+        ]),
     ],
 )
 

@@ -145,11 +145,11 @@ The `arguments` check refuses with exit 2 a clone that holds no `news_change`, a
 The refusal of a clone that lacks the history says to fetch it (`git fetch --unshallow`), and the refusal of a `HEAD` that does not descend from `news_change` says to run from one that does; each adds that part one's control alone can name its base with `--base-commit <rev>`.
 `--control` runs part one's negative control against the base, and `--base-commit <rev>` against `<rev>` in its place, with no search for the base.
 The script takes that commit's tree with `git archive | tar -x` into a scratch directory under `TMPDIR`, copies this checkout's part-one driver into it (`approved_version_news_live_test.go`, `approved_version_news_part_one_steps_live_test.go` and `approved_version_news_seed_live_test.go`), and builds the daemon and Dispatch both from that tree, so nothing of this checkout is written.
-The driver calls three seams the base lacks, which this change defines beside the basis tests (`internal/daemon/basis_stays_scratch_dispatch_test.go`), a file the control does not copy: `seedTransact`, the seed's transaction, `recordTaskAt`, which keeps a member's plan task where its recorded phase stands, and `versionNewsPluginContract`, the contract its claims register with.
+The driver calls four seams the base lacks, which this change defines beside the basis tests (`internal/daemon/basis_stays_scratch_dispatch_test.go`), a file the control does not copy: `seedTransact`, the seed's transaction, `recordTaskAt`, which keeps a member's plan task where its recorded phase stands, `versionNewsPluginContract`, the contract its claims register with, and `versionNewsTesterPass`, which builds a tester's passing completion.
 So the control copies the base's version of each into the scratch tree, a test file of package daemon of its own under `//go:build e2e`, only where that tree defines no such function, and its transcript names each file it writes (`control_compat`).
 The base's packages, and any daemon built from them, carry none of them.
-Each version's Go is a file under `scripts/e2e/lib` whose name ends `.go.txt`, so no Go tool reads it there: `approved-version-news-control-transact.go.txt`, `approved-version-news-control-task.go.txt` and `approved-version-news-control-contract.go.txt`.
-There, `seedTransact` opens a commit scope (`intake.WithCommitHooks`), runs the write in one transaction on the base's `Pool` and runs the hooks once it committed, as the seed did before #4533 moved it onto `store.Transact`, which the base lacks; `recordTaskAt` does nothing, since the base records no task place; and `versionNewsPluginContract` returns the base's constant `api.DaemonAPIVersion`, which #5399 made a function of the contract registry.
+Each version's Go is a file under `scripts/e2e/lib` whose name ends `.go.txt`, so no Go tool reads it there: `approved-version-news-control-transact.go.txt`, `approved-version-news-control-task.go.txt`, `approved-version-news-control-contract.go.txt` and `approved-version-news-control-pass.go.txt`.
+There, `seedTransact` opens a commit scope (`intake.WithCommitHooks`), runs the write in one transaction on the base's `Pool` and runs the hooks once it committed, as the seed did before #4533 moved it onto `store.Transact`, which the base lacks; `recordTaskAt` does nothing, since the base records no task place; `versionNewsPluginContract` returns the base's constant `api.DaemonAPIVersion`, which #5399 made a function of the contract registry; and `versionNewsTesterPass` names the verdict `pass` and gives the store no check state, since the base's testing move reads the tester's verdict.
 The copied files call six more seams that one base or both lack, each of another package or of the base's own test shim, which no file of package daemon can add to.
 Where the scratch tree lacks one, the control writes a function of its own for it, from a `.go.txt` file of the same kind, and points the copied files' calls at that function (`control_adapt`), and its transcript names each.
 Both bases lack `phase.Verifying` (`approved-version-news-control-verifying.go.txt`, the same phase by its name, in which no issue of the base's daemon ever stands) and `workflow.Engine`'s `PromotedScope` with its six-argument `StartPromotedWorker` (`approved-version-news-control-promoted.go.txt`, which takes the issue as its own scope and starts the worker through the base's own `StartPromotedWorker`).
@@ -161,6 +161,16 @@ On either base's daemon A2's five setup checks hold and its sixth fails, since n
 The script reports the control as biting only for that failure in that check's own words: `waited … for a task queued for the reviewer of <key> behind its open turn`.
 A failure there in other words, such as the line the driver prints when its harness fails because the base daemon died, is `no control`.
 Either flag runs part one alone: the control is part one's, and part two carries a control of its own, its base arm.
+
+For the testing-move inventory, `check-states-move.red.txt` retains the full default `--part both` command.
+If part one fails at the change's merge base, the script exits before part two; that RED is evidence for part one alone.
+It does not establish that `TestRealSessionsTellAndAnswerANewVersionLive` ran at that base.
+Part two therefore needs a separate measured disposition for its fixture inputs.
+First check whether the merge-base form of an altered fixture remains valid at the head, using the real setup and driver, and restore that form if it does.
+If changed inputs remain necessary, extend this script's existing `--part` option with a part-two-only mode using the same setup and driver, then run part two at the head and the change's merge base.
+That mode is not available in the `one|both` interface documented here.
+Keep `one`, `both`, every arm and every repetition; neither a diff-only classification nor a part-one failure supplies part two's execution evidence.
+The script's prompt-control base described above is a different choice from the testing change's merge base.
 
 ## Part two
 

@@ -15,9 +15,13 @@ import (
 )
 
 // reportOf is role's completion of its step of LEGION-208 at generation 1 under token, naming the
-// handoff record handoff ("" names none).
+// handoff record handoff ("" names none); a tester's record carries the check states serial 0.
 func reportOf(role claim.Role, token claim.Token, handoff string) intake.HandoffComplete {
-	return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: role, Claim: token, Summary: "the late report", HandoffRecord: handoff, HandoffVersion: 1}
+	report := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: role, Claim: token, Summary: "the late report", HandoffRecord: handoff, HandoffVersion: 1}
+	if role == claim.RoleTester && handoff != "" {
+		report.StatesSerial = new(int64(0))
+	}
+	return report
 }
 
 // reported is what a refused report must leave as it found, or with its one write: the issue, its

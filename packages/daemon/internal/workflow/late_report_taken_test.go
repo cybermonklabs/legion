@@ -44,7 +44,7 @@ func reviewApprovedNow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 		if err != nil {
 			return err
 		}
-		return engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, reviewer, pr, "")
+		return engine.transition(ctx, tx, s, TriggerReviewApproved, record.TaskPlace{}, reviewer, pr, moveWhy{})
 	})
 
 }

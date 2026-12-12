@@ -173,7 +173,7 @@ func TestACompletionThatWritesItsPhaseRowAloneOwesThePass(t *testing.T) {
 	tick(t, pool, quiet(t, 0), "rank")
 
 	applyUnsettled(t, pool, "api", "tester-handoff", intake.HandoffComplete{Issue: "LEGION-208",
-		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test"},
+		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test", StatesSerial: new(int64(0))},
 		Handlers(record.NewStore(), testProject, admission.engine, admission)...)
 
 	if got := issue(t, pool, "LEGION-208"); got.Phase != phase.Testing {

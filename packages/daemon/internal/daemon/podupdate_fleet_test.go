@@ -518,13 +518,19 @@ type fleetHandoffs struct {
 
 // write is one worker writing version 1 of its phase's handoff under its own session, and
 // answers the record's id. A second write of the same phase by the same session is the same
-// record, as a worker that completes twice names the one record it wrote.
+// record, as a worker that completes twice names the one record it wrote. A test record carries
+// the check states serial Dispatch stores on every test record it takes, 0 here, as for an issue
+// with no state event yet.
 func (d *fleetHandoffs) write(issue, word, session string) string {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	id := fmt.Sprintf("handoff-%s-%s-v1", issue, word)
-	d.handoffs[id] = dispatch.Handoff{ID: id, IssueKey: issue, Phase: word, Version: 1,
+	handoff := dispatch.Handoff{ID: id, IssueKey: issue, Phase: word, Version: 1,
 		Author: dispatch.HandoffAuthor{Kind: "session", ID: session}}
+	if word == "test" {
+		handoff.CheckStatesSerial = new(int64(0))
+	}
+	d.handoffs[id] = handoff
 	return id
 }
 

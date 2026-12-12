@@ -377,6 +377,7 @@ exports_files(
         "fixtures/dispatch-events/check-state-changed.json",
     ],
     visibility = [
+        "//packages/daemon/internal/checkstatetest:__pkg__",
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/envoy/internal/dispatch/model:__pkg__",
     ],

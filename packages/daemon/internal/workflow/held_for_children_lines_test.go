@@ -923,7 +923,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return intake.Result{}, err
 					}
-					return intake.Result{}, h.r.engine.transition(ctx, tx, s, trigger, record.TaskPlace{}, record.PhaseRow{}, pr, "the head drops the migration")
+					return intake.Result{}, h.r.engine.transition(ctx, tx, s, trigger, record.TaskPlace{}, record.PhaseRow{}, pr, moveWhy{Reason: "the head drops the migration"})
 				})))
 			}
 			return answers

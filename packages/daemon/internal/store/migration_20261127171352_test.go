@@ -115,10 +115,12 @@ func TestTheLookIDColumnsArriveEmptyAndTheWayBackStripsWhatTheReleaseBeforeRefus
 	}
 	// The old binary requires the one-row-per-issue key. Roll back the later migrations, newest
 	// first, before using its unmodified upsert, then restore the schema for the current reader.
-	runTheCheckStatesWaysBack(t, openWayBackConn(t, store))
+	conn := openWayBackConn(t, store)
+	runTheTestingMoveWaysBack(t, conn)
+	runTheCheckStatesWaysBack(t, conn)
 	exec(wayBackOf(t, checkOfEachMergeVersion, "production check of each merge"))
 	exec(releaseBeforesUpsert, opened, 3)
-	migrateThrough(t, store, checkStatesSeqVersion)
+	migrateThrough(t, store, phaseReturnToVersion)
 	if got := check(); got.LookID != "LOOKIDOFLOOKTWOOFTHECHECK" || got.OpenedGeneration != 3 || got.CurrentLookID() != "" {
 		t.Fatalf("the check after the release before's upsert of look 3 = %+v, want look 2's id and the generation kept, and no current look id", got)
 	}

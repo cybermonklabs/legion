@@ -716,6 +716,17 @@ class RetainedStepGates(unittest.TestCase):
         ):
             with self.subTest(job="envoy-go-race-api-check-states", event=event, changes=changes):
                 self.assertEqual(self.check_states(race_api, "envoy-go-race-api-check-states", event, changes), expected)
+        # A merge group whose answer lists the legs unit alone starts the caller, which runs the legs
+        # on the legs that answer lists; the check-states job skips there (above).
+        ctx = make_context(CI_DOC, "merge_group")
+        ctx["needs"] = {"changes": {"result": "success", "outputs": {"envoy_go_race_api": "true"}}}
+        self.assertTrue(runs(CI_DOC["jobs"]["envoy-go-race-api"], Evaluator(ctx), "envoy-go-race-api"))
+        legs_alone = called_context("merge_group", {"ci-ok-changes": changes_input(
+            "success", {"envoy-go-race-api": {"legs": [1, 2]}})})
+        legs = race_api["jobs"]["envoy-go-race-api-legs"]
+        self.assertTrue(runs(legs, Evaluator(legs_alone), "envoy-go-race-api-legs"))
+        rows, unresolved = resolved_matrix(legs["strategy"]["matrix"], Evaluator(legs_alone))
+        self.assertEqual((tuple(row["leg"] for row in rows), unresolved), ((1, 2), {}))
         # Broken copies: the daemon job without its fail-open term skips when changes failed, and the
         # envoy and race-api jobs without their unit tests run on an answer that lists no unit of them.
         no_term = broken_workflow("ci-job-daemon-go.yaml",

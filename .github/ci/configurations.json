@@ -214,7 +214,11 @@
       "pattern_sets": [
         {
           "from": "daemon-go/check-states",
-          "patterns": ["//packages/daemon/internal/record:record_check_states_test"]
+          "patterns": [
+            "//packages/daemon/internal/record:record_check_states_test",
+            "//packages/daemon/internal/api:api_check_states_test",
+            "//packages/daemon/internal/workflow:workflow_check_states_test"
+          ]
         }
       ]
     },
@@ -279,6 +283,8 @@
             "-//packages/daemon/internal/api:api_census_test",
             "-//packages/daemon/internal/api:api_merge_order_test",
             "-//packages/daemon/internal/record:record_check_states_test",
+            "-//packages/daemon/internal/api:api_check_states_test",
+            "-//packages/daemon/internal/workflow:workflow_check_states_test",
             "-//packages/daemon:all",
             "//.github/ci/jobs:daemon-go_steps"
           ]

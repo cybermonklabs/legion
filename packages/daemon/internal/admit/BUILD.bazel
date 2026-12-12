@@ -217,6 +217,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
+        "//packages/daemon/internal/checkstatetest",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/classify",
         "//packages/daemon/internal/clock/clocktest",

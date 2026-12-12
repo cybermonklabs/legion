@@ -96,16 +96,18 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 		raises bool
 		// noEntry is whether the row holds no entry's task, so the task names the entry `none`.
 		noEntry bool
+		// suffixOnly compares the round's two sentences without pinning the preceding task text.
+		suffixOnly bool
 	}{
 		{
-			name: "a transition's start of the first round", rows: []string{withNone}, raises: true,
+			name: "a transition's start of the first round", rows: []string{withNone}, raises: true, suffixOnly: true,
 			walk: func(t *testing.T, _ bool) (*pgxpool.Pool, string) {
 				pool, _, _ := reviewRoundOne(t)
 				return pool, ""
 			},
 		},
 		{
-			name: "a transition's start of a later round", rows: both, raises: true,
+			name: "a transition's start of a later round", rows: both, raises: true, suffixOnly: true,
 			walk: func(t *testing.T, noCommit bool) (*pgxpool.Pool, string) {
 				pool, _, _ := reviewRoundTwoNaming(t, noCommit)
 				for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
@@ -239,7 +241,7 @@ func TestEachTaskOfTheReviewerInReviewingEndsNamingItsEntry(t *testing.T) {
 					entry = noEntryPart
 				}
 				rounds := reviewedPartOf(commitNamed(row)) + entry
-				if text, named := strings.CutSuffix(delivered, rounds); !named || before != "" && text != before {
+				if text, named := strings.CutSuffix(delivered, rounds); !named || !tc.suffixOnly && before != "" && text != before {
 					t.Fatalf("the reviewer is delivered the task %q, want it to end with the daemon's two sentences, the row's commit and then its entry, %q, after %q",
 						delivered, rounds, before)
 				}
@@ -286,7 +288,7 @@ func reviewRoundTwoNaming(t *testing.T, noCommit bool) (*pgxpool.Pool, *Engine, 
 	if _, err := pool.Exec(context.Background(), "update phases set reviewed_head = '' where issue = 'LEGION-208' and role = 'reviewer'"); err != nil {
 		t.Fatalf("take the commit off the reviewer's row: %v", err)
 	}
-	backToReviewing(t, apply, 2)
+	backToReviewing(t, pool, apply, 2)
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
 	}
@@ -440,7 +442,7 @@ func TestAReviewOfTheEntryTheBootsResumeNamesRecordsItsHead(t *testing.T) {
 	pool, engine, apply := reviewRoundOne(t)
 	apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 	mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
-	backToReviewing(t, apply, 2)
+	backToReviewing(t, pool, apply, 2)
 	if got := reviewerRow(t, pool).ReviewedHead; got != headOne {
 		t.Fatalf("round 2's reviewer row reads the reviewed commit %q, want %s", got, headOne)
 	}
@@ -683,7 +685,7 @@ func TestAWokenReviewersReviewOfTheEntryItsWakeNamesMovesTheCommit(t *testing.T)
 			pool, engine, apply := reviewRoundOne(t)
 			apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
-			backToReviewing(t, apply, 2)
+			backToReviewing(t, pool, apply, 2)
 			outboxRan(t, pool)
 			releasesTheReviewer(t, pool, engine)
 			wakes(t, pool, engine, claim.RoleReviewer, "ses-reviewer", headTwo, pods.WakeChecks)

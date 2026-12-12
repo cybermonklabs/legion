@@ -950,12 +950,15 @@ export function createLegionTool(deps: {
    * on, the one it left, the newest Dispatch handoff record of that phase and the head its body
    * names under `head`, which for the implementer's round, while the issue stands in
    * implementing, must be the commit its workspace stands on, pushed to `legion/<issue>@origin`
-   * (or the merged head of a branch GitHub deleted, `HandoffReporter`); otherwise, and for a left
-   * phase with no record or an implementer's left record naming no head, the commit the workspace
-   * stands on, alone. Throws naming the remedy when the phase the role works has no record,
-   * Dispatch does not answer, or, in implementing, the implementer's record names no head, the
-   * commit its workspace stands on is not pushed (save at that merged head), or its record's head
-   * is not that commit. */
+   * (or the merged head of a branch GitHub deleted, `HandoffReporter`). A phase with no handoff by
+   * design, a left phase with no record, or an implementer's left record naming no head reports
+   * the commit the workspace stands on, alone. Throws naming the remedy when the phase the role
+   * works has no record or Dispatch does not answer. In implementing it throws if the
+   * implementer's record names no head or its workspace's commit is not pushed (save at that
+   * merged head) or does not match the record. A tester's `test` record goes as it stands, in
+   * testing too: the daemon refuses a new completion whose record carries no check states serial
+   * (CHECK_STATES_SERIAL_REQUIRED) or, in testing, names no head (TESTED_HEAD_REQUIRED), and
+   * answers a completion the release before recorded, sent again, HANDOFF_ALREADY_RECORDED. */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` an update signal reports, read with the pane's jj
    * (`findPushedBranchHead`), and `""` when the branch is not on the remote. */

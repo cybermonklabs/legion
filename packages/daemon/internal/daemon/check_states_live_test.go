@@ -7,7 +7,14 @@
 // of GitHub and its log of each request, check_states_live_listener_test.go the Envoy listener's
 // process and the webhooks a case sends it, check_states_live_reads_test.go what a case reads of
 // the broker, the CI record, Dispatch and the daemon, and check_states_live_ci_results_test.go the
-// case group ci-results-from-record.
+// case group ci-results-from-record. The cases of the testing move that reads those states
+// (dispatch://INFRA-4843's component C1) are in the files beside them: check_states_live_panes_test.go
+// holds the real tester's pane, the driver's own tester and the daemon's proxy to Dispatch,
+// check_states_live_drive_test.go what a tester does, check_states_live_move_test.go and
+// check_states_live_ci_move_test.go the cases, check_states_live_serial_test.go the case group
+// serial-less-completion, check_states_live_move_reads_test.go and check_states_live_records_test.go
+// what those cases read of the daemon and of Dispatch, and check_states_live_broker_test.go the
+// broker's stop and continue.
 //
 // Nothing between a GitHub webhook and the daemon's hold of a check's state is stood in for. The
 // listener is the real envoy-listener this checkout builds, with its GitHub webhook route on and
@@ -15,10 +22,14 @@
 // database of its own, with its events on the run's broker, its delivery intake, its CI record
 // watch and its CI reconcile pass running, and a GitHub App of the run's own whose every call goes
 // to the stand-in; and the daemon is the whole daemon (run, through startDaemonLogging), consuming
-// Dispatch's events off the broker, over the fake runtime, which launches no agent. A case drives
-// GitHub's side alone: it posts each pull_request and check_run delivery to the listener's
-// /webhook/github, signed as GitHub signs one, and tells the stand-in what GitHub holds of each
-// head, which only a read of GitHub by a process of the run can learn.
+// Dispatch's events off the broker, over the fake runtime, which launches no agent. A run that makes
+// a case of the testing move boots it over localruntime_live_test.go's runtime instead: each issue's
+// tester is a real Oh My Pi pane under `legion worker-shim`, its model the driver's stand-in, or, in
+// one row, the driver itself registered as that tester; every other claim runs a placeholder process
+// (standsIn); and the daemon reaches Dispatch through the driver's proxy alone (statesDaemonProxy).
+// A case drives GitHub's side alone: it posts each pull_request and check_run delivery to the
+// listener's /webhook/github, signed as GitHub signs one, and tells the stand-in what GitHub holds
+// of each head, which only a read of GitHub by a process of the run can learn.
 //
 // What the rig seeds is what every whole-daemon proof seeds: the project, its default repository
 // and each case's issues are made through Dispatch's own routes, as a person makes them, and the
@@ -85,22 +96,31 @@ type statesCase struct {
 	run    func(r *statesProof)
 }
 
-// statesCaseOrder is every case, in the order a run makes them.
-var statesCaseOrder = []statesCase{
+// statesCaseOrder is every case, in the order a run makes them: B1's group, then the cases of the
+// testing move (statesMoveCaseOrder).
+var statesCaseOrder = append([]statesCase{
 	{name: statesCIResultsGroup, issues: statesCIResultsIssues, run: (*statesProof).ciResultsFromRecord},
-}
+}, statesMoveCaseOrder...)
 
-// statesIssueSpec is one issue a case files: the row of the case it is driven by, and its title.
+// statesIssueSpec is one issue a case files: the row of the case it is driven by, its title, the
+// Verification document it is filed with (statesCIVerification where it names none), and who its
+// tester is (statesTester: none the run drives, a real pane, or the driver itself).
 type statesIssueSpec struct {
 	row, title string
+	document   string
+	tester     statesTester
 }
 
 // statesIssue is one issue of the run: its key as Dispatch filed it, its title, the row it is
-// driven by, and the number and branch of its pull request.
+// driven by, the number and branch of its pull request, and, for an issue whose tester the run
+// drives, what that tester did (statesTesterRun).
 type statesIssue struct {
 	key, title, row string
 	number          int
 	branch          string
+	document        string
+	tester          statesTester
+	statesTesterRun
 }
 
 // head is the commit of issue's pull request named word: 40 lower-case hexadecimal characters of
@@ -118,7 +138,7 @@ func (i *statesIssue) pullAt(head string, updated time.Time) statesPull {
 // listener, the stand-in of GitHub, what the driver reads off the broker, and the issues of the
 // cases it makes.
 type statesProof struct {
-	liveProof
+	liveAgentProof
 	dispatch *handoffDispatch
 	// dispatchDB is Dispatch's own database, which a case reads the states Dispatch published from.
 	dispatchDB *pgxpool.Pool
@@ -135,6 +155,8 @@ type statesProof struct {
 	failed  []string
 	// dispatchStarted is when a row last started Dispatch again, zero before one does.
 	dispatchStarted time.Time
+	// panes is the rig of a run that drives a tester (statesPanes), nil in a run that drives none.
+	panes *statesPanes
 }
 
 // TestCheckStatesLive makes each chosen case, in statesCaseOrder. Its name is short on purpose: the
@@ -179,7 +201,8 @@ func statesSelected(t *testing.T) []statesCase {
 // newStatesProof readies everything the cases drive before the daemon boots: the stand-in of
 // GitHub, the driver's reads of the broker, the CI record's bucket, the listener, Dispatch with its
 // events on the run's broker, the project, its default repository and every chosen case's issues,
-// the daemon's record of each issue, and the daemon booted over the fake runtime.
+// the daemon's record of each issue, and the daemon booted over the fake runtime; in a run that
+// drives a tester, over the local runtime, with the daemon's proxy to Dispatch (startPanes).
 func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	t.Helper()
 	proof := newLiveProof(t, "scripts/e2e/check-states.sh")
@@ -193,7 +216,7 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
 		t.Fatal(err)
 	}
-	r := &statesProof{liveProof: proof, cases: cases, issues: map[string][]*statesIssue{}}
+	r := &statesProof{liveAgentProof: liveAgentProof{liveProof: proof}, cases: cases, issues: map[string][]*statesIssue{}}
 	var names []string
 	for _, c := range cases {
 		names = append(names, c.name)
@@ -215,6 +238,13 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
 	r.cfg.DispatchURL = r.dispatch.base
+	if r.drivesTesters() {
+		r.panes = &statesPanes{root: root, cliHome: t.TempDir()}
+		// The daemon reaches Dispatch through the driver's proxy alone; every pane and the driver's
+		// `dispatch` command reach Dispatch itself.
+		r.panes.proxy = startStatesDaemonProxy(t, r.dispatch.base, evidence)
+		r.cfg.DispatchURL = r.panes.proxy.url
+	}
 	if r.dispatchDB, err = pgxpool.New(context.Background(), r.dispatch.database); err != nil {
 		t.Fatalf("open Dispatch's database: %v", err)
 	}
@@ -227,14 +257,20 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	r.note("the stand-in of GitHub knows the CI reconcile pass's token from its listing of the CI-results runs")
 	r.seed()
 
-	rt := fake.NewRuntime()
-	// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
-	// the daemon cloning acme/widgets from github.com.
-	rt.InPod = true
-	o := fakeRuntime(rt, &built{})
+	var o overrides
+	if r.panes != nil {
+		o = r.startPanes()
+	} else {
+		rt := fake.NewRuntime()
+		// The runtime provisions each claim's workspace itself, so a launch reaches the fake without
+		// the daemon cloning acme/widgets from github.com.
+		rt.InPod = true
+		o = fakeRuntime(rt, &built{})
+	}
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	r.daemonLog = newRecordingLog(r.log())
+	r.daemon = r.daemonLog
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemonLog))
 	r.note("listener %s (GitHub webhook route, CI record in %s with an age limit of %s); Dispatch %s (database of its own, events on %s, CI reconcile pass every %s, GitHub App at the stand-in %s); daemon booted at dispatch_url %s",
 		r.listener.base, statesCIBucket, statesRecordLifetime, r.dispatch.base, natsURL, statesReconcileInterval, r.github.url, r.cfg.DispatchURL)
@@ -265,8 +301,9 @@ func startStatesDispatch(t *testing.T, root, natsURL, github, evidence string) *
 
 // setUpDispatch creates the run's project on Dispatch, maps liveRepo to it as its default, and files
 // each chosen case's issues, in progress and carrying the legion label, as a running daemon leaves
-// them, each with the Verification document of the CI check k3 (statesCIVerification). The
-// duplicate gate is forced: the titles of one case share words on purpose.
+// them, each with the Verification document its spec names, the one of the CI check k3
+// (statesCIVerification) where it names none. The duplicate gate is forced: the titles of one case
+// share words on purpose.
 func (r *statesProof) setUpDispatch() {
 	t := r.t
 	t.Helper()
@@ -286,12 +323,17 @@ func (r *statesProof) setUpDispatch() {
 				t.Fatalf("Dispatch created the issue %q with no key", spec.title)
 			}
 			r.dispatch.user(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, nil)
-			r.dispatch.user(http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts", map[string]any{"name": "verification.md", "content": statesCIVerification}, http.StatusCreated, nil)
+			document := spec.document
+			if document == "" {
+				document = statesCIVerification
+			}
+			r.dispatch.user(http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts", map[string]any{"name": "verification.md", "content": document}, http.StatusCreated, nil)
 			base++
-			issue := &statesIssue{key: created.Key, title: spec.title, row: spec.row, number: int(base), branch: claim.IssueBranch(created.Key)}
+			issue := &statesIssue{key: created.Key, title: spec.title, row: spec.row, number: int(base), branch: claim.IssueBranch(created.Key),
+				document: document, tester: spec.tester}
 			r.issues[spec.row] = append(r.issues[spec.row], issue)
-			r.note("%s filed %s %q with the Verification document of k3, whose ci_check names %s; its pull request will be #%d on %s",
-				spec.row, issue.key, issue.title, statesCIJob, issue.number, issue.branch)
+			r.note("%s filed %s %q with %s; its pull request will be #%d on %s",
+				spec.row, issue.key, issue.title, statesDocumentNamed(document), issue.number, issue.branch)
 		}
 	}
 }
@@ -351,6 +393,7 @@ func (r *statesProof) seed() {
 			writePrompt(t, r.cfg, token)
 		}
 	}
+	r.seedTesters(all)
 	r.note("seeded the daemon's record of %d issues, each in testing on its open pull request", len(all))
 }
 

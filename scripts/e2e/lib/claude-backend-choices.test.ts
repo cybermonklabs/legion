@@ -41,6 +41,7 @@ const functions = [
   "start_daemon",
   "read_role_apps",
   "write_role_apps",
+  "start_nats",
 ]
   .map(fn)
   .join("\n");
@@ -105,6 +106,7 @@ const wrapperBin = join(dir, "wrapper-bin");
 const agentSecretsBin = join(dir, "agent-secrets-bin");
 const nativeGhBin = join(dir, "native-gh-bin");
 const airlockBin = join(dir, "airlock-bin");
+const natsBin = join(dir, "nats-bin");
 // The proxy address the airlock's agent-secrets gives the command it runs. Nothing listens there.
 const airlockProxy = "http://airlock.internal.example:3128";
 /** The placeholder the airlock's agent-secrets puts in the variable of PROFILE. */
@@ -122,11 +124,29 @@ function standIn(path: string, body: string) {
 // this file builds none of it either.
 beforeAll(() => {
   if (host.missing) return;
-  for (const made of [hostBin, dockerBin, wrapperBin, agentSecretsBin, nativeGhBin, airlockBin]) {
+  for (const made of [
+    hostBin,
+    dockerBin,
+    wrapperBin,
+    agentSecretsBin,
+    nativeGhBin,
+    airlockBin,
+    natsBin,
+  ]) {
     mkdirSync(made);
   }
   for (const [name, path] of found) {
     if (path !== null) symlinkSync(path, join(hostBin, name));
+  }
+  // Refusal fixtures never claim an address. A wrong continuation starts the raw server stand-in
+  // or calls a forbidden build/container command, each recorded before it exits unsuccessfully.
+  standIn(
+    join(natsBin, "loopbackhost"),
+    `printf '%s\\n' "$*" >>"$RECORDS/claim"
+exit 23`
+  );
+  for (const name of ["nats-server", "go", "docker"]) {
+    standIn(join(natsBin, name), `printf '%s\\n' "$*" >>"$RECORDS/${name}"\nexit 24`);
   }
   standIn(
     join(dockerBin, "docker"),
@@ -285,6 +305,40 @@ start_kept() { given_path "$@"; }
 start_daemon
 start_listener
 start_dispatch`;
+
+host.describe("prebuilt NATS claim refusals (start_nats)", () => {
+  for (const [name, claimant] of [
+    ["a refused claim", "loopbackhost"],
+    ["a missing claimant executable", "missing-loopbackhost"],
+  ] as const) {
+    test(
+      `${name} stops before NATS startup, without a build or container fallback`,
+      () => {
+        const r = run(
+          `. "$root/packages/envoy/scripts/lib/nats-host.sh"
+prebuilt_nats_bin=${JSON.stringify(join(natsBin, "nats-server"))}
+nats_host_bin=${JSON.stringify(join(natsBin, claimant))}
+fact driver "$$"
+start_nats
+fact continued yes`,
+          [natsBin, hostBin]
+        );
+        expect(r.code).toBe(1);
+        expect(r.err).toContain("fail: no loopback address could be claimed for NATS (above)");
+        expect(r.facts.has("continued")).toBe(false);
+        expect(existsSync(join(r.run, "work", "nats-store"))).toBe(false);
+        expect(existsSync(join(r.run, "evidence", "logs", "nats.log"))).toBe(false);
+        expect(records(r, "nats-server")).toEqual([]);
+        expect(records(r, "go")).toEqual([]);
+        expect(records(r, "docker")).toEqual([]);
+        expect(records(r, "claim")).toEqual(
+          claimant === "loopbackhost" ? [`-owner ${r.facts.get("driver")}`] : []
+        );
+      },
+      slow
+    );
+  }
+});
 
 host.describe("the rig's PostgreSQL image", () => {
   test("starts the pg_textsearch image and keeps its password out of Docker's arguments", () => {

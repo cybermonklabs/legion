@@ -181,16 +181,19 @@ The ordinary legs divide reached targets, so their names do not identify one sta
 
 `daemon-go-check-states`, named `daemon-go (check states)`, runs these `go_test_part` targets on one runner:
 
-- `daemon-go/check-states` runs `//packages/daemon/internal/record:record_check_states_test` under the plain legs' flags.
-  Its anchored test is `TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead`.
+- `daemon-go/check-states` runs under the plain legs' flags.
+  `//packages/daemon/internal/record:record_check_states_test` runs the newest state of each check at each head and the migration that removes verdicts from stored notices: `TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead` and `TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices`.
+  `//packages/daemon/internal/api:api_check_states_test` runs the tester's only Dispatch read and the phase completion's verdict boundary: `TestTheTesterMoveReadsNothingOfDispatchButTheHandoff` and `TestAPhaseCompletionCarriesNoVerdict`.
+  `//packages/daemon/internal/workflow:workflow_check_states_test` runs the state-driven testing move, the tested head, both settings for CI checks, testing steps, an early failing state and lower-case canonical repository keys without stale-name or unrelated-repository fallback: `TestOnlyTheStateEventMovesTheTester`, `TestTheMoveReadsTheStatesAtTheTestedHead`, `TestJudgeStates`, `TestTheTestingMoveStateTable`, `TestATestingStepPassesWhenItsChecksPass`, `TestAFailStateBeforeTheTesterCompletesStartsNothing`, `TestTheTestingMoveWaitsForCanonicalRepositoryStates` and `TestTheTestingMoveReadsTheCanonicalRepositoryKey`.
 - `daemon-go/check-states-race` runs under `--config=race`, as the ordinary race legs do.
   `//packages/daemon/internal/intake:intake_check_states_test` runs `TestTheIntakeDecodesACheckStateChangedEvent`.
-  `//packages/daemon/internal/daemon:daemon_check_states_test` runs `TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed` and `TestTheCheckStatesCatchUpResumesPageByPage`.
+  `//packages/daemon/internal/daemon:daemon_check_states_test` runs the boot's catch-up of missed state events, its resumption page by page and the daemon's testing-move setting: `TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed`, `TestTheCheckStatesCatchUpResumesPageByPage` and `TestTheDaemonWiresTheTestingMoveToReadEveryCheck`.
 
 These parts remove no test from the ordinary package targets.
-`record_test`, `intake_test` and `daemon_group2_test` still run them.
-The plain legs subtract the record part from their patterns.
-They already subtract the intake and daemon packages, and the race units name their own targets.
+`record_test`, `api_test`, `workflow_test`, `intake_test` and the daemon's ordinary groups still run them.
+Those groups keep both boot tests in group 2, the testing-move wiring test in group 1 and `TestATestingMoveResumesAnInterruptedStatesRead` in group 2.
+The plain legs' configuration, `.github/ci/configurations.json#daemon-go-legs`, subtracts the record, API and workflow parts from its patterns.
+It already subtracts the intake and daemon packages, and the race configurations name their own targets.
 Each target therefore belongs to one unit.
 
 The graph, fail-open term and lane terms still select the outer `daemon-go` caller in `.github/workflows/ci.yaml`.

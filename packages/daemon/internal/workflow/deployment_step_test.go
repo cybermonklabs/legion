@@ -141,8 +141,8 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			if says := " Step 2 (" + string(tc.role) + ") reported: fail. The check found a gap."; !strings.Contains(told, says) {
 				t.Fatalf("the implementer's task = %q, want it to say %q", told, says)
 			}
-			if strings.Contains(told, testerVerdictLabel) {
-				t.Fatalf("the implementer's task = %q, want no %s: the report is the %s's", told, testerVerdictLabel, tc.role)
+			if strings.Contains(told, "Tester's verdict") {
+				t.Fatalf("the implementer's task = %q, want no tester verdict: the report is the %s's", told, tc.role)
 			}
 			if end := lastEndOfStep(t, pool, root.Key, 2); resultOf(end) != "failed" || end.ReturnedTo == nil || *end.ReturnedTo != 1 {
 				t.Fatalf("the end of step 2 = %+v, want failed, returned to 1", end)
@@ -155,7 +155,7 @@ func TestADeploymentRoleOfAnyTypeStartsAndReports(t *testing.T) {
 			assertWalksAt(t, pool, engine, root.Key, phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
 			assertMergerBesideTheRetro(t, pool, root.Key, root.Generation, mark)
 			finished := noticesOf(t, pool, root.Key, "phase-finished")
-			if last := finished[len(finished)-1]; last.Role != tc.role || last.Phase != phase.Step || last.Verdict != "pass" {
+			if last := finished[len(finished)-1]; last.Role != tc.role || last.Phase != phase.Step || last.StepVerdict != "pass" {
 				t.Fatalf("the notice of the %s's pass = %+v, want a phase-finished of step naming the %s with its verdict pass", tc.role, last, tc.role)
 			}
 		})

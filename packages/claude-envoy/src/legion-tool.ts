@@ -50,11 +50,14 @@ export interface LegionToolRuntime {
   /** What a completion by `role` reports beside its summary while the issue stands at `phase`
    * (`findHandoffReport` with the pane's environment and Dispatch): the newest record of the
    * phase the role works or, once the issue has moved on, of the phase it left, or `@-` alone where
-   * that left phase has none or the implementer's left record names no head. Throws naming the remedy when the phase the role works has no
-   * handoff record, Dispatch does not answer, or, while the issue stands in implementing, the
-   * implementer's record names no head, the commit its workspace stands on is not pushed (save at
-   * the merged head of a branch GitHub deleted, `HandoffReporter`), or its record's head is not
-   * that commit. */
+   * that left phase has none or the implementer's left record names no head. Throws naming the
+   * remedy when the phase the role works has no handoff record or Dispatch does not answer.
+   * In implementing it throws if the implementer's record names no head or its workspace's
+   * commit is not pushed (save at the merged head of a branch GitHub deleted, `HandoffReporter`)
+   * or does not match the record. A tester's `test` record goes as it stands, in testing too:
+   * the daemon refuses a new completion whose record carries no check states serial
+   * (CHECK_STATES_SERIAL_REQUIRED) or, in testing, names no head (TESTED_HEAD_REQUIRED), and
+   * answers a completion the release before recorded, sent again, HANDOFF_ALREADY_RECORDED. */
   readonly handoffReport: HandoffReporter
   /** The head of `legion/<issue>@origin` a `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. */
