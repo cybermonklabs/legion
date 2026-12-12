@@ -163,6 +163,13 @@ func pendingCopies(t testing.TB, rig *proctest.Rig) []*natsgo.RawStreamMsg {
 	return copies
 }
 
+func pendingCopyCount(t testing.TB, rig *proctest.Rig) uint64 {
+	t.Helper()
+	info, err := rig.JS.StreamInfo(bus.IntakeCIPendingStream)
+	require.NoError(t, err)
+	return info.State.Msgs
+}
+
 // copiesOf is each copy of the delivery guid the pending stream holds.
 func copiesOf(t testing.TB, rig *proctest.Rig, guid string) []*natsgo.RawStreamMsg {
 	t.Helper()

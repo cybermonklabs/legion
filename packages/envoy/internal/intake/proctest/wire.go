@@ -20,6 +20,7 @@ import (
 // WireProxy records or holds one processor's requests and their real server
 // replies. Returning false from Before drops a request without answering it.
 // After can delay a real reply while another connection changes the stream.
+// Optional request-data rewriting preserves PUB/HPUB framing and request order.
 // It never fabricates a reply and keeps the processor on its original socket.
 // Set changes hooks only between passes; hooks must return when the test ends.
 type WireProxy struct {

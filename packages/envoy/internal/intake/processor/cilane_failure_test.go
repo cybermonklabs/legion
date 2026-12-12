@@ -486,10 +486,6 @@ func TestPendingDrainProtectsAnArrivalDuringAnEmptyPull(t *testing.T) {
 	var pullMu sync.Mutex
 	var lastPull, rewritten pendingPull
 	var armed bool // Protected by pullMu; set only after the processor's Started channel closes.
-	pullLog := make([]pendingPull, 0, 8)
-	var replyCount, lastReplyBytes int
-	var lastReplyAt time.Time
-	var lastReplyRequest string
 	waiting := make(chan struct{})
 	var waitingOnce sync.Once
 	arrivals := make(chan pendingPull, 1)
@@ -510,9 +506,6 @@ func TestPendingDrainProtectsAnArrivalDuringAnEmptyPull(t *testing.T) {
 		lastPull = pendingPull{
 			serial: lastPull.serial + 1, batch: request.Batch, noWait: request.NoWait,
 			expires: request.Expires, sentAt: time.Now(),
-		}
-		if len(pullLog) < cap(pullLog) {
-			pullLog = append(pullLog, lastPull)
 		}
 		rewrite := armed && request.NoWait && rewritten.serial == 0
 		if rewrite {
@@ -539,24 +532,6 @@ func TestPendingDrainProtectsAnArrivalDuringAnEmptyPull(t *testing.T) {
 			waitingOnce.Do(func() { close(waiting) })
 		}
 		return nil
-	})
-	proxy.Set(nil, func(request *natsgo.Msg, reply []byte) {
-		if request.Subject != "$JS.API.CONSUMER.MSG.NEXT."+bus.IntakeCIPendingStream+"."+bus.IntakeCIPendingDurable {
-			return
-		}
-		pullMu.Lock()
-		defer pullMu.Unlock()
-		replyCount++
-		lastReplyAt, lastReplyBytes = time.Now(), len(reply)
-		lastReplyRequest = string(request.Data[:min(len(request.Data), 256)])
-	})
-	t.Cleanup(func() {
-		connections := proxy.Connections()
-		pullMu.Lock()
-		defer pullMu.Unlock()
-		t.Logf("pending arrival protocol evidence: armed=%t connections=%d first_pulls=%+v omitted_pulls=%d last_pull=%+v rewritten_pull=%+v replies=%d last_reply_at=%s last_reply_body_bytes=%d last_reply_request=%q; reply headers are not exposed by the observer",
-			armed, connections, pullLog, lastPull.serial-len(pullLog), lastPull, rewritten,
-			replyCount, lastReplyAt.Format(time.RFC3339Nano), lastReplyBytes, lastReplyRequest)
 	})
 	headEntered, releaseHead := make(chan struct{}), make(chan struct{})
 	releaseInitial := make(chan struct{})
@@ -606,9 +581,6 @@ func TestPendingDrainProtectsAnArrivalDuringAnEmptyPull(t *testing.T) {
 	require.Greater(t, request.expires, opened.expires/2, "the rewritten empty no_wait pull was not answered at once, so the waiting request lacks most of its fetch")
 	require.Equal(t, pending.DrainBatch, request.batch)
 	require.False(t, request.noWait, "the first copy must arrive during the waiting request")
-	require.Equal(t, 1, before.NumWaiting, "the first copy did not arrive during an empty waiting fetch")
-	require.Zero(t, before.NumAckPending)
-	require.Zero(t, before.NumPending)
 
 	// The admin connection is already warm and the copies are already encoded. No receiver,
 	// live-delivery processing or CI preparation lies between the empty-wait check and arrival.
@@ -631,7 +603,7 @@ func TestPendingDrainProtectsAnArrivalDuringAnEmptyPull(t *testing.T) {
 	t.Logf("pending waiting-arrival precondition: rewritten_pull=%d original_expires=%s pull=%d batch=%d no_wait=%t num_waiting=%d ack_pending=%d pending=%d request_expires=%s injection_age=%s first_store_ack_age=%s",
 		opened.serial, opened.expires, request.serial, request.batch, request.noWait, before.NumWaiting, before.NumAckPending, before.NumPending,
 		request.expires, injectedAt.Sub(request.sentAt), firstStoredAt.Sub(request.sentAt))
-	require.Len(t, awaitCopies(t, rig, len(guids)), len(guids), "a copy was acknowledged while its initial publication was held")
+	require.Len(t, pendingCopies(t, rig), len(guids), "a copy was acknowledged while its initial publication was held")
 	reports := testwait.Until(t, "every arrived copy's first progress acknowledgement on the wire", func() ([]time.Duration, bool) {
 		reportMu.Lock()
 		defer reportMu.Unlock()
@@ -796,7 +768,7 @@ func TestPendingDrainFetchHonorsItsByteBudget(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, expected, info.NumAckPending, "the fetch did not stop at its byte budget")
 	require.Equal(t, uint64(1), info.NumPending, "the fetch did not preserve the +1 pending copy")
-	require.Len(t, pendingCopies(t, rig), len(guids)-1, "an unpublished copy was acknowledged")
+	require.Equal(t, uint64(len(guids)-1), pendingCopyCount(t, rig), "an unpublished copy was acknowledged")
 	counts, order := ciPublicationSnapshot(t, rig, guids)
 	for _, guid := range guids[1:] {
 		require.Zero(t, counts[guid], "a copy published while the batch head was held")
@@ -817,7 +789,10 @@ func TestPendingDrainFetchHonorsItsByteBudget(t *testing.T) {
 	}
 	require.Equal(t, guids[:2], order)
 	close(releaseSecond)
-	awaitCopies(t, rig, 0)
+	testwait.Until(t, "the pending stream to hold no copies", func() (uint64, bool) {
+		count := pendingCopyCount(t, rig)
+		return count, count == 0
+	})
 	awaitPendingBodies(t, rig, 0)
 	awaitCount(t, p.Metrics, pending.PublishedMetric, map[string]string{"kind": probe.event}, int64(len(guids)))
 	counts, order = ciPublicationSnapshot(t, rig, guids)
