@@ -527,6 +527,12 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 			return err
 		}
 	}
+	if args := b.args; args.Tailnet != nil && (args.RunningTaskAlarm == nil || *args.RunningTaskAlarm) {
+		if err := b.alarm("no-running-task", noRunningTaskAlarm(s.physical("no-running-task"),
+			runningTaskAlarmDescription("Dispatch's service "+s.physical(""), logGroup), b.cluster, b.service.Name)); err != nil {
+			return err
+		}
+	}
 	l := b.args.Listener
 	if l == nil {
 		return nil

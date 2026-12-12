@@ -123,7 +123,11 @@ type DispatchArgs struct {
 	// <N>-alarms-key, which the component makes and lets CloudWatch alarms of the account publish
 	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
 	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
-	BackupSchedule       string `pulumi:"backupSchedule,optional"` // unset: cron(0 0 * * ? *)
+	// RunningTaskAlarm (unset: true) registers <N>-no-running-task on a tailnet, where nothing else
+	// watches Dispatch's one task: it pages when the service runs no task for three minutes. False
+	// keeps the alarms earlier versions registered. Behind a listener no-healthy-targets watches it.
+	RunningTaskAlarm *bool  `pulumi:"runningTaskAlarm,optional"`
+	BackupSchedule   string `pulumi:"backupSchedule,optional"` // unset: cron(0 0 * * ? *)
 	// The description of the backup schedule's boundary policy; unset, a Legion sentence. IAM
 	// replaces a policy whose description changes, so an adopted deployment passes its own.
 	BackupScheduleBoundaryDescription string `pulumi:"backupScheduleBoundaryDescription,optional"`

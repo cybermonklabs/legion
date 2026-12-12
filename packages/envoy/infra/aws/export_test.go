@@ -20,3 +20,6 @@ var RegionCABundle = regionCABundle
 
 // RdsGlobalBundle is the RDS CA bundle the components embed, which regionCABundle reads.
 var RdsGlobalBundle = rdsGlobalBundle
+
+// ClusterNameOf is clusterNameOf, the cluster name the no-running-task alarm's dimension takes.
+var ClusterNameOf = clusterNameOf

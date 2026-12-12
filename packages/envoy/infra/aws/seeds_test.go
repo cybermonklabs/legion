@@ -597,15 +597,23 @@ func TestEveryStringInputHasASeedRow(t *testing.T) {
 		return slices.Compact(names)
 	}
 	var nats, listener, dispatch []string
+	// selects skips the check that the clean value reaches the run, so only the one input whose
+	// value nothing carries may take it.
+	selects := func(input string, s bool) {
+		require.False(t, s && input != "alarmTopicEncryption", "%s may not skip the clean-value check", input)
+	}
 	for _, row := range dispatchSeedRows() {
 		dispatch = append(dispatch, row.input)
+		selects(row.input, row.selects)
 	}
 	require.Equal(t, stringFields(reflect.TypeFor[envoyaws.DispatchArgs]()), topLevel(dispatch))
 	for _, row := range natsSeedRows() {
 		nats = append(nats, row.input)
+		selects(row.input, row.selects)
 	}
 	for _, row := range listenerSeedRows() {
 		listener = append(listener, row.input)
+		selects(row.input, row.selects)
 	}
 	require.Equal(t, stringFields(reflect.TypeFor[envoyaws.NatsServiceArgs]()), topLevel(nats))
 	require.Equal(t, stringFields(reflect.TypeFor[envoyaws.WebhookListenerArgs]()), topLevel(listener))

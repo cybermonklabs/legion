@@ -142,7 +142,8 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 						}
 					}
 					args.EcsExec, args.DatabaseTls, args.DatabaseClientImage = true, "require", "postgres:16.11-alpine"
-					args.AlarmTopicEncryption = "none"
+					off := false
+					args.AlarmTopicEncryption, args.RunningTaskAlarm = "none", &off
 					if placement == "made" {
 						args.DatabaseMasterSecretProtection = "none"
 					}
@@ -151,7 +152,8 @@ func TestLegacyInputsReproduceMain(t *testing.T) {
 					require.NoError(t, err)
 				case "broker":
 					args := minimalBrokerArgs()
-					args.DatabaseClientImage, args.AlarmTopicEncryption = "postgres:17.11-alpine", "none"
+					off := false
+					args.DatabaseClientImage, args.AlarmTopicEncryption, args.RunningTaskAlarm = "postgres:17.11-alpine", "none", &off
 					var err error
 					children, err = runDefaultBroker(t, args)
 					require.NoError(t, err)

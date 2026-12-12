@@ -151,7 +151,12 @@ type SecretsBrokerArgs struct {
 	// <N>-alarms-key, which the component makes and lets CloudWatch alarms of the account publish
 	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
 	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
-	BackupSchedule       string `pulumi:"backupSchedule,optional"` // unset: cron(30 0 * * ? *)
+	// RunningTaskAlarm (unset: true) registers <N>-no-running-task on a tailnet, where nothing else
+	// watches the broker's one task: it pages when the service runs no task for three minutes. False
+	// keeps the alarms earlier versions registered. Behind the load balancer
+	// broker-no-healthy-targets watches it.
+	RunningTaskAlarm *bool  `pulumi:"runningTaskAlarm,optional"`
+	BackupSchedule   string `pulumi:"backupSchedule,optional"` // unset: cron(30 0 * * ? *)
 }
 
 // SecretsBrokerAccessTagArgs is the session tag a key user's role must carry.
