@@ -39,7 +39,7 @@ func UntilCommitted(ctx context.Context, class RetryClass, pool BeginPool, run f
 	if class != RetryDaemonStore && class != RetrySessionStore {
 		return fmt.Errorf("platform/pg: unknown retry class %d", class)
 	}
-	return untilCommittedClass(ctx, class, pool, run, waitRetry)
+	return untilCommitted(ctx, class, pool, run, waitRetry)
 }
 
 func waitRetry(ctx context.Context, d time.Duration) bool {
@@ -53,11 +53,7 @@ func waitRetry(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func untilCommitted(ctx context.Context, pool BeginPool, run func(context.Context, int) error, waitFor func(context.Context, time.Duration) bool) error {
-	return untilCommittedClass(ctx, RetryDaemonStore, pool, run, waitFor)
-}
-
-func untilCommittedClass(ctx context.Context, class RetryClass, pool BeginPool, run func(context.Context, int) error, waitFor func(context.Context, time.Duration) bool) error {
+func untilCommitted(ctx context.Context, class RetryClass, pool BeginPool, run func(context.Context, int) error, waitFor func(context.Context, time.Duration) bool) error {
 	for wait, attempt := outcomeRetryFirst, 1; ; wait, attempt = min(2*wait, outcomeRetryMax), attempt+1 {
 		err := run(ctx, attempt)
 		if err == nil {

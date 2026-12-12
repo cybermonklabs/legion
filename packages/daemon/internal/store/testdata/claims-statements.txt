@@ -14,6 +14,7 @@
 # tests prove it). internal/textcheck's TestEveryStatementThatReadsClaimsIsInTheInventory holds
 # this list to the statements and the migration sends the source sends; the plan rows of
 # internal/store and internal/record hold each line but the migration's to its index and bound.
+internal/platform/pg Pool.applyMigration 1 same migration
 internal/record Postgres.ArchitectIssueOfSession 1 changed session
 internal/record Postgres.ArchitectLaunches 1 changed issues
 internal/record Postgres.ArchitectServed 1 changed issue
@@ -81,7 +82,6 @@ internal/store Store.StoredClaimMayRunIn 1 same token
 internal/store Store.TakeDeliveryWake 1 same token
 internal/store Store.TreeLiveClaims 1 changed tree-live
 internal/store Store.UnownedPods 1 same issue-probe
-internal/store Store.apply 1 same migration
 internal/store Store.issueRelease 1 same issue
 internal/store Store.issueRelease 2 same issue
 internal/store confirmationHolds 1 changed issue

@@ -113,3 +113,16 @@ func TestSessionStoreReopenCountsTheReplacementAndItsWait(t *testing.T) {
 		t.Fatalf("session-store wait observations = %d, want one per dial", got)
 	}
 }
+
+func TestMigratorUsesTheBootClassWithoutAClassOnTheCaller(t *testing.T) {
+	t.Parallel()
+	pool := classPool(t, 1)
+	if n, err := pool.Migrate(context.Background(), nil); err != nil || n != 0 {
+		t.Fatalf("empty migration set = %d, %v; want 0, nil", n, err)
+	}
+	counts := pool.ClassCounts()
+	if counts[ClassBoot].Wait.Count != 1 || counts[ClassUnmarked].Wait.Count != 0 {
+		t.Fatalf("migration waits: boot=%d, unmarked=%d; want 1, 0",
+			counts[ClassBoot].Wait.Count, counts[ClassUnmarked].Wait.Count)
+	}
+}

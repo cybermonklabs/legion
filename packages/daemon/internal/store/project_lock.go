@@ -71,8 +71,8 @@ type ProjectLockOptions struct {
 // ProjectLock is a daemon's hold on its project. Its session is a connection of its own, made from
 // the pool's parsed configuration and never from the raw DSN, which can carry pgxpool's own keys
 // (pool_max_conns) that only pgxpool.ParseConfig takes out. No pool connection can carry the lock:
-// a migration's connection runs DISCARD ALL, which ends a session's advisory locks
-// (releaseMigrationConn), and the daemon's stop resets the pool. The server ends the lock with its
+// a migration's session runs DISCARD ALL, which ends session advisory locks
+// (pg.Session.Release), and the daemon's stop resets the pool. The server ends the lock with its
 // session, so a daemon that ends, in any way, lets its project go.
 //
 // The session's application_name names the holder, `legion <project> boot <id> pid <pid> host

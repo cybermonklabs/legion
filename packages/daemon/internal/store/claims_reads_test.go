@@ -54,7 +54,7 @@ func beforeClaimsReads(t *testing.T) (string, *Store) {
 		if migration.Version == claimsReadsVersion {
 			continue
 		}
-		if _, err := st.apply(ctx, migration); err != nil {
+		if _, err := st.PG().Migrate(ctx, []migrations.Migration{migration}); err != nil {
 			t.Fatalf("apply %s as main's daemon did: %v", migration.Name, err)
 		}
 	}

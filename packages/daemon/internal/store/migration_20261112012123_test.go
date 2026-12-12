@@ -79,7 +79,7 @@ func TestTheRepositoryCorrectionAppliesAfterEveryHigherVersion(t *testing.T) {
 		if migration.Version == repositoryCorrectionVersion {
 			continue
 		}
-		if _, err := store.apply(ctx, migration); err != nil {
+		if _, err := store.PG().Migrate(ctx, []migrations.Migration{migration}); err != nil {
 			t.Fatalf("apply %s before the repository correction: %v", migration.Name, err)
 		}
 	}

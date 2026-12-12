@@ -110,7 +110,7 @@ func TestMigrateAppliesATimestampedMigrationMergedAfterALaterOne(t *testing.T) {
 	t2 := craftedMigration(t2Version, "merged_first", "timestamped_merged_first")
 
 	withT2 := numberedWith(t, t2)
-	applied, err := store.migrate(ctx, withT2)
+	applied, err := store.PG().Migrate(ctx, withT2)
 	if err != nil {
 		t.Fatalf("migrate with the later timestamp alone: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestMigrateAppliesATimestampedMigrationMergedAfterALaterOne(t *testing.T) {
 	}
 
 	withBoth := numberedWith(t, t1, t2)
-	applied, err = store.migrate(ctx, withBoth)
+	applied, err = store.PG().Migrate(ctx, withBoth)
 	if err != nil {
 		t.Fatalf("migrate with the earlier timestamp added: %v", err)
 	}
@@ -145,7 +145,7 @@ func TestMigrateAppliesATimestampedMigrationMergedAfterALaterOne(t *testing.T) {
 		t.Errorf("schema version = %d, want the highest timestamp %d", version, t2Version)
 	}
 
-	applied, err = store.migrate(ctx, withBoth)
+	applied, err = store.PG().Migrate(ctx, withBoth)
 	if err != nil {
 		t.Fatalf("third migrate: %v", err)
 	}
@@ -162,7 +162,7 @@ func TestMigrateAppliesEveryTimestampedMigrationOnceOnAFreshDatabase(t *testing.
 	t2 := craftedMigration(t2Version, "merged_first", "timestamped_merged_first")
 	all := numberedWith(t, t1, t2)
 
-	applied, err := store.migrate(ctx, all)
+	applied, err := store.PG().Migrate(ctx, all)
 	if err != nil {
 		t.Fatalf("migrate a fresh database: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestTheFirstTimestampedMigrationWidensTheVersionColumn(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := emptyStore(t)
-	if _, err := store.migrate(ctx, numberedWith(t)); err != nil {
+	if _, err := store.PG().Migrate(ctx, numberedWith(t)); err != nil {
 		t.Fatalf("migrate through the numbered set: %v", err)
 	}
 	if dataType := schemaVersionColumnType(t, store); dataType != "integer" {
@@ -205,7 +205,7 @@ func TestTheFirstTimestampedMigrationWidensTheVersionColumn(t *testing.T) {
 	}
 
 	t1 := craftedMigration(t1Version, "first_written", "timestamped_first_written")
-	applied, err := store.migrate(ctx, numberedWith(t, t1))
+	applied, err := store.PG().Migrate(ctx, numberedWith(t, t1))
 	if err != nil {
 		t.Fatalf("migrate with a timestamped migration: %v", err)
 	}
@@ -224,7 +224,7 @@ func TestTheFirstTimestampedMigrationWidensTheVersionColumn(t *testing.T) {
 	}
 
 	t2 := craftedMigration(t2Version, "merged_first", "timestamped_merged_first")
-	applied, err = store.migrate(ctx, numberedWith(t, t1, t2))
+	applied, err = store.PG().Migrate(ctx, numberedWith(t, t1, t2))
 	if err != nil {
 		t.Fatalf("migrate with a second timestamped migration: %v", err)
 	}

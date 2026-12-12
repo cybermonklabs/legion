@@ -11,7 +11,7 @@ import (
 
 // thisBranchsMigrations are the versions this branch adds (dispatch://INFRA-714), which main has
 // not recorded; main carries every other version of the embedded set and nothing of its own beyond
-// mainsNewestMigration. Store.apply asks each migration whether its own version is recorded, so an
+// mainsNewestMigration. pg.Pool.Migrate asks whether each migration's own version is recorded, so an
 // upgrade of a database main migrated applies exactly these, in version order, over main's rows —
 // the three that rewrite outbox_kind_check (20261105081500, 20261107095842 and 20261108152000)
 // after main's own 20261108000545, which added the claim-release kind, and after main's
@@ -140,7 +140,7 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 		if ours[migration.Version] {
 			continue
 		}
-		if _, err := store.apply(ctx, migration); err != nil {
+		if _, err := store.PG().Migrate(ctx, []migrations.Migration{migration}); err != nil {
 			t.Fatalf("apply %s as main's own run did: %v", migration.Name, err)
 		}
 		applied++
@@ -217,7 +217,7 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // kind list either, and the outbox kinds (20261203030347) put the task copies' list in the table
 // outbox_kinds and replace the check with a foreign key to it. The database the test builds
 // records none of them, and the upgrade applies all of them whatever the newest version that
-// baseline recorded is: Store.apply asks each migration whether its own version is recorded. A
+// baseline recorded is: pg.Pool.Migrate asks whether each migration's own version is recorded. A
 // version above migrations.OutboxKinds is skipped with no line of its own: the baseline predates
 // the outbox kinds' table and every migration above it, so the test leaves out each such version
 // too, and the upgrade applies it.
@@ -275,7 +275,7 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 		if thisBranchsMigrationsMainLacks[migration.Version] || migration.Version > migrations.OutboxKinds {
 			continue
 		}
-		if _, err := store.apply(ctx, migration); err != nil {
+		if _, err := store.PG().Migrate(ctx, []migrations.Migration{migration}); err != nil {
 			t.Fatalf("apply %s as the baseline's run did: %v", migration.Name, err)
 		}
 	}
@@ -344,7 +344,7 @@ func upgradeFrom(t *testing.T, release releaseDatabase) {
 		}
 		newest = max(newest, migration.Version)
 	}
-	if _, err := store.migrate(ctx, migrated); err != nil {
+	if _, err := store.PG().Migrate(ctx, migrated); err != nil {
 		t.Fatalf("migrate the database as %s did: %v", release.name, err)
 	}
 	if version, err := store.SchemaVersion(ctx); err != nil || version != release.newest {

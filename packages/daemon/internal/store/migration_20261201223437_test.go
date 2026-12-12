@@ -432,7 +432,7 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 		if migration.Version != claimsReadsVersion && migration.Version != podReleasesIssueSuspendingVersion {
 			continue
 		}
-		if _, err := before.apply(t.Context(), migration); err != nil {
+		if _, err := before.PG().Migrate(t.Context(), []migrations.Migration{migration}); err != nil {
 			t.Fatalf("apply %s, which carries no way back: %v", migration.Name, err)
 		}
 	}
@@ -601,7 +601,7 @@ func TestAKindListWithoutTheKindOfAWaitingRowFailsItsMigration(t *testing.T) {
 			if tc.cut {
 				set[index].SQL = strings.ReplaceAll(set[index].SQL, "'retro_bound',", "")
 			}
-			_, err := store.migrate(ctx, set)
+			_, err := store.PG().Migrate(ctx, set)
 			recorded := timesRecorded(t, store, doneByChecksVersion)
 			if !tc.cut || !tc.waiting {
 				if err != nil {

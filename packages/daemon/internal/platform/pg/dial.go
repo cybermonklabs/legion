@@ -18,7 +18,10 @@ type Conn struct {
 // Dial opens a connection in class outside the pool and records its wait and use in counts.
 // A nil counts is for a caller without a daemon pool.
 func Dial(ctx context.Context, config *pgx.ConnConfig, class Class, counts *Counts) (*Conn, error) {
-	started := time.Now()
+	var started time.Time
+	if counts != nil {
+		started = time.Now()
+	}
 	conn, err := pgx.ConnectConfig(ctx, config)
 	if err != nil {
 		return nil, err

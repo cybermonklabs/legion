@@ -68,18 +68,22 @@ var allowances = []allowance{
 	{"internal/platform/pg", "(*Pool).ExecText", "R2", 1},
 	{"internal/platform/pg", "(*Pool).ExecText", "R3", 1},
 	{"internal/platform/pg", "(*Pool).Ping", "R2", 1},
-	{"internal/store", "(*Pool).acquire", "R2", 1},
-	// A migration commits with its schema_version row on the connection acquire took. A lost reply
-	// fails the boot, and the next boot reads the row (versionRecorded) and applies nothing twice.
-	// The migration registers no hook.
-	{"internal/store", "(*Store).apply", "R1", 1},
-	// DISCARD ALL and pgx's DeallocateAll on the migration's connection before it goes back.
-	{"internal/store", "releaseMigrationConn", "R3", 2},
-	// The session-lock operations send through a pinned connection or a transaction.
+	// Session and migration forms own their connections and send only on that connection.
+	{"internal/platform/pg", "(*Conn).BeginTx", "R2", 1},
+	{"internal/platform/pg", "(*SessionStoreConn).BeginTx", "R2", 1},
+	{"internal/platform/pg", "(*Pool).Session", "R2", 1},
+	{"internal/platform/pg", "(sessionBegin).BeginTx", "R2", 1},
+	{"internal/platform/pg", "(*Session).Migrate", "R1", 1},
+	{"internal/platform/pg", "(*Session).Release", "R3", 3},
+	{"internal/platform/pg", "(*Session).TryLock", "R3", 1},
+	{"internal/platform/pg", "(*Session).Unlock", "R3", 1},
+	{"internal/platform/pg", "(*Pool).applyMigration", "R3", 2},
+	{"internal/platform/pg", "recordedVersions", "R3", 1},
+	{"internal/platform/pg", "widenSchemaVersion", "R3", 2},
+	{"internal/platform/pg", "versionRecorded", "R3", 1},
+	{"internal/platform/pg", "SchemaVersionExists", "R3", 1},
 	{"internal/platform/pg", "TryLock", "R3", 1},
 	{"internal/platform/pg", "Unlock", "R3", 1},
-	{"internal/store", "(*Pool).TakeMergeReadSlot", "R3", 1},
-	{"internal/store", "(*MergeReadSlot).Release", "R3", 1},
 }
 
 // excludedPackages are the packages the guard does not walk, each with its reason.

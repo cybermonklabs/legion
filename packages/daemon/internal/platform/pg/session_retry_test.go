@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -40,6 +41,51 @@ func TestTheSessionStoreRetryClassRepairsItsConnectionAndRetries(t *testing.T) {
 	})
 	if !errors.Is(err, failure) || attempts != 1 {
 		t.Fatalf("ordinary failure: %v, attempts=%d, want it returned without retry", err, attempts)
+	}
+	// The same loop repairs an actual terminated PostgreSQL session and runs the operation on
+	// its replacement. The first attempt must observe the server's close, not a fabricated error.
+	pool := classPool(t, 1)
+	conn, err := DialSessionStore(context.Background(), pool.Config().ConnConfig, pool.Counts())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(context.Background())
+	oldPID := conn.PID()
+	attempts = 0
+	err = UntilCommitted(context.Background(), RetrySessionStore, nil, func(ctx context.Context, try int) error {
+		attempts++
+		if try == 1 {
+			var ended bool
+			if err := pool.QueryRowText(ctx, "select pg_terminate_backend($1)", oldPID).Scan(&ended); err != nil || !ended {
+				t.Fatalf("terminate backend %d = %v, %v", oldPID, ended, err)
+			}
+			tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
+			if err == nil {
+				_ = tx.Rollback(ctx)
+				t.Fatal("a transaction opened on the terminated session")
+			}
+			_ = conn.Close(ctx)
+			return &TryAgainError{Err: err}
+		}
+		if err := conn.Reopen(ctx); err != nil {
+			return err
+		}
+		if conn.PID() == oldPID {
+			t.Fatal("the repaired session has the terminated backend's PID")
+		}
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{})
+		if err != nil {
+			return err
+		}
+		var one int
+		if err := tx.QueryRow(ctx, "select 1").Scan(&one); err != nil || one != 1 {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("the replacement returned %d, %v; want 1, nil", one, err)
+		}
+		return tx.Commit(ctx)
+	})
+	if err != nil || attempts != 2 {
+		t.Fatalf("retry after server termination = %v, attempts=%d; want nil, 2", err, attempts)
 	}
 	if got := DecideSessionStep(SessionStep{At: SessionCommit, Try: 1, Err: failure, Closed: true}); got != SessionCloseAndReturn {
 		t.Fatalf("failure after COMMIT: %v, want close and return without retry", got)

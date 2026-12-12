@@ -62,7 +62,7 @@ func TestTheDaemonStoreRetryClassRunsAgainOnlyAfterAFailureThatPasses(t *testing
 		t.Run(tc.name, func(t *testing.T) {
 			attempts := 0
 			var waits []time.Duration
-			err := untilCommitted(context.Background(), nil, func(context.Context, int) error {
+			err := untilCommitted(context.Background(), RetryDaemonStore, nil, func(context.Context, int) error {
 				attempts++
 				if attempts == 1 {
 					return tc.err
@@ -83,7 +83,7 @@ func TestTheDaemonStoreRetryClassRunsAgainOnlyAfterAFailureThatPasses(t *testing
 	}
 	var waits []time.Duration
 	attempts := 0
-	err := untilCommitted(context.Background(), nil, func(context.Context, int) error {
+	err := untilCommitted(context.Background(), RetryDaemonStore, nil, func(context.Context, int) error {
 		attempts++
 		if attempts < 8 {
 			return &pgconn.PgError{Code: "40001"}

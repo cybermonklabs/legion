@@ -1,0 +1,8 @@
+kind: Changed
+body: >-
+  The daemon accounts for migration, merge-read and project-hold connections in their declared
+  connection classes. The session database uses the same retry loop, preserving its existing
+  connection-repair and commit-failure rules.
+time: 2026-12-12T05:43:14Z
+custom:
+    Issue: INFRA-8984

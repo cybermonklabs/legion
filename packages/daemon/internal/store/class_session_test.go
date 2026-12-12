@@ -36,7 +36,7 @@ func TestTheMigratorCountsItsPooledConnectionInBoot(t *testing.T) {
 		_ = testwait.Receive(t, "the migration to finish", done)
 	})
 	go func() {
-		_, err := store.apply(pg.Track(ctx, pg.ClassAPI), migrations.Migration{Version: 99999999999999, Name: "class_test", SQL: "select 1"})
+		_, err := store.PG().Migrate(pg.Track(ctx, pg.ClassAPI), []migrations.Migration{{Version: 99999999999999, Name: "class_test", SQL: "select 1"}})
 		done <- err
 	}()
 	testwait.Eventually(t, "the migration to wait on the server's migration lock", func() bool {

@@ -13,6 +13,9 @@ import (
 // Migrate applies the missing migrations in order. A migration and its version row commit under
 // the migration key in the same transaction. Already-recorded versions require one read only.
 func (p *Pool) Migrate(ctx context.Context, all []migrations.Migration) (int, error) {
+	if ClassOf(ctx) != ClassBoot {
+		ctx = InClass(ctx, ClassBoot)
+	}
 	var recorded map[int]bool
 	err := TransactRaw(ctx, begins{p}, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
@@ -64,7 +67,7 @@ func recordedVersions(ctx context.Context, tx migrationReader) (map[int]bool, er
 }
 
 func (p *Pool) applyMigration(ctx context.Context, migration migrations.Migration) (bool, error) {
-	session, err := p.Session(InClass(ctx, ClassBoot))
+	session, err := p.Session(ctx)
 	if err != nil {
 		return false, err
 	}

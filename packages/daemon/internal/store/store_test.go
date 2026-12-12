@@ -504,7 +504,7 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 		if migration.Version == skipped {
 			continue
 		}
-		if _, err := store.apply(ctx, migration); err != nil {
+		if _, err := store.PG().Migrate(ctx, []migrations.Migration{migration}); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
@@ -553,8 +553,8 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 }
 
 // A migration whose own text runs a session SET, one without LOCAL, leaves that setting on its
-// connection after the commit. apply resets that connection's session before the connection
-// returns to the pool (releaseMigrationConn). So after migrate returns, no connection that the pool
+// connection after the commit. pg.Session.Release resets that session before returning it to the
+// pool. So after migrate returns, no connection that the pool
 // can give carries the migration's statement_timeout or search_path. The test holds as many
 // connections as the pool can give at once (its MaxConns) and reads each one, because the
 // migration ran on one of them. Each one must read what a new connection reads, and the idle bound
@@ -562,7 +562,7 @@ func TestMigrateAppliesALowerMigrationADatabaseAlreadyPastItLacks(t *testing.T) 
 // transaction on a connection of its own and reads them back. The SETs survive a commit, so the
 // row shows that the reset clears them.
 //
-// Control: remove the discard all and the DeallocateAll from releaseMigrationConn, so the
+// Control: remove the discard all and the DeallocateAll from pg.Session.Release, so the
 // connection returns to the pool as the migration left it, and this fails: a pooled connection
 // reads 77s and the row's schema.
 func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
@@ -584,7 +584,7 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 		{Version: 2, Name: "0002_leak_schema.up.sql", SQL: "create schema " + schema},
 		{Version: 3, Name: "0003_leak.up.sql", SQL: "set statement_timeout = '77s'; set search_path = " + leaked},
 	}
-	if _, err := store.migrate(ctx, set); err != nil {
+	if _, err := store.PG().Migrate(ctx, set); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	// The server compares the idle bound as an interval, as requireSetting does.
@@ -619,7 +619,7 @@ func TestMigrateResetsTheSessionAMigrationLeftOnItsConnection(t *testing.T) {
 	for i := range maxConns {
 		// acquiring carries no mark, so the pool refuses none of these and the release that
 		// acquire returns has nothing to clear.
-		conn, _, err := store.pool.acquire(acquiring)
+		conn, _, err := store.pool.PG().Acquire(acquiring)
 		if err != nil {
 			t.Fatalf("acquire pooled connection %d of %d: %v", i+1, maxConns, err)
 		}
@@ -811,7 +811,7 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 		if migration.Version > version {
 			return
 		}
-		if _, err := store.apply(ctx, migration); err != nil {
+		if _, err := store.PG().Migrate(ctx, []migrations.Migration{migration}); err != nil {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}

@@ -16,7 +16,7 @@ const deploymentRolesVersion = 20261130141605
 func runWayBack(t *testing.T, store *Store, sql string) error {
 	t.Helper()
 	ctx := context.Background()
-	conn, release, err := store.Pool().acquire(ctx)
+	conn, release, err := store.Pool().PG().Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire a connection for the way back: %v", err)
 	}
