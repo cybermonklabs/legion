@@ -185,3 +185,49 @@ func TestAuthorizationWindowCompletionTimerReleasesOnlyOnce(t *testing.T) {
 		}
 	})
 }
+
+// An Observer without Start still dials. The next dial and Close each end a
+// window that has no Start result to deliver.
+func TestReconnectDialWithoutStartStillDials(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	addr := ln.Addr().String()
+	o := &Observer{Addresses: map[string]struct{}{addr: {}}}
+	d, _ := o.Options(OperatorInitial, []string{"nats://" + addr}, 10*time.Second)
+	if d == nil {
+		t.Fatal("declared literal topology was not observed")
+	}
+	dial := func() *observedConn {
+		t.Helper()
+		conn, err := d.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		accepted, err := ln.Accept()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer accepted.Close()
+		if accepted.RemoteAddr().String() != conn.LocalAddr().String() {
+			t.Fatalf("dial from %s, server accepted %s", conn.LocalAddr(), accepted.RemoteAddr())
+		}
+		observed, ok := conn.(*observedConn)
+		if !ok {
+			t.Fatalf("declared dial returned %T, not an observed connection", conn)
+		}
+		return observed
+	}
+	initial := dial()
+	d.Connected(nil)
+	reconnect := dial()
+	if !initial.window.done.Load() {
+		t.Fatal("reconnect dial left the initial window open")
+	}
+	if err := reconnect.Close(); err != nil || !reconnect.window.done.Load() {
+		t.Fatalf("reconnect Close: %v, window ended=%t", err, reconnect.window.done.Load())
+	}
+	initial.Close()
+}

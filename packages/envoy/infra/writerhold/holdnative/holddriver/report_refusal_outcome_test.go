@@ -141,11 +141,25 @@ func TestUnenforcingReplicaReportRefusalRequiresPhysicalBinding(t *testing.T) {
 		}, statusUnknown},
 		{"fixture user differs", func(o *unenforcingReplicaDetectionObservation) { o.Report.ExpectedUser = "U456" }, statusUnknown},
 		{"fixture client name differs", func(o *unenforcingReplicaDetectionObservation) { o.Report.ExpectedName = "envoy-auth other" }, statusUnknown},
+		{"fixture account differs", func(o *unenforcingReplicaDetectionObservation) { o.Report.ExpectedAccount = "APP" }, statusUnknown},
+		// The fixture's $G binds as strictly as a named account.
+		{"fixture global account differs", func(o *unenforcingReplicaDetectionObservation) {
+			o.Stderr = strings.Replace(o.Stderr, `account ""`, `account "APP"`, 1)
+			o.Report.Connz.Connections[0].Account = "APP"
+		}, statusUnknown},
 		{"connz read unavailable", func(o *unenforcingReplicaDetectionObservation) { o.Report.ConnzErr = errors.New("connz unavailable") }, statusUnknown},
 		{"connz phase unread", func(o *unenforcingReplicaDetectionObservation) { o.Report.ConnzPhase = "" }, statusUnknown},
 		{"connz read after release", func(o *unenforcingReplicaDetectionObservation) { o.Report.ConnzPhase = "released" }, statusUnknown},
 		{"connz missing server ID", func(o *unenforcingReplicaDetectionObservation) { o.Report.Connz.ServerID = "" }, statusUnknown},
 		{"connz changed server ID", func(o *unenforcingReplicaDetectionObservation) { o.Report.Connz.ServerID = "N456" }, statusUnknown},
+		{"connz page starts past offset zero", func(o *unenforcingReplicaDetectionObservation) { o.Report.Connz.Offset = 1 }, statusUnknown},
+		{"connz total counts an unlisted connection", func(o *unenforcingReplicaDetectionObservation) { o.Report.Connz.Total = 2 }, statusUnknown},
+		{"connz page exceeds its limit", func(o *unenforcingReplicaDetectionObservation) {
+			other := o.Report.Connz.Connections[0]
+			other.CID, other.Port = 8, 42003
+			o.Report.Connz.Connections = append(o.Report.Connz.Connections, other)
+			o.Report.Connz.Total, o.Report.Connz.Limit = 2, 1
+		}, statusUnknown},
 		{"CID gone before connz read", func(o *unenforcingReplicaDetectionObservation) {
 			o.Report.Connz.Connections = nil
 			o.Report.Connz.Total = 0
@@ -212,6 +226,10 @@ func TestUnenforcingReplicaReportRefusalRequiresPhysicalBinding(t *testing.T) {
 			o.Report.Unaware.After = o.Report.Unaware.Before
 		}, statusUnknown},
 		{"generation changes during socket read", func(o *unenforcingReplicaDetectionObservation) { o.Report.Unaware.After.Generation++ }, statusUnknown},
+		{"aware and unaware brokers share one PID", func(o *unenforcingReplicaDetectionObservation) {
+			o.Report.Aware.Expected.PID = o.Report.Unaware.Expected.PID
+			o.Report.Aware.Before, o.Report.Aware.After = o.Report.Aware.Expected, o.Report.Aware.Expected
+		}, statusUnknown},
 		{"aware socket also matches", func(o *unenforcingReplicaDetectionObservation) {
 			o.Report.Aware.Sockets[0].Local = o.Report.Unaware.Sockets[0].Local
 		}, statusUnknown},
