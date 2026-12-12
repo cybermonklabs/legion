@@ -2288,13 +2288,16 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 // A page of the consumer list ($JS.API.CONSUMER.LIST) can hold positions that answer no session
 // consumer: nats-server v2.15.1 names a consumer it could not read in `missing`, one it reports
 // offline in `offline` and in `missing`, and one all of whose peers are offline as a stand-in
-// record with an empty name beside its name in `missing` (consumerListPage). ListSessionConsumers
-// lists every answered session consumer of every page and none of those, and asks each page at the
-// offset past the positions of the page before it, so a page that answers no record does not end
-// the read. Each row's list is served by a stand-in for the server's list handler
-// (serveConsumerList) on a core server with no JetStream, where it is the only answer, from pages
-// built of the shapes of the committed fixtures (loadConsumerListShapes); the row holds the read to
-// the exact session ids it lists and to the exact offsets of the pages it asks for.
+// record with an empty name beside its name in `missing` (consumerListPage). A page can also name
+// one consumer in two places: as an answered record and in `missing`, or as two answered records.
+// ListSessionConsumers lists every answered session consumer of every page once, and none that its
+// page names in `missing` or `offline` or answers with an empty name, and asks each page at the
+// offset past the positions of the page before it, each consumer one position however many places
+// its page names it in, so a page that answers no record does not end the read. Each row's list is
+// served by a stand-in for the server's list handler (serveConsumerList) on a core server with no
+// JetStream, where it is the only answer, from pages built of the shapes of the committed fixtures
+// (loadConsumerListShapes); the row holds the read to the exact session ids it lists and to the
+// exact offsets of the pages it asks for.
 func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testing.T) {
 	t.Parallel()
 	shapes := loadConsumerListShapes(t)
@@ -2352,9 +2355,66 @@ func TestListedSessionConsumersReadPastAPageWhoseConsumersAreAllMissing(t *testi
 			}
 			return shapes.session(t, i)
 		}},
-		// The list holds 256 consumers and still reports a total of 300, as a server whose
-		// consumers were removed between two pages can: the page at 256 names no consumer at all,
-		// and the read ends there rather than asking for that page again.
+		// Position 100 is ses_100's answered session record, whose name the page also names in
+		// `missing` and not in `offline`. A consumer its page names missing is not listed, whatever
+		// record names it, so ses_100 is not; its record and its name are one position, so the
+		// first page holds 256 positions and the read asks for the page at 256 next, which lists
+		// ses_256 and ses_257. A read that handed on every named record would list ses_100, and one
+		// that counted the record and the name apart would ask for the page at 257 and never list
+		// ses_256. nats-server v2.15.1 names an answered consumer in `missing` only with an offline
+		// reason beside it, as answered_and_offline holds: it puts each info reply it reads either
+		// in `consumers` or, with an offline reason, in `offline` and `missing`
+		// (server/jetstream_cluster.go:12125-12135), and it names a consumer in `missing` alone only
+		// as a stand-in, whose record has an empty name (12091-12100), or once its info reply has
+		// not come by its 4 s timeout, with no record (12119-12124). So this row holds the `missing`
+		// half of the rule apart from `offline`: a read that left out only the names in `offline`
+		// lists ses_100 here, and passes answered_and_offline, whose name is in both fields.
+		{name: "answered_and_missing", total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+			if i == 100 {
+				return shapes.answeredMissing(t, i)
+			}
+			return shapes.session(t, i)
+		}},
+		// Position 100 is ses_100's answered session record, whose name the page also names in
+		// `offline`, with offline-reason.json's reason, and in `missing`. The clustered server
+		// sends such a page: it puts each info reply it reads either in `consumers` or, with an
+		// offline reason, in `offline` and `missing`, and it goes on reading replies while other
+		// names are still pending (nats-server v2.15.1 server/jetstream_cluster.go:12115 and
+		// 12125-12135), and a server that holds the consumer's assignment without supporting it
+		// answers the same info request with an offline reason 500 ms after it
+		// (server/jetstream_cluster.go:722-725, errRespDelay), beside the record the consumer's
+		// leader answers. ses_100 is not listed, and its record and its names are one position, so
+		// the first page holds 256 positions and the read asks for the page at 256 next.
+		{name: "answered_and_offline", total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+			if i == 100 {
+				return shapes.answeredOffline(t, i)
+			}
+			return shapes.session(t, i)
+		}},
+		// Position 100 is ses_100's session consumer, answered by two records of its name on one
+		// page. The clustered server puts each info reply it reads with no offline reason in
+		// `consumers` without looking for a record of that name already there, and goes on reading
+		// replies while other names are still pending (nats-server v2.15.1
+		// server/jetstream_cluster.go:12115 and 12125-12128), so two replies to one consumer's info
+		// request that both carry a record are two records of one name. ses_100 is listed once, and
+		// its two records are one position, so the first page holds 256 positions and the read asks
+		// for the page at 256 next; a read that counted every record would ask for the page at 257
+		// and never list ses_256.
+		{name: "repeated_record", total: 258, held: 258, offsets: []int{0, 256}, at: func(t *testing.T, i int) listPosition {
+			if i == 100 {
+				return shapes.answeredTwice(t, i)
+			}
+			return shapes.session(t, i)
+		}},
+		// The list names 256 consumers and reports a total of 300: the page at 256 names no
+		// consumer in any field, and the read ends there rather than asking for that page again.
+		// A page past a list's end never answers so, since the offset reaches the total first: a
+		// clustered server's page past the end reports a total of 0 (nats-server v2.15.1
+		// server/jetstream_cluster.go:12049-12053), and a single server clamps the offset to the
+		// total it reports (server/jetstream_api.go:5517-5520). A single server's page does when
+		// the consumers it listed closed between its listing and their info: it reports such a
+		// consumer in no field, its info being nil (server/jetstream_api.go:5532 and
+		// server/consumer.go:3546-3548), and still counts it in its total.
 		{name: "empty_terminal", total: 300, held: 256, offsets: []int{0, 256}, at: shapes.session},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2408,13 +2468,14 @@ type consumerListShapes struct {
 }
 
 // listPosition is one position of a stand-in list: the record its page answers for it, if any,
-// placed among the page's records by recordName as the server sorts them; whether the page names
-// it in `missing` and in `offline`; and the session id ListSessionConsumers must list for it, or
-// "" where it must list none.
+// placed among the page's records by recordName as the server sorts them, and answered a second
+// time beside itself where twice holds; whether the page names it in `missing` and in `offline`;
+// and the session id ListSessionConsumers must list for it, or "" where it must list none.
 type listPosition struct {
 	name       string
 	record     json.RawMessage
 	recordName string
+	twice      bool
 	missing    bool
 	offline    bool
 	listed     string
@@ -2526,6 +2587,34 @@ func (s consumerListShapes) offline(t *testing.T, i int) listPosition {
 	return listPosition{name: fixedName(t, listedSessionID(i)), missing: true, offline: true}
 }
 
+// answeredMissing is position i answered as ses_<i>'s session consumer (session) whose name the
+// page also names in `missing`, so ListSessionConsumers must list none for it.
+func (s consumerListShapes) answeredMissing(t *testing.T, i int) listPosition {
+	t.Helper()
+	p := s.session(t, i)
+	p.missing, p.listed = true, ""
+	return p
+}
+
+// answeredOffline is position i answered as ses_<i>'s session consumer (session) whose name the
+// page also names in `offline`, with offline-reason.json's reason, and in `missing`, so
+// ListSessionConsumers must list none for it.
+func (s consumerListShapes) answeredOffline(t *testing.T, i int) listPosition {
+	t.Helper()
+	p := s.answeredMissing(t, i)
+	p.offline = true
+	return p
+}
+
+// answeredTwice is position i answered as ses_<i>'s session consumer (session) by two records of
+// its name on its page, which ListSessionConsumers must list once.
+func (s consumerListShapes) answeredTwice(t *testing.T, i int) listPosition {
+	t.Helper()
+	p := s.session(t, i)
+	p.twice = true
+	return p
+}
+
 // renamedRecord is record, a consumer record of a fixture, with its config's durable_name and name
 // set to name, and its own name too unless keepName holds.
 func renamedRecord(t *testing.T, record map[string]json.RawMessage, name string, keepName bool) json.RawMessage {
@@ -2571,10 +2660,11 @@ type consumerListAnswer struct {
 // JetStream, so these are the only answers a list request gets. It pages as the clustered server
 // does (nats-server v2.15.1 server/jetstream_cluster.go:12022-12039 and 12139-12147): each page is
 // at the offset asked, clamped to [0, total], and holds the positions of the list from there, the
-// page limit of them, as records sorted by name, names in `missing` and names in `offline`, and it
-// reports total, which may count more positions than the list holds. It returns a reading of the
-// offsets asked so far. A request past the 32nd is answered with an error page, so a read that
-// never ends fails, naming the offsets it asked for, rather than holding the test.
+// page limit of them, as records sorted by name (a position's record twice where its twice holds),
+// names in `missing` and names in `offline`, and it reports total, which may count more positions
+// than the list holds. It returns a reading of the offsets asked so far. A request past the 32nd is
+// answered with an error page, so a read that never ends fails, naming the offsets it asked for,
+// rather than holding the test.
 func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, total int, positions []listPosition) func() []int {
 	t.Helper()
 	const maxRequests = 32
@@ -2610,6 +2700,9 @@ func serveConsumerList(t *testing.T, uri string, shapes consumerListShapes, tota
 			answer.Consumers = make([]json.RawMessage, 0, len(records))
 			for _, p := range records {
 				answer.Consumers = append(answer.Consumers, p.record)
+				if p.twice {
+					answer.Consumers = append(answer.Consumers, p.record)
+				}
 			}
 			for _, p := range page {
 				if p.missing {

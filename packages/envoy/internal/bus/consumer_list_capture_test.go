@@ -251,7 +251,7 @@ func captureAllOffline(t *testing.T, name string) {
 	cluster.AwaitReady(t)
 
 	request := consumerListRequest(t, 0)
-	answer := awaitConsumerList(t, member, request,
+	answer := awaitAnswer(t, member, request.Subject, []byte(request.Data),
 		fmt.Sprintf("the consumer list, asked through member %s, to answer a stand-in record for %s, whose one host %s is stopped", cluster.Name(asking), name, cluster.Name(host)),
 		check)
 	keepConsumerListFixture(t, "all-offline", consumerListFixture{
@@ -311,18 +311,20 @@ func askConsumerList(t *testing.T, conn *nats.Conn, offset int) (consumerListFix
 	return request, answer.Data
 }
 
-// consumerListReading is what awaitConsumerList read last: the answer, or the send's error, and
-// why it was not taken.
-type consumerListReading struct {
+// answerReading is what awaitAnswer read last: the answer, or the send's error, and why it was not
+// taken.
+type answerReading struct {
 	Answer string
 	Why    string
 }
 
-// awaitConsumerList sends request on conn at every ask of a wait (testwait.Until) and returns the
-// first answer accept takes (accept answers nil). An answer accept refuses is passed over, and the
-// wait's failure prints the last one and why. The answers come to one subscription of their own,
-// read without waiting at each ask, so a request the server leaves unanswered holds nothing up.
-func awaitConsumerList(t *testing.T, conn *nats.Conn, request consumerListFixtureRequest, what string, accept func([]byte) error) []byte {
+// awaitAnswer sends request to subject on conn at every ask of a wait (testwait.Until) and returns
+// the first answer accept takes (accept answers nil). An answer accept refuses is passed over, and
+// the wait's failure prints the last one and why. The answers come to one subscription of their
+// own, read without waiting at each ask, so a request the server leaves unanswered holds nothing
+// up. It is in this untagged file so that the capture-tagged kv_stored_keys_capture_test.go, which
+// builds with the untagged files, waits through it too (answerTo).
+func awaitAnswer(t *testing.T, conn *nats.Conn, subject string, request []byte, what string, accept func([]byte) error) []byte {
 	t.Helper()
 	answers := make(chan *nats.Msg, 1024)
 	sub, err := conn.ChanSubscribe(nats.NewInbox(), answers)
@@ -331,21 +333,21 @@ func awaitConsumerList(t *testing.T, conn *nats.Conn, request consumerListFixtur
 	}
 	defer func() { _ = sub.Unsubscribe() }()
 	var taken []byte
-	last := consumerListReading{Why: "no answer has come"}
-	testwait.Until(t, what, func() (consumerListReading, bool) {
-		if err := conn.PublishRequest(request.Subject, sub.Subject, []byte(request.Data)); err != nil {
-			last = consumerListReading{Why: fmt.Sprintf("send: %v", err)}
+	last := answerReading{Why: "no answer has come"}
+	testwait.Until(t, what, func() (answerReading, bool) {
+		if err := conn.PublishRequest(subject, sub.Subject, request); err != nil {
+			last = answerReading{Why: fmt.Sprintf("send: %v", err)}
 			return last, false
 		}
 		for {
 			select {
 			case answer := <-answers:
 				if err := accept(answer.Data); err != nil {
-					last = consumerListReading{Answer: string(answer.Data), Why: err.Error()}
+					last = answerReading{Answer: string(answer.Data), Why: err.Error()}
 					continue
 				}
 				taken = answer.Data
-				return consumerListReading{Answer: string(answer.Data)}, true
+				return answerReading{Answer: string(answer.Data)}, true
 			default:
 				return last, false
 			}
