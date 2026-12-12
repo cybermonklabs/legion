@@ -3,7 +3,9 @@
 # programs over a fixture graph a fake `bazel query` answers (and, for impacted.sh, a fake
 # bazel-diff over a real git repository), so no Bazel runs here.
 #
-# select: each route's population (every route leaves out native-envoy-go; pull_request leaves out
+# select: each route's population (a change to a file a run of ci.yaml executes selects every test
+# on pull_request and group, and no other file widens what the graph reaches; every route leaves out
+# native-envoy-go; pull_request leaves out
 # slow and merge-group-placement, which every other route keeps; a merge-group fixture and a train
 # fixture leave out merge-group-excluded; pull-request, schedule and named test-x86_64 fixtures keep
 # e2e_ask_card; the release fixture selects exactly the release-comparison set), the refusals (a
@@ -138,6 +140,56 @@ X86_PR = [label for label in X86 if label not in PLACED]
 SHA = "2222222222222222222222222222222222222222"
 
 
+def git(*args, cwd):
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+           "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_AUTHOR_NAME": "T",
+           "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "T",
+           "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+# The fixture's CI files. A run of its ci.yaml executes the called workflow, the local action and
+# the script beside it, targets.py, ci-leg.sh and the script it runs beside it, and go_legs.py and
+# the module it imports. It executes none of the rest: a script named only in a comment or a
+# message, a test of a script, and another workflow with its own script.
+EXECUTED = [".github/workflows/ci.yaml", ".github/workflows/ci-job-leg.yaml", ".github/actions/setup/action.yml",
+            ".github/actions/setup/helper.sh", ".github/scripts/ci-targets/targets.py", ".github/scripts/ci-leg.sh",
+            ".github/scripts/leg-evidence.sh", ".github/scripts/go_legs.py", ".github/scripts/go_legs_groups.py"]
+NOT_EXECUTED = [".github/scripts/commented.sh", ".github/scripts/messaged.sh", ".github/scripts/ci-leg.test.sh",
+                ".github/workflows/other.yaml", ".github/scripts/other.sh", "a/a_test.go"]
+CI_TREE = {
+    ".github/workflows/ci.yaml": textwrap.dedent("""\
+        # why: .github/scripts/commented.sh is named in this comment alone
+        jobs:
+          targets:
+            steps:
+              - uses: ./.github/actions/setup
+              - run: .github/scripts/ci-targets/targets.py select  # not .github/scripts/commented.sh
+          envoy:
+            uses: ./.github/workflows/ci-job-leg.yaml
+          test:
+            steps:
+              - run: bash .github/scripts/ci-leg.sh ordinary
+        """),
+    ".github/workflows/ci-job-leg.yaml": "jobs:\n  leg:\n    steps:\n      - run: python3 ../../.github/scripts/go_legs.py\n",
+    ".github/actions/setup/action.yml": "runs:\n  using: composite\n  steps:\n    - run: '\"${{ github.action_path }}/helper.sh\"'\n      shell: bash\n",
+    ".github/actions/setup/helper.sh": "#!/usr/bin/env bash\n",
+    ".github/scripts/ci-targets/targets.py": "#!/usr/bin/env python3\n",
+    ".github/scripts/ci-leg.sh": "#!/usr/bin/env bash\n# not .github/scripts/commented.sh\nhere=$(dirname \"$0\")\n\"$here/leg-evidence.sh\" \"$@\" ||\n"
+                                 "  echo \"::error::read .github/scripts/messaged.sh first\"\n",
+    ".github/scripts/leg-evidence.sh": "#!/usr/bin/env bash\n",
+    ".github/scripts/go_legs.py": '"""Not .github/scripts/messaged.sh."""\nimport go_legs_groups\n'
+                                  'raise SystemExit(f"{go_legs_groups} is .github/scripts/messaged.sh\'s")\n',
+    ".github/scripts/go_legs_groups.py": "GROUPS = []\n",
+    ".github/scripts/commented.sh": "#!/usr/bin/env bash\n",
+    ".github/scripts/messaged.sh": "#!/usr/bin/env bash\n",
+    ".github/scripts/ci-leg.test.sh": "#!/usr/bin/env bash\nbash .github/scripts/ci-leg.sh\n",
+    ".github/workflows/other.yaml": "jobs:\n  other:\n    steps:\n      - run: .github/scripts/other.sh\n",
+    ".github/scripts/other.sh": "#!/usr/bin/env bash\n",
+    "a/a_test.go": "package a\n",
+}
+
+
 class Graph:
     made = []
 
@@ -149,6 +201,13 @@ class Graph:
         (self.root / ".github/ci").mkdir(parents=True)
         if table is not None:
             (self.root / ".github/ci/test-times.json").write_text(json.dumps(table))
+        for path, text in CI_TREE.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text(text)
+        git("init", "-q", "-b", "main", cwd=self.root)
+        git("add", ".", cwd=self.root)
+        git("commit", "-q", "-m", "base", cwd=self.root)
+        self.base = git("rev-parse", "HEAD", cwd=self.root)
         self.graph_path = root / "graph.json"
         self.graph_path.write_text(json.dumps(GRAPH if graph is None else graph))
         self.log = root / "queries.log"
@@ -157,6 +216,12 @@ class Graph:
         self.bazel.chmod(0o755)
         self.output = root / "github-output"
         self.out = root / "out"
+
+    def change(self, path):
+        """Commits a change to path as HEAD, the change's base staying the first commit."""
+        with open(self.root / path, "a") as handle:
+            handle.write("# changed\n")
+        git("commit", "-q", "-am", f"change {path}", cwd=self.root)
 
     def env(self, event="pull_request", ref="refs/pull/1/merge"):
         return {**os.environ, "BAZEL": str(self.bazel), "FAKE_GRAPH": str(self.graph_path), "FAKE_LOG": str(self.log),
@@ -170,7 +235,7 @@ class Graph:
         if impacted is not None:
             path = self.tmp / "impacted.txt"
             path.write_text("".join(f"{line}\n" for line in impacted))
-            args += ["--impacted", str(path)]
+            args += ["--impacted", str(path), "--base", self.base]
         return self.run(args, event=event, ref=ref)
 
     def run(self, args, **env):
@@ -269,6 +334,36 @@ class Routes(unittest.TestCase):
                                       for label in graph.labels(job)], route)
             if route != "named":
                 self.assertIn("//a:arm_test", graph.labels("test-arm64"), route)
+
+    def test_a_change_to_what_the_run_executes_selects_every_test(self):
+        # A change reaching only //a:arm_test through the graph selects every test the route can
+        # select when it touches a file a run of ci.yaml executes, on a pull request and in a group.
+        for path in EXECUTED:
+            for route, kwargs in (("pull_request", {}),
+                                  ("group", {"event": "merge_group", "ref": "refs/heads/gh-readonly-queue/main/pr-1-abc"})):
+                graph = Graph()
+                graph.change(path)
+                self.assertEqual(graph.select(route, impacted=["//a:arm_test"], **kwargs).returncode, 0, graph.stderr)
+                self.assertIn("tests(//...)", graph.queries()[0], (path, route))
+                self.assertIn(path, graph.stderr, (path, route))
+                if route == "pull_request":
+                    self.assertSelected(graph, ARM, X86_PR, BROWSER)
+        # Any other file reaches only the targets the graph says it reaches: a script named in a
+        # comment alone, a script's test, and another workflow with its own script.
+        for path in NOT_EXECUTED:
+            graph = Graph()
+            graph.change(path)
+            self.assertEqual(graph.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, graph.stderr)
+            self.assertSelected(graph, ["//a:arm_test"], [], [])
+            self.assertNotIn("every test is selected", graph.stderr, path)
+        # No change at all widens nothing either.
+        unchanged = Graph()
+        self.assertEqual(unchanged.select("pull_request", impacted=["//a:arm_test"]).returncode, 0, unchanged.stderr)
+        self.assertSelected(unchanged, ["//a:arm_test"], [], [])
+        missing = Graph()
+        self.assertEqual(missing.run(["select", "--route", "pull_request", "--impacted", str(missing.tmp / "x"),
+                                      "--out", str(missing.out)]).returncode, 1)
+        self.assertIn("pass --impacted and --base", missing.stderr)
 
     def test_named_takes_the_whole_class_of_its_job(self):
         graph = Graph()

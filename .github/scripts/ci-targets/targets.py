@@ -4,11 +4,18 @@
 The `targets` job runs this program after .github/scripts/ci-route.sh has named the run's route
 and .github/scripts/edited-migrations-base.sh its base. Two commands:
 
-select --route <route> [--job <job>] [--impacted <file>] --out <dir>
+select --route <route> [--job <job>] [--impacted <file> --base <sha>] --out <dir>
   1. The population: `tests(<universe>)` without the tests tagged ci-inner, the inner tests of the
      wrappers, which only their wrapper runs. The universe is the impacted targets
      .github/scripts/ci-targets/impacted.sh wrote on the pull_request and group routes (all of
      them, //..., where it wrote that pattern), and //... on every other route.
+     The one widening rule: on those two routes, a change between --base and HEAD to a file a run
+     of ci.yaml executes selects //..., every test the run can select, and Bazel's test cache then
+     decides what executes. Those files are no input of any test, so the graph cannot reach the
+     tests from them. They are ci.yaml, the workflows and local actions it calls through `uses:`,
+     and the scripts their steps name (ci-leg.sh, targets.py and the other leg and route
+     scripts), with the scripts under .github/ and bazel/ those scripts run in turn (executed_files
+     below). Another workflow, action or script reaches only the targets that declare it.
   2. The classes, from the tags: `browser`; `x86_64` without browser; arm64, the rest. Each class
      is one test job: test-browser, test-x86_64 and test-arm64.
   3. What the route leaves out or keeps: every route leaves out the tests tagged native-envoy-go,
@@ -60,9 +67,11 @@ environment, as Actions sets them. A refusal prints an ::error:: line and exits 
 """
 
 import argparse
+import ast
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -174,6 +183,121 @@ def read_impacted(path):
     return sorted(labels)
 
 
+CI_WORKFLOW = Path(".github/workflows/ci.yaml")
+SCRIPT_SUFFIXES = {".sh", ".bash", ".py", ".js", ".mjs", ".ts"}
+# A repository path a line names, and the local `uses:` of a step or job. A name followed by `:`,
+# `,`, `'s` or a word is one a message or a sentence holds, which runs nothing.
+NAME_END = r"(?=$|[\s\"`)\];|&}>]|'(?!s\b))"
+REPO_PATH = re.compile(r"(?:\.\.?/)*((?:\.github|bazel|scripts|tools|packages)/[\w./@-]*[\w-])" + NAME_END)
+LOCAL_USES = re.compile(r"uses:\s*['\"]?\./(\.github/[\w./-]+)")
+# A script named beside the one that names it: bare, or after a directory variable, as
+# `"$here/leg-evidence.sh"` and `"${{ github.action_path }}/check.sh"` name theirs.
+SIBLING = re.compile(r"(?:(?<![\w/.$-])|(?:\$\{?\w+\}?|\}\})/)([\w-]+(?:\.[\w-]+)*\.(?:sh|bash|py|js|mjs|ts))"
+                     + NAME_END)
+# A YAML key whose value is prose for a reader, which no step runs.
+PROSE_KEY = re.compile(r"^(\s*)(?:-\s+)?(?:description|name):\s*(.*)$")
+# A shell line that only prints: a message names files it does not run.
+MESSAGE = re.compile(r"^\s*(?:(?:\|\||&&|then|else|do)\s+)?(?:echo|printf|fail|die|error|warn|note|log)\b|::(?:error|warning|notice)")
+
+
+def yaml_code(text):
+    """The lines of a workflow or action file that a run can execute: every line but comments and
+    the values of `description:` and `name:`, block scalars included."""
+    prose_indent = None
+    for line in text.splitlines():
+        indent = len(line) - len(line.lstrip())
+        if prose_indent is not None:
+            if not line.strip() or indent > prose_indent:
+                continue
+            prose_indent = None
+        if line.lstrip().startswith("#"):
+            continue
+        prose = PROSE_KEY.match(line)
+        if prose:
+            if prose.group(2).strip()[:1] in ("|", ">"):
+                prose_indent = len(prose.group(1))
+            continue
+        yield re.sub(r"\s#\s.*$", "", line)
+
+
+def shell_code(text):
+    """The lines of a shell script without its comments and the lines that only print."""
+    for line in text.splitlines():
+        if not line.lstrip().startswith("#") and not MESSAGE.search(line):
+            yield re.sub(r"\s#\s.*$", "", line)
+
+
+def python_code(text):
+    """What a Python script can execute: each string constant with no whitespace in it, the form a
+    path or an argument takes (a docstring or a message holds words), and a line `import <module>`
+    for each module it imports."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        yield from shell_code(text)
+        return
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and not re.search(r"\s", node.value):
+            yield node.value
+        elif isinstance(node, ast.Import):
+            yield from (f"import {alias.name}" for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            yield f"import {node.module}"
+
+
+def is_script(path):
+    """A file a step can run; a test of a script is a test target's, and runs in a leg."""
+    name = path.name
+    return (path.suffix in SCRIPT_SUFFIXES and ".test." not in name and not name.endswith("_test.py")
+            and "testdata" not in path.parts)
+
+
+def executed_files(root=Path(".")):
+    """The files a run of ci.yaml executes, as repository paths: ci.yaml; each workflow and local
+    action it reaches through `uses:`; each script their code names; and, from those scripts, each
+    script under .github/ or bazel/ their code names, each script beside them it names, and each
+    Python module beside them they import. Comments, docstrings and the description and name of a
+    workflow, action or step are prose, not code. A script of another package a script names is a
+    step of that script's own, which a Bazel target holds."""
+    found, queue = set(), [CI_WORKFLOW]
+    while queue:
+        path = queue.pop()
+        if path in found or not (root / path).is_file():
+            continue
+        found.add(path)
+        here, is_yaml = path.parent, path.suffix in (".yaml", ".yml")
+        text = (root / path).read_text(errors="replace")
+        lines = yaml_code(text) if is_yaml else python_code(text) if path.suffix == ".py" else shell_code(text)
+        for line in lines:
+            uses = LOCAL_USES.search(line) if is_yaml else None
+            if uses:
+                target = Path(uses.group(1))
+                if (root / target).is_dir():
+                    queue += [target / "action.yml", target / "action.yaml"]
+                else:
+                    queue.append(target)
+                continue
+            for named in REPO_PATH.findall(line):
+                candidate = Path(named)
+                if is_script(candidate) and (is_yaml or candidate.parts[0] in (".github", "bazel")):
+                    queue.append(candidate)
+            queue += [here / name for name in SIBLING.findall(line) if is_script(here / name)]
+            imported = re.fullmatch(r"import ([\w.]+)", line) if path.suffix == ".py" else None
+            if imported:
+                queue.append(here / f"{imported.group(1).split('.')[0]}.py")
+    return {str(path) for path in found}
+
+
+def changed_files(base):
+    """The repository paths that differ between base and HEAD, deleted and renamed ones included."""
+    result = subprocess.run(["git", "diff", "--name-only", "--no-renames", base, "HEAD"],
+                            capture_output=True, text=True)
+    if result.returncode != 0:
+        raise Refusal(f"git diff {base} HEAD failed, so whether the change touches what the run executes is "
+                      f"unknown: {one_line(result.stderr)}")
+    return set(result.stdout.split())
+
+
 def class_of(tags):
     if "browser" in tags:
         return "browser"
@@ -278,9 +402,15 @@ def select(args):
     if args.route == "named" and args.job not in (*JOBS, *NATIVE_JOBS):
         raise Refusal(f"the named route names job {args.job!r}, which is no job a dispatch can name")
     if args.route in ("pull_request", "group"):
-        if not args.impacted:
-            raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted")
+        if not args.impacted or not args.base:
+            raise Refusal(f"the {args.route} route selects the impacted tests: pass --impacted and --base")
         universe = read_impacted(args.impacted)
+        widening = sorted(changed_files(args.base) & executed_files())
+        if widening and universe is not None:
+            print(f"select: the change touches what a run of ci.yaml executes ({', '.join(widening[:10])}"
+                  f"{f' and {len(widening) - 10} more' if len(widening) > 10 else ''}), so every test is selected",
+                  file=sys.stderr)
+            universe = None
     elif args.route == "named" and args.job in NATIVE_JOBS:
         universe = []
     else:
@@ -416,6 +546,7 @@ def main(argv):
     chooser.add_argument("--route", required=True)
     chooser.add_argument("--job", default="")
     chooser.add_argument("--impacted")
+    chooser.add_argument("--base", help="the change's base, on the pull_request and group routes")
     chooser.add_argument("--out", required=True)
     chooser.set_defaults(run=select)
     commands.add_parser("slow").set_defaults(run=check_slow)

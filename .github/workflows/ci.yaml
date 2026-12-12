@@ -166,8 +166,9 @@ jobs:
           route=$(cat "$RUNNER_TEMP/route")
           impacted=()
           if [ "$route" = pull_request ] || [ "$route" = group ]; then
-            .github/scripts/ci-targets/impacted.sh "$(cat "$RUNNER_TEMP/ci-targets/base.txt")" "$RUNNER_TEMP/impacted.txt"
-            impacted=(--impacted "$RUNNER_TEMP/impacted.txt")
+            base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
+            .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/impacted.txt"
+            impacted=(--impacted "$RUNNER_TEMP/impacted.txt" --base "$base")
           fi
           .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
       # A re-run of targets uploads the selection again in the same run, where an artifact of

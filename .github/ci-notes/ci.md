@@ -167,7 +167,14 @@ the plain name `ci-ok` on that branch's head.
    is what .github/scripts/ci-targets/impacted.sh wrote: bazel-diff between the base and HEAD,
    each commit hashed in this run (the base in a worktree of its own), or the one pattern `//...`
    where the base holds no MODULE.bazel or names another Bazel version in .bazelversion. On every
-   other route it is `//...`.
+   other route it is `//...`. The one widening rule: on the pull_request and group routes, a
+   change between the base and HEAD to a file a run of ci.yaml executes makes the universe
+   `//...`, and Bazel's test cache decides what then executes. Those files are no test's input,
+   so the graph cannot reach a test from them: ci.yaml, the workflows and local actions it calls,
+   and the scripts their steps run and those scripts run in turn, which
+   `.github/scripts/ci-targets/targets.py#executed_files` derives from their code (comments,
+   docstrings, messages and step names excluded). Any other workflow, action or script reaches
+   only the targets that declare it in `data` or `srcs`.
 2. The classes, from the tags in the BUILD files: `browser`; `x86_64` without `browser`; arm64,
    the rest. Each class is one test job (`.github/scripts/ci-targets/targets.py#JOBS` holds each
    job's class and its number of legs, which must equal the job's literal matrix).
