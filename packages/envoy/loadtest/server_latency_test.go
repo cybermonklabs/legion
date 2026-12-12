@@ -5,6 +5,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -82,8 +83,12 @@ func (r latencyResult) wantFail(t *testing.T, mentions ...string) {
 	}
 }
 
-// reportRows reads the report's table: the line that starts with "| route |" and the rows under it.
-func reportRows(out string) map[string]map[string]string {
+// reportRows reads the report's table of routes: the line that starts with "| route |" and the
+// rows under it.
+func reportRows(out string) map[string]map[string]string { return reportTable(out, "route") }
+
+// reportTable reads the report's table whose first column is first, by its rows' first cells.
+func reportTable(out, first string) map[string]map[string]string {
 	rows := map[string]map[string]string{}
 	var columns []string
 	for _, line := range strings.Split(out, "\n") {
@@ -94,7 +99,7 @@ func reportRows(out string) map[string]map[string]string {
 			continue
 		}
 		cells := strings.Split(strings.TrimSuffix(strings.TrimPrefix(line, "| "), " |"), " | ")
-		if cells[0] == "route" {
+		if cells[0] == first {
 			columns = cells
 			continue
 		}
@@ -471,5 +476,288 @@ func TestTheServerLatencyReducerReadsCapturedRequestLines(t *testing.T) {
 		r.wantCells(t, answersRoute, map[string]string{"scheduled": "0"})
 		r.wantCells(t, twin, map[string]string{"scheduled": "0"})
 		r.wantVerdict(t, questionMapRoute, "pass")
+	})
+}
+
+// pageLogLine is one request line of a scenario step's synthetic log: the client and the opening
+// it belongs to, its method and route, and its text.
+type pageLogLine struct {
+	client string
+	k      int
+	key    routeKey
+	text   string
+}
+
+// scenarioPageLines is the page scenario replayed in a step's window as sum records it: for each
+// client at each of its openings, the 40 request lines of client-00's first opening in the
+// capture-only step (testdata/request-lines-scenario.txt), each moved to that client's User-Agent
+// and address and by its opening's offset from the first, its elapsed_ms set to 20 ms. The limits'
+// own boundaries are TestTheServerLatencyReducerReadsCapturedRequestLines' rows; the captured
+// opening's own times are its cold first load, several routes above 300 ms.
+func scenarioPageLines(t *testing.T, sum pageScenarioSummary) []pageLogLine {
+	t.Helper()
+	var page []requestLine
+	var texts []string
+	for _, line := range strings.Split(readTestdata(t, "request-lines-scenario.txt"), "\n") {
+		if !isRequestLine(line) {
+			continue
+		}
+		r, err := parseRequestLine(line, latencyFields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, texts = append(page, r), append(texts, line)
+	}
+	if len(page) != 40 || sum.Clients[0].Openings[0].K != 0 {
+		t.Fatalf("request-lines-scenario.txt holds %d request lines and the summary's first opening is k=%d; want the 40 of one page and k=0",
+			len(page), sum.Clients[0].Openings[0].K)
+	}
+	first := sum.Clients[0].Openings[0].ScheduledOffsetS
+	var out []pageLogLine
+	for _, c := range sum.Clients {
+		for _, o := range c.Openings {
+			shift := time.Duration((o.ScheduledOffsetS - first) * float64(time.Second))
+			for i, r := range page {
+				text := withFields(texts[i], "time", r.at.Add(shift).UTC().Format(time.RFC3339Nano), "user_agent", c.UserAgent,
+					"caller", c.Login, "elapsed_ms", "20")
+				out = append(out, pageLogLine{client: c.ID, k: o.K, key: r.routeKey, text: text})
+			}
+		}
+	}
+	return out
+}
+
+// TestPageScenarioReducerSeparatesPopulations holds loadgen server-latency --scenario to the
+// capture-only scenario step's own records: its scenario-summary.json
+// (testdata/signin-check-scenario-summary.json: ten clients at three openings) and the request
+// lines of one page load (testdata/request-lines-scenario.txt), the user_agent and route fields as
+// the server wrote them, replayed for each client and opening beside the polls' lines of the cookie
+// log (testdata/signin-check-cookie.log). A scenario request is reported in its own `scenario`
+// row and never in the polls' rows, the bare GET /api/v1/references/questions row that
+// polls-limits.sh's route_verdict reads among them; the polls' lines cannot stand in for the
+// scenario's; each client and opening is accounted for; and fast refusals, an unexpected 304, a
+// sent request with no line, an empty row and a set-aside scenario-summary.json cannot pass.
+func TestPageScenarioReducerSeparatesPopulations(t *testing.T) {
+	var sum pageScenarioSummary
+	if err := readJSONFile(filepath.Join("testdata", "signin-check-scenario-summary.json"), &sum); err != nil {
+		t.Fatal(err)
+	}
+	from := sum.WindowStart.Format(time.RFC3339Nano)
+	page := scenarioPageLines(t, sum)
+	routes := map[routeKey]bool{}
+	for _, l := range page {
+		routes[l.key] = true
+	}
+	const polls = 500
+	var pb strings.Builder
+	at := sum.WindowStart.Add(time.Second)
+	logLines(&pb, &at, fixtureRequestLine(t, "signin-check-cookie.log", "/api/v1/references/questions"), polls, 200, 9)
+	logLines(&pb, &at, fixtureRequestLine(t, "signin-check-cookie.log", "/api/v1/agents/{session_id}/answers"), polls, 200, 4)
+	pollsText := pb.String()
+	mix := map[string]routeSummary{qmapBlocksLine: sentAll(polls, 200), answersEmptyLine: sentAll(polls, 200)}
+	both := []string{questionMapRoute, answersRoute}
+	const scenarioMap = "scenario " + questionMapRoute
+	mapKey := routeKey{method: "GET", route: "/api/v1/references/questions"}
+
+	logOf := func(lines []pageLogLine, extra ...string) string {
+		var b strings.Builder
+		b.WriteString(pollsText)
+		for _, l := range lines {
+			b.WriteString(l.text + "\n")
+		}
+		for _, l := range extra {
+			b.WriteString(l + "\n")
+		}
+		return b.String()
+	}
+	summaryOf := func(t *testing.T, s pageScenarioSummary) string {
+		t.Helper()
+		b, err := json.Marshal(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return writeTemp(t, "scenario-summary.json", string(b))
+	}
+	over := func(t *testing.T, log string, s pageScenarioSummary) latencyResult {
+		t.Helper()
+		return serverLatencyOver(t, log, "--from", from, "--routes", routesFile(t, both...),
+			"--scheduled", summaryFile(t, mix, nil), "--scenario", summaryOf(t, s))
+	}
+	// without is page less the lines drop holds for.
+	without := func(drop func(pageLogLine) bool) []pageLogLine { return slices.DeleteFunc(slices.Clone(page), drop) }
+	// withMapReads is page with the first n scenario map reads' fields set: pairs of name and value.
+	withMapReads := func(n int, pairs ...string) []pageLogLine {
+		out := slices.Clone(page)
+		for i := range out {
+			if n > 0 && out[i].key == mapKey {
+				out[i].text = withFields(out[i].text, pairs...)
+				n--
+			}
+		}
+		return out
+	}
+	clientRows := func(r latencyResult) map[string]map[string]string { return reportTable(r.out, "client") }
+
+	t.Run("the scenario's requests are reported in their own rows and the polls' in theirs", func(t *testing.T) {
+		r := over(t, logOf(page), sum)
+		r.wantPass(t)
+		var bare []string
+		for _, line := range strings.Split(r.out, "\n") {
+			if strings.HasPrefix(line, "| "+questionMapRoute+" |") {
+				bare = append(bare, line)
+			}
+		}
+		if len(bare) != 1 {
+			t.Errorf("%d lines start with the row route_verdict reads, want 1:\n%s", len(bare), r.out)
+		}
+		r.wantCells(t, questionMapRoute, map[string]string{"count": "500", "scheduled": "500", "200s": "500", "verdict": "pass"})
+		r.wantCells(t, scenarioMap, map[string]string{"count": "60", "scheduled": "60", "sent": "60", "answered": "60", "200s": "60",
+			"304s": "0", "verdict": "pass"})
+		var scenarioRows int
+		for label, row := range r.rows {
+			if strings.HasPrefix(label, "scenario ") {
+				scenarioRows++
+				if row["verdict"] != "pass" {
+					t.Errorf("%s: %s", label, row["verdict"])
+				}
+			}
+		}
+		if scenarioRows != len(routes) {
+			t.Errorf("%d scenario rows, want one for each of the page's %d routes:\n%s", scenarioRows, len(routes), r.out)
+		}
+		clients := clientRows(r)
+		for _, c := range sum.Clients {
+			if row := clients[c.ID]; row["openings"] != "k=0: 40, k=1: 40, k=2: 40" || row["count"] != "120" || row["verdict"] != "pass" {
+				t.Errorf("%s's account is %v, want 40 lines in each of its 3 openings and a pass\n%s", c.ID, row, r.out)
+			}
+		}
+		pops := reportTable(r.out, "population")
+		if p, s := pops["polls"], pops["page scenario"]; p["count"] != "1,000" || p["scheduled"] != "1,000" ||
+			s["count"] != "1,200" || s["scheduled"] != "1,200" || s["sent"] != "1,200" || s["failed"] != "0" || s["attribution failures"] != "0" {
+			t.Errorf("the populations are %v and %v, want the polls' 1,000 lines and the scenario's 1,200\n%s", p, s, r.out)
+		}
+	})
+
+	t.Run("the polls' map reads cannot stand in for the scenario's", func(t *testing.T) {
+		r := over(t, logOf(without(func(l pageLogLine) bool { return l.key == mapKey })), sum)
+		r.wantFail(t, scenarioMap+": no request line in the window")
+		r.wantCells(t, scenarioMap, map[string]string{"count": "0", "scheduled": "60", "sent": "60"})
+		r.wantCells(t, questionMapRoute, map[string]string{"count": "500", "verdict": "pass"})
+		r.wantFail(t, "client-00: 6 sent requests have no request line")
+
+		// The scenario's map reads sent without their User-Agent are the polls' to the reducer,
+		// whatever their query was, and the scenario's row has none.
+		r = over(t, logOf(withMapReads(60, "user_agent", "Go-http-client/1.1")), sum)
+		r.wantFail(t, scenarioMap+": no request line in the window")
+		r.wantCells(t, questionMapRoute, map[string]string{"count": "560"})
+	})
+
+	t.Run("each client and each opening is accounted for", func(t *testing.T) {
+		r := over(t, logOf(without(func(l pageLogLine) bool { return l.client == "client-07" })), sum)
+		r.wantFail(t, "client-07: no request line in the window")
+		if v := clientRows(r)["client-07"]["verdict"]; !strings.HasPrefix(v, "FAIL") {
+			t.Errorf("client-07 with no request line: %s", v)
+		}
+
+		r = over(t, logOf(without(func(l pageLogLine) bool { return l.client == "client-03" && l.k == 1 })), sum)
+		r.wantFail(t, "client-03: its opening k=1 has no request line between its time and the next opening's; 40 sent requests have no request line")
+		if row := clientRows(r)["client-03"]; row["openings"] != "k=0: 40, k=1: 0, k=2: 40" {
+			t.Errorf("client-03's openings: %v", row)
+		}
+
+		nine := sum
+		nine.Clients = sum.Clients[:9]
+		r = over(t, logOf(page), nine)
+		r.wantFail(t, "client-09: scenario-summary.json lists no client-09; 120 request lines of its User-Agent that no client of scenario-summary.json accounts for")
+		r.wantCells(t, scenarioMap, map[string]string{"count": "60", "scheduled": "60"})
+
+		short := sum
+		short.Clients = slices.Clone(sum.Clients)
+		short.Clients[5].Openings = short.Clients[5].Openings[:2]
+		r = over(t, logOf(page), short)
+		r.wantFail(t, "client-05: no opening k=2 in scenario-summary.json, which another client records")
+	})
+
+	t.Run("fast refusals that the replay counts answered fail", func(t *testing.T) {
+		r := over(t, logOf(withMapReads(10, "status", "401", "elapsed_ms", "1")), sum)
+		r.wantFail(t)
+		r.wantCells(t, scenarioMap, map[string]string{"count": "60", "4xx": "10", "answered": "60"})
+		r.wantVerdict(t, scenarioMap, "FAIL", "10 refusals (4xx other than 499, or 5xx) that scenario-summary.json counts answered",
+			"50 answered 2xx of 60 scheduled")
+		if v := r.cell(t, scenarioMap, "verdict"); strings.Contains(v, "p95") {
+			t.Errorf("fast refusals fail the p95 bound rather than as refusals: %s", v)
+		}
+
+		r = over(t, logOf(withMapReads(1, "status", "503")), sum)
+		r.wantVerdict(t, scenarioMap, "FAIL", "1 refusal (4xx other than 499, or 5xx)", "1 of 60 answers are 5xx")
+
+		// A read its client closed at the window's end is no refusal: the replay counts it failed.
+		r = over(t, logOf(withMapReads(1, "status", "499")), sum)
+		r.wantVerdict(t, scenarioMap, "FAIL", "59 answered 2xx of 60 scheduled")
+		if v := r.cell(t, scenarioMap, "verdict"); strings.Contains(v, "refusal") {
+			t.Errorf("a 499 is judged a refusal: %s", v)
+		}
+	})
+
+	t.Run("an unexpected 304 fails", func(t *testing.T) {
+		r := over(t, logOf(withMapReads(1, "status", "304")), sum)
+		r.wantCells(t, scenarioMap, map[string]string{"304s": "1"})
+		r.wantVerdict(t, scenarioMap, "FAIL", "1 unexpected 304 (the replay sends no If-None-Match)")
+	})
+
+	t.Run("a sent request with no request line fails", func(t *testing.T) {
+		lines := slices.Clone(page)
+		i := slices.IndexFunc(lines, func(l pageLogLine) bool { return l.key == mapKey })
+		lines = slices.Delete(lines, i, i+1)
+		r := over(t, logOf(lines), sum)
+		r.wantVerdict(t, scenarioMap, "FAIL", "1 sent request has no request line")
+		r.wantFail(t, lines[0].client+": 1 sent request has no request line")
+	})
+
+	t.Run("a route with no request line is an empty row that fails", func(t *testing.T) {
+		const put = "scenario PUT /api/v1/me/issues/{A}/state"
+		r := over(t, logOf(without(func(l pageLogLine) bool { return l.key.method == "PUT" })), sum)
+		r.wantCells(t, put, map[string]string{"count": "0", "scheduled": "30"})
+		r.wantVerdict(t, put, "FAIL", "no request line in the window")
+	})
+
+	t.Run("a scenario request of a route the scenario never sends fails", func(t *testing.T) {
+		stray := withFields(fixtureRequestLine(t, "signin-check-cookie.log", "/api/v1/agents/{session_id}/answers"),
+			"time", sum.WindowStart.Add(40*time.Second).UTC().Format(time.RFC3339Nano), "user_agent", "dispatch-map-scenario/client-00")
+		r := over(t, logOf(page, stray), sum)
+		r.wantVerdict(t, "scenario "+answersRoute, "FAIL", "no route of scenario-summary.json is credited to it")
+		r.wantFail(t, "client-00: 1 request line more than it sent")
+		r.wantCells(t, answersRoute, map[string]string{"count": "500"})
+	})
+
+	t.Run("an empty scenario fails", func(t *testing.T) {
+		r := over(t, logOf(nil), pageScenarioSummary{WindowStart: sum.WindowStart})
+		r.wantFail(t, "scenario-summary.json records no opening of any client", "client-00: scenario-summary.json lists no client-00")
+	})
+
+	t.Run("a scenario-summary.json set aside gives no verdict", func(t *testing.T) {
+		aside := sum
+		aside.SetAside = &pageScenarioSetAside{Why: "the page scenario did not keep its schedule: 1 of its 30 client openings missed their time"}
+		r := over(t, logOf(page), aside)
+		r.wantFail(t, aside.SetAside.Why)
+		for label := range r.rows {
+			r.wantVerdict(t, label, "no verdict: the step is set aside", aside.SetAside.Why)
+		}
+		if strings.Contains(r.out, "| pass |") || strings.Contains(r.out, "verdict: pass") {
+			t.Errorf("a row of a set-aside step takes a verdict:\n%s", r.out)
+		}
+	})
+
+	t.Run("without --scenario the scenario's rows fail and the polls' rows hold no scenario request", func(t *testing.T) {
+		r := serverLatencyOver(t, logOf(page), "--from", from, "--routes", routesFile(t, both...), "--scheduled", summaryFile(t, mix, nil))
+		r.wantVerdict(t, scenarioMap, "FAIL", "no --scenario names the scenario-summary.json")
+		r.wantCells(t, questionMapRoute, map[string]string{"count": "500", "verdict": "pass"})
+	})
+
+	t.Run("a --from other than the summary's window_start is refused", func(t *testing.T) {
+		r := serverLatencyOver(t, logOf(page), "--from", sum.WindowStart.Add(-time.Second).Format(time.RFC3339Nano), "--scenario", summaryOf(t, sum))
+		if r.err == nil || !strings.Contains(r.err.Error(), "window_start") {
+			t.Errorf("a --from that is not the scenario's window_start is taken (%v)", r.err)
+		}
 	})
 }

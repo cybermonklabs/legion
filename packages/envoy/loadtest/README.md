@@ -18,9 +18,10 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `page-scenario-build`, `polls-maps-check`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `page-scenario-build`, `polls-maps-check`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `signin-check`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
 | `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer, whether an answer is an attachment (a stored file's bytes, `isAttachment`), and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `signin.go` | Cookie sign-in: `stack.json`'s `signin`, the sign-in of each name at the stack's `dev-oidc-issuer`, the cookie each request, socket and stream of a signed-in name carries in place of the identity header (`personAuth`), the names `loadgen run` signs in and `signins.json` (Cookie sign-in, below) |
+| `signin_check.go` | `loadgen signin-check`: a scenario step's proof that its people were signed in by cookie before its window, from its `dispatch.log`, `signins.json` and `scenario-summary.json` and the people rows of the stack's Postgres (The identity check, below) |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
@@ -84,7 +85,7 @@ same step before and after its change, and compares the two rows.
 | `cgrouptables.go` | How `tables` and `curves` read a step's `cgroup.json` and `step-failed.json` |
 | `curves.go` | `loadgen curves`: `CURVES.md`, `curves.csv`, `KNEES.md` and `refine.txt` from cluster step directories (the pass rule, the knee rule and the refinement factors) |
 | `stepcheck.go` | `loadgen step-check`: one step directory judged against acceptance A3 of dispatch://INFRA-988, one line per clause, exit 1 on a failed one (The step directory, below) |
-| `server_latency.go` | `loadgen server-latency`: the server's time per route from a step's `dispatch.log` request lines, its verdict per route, and with `--scheduled` each listed route's 200s against the generator's schedule (The polls run, below) |
+| `server_latency.go` | `loadgen server-latency`: the server's time per route from a step's `dispatch.log` request lines, its verdict per route, with `--scheduled` each listed route's 200s against the generator's schedule, and with `--scenario` the page scenario's rows, credited against a scenario step's `scenario-summary.json`, its clients' account and each population's (The polls run, below) |
 | `curvetrend.go` | `TREND.md`: the hour step's least-squares trend of Dispatch's cores, working set and heap |
 | `codepaths.go` | `loadgen codepaths`: `CODEPATHS.md` and `codepaths.json`, Dispatch's CPU and memory by code path beside the outage |
 | `outage-2026-10-26-buckets.csv` | Production's 10-minute buckets of the outage (Dispatch's cores and memory, mean and max), the default of `codepaths -outage-buckets` |
@@ -117,6 +118,8 @@ same step before and after its change, and compares the two rows.
 | `routes-polls.txt` | The polls run's route mix: the question map and the answers poll at ten times production's mean rates (The polls run, below) |
 | `testdata/request-lines-production.txt`, `testdata/request-lines-stack.txt` | Dispatch's request lines as production's log and a stack's `dispatch.log` wrote them, each with the command that captured it on its first lines, which `server_latency_test.go` reads |
 | `testdata/summary-polls.json` | The `requests.routes` and `set_aside` of the polls capture step's `summary.json`, with the command that captured it, which `server_latency_test.go` reads |
+| `testdata/signin-check-cookie.log`, `testdata/signin-check-signins.json`, `testdata/signin-check-scenario-summary.json`, `testdata/signin-check-people.tsv` | The capture-only scenario step's cut: request lines of its `dispatch.log` (with malformed lines and lines that are no request line made from real ones), its `signins.json` and `scenario-summary.json`, and the people rows of its stack's Postgres, each with the command that cut it, which `signin_check_test.go` and `server_latency_test.go` read |
+| `testdata/request-lines-scenario.txt` | One page load of the page scenario as that step's server logged it: `client-00`'s 40 request lines of the first opening, with the command that cut them, which `server_latency_test.go` replays for each client and opening |
 | `testdata/map-page-seed.json` | The question page's graph, which `loadgen seed-polls` seeds and `loadgen page-scenario-build` normalizes against (The question page's scenario, below) |
 | `testdata/page-scenario/` | The paired capture of the question page that `capture-pages.sh` made, its files copied unchanged: `main/trace.json`, `candidate/trace.json`, the `scenario.json` built of them, `manifest.json` and `SHA256SUMS`, which `page_scenario_test.go` reads (The question page's replay, below) |
 | `stack.sh` | The local stack: `setup`, `start`, `seed`, `reset` (and `reset --replay`), `restart-dispatch`, `stop`, `status`, `build-info`, `loadgen`, `replay-seed-patch-check`, `replay-seed`, which seeds the LINUX replay, runs `replay-check-seed` and dumps the database only when it passed, and the replay's `replay-manifest`, `replay-get` and `replay-prepare` |
@@ -921,7 +924,7 @@ the head's, and it holds the run lock for its whole run (One run at a time, abov
 | `routes-polls-judged.txt` | The two polls, the routes a polls step must cover (`--routes`) |
 | `head-cache-stats.txt` | `envoy_dispatch_question_blocks_cache_entries` and `envoy_dispatch_question_blocks_cache_bytes` of the head polls step, read every 30 s from its window's start on Dispatch's own `/metrics`, and the last reading at or before the window's end |
 | `revision-tables-stat.txt` | `pg_stat_user_tables`' `relname`, `n_live_tup`, `n_dead_tup`, `last_autovacuum` and `autovacuum_count` of `question_document_revisions`, `question_owner_revisions`, `question_project_revisions` and `question_version_revisions` in database `dispatch` after `head-writes` |
-| `verdicts.txt` | One line a step, `<step>: <verdict>`, naming its report: `base-polls`, `head-polls`, `base-writes` and `head-writes` (or `control-polls`), and with `--page-scenario` `base-scenario`, `base-scenario-identity`, `head-scenario` and `head-scenario-identity`; besides, `head-cache-stats` and `revision-tables-stat` |
+| `verdicts.txt` | One line a step, `<step>: <verdict>`, naming its report: `base-polls`, `head-polls`, `base-writes` and `head-writes` (or `control-polls`), and with `--page-scenario` `base-scenario`, `base-scenario-identity`, `head-scenario` and `head-scenario-identity`; besides, `head-cache-stats` and `revision-tables-stat`. A scenario step's `<step>` line is `pass` or its report's `verdict:` line, which names each failed row, polls' and scenario's, and each client that fails its account; its `<step>-identity` line is `pass` or `signin-check`'s last line, `loadgen signin-check: FAIL: ...`, which names each failed condition and its first line or address |
 
 This tree's Dispatch serves `/metrics` on its HTTP port (`cmd/dispatch` `dispatchHandler`) and
 reads no `DISPATCH_METRICS_ADDR`, so the stack's metrics port (`LOADTEST_METRICS_PORT`) refuses
@@ -962,21 +965,23 @@ into `loadgen`. `polls_maps_check_test.go` holds each refusal against an `httpte
 
 ```bash
 "$LOADTEST_ROOT/bin/loadgen" server-latency --log <step>/dispatch.log --from <meta.json window_start> \
-  [--to <RFC 3339>] [--routes <file>] [--scheduled <step>/summary.json]
+  [--to <RFC 3339>] [--routes <file>] [--scheduled <step>/summary.json] [--scenario <step>/scenario-summary.json]
 ```
 
 It reads Dispatch's request lines, the one line each served request writes
 (`msg="dispatch: request"`, `internal/dispatch/accesslog`), whose time is in `[--from, --to]`
 (`--to` defaults to the log's end), and reduces them by method and route pattern to a table:
 the count, p50, p95 and p99 of `elapsed_ms` by nearest rank, the max, the count of 1 s or more,
-the 5xx and 503 counts, and the mean of `db_ms`. Each route is judged: p95 at most 300 ms, p99 at
-most 1,000 ms, and 1,000 × 5xx at most the count.
+the 4xx, 499, 5xx and 503 counts, and the means of `db_ms` and `db_wait_ms`. Each route is judged:
+p95 at most 300 ms, p99 at most 1,000 ms, and 1,000 × 5xx at most the count.
 
 - `--routes` lists the routes the run must cover, one `<METHOD> <route pattern>` a line, as the
   request line names them (blank lines and `#` lines skipped). A listed route with no line fails
   the run, and a route it does not list is reported as `not listed` and not judged.
-- A request line that does not parse is counted and named by its line number, and fails the run.
-  A line that is no request line is skipped and counted.
+- A request line that does not parse, or lacks one of the fields the reduction reads (`time`,
+  `method`, `route`, `status`, `elapsed_ms`, `db_ms`, `db_wait_ms` and `user_agent`, which every
+  request line carries), is counted and named by its line number, and fails the run. A line that is
+  no request line is skipped and counted.
 - `--scheduled` reads the step's `summary.json` and needs `--routes`. Each mix line of
   `requests.routes`, keyed `<caller> GET <template>`, is credited to the one listed route whose
   pattern its template's path (before its `?`) matches segment by segment, a `{...}` segment of
@@ -986,9 +991,42 @@ most 1,000 ms, and 1,000 × 5xx at most the count.
   `dropped`, `sent` and `answered` counts and the server's `200s` and `304s`, and the route fails
   where nothing was scheduled for it (no mix line is credited to it, or those credited scheduled no
   arrival), where its 200s are more than 5% below its schedule, where it answered any 304 (the mix
-  sends no `If-None-Match`, so a 304 read no row), or where a sent request has no request line. A
-  step that `summary.json` sets aside takes no verdict: each route's verdict is the set-aside
-  reason.
+  sends no `If-None-Match`, so a 304 read no row), or where a sent request has no request line.
+- The page scenario's requests (The question page's replay, below) are told by their clients'
+  fixed User-Agents, `dispatch-map-scenario/client-00` to `client-09`, never by a path or a query.
+  Each such request line is reported in a row of its own, `scenario <METHOD> <route pattern>`, and
+  in no other row, so the polls' rows, the `GET /api/v1/references/questions` row that
+  `polls-limits.sh`'s `route_verdict` reads among them, count no scenario request. Without
+  `--scenario` a scenario row fails: nothing accounts for its requests.
+- `--scenario` reads a scenario step's `scenario-summary.json`, whose `window_start` must be
+  `--from`. Each of its `routes`, keyed `<METHOD> <path>` with the scenario's `{id}`s, is credited
+  to the one scenario row whose route pattern its path matches, as a mix line is (the scenario's
+  `GET /api/v1/asks/{q1}` and `GET /api/v1/asks/{k0}` both to `scenario GET /api/v1/asks/{id}`); a
+  route that matches no row has a row of its own, with no request line, and one that matches several
+  fails the run and is credited to none. Beside each scenario row the table gives the replay's
+  `scheduled`, `sent` and `answered` counts (it counts no drop by route) and the server's `200s` and
+  `304s`. A scenario row takes the polls' limits, and fails where it has no request line, where no
+  route of the file is credited to it, where it answered a refusal (a 4xx other than 499, or a
+  5xx) that the replay counts answered, where it answered any 304 (the replay sends no
+  `If-None-Match`), where a sent request has no request line or a request line no sent request, or
+  where fewer of its requests answered 2xx than were scheduled. A 499 is a request its client
+  closed, at the window's end, which the replay counts failed rather than answered.
+- With `--scenario` the report then lists each route of the file with the row it is credited to; a
+  table of the scenario's ten clients, each with its record (`scheduled`, `dropped`, `sent`,
+  `answered`, `failed` and its 304s) and its request lines in the window, in all and in each
+  opening's time, from that opening's `scheduled_offset_s` to the next one's; and a table of the
+  step's two populations, the polls' rows that `--routes` lists, counted against the mix of
+  `--scheduled`, and the scenario's rows, counted against the clients' records, each with its
+  counts by status, its percentiles, its means of `db_ms` and `db_wait_ms` and its attribution
+  failures (mix lines no listed route takes; scenario request lines no route or client of the file
+  accounts for, and its routes credited to no row). A client fails where the file does not list it,
+  where it has no request line in the window, where it lacks an opening another client has, where
+  one of its openings has no request line in its time, or where its sent requests and its request
+  lines differ. Every person request of a scenario step was admitted by its session cookie, and
+  the report says so: its polls' rows carry the cookie path's two identity statements, which a
+  header step's do not.
+- A step that `summary.json` or `scenario-summary.json` sets aside takes no verdict: each row's
+  verdict is the set-aside reason.
 - It exits 1 when the run fails or takes no verdict, after it prints the report.
 
 `server_latency_test.go` holds it to two captured logs: `testdata/request-lines-production.txt`
@@ -996,6 +1034,56 @@ most 1,000 ms, and 1,000 × 5xx at most the count.
 with the command that captured it on its first lines and with `host`, `address` and `peer` replaced
 by documentation values; and to `testdata/summary-polls.json`, the schedule of the polls capture
 step (two minutes at 101.58 requests a second, the head's `loadgen` against the base's server).
+`TestPageScenarioReducerSeparatesPopulations` holds `--scenario` to the capture-only scenario
+step's `scenario-summary.json` (`testdata/signin-check-scenario-summary.json`, ten clients at three
+openings) and to one page load as its server logged it (`testdata/request-lines-scenario.txt`),
+replayed for each client and opening beside the polls' lines of `testdata/signin-check-cookie.log`:
+the scenario's requests are reported in their rows alone, and the polls' lines cannot stand in for
+them; each client and opening is accounted for; and fast refusals, an unexpected 304, a sent
+request with no line, an empty row and a set-aside `scenario-summary.json` cannot pass.
+
+### The identity check (`signin-check`)
+
+```bash
+"$LOADTEST_ROOT/bin/loadgen" signin-check --step <step dir> --scenario <scenario-summary.json> [--stack <stack.json>]
+```
+
+`signin-check` is a scenario step's proof that its people were admitted by the session cookie of a
+sign-in made before its window, with a membership confirmed before the window and not refreshed
+in it. `polls-limits.sh` runs it after each scenario step, into `<out>/<step>-identity.txt`, and
+records it in `verdicts.txt` as `<step>-identity`. It reads the step's `meta.json`
+(`window_start`), `dispatch.log` and `signins.json` (an absent `signins.json` reads as an empty
+list: a header step writes none), the `--scenario` file's clients, and, for each address
+`signins.json` lists, its `people` row's `confirmed_at` in the stack's Postgres (`stack.json`'s
+`ports.postgres`, database `dispatch`, which holds the step's rows until the next reset, so it runs
+right after the step). Over the request lines from `window_start` to the log's end, it passes only
+when:
+
+- each request line parses with its `caller_kind`, `caller` and `user_agent`;
+- each `caller_kind=user` line names an address `signins.json` lists;
+- no line answered 401, and no `caller_kind=anonymous` line is on another route than `/healthz`, so
+  no person request or socket went unsigned;
+- each of the scenario's ten User-Agents is one the `--scenario` file lists, and has request lines;
+- no line is on `/auth/start` or `/auth/callback`;
+- and each address `signins.json` lists has a `people` row whose `confirmed_at` is set and earlier
+  than `window_start`, so its membership was confirmed and nothing refreshed it in the window.
+
+It prints what it read, one `FAIL:` line for each condition the step fails, with how many lines or
+addresses break it and the first of them (by line number and what it read of that line, or by
+address), and exits 1 with those conditions on its last line; it prints `verdict: pass` and exits
+0 otherwise. Its negative control is the same run's `base-polls`, a header step: it has no
+`signins.json`, so its first person line fails, naming the header name it carried.
+
+`signin_check_test.go` holds it, with the Postgres read stood in for, to the capture-only scenario
+step (The question page's replay, below): `testdata/signin-check-cookie.log`, a cut of its
+`dispatch.log` holding each `caller_kind`, the ten scenario User-Agents, the 200, 101, 302 and 401
+answers the log holds, and malformed lines and lines that are no request line made from real ones;
+its `signins.json` and `scenario-summary.json`; and the people rows its stack held after it
+(`testdata/signin-check-people.tsv`). Each has the command that cut it on its first lines. The cut
+passes, and each fault fails naming its condition: a person `signins.json` leaves out, a step with
+no `signins.json`, a 401, an anonymous socket or map read, a sign-in in the window, a scenario
+User-Agent with no line, a `confirmed_at` that is null, missing or not before the window, and a line
+that does not parse; so does the header fixture `testdata/request-lines-stack.txt`.
 
 ### The question page's scenario (`page-scenario-build`)
 
@@ -3383,7 +3471,7 @@ Every percentile in the harness is the lower nearest rank: the value at index
 | --- | --- |
 | `summary.json` | The step's results. Every table cell comes from it (The tables, below). `config.marker_nonce` is the run's marker nonce (Event kinds, above). `config.schedule` is the `--schedule`, absent without one. `config.dashboard` is the dashboard stream the build under test served, `live` or `sse` (The dashboard stream, above), and `config.live` their count. `config.server_cpus` and `config.generator_cpus` are `LOADTEST_SERVER_CPUS` and `LOADTEST_GENERATOR_CPUS`, the CPU lists the stack and `loadgen` were pinned to, the generator's as `check_cpu_lists` settled it, `""` when not pinned (Environment, above). `sessions.stream_consumers` is `ENVOY_NOTIFICATIONS`'s own `consumer_count` at the step's `start` and `end`, beside `sessions.registered`; a count `null`, with `start_error` or `end_error`, is a read that failed. `metrics` is the Pools and admission table's source; `box_busy_before` and `box_busy_gate` are `meta.json`'s two readings of the box, side by side (`null` when not read, the gate's for a step run without it); `resources.cpu_throttled_periods` and `resources.cpu_throttled_ms` are how often and how long CFS throttled the pod `loadgen run` runs in over the window, the server's too on the local stack and the runner pod alone on a cluster copy (`null` when `cpu.stat` was not read: Throttling, Environment, above). `pacing` is what the generators sent against their schedule, `set_aside` is there only when that sets the step aside, and `accept` is the API listener's accept backlog and the box's TCP opens (The set-aside rule, above). `recovery` is present only when the schedule has a drop: a segment whose factor is lower than the preceding segment's factor (Load schedule and recovery, above). `stack_exits` is there only when a stack process exited during the step: each entry's `name`, `pid` and `first_seen_gone`. Such a step failed. `events.commits_error` is there only when the run's commit rows could not be read (Delivery latency, above). Such a step failed too, and so did a step whose `sessions.stream_consumers.end` is above twice `sessions.registered` (Run one step, above). `live_reconnects`, `restart` and `comment_mentions` are `null` without `--live-resume`, `--restart-at` and `--mention-frac`. |
 | `TABLES.md` | The tables of this step. `loadgen tables` writes it. |
-| `signins.json` | Of a step on a cookie stack alone (Cookie sign-in, above): every sign-in made for the step, in sign-in order, each `{"name": "person-0", "login": "person-0@loadtest.test", "signed_in_at": "<RFC 3339 with nanoseconds>"}`, the header name, the address it signed in as and when Dispatch issued its session. `polls-check.sh`'s `polls-maps-check` records `person-seed` first, then `loadgen run` adds every name it can send as; each writer adds to the list the file holds, so every entry is before `meta.json`'s `window_start`. A step on a header stack writes none. |
+| `signins.json` | Of a step on a cookie stack alone (Cookie sign-in, above): every sign-in made for the step, in sign-in order, each `{"name": "person-0", "login": "person-0@loadtest.test", "signed_in_at": "<RFC 3339 with nanoseconds>"}`, the header name, the address it signed in as and when Dispatch issued its session. `polls-check.sh`'s `polls-maps-check` records `person-seed` first, then `loadgen run` adds every name it can send as; each writer adds to the list the file holds, so every entry is before `meta.json`'s `window_start`. A step on a header stack writes none. `loadgen signin-check` reads it (The identity check, above). |
 | `scenario-summary.json` | Of a scenario step alone (`--page-scenario`, The question page's replay, above): the page replay's own record, the scenario's sha256, the approved check's version, `meta.json`'s `window_start`, each client's User-Agent, address and openings with what became of their requests, each route's requests, and `set_aside`, `null` unless an opening missed its schedule. The step's `summary.json`, `arrivals.json` and `meta.json` count none of the replay's requests. |
 | `meta.json` | Mode 600 (owner only). The step name and arguments (`args`: the normalized flag list, each flag given to `loadgen run` once as `-name=value` in name order, the URL of each of `-url`, `-listener`, `-nats-mon`, `-pprof` and `-metrics` read whole by Go's `net/url` and written without its userinfo and its `password` parameter, and `-nats` split at commas as nats.go splits it, each server without its own userinfo; the user name goes too, since nats.go takes a user name with no password as the NATS token. `-pg` is written from pgx's own parse of it (`pgconn.ParseConfig`, the parser `pgx.Connect` uses), never from the text given: `postgres://`, each host and port pgx would try, comma-separated (a port the URL leaves out as pgx fills it in, such as 5432), then `/` and the database, such as `postgres://127.0.0.1:15432/dispatch`; never its user, password, `sslpassword` or any other parameter, and `<redacted>` when pgx does not read it as a URL. The two tokens come only from their files (`-token-file`, `-listener-token-file`), and a Postgres URL with a password only from `-pg-file` (The guard, above); each of those flags is recorded as the path it names, which is no credential. No file of the step, and no line that `loadgen run` prints, holds a token, a URL password or a NATS token), `start`, `window_start`, `window_end`, `end`, `nproc`, CPU model, kernel, `box_busy_before` and `box_busy_before_window_s` (5), `box_busy_gate`, `box_busy_gate_readings` and `box_busy_gate_max` (the quiet-box gate's reading the step started on, every reading it took and its bar: A quiet box before each step, Environment, above; `null` for a step run without the gate), `gomaxprocs`, the `GOMAXPROCS` Dispatch runs with, read back from the running process's `/proc/<pid>/environ` (`unset` when its environment holds none; `""` when it could not be read, and then `gomaxprocs_error` says why: no Dispatch pid under `-allow-foreign`, or the read failed), beside `server_cpus` (`LOADTEST_SERVER_CPUS`, `""` unpinned) and `server_cpu_count` (its CPU count, `null` unpinned): with the list set, a step whose `gomaxprocs` is not that count is refused before its window (CPU pinning, Environment, above), `generator_cpus` (the list the generator ran on, as `check_cpu_lists` settled it; `""` unpinned), `cpu_quota` (the CPU quota of the pod `loadgen run` runs in, the server's too on the local stack and the runner's alone on a cluster copy: cgroup v2's `cpu.max` text, `max 100000` for none, else cgroup v1's `cpu.cfs_quota_us` and `cpu.cfs_period_us` as `<quota> <period>`, `-1 100000` for none; `null` when neither can be read) and `quota_cpus` (that quota in whole CPUs, rounded down; `null` without a quota: The pod's CPU quota, Environment, above), the Postgres version (`postgres_version`: empty when it could not be read, and then `postgres_version_error` says why), `build_commit` and `build_dirty` (the Dispatch checkout `stack.sh` built from), `dispatch_commit`, `dispatch_binary_sha256` and `dispatch_build` (the whole of `$LOADTEST_ROOT/bin/envoy-dispatch.json`: the Dispatch binary this step ran, which `--dispatch-commit`/`LOADTEST_DISPATCH_COMMIT` makes another commit than `build_commit`; empty, and `run.log` says so, when that file is absent), the seed meta, the `stack.json` path, `pg_direct` (always `false` under `-allow-foreign`, which takes nothing about the target from `stack.json`), `envoy_rtt` (`--envoy-rtt`; `""` without it, and always under `-allow-foreign`), `allow_foreign`, the pids at the start and `marker_nonce`. `box_busy_before` is the share of the box's CPU time, all CPUs, that was not idle or I/O wait over 5 s just before the step, from two `/proc/stat` reads: `run-step.sh` reads it with `loadgen box-busy` before its reset, after the quiet-box gate's own readings (`-box-busy-gate`, `-box-busy-gate-max`), and passes it as `-box-busy-before`; a `loadgen run` without that flag reads it itself (Requirements, above). `null` when `/proc/stat` gave no ticks. |
 | `run.log` | `loadgen run`'s log: the configuration with the schedule and the marker nonce, the guard, the dashboard choice (the stream count, `live` or `sse`, and the URL), the `meta: quiet-box gate:` line of the gate's readings and bar, a warning when `box_busy_before` is above 10%, the `meta:` line of Dispatch's `GOMAXPROCS` and the server CPU list (and the refusal of a step whose `GOMAXPROCS` is not that list's count), the sampler's metrics endpoint and pids, the NATS subscriptions, the registrations, the stream's consumer count at the step's start and at its end (or why that read failed), the window, the refetch routes under `--live-resume`, the restart's `restart:` lines, failed writes, the first three failed reads of each Postgres probe and of the 5 s sampler's Postgres, pprof, metrics and NATS reads (and each one's total, past three), the first three failed readings of the accept backlog (and their total, past three) or why it is not read at all, a failed read of the commit rows, of the transaction ids or of the Postgres version, the result line, the `pacing:` and `accept:` lines, the `SET ASIDE` line of a set-aside step, and the failure line when a stack process exited, the commit rows were not read or the stream gained more consumers over the step than its sessions allow. An endpoint that a line names is written without its URL password. |
