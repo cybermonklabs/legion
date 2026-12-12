@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Set the project's delivery rank order to priority_first or board_rank_alone. A missing setting reads priority_first. The project update event carries the new value. A missing or invalid rank_order is refused with 400 INVALID_BODY. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise). The project's registered Legion controller writes it without the settings scope, on a broker credential that proves the controller's session, for its own project alone; a controller replaced or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written.",
+    "description": "Set the project's delivery rank order to priority_first or board_rank_alone. A missing setting reads priority_first. The project update event carries the new value. A missing or invalid rank_order is refused with 400 INVALID_BODY; a value of the wrong JSON type is refused with 400 INVALID_JSON. Needs the settings scope, as every write of a setting does (403 OAUTH_SCOPE_REQUIRED otherwise). The project's registered Legion controller writes it without the settings scope, on a broker credential that proves the controller's session, for its own project alone; a controller replaced or cleared before the write commits is refused 403 OAUTH_SCOPE_REQUIRED and nothing is written.",
     "operationId": "putApiV1ProjectsByKeyDeliveryRankOrder",
     "parameters": [
       {

@@ -8,7 +8,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_NEW_ISSUE_LABEL", Default: "the issue carries no label", Required: "no",
 			Description: "Initial label an issue carries that the search bar files from unmatched words. Used only until PUT /api/v1/settings/new-issue stores a deployment setting; a stored value wins across restarts."},
 		{Name: "DISPATCH_NEW_ISSUE_SESSION", Default: "the issue is made and no conversation is started on it", Required: "no",
-			Description: "Initial session for an issue the search bar files from unmatched words. Used only until PUT /api/v1/settings/new-issue stores a deployment setting; a stored value wins across restarts."},
+			Description: "Initial session ID for an issue the search bar files from unmatched words. The search bar routes the new issue to that session and posts the typed words as its first message. Used only until PUT /api/v1/settings/new-issue stores a deployment setting; a stored value wins across restarts."},
 		{Name: "DISPATCH_SPEC_ROOTS", Default: "no document is judged for the form of The Spec", Required: "no",
 			Description: "Issue keys of the roots of The Spec, separated by commas. Dispatch judges the spec and Verification documents under each root, and the root's terms.md. It refuses an approval request or an approval when one of their texts breaks the form of The Spec. `backfill-block-ids` and `backfill-anchor-blocks` read it too: a settlement they run carries an approval only through the same form gate."},
 		{Name: "DISPATCH_PARENT_STATUS_RULE", Default: "`off`", Required: "no",

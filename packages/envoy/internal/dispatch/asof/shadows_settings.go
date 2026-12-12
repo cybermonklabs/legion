@@ -134,9 +134,9 @@ func projectsShadow(cut string) string {
 // or before the cut that has a row now, or whose newest project.created or project.updated at the
 // cut carries the setting. A project with no row, or a row that holds null, reads priority_first
 // (deliveryrank.SettingColumn). The create writes each project's row, holding null
-// (api/projects.go), no route writes a setting into it, and no event records a write of the
-// table, but each project.created and project.updated carries the setting as SettingColumn read
-// it in the transaction that appended the event (api/projects.go, api/owner.go's loadProject).
+// (api/projects.go). The rank-order PUT and DELETE write the setting and append project.updated
+// when the effective setting changes. Each project.created and project.updated carries the setting
+// as SettingColumn read it in the transaction that appended the event (api/owner.go's loadProject).
 //   - project_key: the project's key.
 //   - rank_order: the newest project.created or project.updated at the cut, if it carries the
 //     setting. Older payloads omit it. If the event has no setting, or there is no event at the

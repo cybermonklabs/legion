@@ -207,8 +207,7 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	ctx := context.Background()
 	made := when(t, "2026-11-10T08:00:00Z")
 	w.project("ASOF", "carol", made.Add(-time.Hour))
-	// The create writes the project's row of project_rank_orders, and no route writes a setting into
-	// it, so the row holds one stored in SQL with no event, as a test or a live proof stores it.
+	// Simulate a setting stored in SQL without an event, as a test or a live proof can.
 	w.exec(`insert into project_rank_orders (project_key, rank_order) values ('ASOF', 'board_rank_alone')`)
 
 	blocker := newIssue("ASOF-2", "ASOF", 2, "The blocker", made)
@@ -993,7 +992,7 @@ func TestTheProjectRankOrderAtACut(t *testing.T) {
 	for _, key := range []string{"STORED", "RECORDED", "BLANK", "CARRIED", "UNSET"} {
 		w.project(key, "carol", made)
 	}
-	// No route writes a setting, so it is stored in SQL with no event.
+	// Simulate settings stored in SQL without events, independently of the write routes.
 	w.exec(`insert into project_rank_orders (project_key, rank_order)
 		values ('STORED', 'board_rank_alone'), ('RECORDED', 'board_rank_alone'), ('BLANK', null)`)
 	w.event(projectOwned("RECORDED"), "project.updated", alice, map[string]any{
