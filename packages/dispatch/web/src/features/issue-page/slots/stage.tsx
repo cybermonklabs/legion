@@ -1,6 +1,5 @@
 import {
   type MouseEvent,
-  type FocusEvent as ReactFocusEvent,
   type ReactNode,
   type RefObject,
   Suspense,
@@ -24,6 +23,7 @@ import { takeRoutePress } from "../../../lib/browser-timings";
 import { pageMutedText } from "../../../theme/shell-classes";
 import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
+import { blurForKeptSlot } from "../focused-node";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
 import { pageChrome } from "../page-structure";
@@ -648,13 +648,12 @@ function StageBox({
  * Nothing else under the boundary suspends: Dashboard holds its lazy part in a boundary of its
  * own (`view-dashboard.tsx`).
  *
- * A focus inside the slot as it is kept is blurred in the same commit: `focused.blur()` moves
- * DOM focus to `document.body` synchronously. While kept, `onBlurCapture` stops React's synthetic
- * `onBlur` from reaching the subtree, as unmounting it would, so leaving a view preserves its
- * focused-node facts for Details, including under Threads. Left on the hidden element until the
- * browser moves it, the focus would take the reader's keys meanwhile, and a hold that keeps a
- * focused row on screen as the page grows (`holdOnScreen`, `hold-where-it-stands.ts`) would read
- * the row as still focused and scroll the page to a box that is no longer drawn.
+ * A focus inside the slot as it is kept is blurred in the same commit (`blurForKeptSlot`), moving
+ * DOM focus to `document.body` synchronously. Left on the hidden element until the browser moves
+ * it, the focus would take the reader's keys meanwhile, and a hold that keeps a focused row on
+ * screen as the page grows (`holdOnScreen`, `hold-where-it-stands.ts`) would read the row as still
+ * focused and scroll the page to a box that is no longer drawn. `useReleaseFocus` reads
+ * `isBlurringKeptSlot()` to ignore that blur while native `focusout` listeners still hear it.
  *
  * The hold needs the switch to commit as a discrete or a default update. Inside a transition
  * (`startTransition`, which React Router 6's `v7_startTransition` and React Router 7 wrap every
@@ -673,25 +672,16 @@ function KeptSlot({ children, kept }: { children: ReactNode; kept: boolean }): R
   useLayoutEffect(() => {
     const focused = document.activeElement;
     if (kept && focused instanceof HTMLElement && box.current?.contains(focused) === true) {
-      focused.blur();
+      blurForKeptSlot(focused);
     }
   }, [kept]);
   return (
-    <div
-      className="contents"
-      hidden={kept}
-      onBlurCapture={kept ? stopKeptBlur : undefined}
-      ref={box}
-    >
+    <div className="contents" hidden={kept} ref={box}>
       <Suspense fallback={null}>
         <HeldWhileKept kept={kept}>{children}</HeldWhileKept>
       </Suspense>
     </div>
   );
-}
-
-function stopKeptBlur(event: ReactFocusEvent<HTMLDivElement>): void {
-  event.stopPropagation();
 }
 
 /** Draws `children`, and while `kept` suspends instead, on a promise that never settles, made

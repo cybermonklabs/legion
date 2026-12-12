@@ -23,16 +23,14 @@ import {
 } from "../../../lib/browser-timings";
 import { TIMING_MARK } from "../../../lib/timing-contract";
 import { KEY } from "../../decision-card/decision-fixture";
-import { parseIssuePath } from "../../refs/page-routes";
 import { artifact, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { useFocusedNode, useSetFocusedNode } from "../focused-node";
 import { useReleaseFocus } from "../IssueTree";
 import { presetPath } from "../issue-address";
 import { framesByHand, type HeldFrames, waitInAct } from "../outline-fixtures";
-import { CONTROL_LABELS, PRESET_NAMES } from "../page-words";
+import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "../page-words";
 import { FailedReadLine } from "./failed-read-line";
-import { ProvidersSlot } from "./providers";
-import { SLOT_FILLED, StageSlot, VIEW_SLOTS, type ViewSlotProps, ViewStage } from "./stage";
+import { SLOT_FILLED, VIEW_SLOTS, type ViewSlotProps, type ViewSlots, ViewStage } from "./stage";
 import {
   AppProviders,
   drawAtBrowserEntry,
@@ -42,7 +40,6 @@ import {
   stubViewRowReads,
   ViewRowAndStage,
 } from "./stage-fixtures";
-import { ViewRowSlot } from "./view-row";
 
 /**
  * Where the focus lands when the page opens at a view's address, which the tester found landing
@@ -406,16 +403,13 @@ test("a switch keeps the view it leaves in the page, hidden and drawn no more, u
   }
 });
 
-// Keeping the old tree must release DOM focus without running its blur handler, just as taking
-// it off the page does. The probe stays above KeptSlot, under the page's FocusedNodeProvider, so
-// it sees a blur that clears the facts even while the old tree is suspended. Threads draws no
-// tree to take the focus or set another focused node.
+// Keeping the old tree releases DOM focus, and native focusout listeners still hear the blur.
+// `useReleaseFocus` ignores it while `isBlurringKeptSlot()` is true. The probe stays above
+// KeptSlot, under the page's FocusedNodeProvider, so it sees a blur that clears the facts even
+// while the old tree is suspended. Threads draws no tree to take the focus or set another node.
 test.each(["toggle press", "route follow"] as const)(
   "switching to Threads by %s blurs DOM focus but keeps the focused node, while an active-tree blur clears it",
   async (opening) => {
-    const restoreReads = stubViewRowReads();
-    const frames = framesByHand();
-    const issue = issueDetails();
     const threads = presetPath(KEY, "threads");
     const node = { id: "focused-comment", text: "Focused comment", type: "comment" } as const;
     const focused: { id: string | undefined } = { id: undefined };
@@ -450,72 +444,70 @@ test.each(["toggle press", "route follow"] as const)(
       focused.id = useFocusedNode()?.id;
       return null;
     }
-    const views = { ...VIEW_SLOTS, conversation: FocusedTree, threads: Threads };
-    function Page(): ReactNode {
-      const { pathname, search } = useLocation();
-      const route = parseIssuePath(pathname, search);
-      if (route === undefined) throw new Error(`${pathname} names no route`);
-      return (
-        <ProvidersSlot issue={issue} route={route}>
-          <ViewRowSlot issue={issue} route={route} />
-          <StageSlot issue={issue} route={route} views={views} />
-          <FocusedNodeProbe />
-          <Link to={threads}>Follow Threads</Link>
-        </ProvidersSlot>
-      );
-    }
-    try {
-      const view = render(
-        <MemoryRouter initialEntries={[presetPath(KEY, "conversation")]}>
-          <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-            <Page />
-          </AppProviders>
-        </MemoryRouter>
-      );
-      const row = view.getByRole("treeitem");
-      act(() => row.focus());
-      expect(document.activeElement).toBe(row);
-      expect(focused.id).toBe(node.id);
+    await atViewWithFramesHeld(
+      async ({ frames, view }) => {
+        const row = view.getByRole("treeitem");
+        let nativeBlurs = 0;
+        const onFocusOut = (event: FocusEvent) => {
+          if (event.target === row) nativeBlurs += 1;
+        };
+        document.addEventListener("focusout", onFocusOut);
+        try {
+          act(() => row.focus());
+          expect(document.activeElement).toBe(row);
+          expect(focused.id).toBe(node.id);
+          expect(nativeBlurs).toBe(0);
+          expect(released).toBe(0);
 
-      act(() => row.blur());
-      expect(document.activeElement).toBe(document.body);
-      expect(focused.id).toBeUndefined();
-      expect(released).toBe(1);
-      expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
+          act(() => row.blur());
+          expect(document.activeElement).toBe(document.body);
+          expect(nativeBlurs).toBe(1);
+          expect(focused.id).toBeUndefined();
+          expect(released).toBe(1);
+          expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
 
-      act(() => row.focus());
-      expect(document.activeElement).toBe(row);
-      expect(focused.id).toBe(node.id);
-      const control =
-        opening === "toggle press"
-          ? view.getByRole("button", { name: PRESET_NAMES.threads, pressed: false })
-          : view.getByRole("link", { name: "Follow Threads" });
-      act(() => control.click());
-      expect(view.getByRole("status", { name: PRESET_NAMES.threads })).toHaveAttribute(
-        "aria-busy",
-        "true"
-      );
-      expect(row.isConnected).toBe(true);
-      expect(row.closest("[hidden]")).not.toBeNull();
-      expect(document.activeElement).toBe(document.body);
-      expect(focused.id).toBe(node.id);
-      expect(released).toBe(1);
+          act(() => row.focus());
+          expect(document.activeElement).toBe(row);
+          expect(focused.id).toBe(node.id);
+          const control =
+            opening === "toggle press"
+              ? view.getByRole("button", { name: PRESET_NAMES.threads, pressed: false })
+              : view.getByRole("link", { name: "Follow Threads" });
+          act(() => control.click());
+          expect(view.getByRole("status", { name: PRESET_NAMES.threads })).toHaveAttribute(
+            "aria-busy",
+            "true"
+          );
+          expect(row.isConnected).toBe(true);
+          expect(row.closest("[hidden]")).not.toBeNull();
+          expect(document.activeElement).toBe(document.body);
+          expect(nativeBlurs).toBe(2);
+          expect(focused.id).toBe(node.id);
+          expect(released).toBe(1);
 
-      await waitInAct(0, frames.runNow);
-      expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
-      expect(view.queryByText("Threads mounted")).not.toBeNull();
-      expect(row.isConnected).toBe(false);
-      expect(document.activeElement).toBe(document.body);
-      expect(focused.id).toBe(node.id);
-      expect(released).toBe(1);
-    } finally {
-      try {
-        cleanup();
-      } finally {
-        frames.restore();
-        restoreReads();
+          await waitInAct(0, frames.runNow);
+          expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
+          expect(view.queryByText("Threads mounted")).not.toBeNull();
+          expect(row.isConnected).toBe(false);
+          expect(document.activeElement).toBe(document.body);
+          expect(nativeBlurs).toBe(2);
+          expect(focused.id).toBe(node.id);
+          expect(released).toBe(1);
+        } finally {
+          document.removeEventListener("focusout", onFocusOut);
+        }
+      },
+      {
+        children: (
+          <>
+            <FocusedNodeProbe />
+            <Link to={threads}>Follow Threads</Link>
+          </>
+        ),
+        preset: "conversation",
+        views: { ...VIEW_SLOTS, conversation: FocusedTree, threads: Threads },
       }
-    }
+    );
   }
 );
 
@@ -613,18 +605,28 @@ test("a switch's destination mounts with its stage's effects in the task that mo
   }
 });
 
-/** Draws the page's view row and stage at Spec's address (`ViewRowAndStage`) at 1440 px, where
- *  the row draws its seven toggles, over reads that answer nothing, with the frames held by hand
- *  (`framesByHand`); `body` runs against them, and each is taken away after it. The page's root
- *  logs the address of each of its draws to `located`, and each view the address of its mount and
- *  of each address it draws after it to `mounted` (`raceViews`). */
-async function atSpecWithFramesHeld(
+/** Draws the page's view row and stage at `preset`'s address, Spec by default (`ViewRowAndStage`),
+ *  at 1440 px, where the row draws its seven toggles, over reads that answer nothing, with the
+ *  frames held by hand (`framesByHand`); `body` runs against them, and each is taken away after
+ *  it. The page's root logs the address of each draw to `located`. Unless `views` is supplied,
+ *  each view logs the address of its mount and each address it draws after it to `mounted`
+ *  (`raceViews`). The page draws `children` after the stage, under the same providers. */
+async function atViewWithFramesHeld(
   body: (page: {
     readonly frames: HeldFrames;
     readonly located: string[];
     readonly mounted: string[];
     readonly view: RenderResult;
-  }) => Promise<void>
+  }) => Promise<void>,
+  {
+    children,
+    preset = "spec",
+    views,
+  }: {
+    readonly children?: ReactNode;
+    readonly preset?: Preset;
+    readonly views?: ViewSlots;
+  } = {}
 ): Promise<void> {
   const restoreReads = stubViewRowReads();
   try {
@@ -633,9 +635,15 @@ async function atSpecWithFramesHeld(
       const located: string[] = [];
       const mounted: string[] = [];
       const view = render(
-        <MemoryRouter initialEntries={[presetPath(KEY, "spec")]}>
+        <MemoryRouter initialEntries={[presetPath(KEY, preset)]}>
           <AppProviders client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-            <ViewRowAndStage issue={issueDetails()} located={located} views={raceViews(mounted)} />
+            <ViewRowAndStage
+              issue={issueDetails()}
+              located={located}
+              views={views ?? raceViews(mounted)}
+            >
+              {children}
+            </ViewRowAndStage>
           </AppProviders>
         </MemoryRouter>
       );
@@ -667,7 +675,7 @@ async function atSpecWithFramesHeld(
 // the move made after the mount's commit, Plan first mounts at Spec's address, and the case fails
 // at its mounts.
 test("a press of a view control draws its control on and its loading line in its own commit, and moves to the view's address in the task that mounts the view", async () => {
-  await atSpecWithFramesHeld(async ({ frames, located, mounted, view }) => {
+  await atViewWithFramesHeld(async ({ frames, located, mounted, view }) => {
     expect(view.getByRole("treeitem")).toHaveTextContent(presetPath(KEY, "spec"));
     const toggle = view.getByRole("button", { name: PRESET_NAMES.plan, pressed: false });
     const drawnBefore = located.length;
@@ -703,7 +711,7 @@ test("a press of a view control draws its control on and its loading line in its
 // to Plan's, Plan still mounts in its own task, and the focus stays on the page, where Plan's stage
 // takes none of it.
 test("a reader's act between a view control's press and its view's mount moves to the view's address and keeps the reader's place", async () => {
-  await atSpecWithFramesHeld(async ({ frames, located, view }) => {
+  await atViewWithFramesHeld(async ({ frames, located, view }) => {
     act(() => view.getByRole("button", { name: PRESET_NAMES.plan, pressed: false }).click());
     act(() => {
       document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));

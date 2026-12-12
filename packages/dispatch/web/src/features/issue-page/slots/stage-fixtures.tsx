@@ -83,12 +83,14 @@ export function AddressedStage({ filled, held, issue, views }: StageProps): Reac
  *  providers, as the page's root draws them (`IssueOutlinePage.tsx`), with the route read from the
  *  address at each draw. Like the shell and every other reader of the address, the root draws
  *  again whenever the address changes. It logs each draw's address to `located` when supplied.
- *  The stage draws `views`. */
+ *  The stage draws `views`, followed by `children` under the same page providers. */
 export function ViewRowAndStage({
+  children,
   issue,
   located,
   views,
 }: {
+  readonly children?: ReactNode;
   readonly issue: IssueDetails;
   readonly located?: string[];
   readonly views?: ViewSlots;
@@ -101,6 +103,7 @@ export function ViewRowAndStage({
     <ProvidersSlot issue={issue} route={route}>
       <ViewRowSlot issue={issue} route={route} />
       <StageSlot issue={issue} route={route} views={views} />
+      {children}
     </ProvidersSlot>
   );
 }

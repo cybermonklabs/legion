@@ -23,7 +23,7 @@ import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
-import { type FocusedNode, useSetFocusedNode } from "./focused-node";
+import { type FocusedNode, isBlurringKeptSlot, useSetFocusedNode } from "./focused-node";
 import {
   bringOnScreen,
   FOOT_BOX,
@@ -1723,6 +1723,7 @@ export function useReleaseFocus({
   }, [editing, letGo]);
   return useCallback(
     (event: { currentTarget: HTMLElement; relatedTarget: EventTarget | null }) => {
+      if (isBlurringKeptSlot()) return;
       if (editing) {
         leftEditing.current = event.currentTarget;
         return;
