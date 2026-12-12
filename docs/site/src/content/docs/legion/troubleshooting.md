@@ -1852,6 +1852,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
 - **`supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing`** means the current process is waiting for the older connection to close.
   The held deadline spends no launch failure and starts no further generation.
 
+- **`supervise: the older generation's connection that held this launch's worker stream has closed; its registration deadline runs from that close, charging nothing`** means the lock-out ended shortly before the launch's deadline.
+  The launch gets a whole registration window from the older connection's close; if it still has not registered by then, its deadline charges it as usual.
+
 - **`worker-stream: could not set keepalive on an accepted connection`** or **`worker-stream: could not set TCP_USER_TIMEOUT on an accepted connection`** means the kernel refused a TCP setting.
   Inspect the line's `error`: keepalive is 15 seconds idle, 15 seconds between probes and nine probes; Linux's user timeout is two minutes.
   Together they bound a connection whose far end acknowledges nothing, even with a stop frame waiting unacknowledged.

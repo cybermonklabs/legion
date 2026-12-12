@@ -10395,7 +10395,8 @@ At the newer generation's first hello, the daemon tells the older connection to 
 The shim ends its wrapped process within its five-second stop grace; the newer process binds on its next hello.
 The older connection's close is fenced by its generation, so it does not probe or close the claim's current process.
 While the newer process waits, its registration deadline is held without spending a launch failure or starting another generation.
-The daemon asks the older connection for its state and closes it if it sends nothing for two minutes after its stop frame.
+Once the older connection closes, the newer launch gets a whole registration window from that close.
+The daemon asks the older connection for its state, again at each RPC timeout until it answers, and closes it if it sends nothing for two minutes after its stop frame.
 TCP keepalive and Linux's two-minute `TCP_USER_TIMEOUT` also end a connection whose far end acknowledges nothing.
 An older connection that sends any line in that two-minute window is kept, and after five minutes the daemon writes one `LEGION FLEET ALERT` with `case=newer_process_refused`, the claim and both generations.
 A person must end that older process on its node.

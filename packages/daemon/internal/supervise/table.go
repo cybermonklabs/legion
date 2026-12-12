@@ -3525,11 +3525,22 @@ func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
 	if m.held != nil && m.held.By.Holds() {
 		return m.suspendHeld(ctx)
 	}
-	if m.deps.LockedOut != nil && m.deps.LockedOut(m.claim.Token) {
-		m.log.Info("supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing",
-			"generation", m.claim.Generation)
-		m.armRegistration()
-		return nil
+	if m.deps.LockedOut != nil {
+		locked, endedAgo, ended := m.deps.LockedOut(m.claim.Token, m.claim.Generation)
+		if locked {
+			m.log.Info("supervise: the worker stream refuses this launch while an older generation's connection is bound; its registration deadline is held, charging nothing",
+				"generation", m.claim.Generation)
+			m.armRegistration()
+			return nil
+		}
+		// The time inside the lock-out is not the launch's: it gets its whole window from the
+		// older connection's close, however briefly the lock-out held and whenever it ended.
+		if rest := m.registrationWindow() - endedAgo; ended && rest > 0 {
+			m.log.Info("supervise: the older generation's connection that held this launch's worker stream has closed; its registration deadline runs from that close, charging nothing",
+				"generation", m.claim.Generation, "after", rest)
+			m.arm(TimerRegistration, rest, "")
+			return nil
+		}
 	}
 	never := "never registered"
 	if m.claim.State == StateRegistered {

@@ -20,6 +20,8 @@ type LockOut struct {
 	Newer uint64
 	Older uint64
 	Since time.Time
+	// Ended is when the claim's last lock-out, of generation Newer, ended; zero while one holds.
+	Ended time.Time
 }
 
 type Clock interface {
@@ -42,15 +44,24 @@ type lockOut struct {
 	timer, silence Timer
 }
 
-// The supervisor holds the newer launch's registration deadline while an older process blocks it.
+type lockOutEnd struct {
+	newer uint64
+	at    time.Time
+}
+
+// The supervisor holds the newer launch's registration deadline while an older process blocks it,
+// and runs it from the lock-out's end after; one read under one lock cannot miss that end. With
+// no lock-out it answers false, and the last one's end, if any.
 func (l *Listener) LockedOut(token claim.Token) (LockOut, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	o, ok := l.lockOuts[token]
-	if !ok {
-		return LockOut{}, false
+	if o, ok := l.lockOuts[token]; ok {
+		return LockOut{Claim: token, Newer: o.newer, Older: o.older, Since: o.since}, true
 	}
-	return LockOut{Claim: token, Newer: o.newer, Older: o.older, Since: o.since}, true
+	if end, ok := l.lockOutEnds[token]; ok {
+		return LockOut{Claim: token, Newer: end.newer, Ended: end.at}, false
+	}
+	return LockOut{}, false
 }
 
 // Registration holds l.mu; writes use a separate goroutine so a peer that no longer reads
@@ -95,7 +106,7 @@ func (l *Listener) stopOlder(token claim.Token, o *lockOut, bound *Conn) {
 		l.log.Info("worker-stream: told an older generation's connection to stop",
 			"claim", token, "generation", newer, "boundGeneration", bound.generation)
 		if l.watchSilence(token, o, bound, mark) {
-			l.askState(bound, mark)
+			l.askState(bound)
 		}
 	}()
 }
@@ -110,10 +121,11 @@ func (l *Listener) watchSilence(token claim.Token, o *lockOut, bound *Conn, mark
 	return true
 }
 
-func (l *Listener) askState(bound *Conn, mark uint64) {
+// Only an answer or the connection's end stops the questions: any other line proves a process,
+// but answers nothing.
+func (l *Listener) askState(bound *Conn) {
 	for {
-		_, err := bound.GetState(context.Background())
-		if !errors.Is(err, runtime.ErrNoAnswer) || bound.heard.Load() != mark {
+		if _, err := bound.GetState(context.Background()); !errors.Is(err, runtime.ErrNoAnswer) {
 			return
 		}
 	}
@@ -158,6 +170,7 @@ func (l *Listener) endLockOut(token claim.Token) {
 		return
 	}
 	delete(l.lockOuts, token)
+	l.lockOutEnds[token] = lockOutEnd{newer: o.newer, at: l.clock.Now()}
 	if o.timer != nil {
 		o.timer.Stop()
 	}

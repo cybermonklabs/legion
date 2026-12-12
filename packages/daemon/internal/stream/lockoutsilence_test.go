@@ -78,6 +78,20 @@ func TestAnOlderConnectionThatNeverAnswersIsAskedAgainAndEnded(t *testing.T) {
 	requireOlderClose(t, h)
 }
 
+func TestAStateRequestLeftUnansweredAfterAnAnsweredLineIsAskedAgain(t *testing.T) {
+	h := startListener(t, harnessOptions{rpcTimeout: 100 * time.Millisecond, resolver: generations(map[string]uint64{testToken: 3, newerToken: 4})})
+	older := h.connect(testToken)
+	refuseNewer(t, h, newerToken)
+	older.expect(shimwire.TypeShutdown)
+	negotiation := older.expect(shimwire.TypeNegotiateProtocol).(shimwire.NegotiateProtocol)
+	older.send(shimwire.Response{ID: negotiation.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
+	first := older.expect(shimwire.TypeGetState).(shimwire.GetState)
+	again := older.expect(shimwire.TypeGetState).(shimwire.GetState)
+	if first.ID == again.ID {
+		t.Fatalf("retry reused request id %q", first.ID)
+	}
+}
+
 func TestAnOlderConnectionThatAnswersLateIsNotEnded(t *testing.T) {
 	clock := newLockOutClock()
 	alertLog := &logRecorder{}

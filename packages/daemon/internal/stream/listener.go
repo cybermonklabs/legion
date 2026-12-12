@@ -127,6 +127,7 @@ type Listener struct {
 	// registrations numbers the connections in the order they were registered (Conn.Sequence).
 	registrations uint64
 	lockOuts      map[claim.Token]*lockOut
+	lockOutEnds   map[claim.Token]lockOutEnd
 	clock         Clock
 	alerts        *fleetalert.Writer
 
@@ -181,6 +182,7 @@ func Listen(ctx context.Context, addr string, resolve HelloResolver, opts Option
 		launcherWait:      launcherWait,
 		started:           time.Now(),
 		lockOuts:          map[claim.Token]*lockOut{},
+		lockOutEnds:       map[claim.Token]lockOutEnd{},
 		clock:             clock,
 		alerts:            opts.Alerts,
 	}

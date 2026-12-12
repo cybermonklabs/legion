@@ -2954,9 +2954,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Clock:                     p.clock,
 		Log:                       log,
 		ClaimWriteRefused:         p.claimWriteRefused,
-		LockedOut: func(token claim.Token) bool {
-			_, locked := listener.LockedOut(token)
-			return locked
+		LockedOut: func(token claim.Token, generation uint64) (bool, time.Duration, bool) {
+			out, locked := listener.LockedOut(token)
+			if locked || out.Newer != generation {
+				return locked, 0, false
+			}
+			// The listener runs on the wall clock, so the end's age is read on it too.
+			return false, time.Since(out.Ended), true
 		},
 		// A timer that fires and a prompt's send each apply their decision on a goroutine of
 		// their own, beside the machine's feeding goroutine, so each takes a hold mark of its own.

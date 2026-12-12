@@ -54,7 +54,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
   What the agent in a process does is the worker stream's to report.
 
 - A worker stream belongs to one launch generation.
-  `internal/stream` tells a bound older generation to stop when the current process says hello, and `internal/supervise` fences the older connection's close and holds the current launch's registration deadline while it waits.
+  `internal/stream` tells a bound older generation to stop when the current process says hello, and `internal/supervise` fences the older connection's close, holds the current launch's registration deadline while it waits, and runs that deadline from the lock-out's end.
   The daemon passes its shared `internal/fleetalert` writer to the stream so a lock-out that needs a person writes one durable alert per claim.
   `internal/store` archives replaced boot-token hashes with their generations; `internal/api` resolves them so a stale shim is told to stop even after a daemon restart.
 

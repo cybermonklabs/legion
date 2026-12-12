@@ -73,6 +73,10 @@ func TestANewerGenerationStopsTheOlderAndBindsOnItsClose(t *testing.T) {
 	}
 	older.conn.Close()
 	requireOlderClose(t, h)
+	// The supervisor runs the newer launch's registration deadline from this end.
+	if out, _ := h.listener.LockedOut(testClaim); out != (LockOut{Claim: testClaim, Newer: 4, Ended: clock.Now()}) {
+		t.Fatalf("LockedOut = %#v after the older connection closed, want the lock-out of generation 4 ended at %s", out, clock.Now())
+	}
 	older.awaitHangUp()
 	for {
 		select {
