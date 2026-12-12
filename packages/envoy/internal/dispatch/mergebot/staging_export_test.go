@@ -93,3 +93,41 @@ func TestMergeBotStagingMissingGatesCannotBecomeAnUnrelatedFailureLanding(t *tes
 		}
 	}
 }
+
+type stagingRequestTestTokens struct{}
+
+func (stagingRequestTestTokens) ContentsWriteToken(context.Context, string) (string, error) {
+	return "contents-write", nil
+}
+
+func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		members []Member
+		ok      bool
+		below   []string
+	}{
+		{"root", []Member{{Number: 1, Head: "one"}}, true, []string{""}},
+		{"whole_chain", []Member{{Number: 1, Head: "one"}, {Number: 2, Head: "two", Lower: 1}}, true, []string{"", "one"}},
+		{"missing_lower", []Member{{Number: 2, Head: "two", Lower: 1}}, false, nil},
+		{"missing_lower_head", []Member{{Number: 1}, {Number: 2, Head: "two", Lower: 1}}, false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := Bot{Tokens: stagingRequestTestTokens{}}
+			request, ok := b.stagingRequest(t.Context(), Staging{Repo: "acme/widgets", BaseSHA: "base", Members: tc.members})
+			if ok != tc.ok {
+				t.Fatalf("staging request accepted=%t, want %t: %+v", ok, tc.ok, request)
+			}
+			if ok {
+				below := make([]string, len(request.Members))
+				for i, member := range request.Members {
+					below[i] = member.Below
+				}
+				if !reflect.DeepEqual(below, tc.below) {
+					t.Fatalf("lower heads=%v, want %v", below, tc.below)
+				}
+			}
+		})
+	}
+}
