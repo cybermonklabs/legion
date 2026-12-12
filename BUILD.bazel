@@ -522,6 +522,25 @@ filegroup(
     ],
 )
 
+# Browser shards read these setup declarations as well as their package data. These pins
+# describe the runtime; they do not stand in for separately supplied executable/build bytes.
+# keep
+filegroup(
+    name = "dispatch_browser_runtime_inputs",
+    srcs = [
+        ".github/ci-images.yaml",
+        ".github/ci-tools.yaml",
+        ".github/docker/browser.Dockerfile",
+        ".github/workflows/dispatch-browser.yaml",
+        "//.github/actions/bazel-test:all_files",
+        "//.github/actions/setup-bazel:all_files",
+        "//.github/actions/setup-bun:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//.github/scripts:dispatch-browser-shard-by-name.sh",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 # The other built image's complete context, hashed by ci_images.recipe_sha256.
 # keep
 filegroup(
@@ -703,8 +722,14 @@ filegroup(
         "//.github/scripts:all_files",
         "//bazel:all_files",
         "//bazel/bun:all_files",
+        "//bazel/deb:all_files",
         "//bazel/go:all_files",
+        "//bazel/nats:all_files",
+        "//bazel/patches:all_files",
+        "//bazel/postgres:all_files",
+        "//bazel/seaweedfs:all_files",
         "//bazel/sh:all_files",
+        "//bazel/tools:all_files",
         "//docs/site:all_files",
         "//packages/cipher-client:all_files",
         "//packages/claude-envoy:all_files",
@@ -1224,6 +1249,7 @@ filegroup(
         "//packages/envoy/testnatsinprocess:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
+        "//packages/envoy/testservicetiming:all_files",
         "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlstimeout:all_files",
         "//packages/envoy/tlstimeout/tlstimeouttest:all_files",
@@ -1256,10 +1282,13 @@ filegroup(
         "//tools/bazelci/cmd/bazel-shards:all_files",
         "//tools/bazelci/cmd/bazel-sweep:all_files",
         "//tools/bazelci/cmd/ci-test-results:all_files",
+        "//tools/bazelci/cmd/runtime-inputs:all_files",
         "//tools/bazelci/configurations:all_files",
         "//tools/bazelci/execlog:all_files",
         "//tools/bazelci/github:all_files",
+        "//tools/bazelci/inputidentity:all_files",
         "//tools/bazelci/internal/shell:all_files",
+        "//tools/bazelci/runtimeinputs:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
@@ -1298,6 +1327,7 @@ filegroup(
         "//tools/quality/internal/testgit:all_files",
         "//tools/quality/internal/textout:all_files",
         "//tools/quality/internal/tools:all_files",
+        "//tools/testservices/seaweedready:all_files",
     ],
     visibility = ["//visibility:public"],
 )

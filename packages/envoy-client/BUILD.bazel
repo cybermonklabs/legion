@@ -45,11 +45,10 @@ _LONG = [
 ]
 
 # Job envoy-client (unit envoy-client/envoy-client): the test script's first run (`bun run
-# test:main`), with LEGION_E2E on, which turns on the suites that run the NATS image under the
-# runner's Docker (test/nats-server.ts): they talk to the runner's Docker daemon, so the target
-# runs outside the sandbox, as every target that uses Docker does. Its TMPDIR must be empty when
-# it ends (tmpdir_left_empty). The session-stall job's suites skip here: the two stack variables
-# are unset. test/route-answers.ts, which most suites import, reads
+# test:main`), with LEGION_E2E on, which turns on the suites that run their own declared native
+# natsd (test/nats-server.ts). Its TMPDIR must be empty when it ends (tmpdir_left_empty).
+# The session-stall job's suites skip here: the two stack variables are unset.
+# test/route-answers.ts, which most suites import, reads
 # packages/contracts/schemas/dispatch-openapi.json, which the install's postinstall assembles from
 # the committed entries, so the copy assembles it first (GEN_API).
 bun_test(
@@ -60,8 +59,16 @@ bun_test(
         exclude = _LONG,
     ),
     before = _SAME_TEST_SCRIPT + GEN_API + "\n",
-    data = _TEST_DATA + _LONG,
-    env = {"LEGION_E2E": "1"},
+    data = _TEST_DATA + _LONG + [
+        "//packages/envoy/internal/testnats/cmd/natsd",
+        "//scripts/e2e/lib:process-tree.sh",
+    ],
+    env = {
+        "LEGION_E2E": "1",
+        "LEGION_TEST_NATSD": "$(rlocationpath //packages/envoy/internal/testnats/cmd/natsd)",
+        "LEGION_TEST_NATS_OWNER": "//packages/envoy-client:bun_test",
+        "LEGION_TEST_PROCESS_TREE": "$(rlocationpath //scripts/e2e/lib:process-tree.sh)",
+    },
     script = "test:main",
     tags = [
         "no-sandbox",
@@ -357,16 +364,4 @@ filegroup(
         ":all_files",
     ],
     visibility = ["//visibility:public"],
-)
-
-# A file .github/scripts/check-ci-images.sh reads an image reference out of, for the step targets
-# of //.github/ci/jobs.
-# keep
-exports_files(
-    [
-        "test/nats-server.ts",
-    ],
-    visibility = [
-        "//.github/ci/jobs:__pkg__",
-    ],
 )

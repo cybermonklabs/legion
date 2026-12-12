@@ -22,6 +22,15 @@ description: >-
   Forks and merge groups restore only. Bazel still runs on every invocation and decides which
   builds and sandboxed test results have matching inputs; external tests always execute.
 
+  In cache-enabled build/test jobs, it also exports versioned input identities:
+  LEGION_RUNNER_TOOLS hashes the actual
+  runner executables, their loader-resolved libraries, Git helpers and templates,
+  compiler/linker support and system headers, OMP payloads, Python modules and libpq,
+  and Docker daemon settings;
+  LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS start empty.
+  The configured bazel-test action does not forward service identities.
+  Connection addresses never identify a service, and these keys grant no cache eligibility.
+
   In a job that builds or tests (neither `restore-cache` nor `restore-disk-cache` is 'false'), it
   reads and writes the remote cache in S3 when its three cache inputs (`cache-bucket`,
   `cache-region` and `cache-role`) are set and the run is not from a fork: it signs in with the
@@ -74,6 +83,22 @@ inputs:
       for Bazel no-sandbox tests that invoke the host go command.
     required: false
     default: "false"
+  export-checkout-state:
+    description: >-
+      'true' to export LEGION_CHECKOUT_STATE before Bazel for targets that explicitly inherit
+      it and declare the checkout_state tool. The tool refuses a missing or stale identity.
+      Production runs only in cache-enabled build/test jobs; setting either restore flag to
+      'false' for a query-only or installation-check job skips it and produces no identity.
+    required: false
+    default: "false"
+  require-tools:
+    description: >-
+      Space-separated runner input names that must be available in cache-enabled build/test
+      jobs. Unavailable optional inputs are recorded as absent when not required.
+      Query-only and installation-check jobs with either restore flag 'false' skip production
+      and required-input validation.
+    required: false
+    default: ""
   restore-cache:
     description: >-
       'false' to skip restoring the Actions caches (for jobs that only verify the installed
@@ -299,6 +324,38 @@ runs:
         chmod +x "$binary"
         bash "$GITHUB_ACTION_PATH/remote-cache.sh" start "$binary" "$(ci_tools_field "$bazel_remote_row" version)"
         echo "use=true" >> "$GITHUB_OUTPUT"
+
+    # Cache-enabled build/test jobs build the Go writer once with Bazel's pinned SDK, then
+    # validate required tools and optionally produce checkout state.
+    # Either restore flag 'false' preserves the query-only/install-check skip: no identities
+    # or required-input validation are produced there, even when those inputs are set.
+    # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
+    - name: Record runner and service input identities
+      if: inputs.restore-cache != 'false' && inputs.restore-disk-cache != 'false'
+      shell: bash
+      env:
+        EXPORT_CHECKOUT_STATE: ${{ inputs.export-checkout-state }}
+        REQUIRE_TOOLS: ${{ inputs.require-tools }}
+      run: |
+        set -euo pipefail
+        # As in bazel-test: Bazel writes its client's environment into its build events.
+        unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
+        started=$(date +%s%N)
+        bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
+        binary=$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)
+        execution_root=$(bazel info --config=ci execution_root)
+        mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
+        cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+        runner_args=(runner)
+        read -r -a required_tools <<< "$REQUIRE_TOOLS"
+        for tool in "${required_tools[@]}"; do
+          runner_args+=(--require "$tool")
+        done
+        "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" "${runner_args[@]}" >> "$GITHUB_ENV"
+        if [ "$EXPORT_CHECKOUT_STATE" = true ]; then
+          "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" checkout --root "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
+        fi
+        echo "setup-bazel: runtime-inputs built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
 
     - name: Report whether the job actually uses the remote cache
       if: always()

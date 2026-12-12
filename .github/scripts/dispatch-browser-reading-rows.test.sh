@@ -134,6 +134,8 @@ leg() {
   mkdir -p "$1/temp/selected-blobs/blob-report" "$1/temp/selected-blobs/rows"
   printf '%s\n' "$2" > "$1/temp/selected-blobs/blob-report/report-$2.zip"
   printf '%s\n' "$3" > "$1/temp/selected-blobs/rows/$2.txt"
+  printf '%s\n' 'fixture row' > "$1/temp/selected-blobs/rows/$2.selection.jsonl"
+  printf '%s\n' 'fixture row' > "$1/temp/selected-blobs/rows/$2.ran.jsonl"
 }
 
 downloaded() {
@@ -364,6 +366,16 @@ check "the notice counts the three legs read" \
 # so without this check a reading moved before the missing-blob branch passed every check).
 check "and reads no row list, since a leg's blob is missing" "$(is "$(bun_calls "$root")" "")"
 
+echo "case: a restored leg report contains an empty blob"
+root=$(fixture empty-restored-blob)
+for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
+: > "$root/temp/selected-blobs/blob-report/report-shard-4.zip"
+merged "$root" 120 0 0 0
+run_rows "$root" success success
+check "fails the step" "$(is "$status" 1)"
+check "names the empty leg report" \
+  "$(contains "$(error_line)" "no blob report arrived from: shard-4;")"
+
 echo "case: the download and the selection succeeded and no leg uploaded a blob"
 # The download succeeds with no artifact, the selection writes empty directories and exits 0, and
 # the merge step fails with nothing to merge. There is no merged report to be short of rows.
@@ -482,6 +494,24 @@ check "with the row lists' own line" "$(contains "$(error_line)" 'stand-in leg-r
 check "and the counts' notice all the same" \
   "$(contains "$(notice_line)" 'holds 180 rows, against 180 printed by the legs')"
 
+for list in selection ran; do
+  for shape in absent empty; do
+    for report in merged absent; do
+      echo "case: $shape $list list is refused with $report report"
+      root=$(fixture "$shape-$list-$report")
+      for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
+      path="$root/temp/selected-blobs/rows/shard-3.$list.jsonl"
+      if [ "$shape" = absent ]; then rm "$path"; else : > "$path"; fi
+      [ "$report" != merged ] || merged "$root" 120 0 0 0
+      run_rows "$root" success success
+      check "fails the step" "$(is "$status" 1)"
+      check "names the leg and required list" \
+        "$(contains "$(error_line)" "shard-3 wrote no nonempty $list row list")"
+      check "does not compare an incomplete set of lists" "$(is "$(bun_calls "$root")" "")"
+    done
+  done
+done
+
 echo "case: the download step never ran, so the row lists are not read"
 root=$(fixture lists-skipped)
 run_rows "$root" skipped skipped
@@ -584,8 +614,7 @@ check "fails the step" "$(is "$status" 1)"
 check "with the row lists' own line" "$(contains "$(error_line)" 'stand-in leg-rows: a row of the selection ran on no shard leg')"
 
 echo "case: every owed blob arrived, one leg's count file holds no number, and there is no merged report"
-# As in the case above, with nothing to hold the counts against. The unread count is then no
-# failure of this step's, and the notice names it.
+# A required count stays required when no merged report exists.
 root=$(fixture no-report-count-empty)
 leg "$root" shard-1 30
 leg "$root" shard-2 40
@@ -593,10 +622,20 @@ leg "$root" shard-3 50
 leg "$root" shard-4 60
 : > "$root/temp/selected-blobs/rows/shard-4.txt"
 run_rows "$root" success success
-check "exits 0" "$(is "$status" 0)"
-check "prints no ::error:: line" "$(is "$(errors)" 0)"
+check "fails the step" "$(is "$status" 1)"
+check "names the leg whose count is missing" \
+  "$(contains "$(error_line)" 'read no row count of: shard-4, so this reading cannot compare')"
 check "the notice says this job has no merged report, and names the count it did not read" \
   "$(contains "$(notice_line)" "rows::this job has no merged report to hold against the legs' counts: shard-1 30, shard-2 40, shard-3 50, shard-4 not read$")"
+
+echo "case: a restored leg's count is absent and the merge produced no report"
+root=$(fixture no-report-count-absent)
+for each in 1 2 3 4; do leg "$root" "shard-$each" 30; done
+rm "$root/temp/selected-blobs/rows/shard-3.txt"
+run_rows "$root" success success
+check "fails the step" "$(is "$status" 1)"
+check "names the leg whose required count is absent" \
+  "$(contains "$(error_line)" 'read no row count of: shard-3, so this reading cannot compare')"
 
 echo "case: every owed blob arrived and jq cannot sum the merged report's stats"
 # Not JSON, JSON of another shape (an array), and a count that is a string each end jq with an

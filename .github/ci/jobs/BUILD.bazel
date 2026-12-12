@@ -316,7 +316,6 @@ filegroup(
         "//packages/envoy:deploy/compose/dispatch.acceptance.compose.yml",
         "//packages/envoy:deploy/compose/single-node.compose.yml",
         "//packages/envoy:docker/Dockerfile",
-        "//packages/envoy-client:test/nats-server.ts",
         "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
         "//packages/envoy/infra/host/heldportwrapper:Dockerfile",
         "//packages/envoy/internal/testnats:nats.go",
@@ -397,6 +396,7 @@ filegroup(
     srcs = [
         "//.github/scripts:dispatch-browser-samples.sh",
         "//.github/scripts:dispatch-browser-shard-suite.sh",
+        "//scripts/e2e/lib:process-tree.sh",
     ],
 )
 
@@ -406,6 +406,7 @@ filegroup(
     srcs = [
         "//.github/scripts:dispatch-browser-wait-for-store.sh",
         "//packages/envoy/internal/tests3:one-collection.sh",
+        "//scripts/e2e/lib:process-tree.sh",
     ],
 )
 
@@ -519,7 +520,6 @@ job_steps_test(
         ":action_install_codex",
         ":action_install_zsh",
         ":action_private_names_packed_plugin",
-        ":action_pull_test_images",
         ":action_setup_bazel",
         ":action_setup_bun",
         "//:.github/workflows/ci-job-claude-envoy.yaml",
@@ -599,6 +599,8 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
+        "//.github/scripts:dispatch-browser-shard-by-name.sh",
+        "//.github/scripts:dispatch-browser-shard-outputs.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
@@ -608,6 +610,7 @@ job_steps_test(
         # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
+        "//packages/dispatch:e2e/legacy-web-dist.ts",
         # The multiprocess job's step "Find the retention pair the roll rows need".
         "//packages/dispatch:e2e/tools/retention-pair.ts",
         "//packages/envoy:go.mod",
@@ -637,11 +640,14 @@ job_steps_test(
         "//.github/scripts:dispatch-browser-reading-flake-rate.sh",
         "//.github/scripts:dispatch-browser-reading-leg-exits.sh",
         "//.github/scripts:dispatch-browser-reading-row-durations.sh",
+        "//.github/scripts:dispatch-browser-shard-by-name.sh",
+        "//.github/scripts:dispatch-browser-shard-outputs.sh",
         "//.github/scripts:dispatch-browser-shard-record.sh",
         "//.github/scripts:dispatch-browser-verdict.sh",
         # The dashboard and merge jobs' steps "Run bun install --frozen-lockfile".
         "//.github/scripts:install-frozen-bun.sh",
         "//packages/contracts:api_documents",
+        "//packages/dispatch:e2e/legacy-web-dist.ts",
         "//packages/envoy:go.mod",
     ],
 )
@@ -740,7 +746,6 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_pull_test_images",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-client.yaml",
     ],
@@ -900,16 +905,11 @@ job_steps_test(
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
-        ":action_setup_bun",
         ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-envoy-go-race-api.yaml",
-        "//:bun_install_inputs",
-        # The PostgreSQL 18 client step of the leg that runs api_group2_test reads ARG
-        # PGDG_KEY_SHA256 from it.
-        "//packages/daemon:docker/worker.Dockerfile",
         "//packages/envoy:go.mod",
-        "//packages/envoy/scripts:database-skips-targets.py",
         "//packages/envoy/scripts:database-skips.sh",
+        "//packages/envoy/scripts:database-skips-targets.py",
     ],
 )
 
@@ -1125,9 +1125,11 @@ job_steps_test(
         ":action_install_jj",
         ":action_install_omp",
         ":action_setup_bazel",
-        ":pg_connection_ceiling",
         "//:.github/workflows/ci-job-pi-legion.yaml",
+        "//.github/scripts:pi-legion-runtime-inputs.sh",
         "//packages/daemon:go.mod",
+        "//packages/pi-legion:scripts/skill-scenarios/rig.sh",
+        "//packages/pi-legion:scripts/skill-scenarios/rig-world.json",
     ],
 )
 

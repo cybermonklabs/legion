@@ -361,9 +361,10 @@ ubuntu-24.04, each a reason of its own machine and not of the job's code:
     uv, which only x86_64 jobs install (envoy-smoke, daemon-go, tool-fallback). A tool that has
     one is installed from its `-aarch64` row there, as changie (test and tooling-checks), crane
     (ci-images), mise and jj (pi-shared) and elan (formal-models) are;
-  * the pinned Oh My Pi build, which .omp-pin names and whose release ships linux-x64 alone:
+  * execution of the pinned Oh My Pi build, which .omp-pin names and whose release ships linux-x64 alone:
     daemon-go, plugin-pack, step-models-chain, pi-envoy and pi-legion (pi-legion-build installs
-    none, and runs on arm64);
+    none, and runs on arm64). Lint also stays on arm64: it uses install-omp's
+    archive-only mode to retain the verified linux-x64 archive without executing it;
   * a browser: dispatch-browser and dispatch-browser-pr (the container of
     their shard and alone legs is an image built for linux/amd64 alone), dispatch-two-builds and
     docs (Playwright's Chromium on the runner's own libraries);
@@ -428,6 +429,22 @@ it once a day, so a change that landed through a merge group is tested again on 
 within a day.
 What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
 while a scheduled run replaces none.
+
+Configured jobs run their planned labels once through `.github/actions/bazel-test`.
+That action has no daily-registration or named-service input interface.
+Scheduled cache-enabled/fresh pairs, shared service-identity wiring and paired-run budgets await the shared tool's published interface.
+
+`bazel-cache daily --cached-bep FILE --fresh-bep FILE --suite NAME --target LABEL --artifacts DIR` reads only those two BEP files, with `--target` repeatable.
+It reads no upload index, execution log, bucket or referenced test output.
+The files must identify different invocations by their `BuildStarted` UUIDs; replaying one invocation as both sides is refused.
+It compares target statuses and complete run/shard/attempt identities, fails on a mismatch naming the target, and refuses a fresh result reused locally or remotely.
+Missing, duplicate, incomplete or malformed evidence also fails the comparison.
+Each pair is retained as `DIR/NAME/<package>/<target>/{cached.json,fresh.json,comparison.json}`, including failures.
+The configured action does not produce these comparison pairs.
+The existing database-skip report continues to read the normal invocation's logs.
+
+The API legs keep the same 90-minute job bound on every event, with a 70-minute test bound, race configuration and 1 GiB Bazel JVM.
+Every target keeps its existing `external` protection and service lifecycle.
 
 Its hour, 16:37 UTC, and the reading it rests on: 2,564 merge-group runs of ci.yaml were created in
 one week before this trigger was added (`gh api
@@ -1978,9 +1995,13 @@ and typechecks of `scripts/dispatch`, `scripts/github-apps` and `scripts/session
 typecheck of `scripts/e2e/lib`'s scripts, fixtures and tests and of the TypeScript drivers in
 `scripts/e2e` beside it.
 Each is a Bazel target of the `tooling-checks/tooling-checks` unit.
-They are builds, lints and typechecks, which a pull request runs whatever their time, and they
-come to 1.0 minutes at the 90th percentile
+The unit also includes `//bazel/tools:go_workspace_proxy_test`, `//bazel/sh:checkout_test`,
+`//bazel/sh:defs_test` and `//bazel/tools:omp_release_test`.
+These four targets and the guide layout check are tests, distinct from the builds, lints and typechecks.
+The builds, lints and typechecks run on a pull request whatever their time.
+The recorded 1.0-minute 90th percentile is historical
 (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
+That reading does not measure the current test population.
 The job shares `ci-job-test.yaml` with the test job
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file) and fails open as that job does
 (.github/ci-notes/ci.md#the-fail-open-jobs-and-what-they-buy-while-changes-is-broken).
@@ -2146,25 +2167,38 @@ service on a job whose other steps would start it for nothing.
 ## The pi-legion plugin's suite and its build
 
 Two jobs over packages/pi-legion, both calling ci-job-pi-legion.yaml
-(.github/ci-notes/ci.md#two-jobs-that-call-one-file). pi-legion runs
-the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go and the go-daemon
-restore for daemon-pane's `go run`, the NATS service controller-start-omp.test.ts's role claim
-needs, and a Postgres service - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone.
-The Postgres service is for controller-start-omp.test.ts's open-records cases: the controller's
-re-read of its open Dispatch records over a compaction, a restart and a refused read, and a
-person's message over a hand-over and a Dispatch outage, on a real Dispatch server built from this
-tree (packages/envoy-client/test/dispatch-stack.ts). They need the pinned Oh My Pi, a NATS, Go
-and a Postgres at once. step-models-chain has all four too, but it runs the daemon's Go tests, not
-this suite. With LEGION_E2E_DISPATCH_STACK=1, which the test step sets, they fail rather than skip
-when one is missing. It is a slow suite (14.8 minutes at the 90th percentile as the one job it
-was), held back behind its `pi_legion` output
-(.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
+(.github/ci-notes/ci.md#two-jobs-that-call-one-file).
+Pi Legion runs the plugin's test suite with jj, the pinned Oh My Pi and the derived go-daemon cache on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone.
+The main Bazel target owns core NATS for OMP and a separate PostgreSQL/JetStream pair for its process fixtures, with declared Go SDK/offline modules, PostgreSQL clients and original OMP release archive.
+Its PostgreSQL server supplies both `SKILL_SCENARIOS_POSTGRES_URL` for the skill scenarios and `DISPATCH_TEST_DATABASE_URL` for controller-start-omp.test.ts's open-records cases.
+Those cases cover the controller's re-read of its open Dispatch records over a compaction, a restart and a refused read, and a person's message over a hand-over and a Dispatch outage, on a real Dispatch server built from this tree (`packages/envoy-client/test/dispatch-stack.ts`).
+They need the pinned Oh My Pi, NATS, Go and PostgreSQL at once.
+step-models-chain has all four too, but it runs the daemon's Go tests, not this suite.
+The main target declares `LEGION_E2E_DISPATCH_STACK=1`, so the cases fail rather than skip when an input is missing; neither the workflow nor the catalog supplies an ambient stack switch or database URL.
+The target keeps `LEGION_TEST_SKILL_SCENARIOS_SERVICES=declared`; the dedicated JetStream server exports only `SKILL_SCENARIOS_NATS_URL`, while core NATS keeps the canonical NATS variables for OMP.
+The workflow starts no NATS or PostgreSQL service; the target's wrappers start them, check readiness and stop them.
+It is a slow suite (14.8 minutes at the 90th percentile as the one job it was).
+The measured policy in `.github/ci/pull-request-held-back.json` holds `pi-legion` on pull requests while leaving its `pi-legion-build` sibling eligible when Bazel reaches it.
+Merge groups, schedules and ordinary dispatch trains request the full eligible configured population; no label enables a held pull-request producer.
 pi-legion-build builds contracts, typechecks the plugin, runs the skills' guard
 (src/skills-guard.test.ts: every skill within its budget and every link resolving) and packs the
 plugin as the release does, uploading the tarball as
 `pi-legion-pr`: a build, a typecheck and a text check, which a pull request runs (0.8 minutes),
 on ubuntu-24.04-arm, since it installs no Oh My Pi. The guard also runs in pi-legion's suite in
 the merge queue, where it costs under a second.
+
+The job preloads its real Docker judge image through `.github/scripts/pi-legion-runtime-inputs.sh`.
+The script gets the image and argument templates from `rig.sh judge-inputs`, which uses the same argument builder as the real `judge-omp` command.
+The templates enumerate both kinds and optional key-file/host-alias shapes; explicit runtime-input roles stand for generated paths, prompt and key contents, connection coordinates, environment words and the row's timeout.
+The target declares the native sources that supply those values, including `rig.test.ts` and `test-limit.ts`.
+No second copy of Docker flags, resource limits, mounts, environment, model, skills or the container command lives in the workflow.
+The script prepares image/settings JSON, but the configured action does not consume those outputs.
+The required runner inputs still identify the actual Docker engine.
+
+Main and score run through the configured catalog with `--run_under=//bazel/tools:with_tools`; score starts no server.
+Shared service-identity wiring and scheduled daily comparisons are not registered.
+The job keeps its 40-minute ceiling on every event.
+The native image preload permits four 240-second Docker calls and two 2-second pauses, 964 seconds rounded to 17 minutes.
 
 ## The dashboard's and the proof editor's lint, typecheck, unit tests, build and
 
@@ -2270,18 +2304,18 @@ They run in the shard legs of dispatch-browser-pr, after that lane's own rows, o
 one binaries job, one dashboard job and six runners serve both selections. The second selection is a Playwright run of its
 own, so its rows, its row lists and its blob report stay apart from the lane's. Its Bazel unit is
 `dispatch-browser-pr/references`, whose leg `<n>` runs `e2e_references_shard_<n>` in a step that
-follows the lane's own uploads, and the script clears what the lane's run left before it writes; its
-artifacts carry `references` after the caller's id
+follows the lane's own uploads.
+Each target owns a fresh runtime directory, file-store process and four stacks, so the reference target reads none of the primary target's live store or logs.
+Its artifacts carry `references` after the caller's id
 (`dispatch-browser-pr-references-blob-shard-<n>-<attempt>` and the like), which the lane's merge job's
-pattern `dispatch-browser-pr-blob-*` matches none of; and its stacks make their buckets under their
-own prefix (`dispatch-e2e-files-references-worker-<n>`), since each stack PUTs its bucket
-(packages/dispatch/e2e/harness-pool.ts) and the lane's four are in the store already. The run starts
-its own four stacks, which took 13 to 17 s on a leg.
+pattern `dispatch-browser-pr-blob-*` matches none of.
+The reference stacks keep their existing bucket names, `dispatch-e2e-files-references-worker-<n>`, in their own store (packages/dispatch/e2e/harness-pool.ts).
+The four-stack startup measurement was 13 to 17 s on a leg.
 
 What it costs: as a step of the pull-request legs, 64 to 92 s a leg over 18 legs (p90 90 s; 502 s
 in all in one run), with the merge job of their own below.
 
-Outside ci-ok on purpose. A red reference row fails its step, which carries `continue-on-error`, so
+Outside ci-ok on ordinary pull requests. A red reference row fails its step, which carries `continue-on-error`, so
 the leg, the shard job and the lane's merge job read nothing of it. `merge-references`, a job of
 dispatch-browser.yaml beside the lane's merge job, merges these rows' blob reports alone and reads
 them as the lane's merge job reads its own (without the reading of the legs that did not succeed,
@@ -2295,6 +2329,7 @@ the reviewer of the pull request. What gates these rows is the merge queue: ever
 change reaches them runs the dispatch-browser job on the full lane, whose shard targets read the
 same `:e2e_data` and which holds every one of them, and ci-ok needs that job.
 Scheduled main also runs `dispatch-browser-pr`, alongside the full caller.
+Reference execution and output-restoration failures are not ignored on that scheduled guard.
 The caller admits the daily run by its `schedule` event, as the other scheduled ci.yaml jobs do: GitHub starts that event only on the default branch, main.
 It does not compare `github.ref` to a branch in an Actions expression, whose equality ignores case; the changes job's shell-derived `ref_is_main` remains the exact-ref convention where a caller must distinguish dispatched refs.
 
@@ -2310,11 +2345,14 @@ holds each covered writing box's file to it, and the spec files the arm names to
 
 Pull requests and scheduled main, never in the merge queue: the merge queue's full lane holds these rows already.
 
-Budget. Both lanes share the shard job's 56-minute ceiling: the full lane's browser step carries 34, and
+Budget. Both lanes share the shard job's 56-minute ceiling on every event: the full lane's browser step carries 34, and
 the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
 over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
 (.github/ci-notes/dispatch-browser.md#bazel-budgets has the sum).
-The full lane's documented sum is 56 minutes 9 seconds, 9 seconds above that ceiling; the pull-request lane's sum is 39 minutes 26 seconds.
+The historical full-lane sum was 56 minutes 9 seconds, 9 seconds above that ceiling; the pull-request lane's was 39 minutes 26 seconds.
+Those figures predate target-owned store preparation and cleanup inside the browser step and the full lane's separate historical-artifact download, which has a 120 s bound.
+The 34, 14 and 3-minute browser step guards also stay fixed on scheduled main.
+Paired-run bounds remain unwired until the shared executor supports scheduled comparisons.
 `merge-references` carries `timeout-minutes: 5`.
 
 Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
@@ -2889,8 +2927,8 @@ before a PR claimed it. Its product code is still race-instrumented wherever a r
 compiles it, since envoy-go-race-docs imports pmdoc; what went is the second, race-built run
 of pmdoc's own tests.
 
-Of this lane's jobs, envoy-go-race-api alone installs Bun: the API's
-TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it. pmdoc's
+Of this lane's jobs, envoy-go-race-api alone runs Bun: `api_test` declares `tools = ["bun", "bun_checkout", "go"]`
+so TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under it. pmdoc's
 Go tests read committed fixtures without Bun; the fixture check and the differential that uses the
 browser editor run in envoy-go-build. The delivery, bus, natscred and auth service tests run NATS
 in the test process (internal/testnats), so no job here needs a container runtime of its own.

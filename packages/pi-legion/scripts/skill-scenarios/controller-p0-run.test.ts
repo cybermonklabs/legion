@@ -14,6 +14,7 @@ import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { writtenLines } from "@legion/test-fixtures/transcript-lines";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { fixtureServices } from "./fixture-services";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import {
   ControllerP0Captured,
@@ -27,9 +28,10 @@ const here = import.meta.dir;
 const root = path.resolve(here, "../../../..");
 const rig = path.join(here, "rig.sh");
 const omp = process.env.LEGION_TEST_OMP;
-const postgres = process.env.LEGION_TEST_PG_DSN;
-const nats = process.env.LEGION_TEST_NATS_URL;
-const podServices = Boolean(postgres && nats);
+const fixturePair = fixtureServices(process.env);
+const postgres = fixturePair?.postgres;
+const nats = fixturePair?.nats;
+const podServices = fixturePair !== undefined;
 const missing = [
   !omp && "the pinned Oh My Pi (LEGION_TEST_OMP)",
   !podServices &&

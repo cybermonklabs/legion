@@ -11,7 +11,7 @@
  * The mod is a silent stand-in: the replay answer is taken from the stream's own ring, which a
  * session no mod has spoken to holds empty, and the subject it goes to is what this row is about.
  *
- * Docker-backed: the claude-envoy job runs this suite with LEGION_E2E=1 after pulling the image.
+ * Native natsd: the claude-envoy job declares the executable and runs this suite with LEGION_E2E=1.
  */
 import { afterAll, beforeAll, describe, test } from "bun:test"
 import { natsConnectionOptions } from "@legion/envoy-client/nats-connection"

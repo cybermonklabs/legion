@@ -12,8 +12,15 @@ The harness runs through a runner of this package, with the harness itself in da
   spread over the target's shard_count shards;
 - checkout.sh, with checkout = True, for a harness that reads what no runfiles tree holds (git's
   index of the whole checkout, the node_modules that bun install wrote there): it runs from the
-  checkout's root, outside the sandbox, and its data still names every file it reads.
+  checkout's root, outside the sandbox, and its data still names every file it reads. Its first
+  harness argument --with-declared-tools runs the declared //bazel/tools:with-tools.sh around the
+  harness, for a suite whose --run_under is another wrapper.
 A src that is a label of another package (//bazel/sh:python-unittest.sh) is the target's own src.
+With services (the names bazel/go/services.bzl holds, postgres among them), harness_test starts
+those servers in the target, as bazel/go/defs.bzl's go_test does: `<name>_inner` is the harness's
+sh_test, tagged manual, and `<name>` is the rules_itest service_test that starts the servers,
+waits for their health checks and runs `<name>_inner` with each server's URL in its environment;
+the wrapper owns the caller's env and forwards its args, since svcinit drops the inner test's args.
 
 step_test: a command of a job that cannot run in the sandbox (a browser leg, the docs build, an
 image build, the Lean build): its command, from its working directory of the checkout
@@ -28,16 +35,79 @@ passes bash -n, a Python script compiles.
 """
 
 load("@bazel_skylib//lib:shell.bzl", "shell")
+load("@rules_itest//:itest.bzl", "service_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//bazel/go:services.bzl", "SERVICES", "non_go_service_env", "service_data")
+load("//bazel/tools:defs.bzl", "merge_data", "tool_attributes", "with_tool_env")
 
-def test_tags(tags):
-    """Tests with undeclared filesystem or remote inputs must run even after a cached pass."""
+# How long and how a test runs, which the service_test takes from the inner test.
+_RUN_ATTRS = ["size", "timeout", "shard_count", "flaky"]
+
+def test_tags(tags, cacheable = False):
+    """Keep undeclared reads external unless this target explicitly proves cacheability.
+
+    cacheable is an eligibility opt-out, not an assertion that keyed job services
+    belong to the target. It never removes an explicitly supplied external tag.
+    No current target opts out.
+    """
     tags = list(tags or [])
-    if ("no-sandbox" in tags or "requires-network" in tags) and "external" not in tags:
+    if not cacheable and ("no-sandbox" in tags or "requires-network" in tags) and "external" not in tags:
         return tags + ["external"]
     return tags
 
-def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], **kwargs):
+def wrap_non_go_service_test(name, srcs, data = [], services = [], service_aliases = {}, tools = [], env = {}, env_inherit = [], args = [], tags = [], cacheable = False, visibility = None, **kwargs):
+    """Declare one shell test, or a manual inner test and its service-owning public wrapper.
+
+    Service owners scrub inherited job coordinates before their runner starts. Aliases replace
+    a service's default URL exports (bazel/go/services.bzl). All caller tags survive on both
+    targets, including external and tags that opt out of the sandbox or permit network access.
+    """
+    target = "//%s:%s" % (native.package_name(), name)
+    if services or service_aliases:
+        env = non_go_service_env(target, services, env, service_aliases, env_inherit)
+        data = service_data(services, data)
+    declared = tool_attributes(tools)
+    data = merge_data(data, declared.data)
+    env = with_tool_env(env, declared)
+    tags = test_tags(tags, cacheable = cacheable)
+    if not services:
+        sh_test(
+            name = name,
+            srcs = srcs,
+            data = data,
+            env = env,
+            env_inherit = env_inherit,
+            args = args,
+            tags = tags,
+            visibility = visibility,
+            **kwargs
+        )
+        return
+    sh_test(
+        name = name + "_inner",
+        srcs = srcs,
+        data = data,
+        args = args,
+        tags = tags if "manual" in tags else tags + ["manual"],
+        visibility = visibility,
+        **kwargs
+    )
+    # svcinit drops the inner test's args. It merges RunEnvironmentInfo and refuses duplicate
+    # env keys, so caller and service env belong only here. This data also resolves rlocationpath.
+    service_test(
+        name = name,
+        test = ":" + name + "_inner",
+        services = [SERVICES[service].label for service in services],
+        data = data,
+        env = env,
+        env_inherit = env_inherit,
+        args = args,
+        tags = tags,
+        visibility = visibility,
+        **{attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
+    )
+
+def harness_test(name, src, data = [], checkout = False, parts = None, deadline = None, args = [], tags = [], cacheable = False, services = [], service_aliases = {}, tools = [], env = {}, **kwargs):
     """The harness src.
 
     Args:
@@ -51,6 +121,12 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
       deadline: with parts, the variable each part reads its deadline from (harness.sh --deadline).
       args: the harness's arguments.
       tags: the target's tags.
+      cacheable: opt out of automatic external tagging for this target only.
+      services: the servers the target starts for the harness (bazel/go/services.bzl); none by
+        default.
+      service_aliases: exported URL variable names mapped to services; replaces their defaults.
+      tools: pinned tools declared by bazel/tools/defs.bzl.
+      env: the harness's environment.
       **kwargs: passed to sh_test.
     """
     if checkout and parts:
@@ -62,12 +138,17 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
     if src.startswith("//"):
         if checkout or parts:
             fail("%s: checkout and parts take src as a file of this package" % name)
-        sh_test(
+        wrap_non_go_service_test(
             name = name,
             srcs = [src],
             data = data + ["//:bazel_pins"],
             args = args,
-            tags = test_tags(tags),
+            env = env,
+            tags = tags,
+            services = services,
+            service_aliases = service_aliases,
+            tools = tools,
+            cacheable = cacheable,
             **kwargs
         )
         return
@@ -81,16 +162,21 @@ def harness_test(name, src, data = [], checkout = False, parts = None, deadline 
     else:
         runner = "//bazel/sh:harness.sh"
         runner_args = (["--parts", parts] if parts else []) + (["--deadline", deadline] if deadline else []) + [path]
-    sh_test(
+    wrap_non_go_service_test(
         name = name,
         srcs = [runner],
         data = [src] + data + ["//:bazel_pins"],
         args = runner_args + args,
-        tags = test_tags(tags),
+        env = env,
+        tags = tags,
+        services = services,
+        service_aliases = service_aliases,
+        tools = tools,
+        cacheable = cacheable,
         **kwargs
     )
 
-def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
+def step_test(name, command, directory = ".", data = [], tags = [], cacheable = False, services = [], service_aliases = {}, tools = [], env = {}, **kwargs):
     """A job's step, run from the checkout outside the sandbox.
 
     Args:
@@ -104,16 +190,26 @@ def step_test(name, command, directory = ".", data = [], tags = [], **kwargs):
       directory: the step's working-directory, from the root.
       data: every file the command reads or runs.
       tags: the target's tags; no-sandbox among them.
+      cacheable: opt out of automatic external tagging for this target only.
+      services: servers the target starts before its command.
+      service_aliases: exported URL variable names mapped to services; replaces their defaults.
+      tools: pinned tools declared by bazel/tools/defs.bzl.
+      env: the command's environment.
       **kwargs: passed to sh_test.
     """
     if "no-sandbox" not in tags:
         fail("%s: a step run in the checkout reads outside its runfiles, so it takes the tag no-sandbox" % name)
-    sh_test(
+    wrap_non_go_service_test(
         name = name,
         srcs = ["//bazel/sh:checkout.sh"],
         data = data + ["//:bazel_pins"],
         args = ["--in", directory, "--"] + [shell.quote(word) for word in command],
-        tags = test_tags(tags),
+        env = env,
+        tags = tags,
+        services = services,
+        service_aliases = service_aliases,
+        tools = tools,
+        cacheable = cacheable,
         **kwargs
     )
 

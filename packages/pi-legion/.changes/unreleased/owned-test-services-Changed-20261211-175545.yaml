@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The main Bazel test target owns its core NATS server and a separate PostgreSQL/JetStream pair for process fixtures.
+  It declares the offline Go workspace, PostgreSQL clients and original pinned OMP archive, while retaining real Docker judge isolation and the standalone rig route.
+  Main and score participate in the existing scheduled-main comparison; score starts no server.
+time: 2026-12-11T17:55:45Z
+custom:
+  Issue: owned-test-services

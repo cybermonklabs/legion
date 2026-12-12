@@ -174,6 +174,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_ROOT="$(cd "$ENVOY_DIR/../.." && pwd)"
 HELD_PORT="$REPO_ROOT/scripts/e2e/lib/held-port.py"
+# shellcheck source=scripts/e2e/lib/process-tree.sh
+. "$REPO_ROOT/scripts/e2e/lib/process-tree.sh"
 # psql is given a database URL without its password, and the password in PGPASSWORD.
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
@@ -191,7 +193,8 @@ usage() {
   cat <<'EOF'
 Usage: dev-stack.sh [--database-url <postgres url>] [--binaries <dir>] [--callout]
                     [--project-access] [--approve [--approve-allow-all]]
-                    [--broker-bin <file>] [--dispatch-bin <file>] [--help]
+                    [--broker-bin <file>] [--dispatch-bin <file>]
+                    [--nats-claim-dir <dir>] [--help]
 
 Boot dev-oidc-issuer, the secrets broker, a throwaway NATS, the Envoy listener and the Dispatch
 server on one machine, each on a port the kernel chooses, and print the exports a second shell
@@ -206,6 +209,12 @@ dev-airlock-stands too under --project-access; a directory short of any of them,
 that is not an executable file, is refused, naming each, before anything is created or started.
 Build them from this revision: a natsd built before -claim-for existed refuses it, and this run
 passes it at the first start, then -a and -p at each restart.
+
+With --nats-claim-dir, pass <dir> to natsd's -claim-dir instead of its shared address registry.
+The directory must meet natsd's ownership and mode checks; natsd creates it if it is missing.
+After the final NATS process stops, remove only claims naming this script's PID, not the directory
+or another process's claims. Without the option the shared registry and its restart protection
+are unchanged, including leaving the claim for a later run to sweep once this script exits.
 
 With --callout, run the hub behind the NATS auth service in two brokers, and the listener and
 Dispatch with NATS service tokens rather than no credential.
@@ -244,6 +253,7 @@ EOF
 CALLOUT=false
 DATABASE_URL_OPTION=""
 BINARIES_OPTION=""
+NATS_CLAIM_DIR_OPTION=""
 PROJECT_ACCESS=false
 APPROVE=false
 APPROVE_ALLOW_ALL=false
@@ -279,6 +289,22 @@ while [ "$#" -gt 0 ]; do
       BINARIES_OPTION="${1#--binaries=}"
       if [ -z "$BINARIES_OPTION" ]; then
         echo "dev-stack: --binaries needs the directory that holds the stack's binaries" >&2
+        exit 2
+      fi
+      shift
+      ;;
+    --nats-claim-dir)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then
+        echo "dev-stack: --nats-claim-dir needs a directory" >&2
+        exit 2
+      fi
+      NATS_CLAIM_DIR_OPTION="$2"
+      shift 2
+      ;;
+    --nats-claim-dir=*)
+      NATS_CLAIM_DIR_OPTION="${1#--nats-claim-dir=}"
+      if [ -z "$NATS_CLAIM_DIR_OPTION" ]; then
+        echo "dev-stack: --nats-claim-dir needs a directory" >&2
         exit 2
       fi
       shift
@@ -565,6 +591,82 @@ NATS_PID=""
 LISTENER_PID=""
 LISTENER_KEEPER_PID=""
 DISPATCH_PID=""
+nats_sequence=0
+nats_pid_file=
+nats_receipt_root=${TEST_TMPDIR:-${TEST_UNDECLARED_OUTPUTS_DIR:-$WORK_DIR}}
+nats_ready=false
+# Evidence needs the kernel start identity a self-written PID file carries, in a test context.
+nats_evidence=false
+if [ -d /proc/self ] && [ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-${TEST_TMPDIR:-}}" ]; then
+  nats_evidence=true
+fi
+
+# The existing NATS lifecycle emits evidence only in a Bazel test context. Each restart has
+# its own self-written PID/start record; the executable is the actual copy the stack runs,
+# with its declared input path retained separately when --binaries supplied it.
+nats_receipt() {
+  local part=$1 outputs=${TEST_UNDECLARED_OUTPUTS_DIR:-${TEST_TMPDIR:-}} mode=jetstream
+  local recorded_pid ticks executable digest input= endpoint= monitor= readiness=not-ready
+  [ "$nats_evidence" = true ] || return 0
+  [ -n "$nats_pid_file" ] || return 0
+  record_pid_file "$nats_pid_file" recorded_pid || return 1
+  ticks=${started_at[$recorded_pid]}
+  if [ "$part" = stop ] && incarnation_pid "$recorded_pid:$ticks" >/dev/null; then
+    echo "dev-stack: NATS still has its recorded process identity after stop" >&2
+    return 1
+  fi
+  executable=$(readlink -f "$BIN_DIR/natsd")
+  digest=$(sha256sum -- "$executable")
+  [ -z "$BINARIES_OPTION" ] || input=$(readlink -f "$BINARIES_OPTION/natsd")
+  [ "$CALLOUT" != true ] || mode=callout
+  [ -z "${NATS_HOST:-}" ] || endpoint="$NATS_HOST:$NATS_PORT"
+  monitor=${callout_monitor_url:-}
+  [ "$nats_ready" != true ] || readiness=passed
+  [ "$part" != launch ] || readiness=pending
+  if [ ! -e "$nats_pid_file.launched" ] && [ "$part" != launch ]; then
+    nats_receipt launch || return 1
+  fi
+  jq -cn --arg service nats --arg mode "$mode" --arg label "${TEST_TARGET:-}" \
+    --arg part "$part" --arg executable "$executable" --arg executable_input "$input" \
+    --arg sha256 "${digest%% *}" --argjson pid "$recorded_pid" --arg start_ticks "$ticks" \
+    --arg incarnation "$recorded_pid:$ticks" --arg endpoint "$endpoint" --arg monitor "$monitor" \
+    --arg state_root "$WORK_DIR" --arg readiness "$readiness" \
+    '{service:$service,mode:$mode,label:$label,part:$part,executable:$executable,
+      executable_input:$executable_input,sha256:$sha256,pid:$pid,start_ticks:$start_ticks,
+      incarnation:$incarnation,endpoint:$endpoint,client:$endpoint,monitor:$monitor,state_root:$state_root,
+      readiness:$readiness}' >>"$outputs/services-lifecycle.jsonl" || return 1
+  [ "$part" != launch ] || : >"$nats_pid_file.launched"
+}
+
+# Other stack processes retain their existing parent/job checks. NATS additionally holds
+# every signal to the kernel start identity captured at its own start.
+signal_stack_child() {
+  if [ "$1" = "$NATS_PID" ]; then
+    local ticks=${started_at[$1]:-gone}
+    [ "$ticks" = gone ] || freeze_if "$1" "$ticks" "$2"
+  else
+    kill "-$2" "$1" 2>/dev/null
+  fi
+}
+
+# An explicit claim directory belongs to the caller. Release only this run's records after the
+# final NATS process has stopped, including a forced stop or a failed start before it logged its
+# host. This script is still alive, so cooperating claimers cannot replace its records while
+# cleanup reads them. Never remove the directory, symlinks or another process's records.
+cleanup_nats_claims() {
+  local claim owner status=0
+  if [ -z "$NATS_CLAIM_DIR_OPTION" ] || [ ! -d "$NATS_CLAIM_DIR_OPTION" ] || [ -L "$NATS_CLAIM_DIR_OPTION" ]; then
+    return 0
+  fi
+  for claim in "$NATS_CLAIM_DIR_OPTION"/127.*; do
+    [ -f "$claim" ] && [ ! -L "$claim" ] || continue
+    # read requires the terminating newline, so a partial foreign PID cannot match this run.
+    if IFS= read -r owner <"$claim" && [ "$owner" = "$$" ]; then
+      rm -f -- "$claim" || status=1
+    fi
+  done
+  return "$status"
+}
 # Each is set once this run's own create database succeeded: a run whose create failed (the name
 # taken by another run) must never drop that other run's database.
 BROKER_DB_CREATED=false
@@ -624,7 +726,7 @@ stop_bounded() {
   if [ -z "$pid" ] || ! running_child "$pid"; then
     return 0
   fi
-  kill "$pid" 2>/dev/null
+  signal_stack_child "$pid" TERM
   termed=${EPOCHREALTIME//[!0-9]/}
   deadline=$((termed + grace * 1000000))
   while running_child "$pid" && ((${EPOCHREALTIME//[!0-9]/} < deadline)); do
@@ -635,7 +737,7 @@ stop_bounded() {
     waited=$((${EPOCHREALTIME//[!0-9]/} - termed))
     printf 'dev-stack: %s (pid %s) did not stop within %s s of its SIGTERM; killing it %d.%03d s after it\n' \
       "$name" "$pid" "$grace" $((waited / 1000000)) $((waited % 1000000 / 1000)) >&2
-    kill -KILL "$pid" 2>/dev/null
+    signal_stack_child "$pid" KILL
   fi
   wait "$pid" 2>/dev/null
 }
@@ -683,6 +785,8 @@ cleanup() {
   stop_bounded broker "$BROKER_PID"
   stop_bounded "the airlock proxy's front" "${AIRLOCK_FRONT_PID:-}"
   stop_bounded natsd "$NATS_PID"
+  nats_receipt stop || { [ "$rc" -ne 0 ] || rc=1; }
+  cleanup_nats_claims || { [ "$rc" -ne 0 ] || rc=1; }
   stop_bounded dev-oidc-issuer "$ISSUER_PID"
   stop_bounded 'the Dispatch port keeper' "$KEEPER_PID"
   # The stands' container, when this run started one (airlock_stands_stop is the library's).
@@ -883,9 +987,9 @@ echo "dev-stack: dev-oidc-issuer $ISSUER_URL" >&2
 # natsd listens on a loopback address of its own (127.0.0.1 off Linux), so no client of another
 # stack on this machine reaches it, and every URL here is built from the address it reports. The
 # first start claims that address for this script (-claim-for $$), so the claim outlasts a restart
-# and no other stack's natsd takes the address while this one is down. Nothing removes the claim's
-# file: it names this script's process, so once this script has exited the address is free, and
-# the next claim on this machine sweeps the file (internal/testport's Claim).
+# and no other stack's natsd takes the address while this one is down. With --nats-claim-dir the
+# claim stays in that directory until final cleanup; otherwise its shared-registry file stays
+# until this script exits and a later claim sweeps it (internal/testport's Claim).
 #
 # start_natsd PORT MONITOR starts it on the client port PORT and, with --callout, the monitor port
 # MONITOR in place of callout_natsd_args's -1: -1 both at the start, and at a restart the ports it
@@ -896,24 +1000,38 @@ echo "dev-stack: dev-oidc-issuer $ISSUER_URL" >&2
 # itself reported; callout_after_natsd, after it, waits for the monitor port. ---
 NATS_HOST=""
 start_natsd() {
-  local natsd_args=("${callout_natsd_args[@]}") at address_args=(-claim-for "$$")
+  nats_sequence=$((nats_sequence + 1))
+  nats_pid_file="$nats_receipt_root/dev-stack-$RUN_SUFFIX-natsd-$nats_sequence.pid"
+  nats_ready=false
+  local natsd_args=("${callout_natsd_args[@]}") at address_args=(-claim-for "$$") recorder=()
+  if [ -n "$NATS_CLAIM_DIR_OPTION" ]; then
+    natsd_args+=(-claim-dir "$NATS_CLAIM_DIR_OPTION")
+  fi
+  if [ "$nats_evidence" = true ]; then
+    recorder=(sh -c "$record_pid_sh" record-pid "$nats_pid_file")
+  fi
   for at in "${!natsd_args[@]}"; do
     [ "${natsd_args[$at]}" != -m ] || natsd_args[at + 1]=$2
   done
   [ -z "$NATS_HOST" ] || address_args=(-a "$NATS_HOST")
   : >"$NATS_LOG"
-  env -i PATH="$PATH" "$BIN_DIR/natsd" "${address_args[@]}" -p "$1" -store_dir "$WORK_DIR/nats-store" \
+  env -i PATH="$PATH" "${recorder[@]}" \
+    "$BIN_DIR/natsd" "${address_args[@]}" -p "$1" -store_dir "$WORK_DIR/nats-store" \
     "${natsd_args[@]}" >"$NATS_LOG" 2>&1 &
   NATS_PID=$!
+  record_start "$NATS_PID" || started_at[$NATS_PID]=gone
   await natsd "$NATS_PID" "$NATS_LOG" "$NATS_LOG" 'its client address' nats_address_in
   NATS_HOST="${awaited%:*}"
   NATS_PORT="${awaited##*:}"
+  nats_receipt launch
 }
 echo "dev-stack: starting natsd..." >&2
 start_natsd -1 -1
 NATS_URL="nats://$NATS_HOST:$NATS_PORT"
 echo "dev-stack: natsd $NATS_URL" >&2
 callout_after_natsd
+nats_ready=true
+nats_receipt healthy
 
 # --- The broker, on a memory store holding one agent-tier secret its owner's sessions get
 # without asking, one human-tier secret its owner approves — both owned by the person the issuer
@@ -1423,7 +1541,7 @@ EOF
 # wait on it would fail at once, a loop with no end.
 stop_process() {
   running_child "$1" || return 0
-  kill "$1" 2>/dev/null || true
+  signal_stack_child "$1" TERM || true
   while running_child "$1"; do
     wait "$1" 2>/dev/null || true
   done
@@ -1441,9 +1559,12 @@ restart_natsd() {
   natsd_restarts=$((natsd_restarts + 1))
   echo "dev-stack: restarting natsd (pid $old) on $host:$port..." >&2
   stop_process "$old"
+  nats_receipt stop
   mv "$NATS_LOG" "$NATS_LOG.$natsd_restarts"
   start_natsd "$port" "$monitor"
   callout_after_natsd
+  nats_ready=true
+  nats_receipt healthy
   came_back="${callout_monitor_url:-}"
   came_back="${came_back##*:}"
   if [ "$NATS_HOST" != "$host" ] || [ "$NATS_PORT" != "$port" ] || [ "$came_back" != "$monitor" ]; then

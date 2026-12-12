@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  NATS-backed test fixtures use the declared native natsd without Docker provisioning.
+  Bazel supplies the executable; native developer runs set LEGION_TEST_NATSD.
+time: 2026-12-12T06:19:44Z
+custom:
+  Issue: pr8923

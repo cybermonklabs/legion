@@ -36,10 +36,7 @@ type testGroup struct {
 	key    string
 	keyErr error
 	// failed says a try failed by the failure rule; why says how each did.
-	failed bool
-	// unjudged says a try has no single TestResult to judge it by: where no try failed, the
-	// group has no result.
-	unjudged bool
+	failed   bool
 	exitCode int32
 	why      []string
 }
@@ -48,18 +45,6 @@ type testGroup struct {
 func (g *testGroup) status() string {
 	if g.failed {
 		return statusFailure
-	}
-	return statusPass
-}
-
-// result is the group's status for a comparison: a failure where a try failed, no result ("")
-// where a try has no single TestResult, and a pass otherwise.
-func (g *testGroup) result() string {
-	switch {
-	case g.failed:
-		return statusFailure
-	case g.unjudged:
-		return ""
 	}
 	return statusPass
 }
@@ -161,7 +146,6 @@ func analyze(a *bep.Artifact) *facts {
 		}
 		matched := results[resultKey{s.TargetLabel, g.bazelRun, g.shard, attempt}]
 		if len(matched) != 1 {
-			g.unjudged = true
 			g.failed = g.failed || failed
 			continue
 		}

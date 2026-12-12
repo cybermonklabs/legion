@@ -732,7 +732,7 @@ class BrowserProducerAdmission(unittest.TestCase):
         normal = [step for step in steps if (step.get("with") or {}).get("unit") == "shard"]
         uploads = [step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@")
                    and "references-" not in str((step.get("with") or {}).get("name", ""))]
-        record = next(step for step in steps if step.get("name") == "What the run left behind")
+        restore = next(step for step in steps if step.get("name") == "Restore the shard's reports and record from Bazel test outputs")
         reference = next(step for step in steps if step.get("id") == "references")
         self.assertEqual(len(normal), 2)
         self.assertEqual(len(uploads), 3)
@@ -740,10 +740,11 @@ class BrowserProducerAdmission(unittest.TestCase):
         self.assertTrue(runs(reference, Evaluator(refs), "reference browser step"))
         self.assertFalse(any(runs(step, Evaluator(refs), "normal shard step") for step in normal))
         self.assertFalse(any(runs(step, Evaluator(refs), "normal upload") for step in uploads))
-        self.assertFalse(runs(record, Evaluator(refs), "normal record"))
+        self.assertFalse(runs(restore, Evaluator(refs), "normal output restoration"))
         shards = self.context("pull-request", "shard")
         self.assertEqual(sum(runs(step, Evaluator(shards), "normal shard step") for step in normal), 1)
         self.assertTrue(all(runs(step, Evaluator(shards), "normal upload") for step in uploads))
+        self.assertTrue(runs(restore, Evaluator(shards), "normal output restoration"))
 
     def test_missing_producer_and_widened_merge_controls(self):
         units = "fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"

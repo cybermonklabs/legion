@@ -965,6 +965,45 @@ A part of such a target whose own tests use no service gives an empty list, `tag
 A test of a server the job starts becomes eligible for reuse only if both of these hold: its target owns that server's lifecycle, starting the server from inputs its action holds and stopping it, as the linked NATS rig does; and that target's own results from a daily execution that reads no cached test result match the results `main` reused.
 Until both hold, the test stays `external`.
 
+The additional service-input contract uses three variables, each `v1:sha256:<64 lowercase hex>`.
+The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact separators and ASCII escaping, including a `schema: 1` field.
+`//tools/bazelci/inputidentity` exports the shared Go encoder (`Canonical` and `Identity`).
+`//tools/bazelci/cmd/runtime-inputs` projects the runner and service inputs using it:
+
+- After restoring the caches and starting the remote cache, `setup-bazel` builds the program once with Bazel's pinned Go SDK and copies it to `$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs`.
+  It calls `runner` once with the caller's repeatable `--require` subjects and writes `LEGION_RUNNER_TOOLS` plus empty service identities to `GITHUB_ENV` only after required-input validation.
+  Its opt-in checkout mode also exports `LEGION_CHECKOUT_STATE`; the declared Go tool verifies that inherited value before the native command without refreshing it.
+  Query-only and installation-check jobs skip this build.
+  Direct service-identity callers use that copied binary, so they need neither another build nor a host Go toolchain for encoding.
+  The runner key holds executable bytes, their loader-resolved library bytes, Git's exec-path helpers and init templates, GCC's selected helpers, startup objects and recursive linker-script dependencies, and its ordered include-root payloads.
+  It also includes the selected OMP executable and dedicated install tree, the isolated Python interpreter's modules, stdlib/extension/PyYAML payloads and actually loaded libpq, and stable Docker engine version/runtime/security settings.
+  It does not scan every system library or walk GCC's entire directory; Git's hard-linked helper aliases share one content read.
+  The PostgreSQL repository separately resolves the declared clients with their bundled libpq, watches the exact host libraries and loader mapping, and declares `host-runtime.json` with their byte digests as a test input.
+  This covers client 18 even when a different client is on the host PATH, without hashing unrelated host libraries in every setup job.
+  These identities record actual content, not version banners or a weekly runner image name.
+
+- The Go `services --services-json` command reads explicitly supplied service metadata and exports `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
+  Image identity holds each service's pinned manifest reference and the actual platform image digest read from its container.
+  Settings hold the actual command, entrypoint, sorted environment, user, working directory, health check and resource/security settings from Docker.
+  Container IDs are lookup handles only; IDs, hostnames, networks, published ports and connection addresses are absent from the identities.
+
+- Direct callers can supply additional named JSON objects through `services --images-json` and `--settings-json`.
+  Those declarations name immutable image bytes and effective settings, never connection coordinates.
+  Names must not duplicate a job service.
+  `--docker-images-json` supplies preloaded digest-pinned images; the writer inspects each platform digest and image defaults, merging same-name run settings as distinct `image` and `run` values.
+  Each external runtime inspection has a ten-second bound.
+  An unavailable optional daemon is null; a required unavailable input or a failed required inspection refuses before any assignment.
+
+- The configured `bazel-test` action does not call `services` or forward named image/settings inputs.
+  It runs each planned group once, with no paired comparison invocation.
+  `.bazelrc` accepts all three keys under `--config=ci`; the API targets also declare that environment inheritance.
+
+Service JSON must be well-formed Unicode: invalid UTF-8 and unpaired UTF-16 surrogate escapes are refused before decoding can replace them.
+
+These keys invalidate inputs but confer no cache eligibility.
+The `cacheable` argument of the Go macros and shell `harness_test` and `step_test` macros is a per-target opt-out of automatic `external`, and no current target uses it.
+Job-service tests keep their current tags until their lifecycle belongs to the target and their scheduled pair matches.
+
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
 Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.
 The CPU wrapper is not executed on a cache hit, and its old CPU evidence is not replayed.
@@ -974,7 +1013,7 @@ A reused result keeps its undeclared outputs: on a local hit and on a disk-cache
 ### Native evidence readers
 
 `tools/bazelci/bep.Read` and `ReadFile` return no usable stream on a parse or read error.
-The artifact-pair readers, `Bundle`, `bazel-cache ran`, uploads and daily comparisons keep that strict behavior, including refusal of a cut compact log or files from two invocations.
+The artifact-pair readers, `Bundle`, `bazel-cache ran` and uploads keep that strict behavior, including refusal of a cut compact log or files from two invocations.
 `bep.ReadPrefix` instead returns fully validated earlier events together with the first error, without skipping an invalid event.
 On a non-EOF read error, it discards the unterminated suffix, even valid JSON, and preserves the error for `errors.Is`.
 Only EOF accepts a complete final JSON object without a newline.

@@ -2,5 +2,6 @@
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
+    data = ["//.github/actions/setup-bazel:all_files"],
     visibility = ["//visibility:public"],
 )

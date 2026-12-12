@@ -3,7 +3,9 @@ package testdb
 import (
 	"context"
 	"fmt"
+	"net"
 	"os"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -164,7 +166,15 @@ func (s *Template) prepare(dsn string) error {
 	if err := s.migrate(ctx, templateURL); err != nil {
 		return fmt.Errorf("migrate the template database: %w", err)
 	}
-	fmt.Fprintf(os.Stderr, "testdb: migrated template %s in %s\n", s.prefix, time.Since(started).Round(time.Millisecond))
+	took := time.Since(started)
+	fmt.Fprintf(os.Stderr, "testdb: migrated template %s in %s\n", s.prefix, took.Round(time.Millisecond))
+	server := ""
+	if config.ConnConfig.Host != "" {
+		server = net.JoinHostPort(config.ConnConfig.Host, strconv.FormatUint(uint64(config.ConnConfig.Port), 10))
+	}
+	if err := writeTemplateTiming(took, server); err != nil {
+		return err
+	}
 	// Refuse every later connection, so no session holds the template when a test clones it.
 	if _, err := admin.Exec(ctx, "alter database "+name+" with allow_connections false"); err != nil {
 		return fmt.Errorf("close the template database to connections: %w", err)

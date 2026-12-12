@@ -1,0 +1,84 @@
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/sh:defs.bzl", "harness_test")
+load(":defs.bzl", "go_sdk_tool")
+
+# Selected only by a suite's own --run_under flag.
+sh_binary(
+    name = "with_tools",
+    srcs = ["with-tools.sh"],
+    visibility = ["//visibility:public"],
+)
+
+# The declared Bun install's archive form and publisher: the bun_checkout tool's runfile, which
+# with-tools.sh runs, and the repository rule's archiver.
+exports_files(
+    [
+        "bun-checkout.sh",
+        "with-tools.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# `bazel run //bazel/tools:publish_bun_checkout` publishes @bun_checkout into the checkout it is
+# run from, before a workflow's other steps read node_modules.
+sh_binary(
+    name = "publish_bun_checkout",
+    srcs = ["bun-checkout.sh"],
+    args = [
+        "publish",
+        "$(rlocationpath @bun_checkout//:install)",
+    ],
+    data = ["@bun_checkout//:install"],
+    visibility = ["//visibility:public"],
+)
+
+go_sdk_tool(
+    name = "go",
+    visibility = ["//visibility:public"],
+)
+
+exports_files(
+    [
+        "go_workspace_proxy.py",
+        "omp_release.py",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# A tiny file proxy exercises real checksum refusals and native offline builds;
+# it never materializes the repository's full dependency closure.
+harness_test(
+    name = "go_workspace_proxy_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/tools",
+        "go_workspace_proxy_test",
+    ],
+    data = [
+        "go_workspace_proxy.py",
+        "go_workspace_proxy_test.py",
+        "with-tools.sh",
+        ":go",
+    ],
+    env = {"GO_WORKSPACE_TEST_GO": "$(rlocationpath :go)"},
+)
+
+harness_test(
+    name = "omp_release_test",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/tools",
+        "omp_release_test",
+    ],
+    data = [
+        "omp_release.py",
+        "omp_release_test.py",
+        "with-tools.sh",
+    ],
+)
+
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

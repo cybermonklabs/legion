@@ -418,14 +418,15 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
+        "--run_under=//bazel/tools:with_tools",
+        "--test_env=DISPATCH_E2E_LEGACY_WEB_DIST",
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT",
-        "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
         "--test_env=LC_ALL",
-        "--test_env=LANG"
+        "--test_env=LANG",
+        "--remote_download_outputs=all"
       ],
       "executor": {
         "workflow": ".github/workflows/dispatch-browser.yaml",
@@ -535,14 +536,14 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
+        "--run_under=//bazel/tools:with_tools",
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT",
-        "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
         "--test_env=LC_ALL",
-        "--test_env=LANG"
+        "--test_env=LANG",
+        "--remote_download_outputs=all"
       ],
       "profile": "pull-request",
       "executor": {
@@ -579,14 +580,14 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
+        "--run_under=//bazel/tools:with_tools",
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS",
-        "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT",
-        "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET",
         "--test_env=GITHUB_WORKSPACE",
         "--test_env=RUNNER_TEMP",
         "--test_env=PLAYWRIGHT_BROWSERS_PATH",
         "--test_env=LC_ALL",
-        "--test_env=LANG"
+        "--test_env=LANG",
+        "--remote_download_outputs=all"
       ],
       "profile": "pull-request",
       "executor": {
@@ -1408,7 +1409,7 @@
       "execution": "bazel",
       "command": "test",
       "startup_flags": ["--host_jvm_args=-Xmx1g"],
-      "flags": ["--config=race", "--test_timeout=4200"],
+      "flags": ["--config=race", "--test_timeout=4200", "--run_under=//bazel/tools:with_tools"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-go-race-api.yaml",
         "job": "envoy-go-race-api-legs",
@@ -1797,7 +1798,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_env=LEGION_E2E_DISPATCH_STACK", "--test_env=DISPATCH_TEST_DATABASE_URL"],
+      "flags": ["--run_under=//bazel/tools:with_tools"],
       "executor": {
         "workflow": ".github/workflows/ci-job-pi-legion.yaml",
         "job": "pi-legion",
@@ -2112,6 +2113,10 @@
             "//scripts/sessions:lint",
             "//scripts/sessions:typecheck",
             "//scripts/e2e/lib:typecheck",
+            "//bazel/tools:go_workspace_proxy_test",
+            "//bazel/tools:omp_release_test",
+            "//bazel/sh:checkout_test",
+            "//bazel/sh:defs_test",
             "//.github/ci/jobs:tooling-checks_steps"
           ]
         }

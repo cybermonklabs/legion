@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  Add opt-in embedded NATS servers through `testnats.InProcessURL`, `InProcessJetStream`,
+  `StartNkeyAuthorizedInProcess` and `StartNkeyAuthorizedUsersInProcess`.
+  The separate pool uses the existing reset and connection leak check.
+  Existing job-URL and container entries keep their routes.
+  Postgres templates and the test Postgres launcher record startup timing in Bazel's
+  undeclared outputs when configured.
+time: 2026-12-11T09:52:10Z
+custom:
+  Issue: INFRA-8844
