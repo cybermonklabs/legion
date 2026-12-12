@@ -46,7 +46,8 @@ The validator refuses unknown fields.
 | `depths.<depth>.limit` | Positive Go duration from the first check to the last, excluding tool installation. Required at `ci` (at most `5m`) and whenever `depths.sim` is present. Optional at `deep`. The limit binds only with `--enforce-limit`, which the CI leg passes. Without the flag, the run reports the time against the limit. |
 | `depths.<depth>.seeds` | Optional nonempty array of unsigned 64-bit integer strings for Go tests. Accepts decimal and `0x`, `0b` and `0o` prefixes. |
 | `depths.<depth>.cases` | Optional positive integer for the number of fixed test cases. |
-| `depths.<depth>.legs` | Optional array of two or more legs for a Quint model's `ci` or `deep` depth, each with a unique `name` (lowercase words joined by `-`) and a non-empty array of `stages`. CI runs each leg as a job of its own, side by side, with `run <id> --leg <name>`, so the depth's wait is its slowest leg's. Each stage the depth runs must be in exactly one leg, except `typecheck`, which legs may repeat; a leg names only stages the depth runs, so no check drops out of the depth and none runs twice. Of the stages the depth runs, those that decide one property are in one leg: a non-temporal property without a `stage` is decided by `simulate` and `exhaustive` together where the depth runs both, while a temporal one is decided by `exhaustive` alone, and a property with a `stage` or a `go_test` by one stage. A planted fault is checked against its property's results, so it goes with them. The leg that runs `exhaustive` therefore runs every TLC check of the depth, so the 350-minute `deep` budget counts the depth as it does without legs. The depth's `limit` applies to each leg. |
+| `depths.<depth>.legs` | Optional array of two or more legs for a Quint model's `ci` or `deep` depth, each with a unique `name` (lowercase words joined by `-`) and a non-empty array of `stages`. CI runs each leg as a job of its own, side by side, with `run <id> --leg <name>`, so the depth's wait is its slowest leg's. Each stage the depth runs must be in exactly one leg, except `typecheck`, which legs may repeat; a leg names only stages the depth runs, so no check drops out of the depth and none runs twice. Of the stages the depth runs, those that decide one property, as `holds` routes it, are in one leg: a non-temporal property without a `stage` is decided by `simulate` and `exhaustive` together where the depth runs both, while a temporal one is decided by `exhaustive` alone, and a property with a `stage` or a `go_test` by one stage. A planted fault is checked against its property's results, so it goes with them, except where one leg sets `"faults": true`: that faults leg runs every planted fault of the depth, and the other legs run none. A depth has at most one faults leg, which names only `typecheck` and `go-tests`. Its `go-tests` runs only the Go tests its Go faults need, so it is outside the count above and another leg still runs `go-tests`. The faults leg takes the properties the depth's faults violate, runs no check of them but those Go tests, and searches each Quint fault with TLC at the depth's `exhaustive` bounds with no baseline (see [Planted faults](#planted-faults)); so its depth needs `exhaustive` bounds and no fault module (`depths.<depth>.faults`), and each Quint fault of the depth sets `"stage": "exhaustive"`. The leg that runs `exhaustive` therefore runs every TLC check of the depth but a faults leg's searches of the faults, and the 350-minute `deep` budget counts the depth, those searches included, as it does without legs. The depth's `limit` applies to each leg. |
+| `depths.<depth>.holds` | Optional `simulate` at the `ci` depth of a Quint model, where that depth has `simulate` bounds. There each `hold` property with no `stage`, `go_test` or theorem that is not temporal is decided by the `simulate` stage alone, as if it named `"stage": "simulate"` at `ci` only; `deep` checks it as before. `validate`, `select` and `run` read the property as routed. A fault that names `exhaustive` on such a hold needs a faults leg at `ci` (see `depths.<depth>.legs`), since `exhaustive` gives no result of the hold to check the fault against there; `validate` refuses it otherwise. |
 | `depths.<depth>.simulate` | Quint simulation settings: positive `samples` and `steps`, optional `main` and `module` overrides, and a `seed` string required at `ci` and forbidden at `deep`. The seed is a nonnegative integer string and accepts the same prefixes as `seeds`. |
 | `depths.<depth>.simulate.trace_module` | Optional module in the effective simulation main file for witnesses and non-temporal `violate` searches and their faults. Holds keep the stage's `module`. |
 | `depths.<depth>.faults` | Optional fault module at a Quint depth other than `deep` with `simulate` and no `exhaustive`: `main` relative to `dir`, the `module` in that file, and positive `samples` and `steps` that default to the depth's `simulate` values; the module declares a witness `caught_<fault>` (the fault's name with each `-` as `_`) for each planted fault of a Quint property that the depth checks; `validate` refuses such a fault when `deep` does not check its property, since its patch would then run at no scheduled depth; and "Planted faults" says how `run` uses it. |
@@ -142,6 +143,9 @@ Repeat `--stage` or `--property` to select stages or properties.
 Each name must belong to at least one selected model.
 Without `--stage`, `run` selects every stage of each selected model.
 `--leg NAME` runs one leg of the model's depth (see `depths.<depth>.legs`): the leg's stages, and only the properties and faults those stages decide, so a leg reports no `NOTRUN` for a check another leg decides. It needs one model named by its ID and refuses `--stage` and `--depth sim`.
+A faults leg runs instead the properties the depth's planted faults violate and every fault of them, and reports only its Go tests and a row for each fault (see [Planted faults](#planted-faults)).
+The summary does not list a property that the faults leg selects only for its faults as not decided by the run, and that property's `--report` test ends with its faults' rows.
+The other legs of a depth with a faults leg run no planted fault.
 
 | Model | Stage | What it checks |
 | --- | --- | --- |
@@ -224,7 +228,7 @@ The result row and summary include the family name, shard and verdict.
 ### Planted faults
 
 Except for a Quint property's fault at a depth with a fault module (below), the runner applies each fault patch with `-p1` in a separate scratch tree.
-A fault runs only in the stage that decides its named property.
+A fault runs only in the stage that decides its named property, except at a depth with a faults leg (below).
 A patched fault counts as caught only if the checker refutes that property.
 A witness fault needs TLC to establish that no reachable state satisfies the witness.
 A witness with a fault cannot be bound to `simulate`, and its fault cannot name `simulate`; validation refuses these combinations even when exhaustive bounds are present.
@@ -249,6 +253,12 @@ Each row shows the call's time, and the summary and a property's end event in th
 The call starts before the property checks, but the stage records it after them, so an interrupt during the call keeps the property rows that finished and records no fault row.
 A fault of a property checked by Go keeps its patch and runs in `go-tests`.
 `--depth sim` takes no fault module, so it runs the faults as patches.
+
+At a depth with a faults leg (see `depths.<depth>.legs`), every planted fault runs in that leg, and the other legs run none.
+Each Quint fault there names `exhaustive`, and TLC alone searches its patched tree at the depth's `exhaustive` bounds, with no baseline: no check of its unpatched property runs first or is waited for, since another leg decides that property, so the fault starts as soon as the `--jobs` pool has room.
+A counterexample is the fault's `PASS`; a search that finds none fails the fault, or gives `NORESULT` at the limit.
+The faults leg runs no `exhaustive` stage, so this search is its own; a run of the whole depth without `--leg` that selects `exhaustive` searches its Quint faults the same way.
+A Go fault still runs after its plain Go test passed, in the faults leg's `go-tests`.
 
 `--jobs N` is one pool of slots for all of a model's checkers, and defaults to the machine's CPU count.
 A TLC run takes as many slots as its `workers`, and every other checker (a Quint test file, a simulation, a transpile, a Go test) takes one; a checker waits until its slots are free, in arrival order.
@@ -315,9 +325,9 @@ Otherwise it exits `0`.
 `select --depth ci|deep` prints one JSON array on one line, in manifest order.
 GitHub Actions can use it as a matrix with `fromJSON(...)`.
 Each entry has `id`, `model`, `leg`, `kind` and five Boolean flags.
-A model whose depth has `legs` gives one entry per leg: `id` is `<model>/<leg>`, `leg` is the leg's name, and the flags follow the leg's own stages and the checks they decide; the CI job runs it with `--leg`. Any other model gives one entry whose `id` is the model's and whose `leg` is empty.
+A model whose depth has `legs` gives one entry per leg: `id` is `<model>/<leg>`, `leg` is the leg's name, and the flags follow the leg's own stages and the checks they decide; the CI job runs it with `--leg`. A faults leg's flags follow its Go tests and its planted faults, and the other legs of its depth have no fault. Any other model gives one entry whose `id` is the model's and whose `leg` is empty.
 
-- `java`: the leg runs Quint exhaustive checks, including any selected family.
+- `java`: the leg runs Quint exhaustive checks, including any selected family, or a faults leg's TLC searches of Quint faults.
 - `lean`: the model uses Lean.
 - `fuzz`: the leg runs a Go fuzz target.
 - `postgres`: a selected Go check needs PostgreSQL.

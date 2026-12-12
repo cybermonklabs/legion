@@ -156,6 +156,8 @@ type Depth struct {
 	Cases                json.Number
 	Fuzz, Limit          string
 	Legs                 []Leg // The depth's stages in CI legs that run side by side, or none.
+	// Holds, "simulate" or empty, routes the depth's unstaged holds to simulate (Depth.Routed).
+	Holds string
 }
 
 // Leg is one CI leg of a depth: a run of these stages of the model, which reports the checks they
@@ -163,6 +165,10 @@ type Depth struct {
 type Leg struct {
 	Name   string
 	Stages []string
+	// Faults marks the faults leg, which runs every planted fault of the depth: each Quint fault by
+	// TLC at the depth's exhaustive bounds with no baseline of its property, which another leg
+	// decides, and each Go fault after its plain Go test, the only check of its stages it runs.
+	Faults bool
 }
 
 // Leg returns the leg of the depth named name.
@@ -172,6 +178,11 @@ func (d Depth) Leg(name string) (Leg, bool) {
 		return Leg{}, false
 	}
 	return d.Legs[i], true
+}
+
+// HasFaultsLeg reports a depth whose planted faults run in a faults leg (Leg.Faults).
+func (d Depth) HasFaultsLeg() bool {
+	return slices.ContainsFunc(d.Legs, func(l Leg) bool { return l.Faults })
 }
 
 type Search struct {
@@ -259,9 +270,12 @@ func runnerDepth(o object) Depth {
 	}
 	var legs []Leg
 	if o.has("legs") {
-		legs = array(o, "legs", func(l object) Leg { return Leg{Name: l.text("name"), Stages: texts(l, "stages")} })
+		legs = array(o, "legs", func(l object) Leg {
+			return Leg{Name: l.text("name"), Stages: texts(l, "stages"), Faults: l.get("faults") == true}
+		})
 	}
-	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
+	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs,
+		Holds: o.text("holds")}
 }
 
 func objects[T any](values []any, convert func(object) T) []T {

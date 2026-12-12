@@ -21,6 +21,24 @@ func decidedIn(p manifest.Property, leg []string) bool {
 	return slices.ContainsFunc(p.DecidingStages(), func(stage string) bool { return slices.Contains(leg, stage) })
 }
 
+// forLeg narrows m, a run of its whole depth, to the run of one leg of that depth. A leg selects
+// the properties its stages decide; the faults leg (manifest.Leg.Faults) selects instead those
+// the model's planted faults violate, and runs every planted fault of them, so where the depth has
+// a faults leg the other legs run none.
+func forLeg(m Model, leg manifest.Leg, depth manifest.Depth) Model {
+	m.FaultsLeg = leg.Faults
+	m.Properties = slices.DeleteFunc(slices.Clone(m.Properties), func(p manifest.Property) bool {
+		if leg.Faults {
+			return !slices.ContainsFunc(m.Faults, func(f manifest.Fault) bool { return f.Violates == p.Name })
+		}
+		return !decidedIn(p, leg.Stages)
+	})
+	if !leg.Faults && depth.HasFaultsLeg() {
+		m.Faults = nil
+	}
+	return m
+}
+
 type Options struct {
 	Models, Stages, Properties []string
 	Depth                      string
@@ -34,8 +52,24 @@ type Options struct {
 
 type Model struct {
 	manifest.Model
-	Stages        []string
+	Stages []string
+	// FaultsLeg is set on the run of a depth's faults leg (manifest.Leg.Faults). Its properties are
+	// those its planted faults violate, and of their checks it runs only its stages' Go tests.
+	FaultsLeg     bool
 	usesPinnedBun bool
+}
+
+// OnlyForFaults reports a property the run selects only for its planted faults: in the faults leg,
+// one that none of the leg's stages decides. The run checks no unpatched row of it, so its fault
+// rows alone end it.
+func (m Model) OnlyForFaults(p manifest.Property) bool { return m.FaultsLeg && !decidedIn(p, m.Stages) }
+
+// FaultsInTLC reports a run that searches each planted fault of a selected Quint property with TLC
+// alone, at the depth's exhaustive bounds and with no baseline of the property: at a depth with a
+// faults leg, the run of that leg, and a run of the whole depth that selects exhaustive.
+func (m Model) FaultsInTLC(depth string) bool {
+	d := m.Depths[depth]
+	return m.Kind == "quint" && d.Exhaustive != nil && d.HasFaultsLeg() && (m.FaultsLeg || slices.Contains(m.Stages, "exhaustive"))
 }
 
 // CheckDepth checks the profiles the command accepts. Only run accepts sim.
@@ -122,7 +156,7 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 			}
 			continue
 		}
-		var leg []string
+		var leg *manifest.Leg
 		if o.Leg != "" {
 			l, ok := m.Depths[o.Depth].Leg(o.Leg)
 			if !ok {
@@ -132,29 +166,33 @@ func filterModels(ctx context.Context, root string, catalog []manifest.Model, o 
 				}
 				return nil, &Error{fmt.Sprintf("%s: %s has no leg %s at %s; its legs there: %s", command, m.ID, o.Leg, o.Depth, cmp.Or(strings.Join(names, ", "), "none"))}
 			}
-			leg = l.Stages
+			leg = &l
 		}
 		var stages []string
 		for _, stage := range stagesOf(m.Kind) {
 			stageNames[stage] = true
-			if (len(o.Stages) == 0 || slices.Contains(o.Stages, stage)) && (leg == nil || slices.Contains(leg, stage)) {
+			if (len(o.Stages) == 0 || slices.Contains(o.Stages, stage)) && (leg == nil || slices.Contains(leg.Stages, stage)) {
 				if !sim || stage == "simulate" {
 					stages = append(stages, stage)
 				}
 			}
 		}
+		depth := m.Depths[o.Depth]
 		var props []manifest.Property
 		for _, p := range m.Properties {
 			propertyNames[p.Name] = true
-			if p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) && (leg == nil || decidedIn(p, leg)) {
+			if p = depth.Routed(p); p.ChecksAt(o.Depth) && (len(o.Properties) == 0 || slices.Contains(o.Properties, p.Name)) {
 				props = append(props, p)
 			}
 		}
+		m.Properties = props
+		candidate := Model{Model: m, Stages: stages}
+		if leg != nil {
+			candidate = forLeg(candidate, *leg, depth)
+		}
 		// A leg's typecheck and Quint tests check the model, whichever properties its stages decide.
 		checksModel := leg != nil && slices.ContainsFunc(stages, func(s string) bool { return s == "typecheck" || s == "test" })
-		if len(stages) != 0 && (len(props) != 0 || checksModel) {
-			m.Properties = props
-			candidate := Model{Model: m, Stages: stages}
+		if len(stages) != 0 && (len(candidate.Properties) != 0 || checksModel) {
 			if checkBun &&
 				slices.ContainsFunc(m.Inputs, func(in manifest.Input) bool {
 					return in.Family != "" && len(in.Generate) != 0 && in.Generate[0] == "bun"

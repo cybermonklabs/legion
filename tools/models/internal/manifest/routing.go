@@ -40,6 +40,17 @@ func (p Property) DecidingStages() []string {
 	}
 }
 
+// Routed is p as depth d checks it. Where d sets holds to simulate, a hold that names no stage, Go
+// test or theorem and is not temporal is decided by simulate alone, as if it named that stage at d;
+// every other depth checks it as before. Validation and selection read p through it, and the runner
+// reads the properties selection routed.
+func (d Depth) Routed(p Property) Property {
+	if d.Holds == "simulate" && p.Kind == "hold" && p.Stage == "" && p.GoTest == "" && p.Theorem == "" && !p.Temporal {
+		p.Stage = "simulate"
+	}
+	return p
+}
+
 // QuintEntry identifies a check's effective source and the field that chose its module.
 type QuintEntry struct{ Main, Module, ModuleField string }
 

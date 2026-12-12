@@ -171,7 +171,8 @@ func (m Manifest) ExhaustiveBudget(id, depth string) *big.Int {
 
 // budget holds the deep depth's check bounds to the job's limit. A depth in legs counts as it does
 // without them: the stages that decide a property share a leg (legs.go), so the leg that runs
-// exhaustive runs every TLC check of the depth, and the other legs run none.
+// exhaustive runs every TLC check of the depth but a faults leg's searches of the faults, which
+// name exhaustive (legs.go) and so count here as they would without legs.
 func (v validator) budget(depth object, facts *modelFacts) error {
 	if facts.kind == "lean" {
 		return v.withinBudget("depths.deep", new(big.Int).Mul(big.NewInt(int64(facts.deepFuzz)), big.NewInt(int64(duration(depth.get("fuzz"))))))
@@ -222,7 +223,7 @@ func (v validator) depths(value any, facts modelFacts) error {
 			continue
 		}
 		var required string
-		optional := "seeds cases faults legs"
+		optional := "seeds cases faults legs holds"
 		if name == "ci" {
 			required = "limit"
 		} else {
@@ -240,6 +241,18 @@ func (v validator) depths(value any, facts modelFacts) error {
 		}
 		if err := v.depthSettings(d, name, field); err != nil {
 			return err
+		}
+		if d.has("holds") {
+			switch {
+			case facts.kind != "quint":
+				return v.error(field+".holds", "only a Quint model's holds run in simulate")
+			case name != "ci":
+				return v.error(field+".holds", "only ci routes holds to simulate; deep checks each hold in each stage that checks it")
+			case d.get("holds") != "simulate":
+				return v.error(field+".holds", "expected simulate")
+			case !d.has("simulate"):
+				return v.error(field+".holds", field+" has no simulate bounds, so the holds it routes to simulate would not run")
+			}
 		}
 		if facts.kind == "lean" {
 			if d.has("faults") {
@@ -295,7 +308,7 @@ func (v validator) depths(value any, facts modelFacts) error {
 			if !d.has(stage) {
 				continue
 			}
-			if err := v.stage(d.get(stage), facts, name, stage, field+"."+stage); err != nil {
+			if err := v.stage(d, facts, name, stage, field+"."+stage); err != nil {
 				return err
 			}
 		}
@@ -406,7 +419,10 @@ func (v validator) depthSettings(d object, name, field string) error {
 	return nil
 }
 
-func (v validator) stage(value any, facts modelFacts, depth, stage, field string) error {
+// stage checks a search stage's bounds in depth object d, and that each module it searches declares
+// the properties the stage checks there, as d routes them.
+func (v validator) stage(d object, facts modelFacts, depth, stage, field string) error {
+	value := d.get(stage)
 	var bounds object
 	var err error
 	var ints []string
@@ -478,7 +494,7 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		}
 		var missing, mismatched []string
 		for _, p := range facts.props {
-			prop := p.routing()
+			prop := p.at(d)
 			if !prop.ChecksAt(depth) || !prop.ChecksStage(stage) || b.Entry(config, stage, prop).ModuleField != entry.ModuleField {
 				continue
 			}

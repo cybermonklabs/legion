@@ -95,3 +95,82 @@ func TestRunLegRefusals(t *testing.T) {
 		t.Fatalf("sim: %v", err)
 	}
 }
+
+// twoJob is legged with its ci depth in the shape ci-fold's runs as two jobs: holds routes the
+// unstaged hold safe to simulate there, the model leg runs every check of the depth, and the faults
+// leg runs every planted fault: unsafe of safe, which names exhaustive, and drift of agrees.
+func twoJob() manifest.Model {
+	m := legged()
+	m.Faults = []manifest.Fault{{Name: "unsafe", Violates: "safe", Stage: "exhaustive"}, {Name: "drift", Violates: "agrees"}}
+	ci := m.Depths["ci"]
+	ci.Holds = "simulate"
+	ci.Legs = []manifest.Leg{
+		{Name: "model", Stages: []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}},
+		{Name: "faults", Stages: []string{"go-tests"}, Faults: true},
+	}
+	m.Depths["ci"] = ci
+	return m
+}
+
+// The faults leg is a matrix leg of its own, which needs Java for its TLC searches of the Quint
+// faults though it runs no exhaustive stage; a depth without holds or a faults leg gives the legs
+// it gave before, and so does the two-job model's deep depth.
+func TestMatrixEmitsTheFaultsLegBesideTheModelLeg(t *testing.T) {
+	other := legged()
+	other.ID = "other"
+	models := []manifest.Model{twoJob(), other}
+	for _, tc := range []struct {
+		o    Options
+		want []Leg
+	}{
+		{Options{Depth: "ci"}, []Leg{
+			{ID: "notice/model", Model: "notice", Leg: "model", Kind: "quint", Java: true, Postgres: true},
+			{ID: "notice/faults", Model: "notice", Leg: "faults", Kind: "quint", Java: true, Postgres: true},
+			{ID: "other/quint", Model: "other", Leg: "quint", Kind: "quint", Java: true},
+			{ID: "other/go", Model: "other", Leg: "go", Kind: "quint", Postgres: true},
+		}},
+		{Options{Depth: "deep"}, []Leg{
+			{ID: "notice", Model: "notice", Kind: "quint", Java: true, Postgres: true},
+			{ID: "other", Model: "other", Kind: "quint", Java: true, Postgres: true},
+		}},
+	} {
+		got, err := Matrix(t.Context(), t.TempDir(), models, tc.o, nil, io.Discard)
+		if err != nil || !slices.Equal(got, tc.want) {
+			t.Errorf("%+v: got %+v (%v), want %+v", tc.o, got, err, tc.want)
+		}
+	}
+}
+
+// The faults leg runs its stages, the properties the planted faults violate and every fault; the
+// model leg runs every other check and no fault. At ci safe is decided by simulation alone, also
+// in a run of the whole depth, which runs every fault; deep checks safe as before.
+func TestRunOfAFaultsLegDepthSelectsTheChecksOfEachLeg(t *testing.T) {
+	routed := manifest.Property{Name: "safe", Kind: "hold", Stage: "simulate"}
+	live, agrees := manifest.Property{Name: "live", Kind: "hold", Temporal: true}, manifest.Property{Name: "agrees", Kind: "hold", GoTest: "replay"}
+	all := twoJob().Faults
+	for _, tc := range []struct {
+		name      string
+		o         Options
+		stages    []string
+		props     []manifest.Property
+		faults    []manifest.Fault
+		faultsLeg bool
+	}{
+		{"faults leg", Options{Depth: "ci", Leg: "faults"}, []string{"go-tests"}, []manifest.Property{routed, agrees}, all, true},
+		{"model leg", Options{Depth: "ci", Leg: "model"}, []string{"typecheck", "test", "simulate", "exhaustive", "go-tests"}, []manifest.Property{routed, live, agrees}, nil, false},
+		{"whole ci depth", Options{Depth: "ci"}, stagesOf("quint"), []manifest.Property{routed, live, agrees}, all, false},
+		{"deep", Options{Depth: "deep"}, stagesOf("quint"), []manifest.Property{{Name: "safe", Kind: "hold"}, live, agrees}, all, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.o.Models, tc.o.Jobs = []string{"notice"}, 1
+			got, err := Select(t.Context(), t.TempDir(), []manifest.Model{twoJob()}, tc.o, nil, io.Discard)
+			if err != nil || len(got) != 1 {
+				t.Fatalf("got %+v (%v)", got, err)
+			}
+			m := got[0]
+			if !slices.Equal(m.Stages, tc.stages) || !reflect.DeepEqual(m.Properties, tc.props) || !reflect.DeepEqual(m.Faults, tc.faults) || m.FaultsLeg != tc.faultsLeg {
+				t.Fatalf("stages %v properties %+v faults %+v faults leg %t; want %v, %+v, %+v, %t", m.Stages, m.Properties, m.Faults, m.FaultsLeg, tc.stages, tc.props, tc.faults, tc.faultsLeg)
+			}
+		})
+	}
+}
