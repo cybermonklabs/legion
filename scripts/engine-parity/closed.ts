@@ -218,5 +218,5 @@ export function closedInputClass(name: string): string {
 
 /** A field as a counts-only report prints it: a name the dumps' own code wrote. */
 export function closedField(name: string): string {
-  return /^((read|fact|write):[a-z0-9_]+|decode)$/.test(name) ? name : OTHER;
+  return /^((read|fact|write|edit):[a-z0-9_]+|decode)$/.test(name) ? name : OTHER;
 }

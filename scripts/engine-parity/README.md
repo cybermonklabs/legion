@@ -70,6 +70,9 @@ The report prints the pending count beside the three kinds, a column of its own 
 - `generated`: the documents of `pmdoc/gen`'s six corpus generators (the exhaustive one over `~ \ * _ a` and a space, up to `--exhaustive-length`, 6 by default);
 - `tests`: every string literal of every test file that `test-sources.txt` names, and every string and tree of the JSON tables there, each read as a Markdown text with the base's answer as its reference (`literals.ts`).
   Add each test file the switch deletes or rewrites to `test-sources.txt`; `sources.tsv` beside the sets holds each file's count of inputs.
+- `operations`: plan v92's document-edit operation inputs (dispatch://LINUX-3461/comment/7ebe2be3-3437-4e26-8601-96f23f8b6eec), `{id, source, op: {document, edits}}`: a replacement of the task item `- [ ] a`, selected by its marker, with `- [x] ` alone (`main` refuses it); a replacement of `Body.` in `Intro.\n\nBody.` by `<br>` (`main` refuses it, the engine stores a paragraph); and an insert of `Inserted paragraph` at an anchor in a table cell (`main` puts a paragraph after the table).
+  An operation is compared by its outcome, not by a reading of Markdown: `ops/docs_dump_test.go`, copied into a revision's `internal/dispatch/docs`, applies it with that package's own `parseInput` and `applyAlone` and writes its refusal (the error's Go type and the field it names) or the tree it stores and that tree's rendering, as the fields `edit:outcome` and `edit:markdown`.
+  At stage 1 the engine has no document-edit operation, so they are uncompared; at stage 2 the head's docs package answers them.
 
 Each source drops a repeat of its own text or tree, so a generator's two equal trees count once.
 
@@ -115,12 +118,12 @@ A Go api file that does not compile at a revision is left out of that revision's
 
 ## Production
 
-`run.sh --production --base <N> [--head <rev|dir>] [--stage 1|2]` reads Dispatch's stored texts and prints aggregate counts only.
-By default it runs stage 2: each caller's final answer, after that caller's policies, from `pmdoc` at N against `pmdoc` at the head H (by default this checkout), the display trees N serves included.
-It refuses `--out`, `--inputs` and `--negative-control`, so no text is written outside its own temporary directory and nothing but the stored texts is compared.
-It needs Dispatch's read-only database login, which only an INFRA pod running as INFRA's pod account takes (theorem-labs/agent-infra `legion/references/reads.md`, "Dispatch's database"), and Go, Bun, jq and psql in that pod, and Bun's packages for a worktree of N (it runs `bun install --frozen-lockfile` there).
+`run.sh --production --base <N> [--head <rev|dir>] [--stage 1|2] [--scratch <dir>] [--budget <seconds>]` reads Dispatch's stored texts a bounded chunk at a time and prints aggregate counts only.
+By default it runs stage 2: each caller's final answer, after that caller's policies, from `pmdoc` at N against `pmdoc` at the head H (by default this checkout), with the base engine's trees for the stored-text classes.
+It refuses `--out`, `--inputs` and `--negative-control`.
+It needs Dispatch's read-only database login, which only an INFRA pod running as INFRA's pod account takes (theorem-labs/agent-infra `legion/references/reads.md`, "Dispatch's database"), Go, Bun, jq and psql, and Bun's packages for a worktree of N.
 
-`production.sh` reads each stored-text class with one read-only query, a page at a time in key order, each page one run of that page's command:
+It reads every stored text the check names, by class:
 
 | Class | Stored texts |
 | --- | --- |
@@ -132,16 +135,37 @@ It needs Dispatch's read-only database login, which only an INFRA pod running as
 | `production:ask` | each ask's question |
 | `production:priority-description` | each priority's description |
 
-It writes the texts as JSONL under a `mktemp -d` that a trap removes however the run ends, and runs there the Go dump at N and at H and the engine dump of a worktree of N (the browser's parser at N).
-A failed dump shard's log stays under the removed directory and is not printed.
-`ENGINE_PARITY_DATABASE_URL`, where set, names a scratch database to read in place of production, with the same queries; it is how the read is tested.
+**Invocations.** Each invocation does the work that fits in `--budget` seconds (170 by default, so one invocation with its checkpoint and cleanup stays inside an issue pod's 3-minute rule), then exits 3: run the same command again, with the same `--scratch` (`$TMPDIR/engine-parity-production` by default).
+The first invocations build the Go dump at N, the Go dump at H and a worktree of N with its packages, a step each while the budget lasts; a build is not split, so a cold build can take longer than one budget.
+Then `production.ts` plans and reads.
+One worker runs: each dump is one process, and `production.sh` runs one statement at a time, so the run holds one database connection at a time.
+The exit status is 0 when every text is read (the scratch directory is then removed), 3 when work remains, 5 when a text changed or went away since the plan, 2 when the checkpoint cannot be resumed, 1 on a failure.
+
+**The plan.** Before any text is read, the first invocation reads the byte sizes of the ten largest stored document versions (first, so a statement timeout there costs nothing), then the population: each class's keys, content revisions and Markdown bytes, no text, keyset-paged.
+It prints the planned texts and bytes of each class and their total, and the chunk limits, and refuses to start where the scratch directory holds less free space than the measured bound: the peak temporary bytes per Markdown byte of a chunk (`ENGINE_PARITY_PEAK_RATIO`) times the largest chunk (the chunk limit and one more text), plus the checkpoint state.
+A document version's key names the version, which never changes; a comment's, message's, ask's or priority description's revision is the md5 of its text at the plan, and a priority is keyed by the md5 of its id.
+
+**A chunk.** A chunk is the next population entries of one class, up to `ENGINE_PARITY_CHUNK_BYTES` bytes of Markdown or what the rest of the budget has time for at the measured rate.
+Its texts are read in pages: each statement looks up a list of keys and returns their texts as JSON only while the answer stays under `ENGINE_PARITY_PAGE_BYTES` (20,000,000 by default), so a page ends after the first text that brings the answer to that bound, and a text over it is a page of its own.
+A text whose revision differs from the plan's, or that is gone, is counted as changed or gone and not read.
+Before each chunk the run reads the database's CPU (Cloud Monitoring's `cloudsql.googleapis.com/database/cpu/utilization` for `dispatch-60a4923`, or `ENGINE_PARITY_CPU_COMMAND`'s answer where set): at or above 80% it waits, at or above 85%, or where the reading fails, it stops resumable; a statement timeout stops it resumable as well.
+Only a text whose hash no earlier chunk computed runs through the dumps and the comparison, since the builds, policies and caller context are the same for every class; every occurrence still adds its result to its class's counts, and the first occurrence of a text in a class to the distinct-text counts.
+A chunk commits its results, both counts and the cursor in one rename of the checkpoint, after appending to two logs whose committed lengths the checkpoint holds; a chunk stopped before that contributes nothing and is read again.
+The files that hold texts (the database's answers and the inputs), then the dumps, are removed after each chunk and first on any exit, a signal included; a resume refuses a checkpoint whose population, builds, policies or classifier differ.
+The last chunk reconciles each class's texts read, changed and gone with its planned texts and bytes.
+
+The checkpoint under `<scratch>/state` holds the population's keys, revisions and sizes, a 128-bit prefix of each computed text's SHA-256 with its result's number and the classes it occurred in, the results (field, kind and closed label lists), the counts and the cursor; it is never printed and is removed when the run completes.
+`ENGINE_PARITY_DATABASE_URL`, where set, names a scratch database to read in place of production, with the same statements; it is how the read is tested (`production.test.sh`).
 
 ### What a production run prints
 
-Every name it prints is drawn from the closed vocabulary of `closed.ts`, which cannot quote a text: no text, id, example, project or message is printed, and a difference whose label would carry anything else is printed as `other`.
+Every name it prints is drawn from the closed vocabulary of `closed.ts`, which cannot quote a text: no text, tree, hash, row key, revision, id, example, project, message or checkpoint content is printed, and a difference whose label would carry anything else is printed as `other`.
+A failed statement prints its SQLSTATE alone.
 
-- `production: <class>: <n> texts`, the count of each class.
-- `production: the ten largest stored document versions, bytes of Markdown, largest first:`, then on a line each the byte size (`octet_length`) of the Markdown of the ten largest versions of any document in `artifact_versions`; `production.sh` refuses a row that is not a number.
+- `production: the ten largest stored document versions, bytes of Markdown, largest first:`, then on a line each the byte size (`octet_length`) of the Markdown of the ten largest versions of any document in `artifact_versions`; a row that is not a number is refused.
+- `production: <class>: <n> texts, <bytes> bytes of Markdown planned` for each class, the total, the chunk limits and the free and needed space.
+- `production: chunk <n>: <class>: <t> texts, <d> new to the class, <c> computed, <b> bytes, <s> s, peak memory <m> bytes, temporary files <w> bytes` after each chunk.
+- At the end, for each class, the texts read, changed and gone against the planned texts and bytes, the measured seconds, CPU seconds and CPU seconds per MB computed, and the peak memory and temporary bytes per byte.
 - The count of each kind, and a table of class, field and the count of each kind and of the uncompared fields.
   A field is one caller's answer: `read:<policy>` (a read policy, `read:display_latest` and its siblings being the display trees served), `fact:<source fact>` and `write:<part>`.
 - A table of class, field, kind and difference label with its count.
@@ -173,15 +197,22 @@ Every name it prints is drawn from the closed vocabulary of `closed.ts`, which c
   - `quote-autolink-marker-line-end`: a quote paragraph that ends after an autolink, then a line that holds only the quote marker, which leaves no trace in the tree.
 
   For each class it prints the texts in the class, and those where only `pmdoc`'s tree, only the engine's tree or both hold it.
+- Under `distinct texts:`, the same tables again over each class's distinct texts: a text that occurs twice in a class counts once there.
+- `html-tag-alone-paragraph`, a case of "a paragraph read as HTML or as text" (`html-paragraph.ts`, plan v92): the texts in which either tree holds a paragraph whose one inline is one inline-HTML tag alone on its line, such as a replacement by `<br>`, split by how the parsers read it: `pmdoc` refuses the whole-document read as block HTML where the engine reads the tag, both read it as HTML, one reads it as HTML and the other as text, or another reading.
+  Like the other stored-text classes, a stage-1 run counts it too, on the candidate's trees.
 
 `bun test scripts/engine-parity/closed-vocabulary.test.ts` holds the vocabulary to this: a label any part of which a text could supply is `other`, a refusal is named by its kind and never its message, a counts-only report of fixture texts prints none of their words or ids, the U+0085 boundary class counts a text whose range only one parser keeps, the hard-break HTML class counts the named row's HTML with its `- y` line and not the same HTML with no marker on that line, and each autolink class counts its spellings as this checkout's engine reads them and not its controls (a hard break inside a paragraph, an escaped backslash, a link written `[…](…)`, a heading, code, and the quote with no marker-only line).
+
+`production.test.sh` holds the production read to its design against a seeded scratch database (`ENGINE_PARITY_DATABASE_URL`, and `ADMIN_DATABASE_URL` for its one edit): the chunked run prints the whole run's totals; a text over the page bound is a page of its own, a page ends inside a class, and no page of more than one text passes the bound by more than its largest text; the run holds one connection at a time; a repeated text is computed once and counted at each occurrence; the space refusal comes before any text is read; a stopped run resumes and a killed chunk is read again, both to the whole run's totals; a resume refuses another build, policy, classifier or population; SIGTERM then SIGKILL leaves no file that holds a text; the run reads nothing at 85% CPU and pauses at 80%; invocations of a 20-second budget finish the run; a text edited after the plan is counted as changed and no complete run is claimed; and no output line names a text, key or hash.
 
 ## Files
 
 - `collect-inputs.ts`, `literals.ts`, `probe-trees.ts`: the input sets.
 - `dump_test.go` and `api/*_test.go`: the Go dump, built with the tag `engineparity` inside a copy of a revision's `packages/envoy`; each api file registers one part of `pmdoc`'s API, so a revision that lacks it leaves that file out.
 - `engine.ts`: the one module the engine is reached through; `engine-dump.ts`: the engine's dump.
-- `canonical.ts`: the canonical tree and the shape of a difference; `compare.ts`: the kinds and the report; `jsonl.ts`: the line reader and writer.
+- `canonical.ts`: the canonical tree and the shape of a difference; `compare.ts`: the kinds and the report; `counts.ts`: the counts and their tables; `jsonl.ts`: the line reader and writer.
 - `closed.ts`: the closed vocabulary of a counts-only report; `nel-boundary.ts`: the U+0085 boundary class; `html-after-break.ts`: the hard-break HTML class; `autolink-ends.ts`: the two autolink paragraph-end classes; `closed-vocabulary.test.ts`: their test.
 - `url-end-inputs.ts`: plan v88's web-address trees, `main`'s spellings of them and the undecided omit-break candidate spellings.
-- `run.sh`: the driver; `production.sh`: the production read.
+- `run.sh`: the driver, with `lib.sh`, the steps it shares; `production.ts`: the production read's plan, chunks and checkpoint; `production.sh`: its one read-only statement; `production.test.sh`: its test.
+- `ops/docs_dump_test.go`: the document-edit operation dump, built in a copy of a revision's `internal/dispatch/docs`.
+- `html-paragraph.ts`: the tag-alone paragraph class.

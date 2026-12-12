@@ -10,6 +10,7 @@ import { autolinkEnds } from "./autolink-ends.ts";
 import { closedLabel, closedRefusal, OTHER, vocabularyOf } from "./closed.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
 import { htmlAfterBreak } from "./html-after-break.ts";
+import { tagAlone } from "./html-paragraph.ts";
 import { nelBoundaryRanges } from "./nel-boundary.ts";
 import { URL_END_CANDIDATES, URL_END_WRITTEN } from "./url-end-inputs.ts";
 
@@ -242,6 +243,28 @@ describe("the autolink paragraph-end classes", () => {
     for (const { md } of URL_END_CANDIDATES) {
       expect(readAutolinkEnds(md)).toEqual({ hardBreak: false, markerLine: false });
     }
+  });
+});
+
+describe("the tag-alone paragraph class", () => {
+  const doc = (...paragraphs: JSONNode[][]): JSONNode => ({
+    type: "doc",
+    content: paragraphs.map((content) => ({ type: "paragraph", content })),
+  });
+  // A replacement of `Body.` by `<br>`: main refuses the paragraph as block HTML, and the engine
+  // stores a paragraph of the one tag.
+  const stored = doc([text("Intro.")], [html("<br>")]);
+
+  test("a paragraph of one inline-HTML tag alone is counted by how each parser reads it", () => {
+    expect(tagAlone(true, undefined, stored)).toBe("refuses");
+    expect(tagAlone(false, stored, stored)).toBe("both");
+    expect(tagAlone(false, doc([text("Intro.")], [text("<br>")]), stored)).toBe("engine");
+    expect(tagAlone(false, stored, doc([text("Intro.")], [text("<br>")]))).toBe("pmdoc");
+  });
+
+  test("a tag with text beside it on its line, or a paragraph of text, is not counted", () => {
+    expect(tagAlone(true, undefined, doc([html("<br>"), text("after")]))).toBeUndefined();
+    expect(tagAlone(false, doc([text("Body.")]), doc([text("Body.")]))).toBeUndefined();
   });
 });
 

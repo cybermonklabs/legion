@@ -6,7 +6,8 @@
 #   bash run.sh --base <rev> [--head <rev|dir>] [--stage 1|2] [--counts-only] [--out <dir>]
 #       [--sets corpus,splices,inventories,generated,tests] [--inputs <file.jsonl>]
 #       [--shards <n>] [--engine auto|host|headless] [--negative-control]
-#   bash run.sh --production --base <rev> [--head <rev|dir>] [--stage 1|2] [--shards <n>]
+#   bash run.sh --production --base <rev> [--head <rev|dir>] [--stage 1|2]
+#       [--scratch <dir>] [--budget <seconds>]
 #
 # --base and --head are git revisions of this repository (a jj commit id is one), or for --head a
 # directory holding a checkout with `bun install` done; --head defaults to this checkout. Stage 1
@@ -14,24 +15,29 @@
 # --negative-control runs stage 1 on the corpus a second time with the engine's strict read
 # taking soft breaks as `line`, and fails unless that run counts a difference of kind (c).
 #
-# --production reads Dispatch's stored texts with one read-only query per class (production.sh),
-# into a `mktemp -d` that a trap removes, and runs stage 2 by default: each caller's answer from
-# pmdoc at the base against pmdoc at the head, the display trees served included. It also runs
-# the base's engine (a worktree of the base) over the same texts, for the U+0085 boundary class,
-# which it recognizes in pmdoc's tree and in that engine's. It prints counts only, every name
-# from the closed vocabulary of closed.ts: no text, id, example or message. It needs the
-# read-only login of Dispatch's database, which only INFRA's pods hold (README.md, "Production").
+# --production reads Dispatch's stored texts a bounded chunk at a time (production.ts, through
+# production.sh's read-only statements) and runs stage 2 by default: each caller's answer from
+# pmdoc at the base against pmdoc at the head, with the base engine's trees for the stored-text
+# classes. Each invocation does what fits in --budget seconds (170 by default, inside an issue
+# pod's 3-minute rule) and exits 3 where work remains: run the same command again, with the same
+# --scratch (a directory under $TMPDIR by default), to go on. The first invocations build the two
+# Go dumps and a worktree of the base, a step each where time allows; then production.ts plans
+# and reads. It exits 0 with the totals once every text is read, and removes the scratch
+# directory then. However an invocation ends, the files that hold texts go first. It prints counts
+# only, every name from the closed vocabulary of closed.ts. It needs the read-only login of
+# Dispatch's database, which only INFRA's pods hold (README.md, "Production").
 #
 # Needs go, bun, jq, git and split. Where clang is on PATH (or CC names a compiler), the head's
 # dump builds with CGO_ENABLED=1, CC and CXX, as a head whose pmdoc runs the engine through cgo
-# needs; ENGINE_PARITY_HEAD_PREBUILD, where set, is a command run in the head's tree before its
-# build (the step that makes the engine's bundle).
+# needs; ENGINE_PARITY_HEAD_PREBUILD, where set, is a command run in the archive's tree before the
+# build (for example, copying the engine bundle built from the full head tree into the archive).
 set -euo pipefail
 
 tool=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 repo=$(git -C "$tool" rev-parse --show-toplevel)
-base="" head="" stage="" counts_only=0 out="" sets="corpus,splices,inventories,generated,tests"
-inputs="" shards="" engine=auto negative=0 production=0
+base="" head="" stage="" counts_only=0 out="" sets="corpus,splices,inventories,generated,tests,operations"
+inputs="" shards="" engine=auto negative=0 production=0 scratch="" budget=170
+original_args=("$@")
 while [ $# -gt 0 ]; do
   case $1 in
     --base) base=$2; shift 2 ;;
@@ -45,6 +51,8 @@ while [ $# -gt 0 ]; do
     --engine) engine=$2; shift 2 ;;
     --negative-control) negative=1; shift ;;
     --production) production=1; shift ;;
+    --scratch) scratch=$2; shift 2 ;;
+    --budget) budget=$2; shift 2 ;;
     *) echo "run.sh: unknown argument $1" >&2; exit 2 ;;
   esac
 done
@@ -57,41 +65,130 @@ for command in go bun jq git split; do
   command -v "$command" > /dev/null || { echo "run.sh: $command is not on PATH" >&2; exit 2; }
 done
 shards=${shards:-$(nproc)}
-
 worktrees=()
-cleanup() {
-  local tree
-  for tree in "${worktrees[@]}"; do git -C "$repo" worktree remove --force "$tree" 2> /dev/null || true; done
-  if [ "$production" = 1 ]; then rm -rf "$out"; fi
-}
-trap cleanup EXIT
+# The steps shared with attention.sh: checkout, build_dump, go_dump and engine_dump.
+source "$tool/lib.sh"
 
 if [ "$production" = 1 ]; then
-  # A production run prints aggregate counts alone, and its texts stay under the directory the
-  # trap removes: no directory of the caller's, no input file of the caller's, no control.
+  # A production run prints aggregate counts alone; no directory, input file or control of the
+  # caller's.
   if [ -n "$out" ] || [ -n "$inputs" ] || [ "$negative" = 1 ]; then
     echo "run.sh: --production takes no --out, --inputs or --negative-control" >&2
     exit 2
   fi
   command -v psql > /dev/null || { echo "run.sh: psql is not on PATH" >&2; exit 2; }
-  # Every file of a production run is under this directory, which the trap removes however the
-  # run ends; nothing the run writes or prints elsewhere holds a stored text.
-  out=$(mktemp -d "${TMPDIR:-/tmp}/engine-parity.XXXXXX")
-  counts_only=1
-else
-  out=${out:-$(mktemp -d "${TMPDIR:-/tmp}/engine-parity.XXXXXX")}
+  # The whole invocation, builds, checkpoint and cleanup included, runs under timeout(1), which
+  # signals its own process group at the budget; the inner run's trap removes the files that hold
+  # texts first. A build cut short is built again by the next invocation, from Go's cache. A
+  # budget above 170 seconds is for a scratch database alone.
+  if [ -z "${ENGINE_PARITY_DATABASE_URL:-}" ] && [ "$budget" -gt 170 ]; then
+    echo "production: refuses an invocation budget above 170 seconds" >&2
+    exit 2
+  fi
+  if [ "${ENGINE_PARITY_TIMED:-0}" != 1 ]; then
+    ENGINE_PARITY_TIMED=1 timeout --signal=TERM --kill-after=5s "${budget}s" \
+      bash "$0" "${original_args[@]}" &
+    timed=$!
+    # A signal to this shell goes on to the timed run's group, whose trap cleans up.
+    trap 'kill -TERM "$timed" 2> /dev/null' TERM INT HUP
+    status=0
+    wait "$timed" || status=$?
+    while kill -0 "$timed" 2> /dev/null; do wait "$timed" || status=$?; done
+    case $status in
+      124 | 137 | 143) echo "production: resumable: the invocation reached its time limit" >&2; exit 3 ;;
+      *) exit "$status" ;;
+    esac
+  fi
+  started=$SECONDS
+  scratch=${scratch:-${TMPDIR:-/tmp}/engine-parity-production}
+  mkdir -p "$scratch"
+  scratch=$(cd "$scratch" && pwd)
+  exec {production_lock}>"$scratch/lock"
+  if ! flock -n "$production_lock"; then
+    echo "production: refuses another simultaneous invocation" >&2
+    exit 2
+  fi
+  out=$scratch/build
   mkdir -p "$out"
-  echo "run.sh: files in $out" >&2
+  shards=1
+  worker=""
+  # The chunk's files that hold texts (the database's answers, the inputs) go first, then its
+  # dumps, which hold trees; the builds and the checkpoint, which hold none, stay for a resume.
+  remove_texts() {
+    rm -f "$scratch/work/page.tsv" "$scratch/work/inputs.jsonl" "$scratch/work/dump-inputs.jsonl"
+    rm -rf "$scratch/work"
+  }
+  on_signal() {
+    remove_texts
+    if [ -n "$worker" ]; then kill -KILL "$worker" 2> /dev/null || true; fi
+    remove_texts
+    exit 143
+  }
+  trap remove_texts EXIT
+  trap on_signal TERM INT HUP
+  resumable() {
+    echo "production: resumable: run the same command again" >&2
+    exit 3
+  }
+  # A step a time, where the budget allows one more: each build holds no text and stays.
+  if [ ! -x "$out/base.test" ]; then
+    build_dump base "$base"
+    echo "production: built the base's dump in $((SECONDS - started)) s" >&2
+  fi
+  if [ -z "$head" ]; then
+    head_tree=$repo
+  elif [ -d "$head" ]; then
+    head_tree=$(cd "$head" && pwd)
+  else
+    head_tree=$out/head-worktree
+    if [ ! -d "$head_tree" ]; then
+      [ $((SECONDS - started)) -lt "$budget" ] || resumable
+      checkout head "$head"
+    fi
+  fi
+  head_test=()
+  if [ "$stage" = 2 ]; then
+    if [ ! -x "$out/head.test" ]; then
+      [ $((SECONDS - started)) -lt "$budget" ] || resumable
+      build_dump head "$head_tree" cgo
+      echo "production: built the head's dump in $((SECONDS - started)) s" >&2
+    fi
+    head_test=(--head-test "$out/head.test")
+  fi
+  if [ ! -d "$out/base-worktree" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    checkout base "$base"
+    echo "production: installed the base's worktree in $((SECONDS - started)) s" >&2
+  fi
+  left=$((budget - (SECONDS - started)))
+  [ "$left" -gt 0 ] || resumable
+  # In the background, so that a signal reaches the trap while it runs.
+  bun "$tool/production.ts" --scratch "$scratch" --stage "$stage" --root "$head_tree" \
+    --base-test "$out/base.test" "${head_test[@]}" --browser-root "$out/base-worktree" \
+    --engine "$engine" --budget "$left" &
+  worker=$!
+  status=0
+  wait "$worker" || status=$?
+  worker=""
+  remove_texts
+  if [ "$status" = 0 ]; then
+    # Complete: nothing of the run stays.
+    for tree in "$out/base-worktree" "$out/head-worktree"; do
+      if [ -d "$tree" ]; then git -C "$repo" worktree remove --force "$tree" 2> /dev/null || true; fi
+    done
+    rm -rf "$scratch"
+  fi
+  exit "$status"
 fi
 
-# A worktree of a revision with its packages installed, for an engine dump in it.
-checkout() { # <name> <rev>
-  local tree=$out/$1-worktree
-  git -C "$repo" worktree add --quiet --detach "$tree" "$2" > /dev/null
-  worktrees+=("$tree")
-  (cd "$tree" && bun install --frozen-lockfile > "$out/$1-install.log" 2>&1) ||
-    { echo "run.sh: bun install in the $1 failed ($out/$1-install.log)" >&2; exit 1; }
+cleanup() {
+  local tree
+  for tree in "${worktrees[@]}"; do git -C "$repo" worktree remove --force "$tree" 2> /dev/null || true; done
 }
+trap cleanup EXIT
+out=${out:-$(mktemp -d "${TMPDIR:-/tmp}/engine-parity.XXXXXX")}
+mkdir -p "$out"
+echo "run.sh: files in $out" >&2
 
 # The head: the engine's tree for stage 1, the second Go dump's for stage 2.
 if [ -z "$head" ]; then
@@ -103,109 +200,24 @@ else
   checkout head "$head"
 fi
 
-# The inputs.
-if [ "$production" = 1 ]; then
-  bash "$tool/production.sh" "$out/inputs.jsonl"
-elif [ -n "$inputs" ]; then
+# The inputs: texts and trees in inputs.jsonl, document-edit operations apart in
+# ops-inputs.jsonl, which the operation dumps take.
+: > "$out/ops-inputs.jsonl"
+if [ -n "$inputs" ]; then
   cp "$inputs" "$out/inputs.jsonl"
 else
   mkdir -p "$out/sets"
   bun "$tool/collect-inputs.ts" --root "$repo" --out "$out/sets" --sets "$sets"
   : > "$out/inputs.jsonl"
-  for set in ${sets//,/ }; do cat "$out/sets/$set.jsonl" >> "$out/inputs.jsonl"; done
+  for set in ${sets//,/ }; do
+    if [ "$set" = operations ]; then
+      cat "$out/sets/$set.jsonl" >> "$out/ops-inputs.jsonl"
+    else
+      cat "$out/sets/$set.jsonl" >> "$out/inputs.jsonl"
+    fi
+  done
 fi
-echo "run.sh: $(wc -l < "$out/inputs.jsonl") inputs" >&2
-
-# One Go test binary per revision, built from an archive of its packages/envoy with the dump
-# copied in. An api file or a sentinel that does not compile at the revision is left out and
-# named, and the build tried again without it.
-build_dump() { # <name> <rev or directory> [cgo]
-  local name=$1 source=$2 root=$out/$1-tree
-  rm -rf "$root" && mkdir -p "$root"
-  if [ -d "$source" ]; then
-    tar -C "$source" -cf - packages/envoy | tar -x -C "$root"
-  else
-    git -C "$repo" archive "$source" packages/envoy | tar -x -C "$root"
-  fi
-  local pmdoc=$root/packages/envoy/internal/dispatch/pmdoc
-  cp "$tool/dump_test.go" "$pmdoc/zz_engine_parity_dump_test.go"
-  for file in "$tool"/api/*_test.go; do
-    cp "$file" "$pmdoc/zz_engine_parity_api_$(basename "$file")"
-  done
-  # Each exported sentinel error the revision's own (non-test) files declare, for errors.Is.
-  local sentinel sources=()
-  for file in "$pmdoc"/*.go; do
-    case $file in *_test.go) ;; *) sources+=("$file") ;; esac
-  done
-  for sentinel in $(sed -nE 's/^[[:space:]]*(var[[:space:]]+)?(Err[A-Z][A-Za-z0-9_]*)[[:space:]]*=.*/\2/p' \
-    "${sources[@]}" | sort -u); do
-    printf '//go:build engineparity\n\npackage pmdoc\n\nfunc init() { parityErrs["%s"] = %s }\n' \
-      "$sentinel" "$sentinel" > "$pmdoc/zz_engine_parity_err_${sentinel}_test.go"
-  done
-  if [ "${3:-}" = cgo ] && command -v "${CC:-clang}" > /dev/null; then
-    export CGO_ENABLED=1 CC=${CC:-clang} CXX=${CXX:-clang++}
-  fi
-  if [ "${3:-}" = cgo ]; then
-    if [ -n "${ENGINE_PARITY_HEAD_PREBUILD:-}" ]; then
-      (cd "$root" && bash -c "$ENGINE_PARITY_HEAD_PREBUILD") > "$out/$name.prebuild.log" 2>&1 ||
-        { echo "run.sh: the head's prebuild failed ($out/$name.prebuild.log)" >&2; exit 1; }
-    fi
-  fi
-  local attempt failing
-  for attempt in $(seq 1 60); do
-    if (cd "$pmdoc" && GOWORK=off go test -c -tags engineparity -gcflags=-e -o "$out/$name.test" .) \
-      > "$out/$name.build.log" 2>&1; then
-      return 0
-    fi
-    failing=$(grep -oE 'zz_engine_parity_(api|err)_[A-Za-z0-9_]+_test\.go' "$out/$name.build.log" | sort -u || true)
-    if [ -z "$failing" ]; then
-      echo "run.sh: the $name dump does not build ($out/$name.build.log)" >&2
-      tail -n 20 "$out/$name.build.log" >&2
-      exit 1
-    fi
-    for file in $failing; do
-      echo "run.sh: $name: leaves out ${file#zz_engine_parity_}, which does not compile at this revision" >&2
-      rm -f "$pmdoc/$file"
-    done
-  done
-  echo "run.sh: the $name dump still does not build after 60 tries" >&2
-  exit 1
-}
-
-waitAll() {
-  local failed=0 pid
-  for pid in "$@"; do wait "$pid" || failed=1; done
-  return "$failed"
-}
-
-# The dumps of one input file, each split into shards that run side by side and joined in order.
-# A shard's log stays in the run's directory; in a production run it is never printed, since a
-# failure's message can quote a text.
-go_dump() { # <binary> <in> <out>
-  local binary=$1 in=$2 result=$3 part pids=()
-  split -n "l/$shards" -d -a 3 "$in" "$result.in."
-  for part in "$result".in.*; do
-    ENGINE_PARITY_INPUT=$part ENGINE_PARITY_OUT=${part/.in./.out.} \
-      "$binary" -test.run '^TestEngineParityDump$' -test.count=1 -test.timeout=0 > "$part.log" 2>&1 &
-    pids+=($!)
-  done
-  waitAll "${pids[@]}" || { echo "run.sh: a shard of $(basename "$binary") failed (logs: $result.in.*.log)" >&2; return 1; }
-  cat "$result".out.* > "$result"
-  rm -f "$result".in.??? "$result".out.*
-}
-
-engine_dump() { # <engine tree> <in> <out> [engine-dump.ts options]
-  local root=$1 in=$2 result=$3 part pids=()
-  shift 3
-  split -n "l/$shards" -d -a 3 "$in" "$result.in."
-  for part in "$result".in.*; do
-    bun "$tool/engine-dump.ts" --root "$root" --engine "$engine" --in "$part" --out "${part/.in./.out.}" "$@" > "$part.log" 2>&1 &
-    pids+=($!)
-  done
-  waitAll "${pids[@]}" || { echo "run.sh: a shard of the engine dump failed (logs: $result.in.*.log)" >&2; return 1; }
-  cat "$result".out.* > "$result"
-  rm -f "$result".in.??? "$result".out.*
-}
+echo "run.sh: $(wc -l < "$out/inputs.jsonl") inputs, $(wc -l < "$out/ops-inputs.jsonl") operations" >&2
 
 build_dump base "$base"
 go_dump "$out/base.test" "$out/inputs.jsonl" "$out/base.jsonl"
@@ -218,12 +230,16 @@ fi
 
 compare=(bun "$tool/compare.ts" --stage "$stage" --root "$head_tree" --inputs "$out/inputs.jsonl"
   --reference "$out/base.jsonl" --candidate "$out/candidate.jsonl")
-if [ "$production" = 1 ]; then
-  # The base's engine over the same texts: with pmdoc's own trees at the base, it gives the trees
-  # of both parsers at the base, in which compare.ts recognizes the U+0085 boundary class.
-  checkout base "$base"
-  engine_dump "$out/base-worktree" "$out/inputs.jsonl" "$out/browser.jsonl"
-  compare+=(--browser "$out/browser.jsonl")
+if [ -s "$out/ops-inputs.jsonl" ]; then
+  # An operation is answered by the docs package at each revision; the engine has none (stage 1).
+  build_ops_dump base
+  ops_dump "$out/base-ops.test" "$out/ops-inputs.jsonl" "$out/base-ops.jsonl"
+  compare+=(--ops-inputs "$out/ops-inputs.jsonl" --ops-reference "$out/base-ops.jsonl")
+  if [ "$stage" = 2 ]; then
+    build_ops_dump head cgo
+    ops_dump "$out/head-ops.test" "$out/ops-inputs.jsonl" "$out/candidate-ops.jsonl"
+    compare+=(--ops-candidate "$out/candidate-ops.jsonl")
+  fi
 fi
 if [ "$counts_only" = 1 ]; then
   # Counts per input class, field and kind alone: no class, id, text or example.

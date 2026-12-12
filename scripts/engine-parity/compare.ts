@@ -2,7 +2,8 @@
 //
 //   bun compare.ts --stage 1|2 --root <tree> --inputs <inputs.jsonl> --reference <dump.jsonl>
 //       --candidate <dump.jsonl> [--browser <dump.jsonl>] [--counts-only] [--report <file>]
-//       [--require-kind a|b|c]
+//       [--require-kind a|b|c] [--results-out <file>]
+//       [--ops-inputs <file> --ops-reference <dump> [--ops-candidate <dump>]]
 //
 // The reference is pmdoc's dump at the base (dump_test.go); the candidate is the engine's dump
 // (stage 1, engine-dump.ts) or pmdoc's dump at the head (stage 2). The three files hold one line
@@ -29,7 +30,7 @@
 // schema gives attribute defaults (canonical.ts) and the vocabulary. --require-kind fails the run
 // where that kind counts nothing: the negative control requires (c).
 import { parseArgs } from "node:util";
-import { AUTOLINK_BREAK_CLASS, autolinkEnds, QUOTE_MARKER_LINE_CLASS } from "./autolink-ends.ts";
+import { autolinkEnds } from "./autolink-ends.ts";
 import { canonicalTree, stableJSON, treeDifference } from "./canonical.ts";
 import {
   closedField,
@@ -38,10 +39,12 @@ import {
   closedRefusal,
   vocabularyOf,
 } from "./closed.ts";
+import { Counts, type Kind, type RecordResult } from "./counts.ts";
 import { createParityEngine, type JSONNode } from "./engine.ts";
-import { HTML_AFTER_BREAK_CLASS, htmlAfterBreak } from "./html-after-break.ts";
+import { htmlAfterBreak } from "./html-after-break.ts";
+import { tagAlone } from "./html-paragraph.ts";
 import { jsonlWriter, records } from "./jsonl.ts";
-import { BOUNDARY_MARKS, nelBoundaryRanges } from "./nel-boundary.ts";
+import { nelBoundaryRanges } from "./nel-boundary.ts";
 
 const { values } = parseArgs({
   options: {
@@ -54,6 +57,10 @@ const { values } = parseArgs({
     "counts-only": { type: "boolean", default: false },
     report: { type: "string" },
     "require-kind": { type: "string" },
+    "results-out": { type: "string" },
+    "ops-inputs": { type: "string" },
+    "ops-reference": { type: "string" },
+    "ops-candidate": { type: "string" },
   },
 });
 if (!values.root || !values.inputs || !values.reference || !values.candidate) {
@@ -104,11 +111,12 @@ interface Input {
   md?: string;
   tree?: JSONNode;
   expect?: { reading?: unknown; readsBack?: unknown };
+  op?: unknown;
 }
 
-/** The kinds, and "pending": a spelling difference that meets every condition of the pending
- *  kind (a) rule (pendingSpelling), counted apart from (a) and (c) until that rule is approved. */
-type Kind = "a" | "b" | "c" | "pending";
+/** One field's outcome. Its kind (counts.ts) is a, b, c or "pending": a spelling difference that
+ *  meets every condition of the pending kind (a) rule (pendingSpelling), counted apart from (a)
+ *  and (c) until that rule is approved. */
 type Outcome = { equal: true } | { uncompared: string } | { kind: Kind; class: string };
 const EQUAL: Outcome = { equal: true };
 
@@ -863,32 +871,14 @@ interface ClassEntry {
   example?: { size: number; id: string; source: string; input: string; field: string };
 }
 
-const totals: Record<Kind | "equal" | "uncompared", number> = {
-  a: 0,
-  b: 0,
-  c: 0,
-  pending: 0,
-  equal: 0,
-  uncompared: 0,
-};
-const table = new Map<string, Record<Kind | "uncompared", number>>();
+const counts = new Counts();
 const classes = new Map<string, ClassEntry>();
-const labels = new Map<string, number>();
 const uncomparedReasons = new Map<string, number>();
 const report = values.report && !countsOnly ? jsonlWriter(values.report) : undefined;
-let texts = 0;
-let trees = 0;
-
-/** The U+0085 boundary class of one input class: texts whose pmdoc tree or base engine tree holds
- *  such a range, and the ranges of each mark and isolation in each tree. */
-interface Boundary {
-  texts: number;
-  pmdocOnly: number;
-  engineOnly: number;
-  both: number;
-  shapes: Map<string, { texts: number; pmdoc: number; engine: number }>;
-}
-const boundaries = new Map<string, Boundary>();
+// --results-out: each input's RecordResult in a counts-only run, one line each in input order, so
+// a production run adds them up across chunks (production.ts). It holds no text, tree or id.
+const results =
+  values["results-out"] && countsOnly ? jsonlWriter(values["results-out"]) : undefined;
 
 /** The tree a parser read a stored text as: the whole-document read, or where that refuses the
  *  display read, which never refuses. */
@@ -896,110 +886,97 @@ function readTree(record: DumpRecord | undefined): JSONNode | undefined {
   return record?.reads?.parse?.tree ?? record?.reads?.display_latest?.tree;
 }
 
-function countBoundary(group: string, pmdocTree?: JSONNode, engineTree?: JSONNode) {
-  const boundary = boundaries.get(group) ?? {
-    texts: 0,
-    pmdocOnly: 0,
-    engineOnly: 0,
-    both: 0,
-    shapes: new Map(),
+/** The stored-text classes of a text in both parsers' trees at the base. */
+function treeClasses(markdown: string, reference: DumpRecord, engineTree?: JSONNode) {
+  const pmdocTree = readTree(reference);
+  const blockHtml = reference.reads?.parse?.refusal?.classes?.includes("ErrBlockHTML") ?? false;
+  return {
+    nel: {
+      pmdoc: pmdocTree ? nelBoundaryRanges(pmdocTree) : [],
+      engine: engineTree ? nelBoundaryRanges(engineTree) : [],
+    },
+    html: htmlAfterBreak(pmdocTree, engineTree),
+    autolink: {
+      pmdoc: autolinkEnds(markdown, pmdocTree),
+      engine: autolinkEnds(markdown, engineTree),
+    },
+    tagAlone: tagAlone(blockHtml, pmdocTree, engineTree),
   };
-  boundaries.set(group, boundary);
-  const pmdoc = pmdocTree ? nelBoundaryRanges(pmdocTree) : [];
-  const engine = engineTree ? nelBoundaryRanges(engineTree) : [];
-  if (pmdoc.length === 0 && engine.length === 0) return;
-  boundary.texts++;
-  if (pmdoc.length > 0 && engine.length > 0) boundary.both++;
-  else if (pmdoc.length > 0) boundary.pmdocOnly++;
-  else boundary.engineOnly++;
-  const held = new Set<string>();
-  for (const [side, ranges] of [
-    ["pmdoc", pmdoc],
-    ["engine", engine],
-  ] as const) {
-    for (const range of ranges) {
-      const key = `${range.mark}\t${range.isolation}`;
-      const shape = boundary.shapes.get(key) ?? { texts: 0, pmdoc: 0, engine: 0 };
-      boundary.shapes.set(key, shape);
-      shape[side]++;
-      if (!held.has(key)) {
-        held.add(key);
-        shape.texts++;
-      }
+}
+
+/** Adds `outcomes`, one input's fields, to `result`, and in a full run to the classes, their
+ *  examples and the report. */
+function sortOutcomes(input: Input, outcomes: [string, Outcome][], result: RecordResult) {
+  for (const [answer, outcome] of outcomes) {
+    const field = countsOnly ? closedField(answer) : answer;
+    if ("equal" in outcome) {
+      result.outcomes.push([field, "equal"]);
+      continue;
     }
+    if ("uncompared" in outcome) {
+      result.outcomes.push([field, "uncompared"]);
+      const reason = `${field}: ${outcome.uncompared}`;
+      uncomparedReasons.set(reason, (uncomparedReasons.get(reason) ?? 0) + 1);
+      continue;
+    }
+    if (countsOnly) {
+      const label = closedLabel(outcome.class, outcome.kind, vocabulary);
+      result.outcomes.push([field, outcome.kind, label]);
+      continue;
+    }
+    result.outcomes.push([field, outcome.kind]);
+    const name = `(${outcome.kind}) ${field} | ${outcome.class}`;
+    const entry = classes.get(name) ?? { count: 0 };
+    entry.count++;
+    const text = input.md ?? JSON.stringify(input.tree ?? input.op);
+    if (!entry.example || text.length < entry.example.size) {
+      entry.example = { size: text.length, id: input.id, source: input.source, input: text, field };
+    }
+    classes.set(name, entry);
+    const { id, source } = input;
+    report?.write({ id, source, field, kind: outcome.kind, class: outcome.class });
   }
 }
 
-/** The hard-break HTML class of one input class (html-after-break.ts): texts whose pmdoc tree or
- *  base engine tree holds a value in it, and of those the texts the two read differently. */
-interface HardBreakHtml {
-  texts: number;
-  pmdocOnly: number;
-  engineOnly: number;
-  both: number;
-  differs: number;
-  indentationAlone: number;
+/** A document-edit operation's outcome at one revision (ops/docs_dump_test.go). */
+interface EditOutcome {
+  refusal?: { types?: string[]; field?: string; panic?: boolean };
+  tree?: JSONNode;
+  markdown?: string;
 }
-const hardBreakHtml = new Map<string, HardBreakHtml>();
-
-function countHardBreakHtml(group: string, pmdocTree?: JSONNode, engineTree?: JSONNode) {
-  const counts = hardBreakHtml.get(group) ?? {
-    texts: 0,
-    pmdocOnly: 0,
-    engineOnly: 0,
-    both: 0,
-    differs: 0,
-    indentationAlone: 0,
-  };
-  hardBreakHtml.set(group, counts);
-  const reading = htmlAfterBreak(pmdocTree, engineTree);
-  if (!reading) return;
-  counts.texts++;
-  if (reading.pmdoc && reading.engine) counts.both++;
-  else if (reading.pmdoc) counts.pmdocOnly++;
-  else counts.engineOnly++;
-  if (reading.differs) counts.differs++;
-  if (reading.indentationAlone) counts.indentationAlone++;
+interface EditRecord {
+  id: string;
+  edit?: EditOutcome;
 }
 
-/** The autolink paragraph-end classes (autolink-ends.ts), each with its heading, and for each
- *  input class the texts the class holds as pmdoc read them, as the base engine read them, or
- *  both. */
-const AUTOLINK_END_HEADINGS: Record<string, string> = {
-  [AUTOLINK_BREAK_CLASS]: "a paragraph whose last inline is a hard break written after an autolink",
-  [QUOTE_MARKER_LINE_CLASS]:
-    "a quote paragraph that ends after an autolink, then a line of the quote marker alone",
-};
-interface TreeClassCounts {
-  texts: number;
-  pmdocOnly: number;
-  engineOnly: number;
-  both: number;
+/** What an operation did at one revision: its refusal's Go type and field, or a stored tree. */
+function editKind(edit: EditOutcome): string {
+  if (!edit.refusal) return "stores a tree";
+  if (edit.refusal.panic) return "refuses (panic)";
+  return `refuses (${[edit.refusal.types?.[0], edit.refusal.field].filter(Boolean).join(" ")})`;
 }
-const autolinkEndCounts = new Map<string, Map<string, TreeClassCounts>>();
 
-function countAutolinkEnds(
-  group: string,
-  markdown: string,
-  pmdocTree?: JSONNode,
-  engineTree?: JSONNode
-) {
-  const pmdoc = autolinkEnds(markdown, pmdocTree);
-  const engine = autolinkEnds(markdown, engineTree);
-  for (const [name, inPmdoc, inEngine] of [
-    [AUTOLINK_BREAK_CLASS, pmdoc.hardBreak, engine.hardBreak],
-    [QUOTE_MARKER_LINE_CLASS, pmdoc.markerLine, engine.markerLine],
-  ] as const) {
-    const byGroup = autolinkEndCounts.get(name) ?? new Map<string, TreeClassCounts>();
-    autolinkEndCounts.set(name, byGroup);
-    const counts = byGroup.get(group) ?? { texts: 0, pmdocOnly: 0, engineOnly: 0, both: 0 };
-    byGroup.set(group, counts);
-    if (!inPmdoc && !inEngine) continue;
-    counts.texts++;
-    if (inPmdoc && inEngine) counts.both++;
-    else if (inPmdoc) counts.pmdocOnly++;
-    else counts.engineOnly++;
+/** An operation is compared by its outcome: its refusal or the tree it stores, and that tree's
+ *  rendering. */
+function compareEdit(reference?: EditOutcome, candidate?: EditOutcome): [string, Outcome][] {
+  if (!reference) return [["edit:outcome", { uncompared: "the base gives no answer" }]];
+  if (!candidate) {
+    return [["edit:outcome", { uncompared: "the engine has no document-edit operation" }]];
   }
+  if (reference.refusal || candidate.refusal) {
+    const [left, right] = [editKind(reference), editKind(candidate)];
+    const class_ = `the base ${left}, the candidate ${right}`;
+    return [["edit:outcome", left === right ? EQUAL : { kind: "c", class: class_ }]];
+  }
+  const options = { dropIds: true };
+  const left = canonicalTree(reference.tree as JSONNode, schema, options);
+  const right = canonicalTree(candidate.tree as JSONNode, schema, options);
+  const shape = treeDifference(left, right);
+  const markdownSame = reference.markdown === candidate.markdown;
+  return [
+    ["edit:outcome", shape === undefined ? EQUAL : { kind: "c", class: `stored trees: ${shape}` }],
+    ["edit:markdown", markdownSame ? EQUAL : { kind: "c", class: "stored renderings differ" }],
+  ];
 }
 
 const inputs = records<Input>(values.inputs);
@@ -1019,130 +996,45 @@ for (const reference of records<DumpRecord>(values.reference)) {
     console.error("compare: the dumps do not follow the inputs line for line");
     process.exit(1);
   }
-  if (input.md === undefined) trees++;
-  else texts++;
   const group = countsOnly ? closedInputClass(inputClass(input.source)) : inputClass(input.source);
-  if (browsers && input.md !== undefined) {
-    countBoundary(group, readTree(reference), readTree(browser));
-    countHardBreakHtml(group, readTree(reference), readTree(browser));
-    countAutolinkEnds(group, input.md, readTree(reference), readTree(browser));
+  const result: RecordResult = { text: input.md !== undefined, outcomes: [] };
+  // The engine's trees: the base engine's dump where one is given, else at stage 1 the candidate.
+  const engine = browsers ? browser : stage === 1 ? candidate : undefined;
+  if (engine && input.md !== undefined) {
+    Object.assign(result, treeClasses(input.md, reference, readTree(engine)));
   }
-  for (const [answer, outcome] of compareRecord(input, reference, candidate)) {
-    const field = countsOnly ? closedField(answer) : answer;
-    const key = `${group}\t${field}`;
-    const row = table.get(key) ?? { a: 0, b: 0, c: 0, pending: 0, uncompared: 0 };
-    table.set(key, row);
-    if ("equal" in outcome) {
-      totals.equal++;
-      continue;
-    }
-    if ("uncompared" in outcome) {
-      totals.uncompared++;
-      row.uncompared++;
-      uncomparedReasons.set(
-        `${field}: ${outcome.uncompared}`,
-        (uncomparedReasons.get(`${field}: ${outcome.uncompared}`) ?? 0) + 1
+  sortOutcomes(input, compareRecord(input, reference, candidate), result);
+  counts.add(group, result);
+  results?.write(result);
+}
+if (values["ops-inputs"] && values["ops-reference"]) {
+  const opsInputs = records<Input>(values["ops-inputs"]);
+  const opsCandidates = values["ops-candidate"]
+    ? records<EditRecord>(values["ops-candidate"])
+    : undefined;
+  for (const reference of records<EditRecord>(values["ops-reference"])) {
+    const input = opsInputs.next().value as Input | undefined;
+    const candidate = opsCandidates?.next().value as EditRecord | undefined;
+    if (!input || input.id !== reference.id || (opsCandidates && candidate?.id !== reference.id)) {
+      console.error(
+        "compare: the operation dumps do not follow the operation inputs line for line"
       );
-      continue;
+      process.exit(1);
     }
-    totals[outcome.kind]++;
-    row[outcome.kind]++;
-    if (countsOnly) {
-      const label = closedLabel(outcome.class, outcome.kind, vocabulary);
-      const labelKey = `${key}\t${outcome.kind}\t${label}`;
-      labels.set(labelKey, (labels.get(labelKey) ?? 0) + 1);
-      continue;
-    }
-    const name = `(${outcome.kind}) ${field} | ${outcome.class}`;
-    const entry = classes.get(name) ?? { count: 0 };
-    entry.count++;
-    const text = input.md ?? JSON.stringify(input.tree);
-    if (!entry.example || text.length < entry.example.size) {
-      entry.example = { size: text.length, id: input.id, source: input.source, input: text, field };
-    }
-    classes.set(name, entry);
-    report?.write({
-      id: input.id,
-      source: input.source,
-      field,
-      kind: outcome.kind,
-      class: outcome.class,
-    });
+    const group = countsOnly
+      ? closedInputClass(inputClass(input.source))
+      : inputClass(input.source);
+    const result: RecordResult = { text: false, operation: true, outcomes: [] };
+    sortOutcomes(input, compareEdit(reference.edit, candidate?.edit), result);
+    counts.add(group, result);
   }
 }
 report?.close();
+results?.close();
 
 const byKey = <T>(entries: Iterable<[string, T]>) =>
   [...entries].sort(([a], [b]) => (a < b ? -1 : 1));
-const lines: string[] = [];
-lines.push(
-  `engine-parity compare: stage ${stage}, ${texts + trees} inputs (${texts} texts, ${trees} trees)`
-);
-lines.push(
-  `kinds: a=${totals.a} b=${totals.b} c=${totals.c}; pending spelling=${totals.pending}; ` +
-    `fields equal=${totals.equal}, uncompared=${totals.uncompared}`
-);
-lines.push("", "input class\tfield\ta\tb\tc\tpending spelling\tuncompared");
-for (const [key, row] of byKey(table)) {
-  if (row.a + row.b + row.c + row.pending + row.uncompared === 0) continue;
-  lines.push(`${key}\t${row.a}\t${row.b}\t${row.c}\t${row.pending}\t${row.uncompared}`);
-}
-if (countsOnly) {
-  lines.push("", "input class\tfield\tkind\tdifference\tcount");
-  for (const [key, count] of byKey(labels)) lines.push(`${key}\t${count}`);
-}
-if (browsers) {
-  lines.push(
-    "",
-    "U+0085 outside a strong, emphasis or strikethrough edge, punctuation or whitespace inside it",
-    "input class\ttexts\tin pmdoc's tree alone\tin the engine's tree alone\tin both"
-  );
-  for (const [group, boundary] of byKey(boundaries)) {
-    lines.push(
-      `${group}\t${boundary.texts}\t${boundary.pmdocOnly}\t${boundary.engineOnly}\t${boundary.both}`
-    );
-  }
-  lines.push("", "input class\tmark\tranges\ttexts\tpmdoc's ranges\tthe engine's ranges");
-  for (const [group, boundary] of byKey(boundaries)) {
-    for (const mark of BOUNDARY_MARKS) {
-      for (const isolation of ["isolated", "overlapping"]) {
-        const shape = boundary.shapes.get(`${mark}\t${isolation}`) ?? {
-          texts: 0,
-          pmdoc: 0,
-          engine: 0,
-        };
-        lines.push(
-          `${group}\t${mark}\t${isolation}\t${shape.texts}\t${shape.pmdoc}\t${shape.engine}`
-        );
-      }
-    }
-  }
-  lines.push(
-    "",
-    `${HTML_AFTER_BREAK_CLASS}: inline HTML after a hard break, a later line of its value ` +
-      "opening with a list or block marker",
-    "input class\ttexts\tin pmdoc's tree alone\tin the engine's tree alone\tin both\t" +
-      "read differently\tindentation alone differs"
-  );
-  for (const [group, counts] of byKey(hardBreakHtml)) {
-    lines.push(
-      `${group}\t${counts.texts}\t${counts.pmdocOnly}\t${counts.engineOnly}\t${counts.both}\t` +
-        `${counts.differs}\t${counts.indentationAlone}`
-    );
-  }
-  for (const name of [AUTOLINK_BREAK_CLASS, QUOTE_MARKER_LINE_CLASS]) {
-    lines.push(
-      "",
-      `${name}: ${AUTOLINK_END_HEADINGS[name]}`,
-      "input class\ttexts\tin pmdoc's tree alone\tin the engine's tree alone\tin both"
-    );
-    for (const [group, counts] of byKey(autolinkEndCounts.get(name) ?? new Map())) {
-      lines.push(
-        `${group}\t${counts.texts}\t${counts.pmdocOnly}\t${counts.engineOnly}\t${counts.both}`
-      );
-    }
-  }
-}
+const lines = counts.lines(stage, countsOnly);
 if (!countsOnly) {
   for (const kind of ["b", "c", "a", "pending"] as const) {
     const held = [...classes].filter(([name]) => name.startsWith(`(${kind})`));
@@ -1169,6 +1061,6 @@ if (!countsOnly) {
 console.log(lines.join("\n"));
 const required = values["require-kind"] as Kind | undefined;
 if (required) {
-  console.log(`required kind (${required}): ${totals[required]}`);
-  if (totals[required] === 0) process.exit(1);
+  console.log(`required kind (${required}): ${counts.totals[required]}`);
+  if (counts.totals[required] === 0) process.exit(1);
 }

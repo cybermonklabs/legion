@@ -54,12 +54,15 @@ const BACKSLASH_TEXT = /^[ \t\n]*\\$/;
 const QUOTE_LINE = /^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*>/;
 const MARKER_LINE = /^[ \t]*(?:>[ \t]*)+$/;
 
+/** Whether one stored text is in each autolink class as one parser read it. */
+export interface AutolinkEnds {
+  hardBreak: boolean;
+  markerLine: boolean;
+}
+
 /** Whether one stored text is in each class as one parser read it: `tree` is that parser's tree
  *  of `markdown`. */
-export function autolinkEnds(
-  markdown: string,
-  tree: JSONNode | undefined
-): { hardBreak: boolean; markerLine: boolean } {
+export function autolinkEnds(markdown: string, tree: JSONNode | undefined): AutolinkEnds {
   const breakAddresses = new Set<string>();
   const quoteAddresses = new Set<string>();
   for (const [paragraph, quoted] of tree ? paragraphs(tree) : []) {

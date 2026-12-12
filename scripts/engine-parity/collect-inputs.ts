@@ -16,6 +16,8 @@
 //                (url-end-inputs.ts)
 //   generated    the documents of pmdoc/gen's corpus generators
 //   tests        every string of the test files test-sources.txt names (literals.ts)
+//   operations   plan v92's document-edit operation inputs, {id, source, op: {document, edits}},
+//                each compared by the operation's refusal or stored tree (ops/docs_dump_test.go)
 //
 // Every generator is deterministic, so two runs at one commit write the same files.
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -28,7 +30,30 @@ import { goStringLiterals, jsonInputs, tsStringLiterals } from "./literals.ts";
 import { firstSetTrees, linkTrees, twoMarkTrees } from "./probe-trees.ts";
 import { URL_END_CANDIDATES, URL_END_TREES, URL_END_WRITTEN } from "./url-end-inputs.ts";
 
-const SETS = ["corpus", "splices", "inventories", "generated", "tests"] as const;
+const SETS = ["corpus", "splices", "inventories", "generated", "tests", "operations"] as const;
+
+/** Plan v92's document-edit operation inputs (dispatch://LINUX-3461/comment/7ebe2be3-3437-4e26-8601-96f23f8b6eec):
+ *  a replacement of a task item selected by its marker with the marker and a box alone (main
+ *  refuses it), a replacement by one inline-HTML tag alone (main refuses it; the engine stores a
+ *  paragraph), and an insert at an anchor inside a table cell (main puts a paragraph after the
+ *  table). Each is compared by the operation's refusal or stored tree. */
+const OPERATIONS = [
+  {
+    name: "marker-only task box",
+    document: "- [ ] a\n",
+    edits: [{ op: "replace", find: "- [ ] a", with: "- [x] " }],
+  },
+  {
+    name: "a lone br replacement",
+    document: "Intro.\n\nBody.\n",
+    edits: [{ op: "replace", find: "Body.", with: "<br>" }],
+  },
+  {
+    name: "insert at a table-cell anchor",
+    document: "| h |\n| - |\n| anchor |\n",
+    edits: [{ op: "insert", after: "anchor", markdown: "Inserted paragraph" }],
+  },
+];
 
 const { values } = parseArgs({
   options: {
@@ -51,7 +76,8 @@ const counts = new Map<string, number>();
 
 type Input =
   | { id: string; source: string; md: string }
-  | { id: string; source: string; tree: JSONNode; expect?: unknown };
+  | { id: string; source: string; tree: JSONNode; expect?: unknown }
+  | { id: string; source: string; op: { document: string; edits: unknown[] } };
 
 function writer(set: string) {
   const output = jsonlWriter(join(out, `${set}.jsonl`));
@@ -59,7 +85,8 @@ function writer(set: string) {
   return {
     /** Writes one input, unless its source already holds the same text or tree. */
     put(input: Input) {
-      const key = "md" in input ? `m${input.md}` : `t${JSON.stringify(input.tree)}`;
+      const key =
+        "md" in input ? `m${input.md}` : JSON.stringify("tree" in input ? input.tree : input.op);
       const held = seen.get(input.source) ?? new Set<string>();
       seen.set(input.source, held);
       if (held.has(key)) return;
@@ -266,12 +293,20 @@ function collectTests(put: (input: Input) => void) {
   }
 }
 
+function collectOperations(put: (input: Input) => void) {
+  const source = "operations:plan-v92";
+  for (const { name, document, edits } of OPERATIONS) {
+    put({ id: `${source}:${name}`, source, op: { document, edits } });
+  }
+}
+
 const collectors: Record<(typeof SETS)[number], (put: (input: Input) => void) => void> = {
   corpus: collectCorpus,
   splices: collectSplices,
   inventories: collectInventories,
   generated: collectGenerated,
   tests: collectTests,
+  operations: collectOperations,
 };
 for (const set of values.sets.split(",")) {
   const collect = collectors[set as (typeof SETS)[number]];
@@ -297,5 +332,6 @@ function setOf(source: string): string {
   if (source === "splices") return "splices";
   if (source.startsWith("gen:")) return "generated";
   if (source.startsWith("tests:")) return "tests";
+  if (source.startsWith("operations:")) return "operations";
   return "inventories";
 }

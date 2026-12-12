@@ -1,0 +1,246 @@
+// counts.ts - the counts a comparison prints, kept apart from the comparison so that a production
+// run can add them up a chunk at a time and across invocations.
+//
+// compare.ts sorts each input into a RecordResult: per field, its kind (a, b, c, pending spelling),
+// `equal` or `uncompared`, with the difference's closed label in a counts-only run, and, where
+// both parsers' trees at the base are there (--browser), the stored-text classes recognized on
+// them. A RecordResult holds no text, tree, id or hash: every string in it is a field name, a kind
+// or a closed label. Counts adds results under an input class and prints the tables; its JSON is
+// a production checkpoint's counts.
+import {
+  AUTOLINK_BREAK_CLASS,
+  type AutolinkEnds,
+  QUOTE_MARKER_LINE_CLASS,
+} from "./autolink-ends.ts";
+import { HTML_AFTER_BREAK_CLASS, type HtmlAfterBreak } from "./html-after-break.ts";
+import { HTML_TAG_ALONE_CLASS, type TagAlone } from "./html-paragraph.ts";
+import { BOUNDARY_MARKS, type BoundaryRange } from "./nel-boundary.ts";
+
+/** a, b and c are the spec's kinds; "pending" is a spelling difference counted apart from (a) and
+ *  (c) until the pending kind (a) rule is approved (compare.ts, pendingSpelling). */
+export type Kind = "a" | "b" | "c" | "pending";
+export type OutcomeKind = Kind | "equal" | "uncompared";
+
+export interface RecordResult {
+  /** A text input, not a tree. */
+  text: boolean;
+  /** A document-edit operation, not a text or a tree. */
+  operation?: true;
+  /** Each field compared: its name, its outcome and, for a difference of a counts-only run, the
+   *  difference's closed label. */
+  outcomes: [string, OutcomeKind, string?][];
+  /** The U+0085 boundary ranges of pmdoc's tree and the base engine's tree. */
+  nel?: { pmdoc: BoundaryRange[]; engine: BoundaryRange[] };
+  /** The hard-break HTML class, where either tree holds a value in it. */
+  html?: HtmlAfterBreak;
+  /** The two autolink paragraph-end classes in each tree. */
+  autolink?: { pmdoc: AutolinkEnds; engine: AutolinkEnds };
+  /** "A paragraph read as HTML or as text": a paragraph of one inline-HTML tag alone. */
+  tagAlone?: TagAlone;
+}
+
+const AUTOLINK_END_HEADINGS: Record<string, string> = {
+  [AUTOLINK_BREAK_CLASS]: "a paragraph whose last inline is a hard break written after an autolink",
+  [QUOTE_MARKER_LINE_CLASS]:
+    "a quote paragraph that ends after an autolink, then a line of the quote marker alone",
+};
+
+type Row = Record<Kind | "uncompared", number>;
+interface Shape {
+  texts: number;
+  pmdoc: number;
+  engine: number;
+}
+interface Presence {
+  texts: number;
+  pmdocOnly: number;
+  engineOnly: number;
+  both: number;
+}
+interface Boundary extends Presence {
+  shapes: Record<string, Shape>;
+}
+interface HardBreakHtml extends Presence {
+  differs: number;
+  indentationAlone: number;
+}
+
+const presence = (): Presence => ({ texts: 0, pmdocOnly: 0, engineOnly: 0, both: 0 });
+
+/** Counts a text held by one tree, the other or both. */
+function countPresence(counts: Presence, inPmdoc: boolean, inEngine: boolean) {
+  counts.texts++;
+  if (inPmdoc && inEngine) counts.both++;
+  else if (inPmdoc) counts.pmdocOnly++;
+  else counts.engineOnly++;
+}
+
+const byKey = <T>(entries: Record<string, T>) =>
+  Object.entries(entries).sort(([a], [b]) => (a < b ? -1 : 1));
+
+export class Counts {
+  texts = 0;
+  trees = 0;
+  operations = 0;
+  /** Whether any result held the trees of both parsers at the base. */
+  browser = false;
+  totals: Record<OutcomeKind, number> = { a: 0, b: 0, c: 0, pending: 0, equal: 0, uncompared: 0 };
+  table: Record<string, Row> = {};
+  labels: Record<string, number> = {};
+  boundaries: Record<string, Boundary> = {};
+  html: Record<string, HardBreakHtml> = {};
+  tagAlone: Record<string, Record<TagAlone | "texts", number>> = {};
+  autolink: Record<string, Record<string, Presence>> = {
+    [AUTOLINK_BREAK_CLASS]: {},
+    [QUOTE_MARKER_LINE_CLASS]: {},
+  };
+
+  static fromJSON(saved: unknown): Counts {
+    return Object.assign(new Counts(), saved);
+  }
+
+  /** Adds one input's result under its input class `group`. */
+  add(group: string, result: RecordResult) {
+    if (result.operation) this.operations++;
+    else if (result.text) this.texts++;
+    else this.trees++;
+    for (const [field, kind, label] of result.outcomes) {
+      const key = `${group}\t${field}`;
+      this.table[key] ??= { a: 0, b: 0, c: 0, pending: 0, uncompared: 0 };
+      this.totals[kind]++;
+      if (kind === "equal") continue;
+      this.table[key][kind]++;
+      if (kind !== "uncompared" && label !== undefined) {
+        const labelKey = `${key}\t${kind}\t${label}`;
+        this.labels[labelKey] = (this.labels[labelKey] ?? 0) + 1;
+      }
+    }
+    if (result.nel) this.addTrees(group, result);
+  }
+
+  private addTrees(group: string, result: RecordResult) {
+    this.browser = true;
+    const nel = result.nel ?? { pmdoc: [], engine: [] };
+    this.boundaries[group] ??= { ...presence(), shapes: {} };
+    const boundary = this.boundaries[group];
+    if (nel.pmdoc.length > 0 || nel.engine.length > 0) {
+      countPresence(boundary, nel.pmdoc.length > 0, nel.engine.length > 0);
+      const held = new Set<string>();
+      for (const [side, ranges] of [
+        ["pmdoc", nel.pmdoc],
+        ["engine", nel.engine],
+      ] as const) {
+        for (const range of ranges) {
+          const key = `${range.mark}\t${range.isolation}`;
+          boundary.shapes[key] ??= { texts: 0, pmdoc: 0, engine: 0 };
+          boundary.shapes[key][side]++;
+          if (!held.has(key)) {
+            held.add(key);
+            boundary.shapes[key].texts++;
+          }
+        }
+      }
+    }
+    this.html[group] ??= { ...presence(), differs: 0, indentationAlone: 0 };
+    const html = result.html;
+    if (html) {
+      countPresence(this.html[group], html.pmdoc, html.engine);
+      if (html.differs) this.html[group].differs++;
+      if (html.indentationAlone) this.html[group].indentationAlone++;
+    }
+    for (const [name, flag] of [
+      [AUTOLINK_BREAK_CLASS, "hardBreak"],
+      [QUOTE_MARKER_LINE_CLASS, "markerLine"],
+    ] as const) {
+      const byGroup = this.autolink[name] ?? {};
+      this.autolink[name] = byGroup;
+      byGroup[group] ??= presence();
+      const inPmdoc = result.autolink?.pmdoc[flag] ?? false;
+      const inEngine = result.autolink?.engine[flag] ?? false;
+      if (inPmdoc || inEngine) countPresence(byGroup[group], inPmdoc, inEngine);
+    }
+    this.tagAlone[group] ??= { texts: 0, refuses: 0, both: 0, engine: 0, pmdoc: 0, other: 0 };
+    if (result.tagAlone) {
+      this.tagAlone[group].texts++;
+      this.tagAlone[group][result.tagAlone]++;
+    }
+  }
+
+  /** The printed tables: the kinds and the table of input class and field, then in a counts-only
+   *  run the difference labels, then where the base engine's trees were there the stored-text
+   *  classes. */
+  lines(stage: number, countsOnly: boolean): string[] {
+    const { totals } = this;
+    const lines = [
+      `engine-parity compare: stage ${stage}, ${this.texts + this.trees + this.operations} inputs ` +
+        `(${this.texts} texts, ${this.trees} trees` +
+        `${this.operations > 0 ? `, ${this.operations} operations` : ""})`,
+      `kinds: a=${totals.a} b=${totals.b} c=${totals.c}; pending spelling=${totals.pending}; ` +
+        `fields equal=${totals.equal}, uncompared=${totals.uncompared}`,
+      "",
+      "input class\tfield\ta\tb\tc\tpending spelling\tuncompared",
+    ];
+    for (const [key, row] of byKey(this.table)) {
+      if (row.a + row.b + row.c + row.pending + row.uncompared === 0) continue;
+      lines.push(`${key}\t${row.a}\t${row.b}\t${row.c}\t${row.pending}\t${row.uncompared}`);
+    }
+    if (countsOnly) {
+      lines.push("", "input class\tfield\tkind\tdifference\tcount");
+      for (const [key, count] of byKey(this.labels)) lines.push(`${key}\t${count}`);
+    }
+    if (!this.browser) return lines;
+    const presenceRow = (group: string, counts: Presence) =>
+      `${group}\t${counts.texts}\t${counts.pmdocOnly}\t${counts.engineOnly}\t${counts.both}`;
+    const presenceHeading =
+      "input class\ttexts\tin pmdoc's tree alone\tin the engine's tree alone\tin both";
+    lines.push(
+      "",
+      "U+0085 outside a strong, emphasis or strikethrough edge, punctuation or whitespace inside it",
+      presenceHeading
+    );
+    for (const [group, boundary] of byKey(this.boundaries))
+      lines.push(presenceRow(group, boundary));
+    lines.push("", "input class\tmark\tranges\ttexts\tpmdoc's ranges\tthe engine's ranges");
+    for (const [group, boundary] of byKey(this.boundaries)) {
+      for (const mark of BOUNDARY_MARKS) {
+        for (const isolation of ["isolated", "overlapping"]) {
+          const shape = boundary.shapes[`${mark}\t${isolation}`] ?? {
+            texts: 0,
+            pmdoc: 0,
+            engine: 0,
+          };
+          lines.push(
+            `${group}\t${mark}\t${isolation}\t${shape.texts}\t${shape.pmdoc}\t${shape.engine}`
+          );
+        }
+      }
+    }
+    lines.push(
+      "",
+      `${HTML_AFTER_BREAK_CLASS}: inline HTML after a hard break, a later line of its value ` +
+        "opening with a list or block marker",
+      `${presenceHeading}\tread differently\tindentation alone differs`
+    );
+    for (const [group, counts] of byKey(this.html)) {
+      lines.push(`${presenceRow(group, counts)}\t${counts.differs}\t${counts.indentationAlone}`);
+    }
+    for (const name of [AUTOLINK_BREAK_CLASS, QUOTE_MARKER_LINE_CLASS]) {
+      lines.push("", `${name}: ${AUTOLINK_END_HEADINGS[name]}`, presenceHeading);
+      for (const [group, counts] of byKey(this.autolink[name] ?? {})) {
+        lines.push(presenceRow(group, counts));
+      }
+    }
+    lines.push(
+      "",
+      `${HTML_TAG_ALONE_CLASS}: a paragraph read as HTML or as text, of one inline-HTML tag alone`,
+      "input class\ttexts\tpmdoc refuses, the engine reads HTML\tboth read HTML\t" +
+        "the engine reads HTML, pmdoc text\tpmdoc reads HTML, the engine text\tother"
+    );
+    for (const [group, row] of byKey(this.tagAlone)) {
+      lines.push(
+        `${group}\t${row.texts}\t${row.refuses}\t${row.both}\t${row.engine}\t${row.pmdoc}\t${row.other}`
+      );
+    }
+    return lines;
+  }
+}
