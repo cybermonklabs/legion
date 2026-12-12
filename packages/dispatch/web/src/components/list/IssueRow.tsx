@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 import type { IssueSummary } from "../../api/types";
 import { selectedCardBg } from "../../theme/classes";
-import { borderDefault, focusVisibleRing, surfaceBg } from "../../theme/shell-classes";
+import { borderDefault, listFocusRing, surfaceBg } from "../../theme/shell-classes";
 import { DataTableCells } from "../DataTable";
 import { heldPress } from "../held-press";
 
@@ -49,7 +49,7 @@ export function IssueRow<TItem extends IssueRowItem>({
   return (
     <tr
       aria-label={`${issue.key} ${issue.title}`}
-      className={`group align-top outline-none focus-visible:ring-2 ${focusVisibleRing} ${changed ? selectedCardBg : ""}`}
+      className={`group align-top ${listFocusRing} ${changed ? selectedCardBg : ""}`}
       data-index={index}
       data-issue-group={row.getParentRow()?.id ?? "ungrouped"}
       data-issue-row={issue.key}

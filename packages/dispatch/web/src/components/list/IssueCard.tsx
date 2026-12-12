@@ -10,7 +10,7 @@ import { UnreadDot } from "../../features/project/UnreadDot";
 import { buildIssuePath } from "../../features/refs/page-routes";
 import { referenceTriggerProps } from "../../features/refs/reference-trigger";
 import { cardHoverBorder, textPrimaryOnSurface } from "../../theme/classes";
-import { boardFocusRing, card, linkHoverText, linkText } from "../../theme/shell-classes";
+import { card, linkHoverText, linkText, listFocusRing } from "../../theme/shell-classes";
 import { AttentionBadge } from "../Badge";
 import { ClaimChip } from "./holder";
 import { LabelsGroup } from "./labels";
@@ -67,7 +67,7 @@ export function IssueCard({ issue, unread }: { issue: IssueSummary; unread: bool
   return (
     <article
       aria-label={`${issue.key} ${issue.title}`}
-      className={`relative cursor-grab rounded-xl border p-3 ${card} ${cardHoverBorder} ${boardFocusRing} ${
+      className={`relative cursor-grab rounded-xl border p-3 ${card} ${cardHoverBorder} ${listFocusRing} ${
         isDragging ? "opacity-50" : ""
       }`}
       data-board-card={issue.key}

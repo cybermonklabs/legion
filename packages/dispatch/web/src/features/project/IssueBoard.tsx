@@ -32,10 +32,10 @@ import { useNestedPanels } from "../../components/useNestedPanels";
 import { copyText } from "../../lib/clipboard";
 import { selectedCardBorder, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  boardFocusRing,
   borderDefault,
   borderStrong,
   card,
+  listFocusRing,
   surfaceMutedBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
@@ -117,7 +117,7 @@ const BoardColumnView = memo(function BoardColumnView({
   return (
     <section
       aria-label={statusLabel(column.status)}
-      className={`w-72 shrink-0 snap-start ${boardFocusRing}`}
+      className={`w-72 shrink-0 snap-start ${listFocusRing}`}
       data-board-column={column.status}
       data-board-lane={lane === undefined ? undefined : laneKey(lane)}
       ref={setNodeRef}

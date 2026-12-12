@@ -24,7 +24,7 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 
 - A list part (the controls, the list frame, the Inbox row frame, the issue row and card, and the marks for status, priority, urgency, holder, labels and age) has its one definition in `components/list/`, which `components/list/parts.json` lists.
   `bun run census:structure --group list-parts` refuses a second one, a view that draws a part it does not take from there, and a drawing of a mark outside the set.
-  In a file `parts.json` lists as a member of the status mark, it also refuses status words (`statusLabel`, `statusText`, `issueStatusWord`) that reach displayed content outside a status mark's own subtree, even where the file takes the mark through another member: a status mark draws them.
+  In a file `parts.json` lists as a member of the status mark, it also refuses each source of the mark's words (the functions under its `words` in `parts.json`) that stands outside the accepted positions the census header lists, even where the file takes the mark through another member.
   The header of `web/scripts/census/groups/list-parts.ts` says what the census follows to a drawing and what it cannot see.
 
 - One primary per screen, chrome after it; type 22px, 15px, `text-sm`, `text-xs`; spacing in 4px steps; colour means state.

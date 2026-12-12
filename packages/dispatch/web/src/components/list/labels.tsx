@@ -112,7 +112,7 @@ export function HeaderLabelChip({
 }): ReactNode {
   return (
     <span
-      className={`inline-flex shrink-0 items-center rounded-md border px-[7px] text-xs leading-[18px] font-medium whitespace-nowrap ${pageLabelChip}`}
+      className={`inline-flex shrink-0 items-center whitespace-nowrap ${detailsChip}`}
       data-header-label=""
       data-list-part="labels"
       data-list-form="header"

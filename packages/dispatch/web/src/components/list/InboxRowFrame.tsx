@@ -3,11 +3,7 @@ import { type FocusEvent, type ReactNode, useContext } from "react";
 import type { AskUrgency } from "../../api/types";
 import type { PriorityView } from "../../features/issue/issue-priority";
 import { closestMatching } from "../../features/shell/roving";
-import {
-  focusVisibleRing,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
+import { listFocusRing, surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import { CompactAge, Timestamp } from "./age";
 import { WindowSlotContext } from "./ListFrame";
 import { PriorityTag } from "./priority";
@@ -64,9 +60,7 @@ export function InboxRowShell({
       aria-current={selected ? "true" : undefined}
       aria-posinset={slot === undefined ? undefined : slot.index + 1}
       aria-setsize={slot?.count}
-      className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
-        selected ? surfaceMutedBg : ""
-      }`}
+      className={`group rounded-xl ${listFocusRing} ${selected ? surfaceMutedBg : ""}`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
       data-inbox-group={groupKey}
       data-inbox-row={id}
