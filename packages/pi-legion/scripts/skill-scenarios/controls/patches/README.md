@@ -169,18 +169,19 @@ the head's.
 The change's branch wrote those lines in commits `f4b577948d7204b52765273c32c5729898a89e91` and
 `58e1914d115160db3fcecb497cb1cb8c94bcca62`, merged `main` forward in
 `b76c93792e47002598c8514d09fbf319b540ec72`, whose second parent's `architect.md` rewrote the
-architect's bullet, and moved the skill's part into the reference in
-`84342a537a220bb0243b8d28bade85955638b699`. The patch is the change of the four files over
+architect's bullet, moved the skill's part into the reference in
+`84342a537a220bb0243b8d28bade85955638b699`, and reworded the architect's search for an order in
+`4c52f2e4ee4227d3bafb33cf993614c49ed611e6`. The patch is the change of the four files over
 `main`: the diff from the merge's second parent to that last commit. A squash merge keeps none of
 these commits on `main`, so this section names the diff by those commits on the branch.
 
 - The base, the merge's second parent: `98dc38686e07e6db53f1f7cd16d9f3e9cef0e02a`. The last
-  commit: `84342a537a220bb0243b8d28bade85955638b699`.
+  commit: `4c52f2e4ee4227d3bafb33cf993614c49ed611e6`.
 - The command, in a checkout that holds both commits:
 
   ```bash
   git diff --no-color --no-ext-diff --full-index --src-prefix=a/ --dst-prefix=b/ \
-    98dc38686e07 84342a537a22 \
+    98dc38686e07 4c52f2e4ee42 \
     -- packages/daemon/internal/prompts/roles/architect.md \
     packages/daemon/internal/prompts/roles/merger.md \
     skills/legion-pr-state/SKILL.md \
@@ -190,9 +191,9 @@ these commits on `main`, so this section names the diff by those commits on the 
 - `git apply --numstat` of the patch reads `2 2` for `architect.md`, `4 3` for `merger.md`, `1 1`
   for `SKILL.md` and `15 0` for `person-order.md`. `--full-index` writes each blob's whole id on
   the patch's `index` lines, so the command gives the same bytes in any checkout. Its sha256 is
-  `500674a837b6504572ee49fd7f3a7d1b36f465b09b32c267241a4c6fb376dff1`.
+  `4e1111536048beeba29708444ec2c1202fa9c75ae3496315146e75a8c47b54a5`.
 - `git apply -R --check` of the patch passes at the head, where the four files are the last
-  commit's blobs `cc2e0502a7b553eb1499718495c508ee7f142616`,
+  commit's blobs `2f919ff70fa09290267f417ff91d45a13b3d3ae2`,
   `41f4b8f793f0e947130736daff5fa82127f706c1`, `d6927c54948f16cf4bd42ad155749ac3ba2c53cd` and
   `39909fbce7e8525d55f7965d5df4ff203d7e242a`; `git apply -R` gives the base's three,
   `7d828820ced1d42a3d5bda832338d7da714c0e38`, `62e3364784ece209f680681a2b9e78a49718eaca` and
