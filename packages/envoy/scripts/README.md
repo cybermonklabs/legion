@@ -717,7 +717,9 @@ The script needs Docker, `setsid`, `timeout`, and Python 3 with PyYAML.
 It writes its own messages to stderr and leaves stdout to the command.
 [The server `DISPATCH_TEST_DATABASE_URL` names](../../../docs/testing/the-server-dispatch_test_database_url-names.md) describes server selection, cleanup and recovery.
 
-`test-postgres.test.sh` uses a stand-in `docker`. CI runs this harness in
+`test-postgres.test.sh` uses a stand-in `docker`; its cases that kill the reaper or the launcher,
+block the launcher's error output or signal it during a held Docker call are in
+`test-postgres-lifecycle.py`, one process a run. CI runs this harness in
 `.github/workflows/ci-job-envoy-go-checks.yaml`.
 
 ## database-skips.sh
