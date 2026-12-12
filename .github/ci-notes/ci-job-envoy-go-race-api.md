@@ -102,6 +102,7 @@ Whole selection shows that each target ran, not that each name of its anchored `
 
 On a pull request, `.github/ci/pull-request-held-back.json` holds back the legs, and `envoy-go-race-api-database-skips` with them, since it waits on them.
 It does not hold back the whole caller, so a pull request whose change reaches this unit runs this job.
+The legs' matrix falls back to every leg, `[1, 2, 3]`, when `ci-ok-changes` holds no successful result, as `daemon-go-race`'s does, because `ci-ok.sh` names the legs of a job held back whole from the full matrix it resolves with `ci-ok-changes` set to `{}`.
 The merge queue runs every unit its answer lists.
 
 The schema tests run Bun in `packages/contracts`, importing `packages/contracts/src/index.ts`.

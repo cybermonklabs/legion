@@ -65,8 +65,10 @@ jobs:
     strategy:
       # One leg's failure leaves the others running, so each reports its own tests.
       fail-fast: false
+      # With no successful changes result the matrix is every leg: ci-ok.sh names this job's legs
+      # from that full matrix when a pull request holds the job back whole.
       matrix:
-        leg: ${{ fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['legs'] }}
+        leg: ${{ fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race-api']['legs'] }}
     # The step's --test_timeout=4200, 70 minutes, must fire before the runner cancels the job, so
     # a hung test prints the dump that names it: about 1 minute of setup, up to 5 minutes to
     # compile the race binaries, then the step's own 70 minutes and the connections report's own
