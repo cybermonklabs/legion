@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "bustest.go",
         "client.go",
+        "fixture.go",
         "legacy.go",
         "narrow.go",
     ],

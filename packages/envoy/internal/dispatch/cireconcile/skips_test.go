@@ -45,7 +45,9 @@ func TestNoBucketYetNoPass(t *testing.T) {
 		t.Fatalf("a pass that bound no writer stamped the head read at %s", read)
 	}
 
-	// The listener boots and makes the bucket, as it does on its own clock.
+	// The listener boots and the bucket arrives with it, on its own clock: its store makes the
+	// bucket here on a fixture's connection (startListener), as `envoy-infra buckets` makes a
+	// deployment's before its listener starts.
 	h.startListener()
 	settlements := h.subscribe()
 

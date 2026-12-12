@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -156,10 +157,11 @@ func newQuietKnownSessionRigWith(t *testing.T, options, deliveryOptions []bus.Co
 // open and each call of the store wait to the shared give-up (session.WithKnownSessionOpenWait and
 // session.WithKnownSessionServeWait, each untilGiveUp(t)), in place of its 2 s and its own serve
 // wait of 10 s, margins a loaded runner can pass. options are added after the store's own, so an
-// option of the caller's wins over them.
+// option of the caller's wins over them. conn is marked as a fixture's (bustest.Fixture), so the
+// store creates the bucket it finds missing.
 func openKnownSessionsOn(t *testing.T, conn *natsgo.Conn, clock func() time.Time, options ...session.KnownSessionsOption) *session.KnownSessions {
 	t.Helper()
-	known, err := session.OpenKnownSessions(t.Context(), conn, append([]session.KnownSessionsOption{
+	known, err := session.OpenKnownSessions(t.Context(), bustest.Fixture(conn), append([]session.KnownSessionsOption{
 		session.WithKnownSessionReplicas(1),
 		session.WithKnownSessionClock(clock),
 		session.WithKnownSessionOpenWait(untilGiveUp(t)),

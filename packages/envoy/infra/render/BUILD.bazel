@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/infra/core",
+        "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/internal/bus",
     ],
 )

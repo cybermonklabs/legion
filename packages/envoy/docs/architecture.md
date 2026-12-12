@@ -44,9 +44,18 @@ Agent messages  --/       |
   When a session registers from a stopped interest row with no resume point, pending start or resume record for this stream, its new consumer starts at the stream's first sequence so it receives retained messages on its kept topics.
 - Session replies: each relay frame's reply subject is the listener's reply inbox, then the session's id, then a token of 128 random bits (`bus.SessionReplySubject`, `crypto/rand.Text`), so no session can work out the token of a frame sent to another from its own. The relay moves a frame only on a reply whose subject names the session the frame was sent to: a reply that names another session, on the frame's token, moves nothing (`sessionRelays.onReply`). The first such reply is logged at WARN, then at most one a minute, each line counting in `held` the replies held back before it (`relayRefusedReplyLogEvery`). The send route's connection probe and Dispatch's agent stream replay (`agentstream.NATS.Replay`), the other two requests a session answers, ask on such a subject too, each on a reply inbox of its own, so neither reaches the relay's reply handler.
 - Session trust: a session the NATS auth service admits holds a grant of its own (`natsgrant.Session`): it subscribes its own relay subject and control subject alone, and publishes its replies under its own id alone (`bus.SessionReplies`, `_INBOX.*.<session id>.>`), so it can neither read another session's frames nor answer one. A holder of the shared session user (`core.SessionPermissions`, a `gcp:NatsHub`'s `sessionUser`) or of a host user (`core.HostPermissions`) can still read any session's relay subject and publish `done` to the reply subject a frame carries, which acknowledges that session's message away, since the relay reads the session the subject names and not who published the reply. That stays open while a hub renders either user.
-- The stream and every KV bucket hold the deployment's replica count, `ENVOY_NATS_REPLICAS` (1 to 5, default 1; more than 1 needs a clustered NATS), and the stream at least the byte limit `ENVOY_STREAM_MAX_BYTES` when set: a start creates them at that count and limit, raises one found with fewer copies or a smaller limit (or none), and never lowers either, and every program that owns the stream (each listener, the Dispatch server) runs a keeper that every 30 seconds raises the stream's copies and byte limit back to its settings, puts back the discard policy and `envoy_stream_id`, and raises its own buckets' copies. An operator's raise of the limit stands, and programs with different settings do not fight: the largest stands. JetStream's stream update has no compare-and-swap, so a start with other or no settings can put back what it read until the next keeper pass; a clustered deployment sets the same `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` in every program
+- The stream and every KV bucket hold the deployment's replica count, `ENVOY_NATS_REPLICAS` (1 to 5, default 1; more than 1 needs a clustered NATS), and the stream at least the byte limit `ENVOY_STREAM_MAX_BYTES` when set.
+  A listener creates the stream at that count and limit, and each bucket it opens that it keeps no copy of at that count.
+  The operator's `envoy-infra buckets create` makes the copied buckets, with that count when `ENVOY_NATS_REPLICAS` is set for it or `--replicas` says so.
+  A start waits for missing required copied buckets, with `/healthz` answering 503 `waiting`.
+  A start raises one found with fewer copies or a smaller limit (or none), and never lowers either, and every program that owns the stream (each listener, the Dispatch server) runs a keeper that every 30 seconds raises the stream's copies and byte limit back to its settings, puts back the discard policy and `envoy_stream_id`, and raises its own buckets' copies.
+  An operator's raise of the limit stands, and programs with different settings do not fight: the largest stands.
+  JetStream's stream update has no compare-and-swap, so a start with other or no settings can put back what it read until the next keeper pass; a clustered deployment sets the same `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` in every program
 - JetStream KV bucket `envoy_interests` for session subscriptions. A subscription too large for one NATS message (the server's max payload) is stored in chunks under `=chunk.<generation>.<index>` and a manifest under the session's id, written last; readers join and check the chunks, so they read the old subscription or the new one whole (`internal/kvchunk`). The known-session records of `envoy_known_sessions` are stored the same way
-- JetStream KV bucket `envoy_sessions` for session host data, plus the `plugin` and `plugin_version` each registration names (the npm package the session registers through and that plugin's build; absent for a session whose plugin predates them). A listener that finds no bucket creates it with a `MaxAge` of 2h, the default gone horizon plus one hour (`session.BucketMaxAge`). `ENVOY_SESSION_MAX_AGE` sets the bucket's `MaxAge` at start; unset, the listener leaves an existing bucket as it is. That age bounds how long a record survives, not how long a session is alive: liveness is computed from each record's `UpdatedAt` (see “Session state”), never from the presence of a key
+- JetStream KV bucket `envoy_sessions` for session host data, plus the `plugin` and `plugin_version` each registration names (the npm package the session registers through and that plugin's build; absent for a session whose plugin predates them).
+  The operator's `envoy-infra buckets create` provisions it with a `MaxAge` of 2h, the default gone horizon plus one hour (`session.BucketMaxAge`).
+  At start, the listener applies `ENVOY_SESSION_MAX_AGE` to an existing bucket's `MaxAge`; unset, the listener leaves an existing bucket as it is.
+  That age bounds how long a record survives, not how long a session is alive: liveness is computed from each record's `UpdatedAt` (see “Session state”), never from the presence of a key
 - JetStream KV bucket `legion_agents`, no TTL and never deleted, for the Legion agent registry: one entry per Legion session the daemon ran, under `session.<id>` and the same entry under `issue.<ISSUE>.<id>` and `role.<role_token>.<id>` (`project.*` is the daemon's own and no listener read reaches it)
 - Each listener serves `envoy_interests` and `envoy_sessions` from an in-memory copy its watcher keeps (`internal/kvwatch`), and the role claims of `envoy_roles` too. A watcher reads its bucket again on a reconnect, a recreated bucket or a failed watch without emptying the copy: every row stays until the new read completes, each delivered record replaces its row as it arrives, and only the completed read removes the rows it did not find. An incomplete read removes nothing, and the listener reads again itself. The role claim watcher also reads its bucket in full one minute after each read that completed, by the same rules, so a claim the copy lost is put back and one the bucket no longer holds is taken out within 2 minutes. No act decides from that copy: each reads the role's claim record from the bucket when it acts.
 
@@ -169,7 +178,7 @@ written. The reaper runs on a period of its own,
 while the session bucket's maximum age is below the gone horizon, as the 5m of a bucket an older
 build created is, a record the bucket expires reads `gone` too, so a period shorter than that age
 takes a merely stalled holder's role that much sooner. Once the maximum age covers the horizon, as
-the 2h of a bucket the listener creates covers the default 1h, no record goes early, and the period
+the 2h of a bucket `envoy-infra buckets` creates covers the default 1h, no record goes early, and the period
 decides only how long past the horizon a gone holder keeps its role, so it belongs well inside the
 horizon. A Legion role whose agent process exits is `gone` at once rather than at the end of the
 live window, so its successor's soft claim takes the role without waiting the window out; a soft
@@ -180,7 +189,7 @@ route's holder by them (`roles.Windows`, `cmd/dispatch`'s `roleHolderWindows`), 
 gives its listeners and its Dispatch server the same two values.
 
 `ENVOY_SESSION_MAX_AGE` sets the `envoy_sessions` bucket's `MaxAge`; unset, the listener leaves the
-bucket's own. A bucket the listener creates gets 2h, an hour past the default gone horizon
+bucket's own. A bucket `envoy-infra buckets` creates gets 2h, an hour past the default gone horizon
 (`session.BucketMaxAge`); a bucket an older build created keeps its 5m until this setting raises
 it. A gone horizon longer than that age reads a record the bucket expired as `gone` before the
 horizon, so the operator raises the bucket past the horizon. A listener whose bucket's age is at
@@ -966,7 +975,7 @@ claim, at its first pass after the claim's last renewal is older than the live w
 holder then reads live for the live window after its last heartbeat, and a message to the role
 is forwarded to its agent subject, not kept. Past the live window the holder reads
 `unresponsive`, and a message to the role is kept as `holder_lapsed`. The record reads `gone` at
-the gone horizon in a bucket this listener creates, or at its 5-minute age in a bucket an older
+the gone horizon in a bucket `envoy-infra buckets` creates, or at its 5-minute age in a bucket an older
 build created, about when the live window ends. The role claim reaper releases the claim at its
 first pass after that, and a message to the role is kept as `unclaimed` from then. Each keep
 raises the role's wake report. While the answering record of the role's project says it answers,
@@ -1182,14 +1191,22 @@ comes, as for a stopped session whose registration is refused after its admissio
 stored in chunks is joined and written again with every topic it held, and one whose chunks are
 gone is written whole from its manifest's view. A leader that does not answer, and a clear the
 bucket refuses, answer the registration `503` with `Retry-After: 1`
-(`session.ErrPrincipalUnrecorded`) with nothing of it admitted. A listener whose known-session
-bucket is not open (its NATS grant does not carry the bucket, or its store's first attempt, which
-waits 2 s, did not open it) can read and write no record until an attempt of its store's own
-opens it, 1 s doubling to at most 5 minutes apart, which takes a grant that lands later with no
-restart: it admits each registration, heartbeats included, with no principal recorded, answers it
-with a warning that says so, and logs that at most once a minute; and it refuses every claim's
-handover until its bucket opens. A registration admitted while the bucket was not open writes no
-record even where the bucket opened since (`session.Admission`). The
+(`session.ErrPrincipalUnrecorded`) with nothing of it admitted.
+A listener whose known-session bucket is not open can read and write no record until its store
+opens the bucket; the first attempt waits at most 2 s.
+When the server refuses the grant, the store waits out the shared ten-minute backoff
+(`bus.CopiedBucketNoGrantBackoff`), even across a NATS reconnect.
+For a missing bucket or an unanswered open under a working grant, it retries after 1 s,
+doubling the wait to at most 5 minutes.
+A reconnect wakes the retry immediately if there is no active grant backoff; it moves an open
+watcher at once.
+When the self-health monitor finds a bucket the store last found missing, it calls `BucketPresent`
+to wake the retry without waiting for its timer.
+Until the bucket opens, the listener admits each registration, heartbeats included, with no
+principal recorded, answers it with a warning that says so, and logs that at most once a minute;
+it refuses every claim's handover.
+A registration admitted while the bucket was not open writes no record even where the bucket
+opened since (`session.Admission`). The
 admission answers the revision it read or wrote (`session.Admission`), and the registration's
 own write is a compare-and-swap at exactly that revision: a record written since - by another
 registration of the session, through any listener, whose admission cleared this principal or

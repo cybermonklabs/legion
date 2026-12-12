@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/pires/go-proxyproto"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -26,10 +27,12 @@ import (
 
 func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 	t.Parallel()
+	natsURL := testnats.URL(t)
+	bustest.ProvisionURL(t, natsURL, 1)
 	cmd := exec.Command(cmdtest.Build(t, "envoy-listener"))
 	cmd.Env = []string{
 		"ENVOY_MACHINE_ID=proxy-listener-test",
-		"NATS_URLS=" + testnats.URL(t),
+		"NATS_URLS=" + natsURL,
 		"ENVOY_API_TOKEN=" + listenerTestToken,
 		"ENVOY_LISTEN_FD=3",
 		"ENVOY_PROXY_PORT=0",

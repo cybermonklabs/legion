@@ -22,6 +22,7 @@ go_test(
         "pinned_test.go",
     ],
     data = [
+        "//packages/envoy:fixturebuckets_go_srcs",  # keep
         "//packages/envoy:listener_go_srcs",  # keep
     ],
     deps = [

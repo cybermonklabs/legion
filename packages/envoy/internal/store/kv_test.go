@@ -512,11 +512,12 @@ func TestMergeForUpsertTakesAPlansWithheldTopicsOutOfTheStoredRow(t *testing.T) 
 // bus client's (bustest.HeldClient), so the deadlines the bus arms for the bucket calls made on it
 // run on that client's clock, held to the test's give-up, and its requests wait to that give-up.
 // cleanup closes the client, which ends the connection for good: a close of the connection alone
-// would have the client dial another in its place. The test's end closes it too.
+// would have the client dial another in its place. The test's end closes it too. The connection
+// is marked as a fixture's (bustest.Fixture), so Open creates the buckets it finds missing.
 func connectNATS(t *testing.T) (*natsgo.Conn, func()) {
 	t.Helper()
 	client := bustest.HeldClient(t, testnats.URL(t))
-	return client.Connection(), func() { bustest.Close(t, client) }
+	return bustest.Fixture(client.Connection()), func() { bustest.Close(t, client) }
 }
 
 // putInterest stores item under its own session's key, straight to the bucket, as the row the
@@ -693,7 +694,7 @@ func TestMatch_IndependentOfKVAfterStartup(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
 	client := bustest.HeldClient(t, uri)
-	conn := client.Connection()
+	conn := bustest.Fixture(client.Connection())
 
 	// Pre-populate and open
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -4110,7 +4111,7 @@ func TestOpenFailsWhenTheRoleRevisionScanStalls(t *testing.T) {
 	}
 	proxy.User = target.User
 	client := bustest.HeldClient(t, proxy.String())
-	stalled := client.Connection()
+	stalled := bustest.Fixture(client.Connection())
 	defer bustest.Close(t, client)
 
 	// The scan's timers run on a fake clock the test moves, and its watch says when the scan stops

@@ -50,10 +50,22 @@ type LogSignal struct {
 	description   string // the log group's name is written at %s
 }
 
+const (
+	// MaxListenerLogGroupName is the most characters a WebhookListener's logGroupName holds: each
+	// alarm's description names the log group, and with a name this long the longest of them,
+	// reconnect-hooks-stalled's, still fits MaxAlarmDescription.
+	MaxListenerLogGroupName = 100
+	// MaxAlarmDescription is the most characters CloudWatch takes in an alarm's description
+	// (PutMetricAlarm's AlarmDescription, 0 to 1024).
+	MaxAlarmDescription = 1024
+)
+
 // ListenerLogSignals are the listener's log lines that page. Each alarm pages on one matching line
 // in five minutes and delivers the OK transition too, so the channel sees the signal stop: the
 // next period is 0 (lines arrived, none matched, the filters' default value) or missing (no lines,
-// not breaching), and either clears it. A stopped listener is not these alarms' signal.
+// not breaching), and either clears it. A stopped listener is not these alarms' signal. Each
+// description names the log group and fits MaxAlarmDescription with a name of
+// MaxListenerLogGroupName characters.
 //
 // The JSON lines are matched by field selectors and the plain lines are anchored on their date and
 // time: a quoted or unanchored term would also match an INFO line whose payload quotes the phrase.
@@ -92,14 +104,12 @@ var ListenerLogSignals = []LogSignal{
 		},
 		description: "Envoy listener refused a webhook delivery (`<source> publish refused`, `github ci record refused` " +
 			"or `github ci suite record refused`, answered 422): the envelope is past what NATS takes or the " +
-			"commit's CI record is past its bound, and the same input is refused on every attempt. A GitHub " +
-			"delivery is counted at its first refusal in each listener task: Dispatch's redelivery sweep asks " +
-			"for a failed delivery again for 72 hours, and each later refusal of it is logged " +
-			"`redelivery <delivery>: <action> refused` and not counted. A delivery refused before a fix " +
-			"deploys is recovered once the fix lands within those 72 hours; past them it is lost. A refused " +
-			"CI record leaves its commit overflowed, never settling, whatever is redelivered. Read %s for " +
-			"the refusal's reason; the fix is " +
-			"a cap in legion's normalizer or a CI bound, not the NATS server's limits.",
+			"commit's CI record is past its bound, so every attempt is refused. A GitHub delivery is counted " +
+			"at its first refusal in each listener task; Dispatch's redelivery sweep asks for it again for 72 " +
+			"hours, each later refusal logged `redelivery <delivery>: <action> refused` and not counted. Only " +
+			"a fix deployed within those hours recovers it. A refused CI record leaves its commit overflowed, " +
+			"never settling, whatever is redelivered. Read %s for the refusal's reason; the fix is a cap in " +
+			"legion's normalizer or a CI bound, not the NATS server's limits.",
 	},
 	{
 		// A rebuild of the listener's KV watches that has not succeeded within bus.RepairGrace of
@@ -173,6 +183,33 @@ var ListenerLogSignals = []LogSignal{
 			"info ENVOY_NOTIFICATIONS listener-<machine id>`, push_bound, and stop it); any other " +
 			"error is JetStream failing the consumer lookup, create or update.",
 	},
+	{
+		// A copied KV bucket a listener found missing (cmd/listener/missing_buckets.go): the ERROR
+		// it logs at each check, every 30 s while the bucket stays missing, from the start's wait
+		// and from the self-health monitor alike, so the alarm stays raised until the bucket is back.
+		//
+		// The known-session bucket is the one a listener serves without, so the listener logs that
+		// bucket missing at WARN, once per start, and the alarm raises on that line too. Missing at
+		// the start, the line is the known-session store's own WARN at its open
+		// (internal/session/known_open.go), whose `error` says the bucket is missing; the same line
+		// for a grant that does not yet cover the bucket carries the server's refusal and raises
+		// nothing. Lost later, it is the listener's WARN `listener KV bucket is missing; the
+		// listener serves without it ...` (optionalBucketMissingLine). A line logged once keeps the
+		// alarm raised for its five-minute period only, and it clears while that bucket stays missing.
+		alarm:  "bucket-missing",
+		metric: "BucketsMissing",
+		filters: []struct{ name, pattern string }{
+			{"bucket-missing-filter", `{ ($.level = "ERROR" && $.msg = "listener KV bucket is missing") || ` +
+				`($.level = "WARN" && $.msg = "listener KV bucket is missing; *") || ` +
+				`($.level = "WARN" && $.msg = "the known-session bucket is not open; *" && $.error = "*bucket is missing*") }`},
+		},
+		description: "ERROR `listener KV bucket is missing`: writes that need the bucket return 503; " +
+			"`/healthz` lists `missing_buckets` and returns 503 `waiting` at startup. " +
+			"For `envoy_known_sessions`, the listener serves without it and logs a missing WARN once per start; " +
+			"the alarm clears after one five-minute period even if it is still missing. " +
+			"Run `envoy-infra buckets create`, with `--break-glass` until the auth service's cutover, " +
+			"as described in packages/envoy/infra/README.md#envoy-infra-buckets. Read %s for the bucket.",
+	},
 }
 
 // AlarmName is the signal's alarm's logical name in a WebhookListener named name.
@@ -184,15 +221,14 @@ func (s LogSignal) MetricName() string { return s.metric }
 // Description is the alarm's description for a listener logging to the log group logGroup.
 func (s LogSignal) Description(logGroup string) string { return fmt.Sprintf(s.description, logGroup) }
 
-// MaxAlarmDescription is the longest description CloudWatch takes for an alarm, in characters
-// (PutMetricAlarm's AlarmDescription, 0 to 1024).
-const MaxAlarmDescription = 1024
-
 // CheckListenerLogGroup refuses logGroup, a listener's log group name, when an alarm's description
 // naming it (Description) would be longer than CloudWatch takes (MaxAlarmDescription), naming the
 // alarm and the length. CloudWatch takes a log group name of up to 512 characters, so a name it
 // takes can still make the longest description, reconnect-hooks-stalled's, too long: CloudWatch
-// would refuse that alarm at the apply, after the rest of the listener's resources.
+// would refuse that alarm at the apply, after the rest of the listener's resources. A
+// WebhookListener's validate holds logGroupName to MaxListenerLogGroupName before it, a length
+// every description fits with, so this refuses a name validate reaches only once a description
+// grows past that fit.
 func CheckListenerLogGroup(logGroup string) error {
 	for _, s := range ListenerLogSignals {
 		if n := utf8.RuneCountInString(s.Description(logGroup)); n > MaxAlarmDescription {

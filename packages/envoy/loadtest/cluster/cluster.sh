@@ -160,10 +160,12 @@
 # overlay_files, registration (the file the overlay edited, or null), renderer_matches and the
 # binary's sha256; up builds the checker before it takes the lock.
 #
-# Prebuilt binaries: a build is heavy work for the pod that drives the copy, so two variables let
+# Prebuilt binaries: a build is heavy work for the pod that drives the copy, so these variables let
 # the caller build elsewhere (a cluster Job) and name the results. LOADTEST_CLUSTER_LOADGEN names a
 # static loadgen, which up copies to the run's loadgen in place of its go build of ./loadtest, and
 # checks before the lock as it checks the one it builds (loadgen_mints).
+# LOADTEST_CLUSTER_FIXTUREBUCKETS names the static fixturebuckets command, which up copies instead
+# of building it to provision the copy's NATS.
 # LOADTEST_CLUSTER_CHECKER names a static envoy-dispatch built from the tree the checker would be
 # built from (above), which up copies in place of build_at_commit and redeploy installs as the
 # checker of the commit it deploys. up refuses, before it creates anything, a variable that names
@@ -1054,6 +1056,7 @@ set_run() {
   RUN_DIR=$CLUSTER_ROOT/$RUN
   STATE=$RUN_DIR/state.json
   LOADGEN=$RUN_DIR/loadgen
+  FIXTUREBUCKETS=$RUN_DIR/fixturebuckets
   STORED_ORDER_BIN=$RUN_DIR/envoy-dispatch
   BROWSERTYPE_BIN=$RUN_DIR/browsertype
 }
@@ -1889,20 +1892,62 @@ kv_replicas_add() {
   obj=$(jq -c --arg b "$1" --arg n "$n" '. + {($b): ($n | tonumber? // .)}' <<<"$obj")
 }
 
+# nats_purge: ENVOY_NOTIFICATIONS, every KV bucket and the fixture's marker stream
+# (internal/bus/bustest's ENVOY_TEST_FIXTURE) removed, so the reset's nats_provision makes the
+# buckets again: fixturebuckets leaves a server that holds the marker as it is.
 nats_purge() {
-  local streams
+  local streams s
   streams=$(nats_box stream ls --names) || die "nats stream ls failed through nats-box"
-  if grep -qx ENVOY_NOTIFICATIONS <<<"$streams"; then
-    nats_box stream rm ENVOY_NOTIFICATIONS -f >/dev/null || die "nats stream rm ENVOY_NOTIFICATIONS failed"
-  fi
+  for s in ENVOY_NOTIFICATIONS ENVOY_TEST_FIXTURE; do
+    if grep -qx "$s" <<<"$streams"; then
+      nats_box stream rm "$s" -f >/dev/null || die "nats stream rm $s failed"
+    fi
+  done
   each_kv_bucket kv_delete
 }
 
 kv_delete() { nats_box kv del "$1" -f >/dev/null || die "nats kv del $1 failed"; }
 
-# start_copy: the listener first, so it creates ENVOY_NOTIFICATIONS on three replicas, then
-# Dispatch, until /healthz reports ok and nats; then the replica check.
+# nats_provision: the buckets a listener copies, made on the copy's NATS on three replicas, since
+# no listener creates one: before up's first start of the listener, and before each
+# reset's, after nats_purge deleted them. fixturebuckets provisions only a server on this
+# machine's loopback, so it reaches NATS through a kubectl port-forward of the nats Service on a
+# local port the kernel chose, which ends with it. The buckets are the copy's, so the lock is read
+# first, as for every write into the copy.
+nats_provision() {
+  local log=$RUN_DIR/logs/nats-provision.log pf port="" deadline rc=0
+  copy_is_ours "the copy's NATS" ||
+    die "refusing to create the KV buckets of the copy's NATS in $NS: the lock does not give this run that NATS (above)"
+  [ -x "$FIXTUREBUCKETS" ] || die "no fixturebuckets at $FIXTUREBUCKETS; cluster.sh up builds it"
+  # The log is made here, before the port-forward starts: the background shell opens it only when
+  # it runs, and the read of the port below, under errexit, stops this script on a missing file.
+  : >"$log"
+  timeout 300 kubectl -n "$NS" port-forward svc/nats :4222 >"$log" 2>&1 &
+  pf=$!
+  deadline=$((EPOCHSECONDS + 60))
+  while :; do
+    port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9][0-9]*\) -> 4222$/\1/p' "$log")
+    port=${port%%$'\n'*}
+    [ -z "$port" ] || break
+    if ! kill -0 "$pf" 2>/dev/null || ((EPOCHSECONDS >= deadline)); then
+      kill "$pf" 2>/dev/null || true
+      wait "$pf" 2>/dev/null || true
+      die "kubectl port-forward of svc/nats in $NS forwarded no local port within 60 s: $(tr '\n' ' ' <"$log")"
+    fi
+    sleep 0.5
+  done
+  "$FIXTUREBUCKETS" -url "nats://127.0.0.1:$port" -replicas 3 >>"$log" 2>&1 || rc=$?
+  kill "$pf" 2>/dev/null || true
+  wait "$pf" 2>/dev/null || true
+  ((rc == 0)) || die "fixturebuckets could not create the KV buckets of the copy's NATS on 3 replicas: $(tail -n 3 "$log" | tr '\n' ' ')"
+  note "the copy's NATS holds the buckets a listener copies, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
+}
+
+# start_copy: the buckets a listener copies (nats_provision), then the listener, so it creates
+# ENVOY_NOTIFICATIONS on three replicas, then Dispatch, until /healthz reports ok and nats; then
+# the replica check.
 start_copy() {
+  nats_provision
   scale_to listener 1
   scale_to dispatch 1
   wait_dispatch_healthy
@@ -4144,10 +4189,12 @@ replay_prepare_run() {
   replay_prepare_move_ids
   s_restore=$(elapsed_since "$t0")
 
-  # The listener first (it creates ENVOY_NOTIFICATIONS on three replicas), then Dispatch at the
-  # run's commit, which migrates the seed forward before it serves /healthz.
+  # The buckets a listener copies made again on the purged NATS (nats_provision), the listener
+  # first (it creates ENVOY_NOTIFICATIONS on three replicas), then Dispatch at the run's commit,
+  # which migrates the seed forward before it serves /healthz.
   t0=$EPOCHREALTIME
   nats_purge
+  nats_provision
   scale_to listener 1
   note "starting Dispatch at $(state .dispatch_commit) on the seed (migration $before); it migrates it forward"
   replay_prepare_start_dispatch 1800
@@ -4540,6 +4587,7 @@ up_run() {
   stored_order_args "$commit" "$so_source" "$so_checker"
   prebuilt_valid LOADTEST_CLUSTER_LOADGEN up
   prebuilt_valid LOADTEST_CLUSTER_CHECKER up
+  prebuilt_valid LOADTEST_CLUSTER_FIXTUREBUCKETS up
   if [ -n "$bt_commit" ]; then
     valid commit "$bt_commit" || die "up: --browsertype-commit '$bt_commit' is not a full 40-hex commit sha"
     commit_source browsertype-commit "$bt_commit" packages/envoy/loadtest/browsertype \
@@ -4628,6 +4676,14 @@ up_run() {
   chmod 600 "$STATE"
   start_daemon heartbeat
 
+  if [ -n "${LOADTEST_CLUSTER_FIXTUREBUCKETS:-}" ]; then
+    install -m 755 -- "$LOADTEST_CLUSTER_FIXTUREBUCKETS" "$FIXTUREBUCKETS" ||
+      die "up: copying the prebuilt fixturebuckets $LOADTEST_CLUSTER_FIXTUREBUCKETS (LOADTEST_CLUSTER_FIXTUREBUCKETS) failed"
+  else
+    note "building fixturebuckets (static) into $FIXTUREBUCKETS"
+    (cd -- "$ENVOY_DIR" && CGO_ENABLED=0 go build -o "$FIXTUREBUCKETS" ./internal/testnats/cmd/fixturebuckets) ||
+      die "go build of fixturebuckets failed"
+  fi
   mint_identity
   if [ -n "$bt_commit" ]; then
     # shellcheck disable=SC2016 # $c and $s are jq's variables
