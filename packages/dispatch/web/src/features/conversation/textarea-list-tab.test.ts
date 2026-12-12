@@ -61,6 +61,95 @@ for (const [before, after, outdent] of [
   });
 }
 
+/** The code of each fenced or indented code block in `markdown`, in document order. */
+function codeValues(markdown: string): readonly string[] {
+  const visit = (node: MarkdownNode): readonly string[] =>
+    node.type === "code" ? [node.value ?? ""] : (node.children ?? []).flatMap(visit);
+  return visit(fromMarkdown(markdown));
+}
+
+// A line of only spaces or tabs inside fenced or indented code is a line of that code: its spaces
+// past the code's column are code. Tab and Shift+Tab move it as far as the code's other lines, in
+// the moved item and in the parent's later blocks that Shift+Tab puts in the lifted item, in a
+// quote too, so the code keeps it. An empty line, and a line of only spaces or tabs outside code,
+// is a blank line and stays as it is. A caret at the end of the item's words and a selection of
+// them move it alike.
+for (const [key, before, after, words, code] of [
+  [
+    "Shift+Tab",
+    "1. Step\n   - sub\n\n   ```py\n   def f():\n       x = 1\n       \n       return x\n   ```",
+    "1. Step\n- sub\n\n  ```py\n  def f():\n      x = 1\n      \n      return x\n  ```",
+    "sub",
+    "def f():\n    x = 1\n    \n    return x",
+  ],
+  [
+    "Shift+Tab",
+    "10. Alpha\n    - Bravo\n\n    ```\n    x\n        \n    ```",
+    "10. Alpha\n- Bravo\n\n  ```\n  x\n      \n  ```",
+    "Bravo",
+    "x\n    ",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n\n  ```\n  x\n      \n  ```",
+    "- a\n  - b\n\n    ```\n    x\n        \n    ```",
+    "b",
+    "x\n    ",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n\n  ```\n  x\n\t\n  ```",
+    "- a\n  - b\n\n    ```\n    x\n      \n    ```",
+    "b",
+    "x\n  ",
+  ],
+  [
+    "Shift+Tab",
+    "- Alpha\n  - Bravo\n\n        x\n          \n        y",
+    "- Alpha\n- Bravo\n\n      x\n        \n      y",
+    "Bravo",
+    "x\n  \ny",
+  ],
+  [
+    "Shift+Tab",
+    "> 10. Alpha\n>     - Bravo\n>\n>     ```\n>     x\n>         \n>     ```",
+    "> 10. Alpha\n> - Bravo\n>\n>   ```\n>   x\n>       \n>   ```",
+    "Bravo",
+    "x\n    ",
+  ],
+  [
+    "Tab",
+    "- a\n- b\n     \t\n  more\n\n  ```\n  x\n      \n  ```",
+    "- a\n  - b\n     \t\n    more\n\n    ```\n    x\n        \n    ```",
+    "b",
+    "x\n    ",
+  ],
+  [
+    "Shift+Tab",
+    "- Alpha\n  1. Bravo\n     \t\n     more\n\n  para\n  \t \n  ```\n  x\n      \n  ```",
+    "- Alpha\n1. Bravo\n     \t\n   more\n\n   para\n  \t \n   ```\n   x\n       \n   ```",
+    "Bravo",
+    "x\n    ",
+  ],
+] as const) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} ${key} moves a line of only spaces or tabs with the code that holds it: ${JSON.stringify(before)}`, () => {
+      const from = before.indexOf(words);
+      const to = from + words.length;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, to, key === "Shift+Tab")
+          : listSelectionTabEdit(before, from, to, key === "Shift+Tab");
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(codeValues(before)).toEqual([code]);
+      expect(codeValues(moved)).toEqual([code]);
+      expect(moved.slice(edit.map(from), edit.map(to))).toBe(words);
+    });
+  }
+}
+
 test("indent preserves the selected text through a following sibling", () => {
   const before = "- Before\n- Target\n- Tail";
   const edit = listTabEdit(before, 14, false);
@@ -298,6 +387,30 @@ for (const [key, before, after, typed] of [
     expectMarked(field, after);
     const end = field.selectionEnd;
     expect(gfmItems(`${field.value.slice(0, end)}Zed${field.value.slice(end)}`)).toEqual(typed);
+  });
+}
+
+// An empty non-task item's one place is its content column, one past its marker (`wordsPlace`),
+// not the end of the spaces or tabs after it. A caret or either selection end anywhere in that
+// padding goes there when the item moves. The padding itself stays byte-for-byte unchanged.
+for (const [key, before, after] of [
+  ["Tab", "- Alpha\n-   | ", "- Alpha\n  - |   "],
+  ["Tab", "- Alpha\n-\t | ", "- Alpha\n  -\t|  "],
+  ["Tab", "1. Alpha\n2.  | ", "1. Alpha\n   1. |  "],
+  ["Tab", "- Zero\n- Al|pha\n-  |  ", "- Zero\n  - Al|pha\n  - |   "],
+  ["Tab", "- Alpha\n-  |  \n- Bra|vo", "- Alpha\n  - |   \n  - Bra|vo"],
+  ["Shift+Tab", "- Alpha\n  -  |  \n  - Bra|vo", "- Alpha\n- |   \n- Bra|vo"],
+  ["Shift+Tab", "- Al|pha\n  -  |  \n  - Charlie", "- Al|pha\n- |   \n  - Charlie"],
+  ["Shift+Tab", "- Alpha\n  -\t | ", "- Alpha\n-\t|  "],
+] as const) {
+  test(`${key} puts a caret or selection end in an empty item's padding at its content column: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const { selectionEnd, selectionStart, value } = field;
+    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(value, edit);
+    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
+    expectMarked(field, after);
   });
 }
 

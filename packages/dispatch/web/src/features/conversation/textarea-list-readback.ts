@@ -124,10 +124,10 @@ function placeAfter(edits: readonly SourceEdit[]): (offset: number) => number {
  *  that goes with its marker. No two blocks may stand as one, and no block may stand where none
  *  stood: each block of the new text is one block of the text before. False where any block reads
  *  otherwise, where the key changes nothing: this is the key's whole guard of what it writes, so a
- *  plan moves no line of a later block to keep it in place. The writing of a moved item's own
- *  marker line that a key makes after its plan, as the space after a bare marker
- *  (`spaceAfterMarker` in `textarea-list-tab.ts`) or the box of a task the newline key lifts
- *  (`emptyItemEdit`), is no move and is not read here. */
+ *  plan moves no line of a block outside the items and blocks it moves to keep it in place. The
+ *  writing of a moved item's own marker line that a key makes after its plan, as the space after a
+ *  bare marker (`spaceAfterMarker` in `textarea-list-tab.ts`) or the box of a task the newline key
+ *  lifts (`emptyItemEdit`), is no move and is not read here. */
 export function readsBack(
   text: string,
   edits: readonly SourceEdit[],

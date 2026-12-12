@@ -1,6 +1,8 @@
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   type Block,
+  boxBlocks,
+  codeBlocks,
   contentIndent,
   endingParagraph,
   fits,
@@ -50,24 +52,35 @@ export function changesNothing(edit: ListTabEdit): boolean {
   return edit.start === edit.end && edit.replacement === "";
 }
 
-/** Moves each line with words of `text` from `start` to `end`, inside `quotes` quotes, by `shift`
- *  columns, no further left than its quotes, adding the changes to `edits`. */
+/** Moves each line of `text` from `start` to `end`, inside `quotes` quotes, by `shift` columns, no
+ *  further left than its quotes, adding the changes to `edits`: each line with words, and each
+ *  line of only spaces or tabs inside fenced or indented code (`codeBlocks`), whose spaces past
+ *  the code's column are code. An empty line, and a line of only spaces or tabs outside code, is a
+ *  blank line and stays as it is. `blocks` is the source reading the caller has made, or the box
+ *  reads `text` (`boxBlocks`) at the first line of only spaces or tabs. */
 export function shiftLines(
   text: string,
   start: number,
   end: number,
   shift: number,
   quotes: number,
-  edits: SourceEdit[]
+  edits: SourceEdit[],
+  blocks?: readonly Block[]
 ): void {
   if (shift === 0) return;
+  // The code blocks of `text`, read at the first line of only spaces or tabs.
+  let code: readonly (readonly [number, number])[] | undefined;
   let lineStart = start;
   for (const source of text.slice(start, end).split("\n")) {
     const at = lineStart;
     lineStart += source.length + 1;
     const indent = indentation(source, quotes);
     // A CR can end a source line; Unicode spaces on that line are content, not Markdown blanks.
-    if (/^[ \t]*\r?$/.test(source.slice(indent.indentEnd))) continue;
+    if (/^[ \t]*\r?$/.test(source.slice(indent.indentEnd))) {
+      if (indent.indentEnd === indent.prefixEnd) continue;
+      code ??= codeBlocks(blocks ?? boxBlocks(text));
+      if (!code.some(([from, to]) => from < at && at < to)) continue;
+    }
     const width = Math.max(0, indent.indent + shift);
     const extra = indent.needsQuoteSpace && width > 0 ? 1 : 0;
     const spaces = " ".repeat(width + extra);
@@ -157,11 +170,13 @@ export function itemOpening(
 }
 
 /** Re-indents the source lines of `item`, whose marker `head` reads: its marker line by `by`, with
- *  `token` as its marker, and each later line with words by as far as the item's content moves.
- *  Where the item lands right under a paragraph line, `opening` writes its marker line as the
- *  Proof editor writes it there (`itemOpening`). Adds the changes to `edits` and returns where the
- *  item ends, the column the item's content then starts at (`column`) and that column counted
- *  from where the line's quotes end (`content`). */
+ *  `token` as its marker, and each later line with words, or of code, by as far as the item's
+ *  content moves (`shiftLines`). The content starts one column past a marker that ends its line,
+ *  however many blanks follow it, as CommonMark reads it (`contentIndent`). Where the item lands
+ *  right under a paragraph line, `opening` writes its marker line as the Proof editor writes it
+ *  there (`itemOpening`). Adds the changes to `edits` and returns where the item ends, the column
+ *  the item's content then starts at (`column`) and that column counted from where the line's
+ *  quotes end (`content`). */
 export function moveItem(
   text: string,
   item: Item,
@@ -177,6 +192,7 @@ export function moveItem(
   const nextIndent = head.indent + by;
   const nextBase = head.baseColumn + (head.needsQuoteSpace && nextIndent > 0 ? 1 : 0);
   const nextWidth = markerWidth(token, head.padding, nextBase + nextIndent);
+  const content = contentIndent(head, nextIndent, token, nextWidth);
   if (head.split !== undefined) {
     edits.push({
       end: head.at,
@@ -201,9 +217,8 @@ export function moveItem(
     edits.push(...opening.edits);
     rest = lineEndAt(text, opening.edits[opening.edits.length - 1].end);
   }
-  const continuationShift = nextIndent + nextWidth - head.indent - head.width;
-  shiftLines(text, rest, end, continuationShift, quotes, edits);
-  return { column: nextBase + nextIndent + nextWidth, content: nextIndent + nextWidth, end };
+  shiftLines(text, rest, end, content - contentIndent(head), quotes, edits, item.children);
+  return { column: nextBase + content, content, end };
 }
 
 /** The edit that takes out the blank lines between the marker line of an empty item, whose marker
@@ -379,7 +394,7 @@ export function liftItems(
       : undefined;
   if (blanks !== undefined) edits.push(blanks);
   const shift = content - contentIndent(parent);
-  shiftLines(text, blocksStart, blocksEnd, shift, quotes, edits);
+  shiftLines(text, blocksStart, blocksEnd, shift, quotes, edits, after);
   if (shift !== 0) return blocksEnd;
   return spaced || blanks !== undefined ? blocksStart : end;
 }

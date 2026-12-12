@@ -6,7 +6,7 @@
 
 import { expect, test } from "bun:test";
 
-import { gfmItems } from "../../__tests__/markdown-list-items";
+import { firstItem, gfmItems, gfmTree, itemWords } from "../../__tests__/markdown-list-items";
 import { listBlocks, pressNewline, typeMore } from "./textarea-list-fixture";
 import { listTypingEdit } from "./textarea-list-typing";
 
@@ -585,6 +585,21 @@ for (const [before, after, caret, items, typed] of [
     expect(gfmItems(typeMore(after, caret))).toEqual(typed);
   });
 }
+
+// Putting the first sublist marker on the new item's line moves that item's later lines with its
+// content column, including the spaces-only line of its fenced code (`shiftLines`).
+test("the newline key keeps a spaces-only line in fenced code when moving a sublist's first marker", () => {
+  const before =
+    "-  Zed\n\n      2. Kid\n\n         ```\n         x\n             \n         ```\n- Charlie";
+  const after = "-  Zed\n-  2. Kid\n\n      ```\n      x\n          \n      ```\n- Charlie";
+  const made = pressNewline(before, before.indexOf("Zed") + 3);
+  expect(made).toEqual({ caret: 10, text: after });
+  if (made === undefined) throw new Error("The newline key was not taken");
+  for (const text of [before, made.text]) {
+    const kid = firstItem(gfmTree(text), (item) => itemWords(item) === "Kid");
+    expect(kid?.children?.find((block) => block.type === "code")?.value).toBe("x\n    ");
+  }
+});
 
 // The blocks an item holds after such a sublist, at its content column, stay where they are, but
 // for the move a wider number gives the item's later lines, so they stay in the new item, after

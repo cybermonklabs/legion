@@ -52,7 +52,8 @@ import {
  *  Proof editor's caret stands, which has no place before the words: at their start (`itemPlace`),
  *  on the next line where the marker line holds none of them and the item's first paragraph opens
  *  there (`wordsPlace`), past the opening delimiters of the marks they open with (`afterOpeners`).
- *  Where that place is the one place of an empty item whose marker has nothing after it, the key
+ *  An empty non-task item's place is its content column, one column past its marker, whatever
+ *  spaces or tabs follow it (`wordsPlace`). Where its marker has nothing after it, the key
  *  writes the space after the marker, and the caret goes past it, where the newline key leaves it,
  *  so the words typed there are the item's (`spaceAfterMarker`). Any other caret `map` keeps where
  *  the person put it, moved only with the text the key changes. Where the key moves nothing, as on
@@ -160,14 +161,14 @@ function toItemWords(
 /** Whether the selection, after its ends map to item words, holds part of the words of one of
  *  the item's own paragraphs, not of its nested lists, as the Proof editor's `touchesParagraph`
  *  reads it. A task's words start after its box. An item that opens with no words has one place,
- *  after its marker and box: the selection touches it when it reaches that place, including
- *  when its original end stood at the item's line start. A line that is no list item line holds no
- *  words of the item (`lines`, `blockLines`): a selection that holds only such lines does not touch
- *  it. Where the item's marker line is such a line, as where a heading, a quote, code or a table
- *  opens the item there, the editor holds an empty first paragraph before that block: a selection
- *  touches the item's one place only where it reaches it from an earlier line, as the editor's
- *  crosses that paragraph, and one that starts on that line, at the block's start or inside it,
- *  does not. */
+ *  after its marker and box, or for an empty non-task item its content column (`wordsPlace`): the
+ *  selection touches it when it reaches that place, including when its original end stood at the
+ *  item's line start. A line that is no list item line holds no words of the item (`lines`,
+ *  `blockLines`): a selection that holds only such lines does not touch it. Where the item's marker
+ *  line is such a line, as where a heading, a quote, code or a table opens the item there, the
+ *  editor holds an empty first paragraph before that block: a selection touches the item's one
+ *  place only where it reaches it from an earlier line, as the editor's crosses that paragraph,
+ *  and one that starts on that line, at the block's start or inside it, does not. */
 function touchesItem(
   text: string,
   item: Item,
@@ -186,7 +187,9 @@ function touchesItem(
   // An empty task's box alone, `[ ]` or `[x]` (`empty`), is no words; `[X]` alone is the item's.
   const opensWithWords = firstEnd !== undefined && !(head.empty && firstEnd <= head.end);
   if (!opensWithWords) {
-    const end = head.empty ? head.end : head.at + head.token.length + head.padding.length;
+    const end = head.empty
+      ? wordsPlace(text, head, head.end, item)
+      : head.at + head.token.length + head.padding.length;
     const reached = lines.has(lineStart(text, end)) ? from < end : from <= end;
     if (reached && end <= to) return true;
   }

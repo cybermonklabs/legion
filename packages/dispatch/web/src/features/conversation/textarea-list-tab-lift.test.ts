@@ -869,6 +869,155 @@ for (const [before, after, caret, items, lifted, typed] of [
   }
 }
 
+// A marker that ends its line puts its item's content one column past it, as CommonMark reads it,
+// however many spaces follow it. Shift+Tab on such an empty item, whose marker has spaces after it,
+// moves what it takes in by that column, not by those spaces: the parent's later blocks move as far
+// as that column stands from the parent's, so a paragraph or indented code two or four columns past
+// the parent's content column stays as far past the lifted item's, where it would otherwise read as
+// code, gain spaces of code, or go further than its place needs; and the later items it takes in go
+// one column past its marker. The lifted item is the first item with the words `lifted` names, as
+// CommonMark reads them, and holds the blocks it names. A caret at the end of the empty item's line
+// and a selection from Alpha's words to that line lift it alike. The caret goes to the item's
+// content column, where its absent words start, not the end of its padding.
+for (const [before, after, caret, items, lifted] of [
+  [
+    "- Alpha\n  -    \n\n    Para",
+    "- Alpha\n-    \n    Para",
+    10,
+    [
+      ["Alpha", null, 1, null],
+      ["Para", null, 1, null],
+    ],
+    ["Para", ["Para"]],
+  ],
+  [
+    "- Alpha\n  -    \n\n  Para",
+    "- Alpha\n-    \n  Para",
+    10,
+    [
+      ["Alpha", null, 1, null],
+      ["Para", null, 1, null],
+    ],
+    ["Para", ["Para"]],
+  ],
+  [
+    "- Alpha\n  -  \n\n      code",
+    "- Alpha\n-  \n      code",
+    10,
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+    ],
+    ["", ["code"]],
+  ],
+  [
+    "1. Alpha\n   1.   \n\n     Para",
+    "1. Alpha\n1.   \n     Para",
+    12,
+    [
+      ["Alpha", null, 1, null],
+      ["Para", null, 1, null],
+    ],
+    ["Para", ["Para"]],
+  ],
+  [
+    "- Alpha\n  -    \n  - Charlie",
+    "- Alpha\n-    \n  - Charlie",
+    10,
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Charlie", "", 2, null],
+    ],
+    ["", ["list"]],
+  ],
+  [
+    "1. Alpha\n   1.   \n   2. Charlie",
+    "1. Alpha\n1.   \n   1. Charlie",
+    12,
+    [
+      ["Alpha", null, 1, null],
+      ["", null, 1, null],
+      ["Charlie", "", 2, null],
+    ],
+    ["", ["list"]],
+  ],
+] satisfies readonly (readonly [
+  string,
+  string,
+  number,
+  readonly GfmItem[],
+  readonly [string, readonly string[]],
+])[]) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Shift+Tab moves what an empty lifted item takes in to one column past its marker: ${JSON.stringify(before)}`, () => {
+      // The empty item's line holds its marker and the spaces after it alone.
+      const lines = before.split("\n");
+      const index = lines.findIndex((line) => /^ *(?:-|\d+\.) *$/.test(line));
+      const lineEnd = lines.slice(0, index + 1).join("\n").length;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, lineEnd, true)
+          : listSelectionTabEdit(before, before.indexOf("Alpha"), lineEnd, true);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(edit.map(lineEnd)).toBe(caret);
+      expect(gfmItems(moved)).toEqual(items);
+      const [words, blocks] = lifted;
+      const item = firstItem(fromMarkdown(moved), (node) => itemWords(node) === words);
+      expect(blockWords(item)).toEqual(blocks);
+    });
+  }
+}
+
+// A caret anywhere in an empty item's padding stands before its absent words. Shift+Tab keeps the
+// padding and puts that caret, or a selection's end there, at the item's content column
+// (`wordsPlace`), so `Zed` typed there goes before the padding: the content column stays where it
+// was and Charlie stays under the lifted item, as in the editor. A caret, and a selection from
+// Alpha's words, at each place from the marker's end to the line's end.
+for (const [before, after, typed, caret] of [
+  [
+    "- Alpha\n  -    \n  - Charlie",
+    "- Alpha\n-    \n  - Charlie",
+    "- Alpha\n- Zed   \n  - Charlie",
+    10,
+  ],
+  [
+    "1. Alpha\n   1.   \n   2. Charlie",
+    "1. Alpha\n1.   \n   1. Charlie",
+    "1. Alpha\n1. Zed  \n   1. Charlie",
+    12,
+  ],
+] as const) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Shift+Tab leaves a caret in an empty item's padding where typed words keep its later items: ${JSON.stringify(before)}`, () => {
+      const lineStart = before.indexOf("\n") + 1;
+      const lineEnd = before.indexOf("\n", lineStart);
+      const marker = /^ *(?:-|\d+\.)/.exec(before.slice(lineStart, lineEnd));
+      if (marker === null) throw new Error("No empty item marker");
+      for (let end = lineStart + marker[0].length; end <= lineEnd; end++) {
+        const edit =
+          mode === "caret"
+            ? listTabEdit(before, end, true)
+            : listSelectionTabEdit(before, before.indexOf("Alpha"), end, true);
+        if (edit === undefined) throw new Error("The key was not taken");
+        const moved = applyEdit(before, edit);
+        expect(moved).toBe(after);
+        const mapped = edit.map(end);
+        const text = typeZed(moved, mapped);
+        expect(text).toBe(typed);
+        expect(mapped).toBe(caret);
+        expect(gfmItems(text)).toEqual([
+          ["Alpha", null, 1, null],
+          ["Zed", null, 1, null],
+          ["Charlie", "Zed", 2, null],
+        ]);
+      }
+    });
+  }
+}
+
 const engine = createHeadlessProof();
 
 /** The Markdown the Proof editor writes after its own Shift+Tab (`listTabTransaction`) in the
@@ -1018,9 +1167,11 @@ for (const [before, after, caret, items, typed] of [
 // paragraph. The caret ends at the end of the lifted item's marker line, where `Zed` typed is its
 // words, with the later items under it (`typed`), as in the Markdown the editor writes after its
 // own Shift+Tab on the item that holds `Zed`. A caret on the empty item's line and a selection
-// from Alpha's words to that line lift it alike.
-for (const [before, after, caret, items, typed] of [
+// from Alpha's words to that line lift it alike. Each row says whether the key takes out the blank
+// lines or keeps them (`blanks`).
+for (const [blanks, before, after, caret, items, typed] of [
   [
+    "takes out",
     "- Alpha\n\n  - \n\n  - Charlie",
     "- Alpha\n\n- \n  - Charlie",
     11,
@@ -1036,6 +1187,7 @@ for (const [before, after, caret, items, typed] of [
     ],
   ],
   [
+    "takes out",
     "- Alpha\n\n  - \n\n\n  - Charlie\n  - Delta",
     "- Alpha\n\n- \n  - Charlie\n  - Delta",
     11,
@@ -1053,6 +1205,7 @@ for (const [before, after, caret, items, typed] of [
     ],
   ],
   [
+    "takes out",
     "1. Alpha\n\n   1. \n\n   2. Charlie",
     "1. Alpha\n\n1. \n   1. Charlie",
     13,
@@ -1068,6 +1221,7 @@ for (const [before, after, caret, items, typed] of [
     ],
   ],
   [
+    "takes out",
     "> - Alpha\n>\n>   - \n>\n>   - Charlie",
     "> - Alpha\n>\n> - \n>   - Charlie",
     16,
@@ -1083,6 +1237,7 @@ for (const [before, after, caret, items, typed] of [
     ],
   ],
   [
+    "keeps",
     "- [ ] Alpha\n\n  - [ ] \n\n  - [ ] Charlie",
     "- [ ] Alpha\n\n- [ ] \n\n  - [ ] Charlie",
     19,
@@ -1098,6 +1253,7 @@ for (const [before, after, caret, items, typed] of [
     ],
   ],
 ] satisfies readonly (readonly [
+  "takes out" | "keeps",
   string,
   string,
   number,
@@ -1105,7 +1261,7 @@ for (const [before, after, caret, items, typed] of [
   readonly GfmItem[],
 ])[]) {
   for (const mode of ["caret", "selection"] as const) {
-    test(`${mode} Shift+Tab takes out the blank lines between an empty lifted item and the first later item it takes in: ${JSON.stringify(before)}`, async () => {
+    test(`${mode} Shift+Tab ${blanks} the blank lines between an empty lifted item and the first later item it takes in: ${JSON.stringify(before)}`, async () => {
       // The empty item's line holds its marker, and maybe a task's box, alone after its quotes.
       const lines = before.split("\n");
       const index = lines.findIndex((line) =>

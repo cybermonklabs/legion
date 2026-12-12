@@ -18,11 +18,12 @@ import { gfmTable } from "micromark-extension-gfm-table";
  * `selectionMarker`), the probes that show a bare marker's list context (`withProbes`), the lines
  * of markers alone the box reads as empty items under an item's words (`emptyItemChain`), the
  * paragraph an item's line opens right after or continues (`lineParagraph`,
- * `lineContinuesParagraph`), the blank line inside a line's quotes (`quotedBlankLine`), and the
- * lines that are no list item line (`blockLines`). It plans no edit, but names the shapes of the
- * plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys plan with are in
- * `textarea-list-move.ts`, the places in an item's words in `textarea-list-inline.ts`, and each
- * key's plan in `textarea-list-tab.ts`, `textarea-list-newline.ts` and `textarea-list-typing.ts`.
+ * `lineContinuesParagraph`), the blank line inside a line's quotes (`quotedBlankLine`), the
+ * lines that are no list item line (`blockLines`), and the spans of fenced or indented code
+ * (`codeBlocks`). It plans no edit, but names the shapes of the plans' edits (`SourceEdit`,
+ * `NewlineEdit`): the item moves both keys plan with are in `textarea-list-move.ts`, the places in
+ * an item's words in `textarea-list-inline.ts`, and each key's plan in `textarea-list-tab.ts`,
+ * `textarea-list-newline.ts` and `textarea-list-typing.ts`.
  */
 
 boundBlockNesting();
@@ -107,6 +108,25 @@ export function blockLines(text: string, blocks: readonly Block[]): ReadonlySet<
   };
   visit(blocks, false);
   return lines;
+}
+
+/** Where each code block of `blocks`, fenced or indented, starts and ends, as the box reads it
+ *  (`boxBlocks`). */
+export function codeBlocks(blocks: readonly Block[]): readonly (readonly [number, number])[] {
+  const found: (readonly [number, number])[] = [];
+  const visit = (nodes: readonly Block[]) => {
+    for (const node of nodes) {
+      if (node.type === "list" || node.type === "listItem" || node.type === "blockquote") {
+        visit(node.children);
+      } else if (node.type === "code") {
+        const start = node.position?.start.offset;
+        const end = node.position?.end.offset;
+        if (start !== undefined && end !== undefined) found.push([start, end]);
+      }
+    }
+  };
+  visit(blocks);
+  return found;
 }
 
 export interface Located {
@@ -449,10 +469,7 @@ export function continuesParagraph(
   head: ListMarker,
   paragraphEnd: number | undefined
 ): boolean {
-  return (
-    followsParagraph(text, head, paragraphEnd) &&
-    head.at + head.token.length + head.padding.length === head.end
-  );
+  return followsParagraph(text, head, paragraphEnd) && blankStart(head);
 }
 
 /** Whether the line of the item whose marker is `head`, right after a paragraph that ends at
@@ -605,10 +622,11 @@ function itemAt(nodes: readonly Block[], at: number): Item | undefined {
   return undefined;
 }
 
-/** Where `offset`, on the marker line whose marker `head` reads, stands in the Proof editor, as
- *  `itemPlace` reads it, but at the start of the words of `item`, the item `head` marks, where its
- *  marker line holds none and its first paragraph goes on past it (`openingWords`), where the
- *  editor's caret enters that item. */
+/** Where a list Tab puts `offset`, on the marker line whose marker `head` reads: as `itemPlace`
+ *  reads it, but at the start of the words of `item`, the item `head` marks, where its marker line
+ *  holds none and its first paragraph goes on past it (`openingWords`). An empty non-task item's
+ *  one place is its content column, one column past its marker, whatever spaces or tabs follow
+ *  it. A bare marker keeps its end, where Tab writes the space the caret then goes past. */
 export function wordsPlace(
   text: string,
   head: ListMarker,
@@ -616,7 +634,9 @@ export function wordsPlace(
   item: Item | undefined
 ): number {
   const words = item === undefined ? undefined : openingWords(text, item, head);
-  return words ?? itemPlace(text, head, offset);
+  if (words !== undefined) return words;
+  if (blankStart(head) && head.padding !== "") return head.at + head.token.length + 1;
+  return itemPlace(text, head, offset);
 }
 
 /** `wordsPlace` of `offset` on the marker line whose marker `head` reads, for the item whose place
@@ -841,11 +861,21 @@ export function fits(node: Block, depth: number): boolean {
   return true;
 }
 
+/** Whether the marker `head` reads ends its line, with only spaces or tabs after it. */
+export function blankStart(head: ListMarker): boolean {
+  return head.at + head.token.length + head.padding.length === head.end;
+}
+
 /** The column, after its quotes, where the content of the item whose marker `head` reads starts:
- *  CommonMark puts it one column past a marker that ends its line. */
-export function contentIndent(head: ListMarker): number {
-  const blankStart = head.at + head.token.length + head.padding.length === head.end;
-  return head.indent + (blankStart ? head.token.length + 1 : head.width);
+ *  CommonMark puts it one column past a marker that ends its line (`blankStart`). For a moved
+ *  marker, `indent`, `token` and `width` are its new indent, token and width. */
+export function contentIndent(
+  head: ListMarker,
+  indent = head.indent,
+  token = head.token,
+  width = head.width
+): number {
+  return indent + (blankStart(head) ? token.length + 1 : width);
 }
 
 /** Whether the line that starts at `at` holds anything after its first `quotes` quotes. */
@@ -1025,6 +1055,5 @@ export function quotedBlankLine(text: string, start: number, head: ListMarker): 
  *  setext underline: an item with something after its marker, a task's box alone included, and
  *  in a numbered list only an item numbered 1, written with one digit. */
 export function interruptsParagraph(head: ListMarker): boolean {
-  const blankStart = head.at + head.token.length + head.padding.length === head.end;
-  return !blankStart && (/^[-+*]$/.test(head.token) || /^1[.)]$/.test(head.token));
+  return !blankStart(head) && (/^[-+*]$/.test(head.token) || /^1[.)]$/.test(head.token));
 }
