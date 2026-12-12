@@ -1414,9 +1414,10 @@ func chainBeforeCommit(first, then BeforeCommit) BeforeCommit {
 	}
 }
 
-// WithBeforeRequestWriteCommit adds a step on every transaction opened under ctx or its
-// descendants, before ordinary steps. Steps in this slot run in installation order. An independent
-// side effect must use WithoutRequestWriteCommit to omit them without removing ordinary steps.
+// WithBeforeRequestWriteCommit adds a step on every transaction a store.Pool opens under ctx or a
+// context derived from it, before ordinary steps. Steps in this slot run in installation order. An
+// independent side effect must use WithoutRequestWriteCommit to omit them without removing
+// ordinary steps.
 func WithBeforeRequestWriteCommit(ctx context.Context, step BeforeCommit) context.Context {
 	earlier, _ := ctx.Value(beforeRequestWriteCommitKey{}).(BeforeCommit)
 	return context.WithValue(ctx, beforeRequestWriteCommitKey{}, chainBeforeCommit(earlier, step))
