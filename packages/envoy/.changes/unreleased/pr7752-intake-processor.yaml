@@ -115,5 +115,8 @@ body: |-
   of one copy per fetch so backlogs empty without per-copy pull round trips, while keeping
   publication and confirmed acknowledgement serial, protecting every queued copy from
   acknowledgement expiry and keeping failed-lane probing at one copy per `ProbeInterval`.
+  Apart diagnostics export scrubbed NATS and program logs with explicit omissions, and bounded
+  cgroup and per-server samples that distinguish unavailable counters from measured zeros.
+  The collector joins before stack shutdown and changes no workload or acceptance assertion.
 custom:
   Issue: pr7752
