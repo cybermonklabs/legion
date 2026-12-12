@@ -542,8 +542,16 @@ func ValidateRunFile(rf *RunFile, observersOverride []string) (*EffectiveRun, er
 		if !slices.ContainsFunc(run.Builds, func(b RunBuild) bool { return b.BeforeCounters }) {
 			c.add("variant pre_counter_baseline needs a build with before_counters: true")
 		}
+	case VariantUnrelayedPlant:
+		// The judge refuses a variant that a check's manifest names no clause of
+		// (RequiredClauses), so such a run could never be judged: it is refused before it runs.
+		for _, id := range run.Checks {
+			if m, ok := CheckClauseManifest(id); !ok || !m.hasVariant(run.Variant) {
+				c.add("variant %s is refused for check %q: the clause manifest gives it no clause of that variant", run.Variant, id)
+			}
+		}
 	default:
-		c.add("variant %q is not normal, invalid_build or pre_counter_baseline", run.Variant)
+		c.add("variant %q is not normal, invalid_build, pre_counter_baseline or unrelayed_plant", run.Variant)
 	}
 	if run.Driver != DriverListener {
 		c.add("driver %q is refused: only listener is a session driver", run.Driver)

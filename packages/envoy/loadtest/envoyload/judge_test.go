@@ -270,14 +270,14 @@ func TestTheJudgeReadsEachCheckFromItsRecord(t *testing.T) {
 		want := map[string]string{
 			"h-v-job": SideA, "h-v-profiles": SideA, "h-v-event-faults": SideA, "h-v-events": SideAB, "h-v-memory": SideA, "h-v-api-audit": SideA,
 			"h-v-replay": SideA, "h-v-drive-events": SideA, "h-v-counters": SideB, "h-v-recipients": SideB,
-			"h-v-api-accounting": SideB, "h-v-traffic": SideB, "h-v-probe": SideB, "h-v-production": SideA,
+			"h-v-api-accounting": SideB, "h-v-traffic": SideB, "h-v-probe": SideB, "hb-v-production": SideB, "h-v-production": SideA,
 		}
 		if !maps.Equal(sides, want) {
 			t.Fatalf("the manifest's checks and sides are %v, want %v", sides, want)
 		}
 		counts := map[string]int{"h-v-job": 8, "h-v-profiles": 10, "h-v-event-faults": 10, "h-v-events": 18, "h-v-memory": 7, "h-v-api-audit": 14, "h-v-replay": 5,
 			"h-v-drive-events": 12, "h-v-counters": 30, "h-v-recipients": 13, "h-v-api-accounting": 6, "h-v-traffic": 30, "h-v-probe": 18,
-			"h-v-production": 5}
+			"hb-v-production": 7, "h-v-production": 5}
 		for check, n := range counts {
 			m, _ := CheckClauseManifest(check)
 			ids, err := m.RequiredClauses(VariantNormal)

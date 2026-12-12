@@ -313,13 +313,20 @@ type credentialRule struct {
 // credentialRules are the credential forms the scrub removes, in the order it applies them: a
 // header rule removes a whole "Bearer <token>" value before the bearer rule could. A bare `token`
 // name is no rule of its own: the listener's relay names reply tokens so, and the captures join on
-// them; the token shapes below find the tokens a bearer of one uses. No unquoted value takes a
-// backslash, so a header or a setting inside a JSON string (a Job's script, say) loses its value
-// and keeps the escape after it, and the JSON still parses.
+// them; the token shapes below find the tokens a bearer of one uses. An environment setting whose
+// name is upper-case letters, digits and underscores ending in _TOKEN, _SECRET, _PASSWORD or _KEY
+// loses its value wherever its name starts a token; the rule is case-sensitive, so a lower-case
+// field such as dedupe_key keeps its value. Inside a JSON string (an environment array) such a
+// value is never a quoted one: a quote there ends the string, so an empty value keeps the quote
+// and the entry after it. No unquoted value takes a backslash, so a header or a setting inside a
+// JSON string (a Job's script, say) loses its value and keeps the escape after it, and the JSON
+// still parses.
 var credentialRules = []credentialRule{
 	{"a JSON field named as a credential", regexp.MustCompile(`(?i)"(?:password|passwd|pass|pwd|auth_token|access_token|refresh_token|id_token|client_secret|secret|private_key|api_key|apikey|jwt|sig|authorization|proxy-authorization|cookie|set-cookie)"\s*:\s*"((?:[^"\\]|\\.)*)"`), 1},
 	{"a header's value", regexp.MustCompile(`(?i)\b(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key|x-goog-api-key|x-auth-token|x-amz-security-token|private-token)[ \t]*:[ \t]*([^\r\n"'\\]+)`), 1},
 	{"a setting's value", regexp.MustCompile(`(?i)(?:^|[\s{,;(])(?:password|passwd|pass|pwd|auth_token|access_token|refresh_token|client_secret|secret)[ \t]*[:=][ \t]*("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|[^\s,;}\])"'\\]+)`), 1},
+	{"an upper-case setting's value", regexp.MustCompile(`(?:^|[\s{,;(])[A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD|KEY)[ \t]*[:=][ \t]*("(?:[^"\\\r\n]|\\.)*"|'[^'\r\n]*'|[^\s,;}\])"'\\]+)`), 1},
+	{"an upper-case setting's value in a JSON string", regexp.MustCompile(`"[A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD|KEY)[ \t]*[:=][ \t]*('[^'\r\n]*'|[^\s,;}\])"'\\]+)`), 1},
 	{"a flag's value", regexp.MustCompile(`(?i)(?:^|\s)--?(?:password|passwd|pass|auth-token|access-token|client-secret|secret|token)(?:=|[ \t]+)("[^"\r\n]*"|'[^'\r\n]*'|[^\s"'\\]+)`), 1},
 	{"a URL's user info", regexp.MustCompile(`[A-Za-z][A-Za-z0-9+.-]*://([^\s/@"'<>\\]+)@`), 1},
 	{"a credential query parameter", regexp.MustCompile(`(?i)[?&](?:password|auth_token|access_token|refresh_token|id_token|client_secret|api_key|key|token)=([^\s&#"'\\]+)`), 1},

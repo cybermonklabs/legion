@@ -291,7 +291,7 @@ expect_fail: []
 | Field | Default | What it sets |
 | --- | --- | --- |
 | `checks` | required | The ids of the checks this run serves (`h-v-job`, …). The record keeps the list. |
-| `variant` | `normal` | `normal`, `invalid_build` (the run names a build that cannot be fetched, and its check requires the stored failure, the build error and no offered load) or `pre_counter_baseline` (a build before the delivery change, whose receipt and move comparisons are `not_available`). A variant is fixed in the run file, never chosen after a run. |
+| `variant` | `normal` | `normal`, `invalid_build` (the run names a build that cannot be fetched, and its check requires the stored failure, the build error and no offered load), `pre_counter_baseline` (a build before the delivery change, whose receipt and move comparisons are `not_available`) or `unrelayed_plant` (the never-relayed plant control of `h-v-events`, whose check requires `events.unrelayed-population` beside its normal clauses; a run of it is refused, naming the check, where a check's manifest in `clauses.go` has no clause of that variant). A variant is fixed in the run file, never chosen after a run. |
 | `driver` | `listener` | The session driver. Every other value is refused. |
 | `executor` | `load` | `load` runs the phases below. `external_test` runs the `external_test` command instead ("External tests"). Another side may register an executor by name. |
 | `external_test` | none | The command of an external test. Required with `executor: external_test`; a registered executor supplies its own descriptor through the same execution boundary. |

@@ -291,6 +291,12 @@ var checkManifests = []CheckManifest{
 		},
 	},
 	{
+		Check: "hb-v-production",
+		Side:  SideB,
+		Clauses: clauseIDs(SideB, "hb-production", "merge-build", "cluster", "probe-series", "rule-states", "no-unplanted-fire",
+			"counters-complete", "counters-tolerance"),
+	},
+	{
 		Check:   "h-v-production",
 		Side:    SideA,
 		Clauses: clauseIDs(SideA, "production", "merge-build", "cluster", "durable-results", "counts", "profile"),

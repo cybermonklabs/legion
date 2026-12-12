@@ -629,6 +629,59 @@ func TestTheRunFileRefusesAnUnknownDriver(t *testing.T) {
 	}
 }
 
+// A run file of variant unrelayed_plant, the never-relayed plant control, passes the driver's and
+// the render's checks for h-v-events, whose manifest holds events.unrelayed-population for that
+// variant alone, and its record keeps the variant. The same file is refused, naming the check,
+// where a check whose manifest has no clause of the variant stands beside h-v-events or in its
+// place; an unknown variant is refused with the four variants named.
+func TestAnUnrelayedPlantRunServesOnlyTheChecksWhoseManifestNamesIt(t *testing.T) {
+	t.Parallel()
+	plantRun := func(checks string) string {
+		return strings.Replace(runTestLoadRun, "checks: [h-v-job]\n", "checks: "+checks+"\nvariant: "+VariantUnrelayedPlant+"\n", 1)
+	}
+	plant := plantRun("[h-v-events]")
+	eff, err := ValidateRunFile(runTestFile(t, plant), nil)
+	if err != nil {
+		t.Fatalf("a run of variant %s for h-v-events: %v", VariantUnrelayedPlant, err)
+	}
+	meta, err := eff.Meta("loadtest/envoyload/runs/controls/unrelayed-plant.yaml", []byte(plant))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if eff.Run.Variant != VariantUnrelayedPlant || meta.Variant != VariantUnrelayedPlant || meta.Effective["variant"] != VariantUnrelayedPlant {
+		t.Errorf("the run's variant %q, the record's %q and its effective run's %v; want %s in each", eff.Run.Variant, meta.Variant, meta.Effective["variant"], VariantUnrelayedPlant)
+	}
+	if _, err := RenderJobManifest(jobTestOptions(plant)); err != nil {
+		t.Errorf("the render of a run of variant %s for h-v-events: %v", VariantUnrelayedPlant, err)
+	}
+
+	for _, row := range []struct {
+		checks  string
+		refused string
+	}{
+		{"[h-v-events, h-v-memory]", "h-v-memory"},
+		{"[h-v-job]", "h-v-job"},
+	} {
+		text := plantRun(row.checks)
+		want := fmt.Sprintf("variant %s is refused for check %q", VariantUnrelayedPlant, row.refused)
+		switch _, err := ValidateRunFile(runTestFile(t, text), nil); {
+		case err == nil || !strings.Contains(err.Error(), want):
+			t.Errorf("checks %s: %v, want a refusal naming %s", row.checks, err, row.refused)
+		case strings.Contains(err.Error(), `check "h-v-events"`):
+			t.Errorf("checks %s: %v, which names h-v-events, whose manifest names the variant", row.checks, err)
+		}
+		if _, err := RenderJobManifest(jobTestOptions(text)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("the render of checks %s: %v, want a refusal naming %s", row.checks, err, row.refused)
+		}
+	}
+
+	unknown := runTestFile(t, runTestLoadRun)
+	unknown.Variant = "no_such_variant"
+	if _, err := ValidateRunFile(unknown, nil); err == nil || !strings.Contains(err.Error(), `variant "no_such_variant" is not normal, invalid_build, pre_counter_baseline or unrelayed_plant`) {
+		t.Errorf("an unknown variant: %v, want a refusal naming the four variants", err)
+	}
+}
+
 func runTestJSON(t *testing.T, v any) json.RawMessage {
 	t.Helper()
 	data, err := json.Marshal(v)
