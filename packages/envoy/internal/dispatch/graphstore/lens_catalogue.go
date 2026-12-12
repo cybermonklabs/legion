@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -76,7 +77,8 @@ var ErrLensKindMalformed = errors.New("the lens kind is not one the catalogue ca
 //
 // An id the catalogue holds, at any state, is refused with a LensKindHeldError and nothing is
 // written. The read of it takes a transaction lock on the id first, so two adds of one id at once
-// run one after the other, and the second reads the first's node and is refused.
+// run one after the other, and the second reads the first's node and is refused. Its
+// store-owned graph transaction declares both ownerless nodes before either node row.
 func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (string, error) {
 	if err := checkLensKind(kind); err != nil {
 		return "", err
@@ -115,6 +117,9 @@ func AddLensKind(ctx context.Context, tx pgx.Tx, kind LensKind, at time.Time) (s
 		FromKind: KindLensKind, FromID: kind.ID, Kind: TupleConstrainedBy, ToKind: KindConstraint, ToID: source,
 		At: at, Who: lensKindWriter, SourceEvent: NoEvent, Asserted: true,
 	})
+	if err := store.EnableGraphTransaction(tx, store.ServiceGraphWriter(lensKindWriter.ID)); err != nil {
+		return "", err
+	}
 	if err := Write(ctx, tx, []Node{constraint, lensKind}, tuples); err != nil {
 		return "", err
 	}

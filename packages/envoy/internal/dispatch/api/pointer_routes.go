@@ -151,6 +151,10 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(caller.recorded)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// An append and a retarget assert a prevented_by at to; a retraction asserts nothing.
 	if input.Kind == graphstore.TuplePreventedBy && input.Action != pointerRetract {
 		if err := lockReasoningOwners(ctx, tx, key, []string{input.To}); err != nil {

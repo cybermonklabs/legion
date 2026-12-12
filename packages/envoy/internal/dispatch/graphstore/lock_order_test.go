@@ -105,6 +105,8 @@ func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	t.Run("two writes of one node for one run name it once, ordered by its row", func(t *testing.T) {
 		requireOneChangedByRunBehindTheNodeRow(t, ctx, fixture)
 	})
+	t.Run("WriteState transaction plan", requireStateTransactionPlan)
+	t.Run("AddLensKind transaction plan", requireCatalogueTransactionPlan)
 	storetest.RequireNoMarkedCause(t, fixture.database, "every write the lock order test committed")
 }
 

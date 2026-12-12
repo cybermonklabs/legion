@@ -78,6 +78,14 @@ func (r *BatchRecorder) Statements() []Statement {
 	return slices.Clone(r.sent)
 }
 
+// Reset discards recorded statements and releases their SQL and argument references.
+func (r *BatchRecorder) Reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	clear(r.sent)
+	r.sent = r.sent[:0]
+}
+
 // RecordedTx is a transaction that keeps every statement sent through it by Query, QueryRow or
 // Exec, with the arguments it bound, and runs each on the transaction it wraps: a reader or a
 // writer handed it answers as it would, and the test reads the plan of the statement it sent.

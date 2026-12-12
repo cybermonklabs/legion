@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -123,6 +124,7 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			requireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
 	}
+	t.Run("reasoning-transaction-plans", testReasoningTransactionPlans)
 }
 
 // --- the steps ----------------------------------------------------------------------------
@@ -196,6 +198,8 @@ type storeStep struct {
 type storeWriter struct {
 	name  string
 	steps []storeStep
+	// planSite names the real writer whose initial graph plan this driver checks.
+	planSite string
 	// ready writes what one run needs through the rig's own server and answers the run, not yet
 	// started.
 	ready func(t *testing.T, ctx context.Context) storeWriterRun
@@ -215,7 +219,8 @@ type storeWriterRun struct {
 	// delivery reached, or the session a follow records. No write before the run has recorded it,
 	// so its row is new, and a new row is what an upsert waits on another transaction for. It is
 	// the zero node for a path whose nodes are a document's blocks, which are held by their table.
-	made graphstore.Node
+	made      graphstore.Node
+	planExtra []store.GraphNode
 	// answered is the comment a reply answers, and empty for every other path.
 	answered string
 	// write runs the path on the rig's one connection, to its commit, and answers how it ended.
@@ -481,7 +486,8 @@ func (r *storeWriterRig) messageDeliverySettle() storeWriter {
 // are new.
 func (r *storeWriterRig) goingRecord() storeWriter {
 	return storeWriter{
-		name: "recordGoingRequest",
+		name:     "recordGoingRequest",
+		planSite: "api/going.go#recordGoingRequest",
 		steps: []storeStep{
 			{
 				name: "the run's interaction node", order: nodeStep,
@@ -751,7 +757,8 @@ func (r *storeWriterRig) issuePatchForRun() storeWriter {
 	event := eventAppendStep()
 	event.takes = append(event.takes, tableLock{"projects", rowShareMode})
 	return storeWriter{
-		name: "patchIssue under a run",
+		name:     "patchIssue under a run",
+		planSite: "api/issue_patch.go#writeIssue",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -777,7 +784,8 @@ func (r *storeWriterRig) issuePatchForRun() storeWriter {
 			runWindowAhead(t, r.database, run.ID)
 			labels := []string{r.fresh("lock-label")}
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindIssue, ID: r.issue},
+				made:      graphstore.Node{Kind: graphstore.KindIssue, ID: r.issue},
+				planExtra: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					return statusOrError(requestForRun(t, r.call, http.MethodPatch, "/api/v1/issues/"+r.issue,
 						map[string]any{"labels": labels}, login, run.ID), http.StatusOK)
@@ -799,7 +807,8 @@ func (r *storeWriterRig) issuePatchForRun() storeWriter {
 // own, its window moved an hour ahead, by a person no write has recorded.
 func (r *storeWriterRig) askEditForRun() storeWriter {
 	return storeWriter{
-		name: "editAsk under a run",
+		name:     "editAsk under a run",
+		planSite: "api/asks.go#writeAskEdit",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -825,7 +834,8 @@ func (r *storeWriterRig) askEditForRun() storeWriter {
 			runWindowAhead(t, r.database, run.ID)
 			question := r.fresh("Which words does the edit hold")
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindAsk, ID: ask},
+				made:      graphstore.Node{Kind: graphstore.KindAsk, ID: ask},
+				planExtra: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					return statusOrError(requestForRun(t, r.call, http.MethodPatch, "/api/v1/asks/"+ask,
 						map[string]any{"question": question}, login, run.ID), http.StatusOK)
@@ -848,7 +858,8 @@ func (r *storeWriterRig) askEditForRun() storeWriter {
 // an hour ahead, by a person no write has recorded.
 func (r *storeWriterRig) commentEditForRun() storeWriter {
 	return storeWriter{
-		name: "editComment under a run",
+		name:     "editComment under a run",
+		planSite: "api/comment_actions.go#editCommentAs",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -879,7 +890,8 @@ func (r *storeWriterRig) commentEditForRun() storeWriter {
 			runWindowAhead(t, r.database, run.ID)
 			body := r.fresh("The words the edit holds")
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindComment, ID: comment},
+				made:      graphstore.Node{Kind: graphstore.KindComment, ID: comment},
+				planExtra: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					return statusOrError(requestForRun(t, r.call, http.MethodPatch, "/api/v1/comments/"+comment,
 						map[string]any{"body": body}, login, run.ID), http.StatusOK)
@@ -903,7 +915,8 @@ func (r *storeWriterRig) commentEditForRun() storeWriter {
 // an hour ahead, by a person no write has recorded.
 func (r *storeWriterRig) messageEditForRun() storeWriter {
 	return storeWriter{
-		name: "editMessage under a run",
+		name:     "editMessage under a run",
+		planSite: "api/message_corrections.go#editMessageAs",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -929,7 +942,8 @@ func (r *storeWriterRig) messageEditForRun() storeWriter {
 			runWindowAhead(t, r.database, run.ID)
 			body := r.fresh("The words the message's edit holds")
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
+				made:      graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
+				planExtra: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					return statusOrError(requestForRun(t, r.call, http.MethodPatch, "/api/v1/messages/"+message.ID,
 						map[string]any{"body": body}, login, run.ID), http.StatusOK)
@@ -954,7 +968,8 @@ func (r *storeWriterRig) messageEditForRun() storeWriter {
 // an hour ahead, by a person no write has recorded.
 func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 	return storeWriter{
-		name: "deleteComment under a run",
+		name:     "deleteComment under a run",
+		planSite: "api/comment_delete.go#deleteCommentAs",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -984,7 +999,8 @@ func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 			}
 			runWindowAhead(t, r.database, run.ID)
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindComment, ID: comment},
+				made:      graphstore.Node{Kind: graphstore.KindComment, ID: comment},
+				planExtra: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					return statusOrError(requestForRun(t, r.call, http.MethodDelete, "/api/v1/comments/"+comment, nil, login, run.ID), http.StatusOK)
 				},
@@ -1007,7 +1023,8 @@ func (r *storeWriterRig) commentDeleteForRun() storeWriter {
 // run of its own, its window moved an hour ahead, by a person no write has recorded.
 func (r *storeWriterRig) messageDeleteForRun() storeWriter {
 	return storeWriter{
-		name: "deleteMessage under a run",
+		name:     "deleteMessage under a run",
+		planSite: "api/message_corrections.go#deleteMessageAs",
 		steps: []storeStep{
 			ownerLockStep(store.IssueOwner(r.issue)),
 			{
@@ -1032,7 +1049,8 @@ func (r *storeWriterRig) messageDeleteForRun() storeWriter {
 			}
 			runWindowAhead(t, r.database, run.ID)
 			return storeWriterRun{
-				made: graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
+				made:      graphstore.Node{Kind: graphstore.KindMessage, ID: message.ID},
+				planExtra: []store.GraphNode{{Kind: graphstore.KindInteraction, ID: run.ID}},
 				write: func() error {
 					return statusOrError(requestForRun(t, r.call, http.MethodDelete, "/api/v1/messages/"+message.ID, nil, login, run.ID), http.StatusOK)
 				},
@@ -1594,6 +1612,7 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 		holder, release := rig.beginHolder(t, ctx)
 		step.hold(t, ctx, holder, run)
 		backend := rig.callBackend(t, ctx)
+		rig.planTrace.Begin()
 		done := make(chan error, 1)
 		go func() { done <- run.write() }()
 		rig.waitQueued(t, ctx, holder, backend, done, writer.name+" held at "+step.name)
@@ -1647,6 +1666,9 @@ func requireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *sto
 			t.Fatalf("%s did not commit within %s of being let go at %s", writer.name, storeStepWait, step.name)
 		}
 		storetest.RequireNoMarkedCause(t, rig.database, writer.name+" let go at "+step.name)
+		if writer.planSite != "" {
+			lockstep.RequireTransactionPlan(t, rig.database, rig.planTrace, writer.planSite, run.planExtra...)
+		}
 	}
 }
 
@@ -1698,6 +1720,7 @@ type storeWriterRig struct {
 	call      http.Handler
 	direct    *server
 	callStore *store.Store
+	planTrace *lockstep.PlanTrace
 	project   string
 	issue     string
 	spec      string
@@ -1739,7 +1762,8 @@ func newStoreWriterRig(t *testing.T) *storeWriterRig {
 		project: "LOCK", issue: issue.Key, spec: issue.PrimaryArtifactID, document: document.ID,
 	}
 
-	rig.callStore = storetest.SingleConnection(t, database)
+	rig.planTrace = new(lockstep.PlanTrace)
+	rig.callStore = storetest.TracedStore(t, storetest.SingleConnection(t, database), rig.planTrace)
 	callDeps := deps
 	callDeps.Store = rig.callStore
 	call := http.NewServeMux()

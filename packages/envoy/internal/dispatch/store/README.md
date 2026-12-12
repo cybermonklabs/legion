@@ -355,6 +355,29 @@ The accounting tests, SQL comments and diagnostics use these labels for distinct
 | S3 | Above the foundation, the reader protects protocol tables, functions and the close trigger from DDL changes; graph-writing files also cannot change the graph data tables. |
 | S4 | Above the foundation, the reader refuses raw INSERT, UPDATE, DELETE, MERGE and COPY FROM on `graph_tuples` and protocol side tables, even when no row would be affected. |
 
+**Reasoning, state and run-only writers declare their first graph batch.**
+Reasoning routes enable the store transaction with the request's typed writer.
+The catalogue keeps its per-kind advisory lock and declares its two ownerless nodes in one write.
+Recording a run declares its interaction and every author node its facts write.
+A run-only object restatement declares both the restated node and its run's interaction on the first node batch, after its other row and document work and before its own event.
+
+`graphstore.StateNodes` reads roots and, for a gone state, every current non-gone `part_of` descendant, including nodes hidden from the caller.
+`WriteState` registers that set through the existing `graphstore.RegisterWrite` and queues the same recursive read and decoder on that batch.
+The store takes the declared heads before the queued read runs.
+A changed set returns `ErrStatePlanChanged` before any state write; the caller rolls back the whole transaction and a fresh attempt replans it.
+The state route and an untouched document's removal replan on the server for up to three total attempts (`api.statePlanAttempts`).
+Only if every attempt meets a changed subtree do they answer `409 STATE_CONTENDED` with `Retry-After: 1` and nothing written; read again and retry under a new Idempotency-Key, since the key keeps this 409.
+Background writers keep their existing failure paths and try again on a later pass.
+An already-open transaction whose first plan omitted a hidden descendant is refused by the store's own `GraphPlanError`, without writing it.
+Document removal declares its complete same-transaction lens cascade before writing the document node, then compares the placement and subtree again under the held plan before deleting the row.
+
+`graphstore/integration#TestEveryReasoningStateAndRunWriterHasATransactionPlan` executes `WriteState` and all 14 Cr call-site rows against real Postgres.
+Its separate binary imports the real API and document service without changing graphstore's closed read-registry and author-only refusal fixtures.
+The identically named root test retains the source registry partition and omitted-key control as supplementary coverage.
+The graphstore, API and census lock drivers trace their real transactions with `lockstep.PlanTrace`, compare the first opening plan with the held and written node sets, and retain their `pg_locks` ordering assertions.
+The hidden-node omission, late-prevention-owner, post-event restatement and omitted-registry-key controls must each be rejected by their corresponding assertion.
+The state and removal race tests require a single request to replan a changed subtree, with one committed state tuple per node, and rollback of every graph identity, state change, event and deletion when every attempt meets a change.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).

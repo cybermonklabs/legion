@@ -5981,6 +5981,7 @@ It migrates the database first, as the other backfills do, and exits 1 when it s
 
 `envoy-dispatch lens-kind-add --id <slug> --words <text> --source <text> --reference <text>` adds one lens kind with its source; the usage text is in the command (`lens_kind_add.go`).
 It writes, in one transaction through `graphstore.AddLensKind`, the `lens_kind` node `dispatch://lens_kind/<slug>` with its words, a `constraint` node holding the source and its reference, and the one `constrained_by` tuple between them, the shape the seed of migrations `20261123174710` and `20261123174720` writes.
+The store's transaction declares both nodes before it takes either node's row, while the command keeps the per-kind advisory lock that serializes two adds of the same id.
 An id the catalogue holds is refused, exit 1, and nothing is written; every server answers the new kind on its next `GET /api/v1/schema/blocks` and takes it on a lens's `has_kind`, with no restart and no block schema version moved.
 
 ### Converting a pre-mortem
@@ -6688,6 +6689,11 @@ An edit of an ask's words (`PATCH /api/v1/asks/{id}`) or of a comment's words (`
 An edit of an issue message's words (`PATCH /api/v1/messages/{id}`, only when its words changed) and the delete of a comment or an issue message (`DELETE /api/v1/comments/{id}`, `DELETE /api/v1/messages/{id}`) write the post's row alone in the same way, so for a run alone each writes the post's node too, restating it under its own `message.edited`, `comment.deleted` or `message.deleted` event, and that node is marked; the delete leaves the node live, as it leaves the row in its thread.
 `DELETE /api/v1/artifacts/{id}` states the removed document's node gone and retracts each `changed_by_run` out of it, in the one write that states it gone (`removeArtifact`, under the document's owner lock), so a run counts no document that has gone, and a document made again under the same title, which takes the same node, names no run but its own.
 After it deletes the row, in the same transaction, it states every lens on the document gone - each is stale once the row it recorded is deleted (`refs.StaleSQL`) - with all that stands under each, at every depth, those the person may not see included, each with one state tuple the person writes: it reads the stale lenses on the document's node (`refs.StaleLensesOn`) and states them gone with all beneath each (`graphstore.WriteState`), as the block-index tick's sweep after its orphan sweep does for every stale lens (`graphcensus.StateStaleLensesGone`), so no lens on a document that is no more reads live with nothing to stand on.
+The removal declares those complete lens subtrees before its first graph lock and compares their placement and node set again under its held plan before deleting anything durable.
+A gone-state write likewise declares every current descendant, including hidden nodes, and repeats the same recursive read under the declared heads.
+If that set changed while the heads were being acquired, the state write or removal rolls back the whole attempt and replans on the server in a fresh transaction, up to three total attempts (`api.statePlanAttempts`).
+Only if every attempt meets a changed subtree does it answer `409 STATE_CONTENDED` with `Retry-After: 1` and nothing written.
+Read again and retry under a new Idempotency-Key after that refusal, since the key keeps this 409.
 A write on a context with no run appends none, so the block-index reconciliation tick, which indexes a version of more than 2,000 blocks or one with no rendering out of its request, names no run.
 A document's settlement carries no run either (`docs.Service.settleRoomWithin`), even the one an issue's close runs on the closer's context before it closes (`settleIssueBeforeClose`): it saves what the room's writers left in it, so the asks it retracts or restores and the blocks it indexes name no run.
 

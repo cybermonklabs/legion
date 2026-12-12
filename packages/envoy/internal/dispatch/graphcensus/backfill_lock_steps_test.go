@@ -599,7 +599,14 @@ func followTheBackfill(t *testing.T, database *store.Store, batch string, holds 
 // whole run would read that pass's lock as the batch's.
 func followTheRun(t *testing.T, database *store.Store, batch string, run backfillRun, holds []*lockstep.Hold) BackfillReport {
 	t.Helper()
-	pid, answered := startRun(t, database, run)
+	var trace *lockstep.PlanTrace
+	runDatabase := database
+	if batch == "writeEndedPreventions" {
+		trace = new(lockstep.PlanTrace)
+		runDatabase = storetest.TracedStore(t, database, trace)
+		trace.Begin()
+	}
+	pid, answered := startRun(t, runDatabase, run)
 	// Follow takes the run's error alone, so the report is kept here. It is written before the
 	// error is sent, and read only after Follow has received that error and returned.
 	done := make(chan error, 1)
@@ -610,6 +617,11 @@ func followTheRun(t *testing.T, database *store.Store, batch string, run backfil
 		done <- answer.err
 	}()
 	lockstep.Follow(t, database, "the backfill's "+batch, pid, done, holds)
+	if trace != nil {
+		lockstep.RequireTransactionPlan(t, database, trace, "graphcensus/backfill.go#writeEndedPreventions",
+			store.GraphNode{Kind: graphstore.KindRisk, ID: retiredCheckRisk},
+			store.GraphNode{Kind: graphstore.KindRisk, ID: goneCheckRisk})
+	}
 	return report
 }
 

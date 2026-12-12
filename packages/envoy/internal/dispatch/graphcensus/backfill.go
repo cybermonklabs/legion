@@ -682,6 +682,9 @@ func writeEndedPreventions(ctx context.Context, database *store.Store, documents
 	if len(retracted) == 0 {
 		return 0, nil
 	}
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(backfillActor)); err != nil {
+		return 0, err
+	}
 	if err := graphstore.Write(ctx, tx, nil, retracted); err != nil {
 		return 0, fmt.Errorf("retract the prevented_by tuples at checks nobody runs: %w", err)
 	}

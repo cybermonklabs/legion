@@ -476,6 +476,10 @@ func (s *server) invokeLensFrom(w http.ResponseWriter, r *http.Request, input le
 		return
 	}
 	defer tx.Rollback(ctx)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(caller.recorded)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -605,6 +609,10 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(caller.recorded)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -732,6 +740,10 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(caller.recorded)); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	if input.PreventedBy != nil {
 		if err := lockReasoningOwners(ctx, tx, key, []string{*input.PreventedBy}); err != nil {
 			s.writeHandlerError(w, r, err)

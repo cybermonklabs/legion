@@ -463,3 +463,94 @@ func rawStoreWritesIn(relative string, files *token.FileSet, file *ast.File) map
 func siteKey(relative, function string) string {
 	return strings.TrimPrefix(relative, "internal/dispatch/") + "#" + function
 }
+
+// The reasoning/run additions remain a closed partition. The conversion calls
+// existing writers, so it adds no key. Behavioral rows live in ./integration to
+// keep api/refs initialization out of this package's closed-registry binary.
+var reasoningStateAndRunPlanDrivers = map[string]string{
+	"api/reasoning_write.go#writeReasoningNodes":    "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/reasoning_write.go#writeReasoningPointer":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/reasoning_write.go#writeNodeState":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/going.go#recordGoingRequest":               "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/issue_patch.go#writeIssue":                 "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/asks.go#writeAskEdit":                      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_actions.go#editCommentAs":          "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/comment_delete.go#deleteCommentAs":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/message_corrections.go#editMessageAs":      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/message_corrections.go#deleteMessageAs":    "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/artifact_removal.go#removeArtifactAttempt": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	"graphcensus/backfill.go#writeEndedPreventions": "graphcensus#TestEveryBackfillBatchTakesTheStoreLockOrder",
+	"graphcensus/orphans.go#StateStaleLensesGone":   "graphcensus#TestTheStaleLensSweepTakesTheStoreLockOrder",
+	"graphstore/lens_catalogue.go#AddLensKind":      "graphstore#TestEveryStoreWriteTakesOneLockOrder",
+}
+
+var priorLockPlanSites = []string{
+	"api/going.go#appendGoingEvent", "api/going.go#lockGoingRun", "api/going.go#goRunGone",
+	"graphcensus/backfill.go#writeOwedRun", "graphcensus/backfill.go#writeRunFrames",
+	"graphcensus/backfill.go#writeGoneRun", "graphstore/interaction.go#WriteRun",
+	"graphstore/reasoning.go#Retarget",
+}
+
+var reasoningStateAndRunSites = []string{
+	"api/reasoning_write.go#writeReasoningNodes", "api/reasoning_write.go#writeReasoningPointer",
+	"api/reasoning_write.go#writeNodeState", "api/going.go#recordGoingRequest",
+	"api/issue_patch.go#writeIssue", "api/asks.go#writeAskEdit",
+	"api/comment_actions.go#editCommentAs", "api/comment_delete.go#deleteCommentAs",
+	"api/message_corrections.go#editMessageAs", "api/message_corrections.go#deleteMessageAs",
+	"api/artifact_removal.go#removeArtifactAttempt", "graphcensus/backfill.go#writeEndedPreventions",
+	"graphcensus/orphans.go#StateStaleLensesGone", "graphstore/lens_catalogue.go#AddLensKind",
+	"api/going.go#appendGoingEvent", "api/going.go#lockGoingRun", "api/going.go#goRunGone",
+	"graphcensus/backfill.go#writeOwedRun", "graphcensus/backfill.go#writeRunFrames",
+	"graphcensus/backfill.go#writeGoneRun", "graphstore/interaction.go#WriteRun",
+	"graphstore/reasoning.go#Retarget",
+}
+
+func reasoningPlanCoverage(drivers map[string]string, prior []string) error {
+	for _, site := range reasoningStateAndRunSites {
+		_, current := drivers[site]
+		previous := slices.Contains(prior, site)
+		if !current && !previous {
+			return fmt.Errorf("%s has no declaration owner", site)
+		}
+		if current && previous {
+			return fmt.Errorf("%s belongs to both declaration owners", site)
+		}
+		if _, listed := storeWriteCallSites[site]; !listed {
+			return fmt.Errorf("%s is missing from the store writer registry", site)
+		}
+	}
+	return nil
+}
+
+// This source inventory supplements, rather than substitutes for, the real writer
+// executions in integration's identically named test.
+func TestEveryReasoningStateAndRunWriterHasATransactionPlan(t *testing.T) {
+	if err := reasoningPlanCoverage(reasoningStateAndRunPlanDrivers, priorLockPlanSites); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(storeWriteFunctions, "WriteState") {
+		t.Fatal("WriteState is missing from graphstoretest.WriteFunctions")
+	}
+	tests := map[string]map[string]bool{}
+	for _, site := range slices.Sorted(maps.Keys(reasoningStateAndRunPlanDrivers)) {
+		t.Run(site, func(t *testing.T) {
+			driver := reasoningStateAndRunPlanDrivers[site]
+			requireALockStepDriver(t, site, driver, tests)
+			if storeWriteCallSites[site] != driver {
+				t.Errorf("%s's lock driver is %s; want its transaction-plan driver %s", site, storeWriteCallSites[site], driver)
+			}
+			if site == "graphstore/lens_catalogue.go#AddLensKind" {
+				requireCatalogueTransactionPlan(t)
+			}
+		})
+	}
+	t.Run("WriteState", requireStateTransactionPlan)
+	t.Run("a key omitted from every list fails by name", func(t *testing.T) {
+		drivers := maps.Clone(reasoningStateAndRunPlanDrivers)
+		const omitted = "api/reasoning_write.go#writeNodeState"
+		delete(drivers, omitted)
+		if err := reasoningPlanCoverage(drivers, priorLockPlanSites); err == nil || !strings.Contains(err.Error(), omitted) {
+			t.Fatalf("omitted-key control = %v; want a refusal naming %s", err, omitted)
+		}
+	})
+}

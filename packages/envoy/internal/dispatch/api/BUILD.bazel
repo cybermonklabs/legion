@@ -1499,6 +1499,7 @@ go_test(
         "reasoning_attribution_test.go",
         "reasoning_display_trees_test.go",
         "reasoning_routes_test.go",
+        "reasoning_transaction_plan_test.go",
         "reasoning_write_test.go",
         "rebuild_test.go",
         "reference_excerpts_test.go",

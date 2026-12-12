@@ -161,6 +161,9 @@ func (s *server) recordGoingRequest(ctx context.Context, author model.Actor, pro
 		return goingRequest{}, err
 	}
 	nodes, tuples := graphstore.InteractionFacts(run)
+	if err := store.EnableGraphTransaction(tx, graphstore.WriterOf(author)); err != nil {
+		return goingRequest{}, err
+	}
 	if err := graphstore.Write(ctx, tx, nodes, tuples); err != nil {
 		return goingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
