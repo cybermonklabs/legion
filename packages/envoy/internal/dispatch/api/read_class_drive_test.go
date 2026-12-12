@@ -146,6 +146,10 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/projects/{key}/legion/daemon": {target: "/api/v1/projects/$project/legion/daemon", statement: statementOf(`\bfrom\s+legion_settings\s+where\s+project\b`)},
 	"GET /api/v1/projects/{key}/legion/board": {target: "/api/v1/projects/$project/legion/board", statement: statementOf(`\bfrom\s+legion_reads\b`),
 		volatile: []volatileMember{{"computed_at", readTime}}},
+	"GET /api/v1/projects/{key}/legion/observations": {
+		target:    "/api/v1/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
+		statement: statementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),
+	},
 	"GET /api/v1/delivery/runs/{id}": {target: "/api/v1/delivery/runs/$pipelineRun",
 		statement: statementOf(`\bfrom\s+delivery_run_jobs\s+where\s+repo\s*=\s*\$1\s+and\s+run_id\s*=\s*\$2\b`)},
 	// The plan of the merge window's repository at its cap, from the queue the seed recorded.

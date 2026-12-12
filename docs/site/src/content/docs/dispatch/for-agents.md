@@ -555,10 +555,13 @@ never read as no filter,
 and every write takes an `Idempotency-Key`.
 `GET /api/v2/delivery/measures`, `GET /api/v2/delivery/pipeline`,
 `GET /api/v2/delivery/timeline`, `GET` and `PUT /api/v2/settings/delivery`,
-`GET /api/v2/projects/{key}/legion/board`, and `GET`, `PUT` and
+`GET /api/v2/projects/{key}/legion/board`, `GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the document declares
 no refusal codes for them, a query key they do not declare is not refused, and their `PUT` and
-`DELETE` take no `Idempotency-Key`. The test hooks under `/api/v2/_test/`, which a server serves
+`DELETE` take no `Idempotency-Key`.
+The observation-history route validates its own windows and paging at both versions.
+Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
+The test hooks under `/api/v2/_test/`, which a server serves
 only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
 
 `/api/v1` is deprecated. Its routes keep their answers but for a few fixes of this release (the

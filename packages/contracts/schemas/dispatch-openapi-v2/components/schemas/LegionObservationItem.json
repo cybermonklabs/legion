@@ -1,0 +1,23 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "field": {
+      "type": "string"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "observed_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "value": {}
+  },
+  "required": [
+    "issue",
+    "field",
+    "value",
+    "observed_at"
+  ],
+  "type": "object"
+}
