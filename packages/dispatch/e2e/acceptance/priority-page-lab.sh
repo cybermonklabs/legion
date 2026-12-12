@@ -162,6 +162,8 @@ env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$admin_url" -v ON_ERROR_ST
 made_database=1
 
 # First, the seed.
+bash ../envoy/scripts/markdown-engine.sh >"$work/engine.log" 2>&1 ||
+  cannot_measure "this checkout's Markdown engine is not ready for the seed's build: $(tail -c 1500 "$work/engine.log")"
 (cd ../envoy && DISPATCH_LIST_CORPUS_URL="$corpus_url" go test ./internal/dispatch/api \
   -run '^TestWriteTheListCorpusForABrowser$' -count=1 -v -timeout 40m) >"$work/seed.log" 2>&1
 seeded=$?

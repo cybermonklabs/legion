@@ -156,6 +156,15 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
   };
   try {
     const bin = path.join(work, "bin");
+    // Dispatch links the Markdown engine: the module's markdown-engine.sh builds the bundle it
+    // embeds where nothing has, and refuses a build environment without cgo and the pinned clang.
+    const engine = Bun.spawnSync(
+      ["bash", path.join(module, "scripts", "markdown-engine.sh"), path.join(module, "..", "..")],
+      { ...(options.buildEnv === undefined ? {} : { env: { ...options.buildEnv } }), stderr: "pipe" }
+    );
+    if (engine.exitCode !== 0) {
+      throw new Error(`the Dispatch stack's Markdown engine is not ready: ${engine.stderr.toString()}`);
+    }
     await buildGoBinaries({
       bin,
       packages: ["./cmd/dispatch"],

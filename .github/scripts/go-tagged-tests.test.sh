@@ -252,6 +252,50 @@ PY
 check "every file that darwin can build is covered, including all three header forms" \
   "$(is "$covered" "beta.go blocked.go indented.go legacy.go lib.go marked.go noprobe.go only.go probe.go")"
 
+echo "case: a compiling test listing keeps the job's C and C++ toolchain and flags"
+root=$(fixture cgo-list)
+mkdir -p "$root/.github/scripts" "$root/mod" "$root/bin"
+cp "$script_dir/go_build_tags.py" "$script_dir/go_legs.py" "$root/.github/scripts/"
+printf 'module example.com/cgolist\n\ngo 1.21\n' > "$root/mod/go.mod"
+cat > "$root/mod/probe.go" <<'GO'
+package probe
+/*
+#if !defined(GO_LEGS_CC) || !defined(GO_LEGS_CFLAGS) || !defined(GO_LEGS_CPPFLAGS)
+#error the listing lost its C compiler or flags
+#endif
+*/
+import "C"
+func ToolchainReady() {}
+GO
+cat > "$root/mod/probe.cc" <<'CPP'
+#if !defined(GO_LEGS_CXX) || !defined(GO_LEGS_CXXFLAGS) || !defined(GO_LEGS_CPPFLAGS)
+#error the listing lost its C++ compiler or flags
+#endif
+CPP
+cat > "$root/mod/probe_test.go" <<'GO'
+package probe
+import "testing"
+func TestCgoToolchain(t *testing.T) { ToolchainReady() }
+GO
+real_cc=$(command -v "${CC:-cc}")
+real_cxx=$(command -v "${CXX:-c++}")
+printf '#!/bin/sh\nexec "%s" -DGO_LEGS_CC "$@"\n' "$real_cc" > "$root/bin/cc"
+printf '#!/bin/sh\nexec "%s" -DGO_LEGS_CXX "$@"\n' "$real_cxx" > "$root/bin/cxx"
+chmod +x "$root/bin/cc" "$root/bin/cxx"
+status=0
+listed=$(cd "$root" && CGO_ENABLED=1 CC="$root/bin/cc" CXX="$root/bin/cxx" \
+  CGO_CFLAGS=-DGO_LEGS_CFLAGS CGO_CPPFLAGS=-DGO_LEGS_CPPFLAGS CGO_CXXFLAGS=-DGO_LEGS_CXXFLAGS \
+  CGO_LDFLAGS="-L$root" GOFLAGS=-this-flag-must-not-reach GOOS=not-a-platform \
+  GOPROXY=off PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY'
+import sys
+sys.path.insert(0, ".github/scripts")
+from go_legs import go_tests
+print("\n".join(go_tests("mod", ".", [])))
+PY
+) || status=$?
+check "the real Go test listing compiles with the caller's toolchain" "$(is "$status" 0)"
+check "the listing returns the fixture's test" "$(is "$listed" TestCgoToolchain)"
+
 # vet_fixture <root>: a module at <root>/deep/module beside the two scripts the darwin vet runs, and
 # <root>/step.sh, the script of the go_vet_darwin step of bazel/go/defs.bzl for that directory.
 vet_fixture() {
@@ -305,5 +349,24 @@ check "the vet command passes" "$(is "$status" 0)"
 check "both tag sets are vetted" "$(is "$(grep -c '^Vetting for darwin with -tags=' <<<"$loop")" 2)"
 check "the package whose files the tag chooses is vetted under each set" "$(is "$(vets "$root/deep/module")" 2)"
 check "the package both sets build alike is vetted once" "$(is "$(vets "$root/deep/module/plain")" 1)"
+
+echo "case: the Darwin cross vet ignores a job's Linux cgo environment"
+root=$(fixture vet-cgo-environment)
+vet_fixture "$root"
+printf 'module example.com/crossvet\n\ngo 1.21\n' > "$root/deep/module/go.mod"
+printf 'package module\n\nimport "net"\n\nvar _ = net.IP{}\n' > "$root/deep/module/probe.go"
+printf 'package module\n\nimport "C"\n' > "$root/deep/module/cgo.go"
+cat > "$root/refuse-cc" <<'SH'
+#!/bin/sh
+echo 'the cross vet invoked the job Linux C compiler' >&2
+exit 1
+SH
+chmod +x "$root/refuse-cc"
+status=0
+loop=$(cd "$root/deep/module" && CGO_ENABLED=1 CC="$root/refuse-cc" CXX="$root/refuse-cc" \
+  GOWORK=off GOTOOLCHAIN=local GOPROXY=off GOFLAGS='' \
+  bash -eo pipefail "$root/step.sh" 2>&1) || status=$?
+check "the non-cgo Darwin vet passes with a refusing Linux compiler" "$(is "$status" 0)"
+check "the Linux compiler was not invoked" "$(is "$(contains "$loop" 'the cross vet invoked the job Linux C compiler')" false)"
 
 summary "go-tagged-tests.sh"

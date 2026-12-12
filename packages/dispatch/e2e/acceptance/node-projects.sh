@@ -150,6 +150,8 @@ actor() { jq -cn --arg s "$session" '{kind: "session", id: $s}'; }
 if [[ -n "$harness" ]]; then
   require_commands go
   mkdir "$work/bin"
+  bash "$script_dir/../../../envoy/scripts/markdown-engine.sh" 2>"$work/engine" ||
+    fail setup "prepare this checkout's Markdown engine for a Dispatch build" "$(tail -n 5 "$work/engine")"
   go -C "$script_dir/../../../envoy" build -o "$work/bin/envoy-dispatch" ./cmd/dispatch 2>"$work/build" ||
     fail setup "build envoy-dispatch from this checkout" "$(tail -n 5 "$work/build")"
   # shellcheck disable=SC2031 # this shell's own PATH, which every command after it reads

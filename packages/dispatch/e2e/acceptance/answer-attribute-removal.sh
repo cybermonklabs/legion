@@ -386,6 +386,8 @@ pass corpus "the standing approvals ($approvals) read apart from the count each 
 
 # The tables this child's migrations touch, as the Go test names them. `go -C` runs it from
 # packages/envoy, as `(cd ../envoy && go test …)` from packages/dispatch.
+bash "$envoy_dir/scripts/markdown-engine.sh" >"$work/engine.log" 2>&1 ||
+  fail touched "prepare this checkout's Markdown engine" "$(tail -n 20 "$work/engine.log")"
 go -C "$envoy_dir" test ./internal/dispatch/store -run "^$test_name\$" -count=1 -v \
   >"$work/touched.log" 2>&1 ||
   fail touched "run $test_name" "go test exited non-zero: $(tail -n 20 "$work/touched.log")"

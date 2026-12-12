@@ -211,10 +211,14 @@ jobs:
       # function, pooled_<entry>, which the step exports and queues under `bash -e`, as GitHub runs
       # a step's own script: nothing of it expands before the pool runs it, and actionlint's
       # ShellCheck reads it as code (.github/ci-notes/ci.md#the-harness-pool says why).
-      # The release's archives (release-envoy-listener.yaml), THIRD_PARTY_NOTICES included.
+      # The release's archives (release-envoy-listener.yaml), THIRD_PARTY_NOTICES included, built
+      # in the release's own mode: its job installs no LLVM, so this function drops install-llvm's
+      # cgo variables. With them the other architecture's build would compile runtime/cgo with a
+      # clang for this one, and this one's would link with flags the release never passes.
       - name: Pack envoy binaries
         run: |
           pooled_pack_envoy_binaries() {
+            unset CGO_ENABLED CC CXX CGO_CXXFLAGS CGO_LDFLAGS
             archs=$(jq -r '.envoy[]' ../../.github/go-release-targets.json)
             [ -n "$archs" ] || { echo "::error::.github/go-release-targets.json lists no envoy target"; exit 1; }
             for arch in $archs; do

@@ -52,6 +52,7 @@ psql "$DISPATCH_SESSION_TITLES_SCALE_URL" -X -A -t -c "select name || ' = ' || c
   order by name"
 
 # The test's own status, read from PIPESTATUS: tee's would say only that the log was written.
+bash "$(dirname "$0")/markdown-engine.sh"
 set +e
 go test -count=1 -v -timeout 3h -run '^TestSessionTitlesBootScale$' ./internal/dispatch/store/ 2>&1 | tee "$log"
 status=${PIPESTATUS[0]}

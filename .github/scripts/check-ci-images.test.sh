@@ -129,6 +129,7 @@ fixture() {
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
     "$root/.github/pgvector-textsearch" \
+    "$root/.github/llvm" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" "$root/packages/daemon/internal/testnats" \
     "$root/packages/daemon/internal/ompsessions" \
@@ -218,6 +219,12 @@ YAML
   cat > "$root/$PGVECTOR_DOCKERFILE" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the pgvector textsearch image
+YAML
+  # BUILT_IMAGES is part of the gate's reach even before an image has a row, so this recipe
+  # belongs in every fixture just like the browser and pgvector recipes.
+  cat > "$root/.github/llvm/llvm.Dockerfile" <<YAML
+FROM $REGISTRY@$NATS
+RUN echo the LLVM toolchain image
 YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build

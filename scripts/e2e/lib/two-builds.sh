@@ -239,8 +239,10 @@ two_builds_build() {
   # working copy is never touched.
   git -C "$root" archive "$base_sha" | tar -x -C "$work/base" ||
     fail "could not take the tree of $base_sha"
+  bash "$root/packages/envoy/scripts/markdown-engine.sh" "$work/base" || fail "the base build's Markdown engine is not ready for a Dispatch build"
   go -C "$work/base/packages/envoy" build -o "$work/bin/dispatch-base" ./cmd/dispatch ||
     fail "the base build's ./cmd/dispatch did not build"
+  bash "$root/packages/envoy/scripts/markdown-engine.sh" || fail "this checkout's Markdown engine is not ready for a Dispatch build"
   go -C "$root/packages/envoy" build -o "$work/bin/dispatch-head" ./cmd/dispatch ||
     fail "this checkout's ./cmd/dispatch did not build"
   note "built the base build from $base_sha and this build from $root"

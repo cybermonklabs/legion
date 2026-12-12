@@ -112,6 +112,7 @@ build_with_patch() { # <patch> <out> <package>
   done < <(sed -n 's|^+++ b/\([^[:space:]]*\).*|\1|p' "$patch")
   patch -s -p1 -d "$scratch/tree" <"$patch"
   jq -n --argjson replace "$replace" '{Replace: $replace}' >"$overlay"
+  bash "$SCRIPT_DIR/markdown-engine.sh"
   (cd "$ENVOY_DIR" && go build -overlay "$overlay" -o "$out" "$package")
 }
 echo "approve-check: building the two control builds..." >&2
