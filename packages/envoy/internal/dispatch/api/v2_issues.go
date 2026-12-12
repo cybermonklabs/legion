@@ -71,6 +71,7 @@ func issueFieldRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		{Condition: apicode.PriorityZeroWithoutP0Scope, Code: apicode.OAuthScopeRequired},
 		{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
 		{Condition: apicode.BlockedByInvalid, Code: apicode.BlockedByInput},
+		{Condition: apicode.NeedsInvalid, Code: apicode.NeedsInput},
 		{Condition: apicode.ComponentsInvalid, Code: apicode.ComponentsInput},
 		{Condition: apicode.DueDateInvalid, Code: apicode.DueDateInput},
 		{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},
@@ -341,7 +342,7 @@ func (body patchIssueV2Input) statusChangeInput() (statusChangeInput, error) {
 	if body.DesignGates != nil || fields.Title != nil || fields.Rank != nil || fields.Labels != nil ||
 		fields.LabelsAdd != nil || fields.Priority != nil || fields.Route != nil ||
 		fields.ExternalLinks != nil || fields.Assignee != nil || fields.Parent != nil ||
-		fields.BlockedBy != nil || fields.Advances != nil || fields.AdvancesRevision != nil ||
+		fields.waits.provided || fields.Advances != nil || fields.AdvancesRevision != nil ||
 		fields.Components != nil || fields.Repo != nil || fields.DueDate != nil || fields.RefuseOpenForeignChildren {
 		return statusChangeInput{}, errorf(apicode.StatusChangeInput, "send status-change options with status, expected_sequence and actor only; send other fields separately")
 	}
@@ -678,6 +679,22 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
+	// The project route carries its project in the path, and ref= supplies keys outside the
+	// query's membership filter. Neither can use the single-priority statement.
+	if inSQL && len(projects) == 0 && keys == nil && len(advances) == 1 && !noAdvances && !anyAdvances {
+		// The decoder records only the keys the request gave, including false and empty values.
+		decoded, _ := decodedV2(r)
+		if priority, onePriority := priorityPageRequest(decoded.values, advances, noAdvances, anyAdvances); onePriority {
+			if source, served := s.priorityPageSource(r.Context()); served {
+				issues, total, _, ok := s.readPriorityPage(w, r, source, priority, open, &issuePage{limit: filters.Limit, offset: filters.Offset})
+				if !ok {
+					return
+				}
+				WriteJSON(w, http.StatusOK, newPage(issues, total, filters.pageQuery))
+				return
+			}
+		}
+	}
 	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
 	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
 	if inSQL {
@@ -1139,13 +1156,11 @@ func (s *server) dryRunIssueResultV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueSubscribersV2 answers GET /api/v2/issues/{key}/subscribers: one page of the sessions GET
-// /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held to exist first.
+// /api/v1/issues/{key}/subscribers lists (subscribersOf), the issue held to exist and to be of a
+// project the caller reads first (readsProjectOf), either failing 404 ISSUE_NOT_FOUND.
 func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.actingPerson(w, r); !ok {
-		return
-	}
 	key := r.PathValue("key")
-	if !s.requireIssueV2(w, r, key) {
+	if !s.readsProjectOf(w, r, s.projectOfIssue, errorf(apicode.IssueNotFound, "no issue %s", key)) {
 		return
 	}
 	subscribers, ok := s.subscribersOf(w, r, issueSubscriberBase(key))
@@ -1312,6 +1327,7 @@ func stepHeld(sent stepRecordInput, stored workflowstore.StepRead) stepRecordInp
 	held.Session = heldText(sent.Session, stored.Session)
 	held.Model = heldText(sent.Model, stored.Model)
 	held.SetModel = heldText(sent.SetModel, stored.SetModel)
+	held.Profile = heldText(sent.Profile, stored.Profile)
 	held.Result = heldText(sent.Result, stored.Result)
 	held.Report = heldText(sent.Report, stored.Report)
 	if sent.StartedAt != nil {

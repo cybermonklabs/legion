@@ -36,7 +36,6 @@ const (
 	ScopeP0 = "p0"
 	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
 	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules.
-	// Readers retain this scope before sign-in and token APIs can grant it.
 	ScopeIssueCreate = oauthwire.ScopeIssueCreate
 )
 
@@ -62,7 +61,6 @@ const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 // Scopes is every OAuth scope a person's own credential can hold (ScopeLegionStatus is not one),
 // in the order a credential holding all of them carries them: the whole set a person's browser
 // sign-in holds. A personal token holds the set its row names, which may leave any of them out.
-// The token APIs accept only their own tokenWords; reading a new scope does not enable minting it.
 // Read it, never write it — every such credential shares this one slice, as every surface shares
 // DISPATCH_SCOPES in @legion/contracts.
 var Scopes = []string{ScopePerson, ScopeApprove, ScopeP0, ScopeIssueCreate}
@@ -937,6 +935,7 @@ type Issue struct {
 	Labels           []string `json:"labels"`
 	Parent           *string  `json:"parent"`
 	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs"`
 	// Advances is the priorities this issue advances, its own relations and the ones it
 	// inherits, and AdvancesRevision the seq of the newest tuple the store holds for its own
 	// `advances` relations, 0 when it holds none. A whole-set write carries the revision the
@@ -1054,6 +1053,7 @@ type IssueSummary struct {
 	Labels           []string `json:"labels"`
 	Parent           *string  `json:"parent"`
 	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs"`
 	// Advances and AdvancesRevision are Issue's: every listing row answers the same entries and
 	// the same revision the issue's own read answers.
 	Advances         []IssueAdvance `json:"advances"`
@@ -1751,12 +1751,14 @@ type DocumentRetiredEventPayload struct {
 	VersionsThrough    int64               `json:"versions_through"`
 }
 
-// SupersededApproval is an approval a write ended rather than carried: the review that gave it,
-// the version it approved, who gave it and of which kind (docs' ReviewKindPerson,
+// SupersededApproval is an approval a write ended rather than carried: its review, the
+// version holding it, the version it carries (null for any approval that is no carry,
+// including a plan review), who gave it and its kind (docs' ReviewKindPerson or
 // ReviewKindPlanReview).
 type SupersededApproval struct {
 	ReviewID        string `json:"review_id"`
 	ApprovedVersion int    `json:"approved_version"`
+	CarriesVersion  *int   `json:"carries_version"`
 	ApprovedBy      Actor  `json:"approved_by"`
 	Kind            string `json:"kind"`
 }
@@ -2545,12 +2547,14 @@ func (approval *AskApproval) Document(artifactID string) *AskApprovalDocument {
 	return nil
 }
 
-// AskApprovalApproved is the approval a request follows: the version a human approved, when
-// (RFC 3339 UTC, the review's created_at) and who.
+// AskApprovalApproved is the approval a request follows: the version holding it, the
+// version it carries (null for any approval that is no carry, including a plan review),
+// when (RFC 3339 UTC, the review's created_at) and who.
 type AskApprovalApproved struct {
-	Version int    `json:"version"`
-	At      string `json:"at"`
-	By      Actor  `json:"by"`
+	Version        int    `json:"version"`
+	CarriesVersion *int   `json:"carries_version"`
+	At             string `json:"at"`
+	By             Actor  `json:"by"`
 }
 
 // AskEditPrevious is the mutable content of an ask before an edit.
@@ -2727,9 +2731,19 @@ type ForcedCreate struct {
 	Past []string `json:"past"`
 }
 
+// NormalizeIssueDependencies derives both response spellings from the stored blocked_by list.
+// An issue with no stored dependencies answers two empty arrays, never null.
+func NormalizeIssueDependencies(blockedBy, needs *[]string) {
+	if *blockedBy == nil {
+		*blockedBy = []string{}
+	}
+	*needs = *blockedBy
+}
+
 // NewIssueEventPayload builds the payload of an `issue.*` event. A write that indexes no text
 // (a patch, a close) passes an empty ReferenceChanges.
 func NewIssueEventPayload(issue Issue, changes ReferenceChanges) IssueEventPayload {
+	NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
 	return IssueEventPayload{
 		Issue:                   issue,
 		ReferenceChangesPayload: NewReferenceChangesPayload(changes),
@@ -3631,10 +3645,14 @@ type CommentDelivery struct {
 	// (DELIVERY_DUPLICATE_WINDOW_MS in packages/contracts). EnvelopeID is then nil.
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a mention the listener handed to a
-	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or "failed". A reader that asks whether the
-	// listener took the message counts "sent" and "queued" alike (api/envoy_resolve.go,
-	// deliveryOutcome).
+	// running session or to a stopped Legion agent's daemon, "queued" for one it stored for a
+	// session it knows that is not running and hands over when that session runs again, or kept
+	// for a role's first holder - a role no live session holds whose project answers, with no
+	// stopped agent the listener hands it to (api/comment_delivery.go publishForRole) - or
+	// "failed". A queued attempt kept for a role names no session; its reply is taken from the
+	// session the listener names as the role's holder when the reply comes, which the reply pins
+	// as SessionID (keptRoleReplier). A reader that asks whether the listener took the message
+	// counts "sent" and "queued" alike (api/envoy_resolve.go, deliveryOutcome).
 	State        string    `json:"state"`
 	Error        *string   `json:"error"`
 	ResolveError *string   `json:"resolve_error"`
@@ -4049,10 +4067,14 @@ type MessageDelivery struct {
 	// record.
 	Duplicate bool `json:"duplicate"`
 	// State is "pending" before the send, then "sent" for a message the listener handed to a
-	// running session, "queued" for one it stored for a session it knows that is not running
-	// and hands over when that session runs again, or "failed". A reader that asks whether the
-	// listener took the message counts "sent" and "queued" alike (api/envoy_resolve.go,
-	// deliveryOutcome).
+	// running session or to a stopped Legion agent's daemon, "queued" for one it stored for a
+	// session it knows that is not running and hands over when that session runs again, or kept
+	// for a role's first holder - a role no live session holds whose project answers, with no
+	// stopped agent the listener hands it to (api/comment_delivery.go publishForRole) - or
+	// "failed". A queued attempt kept for a role names no session; its reply is taken from the
+	// session the listener names as the role's holder when the reply comes, which the reply pins
+	// as SessionID (keptRoleReplier). A reader that asks whether the listener took the message
+	// counts "sent" and "queued" alike (api/envoy_resolve.go, deliveryOutcome).
 	State     string    `json:"state"`
 	Error     *string   `json:"error"`
 	ReplyID   *string   `json:"reply_id"`
@@ -4249,7 +4271,10 @@ type HandoffRecordedEventPayload struct {
 // where the daemon knew none. Model is the model that answered the agent last. SetModel is the
 // model the role set its agent to, "" where the record names none. Answers is each model that
 // answered the agent's calls during the run, with its count of calls. It is null where the record
-// does not know them, and [] for a run whose agent made no call. Generation is the issue's run,
+// does not know them, and [] for a run whose agent made no call. Profile is the role profile the
+// launch of the run's agent ran (Legion's `legacy` or `rebuilt`), which the run's end names, null
+// where the record names none: a run of a Legion daemon before the profile, or one still running,
+// reads as none and never as a guess. Generation is the issue's run,
 // and Attempt, which no write stores, the place of this run among the issue's runs of the same
 // task, step and kind, from 1. Result is passed, failed or stopped, "" while the run still runs;
 // ReturnedTo is the place a failed or stopped run returned its task to, 0 being the retro's and
@@ -4277,6 +4302,7 @@ type StepRecord struct {
 	Model        string       `json:"model"`
 	SetModel     string       `json:"set_model"`
 	Answers      []StepAnswer `json:"answers"`
+	Profile      *string      `json:"profile"`
 	Generation   int64        `json:"generation"`
 	Attempt      int          `json:"attempt"`
 	StartedAt    *time.Time   `json:"started_at"`
