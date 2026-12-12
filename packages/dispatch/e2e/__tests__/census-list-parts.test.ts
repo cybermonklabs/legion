@@ -5418,3 +5418,127 @@ for (const row of headMemberCases)
     },
     rowLimit("short")
   );
+
+// In every status member, not only a declared view's, the census follows a words function that a
+// field of another module's exported `const` object holds: the field names the function by a
+// fixed name, as an exported `const` alias does. Each row reads the head's file, which no
+// declared view lists, its line of the production table and the module the field lives in. The
+// field's function drawn in a private element or handed to a component's prop is the file's one
+// hit, at the drawing's line; the same reference drawn as the mark's own is none.
+const fieldWordsCases: {
+  name: string;
+  file: string;
+  /** The head's text the row replaces, and the drawing it writes there. */
+  head: string;
+  drawing: string;
+  /** Lines the row puts above the head's file. */
+  binding?: string;
+  /** Modules beside the head's file: each path, with its text, or the head's own file where the
+   *  text is undefined. */
+  modules: Record<string, string | undefined>;
+  /** The words of the one hit at the drawing's line; undefined where the row expects none. */
+  hit?: string;
+}[] = [
+  // `PAGE_WORDS` (`NoTooltips.tsx`) holds `issueStatusWord` in a shorthand field, and the issue
+  // page facts already import it.
+  ...(
+    [
+      [
+        "the issue page facts handing PAGE_WORDS' status word to the Status fact as a plain value fail",
+        "PAGE_WORDS.issueStatusWord(issue.status)",
+        "status words through an unread render of <FocusedNodeFacts>",
+      ],
+      [
+        "the issue page facts drawing PAGE_WORDS' status word in a span of their own fail",
+        "<span>{PAGE_WORDS.issueStatusWord(issue.status)}</span>",
+        "status words drawn in <span>",
+      ],
+      [
+        "the issue page facts drawing the Status fact through the shared status mark with PAGE_WORDS pass",
+        '<StatusWord status={issue.status} wording="page" words={PAGE_WORDS} />',
+        undefined,
+      ],
+    ] as const
+  ).map(([name, drawing, hit]) => ({
+    name,
+    file: "features/issue-page/details-more.tsx",
+    head: '<StatusWord status={issue.status} wording="page" words={PAGE_WORDS} />',
+    drawing,
+    modules: { "features/issue-page/NoTooltips.tsx": undefined },
+    hit,
+  })),
+  // A module of the row's own holds `statusText` in a field of an exported `const` object.
+  ...(
+    [
+      [
+        "a status member outside the views drawing a words function an exported const object's field holds fails",
+        "export const probeH = { w: statusText };",
+        "",
+        "<span>{probeH.w(issue.status)}</span>",
+        "status words drawn in <span>",
+      ],
+      [
+        "a status member outside the views drawing a words function an exported const object's shorthand field holds fails",
+        "export const probeH = { statusText };",
+        "",
+        "<span>{probeH.statusText(issue.status)}</span>",
+        "status words drawn in <span>",
+      ],
+      [
+        "a status member outside the views drawing a words function it destructures from an exported const object fails",
+        "export const probeH = { w: statusText };",
+        "\nconst { w: probeW } = probeH;",
+        "<span>{probeW(issue.status)}</span>",
+        "status words drawn in <span>",
+      ],
+      [
+        "a status member outside the views drawing an exported const object's words field in the status mark passes",
+        "export const probeH = { w: statusText };",
+        "",
+        "<StatusPill>{probeH.w(issue.status)}</StatusPill>",
+        undefined,
+      ],
+    ] as const
+  ).map(([name, module, destructure, drawing, hit]) => ({
+    name,
+    file: "features/refs/RefPreview.tsx",
+    head: "<StatusPill>{statusText(issue.status)}</StatusPill>",
+    drawing,
+    binding: `import { probeH } from "./probe-words";${destructure}`,
+    modules: {
+      "features/refs/probe-words.ts": `import { statusText } from "../project/board-model";\n${module}\n`,
+    },
+    hit,
+  })),
+];
+for (const row of fieldWordsCases)
+  test(
+    row.name,
+    async () => {
+      const built = fixture();
+      built.table.inventory = productionTable.inventory.filter(
+        (member) => member.file === row.file
+      );
+      expect(built.table.inventory, `parts.json lists ${row.file}`).toHaveLength(1);
+      const head = readFileSync(new URL(`../../web/src/${row.file}`, import.meta.url), "utf8");
+      expect(head.split(row.head), `${row.file} holds ${row.head} once`).toHaveLength(2);
+      built.files[row.file] =
+        `${row.binding === undefined ? "" : `${row.binding}\n`}${head.replace(row.head, row.drawing)}`;
+      for (const [module, text] of Object.entries(row.modules))
+        built.files[module] =
+          text ?? readFileSync(new URL(`../../web/src/${module}`, import.meta.url), "utf8");
+      const result = await census(treeOf(built));
+      if (row.hit === undefined) {
+        expect(result.hits, result.output).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+        return;
+      }
+      const line =
+        built.files[row.file].split("\n").findIndex((text) => text.includes(row.drawing)) + 1;
+      expect(result.code, result.output).toBe(1);
+      expect(result.hits, result.output).toEqual([
+        `hit ${row.file}:${line}: outside-the-set status: ${row.hit}`,
+      ]);
+    },
+    rowLimit("short")
+  );
