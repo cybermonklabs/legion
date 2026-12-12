@@ -380,6 +380,7 @@ export const DocumentRetiredEventPayloadSchema = z
       .strictObject({
         review_id: z.string(),
         approved_version: z.number().int(),
+        carries_version: artifactReviewEventPayloadFields.carries_version,
         approved_by: ActorSchema,
         kind: ArtifactReviewKindSchema,
       })

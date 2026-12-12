@@ -401,6 +401,7 @@ describe("the dispatch command surface", () => {
         "doc-edit",
         "doc-read",
         "finding",
+        "followers",
         "handoff-read",
         "handoff-write",
         "issue-update",
