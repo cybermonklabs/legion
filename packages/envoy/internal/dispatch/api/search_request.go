@@ -87,9 +87,8 @@ type searchParameters struct {
 	ownKeys        []string
 	stopWordsOnly  bool
 	reading        *searchReading
-	// engine is Postgres's reading of the text (readSearchEngine), which searchAnswer reads before
-	// the search runs and the bm25 read takes rather than reading it again; nil where no request
-	// read it (the package's tests), and the read reads it then.
+	// engine is Postgres's reading of the text (readSearchEngine), read by searchAnswer or runSearch
+	// and reused by the BM25 read.
 	engine   *searchEngine
 	versions *store.TextVersions
 	// missingIndexes is the set of search indexes a search of the present reads that are not built
