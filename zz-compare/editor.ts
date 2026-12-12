@@ -201,6 +201,33 @@ export interface EditorItem {
    *  with another block; and that content's size. */
   readonly paragraphStart: number | undefined;
   readonly paragraphSize: number;
+  /** Whether that paragraph holds HTML nodes alone (`htmlOnly`). */
+  readonly htmlOnly: boolean;
+  /** Where that paragraph is other inline nodes followed by unmarked HTML nodes to its end, the
+   *  editor's hold of words typed at the start of an HTML block (plan v129): the words before the
+   *  first of those HTML nodes, read as an item's words are, and the HTML nodes' joined value.
+   *  Undefined for any other paragraph, an HTML-only one included (`htmlTail`). */
+  readonly htmlTail: { readonly words: string; readonly html: string } | undefined;
+}
+
+/** Whether `paragraph` holds HTML nodes alone, with no words or marks outside them: how the editor
+ *  holds an HTML block. */
+function htmlOnly(paragraph: PmNode): boolean {
+  let only = paragraph.firstChild !== null;
+  paragraph.forEach((inline) => {
+    only &&= inline.type.name === "html" && inline.marks.length === 0;
+  });
+  return only;
+}
+
+/** `EditorItem.htmlTail` of `paragraph`, from its own inline nodes. */
+function htmlTail(paragraph: PmNode): EditorItem["htmlTail"] {
+  const html: boolean[] = [];
+  paragraph.forEach((inline) => html.push(inline.type.name === "html" && inline.marks.length === 0));
+  const start = html.findLastIndex((each) => !each) + 1;
+  if (start === 0 || start === html.length) return undefined;
+  const leaves = editorLeaves(paragraph);
+  return { html: serializeLeaves(leaves.slice(start)), words: serializeLeaves(leaves.slice(0, start)) };
 }
 
 /** Each cell's paragraph of each row of `table`: a table holds rows, a row cells (`table_header`
@@ -229,6 +256,8 @@ export function editorItems(doc: PmNode): EditorItem[] {
         const words = paragraph === null ? "" : serializeLeaves(editorLeaves(paragraph));
         const checked = child.attrs.checked;
         items.push({
+          htmlOnly: paragraph !== null && htmlOnly(paragraph),
+          htmlTail: paragraph === null ? undefined : htmlTail(paragraph),
           item: [words, parent, depth + 1, typeof checked === "boolean" ? checked : null],
           paragraphSize: paragraph?.content.size ?? 0,
           paragraphStart: paragraph === null ? undefined : at + 2,
@@ -243,7 +272,15 @@ export function editorItems(doc: PmNode): EditorItem[] {
 
 /** The editor's place for `place` of `text`, whose items stand at `items` and are `editor` in the
  *  editor, for `key` and `scope`: where R7 puts the place's offset (`r7Offset`), mapped into the
- *  item's paragraph (`editorPlace`). */
+ *  item's paragraph (`editorPlace`). R2 touches an item whose words are empty where a selection's
+ *  end reaches them, but the editor's Tab touches a paragraph with content only where the
+ *  selection overlaps that content (`touchesParagraph` in `list-tab.ts`). So where GFM reads the
+ *  item's words as empty and the editor's first paragraph of the item still holds content (the
+ *  HTML block it holds as that paragraph), a selection's `end` there stands at that paragraph's
+ *  end; its start and a caret stand at its start. Where the editor started from the box's
+ *  difference (2) reading (`boxReadingSeed`), its items are the seed's (`seed.places`): the offset
+ *  is mapped into the seed (`seed.offsetIn`) and stands in the seed item whose line holds it, the
+ *  inner item of a line of two markers only from its own marker on. */
 export function editorPlaceOf(
   text: string,
   items: readonly ItemPlaces[],
@@ -251,11 +288,23 @@ export function editorPlaceOf(
   place: Place,
   key: Key,
   scope: CaseSpec["scope"],
-  emptyTasks: boolean
+  emptyTasks: boolean,
+  end = false,
+  seed?: { readonly places: readonly ItemPlaces[]; readonly offsetIn: (offset: number) => number }
 ): number {
-  const item = items[place.item];
-  const offset = r7Offset(text, items, place, key, scope);
-  return editorPlace(item, editor[place.item].paragraphStart ?? 0, offset, emptyTasks);
+  const read = r7Offset(text, items, place, key, scope);
+  const offset = seed === undefined ? read : seed.offsetIn(read);
+  let index = place.item;
+  if (seed !== undefined) {
+    const lineStart = Math.max(...seed.places.filter((each) => each.lineStart <= offset).map((each) => each.lineStart));
+    const onLine = seed.places.flatMap((each, at) => (each.lineStart === lineStart ? [at] : []));
+    index = onLine.findLast((at) => seed.places[at].markerAt <= offset) ?? onLine[0];
+  }
+  const item = (seed?.places ?? items)[index];
+  const own = editor[index];
+  const start = own.paragraphStart ?? 0;
+  const at = editorPlace(item, start, offset, emptyTasks);
+  return end && item.paragraphSize === 0 && own.paragraphStart !== undefined && at === start ? start + own.paragraphSize : at;
 }
 
 /** The document's blocks that are no list item's first paragraph, read as `listBlocks` reads
@@ -281,11 +330,7 @@ export function editorBlocks(doc: PmNode): Block[] {
         visit(child, parent, depth, quotes + 1, false);
       } else if (name === "paragraph") {
         const words = serializeLeaves(editorLeaves(child));
-        let htmlOnly = child.firstChild !== null;
-        child.forEach((inline) => {
-          htmlOnly &&= inline.type.name === "html" && inline.marks.length === 0;
-        });
-        if (words !== "") at(htmlOnly ? HTML_PARAGRAPH : "paragraph", words);
+        if (words !== "") at(htmlOnly(child) ? HTML_PARAGRAPH : "paragraph", words);
       } else if (name === "heading") at(`heading-${String(child.attrs.level ?? 0)}`, serializeLeaves(editorLeaves(child)));
       else if (name === "code_block") at("code", child.textContent);
       else if (name === "hr") at("thematicBreak", "");

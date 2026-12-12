@@ -66,12 +66,36 @@ export interface TypedWords {
   readonly paths: readonly PathTyped[];
 }
 
-/** The word shapes put in at a typed-stage caret of `text`: every shape where the textarea's
- *  typing rule rewrites words, the outer item of a line of two markers, at its start or before its
- *  inner marker (the checkout's `listTypingEdit` gives an edit for `Zed` there); `Zed` alone at
- *  every other caret. */
-export function shapesAt(helper: Pick<TypingHelper, "listTypingEdit">, text: string, caret: number): readonly string[] {
-  return helper.listTypingEdit?.(text, caret, "Zed") === undefined ? ["Zed"] : WORD_SHAPES;
+/** The word shapes put in at a typed-stage caret of `text`: every shape where an item's content
+ *  opens, on its own marker line, with the marker of its sublist's first item (the outer item of
+ *  `- - Bravo`), at the line's start, before that item's words or right before an inner marker
+ *  there; also where that inner marker is an empty item's that CommonMark reads as the outer
+ *  item's words, the outer item standing in another item; `Zed` alone at every other caret.
+ *  These places come from GFM's tree of `text` alone, never from the checkout's typing rule, so a
+ *  rule that stops rewriting words there still meets every shape. */
+export function shapesAt(text: string, caret: number, parse: (text: string) => MdNode): readonly string[] {
+  const start = text.lastIndexOf("\n", caret - 1) + 1;
+  const end = text.indexOf("\n", caret);
+  const lineEnd = end === -1 ? text.length : end;
+  const items: { readonly node: MdNode; readonly depth: number }[] = [];
+  const visit = (node: MdNode, depth: number) => {
+    const next = depth + Number(node.type === "listItem");
+    const at = node.position?.start.offset ?? -1;
+    if (node.type === "listItem" && at >= start && at <= lineEnd) items.push({ depth: next, node });
+    for (const child of node.children ?? []) visit(child, next);
+  };
+  visit(parse(text), 0);
+  const contentOf = (node: MdNode) => node.children?.[0]?.position?.start.offset ?? -1;
+  const first = items[0] === undefined ? -1 : contentOf(items[0].node);
+  if (first === -1 || first > lineEnd) return ["Zed"];
+  const place = Math.max(caret, first);
+  for (const { node, depth } of items) {
+    if (contentOf(node) !== place) continue;
+    const block = node.children?.[0];
+    if (block?.type === "list") return WORD_SHAPES;
+    if (depth > 1 && block?.type === "paragraph" && /^(?:[-+*]|\d{1,9}[.)])[ \t]+$/.test(text.slice(place, lineEnd))) return WORD_SHAPES;
+  }
+  return ["Zed"];
 }
 
 /** Whether `typed` holds each of `shapes` once, each along each path once (`TYPING_PATHS`), and
@@ -122,9 +146,6 @@ export interface TypingHelper {
   textareaListNewline?(event: KeyboardEvent, field: HTMLTextAreaElement, newlineKey: "Enter" | "Shift+Enter"): boolean;
   /** The newline key's edit, for a checkout with no `textareaListNewline`. */
   listNewlineEdit?(text: string, caret: number): { start: number; end: number; text: string; caret: number } | undefined;
-  /** The typing rule: its edit for `data` typed at `caret`, or undefined where it leaves the typing
-   *  to the browser (`shapesAt`). */
-  listTypingEdit?(text: string, caret: number, data: string): unknown;
 }
 
 export interface Typing {

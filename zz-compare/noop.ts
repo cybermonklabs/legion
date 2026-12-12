@@ -8,6 +8,7 @@ import {
   type GfmItem,
   markdownLeaves,
   type MdNode,
+  proseWords,
   sameItems,
   serializeLeaves,
   tableWords,
@@ -45,7 +46,7 @@ interface ListItem {
 const LEAD = /^(?:[ \t]*>[ \t]?)*/;
 
 /** The width of `blanks`, a tab to the next multiple of four. */
-function widthOf(blanks: string): number {
+export function widthOf(blanks: string): number {
   let width = 0;
   for (const character of blanks) width = character === "\t" ? width + 4 - (width % 4) : width + 1;
   return width;
@@ -87,8 +88,6 @@ function shiftLine(line: string, by: number, lead: string, boundary: number | un
   }
   return `${lead}${" ".repeat(Math.max(0, column - base + by))}${remainder}${line.slice(at)}`;
 }
-
-const squash = (words: string) => words.replace(/\s+/g, " ").trim();
 
 function lineStarts(text: string): number[] {
   const starts = [0];
@@ -281,7 +280,7 @@ function htmlWords(text: string, node: MdNode): string {
 function unitsOf(text: string, tree: MdNode, sourceLines: readonly (number | undefined)[]): Unit[] {
   const starts = lineStarts(text);
   const definitions = definitionsOf(tree);
-  const words = (node: MdNode) => squash(serializeLeaves(markdownLeaves(text, node.children ?? [], definitions)));
+  const words = (node: MdNode) => proseWords(serializeLeaves(markdownLeaves(text, node.children ?? [], definitions)));
   const raw: { node: MdNode; line: number; at: number; container: MdNode | null; kind: string; words: string; depth: number; quotes: number; checked: boolean | null }[] = [];
   const add = (node: MdNode, container: MdNode | null, kind: string, own: string, depth: number, quotes: number) => {
     const at = node.position?.start.offset ?? 0;
@@ -303,7 +302,7 @@ function unitsOf(text: string, tree: MdNode, sourceLines: readonly (number | und
       else if (child.type === "heading") add(child, container, `heading-${child.depth ?? 0}`, words(child), depth, quotes);
       else if (child.type === "table") {
         const rows = (child.children ?? []).map((row) => (row.children ?? []).map((cell) => markdownLeaves(text, cell.children ?? [], definitions)));
-        add(child, container, "table", squash(tableWords(rows)), depth, quotes);
+        add(child, container, "table", proseWords(tableWords(rows)), depth, quotes);
       } else if (child.type !== "definition") add(child, container, child.type, child.type === "html" ? htmlWords(text, child) : child.value ?? "", depth, quotes);
     }
   };
@@ -361,22 +360,28 @@ function readingOf(unit: Unit, container: string | null): string {
 }
 
 /** A key's plain move on the box's reading lines: the lines after it, the lines it moved and
- *  removed, R7's separators beside an emptied line, and Shift+Tab's adopted parent blocks. */
+ *  removed, R7's separators beside an emptied line, Shift+Tab's adopted parent blocks, and for Tab
+ *  and Shift+Tab the moved lines whose items must still be read after it (`preserved`: no join
+ *  folded them). A line Shift+Tab splits holds its two lines, joined by a line break. */
 interface PlainMove {
   readonly lines: readonly string[];
   readonly moved: ReadonlySet<number>;
   readonly removed: ReadonlySet<number>;
   readonly separators: ReadonlySet<number>;
   readonly taken: readonly TakenBlocks[];
+  readonly preserved: ReadonlySet<number>;
+  readonly inserted: ReadonlyMap<number, string>;
 }
 
 /** The plain move's lines as the read-back reads them, each with its original source line:
  *  removed lines and difference (2)'s inserted blanks dropped, R7's separators added. */
-function plainLinesOf(reading: BoxReading, { lines, removed, separators }: PlainMove): { readonly text: string; readonly source: number | undefined }[] {
+function plainLinesOf(reading: BoxReading, { lines, removed, separators, inserted }: PlainMove): { readonly text: string; readonly source: number | undefined }[] {
   const result: { readonly text: string; readonly source: number | undefined }[] = [];
   for (const [index, line] of lines.entries()) {
     const source = reading.sourceLines[index];
-    if (source !== undefined && !removed.has(index)) result.push({ source, text: line });
+    if (source !== undefined && !removed.has(index)) for (const text of line.split("\n")) result.push({ source, text });
+    const next = inserted.get(index);
+    if (next !== undefined) result.push({ source: undefined, text: next });
   }
   // R7 separates the emptied line from neighbouring list lines; repeated blanks read the same. The
   // separator before the line keeps its source: a quote the line opened now opens there.
@@ -392,21 +397,44 @@ function plainLinesOf(reading: BoxReading, { lines, removed, separators }: Plain
 
 /** Read both sides with difference (2), mapping every unit back to its original source line.
  *  Compare all outside units, including ones before the move. A container's reading omits its
- *  children, so moved items entering/leaving it do not count as a change. */
-function readBack(reading: BoxReading, parse: (text: string) => MdNode, move: PlainMove): ReadBackRefusal | undefined {
+ *  children, so moved items entering/leaving it do not count as a change. For a newline key that
+ *  leaves its new item's marker line without words (`captureOnly`, plan v133), only a later
+ *  outside unit captured by that new item refuses. */
+function readBack(reading: BoxReading, parse: (text: string) => MdNode, move: PlainMove, captureOnly: boolean): ReadBackRefusal | undefined {
   const { moved, taken } = move;
   const result = plainLinesOf(reading, move);
   const before = reading.units;
   const afterText = boxTextOf(result.map((each) => each.text).join("\n"), parse);
+  const afterTree = parse(afterText.text);
   const after = unitsOf(
     afterText.text,
-    parse(afterText.text),
+    afterTree,
     afterText.sourceLines.map((line) => (line === undefined ? undefined : result[line].source))
   );
   const movedSources = new Set<number>();
   for (const line of moved) {
     const source = reading.sourceLines[line];
     if (source !== undefined) movedSources.add(source);
+  }
+  if (captureOnly) {
+    const insertedAt = result.findIndex((line) => line.source === undefined);
+    const made = listItemsOf(afterText.text, afterTree).find((item) => afterText.sourceLines[item.startLine] === insertedAt);
+    if (made === undefined) return undefined;
+    const captured = new Set<number>();
+    for (let line = made.startLine + 1; line <= made.endLine; line++) {
+      const at = afterText.sourceLines[line];
+      const source = at === undefined ? undefined : result[at].source;
+      if (source !== undefined && !movedSources.has(source)) captured.add(source);
+    }
+    const unit = before.find((each) => captured.has(each.line));
+    if (unit === undefined) return undefined;
+    const actual = after.find((each) => each.id === unit.id);
+    return {
+      actual: actual === undefined ? null : readingOf(actual, actual.container),
+      expected: readingOf(unit, unit.container),
+      reason: "outside-block-changed",
+      unit: unit.id,
+    };
   }
   const outside = new Map(after.filter((unit) => !movedSources.has(unit.line)).map((unit) => [unit.id, unit]));
   for (const unit of before) {
@@ -446,19 +474,27 @@ function readBack(reading: BoxReading, parse: (text: string) => MdNode, move: Pl
       if (got !== wanted) return { actual: got, expected: wanted, reason: "moved-item-not-preserved", unit: unit.id };
     }
   }
+  // R2 (plans v125 and v127): Tab and Shift+Tab move their items whole. Each item read on a moved
+  // line before the move that no join folded into its marker line must still read as an item after
+  // it, in the box's reading, difference (2)'s empty items included.
+  const preserved = new Set([...move.preserved].flatMap((line) => reading.sourceLines[line] ?? []));
+  const lost = before.find((unit) => unit.kind === "item" && preserved.has(unit.line) && !afterById.has(unit.id));
+  if (lost !== undefined) return { actual: null, expected: readingOf(lost, lost.container), reason: "moved-item-not-preserved", unit: lost.id };
   return undefined;
 }
 
 /** Move one item's lines by `by` (`shiftLine`), each code or HTML line at its own block's
- *  boundary. A stacked marker's old outer marker is removed. Only the quotes around the item's
- *  list stay fixed: a quote inside the item moves with its blocks, so its code lines and its other
- *  lines stay one quote. */
+ *  boundary. Where the item's marker follows an outer marker on its line, the newline key's lift
+ *  removes that outer marker; Shift+Tab (`split`) leaves it alone on its line, and the item's
+ *  marker line goes on the next. Only the quotes around the item's list stay fixed: a quote inside
+ *  the item moves with its blocks, so its code lines and its other lines stay one quote. */
 function shift(
   lines: string[],
   literalLines: ReadonlyMap<number, number>,
   item: ListItem,
   by: number,
-  moved: Set<number>
+  moved: Set<number>,
+  split = false
 ): void {
   const quotes = (LEAD.exec(lines[item.startLine])?.[0].match(/>/g) ?? []).length;
   const listQuotes = new RegExp(`^(?:[ \\t]*>[ \\t]?){0,${quotes}}`);
@@ -466,10 +502,10 @@ function shift(
     const lead = listQuotes.exec(lines[line])?.[0] ?? "";
     const first = line === item.startLine;
     const before = first ? lines[line].slice(lead.length, item.markerIndex) : "";
-    lines[line] =
-      first && before.trim() !== ""
-        ? `${lead}${" ".repeat(Math.max(0, item.markerCol + by))}${lines[line].slice(item.markerIndex)}`
-        : shiftLine(lines[line], by, lead, literalLines.get(line));
+    if (first && before.trim() !== "") {
+      const marker = `${lead}${" ".repeat(Math.max(0, item.markerCol + by))}${lines[line].slice(item.markerIndex)}`;
+      lines[line] = split ? `${lines[line].slice(0, item.markerIndex).trimEnd()}\n${marker}` : marker;
+    } else lines[line] = shiftLine(lines[line], by, lead, literalLines.get(line));
     moved.add(line);
   }
 }
@@ -531,7 +567,9 @@ function lift(
   const first = items[run[0]];
   const last = items[run[run.length - 1]];
   const parent = items[first.parent];
-  for (const index of run) shift(lines, literalLines, items[index], parent.markerCol - first.markerCol, moved);
+  // Shift+Tab (`elsewhere` set) splits a line of two markers and leaves the outer one there (plan
+  // v127); the newline key's lift removes it.
+  for (const index of run) shift(lines, literalLines, items[index], parent.markerCol - first.markerCol, moved, elsewhere !== undefined);
   const content = parent.markerCol + last.width;
   const siblings = items.filter((item) => item.list === first.list);
   const listEnd = Math.max(...siblings.map((item) => item.endLine));
@@ -600,6 +638,8 @@ interface BoxReading extends BoxText {
   readonly lineAt: (offset: number) => number;
   /** The offset in `text` of an offset of the original text. */
   readonly offsetIn: (offset: number) => number;
+  /** Its link and picture definitions (`definitionsOf`), for the leaves of its paragraphs. */
+  readonly definitions: ReadonlyMap<string, string>;
 }
 
 function boxTextOf(text: string, parse: (text: string) => MdNode): BoxText {
@@ -669,6 +709,7 @@ function boxReadingOf(text: string, parse: (text: string) => MdNode): BoxReading
   return {
     ...box,
     added,
+    definitions: definitionsOf(tree),
     literalLines,
     containerPadding,
     items,
@@ -689,22 +730,29 @@ const cache = new Map<string, ReadBackRefusal | null>();
 
 /** The text as the box reads it, the items touched at R7's places, and the touched items that
  *  move with no moving ancestor. As the editor's `moveSelectedItems` does, an ancestor that cannot
- *  move (Tab's first item, Shift+Tab's first level) leaves its touched branches to be visited. */
+ *  move (Tab's first item, Shift+Tab's first level) leaves its touched branches to be visited.
+ *  `wordless`: for Enter, the line of `reading.text` that R7's caret ends, where the key leaves
+ *  its new item's marker line without words (spec v85): no words of the touched item's first
+ *  paragraph stand between the caret and the end of its line, at the end of the item's words or
+ *  at the end of a line inside them; undefined otherwise, and for a box-only line. */
 interface KeyModel {
   readonly reading: BoxReading;
   readonly touched: readonly number[];
   readonly roots: readonly number[];
   readonly onContinuation: boolean;
+  readonly wordless: number | undefined;
 }
 
 /** The items the case `spec` of `text`, whose items stand at `places` (`itemPlaces`), touches.
  *  The text is read as the box reads it (`BoxReading`): a place on a line the box reads as an
  *  empty item under an item's words is a place of that item, at its marker. The key acts on the
- *  item of its place, the inner item where markers share a line. A selection touches the items
- *  whose words it overlaps as the editor reads them (`list-tab.ts`, `touchesParagraph`): each end
- *  where R7 reads it (`r7Offset`), held to its own item's words, which an item without words on
- *  its marker line has empty at its marker; an empty item's words are touched where an end reaches
- *  them, any other item's where the selection takes in one of their characters. */
+ *  item of its place: where markers share a line, the outer item's own places (its line start and
+ *  inside its marker) are the outer item's, and every place of the line's words is the inner
+ *  item's. A selection touches the items whose words it overlaps as the editor reads them
+ *  (`list-tab.ts`, `touchesParagraph`): each end where R7 reads it (`r7Offset`), held to its own
+ *  item's words, which an item without words on its marker line has empty at its marker; an empty
+ *  item's words are touched where an end reaches them, any other item's where the selection takes
+ *  in one of their characters. */
 function keyModel(
   text: string,
   parse: (text: string) => MdNode,
@@ -715,13 +763,15 @@ function keyModel(
   readings.set(text, reading);
   const { items, kept } = reading;
   if (kept.length !== places.length) throw new Error(`items and places differ in count in ${JSON.stringify(text)}`);
-  // The empty item the box reads on the place's line, a line that continues an item's words.
+  // The empty item the box reads on the place's line, a line that continues an item's words: a
+  // continuation place, or an exact caret (`at-<offset>`) such as that line's start.
   const ownItem = (place: Place) =>
-    place.name.startsWith("cont-") ? reading.added.get(reading.lineAt(offsetOf(places, place))) : undefined;
+    place.name.startsWith("cont-") || place.name.startsWith("at-") ? reading.added.get(reading.lineAt(offsetOf(places, place))) : undefined;
   const acting = (place: Place) => {
     const own = ownItem(place);
     if (own !== undefined) return own;
     let index = place.item;
+    if (place.name === "line-start" || place.name === "in-marker") return kept[index];
     while (places[index].sharesLine && index + 1 < places.length && places[index + 1].lineStart === places[index].lineStart) index++;
     return kept[index];
   };
@@ -753,12 +803,30 @@ function keyModel(
       if (movable.has(parent)) return false;
     return true;
   });
+  const words = items[touched[0]]?.node.children?.[0];
+  const caret = spec.key === "Enter" && words?.type === "paragraph" ? reading.offsetIn(r7Offset(text, places, spec.from, spec.key, spec.scope)) : -1;
+  // A box-only line's words are its box, an empty task the empty-item path moves.
+  const wordless = caret !== -1 && words !== undefined && places[kept.indexOf(touched[0])]?.box === undefined &&
+    !wordsAfter(reading.text, words, reading.definitions, caret);
   return {
     onContinuation: spec.from.name.startsWith("cont-") && ownItem(spec.from) === undefined,
     reading,
     roots,
     touched,
+    wordless: wordless ? lineOf(lineStarts(reading.text), caret) : undefined,
   };
+}
+
+/** Whether words of `paragraph` stand between `offset` of `text` and the end of its line, as GFM
+ *  reads its leaves: text, code, a picture or HTML. Line breaks, hard breaks and link syntax are
+ *  no words, so a caret at the end of a link's words whose closing `](…)` stands on the next line
+ *  has none after it. */
+function wordsAfter(text: string, paragraph: MdNode, definitions: ReadonlyMap<string, string>, offset: number): boolean {
+  const lineEnd = text.indexOf("\n", offset);
+  const until = lineEnd === -1 ? text.length : lineEnd;
+  return markdownLeaves(text, paragraph.children ?? [], definitions).some((leaf) =>
+    leaf.end > offset && leaf.start < until &&
+    /\S/.test(leaf.kind === "text" ? leaf.source.slice(Math.max(0, offset - leaf.start), until - leaf.start) : leaf.value));
 }
 
 /** The editor's own list items (`editorItems`) right before its key and right after it, and
@@ -801,7 +869,8 @@ export function noOpOf(
 
 /** The plain move's read-back evidence, independent of either box's result. Tab sinks touched
  *  runs; Shift+Tab lifts them and moves the parent's later blocks to the lifted content column.
- *  Enter acts here only on empty items; its lift leaves those later blocks outside. */
+ *  Enter lifts empty items, leaving those later blocks outside; at the end of words it inserts
+ *  an empty item, moving only the split item's own later blocks to its column (plan v130). */
 export function readBackRefusalAt(
   text: string,
   parse: (text: string) => MdNode,
@@ -824,6 +893,49 @@ export function plainMoveAt(
   return result.map((each) => each.text).join("\n");
 }
 
+/** Whether `spec` is the newline key that leaves its new item's marker line without words
+ *  (`KeyModel.wordless`, spec v85), whose plain move inserts that item (plan v133). */
+export function wordlessNewLine(
+  text: string,
+  parse: (text: string) => MdNode,
+  places: readonly ItemPlaces[],
+  spec: Pick<CaseSpec, "key" | "scope" | "from" | "to">
+): boolean {
+  return spec.key === "Enter" && keyModel(text, parse, places, spec).wordless !== undefined;
+}
+
+/** Plan v128: the new item that the newline key splits off an item's words keeps the split item's
+ *  content column, as the reader gives it (`ListItem.width`, the marker and its padding): its
+ *  padding holds only spaces, a number that gains a digit takes one space fewer, and where that
+ *  leaves no room it takes one. `offset` is the key's place in `before`, inside the words of the
+ *  deepest item whose first paragraph holds it, with words after it (`wordsAfter`), and `caret`
+ *  the caret after the key on the new item's marker line in `after`. Undefined where that line
+ *  holds no words after the caret (an empty new item, item 34's one space), at the end of the
+ *  item's words, where the new item holds no words of the split item, or where no item holds
+ *  either place. */
+export function splitColumnKept(
+  before: string,
+  offset: number,
+  after: string,
+  caret: number,
+  parse: (text: string) => MdNode
+): boolean | undefined {
+  const lineEnd = after.indexOf("\n", caret);
+  if (after.slice(caret, lineEnd === -1 ? undefined : lineEnd).trim() === "") return undefined;
+  const lineStart = after.lastIndexOf("\n", caret - 1) + 1;
+  const made = listItemsOf(after, parse(after)).filter((item) => item.markerAt >= lineStart && item.markerAt <= caret).at(-1);
+  const beforeTree = parse(before);
+  const definitions = definitionsOf(beforeTree);
+  const split = listItemsOf(before, beforeTree).filter((item) => {
+    const words = item.node.children?.[0];
+    return words?.type === "paragraph" && item.markerAt <= offset && offset <= (words.position?.end?.offset ?? -1) &&
+      wordsAfter(before, words, definitions, offset);
+  }).at(-1);
+  if (made === undefined || split === undefined) return undefined;
+  const padding = /^[ \t]*/.exec(after.slice(made.markerAt + made.token.length))?.[0] ?? "";
+  return !padding.includes("\t") && made.width === Math.max(split.width, made.token.length + 1);
+}
+
 /** Item 34's quote-padding byte rule, from the same independent move as the read-back. Only
  *  parsed quote markers before the item's content count; a `>` in code or HTML is not a quote. */
 export function movedQuoteLinesAt(
@@ -844,6 +956,32 @@ export function movedQuoteLinesAt(
     const source = model.reading.sourceLines[at];
     const line = source === undefined ? -1 : result.findIndex((each) => each.source === source);
     return quotes === 0 || line === -1 ? [] : [{ line, quotes }];
+  });
+}
+
+/** Spec v86 R2's byte rule for an empty item's marker on a line the key moves to a new place,
+ *  from the same independent move as the read-back (`plainMoveFor`): that marker gets one space
+ *  after it, a tab replaced too, while a line the key leaves where it was keeps every byte. For
+ *  each such line, its line in the plain move's text and the model's bytes there. */
+export function movedEmptyMarkersAt(
+  text: string,
+  parse: (text: string) => MdNode,
+  places: readonly ItemPlaces[],
+  spec: Pick<CaseSpec, "key" | "scope" | "from" | "to">
+): { readonly line: number; readonly text: string }[] {
+  if (!/^(?:[ \t]*>[ \t]?)*[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]*$/m.test(text)) return [];
+  const model = keyModel(text, parse, places, spec);
+  const move = plainMoveFor(places, spec, model);
+  const result = plainLinesOf(model.reading, move);
+  const original = model.reading.text.split("\n");
+  const empty = new Set(model.reading.items.flatMap((item) =>
+    original[item.startLine].slice(item.markerIndex + item.token.length).trim() === "" ? [item.startLine] : []));
+  return [...move.moved].flatMap((at) => {
+    const source = model.reading.sourceLines[at];
+    if (!empty.has(at) || move.removed.has(at) || source === undefined) return [];
+    const line = result.findIndex((each) => each.source === source);
+    const written = line === -1 ? undefined : result[line].text;
+    return written === undefined || written === original[at] || !/(?:[-+*]|\d{1,9}[.)]) $/.test(written) ? [] : [{ line, text: written }];
   });
 }
 
@@ -886,12 +1024,12 @@ function readBackRefusalFor(
   spec: Pick<CaseSpec, "key" | "scope" | "from" | "to">,
   model: KeyModel
 ): ReadBackRefusal | undefined {
-  const { onContinuation, reading, touched } = model;
-  const key = `${text}\u0000${spec.key}\u0000${spec.scope === "mid-line" ? "caret" : spec.scope}\u0000${touched.join(",")}\u0000${onContinuation}`;
+  const { onContinuation, reading, touched, wordless } = model;
+  const key = `${text}\u0000${spec.key}\u0000${spec.scope === "mid-line" ? "caret" : spec.scope}\u0000${touched.join(",")}\u0000${onContinuation}\u0000${wordless}`;
   const known = cache.get(key);
   if (known !== undefined) return known ?? undefined;
   const move = plainMoveFor(places, spec, model);
-  const refusal = move.moved.size === 0 ? undefined : readBack(reading, parse, move);
+  const refusal = move.moved.size === 0 && move.inserted.size === 0 ? undefined : readBack(reading, parse, move, spec.key === "Enter" && wordless !== undefined);
   cache.set(key, refusal ?? null);
   return refusal;
 }
@@ -900,7 +1038,7 @@ function readBackRefusalFor(
 function plainMoveFor(
   places: readonly ItemPlaces[],
   spec: Pick<CaseSpec, "key" | "scope" | "from" | "to">,
-  { onContinuation, reading, roots, touched }: KeyModel
+  { onContinuation, reading, roots, touched, wordless }: KeyModel
 ): PlainMove {
   const { literalLines, kept } = reading;
   const originalLines = reading.text.split("\n");
@@ -941,9 +1079,14 @@ function plainMoveFor(
       markerIndex: item.markerIndex + (edits.get(item.startLine) ?? []).reduce((delta, edit) => delta + (edit.from < item.markerIndex ? edit.delta : 0), 0),
     }));
   }
+  // A moved line whose move leaves it where it was (a later sibling put under the lifted item at
+  // its own columns) keeps every byte, a padding tab included: only a line at a new place is
+  // written with its structural blanks as spaces (R2).
+  const placed = [...lines];
   const moved = new Set<number>();
   const removed = new Set<number>();
   const separators = new Set<number>();
+  const inserted = new Map<number, string>();
   const taken: TakenBlocks[] = [];
   if (spec.key === "Tab") {
     for (const run of runsOf(items, roots)) {
@@ -971,14 +1114,109 @@ function plainMoveFor(
     const original = kept.indexOf(index);
     const box = original === -1 ? undefined : places[original].box;
     const empty = content.length === 0 || (box !== undefined && content.length === 1);
-    if (onContinuation || !empty) return { lines: originalLines, moved, removed, separators, taken };
-    const last = item.index === (item.list.children ?? []).length - 1;
-    if (item.depth > 1 && last) lift(lines, literalLines, items, [index], moved, removed);
-    else {
-      lines[item.startLine] = indentOf(lines[item.startLine]).lead.trimEnd();
-      moved.add(item.startLine);
-      separators.add(item.startLine);
+    if (wordless !== undefined && !empty) {
+      // Plan v133 (spec v85, pending approval): where the newline key leaves its new item's marker
+      // line without words, at the end of an item's words or at the end of a line inside them,
+      // that new item of the split item's list starts on the line after the caret's, its marker
+      // with one space (a task's with an empty box) at the split item's marker column, and takes
+      // the split item's later lines: the rest of its paragraph and its later blocks, each moved
+      // by the new content column less the old, and a lazy paragraph line, which stood left of the
+      // old column, at the new one, so the new item still holds its words. Read-back then refuses
+      // only where that new item takes a later block that stood outside the split item.
+      const token = /^\d/.test(item.token) ? `${Number.parseInt(item.token, 10) + 1}${item.token.slice(-1)}` : item.token;
+      // The quotes up to the last `>`, and the one column of padding a quote's content starts after.
+      const prefix = lines[item.startLine].slice(0, item.markerIndex);
+      const quoteEnd = (LEAD.exec(prefix)?.[0] ?? "").lastIndexOf(">") + 1;
+      const lead = quoteEnd === 0 ? "" : `${prefix.slice(0, quoteEnd)}${/^[ \t]/.test(prefix.slice(quoteEnd)) ? " " : ""}`;
+      inserted.set(wordless, `${lead}${" ".repeat(item.markerCol)}${token} ${typeof item.node.checked === "boolean" ? "[ ] " : ""}`);
+      const oldColumn = item.markerCol + item.width;
+      const newColumn = item.markerCol + token.length + 1;
+      const listQuotes = new RegExp(`^(?:[ \\t]*>[ \\t]?){0,${(lead.match(/>/g) ?? []).length}}`);
+      for (let line = wordless + 1; line <= item.endLine; line++) {
+        const quotes = listQuotes.exec(lines[line])?.[0] ?? "";
+        const blanks = /^[ \t]*/.exec(lines[line].slice(quotes.length))?.[0] ?? "";
+        const column = widthOf(lines[line].slice(0, quotes.length + blanks.length)) - widthOf(quotes);
+        const rest = lines[line].slice(quotes.length + blanks.length);
+        lines[line] = literalLines.has(line) || rest === "" || column >= oldColumn
+          ? shiftLine(lines[line], newColumn - oldColumn, quotes, literalLines.get(line))
+          : `${quotes}${" ".repeat(newColumn)}${rest}`;
+        moved.add(line);
+      }
+    } else {
+      if (onContinuation || !empty) return { inserted, lines: originalLines, moved, preserved: new Set(), removed, separators, taken };
+      const last = item.index === (item.list.children ?? []).length - 1;
+      if (item.depth > 1 && last) lift(lines, literalLines, items, [index], moved, removed);
+      else {
+        lines[item.startLine] = indentOf(lines[item.startLine]).lead.trimEnd();
+        moved.add(item.startLine);
+        separators.add(item.startLine);
+      }
     }
   }
-  return { lines: lines.map((line, index) => moved.has(index) ? line : originalLines[index]), moved, removed, separators, taken };
+  // Plan v122 item 37: an item whose marker line holds no words, put directly under an item's
+  // words, writes its first paragraph, or its first list item where that item could open a list
+  // after a paragraph line (a bullet, or a number 1), on its marker line, as the editor writes it:
+  // no marker can open an empty item right after a paragraph line. Any other first block gets no
+  // join and no blank line: the lone marker stays under the words, and read-back decides.
+  if (spec.key !== "Enter") {
+    const starts = lineStarts(reading.text);
+    const wordsEndAt = new Set(items.flatMap(({ node }) => {
+      const words = node.children?.[0];
+      return words?.type === "paragraph" ? [lineOf(starts, Math.max(0, (words.position?.end?.offset ?? 0) - 1))] : [];
+    }));
+    for (const root of roots) {
+      const item = items[root];
+      const first = item.node.children?.[0];
+      const at = first?.position?.start.offset ?? item.markerAt;
+      const opensList = first?.type === "list" && /^(?:[-+*]|0*1[.)])/.test(reading.text.slice(at));
+      if (first?.type !== "paragraph" && !opensList) continue;
+      const blockLine = lineOf(starts, at);
+      if (blockLine !== item.startLine + 1 || removed.has(blockLine) || !moved.has(blockLine) || !wordsEndAt.has(item.startLine - 1)) continue;
+      const marker = /^((?:[ \t]*>[ \t]?)*[ \t]*(?:[-+*]|\d{1,9}[.)]))[ \t]*$/.exec(lines[item.startLine]);
+      if (marker === null) continue;
+      lines[item.startLine] = `${marker[1]} ${lines[blockLine].slice(indentOf(lines[blockLine]).lead.length).replace(/^[ \t]*/, "")}`;
+      removed.add(blockLine);
+    }
+  }
+  const preserved = new Set(spec.key === "Enter" ? [] : [...moved].filter((line) => !removed.has(line)));
+  // Spec v84 and v86 R2, plan v136: a line whose column, marker and words the key leaves as they
+  // were is not a moved line and keeps every byte, empty or not (an empty later sibling Shift+Tab
+  // puts under the lifted item at its own columns). On a line the key moves to a new place, a list
+  // marker that nothing follows, as an empty item's, gets one space after it, a tab replaced too;
+  // on an empty quote line, the whitespace after `>` up to the quote's content boundary, one column
+  // past it, is written as spaces of its width before the key, a tab that boundary cuts included,
+  // and every byte after it stays. A line of code or HTML content keeps its bytes past its block's
+  // boundary.
+  const emptyAt = new Map(reading.items.flatMap((item) =>
+    originalLines[item.startLine].slice(item.markerIndex + item.token.length).trim() === "" ? [[item.startLine, item.token] as const] : []));
+  const written = (line: string, index: number): string => {
+    if (line === placed[index]) return originalLines[index];
+    if (literalLines.has(index)) return line;
+    const token = emptyAt.get(index);
+    if (token !== undefined) {
+      const trimmed = line.trimEnd();
+      // A new numbered sublist's first item is counted from 1, so its number may differ from the
+      // token read before the key; R7's removal of an empty item's marker leaves no marker to follow.
+      const endsInMarker = /^\d/.test(token) ? new RegExp(`\\d{1,9}\\${token.slice(-1)}$`).test(trimmed) : trimmed.endsWith(token);
+      return endsInMarker ? `${trimmed} ` : line;
+    }
+    const original = originalLines[index];
+    const { lead, rest } = indentOf(original);
+    if (rest !== "" || !lead.includes(">") || !line.includes(">")) return line;
+    const quote = original.lastIndexOf(">") + 1;
+    const start = widthOf(original.slice(0, quote));
+    let end = quote;
+    let column = start;
+    while (end < original.length && column < start + 1) column = original[end++] === "\t" ? column + 4 - (column % 4) : column + 1;
+    return `${line.slice(0, line.lastIndexOf(">") + 1)}${" ".repeat(column - start)}${original.slice(end)}`;
+  };
+  return {
+    inserted,
+    lines: lines.map((line, index) => (moved.has(index) ? written(line, index) : originalLines[index])),
+    moved,
+    preserved,
+    removed,
+    separators,
+    taken,
+  };
 }

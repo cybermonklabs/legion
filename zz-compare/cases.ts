@@ -21,6 +21,10 @@ export interface TextSpec {
   /** The inline construct the text's construct item holds, as written in `text`: every offset of
    *  that item's first line is a caret place, and selections end inside the construct. */
   readonly construct?: string;
+  /** A reviewer row's exact carets where no named place of the item stands, such as one in the
+   *  indent of a line that continues its words: each is pressed at that offset (`at-<offset>`) by
+   *  each of its keys, Enter where it names none. */
+  readonly carets?: readonly { readonly item: number; readonly offset: number; readonly keys?: readonly Key[] }[];
 }
 
 /** One line of a text before it is written in a kind: an item at a depth (1 is top level), empty
@@ -353,6 +357,327 @@ export function markerPaddingTexts(): TextSpec[] {
     texts.push({ id: `${kind}/dimensions/move-regressions/${name}`, kind, shape: "dimensions-move-regressions", text });
   }
   return texts;
+}
+
+/** Plan item 37's closed piece-family matrix: a nested line under an item's words, in each
+ *  layout one key moves it in (`newline-widens`, `9.` to `10.`; `newline-narrows`, a padded `-   a`
+ *  whose new marker takes one space; `tab-sinks`; `shift-lifts`), with each structural piece (a
+ *  bullet, a numbered marker, a task's marker before its box, a quote's `>`), each padding after
+ *  it (a space, three spaces, a tab), with words after it or empty, and then each leaf kind
+ *  (`PIECE_LEAVES`) as its words' later block or as the empty piece's first block. Every key is
+ *  pressed at every place of every text, as in every other text of the set. No cell is left out. */
+export const PIECE_LAYOUTS = ["newline-widens", "newline-narrows", "tab-sinks", "shift-lifts"] as const;
+export const PIECE_KINDS = ["bullet", "numbered", "task", "quote"] as const;
+export const PIECE_PADDINGS = ["space", "spaces-3", "tab"] as const;
+export const PIECE_FILLS = ["words", "empty"] as const;
+export const PIECE_LEAVES = ["paragraph", "heading", "indented-code", "fenced-code", "html", "table", "thematic-break"] as const;
+export interface PieceCell {
+  readonly layout: (typeof PIECE_LAYOUTS)[number];
+  readonly piece: (typeof PIECE_KINDS)[number];
+  readonly padding: (typeof PIECE_PADDINGS)[number];
+  readonly fill: (typeof PIECE_FILLS)[number];
+  readonly leaf: (typeof PIECE_LEAVES)[number];
+  readonly textId: string;
+}
+
+export function pieceMatrix(): { readonly cells: PieceCell[]; readonly texts: TextSpec[] } {
+  const width = (text: string) => [...text].reduce((column, each) => (each === "\t" ? column + 4 - (column % 4) : column + 1), 0);
+  const layouts = {
+    "newline-widens": { column: 3, kind: "numbered", lines: ["9. a"] },
+    "newline-narrows": { column: 4, kind: "bullet", lines: ["-   a"] },
+    "tab-sinks": { column: 2, kind: "bullet", lines: ["- z", "- a"] },
+    "shift-lifts": { column: 4, kind: "bullet", lines: ["- z", "  - a"] },
+  } as const;
+  const paddings = { space: " ", "spaces-3": "   ", tab: "\t" } as const;
+  const tokens = { bullet: "-", numbered: "1.", quote: ">", task: "-" } as const;
+  const leaves = {
+    "fenced-code": { extra: 0, lines: ["```", "code", "```"] },
+    heading: { extra: 0, lines: ["# kid"] },
+    html: { extra: 0, lines: ["<pre>", "code", "</pre>"] },
+    "indented-code": { extra: 4, lines: ["code"] },
+    paragraph: { extra: 0, lines: ["kid"] },
+    table: { extra: 0, lines: ["| a |", "| - |", "| b |"] },
+    "thematic-break": { extra: 0, lines: ["***"] },
+  } as const;
+  const cells: PieceCell[] = [];
+  const texts: TextSpec[] = [];
+  for (const layout of PIECE_LAYOUTS) {
+    const { column, kind, lines } = layouts[layout];
+    const indent = " ".repeat(column);
+    for (const piece of PIECE_KINDS) {
+      for (const padding of PIECE_PADDINGS) {
+        for (const fill of PIECE_FILLS) {
+          for (const leaf of PIECE_LEAVES) {
+            const head = `${indent}${tokens[piece]}${paddings[padding]}${piece === "task" ? "[ ]" : ""}`;
+            const markerEnd = column + tokens[piece].length;
+            // A list item's content starts after its padding, one past its marker where it is
+            // empty, and at its box for a task; a quote's one past its `>`.
+            const content = piece === "quote" || (fill === "empty" && piece !== "task")
+              ? markerEnd + 1
+              : width(`${indent}${tokens[piece]}${paddings[padding]}`);
+            const prefix = piece === "quote" ? `${indent}>${paddings[padding]}` : "";
+            const target = content + leaves[leaf].extra;
+            const lead = `${prefix}${" ".repeat(Math.max(0, target - width(prefix)))}`;
+            const leafLines = leaves[leaf].lines.map((line) => `${lead}${line}`);
+            const blank = piece === "quote" ? `${indent}>` : "";
+            const chain = fill === "words"
+              ? [`${head}${piece === "task" ? " " : ""}b`, blank, ...leafLines]
+              : ["", head, ...(piece === "task" ? [""] : []), ...leafLines];
+            const textKind: Kind = piece === kind || piece === "quote" ? kind : "mixed";
+            const id = `${textKind}/dimensions/pieces/${layout}-${piece}-${padding}-${fill}-${leaf}`;
+            cells.push({ fill, layout, leaf, padding, piece, textId: id });
+            texts.push({ id, kind: textKind, shape: "dimensions-pieces", text: [...lines, ...chain].join("\n") });
+          }
+        }
+      }
+    }
+  }
+  return { cells, texts };
+}
+
+/** Plan v122 item 37 with plan v125: an item whose marker line holds nothing, under an item's
+ *  words, with each kind of first block (`EMPTY_FIRST_BLOCKS`), at the top level of a bullet and
+ *  of a numbered list, in a sublist, and after a blank line under those words (`loose-bullet`).
+ *  Tab puts it under those words: right under them, a first paragraph, or a first list item that
+ *  could open a list after a paragraph line, joins its marker line; any other first block is the
+ *  plain move with no blank line, which read-back decides. The top-level bullet cells are the
+ *  reviewer's exact inputs (J-words, J-list and B-fence, B-quote, B-indented, B-heading, B-html,
+ *  B-table, B-break and B-list2). */
+export const EMPTY_FIRST_LAYOUTS = ["top-bullet", "top-numbered", "nested-bullet", "loose-bullet"] as const;
+export const EMPTY_FIRST_BLOCKS = [
+  "paragraph", "heading", "indented-code", "fenced-code", "html", "quote", "table", "thematic-break",
+  "bullet-list", "numbered-list", "numbered-list-from-2",
+] as const;
+export interface EmptyFirstCell {
+  readonly layout: (typeof EMPTY_FIRST_LAYOUTS)[number];
+  readonly block: (typeof EMPTY_FIRST_BLOCKS)[number];
+  readonly textId: string;
+}
+
+export function emptyFirstMatrix(): { readonly cells: EmptyFirstCell[]; readonly texts: TextSpec[] } {
+  const layouts = {
+    "loose-bullet": { column: 2, kind: "bullet", lines: ["- z", "", "-"] },
+    "nested-bullet": { column: 4, kind: "bullet", lines: ["- y", "  - z", "  -"] },
+    "top-bullet": { column: 2, kind: "bullet", lines: ["- z", "-"] },
+    "top-numbered": { column: 3, kind: "numbered", lines: ["1. z", "2."] },
+  } as const;
+  const blocks = {
+    "bullet-list": ["- kid"],
+    "fenced-code": ["```", "x", "```"],
+    heading: ["# h"],
+    html: ["<div>", "x", "</div>"],
+    "indented-code": ["    code"],
+    "numbered-list": ["1. kid"],
+    "numbered-list-from-2": ["2. kid"],
+    paragraph: ["more"],
+    quote: ["> q"],
+    table: ["| a |", "| - |", "| b |"],
+    "thematic-break": ["***"],
+  } as const;
+  const cells: EmptyFirstCell[] = [];
+  const texts: TextSpec[] = [];
+  for (const layout of EMPTY_FIRST_LAYOUTS) {
+    const { column, kind, lines } = layouts[layout];
+    for (const block of EMPTY_FIRST_BLOCKS) {
+      const listKind = block === "bullet-list" ? "bullet" : block.startsWith("numbered-list") ? "numbered" : kind;
+      const textKind: Kind = listKind === kind ? kind : "mixed";
+      const id = `${textKind}/dimensions/empty-first-block/${layout}-${block}`;
+      cells.push({ block, layout, textId: id });
+      texts.push({ id, kind: textKind, shape: "dimensions-empty-first-block", text: [...lines, ...blocks[block].map((line) => `${" ".repeat(column)}${line}`)].join("\n") });
+    }
+  }
+  return { cells, texts };
+}
+
+/** Plan item 37's exact inputs that are not yet texts of the set: the reviewer's empty sublist
+ *  under a padded item (A3, every parent and sublist kind and padding but the one
+ *  `newline-empty-number-tab` already holds), the two container-boundary moves A1-4 and A1-5, the
+ *  task-box join J-box, the bare empty item E-empty, and the marker chains C-chain, C-chain-quote
+ *  and C-chain-fence (the last two with a block in the chain's last item); then the
+ *  empty-first-block family (`emptyFirstMatrix`), which holds the reviewer's other joins and plain
+ *  moves. */
+export function item37Texts(): TextSpec[] {
+  const texts: TextSpec[] = [];
+  for (const [parent, token] of [["bullet", "-"], ["numbered", "1."]] as const) {
+    for (const padded of [1, 2, 3, 4]) {
+      for (const [sub, subToken] of [["num", "2."], ["bul", "-"]] as const) {
+        for (const [padding, blanks] of [["tab", "\t"], ["s2", "  "], ["s3", "   "], ["s4", "    "]] as const) {
+          const content = token.length + padded;
+          const text = `${token}${" ".repeat(padded)}Zed\n\n${" ".repeat(content + 3)}${subToken}${blanks}\n${" ".repeat(content + 3 + subToken.length + 1)}kid`;
+          if (text === "-  Zed\n\n      2.\t\n         kid") continue;
+          const kind: Kind = (parent === "bullet") === (sub === "bul") ? parent : "mixed";
+          texts.push({ id: `${kind}/dimensions/reviewer-item37/a3-${parent}-p${padded}-${sub}-${padding}`, kind, shape: "dimensions-reviewer-item37", text });
+        }
+      }
+    }
+  }
+  for (const [name, kind, text] of [
+    ["a1-4", "bullet", "- z\n- a\n  - >\t-\tb"],
+    ["a1-5", "bullet", "- z\n- a\n    >\t> q"],
+    ["j-box", "mixed", "- z\n- [ ]\n  more"],
+    ["e-empty", "bullet", "- z\n-"],
+    ["c-chain", "bullet", "- z\n- -"],
+    ["c-chain-quote", "bullet", "- z\n- -\n    > q"],
+    ["c-chain-fence", "bullet", "- z\n- -\n    ```\n    x\n    ```"],
+    ["lift-empty", "bullet", "- z\n  - a\n  -"],
+    ["lift-empty-quote", "bullet", "- z\n  - a\n  -\n    > q"],
+    ["lift-list-from-2", "mixed", "- z\n  - a\n  - 2. x"],
+    ["lift-stacked", "bullet", "- z\n  - - a\n  - b"],
+    ["lift-stacked-words", "bullet", "- y\n  z\n  - - a"],
+  ] as const) {
+    texts.push({ id: `${kind}/dimensions/reviewer-item37/${name}`, kind, shape: "dimensions-reviewer-item37", text });
+  }
+  texts.push(...emptyFirstMatrix().texts);
+  return texts;
+}
+
+/** Plan item 37's closed-family gate over the generated plans: each combination of the declared
+ *  piece dimensions (`PIECE_*`) and of the empty-first-block ones (`EMPTY_FIRST_*`) is one cell,
+ *  each cell is one text of the set, and each text has a caret Enter, Tab and Shift+Tab case, and
+ *  Tab and Shift+Tab selections where two of its items have places. `coverage` in run.ts and the
+ *  fixtures fail on any error. */
+export function pieceFamilyErrors(plans: readonly TextPlan[]): string[] {
+  const errors: string[] = [];
+  const pieceCells = pieceMatrix().cells;
+  const emptyCells = emptyFirstMatrix().cells;
+  for (const layout of PIECE_LAYOUTS)
+    for (const piece of PIECE_KINDS)
+      for (const padding of PIECE_PADDINGS)
+        for (const fill of PIECE_FILLS)
+          for (const leaf of PIECE_LEAVES) {
+            const found = pieceCells.filter((cell) => cell.layout === layout && cell.piece === piece && cell.padding === padding && cell.fill === fill && cell.leaf === leaf);
+            if (found.length !== 1) errors.push(`piece cell ${layout}/${piece}/${padding}/${fill}/${leaf} has ${found.length} texts`);
+          }
+  for (const layout of EMPTY_FIRST_LAYOUTS)
+    for (const block of EMPTY_FIRST_BLOCKS)
+      if (emptyCells.filter((cell) => cell.layout === layout && cell.block === block).length !== 1)
+        errors.push(`empty-first-block cell ${layout}/${block} is not one cell`);
+  const cells = [...pieceCells, ...emptyCells];
+  const seen = new Set<string>();
+  for (const { textId } of cells) {
+    if (seen.has(textId)) errors.push(`piece-family cell repeated: ${textId}`);
+    seen.add(textId);
+    const found = plans.filter(({ spec }) => spec.id === textId);
+    if (found.length !== 1) {
+      errors.push(`piece-family cell has ${found.length} texts: ${textId}`);
+      continue;
+    }
+    const plan = found[0];
+    const required = ["Enter caret", "Tab caret", "Shift-Tab caret",
+      ...(plan.items.filter((item) => item.places.size > 0).length > 1 ? ["Tab selection", "Shift-Tab selection"] : [])];
+    for (const family of required)
+      if (!plan.cases.some((each) => `${each.key} ${each.scope}` === family))
+        errors.push(`piece-family cell has no ${family}: ${textId}`);
+  }
+  return errors;
+}
+
+/** The reviewer's v10 inputs not already texts of the set. Appended as their own group, so every
+ *  earlier case id stays; equal inputs (the two space-indented inline-code carets) are one text
+ *  with both exact carets. Expectations live in the fixtures, not in this data. */
+export function reviewerV10Texts(): TextSpec[] {
+  return ([
+    ["p-code", "bullet", "-    ab\n\n    code", [6]],
+    ["p-sibling", "bullet", "-  ab\n  - kid", [4]],
+    ["p-lazy-dash", "bullet", "-    ab\n    - kid", [6]],
+    ["p-lazy-quote", "bullet", "-    ab\n    > kid", [6]],
+    ["p-digit", "numbered", "9.   ab\n\n    code", [6]],
+    ["p-quoted", "bullet", "> -    ab\n>\n>     code", [8]],
+    ["p-tab", "bullet", "-\t ab\n\n    code", [4]],
+    ["i-code-blank", "bullet", "- a ```x\n   y``` z", [11, 9]],
+    ["i-code-blank-tab", "bullet", "- a ```x\n  \ty``` z", [11]],
+    ["i-code-blank-quote", "bullet", "> - a ```x\n>    y``` z", [15]],
+    ["z-shift0", "bullet", "- z\n  - a\n  -\tb", []],
+    ["z-shift0-quote", "bullet", "> - z\n>   - a\n>   -\tb", []],
+    ["q-empty-quote-tab", "bullet", "- old\n- move\n  >\t", []],
+  ] as const).map(([id, kind, text, carets]) => ({
+    carets: carets.map((offset) => ({ item: 0, offset })),
+    id: `${kind}/dimensions/reviewer-v10/${id}`,
+    kind,
+    shape: "dimensions-reviewer-v10",
+    text,
+  }));
+}
+
+/** Plan v130's end-of-words Enter inputs, reviewer v12 and v13: four outside-block captures that
+ *  must leave the text unchanged, and the four adjacent move cases. */
+export function reviewerV12Texts(): TextSpec[] {
+  return ([
+    ["v-bullet", "bullet", "-  a\n  - kid"],
+    ["v-ord3", "mixed", "1.  a\n   - kid"],
+    ["v-ord3-sibling", "numbered", "1.  a\n   2. kid"],
+    ["v-ord2-moves", "mixed", "1.  a\n  - kid"],
+    ["v-child-moves", "bullet", "- a\n  - kid"],
+    ["v-no-later", "bullet", "-  a"],
+    ["v-bullet-after-child", "bullet", "-  a\n   - inner\n  - kid"],
+    ["v-inside-child-moves", "bullet", "-  a\n   - inner"],
+  ] as const).map(([id, kind, text]) => ({
+    id: `${kind}/dimensions/reviewer-v12/${id}`,
+    kind,
+    shape: "dimensions-reviewer-v12",
+    text,
+  }));
+}
+
+/** Plan v133 (spec v85): the newline key that leaves its new item's marker line without words at
+ *  the end of a line inside an item's words, reviewer v14's W rows, and three link-close texts
+ *  whose caret ends a link's words with only its closing `](…)` on the next line, plain, after a
+ *  backslash hard break and after a two-space hard break. */
+export function reviewerV14Texts(): TextSpec[] {
+  return ([
+    ["link-close", "-  [a\n  ](https://x.y)\n  - kid"],
+    ["link-close-backslash", "-  [a\\\n  ](https://x.y)\n  - kid"],
+    ["link-close-spaces", "-  [a  \n  ](https://x.y)\n  - kid"],
+    ["w-lazy-sibling", "-  a\n  b\n  - kid"],
+    ["w-lazy-sibling-3", "-  a\n   b\n  - kid"],
+    ["w-lazy-code", "-    a\n    b\n\n    code"],
+    ["w-lazy-moves", "-    a\n    b"],
+    ["w-one-space-child-moves", "- a\n  b\n  - kid"],
+  ] as const).map(([id, text]) => ({ id: `bullet/dimensions/reviewer-v14/${id}`, kind: "bullet" as const, shape: "dimensions-reviewer-v14", text }));
+}
+
+/** Spec v84's R2 rows: a moved empty item's marker gets one space, a tab replaced, also where the
+ *  tab spans one column, with an HTML block or a bullet or numbered child under it, under Tab and
+ *  Shift-Tab, and a moved empty quote line keeps its whitespace's width as spaces. Where GFM reads
+ *  the line under `a` as its words' continuation, the start of that line, which the box reads as
+ *  the empty item's own line start, is no named place, so Tab and Shift-Tab are pressed there as
+ *  exact carets. */
+export function specV84Texts(): TextSpec[] {
+  return ([
+    ["tab-html", "bullet", "- z\n-\t\n  <pre>\n  code\n  </pre>", []],
+    ["equal-column", "bullet", "- a\n  -\t", [4]],
+    ["bullet-child", "bullet", "- a\n  -\t\n    - kid", [4]],
+    ["numbered-child", "mixed", "- a\n  1.\t\n     - kid", [4]],
+    ["empty-quote-line", "bullet", "- old\n- move\n  > p\n  >\t\n  > q", []],
+    ["empty-sibling-kept-place", "bullet", "- z\n  - a\n  -\t", []],
+  ] as const).map(([id, kind, text, carets]) => ({
+    carets: carets.map((offset) => ({ item: 0, keys: ["Tab", "Shift-Tab"] as const, offset })),
+    id: `${kind}/dimensions/spec-v84/${id}`,
+    kind,
+    shape: "dimensions-spec-v84",
+    text,
+  }));
+}
+
+/** Spec v86: reviewer v15's quoted fence whose code line holds a tab after `> `, which Tab moves
+ *  with the fence; the tab is code and stays. */
+export function reviewerV15Texts(): TextSpec[] {
+  return [{
+    id: "bullet/dimensions/reviewer-v15/qf-quoted-fence-tab",
+    kind: "bullet",
+    shape: "dimensions-reviewer-v15",
+    text: "- Parent\n- Item\n  > ```\n  > before\n  > \t\n  > after\n  > ```",
+  }];
+}
+
+/** Spec v86: reviewer v17's empty items whose marker a tab follows; Tab sinks the last one (its
+ *  moved marker gets one space), or sinks the item above and leaves the empty one's bytes. */
+export function reviewerV17Texts(): TextSpec[] {
+  return ([
+    ["m-empty-tab", "bullet", "- z\n-\t"],
+    ["m-empty-tab-numbered", "numbered", "1. z\n2.\t"],
+    ["u-empty-tab-kept", "bullet", "- z\n- a\n-\t"],
+  ] as const).map(([id, kind, text]) => ({ id: `${kind}/dimensions/reviewer-v17/${id}`, kind, shape: "dimensions-reviewer-v17", text }));
 }
 
 /** Every text of the set, each with a stable id. */
@@ -955,7 +1280,13 @@ export function generateTexts(): TextSpec[] {
   ] as const) {
     texts.push({ id, kind: id.split("/")[0] as Kind, shape: id.split("/")[1], text });
   }
-  texts.push(...dimensionMatrix().texts, ...tabAfterNestedMarkerTexts(), ...markerPaddingTexts());
+  texts.push(...dimensionMatrix().texts, ...tabAfterNestedMarkerTexts(), ...markerPaddingTexts(), ...item37Texts(), ...pieceMatrix().texts);
+  const seen = new Set(texts.map(({ text }) => text));
+  for (const spec of [...reviewerV10Texts(), ...reviewerV12Texts(), ...reviewerV14Texts(), ...specV84Texts(), ...reviewerV15Texts(), ...reviewerV17Texts()]) {
+    if (seen.has(spec.text)) continue;
+    seen.add(spec.text);
+    texts.push(spec);
+  }
   return texts;
 }
 
@@ -978,6 +1309,7 @@ export type PlaceName =
   | "word-middle"
   | "line-end"
   | `col-${number}`
+  | `at-${number}`
   | ContPlaceName;
 
 /** Where an item stands in a text, as offsets. */
@@ -1218,6 +1550,14 @@ export function withPlaceholders(text: string, items: readonly ItemPlaces[]): st
   return seed;
 }
 
+/** The places of the items of a box-reading seed (`boxReadingSeed` in named.ts), `places` read from
+ *  it, each item filled on a line that starts at an offset in `filled` holding no words, as the
+ *  editor empties its `PLACEHOLDER` before any key. */
+export function seededPlaces(places: readonly ItemPlaces[], filled: readonly number[]): ItemPlaces[] {
+  return places.map((item) =>
+    filled.includes(item.lineStart) && item.firstLine.trim() === PLACEHOLDER ? { ...item, leaves: [], paragraphSize: 0 } : item);
+}
+
 /** The editor's place for an offset of the text, given where the item's first paragraph's
  *  content starts in the document: the editor has no place in a line's start, an indent, a quote
  *  prefix, a marker or a task box, so each is the start of the paragraph; an offset in the words
@@ -1285,9 +1625,17 @@ export function casesFor(text: TextSpec, items: readonly ItemPlaces[], first: nu
         add({ from: { item, name }, key: "Enter", scope: "mid-line" });
     }
   }
+  for (const { item, offset, keys = ["Enter"] } of text.carets ?? []) {
+    if (keys.includes("Enter") && !cases.some((each) => each.key === "Enter" && offsetOf(items, each.from) === offset))
+      add({ from: { item, name: `at-${offset}` }, key: "Enter", scope: offset === items[item].lineEnd ? "caret" : "mid-line" });
+  }
   for (const key of ["Tab", "Shift-Tab"] as const) {
     for (let item = 0; item < items.length; item++) {
       for (const name of placesOfItem(item)) add({ from: { item, name }, key, scope: "caret" });
+    }
+    for (const { item, offset, keys } of text.carets ?? []) {
+      if (keys?.includes(key) && !cases.some((each) => each.key === key && each.scope === "caret" && offsetOf(items, each.from) === offset))
+        add({ from: { item, name: `at-${offset}` }, key, scope: "caret" });
     }
   }
   for (const key of ["Tab", "Shift-Tab"] as const) {
@@ -1373,8 +1721,15 @@ export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
   const codeBoundary = plans.findIndex(({ spec }) => spec.id === "bullet/code-boundary-lift");
   const dimensions = plans.findIndex(({ spec }) => spec.id.startsWith("bullet/dimensions/"));
   const markerPadding = plans.findIndex(({ spec }) => spec.id === "bullet/dimensions/new-item-marker/tab-indented-code");
-  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding].includes(-1)) throw new Error("the first text of an appended group is missing");
-  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, plans.length];
+  const item37 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/reviewer-item37/"));
+  const v10 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/reviewer-v10/"));
+  const v12 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/reviewer-v12/"));
+  const v14 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/reviewer-v14/"));
+  const v84 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/spec-v84/"));
+  const v15 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/reviewer-v15/"));
+  const v17 = plans.findIndex(({ spec }) => spec.id.includes("/dimensions/reviewer-v17/"));
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, markerPadding, item37, v10, v12, v14, v84, v15, v17, plans.length];
   for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
     for (const casesOf of phases) {
       for (const plan of group) {
@@ -1451,9 +1806,11 @@ export function offsetOf(items: readonly ItemPlaces[], place: Place): number {
       ? item.lineEnd
       : place.name.startsWith("col-")
         ? item.lineStart + Number(place.name.slice(4))
-        : place.name.startsWith("cont-")
-          ? item.contPlaces.get(place.name as ContPlaceName)
-          : item.places.get(place.name);
+        : place.name.startsWith("at-")
+          ? Number(place.name.slice(3))
+          : place.name.startsWith("cont-")
+            ? item.contPlaces.get(place.name as ContPlaceName)
+            : item.places.get(place.name);
   if (offset === undefined) throw new Error(`no place ${place.name} for item ${place.item}`);
   return offset;
 }

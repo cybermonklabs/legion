@@ -17,12 +17,16 @@ import {
   markRuns,
   type MdNode,
   onlyEmptyBoxes,
+  plainWords,
+  proseWords,
   sameBlocks,
   sameItems,
   serializeLeaves,
+  terminalLinkBreakDropped,
 } from "./items.ts";
-import type { NoOpKind } from "./noop.ts";
-import type { TypingPath } from "./typing.ts";
+import { PLACEHOLDER } from "./cases.ts";
+import { type NoOpKind, widthOf } from "./noop.ts";
+import { shapesAt, type TypingPath } from "./typing.ts";
 
 /** One comparison of the two boxes, as a named difference's test reads it. Items' words carry
  *  their marks (`serializeLeaves`), so items that read alike have the same marks. */
@@ -66,6 +70,9 @@ export interface Compared {
         readonly marksBefore: readonly string[];
       }
     | undefined;
+  /** For Enter, at either stage: the index, in `read`'s order, of the textarea's last item whose
+   *  marker starts at or before its caret right after the key, the item the split made. */
+  readonly keyItem?: number;
   /** For Enter, at either stage: the two boxes right after the key, before typing, and the items
    *  of the editor's own document then (`editorDocItems`). */
   readonly atKey:
@@ -97,8 +104,15 @@ export interface Compared {
    *  line up to its caret, quotes and indent taken off. Readings cannot see marker padding on an
    *  empty item, so this byte rule requires one space after the marker and after a new task box. */
   readonly newItemLine?: string;
+  /** Right after Enter inside an item's words (plan v128): whether the new item that holds words
+   *  keeps the split item's content column with spaces (`splitColumnKept`); undefined elsewhere. */
+  readonly splitColumn?: boolean;
   /** Moved source lines whose outer quote padding must be spaces (`movedQuoteLinesAt`). */
   readonly movedQuoteLines?: readonly { readonly line: number; readonly quotes: number }[];
+  /** Lines of the plain move's text where the key moves an empty item's marker to a new place,
+   *  each with the bytes the independent model writes there (`movedEmptyMarkersAt`): the marker and
+   *  one space. From the text the key met and the key, never the box's output. */
+  readonly movedEmptyMarkers?: readonly { readonly line: number; readonly text: string }[];
   /** Reads Markdown as both boxes' items are read here, and their blocks. */
   read(markdown: string): readonly GfmItem[];
   readBlocks(markdown: string): readonly Block[];
@@ -148,7 +162,13 @@ const boxAloneLead = /^([ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+)\[[ x]\][ \t]*$/;
  *  (or of the heading that line underlines) at the same quote depth, only where CommonMark starts
  *  fewer items than the line holds markers (triage G5, the test `markerLinesUnderWords` applies):
  *  a blank line before a marker line CommonMark already reads as items would end an empty one of
- *  them before its children, and marker-like text after code, a fence or HTML is that block's. */
+ *  them before its children, and marker-like text after code, a fence or HTML is that block's.
+ *  The line alone decides (spec v79's difference (2), plan v125): a later block of the chain's
+ *  last item does not exclude it. A marker-only line right under a line the box reads as empty
+ *  items, whose first marker stands at or past the last of those items' content column (one
+ *  column past its marker, CommonMark's for an item that starts empty, not where a tab after the
+ *  marker ends), is that item's child in the box's reading, under no words: no blank goes before
+ *  it, since one would end that empty item (plan v139's numbered child, `  1.<TAB>` / `     - `). */
 export function blankBeforeMarkerOnlyLines(text: string, parse: (text: string) => MdNode): string {
   const lines = text.split("\n");
   const tree = parse(text);
@@ -163,6 +183,8 @@ export function blankBeforeMarkerOnlyLines(text: string, parse: (text: string) =
   visit(tree);
   const out: string[] = [];
   let from = 0;
+  // The line the box last read as empty items, and the content column of the last of them.
+  let empty: { readonly index: number; readonly column: number } | undefined;
   for (const [index, line] of lines.entries()) {
     const before = lines[index - 1];
     const rest = line.slice(quotePrefix(line).length);
@@ -176,8 +198,16 @@ export function blankBeforeMarkerOnlyLines(text: string, parse: (text: string) =
       underProse &&
       quoteDepth(before) === quoteDepth(line) &&
       starts.filter((at) => at >= from && at <= from + line.length).length < markers
-    )
-      out.push(quotePrefix(line).trimEnd());
+    ) {
+      const run = markerRun.exec(rest)?.[1];
+      // A thematic break (`- - -`) or code after a marker is no chain of empty items, so stays spaced.
+      const chain = run !== undefined && emptyItemChain(run, markers, parse);
+      const child = chain && empty?.index === index - 1 && widthOf(line.slice(0, quotePrefix(line).length + rest.search(/\S/))) >= empty.column;
+      if (!child) out.push(quotePrefix(line).trimEnd());
+      empty = chain && run !== undefined
+        ? { column: widthOf(line.slice(0, quotePrefix(line).length + rest.indexOf(run) + run.length)) + 1, index }
+        : undefined;
+    }
     out.push(line);
     from += line.length + 1;
   }
@@ -302,13 +332,76 @@ export function markerLinesUnderWords(
     const source = text.slice(line.from, line.to);
     const run = markerRun.exec(source.slice(quotePrefix(source).length))?.[1] ?? "";
     const started = starts.filter((at) => at >= line.from && at <= line.to).length;
-    return started < line.markers && emptyItemChain(run, line.markers, parse) ? [{ ...line, started }] : [];
+    return started < line.markers && emptyItemChain(run, line.markers, parse)
+      ? [{ ...line, started }]
+      : [];
   });
 }
 
 /** The first of `ownMarkersUnderWords`, undefined where the text holds none. */
 export function ownMarkerUnderWords(text: string, tree: MdNode): OwnMarkerLine | undefined {
   return ownMarkersUnderWords(text, tree)[0];
+}
+
+/** Plan v139 (architect 26d74bf8; the parent's scope): the editor's start text for a text whose
+ *  difference (2) marker line ends in an empty item that, in the box's reading, holds a later
+ *  block, as `- a` / `  -<TAB>` / `    - kid`. A GFM-seeded editor would start from another tree
+ *  (a heading or words of the item above, the later block under that), so the editor starts from
+ *  the box's: that line's last marker filled with one space and `PLACEHOLDER`, which the editor
+ *  empties before any key (`emptyPlaceholders`). One space puts the filled item's content where
+ *  the box's empty item has it, one column past the marker. `offsetIn` maps an offset of `text` to
+ *  the seed; `filled` lists the filled lines' item starts in the seed. Undefined where no marker
+ *  line's empty item holds a later block: those texts keep the text itself as the editor's seed. */
+export function boxReadingSeed(
+  text: string,
+  parse: (text: string) => MdNode
+): { readonly seed: string; readonly offsetIn: (offset: number) => number; readonly filled: readonly number[] } | undefined {
+  // The box's reading: the text with a blank line before each marker-only line under words. Each
+  // line of `text` is found again there, past the blank lines put in.
+  const lines = text.split("\n");
+  const spaced = blankBeforeMarkerOnlyLines(text, parse);
+  const spacedLines = spaced.split("\n");
+  const spacedStart: number[] = [];
+  for (let at = 0, index = 0; index < spacedLines.length; at += spacedLines[index].length + 1, index++) spacedStart.push(at);
+  const lineIn: number[] = [];
+  for (let index = 0, at = 0; index < lines.length && at < spacedLines.length; at++) if (spacedLines[at] === lines[index]) lineIn[index++] = at;
+  const itemStarts: { readonly start: number; readonly children: number }[] = [];
+  const visit = (node: MdNode) => {
+    if (node.type === "listItem" && node.position?.start.offset !== undefined) itemStarts.push({ children: node.children?.length ?? 0, start: node.position.start.offset });
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(parse(spaced));
+  const fills = markerLinesUnderWords(text, parse).flatMap(({ from, to }) => {
+    const line = text.slice(from, to);
+    const run = markerRun.exec(line.slice(quotePrefix(line).length));
+    const at = lineIn[text.slice(0, from).split("\n").length - 1];
+    if (run === null || at === undefined) return [];
+    // The chain's last item in the box's reading, the innermost that starts on that line, holds a
+    // later block where it has any child: an empty item has no paragraph of its own.
+    const last = itemStarts.filter(({ start }) => start >= spacedStart[at] && start <= spacedStart[at] + spacedLines[at].length).at(-1);
+    if (last === undefined || last.children === 0) return [];
+    const markerEnd = from + quotePrefix(line).length + line.slice(quotePrefix(line).length).indexOf(run[1]) + run[1].length;
+    return [{ filledLine: `${text.slice(from, markerEnd)} ${PLACEHOLDER}`, from, markerEnd, to }];
+  });
+  if (fills.length === 0) return undefined;
+  let seed = text;
+  for (const { from, to, filledLine } of [...fills].reverse()) seed = `${seed.slice(0, from)}${filledLine}${seed.slice(to)}`;
+  const filled: number[] = [];
+  let shift = 0;
+  for (const { from, to, filledLine } of fills) {
+    filled.push(from + shift);
+    shift += filledLine.length - (to - from);
+  }
+  const offsetIn = (offset: number) => {
+    let moved = 0;
+    for (const { markerEnd, to, filledLine, from } of fills) {
+      if (offset <= markerEnd) break;
+      if (offset <= to) return markerEnd + moved + 1;
+      moved += filledLine.length - (to - from);
+    }
+    return offset + moved;
+  };
+  return { filled, offsetIn, seed };
 }
 
 /** How many lines of `text` hold `marker` as a list marker: after the line's quotes and indent, the
@@ -377,6 +470,33 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine): boolean {
   // Count that adjacent item as the very same paragraph, not as unrelated new item words.
   const adopted = compared.key !== "Shift-Tab" ? [] : beforeBlocks.filter(([kind, , , depth, , count]) =>
     kind === "paragraph" && holderAt(beforeItems, depth, count) === holderBefore);
+  // Each typed word with its shape's own syntax right around it (the shape's characters that are
+  // no blank, between it and the next word or the shape's end), each written as is, escaped, or
+  // read as syntax and so absent; blanks between them may go too.
+  const shape = compared.typing?.words ?? "Zed";
+  const syntaxClass = (between: string) => {
+    const characters = [...new Set(between.replace(/\s/g, ""))].map((each) => each.replace(/[\\\]^-]/g, "\\$&")).join("");
+    return characters === "" ? "" : `(?:\\\\?[${characters}]| )*`;
+  };
+  const typedSpans = typed.map((word, index) => {
+    const at = shape.indexOf(word);
+    const previous = index === 0 ? 0 : shape.indexOf(typed[index - 1]) + typed[index - 1].length;
+    const next = index + 1 < typed.length ? shape.indexOf(typed[index + 1], at + word.length) : shape.length;
+    return new RegExp(`${syntaxClass(shape.slice(previous, at))}${escapeRegExp(word)}${syntaxClass(shape.slice(at + word.length, next))}`, "g");
+  });
+  const withoutTyped = (text: string) => typedSpans.reduce((rest, span) => rest.replace(span, ""), text);
+  // The marker line's markers as the editor holds them, words of the item above: taken out once,
+  // where they last start a word.
+  const lineSource = beforeKey.slice(line.from, line.to);
+  const markerWords = (markerRun.exec(lineSource.slice(quotePrefix(lineSource).length))?.[1] ?? line.marker)
+    .split(/[ \t]+/).map((marker) => (marker === "*" ? "\\*" : marker));
+  const withoutMarker = (text: string) => {
+    for (const spelled of [markerWords.join(" "), asWord]) {
+      const at = [...text.matchAll(new RegExp(`(?<=^| )${escapeRegExp(spelled)}`, "g"))].at(-1)?.index;
+      if (at !== undefined) return text.slice(0, at) + text.slice(at + spelled.length);
+    }
+    return text;
+  };
   const withRun = (sourceItems: readonly GfmItem[], sourceBlocks: readonly Block[], editor: boolean) => {
     const items = sourceItems.map((item) => item);
     const blocks = sourceBlocks.map((block) => block);
@@ -384,7 +504,7 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine): boolean {
       let next = items.findIndex(([own]) => holderWords.some((word) => own.includes(word))) + 1;
       for (const [, own, , , quotes] of adopted) {
         const item = items[next];
-        if (next === 0 || item === undefined || squash(item[0]) !== squash(own) ||
+        if (next === 0 || item === undefined || proseWords(item[0]) !== proseWords(own) ||
           item[2] !== beforeItems[holderBefore]?.[2]) break;
         items[next] = ["", item[1], item[2], item[3]];
         const at = blocks.findIndex(([, , , , , count]) => count >= next + 1);
@@ -392,21 +512,29 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine): boolean {
         next++;
       }
     }
-    const words = items.map(([own]) => squash(editor ? own.split(asWord).join("") : own));
+    const words = items.map(([own]) => proseWords(editor ? own.split(asWord).join("") : own));
+    const raw = items.map(([own]) => proseWords(own));
     const headings = new Map<number, number>();
     for (const [index, [kind, own, parent, depth, , count]] of blocks.entries()) {
       const holder = holderAt(items, depth, count);
       if (kind.startsWith("heading-") && parent !== null && holder !== -1) {
         headings.set(index, holder);
-        words[holder] = squash(`${words[holder]} ${own}`);
+        words[holder] = proseWords(`${words[holder]} ${own}`);
+        raw[holder] = proseWords(`${raw[holder]} ${own}`);
       }
     }
     let from = words.findIndex(inRun);
     let to = words.findLastIndex(inRun);
     if (from === -1) return undefined;
+    const holderIndex = from;
     while (from > 0 && words[from - 1] === "") from--;
     while (to + 1 < words.length && words[to + 1] === "") to++;
     if (!onlyWords(words.slice(from, to + 1).join(""), runWords)) return undefined;
+    // The run's own words in order, marks and punctuation kept, with only the typed words and
+    // their shape's syntax taken out, and in the editor the marker line's markers; and the
+    // holder's box.
+    const own = withoutTyped(raw.slice(from, to + 1).filter((each) => each !== "").join(" "));
+    const text = proseWords(editor && !headed ? withoutMarker(own) : own);
     // G4: identify a parent by its place, including an empty parent or one holding just a marker
     // word. Its words are checked on the parent itself, not used as its identity.
     const parentOf = (index: number) => index === -1 ? null :
@@ -425,12 +553,12 @@ function ownMarkerReadings(compared: Compared, line: OwnMarkerLine): boolean {
       const before = count <= from ? count : count <= to + 1 ? from + 1 : count - (to - from);
       return [[kind, own, parentOf(holder), blockDepth, quotes, before]];
     });
-    return { blocks: runBlocks, items: runItems, from, depth };
+    return { blocks: runBlocks, checked: items[holderIndex][3], items: runItems, from, depth, text };
   };
   const boxText = blankBeforeMarkerOnlyLines(textareaText, parse);
   const box = withRun(read(boxText), readBlocks(boxText), false);
   const editor = withRun(editorItems, editorBlocks, true);
-  if (box === undefined || editor === undefined) return false;
+  if (box === undefined || editor === undefined || box.text !== editor.text || box.checked !== editor.checked) return false;
   // G8, spec v72: only a caret key on the marker line may move the editor's holder by one
   // level while the box moves its empty item. Outside that source line the key's text is fixed.
   const keyLines = afterKey?.split("\n");
@@ -532,9 +660,10 @@ export const NAMED: readonly NamedDifference[] = [
       "while an empty item directly under an item's words stays empty, the editor writes a blank line before it and drops it once words are typed, where the box leaves no blank line; and a line of one or more list markers directly under an item's words is the empty items Tab writes there in the box and words of the item above (or, for `-`, a heading underline) in Markdown and the editor, so a key on that line, on the item above or on a later item of the list in which the box reads the empty item (spec v72), and words typed on either line, act on the two readings, every word kept in both",
     comparesBlocks: true,
     test: (compared) => {
-      const { key, afterTyping, beforeKey, textareaText, textareaItems, editorItems, editorBlocks, parse, read, readBlocks } = compared;
-      // Tab putting an empty item directly under words: a blank line before each marker-only line.
-      if (key === "Tab" && !afterTyping && !sameItems(textareaItems, editorItems)) {
+      const { beforeKey, textareaText, textareaItems, editorItems, editorBlocks, parse, read, readBlocks } = compared;
+      // An empty item directly under words, whichever key or typing left it there (plan v139,
+      // architect 26d74bf8): a blank line before each marker-only line.
+      if (!sameItems(textareaItems, editorItems)) {
         const spaced = blankBeforeMarkerOnlyLines(textareaText, parse);
         if (spaced !== textareaText && sameItems(read(spaced), editorItems) && sameBlocks(readBlocks(spaced), editorBlocks))
           return true;
@@ -551,7 +680,7 @@ export const NAMED: readonly NamedDifference[] = [
     reason:
       "Markdown cannot write an empty first paragraph before a second paragraph, so typed words join the later paragraph; and a task item whose first paragraph is empty before a later paragraph of it keeps the box the person wrote, which Markdown reads as words until words follow it, where the editor's stored Markdown drops the box and the blank line and writes that paragraph as the item's first",
     comparesBlocks: true,
-    test: ({ key, textareaText, textareaItems, typedAt, editorItems, editorBlocks, docItems, parse, read, readBlocks }) => {
+    test: ({ key, textareaText, textareaItems, typedAt, typing, editorItems, editorBlocks, docItems, parse, read, readBlocks }) => {
       // A task item whose first paragraph is empty before a later paragraph of it: the box the
       // person wrote and the blank line it keeps, which the editor's writer drops (`keptBoxesEdit`).
       const stored = keptBoxesEdit(textareaText, parse(textareaText));
@@ -572,8 +701,12 @@ export const NAMED: readonly NamedDifference[] = [
       const lineStart = textareaText.lastIndexOf("\n", typedAt - 1) + 1;
       const prefix = textareaText.slice(lineStart, typedAt);
       if (!markerRightBeforeWords.test(prefix)) return false;
+      // The item's first paragraph was empty: from the typed words on, its line holds only the
+      // typed words' first line.
       const nextStart = textareaText.indexOf("\n", typedAt) + 1;
       if (nextStart === 0) return false;
+      const shape = typing?.words ?? "Zed";
+      if (textareaText.slice(typedAt, nextStart - 1).trimEnd() !== shape.slice(shape.indexOf("Zed")).split("\n")[0].trimEnd()) return false;
       const nextEnd = textareaText.indexOf("\n", nextStart);
       const next = textareaText.slice(nextStart, nextEnd === -1 ? undefined : nextEnd);
       const nextWords = next.slice(quotePrefix(next).length);
@@ -672,8 +805,7 @@ export const NAMED: readonly NamedDifference[] = [
       compared.afterTyping &&
       compared.personCaret?.kept === true &&
       compared.personCaret.where === "edge" &&
-      JSON.stringify(plainItems(compared, compared.textareaText)) ===
-        JSON.stringify(plainItems(compared, compared.editorMarkdown)),
+      typedAtEdgeAlike(compared),
   },
   {
     number: 8,
@@ -708,7 +840,8 @@ export const NAMED: readonly NamedDifference[] = [
       // Or words typed in an empty item over a block at its content column that GFM read outside
       // the list before them: that block at the list's margin, every typed word in both boxes.
       const outside = indentReadOutside(compared);
-      return outside !== undefined && inBothBoxes(compared, typedWords(compared)) && readsAsEditor(outside);
+      if (outside !== undefined && inBothBoxes(compared, typedWords(compared)) && readsAsEditor(outside)) return true;
+      return typedIndentBlock(compared);
     },
   },
 ];
@@ -721,7 +854,7 @@ export const NAMED: readonly NamedDifference[] = [
  *  syntax the person typed, which the typed words make mean a later block of the item. Undefined
  *  where the words did not go in at the caret alone (`typedInAtCaret`), or the text before them is
  *  not that shape. */
-function indentReadOutside(compared: Compared): string | undefined {
+function indentReadOutside(compared: Pick<Compared, "beforeTyping" | "parse" | "textareaText">): string | undefined {
   const typed = typedInAtCaret(compared);
   if (typed === undefined) return undefined;
   const { text, caret, added } = typed;
@@ -759,11 +892,65 @@ function indentReadOutside(compared: Compared): string | undefined {
   return outside.slice(0, caret) + compared.textareaText.slice(caret, caret + added) + outside.slice(caret);
 }
 
+/** Plan v139 (architect 1d278d20): words typed in an empty item that a blank line and then a block
+ *  past the item's content column follow, the block's lines as the text the key met holds them, so
+ *  their indent is the person's, where GFM read that block outside the list before the words were
+ *  typed and every block outside the list read as in the text the key met. In the box the typed
+ *  words make that indent mean a later block of the item, a paragraph where it reaches less than
+ *  indented code's four columns past the content column, while the editor keeps the block as GFM
+ *  read it before typing. Only that block's owner, and its kind where it becomes a paragraph, may
+ *  differ: its words, the code's included, every item and every other block are exact. */
+function typedIndentBlock(compared: Compared): boolean {
+  const typed = typedInAtCaret(compared);
+  if (typed === undefined) return false;
+  const { text, caret } = typed;
+  const lines = text.split("\n");
+  const index = text.slice(0, caret).split("\n").length - 1;
+  const rest = (at: number) => lines[at].slice(quotePrefix(lines[at]).length);
+  if (!markerOnly.test(rest(index)) || lines[index + 2] === undefined || rest(index + 1).trim() !== "") return false;
+  const column = (/^[ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)*(?:[-+*]|\d{1,9}[.)])/.exec(rest(index))?.[0].length ?? 0) + 1;
+  const indent = /^ */.exec(rest(index + 2))?.[0].length ?? 0;
+  if (indent <= column || rest(index + 2).trim() === "") return false;
+  const blockStart = lines.slice(0, index + 2).reduce((sum, line) => sum + line.length + 1, 0) + quotePrefix(lines[index + 2]).length;
+  let blockEnd: number | undefined;
+  const visit = (node: MdNode, item: boolean) => {
+    const start = node.position?.start.offset ?? -1;
+    const end = node.position?.end?.offset ?? -1;
+    if (end <= blockStart || start > blockStart + indent) return;
+    if (!item && node.type !== "root" && start >= blockStart) blockEnd ??= end;
+    for (const child of node.children ?? []) visit(child, item || node.type === "listItem");
+  };
+  visit(compared.parse(text), false);
+  if (blockEnd === undefined) return false;
+  // The key wrote none of the block's lines: they stand in the text the key met as they are.
+  const blockLines = lines.slice(index + 2, text.slice(0, blockEnd).split("\n").length);
+  const keyLines = compared.beforeKey.split("\n");
+  if (!keyLines.some((_, at) => blockLines.every((line, offset) => keyLines[at + offset] === line))) return false;
+  // The key's own text kept every block outside the list as it was.
+  const outsideBlocks = (blocks: readonly Block[]) =>
+    JSON.stringify(blocks.filter(([, , parent]) => parent === null).map(([kind, words, , depth, quotes]) => [kind, proseWords(words), depth, quotes]));
+  const before = compared.readBlocks(text);
+  if (outsideBlocks(before) !== outsideBlocks(compared.readBlocks(compared.beforeKey))) return false;
+  // After typing, exactly one block reads otherwise than before: that block, now a later block of
+  // the item that holds the typed words, with the same words and quotes, and the same kind or a
+  // paragraph. The editor holds every block as GFM read it before typing, and every item alike.
+  const after = compared.textareaBlocks;
+  if (after.length !== before.length) return false;
+  const changed = after.flatMap((block, at) => (JSON.stringify(block) === JSON.stringify(before[at]) ? [] : [at]));
+  if (changed.length !== 1) return false;
+  const [kind, words, parent, , quotes] = after[changed[0]];
+  const [kindBefore, wordsBefore, parentBefore, , quotesBefore] = before[changed[0]];
+  const typedIn = typedWords(compared);
+  return parentBefore === null && parent !== null && typedIn.length > 0 && typedIn.every((word) => parent.includes(word)) &&
+    proseWords(words) === proseWords(wordsBefore) && quotes === quotesBefore && (kind === kindBefore || kind === "paragraph") &&
+    sameBlocks(compared.editorBlocks, before) && sameItems(compared.textareaItems, compared.editorItems);
+}
+
 /** The text right before typing, its caret, and how many characters typing added, where the typed
  *  words went in at that caret alone: the textarea's text is that text with words put in at the
  *  caret, all before and after it unchanged. Undefined otherwise. */
 function typedInAtCaret(
-  compared: Compared
+  compared: Pick<Compared, "beforeTyping" | "textareaText">
 ): { readonly text: string; readonly caret: number; readonly added: number } | undefined {
   const { beforeTyping, textareaText } = compared;
   if (beforeTyping === undefined) return undefined;
@@ -815,17 +1002,25 @@ function siblingsAt(tree: MdNode, at: number): readonly MdNode[] | undefined {
 
 /** For difference (4)'s tab spelling, the textarea's text with the first padding tab of the empty
  *  item typed in as the editor's one space, and nothing else changed. Only where the key
- *  left the caret after that item's first padding tab (`tabPaddedEmpty`), typing alone put
- *  `Zed` in at that caret, the tab's column is past the empty item's content column, and an item
- *  under the empty item right before typing is its sibling after it. An Enter case's two boxes
- *  right after the key (`atKey`) must read alike. Undefined otherwise. */
+ *  left the caret after that item's first padding tab (`tabPaddedEmpty`), the key moved no line of
+ *  that spelling (spec v84 and v86: R2 writes a moved one with one space), typing alone put `Zed` in at
+ *  that caret, the tab's column is past the empty item's content column, and an item under the
+ *  empty item right before typing is its sibling after it. An Enter case's two boxes right after
+ *  the key (`atKey`) must read alike. Undefined otherwise. */
 function tabPaddingEdit(compared: Compared): string | undefined {
-  const { typedAt, textareaText, atKey, parse, read, readBlocks } = compared;
+  const { typedAt, textareaText, atKey, beforeKey, movedEmptyMarkers, parse, read, readBlocks } = compared;
   const before = typedInAtCaret(compared);
   if (before === undefined || typedAt !== before.caret || !textareaText.startsWith("Zed", typedAt)) return undefined;
   const { text, caret, added } = before;
   const padded = tabPaddedEmpty(text, caret);
   if (padded === undefined || padded.typedColumn === padded.emptyColumn) return undefined;
+  // A line the key moved: one the model's plain move writes with an empty marker and one space
+  // (`movedEmptyMarkers`, spec v86), or one the text before the key does not hold as often.
+  const lineEnd = text.indexOf("\n", caret);
+  const line = text.slice(text.lastIndexOf("\n", caret - 1) + 1, lineEnd === -1 ? undefined : lineEnd);
+  const lineAt = text.slice(0, caret).split("\n").length - 1;
+  const count = (source: string) => source.split("\n").filter((each) => each === line).length;
+  if (movedEmptyMarkers?.some((moved) => moved.line === lineAt) || count(text) > count(beforeKey)) return undefined;
   if (
     atKey !== undefined &&
     (atKey.textareaText !== text ||
@@ -994,6 +1189,9 @@ export const HELD_NO_OP = "held-no-op";
  *  classes. */
 export const CLASSES = ["same", ...NAMED.map((named) => named.id), EDITOR_DEFECT, HELD_NO_OP, ...FAILING];
 
+/** A comparison as `classify` reads it: the editor's side comes apart, from its document. */
+type ClassifiedComparison = Omit<Compared, "editorItems" | "editorMarkdown" | "editorBlocks">;
+
 /** A comparison's class. Right after a key where R2's or R7's condition for a key that changes
  *  nothing holds (`Compared.noOp`), `held-no-op` where the box took the key and kept its text and
  *  its caret or selection, else `no-op-changed`, the editor's result not compared. Else
@@ -1006,7 +1204,7 @@ export const CLASSES = ["same", ...NAMED.map((named) => named.id), EDITOR_DEFECT
  *  (`comparesBlocks`); else `editor-defect` where the stored Markdown loses what the textarea
  *  keeps (`EDITOR_DEFECT`); else `differs`. */
 export function classify(
-  compared: Omit<Compared, "editorItems" | "editorMarkdown" | "editorBlocks">,
+  compared: ClassifiedComparison,
   editor: {
     readonly items: readonly GfmItem[] | null;
     readonly blocks: readonly Block[] | null;
@@ -1044,38 +1242,68 @@ export function classify(
   }
   if (!compared.afterTyping && compared.newItemLine !== undefined && !/^(?:[-+*]|\d{1,9}[.)]) (?:\[ \] )?$/.test(compared.newItemLine))
     return "differs";
+  if (!compared.afterTyping && compared.splitColumn === false) return "differs";
   if (!compared.afterTyping && compared.movedQuoteLines !== undefined) {
     const lines = compared.textareaText.split("\n");
     if (compared.movedQuoteLines.some(({ line, quotes }) =>
       />\t/.test(new RegExp(`^(?:[ \\t]*>[ \\t]?){${quotes}}`).exec(lines[line] ?? "")?.[0] ?? "")))
       return "differs";
   }
+  // Spec v86 R2: on a line the key moves to a new place, an empty item's marker gets one space
+  // after it, a tab replaced too, as the model's plain move writes it (`movedEmptyMarkersAt`).
+  // GFM reads `-<TAB>` and `- ` alike, so the readings alone cannot see the tab.
+  if (!compared.afterTyping && compared.movedEmptyMarkers !== undefined) {
+    const lines = compared.textareaText.split("\n");
+    if (compared.movedEmptyMarkers.some(({ line, text }) => lines[line] !== undefined && lines[line] !== text && lines[line].trimEnd() === text.trimEnd()))
+      return "differs";
+  }
+  // The writer cannot write an empty task's box, so the stored Markdown hides a box the textarea
+  // lost or changed: where the two read alike, each empty task of the editor's document must hold
+  // the same box in the textarea.
+  if (alike && document.items.length === compared.textareaItems.length &&
+    document.items.some(([words, , , checked], index) => words.trim() === "" && checked !== null && compared.textareaItems[index][3] !== checked))
+    return "differs";
+  // Plan v137: the stored Markdown drops a hard break that ends a link's words, which the editor's
+  // document holds unmarked after the link and the textarea keeps; the readings' trimmed blanks
+  // hide that break, so the loss is counted apart as the writer's, never as the same.
+  if (alike && sameItems(compared.textareaItems, document.items) && sameBlocks(compared.textareaBlocks, document.blocks) &&
+    terminalLinkBreakDropped(document, { blocks, items }))
+    return EDITOR_DEFECT;
   if (alike) return "same";
   const full: Compared = { ...compared, editorBlocks: blocks, editorItems: items, editorMarkdown: markdown };
-  // The carried empty-task writer ejection is an editor defect, never difference (3).
+  // A carried HTML writer loss (the empty-task ejection, or an item's words written with their
+  // opening blank lines, plan v129) is an editor defect, never difference (3).
   const named = NAMED.find((difference) =>
     (difference.comparesBlocks === true || blocksAlike) &&
-    !(difference.number === 3 && (compared.htmlReading?.carried ?? 0) > 0) &&
+    !(difference.number === 3 && (compared.htmlReading?.carried ?? 0) + (compared.htmlReading?.leadingBreaks ?? 0) > 0) &&
     difference.test(full));
   if (named !== undefined) return named.id;
-  // The textarea reads as the editor's document, so only the stored Markdown reads otherwise.
+  // The textarea reads as the editor's document, so only the stored Markdown reads otherwise; or
+  // it reads so under difference (3)'s key-stage state, and the writer wrote that item's marker
+  // alone before its later paragraph (`blankParagraphCarried`).
   const documentKept =
-    sameItems(compared.textareaItems, document.items) && sameBlocks(compared.textareaBlocks, document.blocks);
+    (sameItems(compared.textareaItems, document.items) && sameBlocks(compared.textareaBlocks, document.blocks)) ||
+    blankParagraphCarried(compared, document, markdown);
   // At a split at a blank inside marked words the textarea keeps the blank outside the marks
   // where the editor's document holds it inside (difference (5)). Where the textarea then reads
-  // as that document by difference (5)'s own trimmed comparison, and the stored Markdown reads
-  // otherwise than the document, the writer lost the mark (it wrote delimiters beside Unicode
-  // whitespace, which GFM reads as text).
+  // as that document by difference (5)'s own trimmed comparison, with that trim only on the item
+  // the split made (`keyItem`, or the item before it for the blank that closes the split item's
+  // words), and the stored Markdown reads otherwise than the document, the writer lost the mark
+  // (it wrote delimiters beside Unicode whitespace, which GFM reads as text).
   const caret = compared.keyCaret;
   const marked = (kinds: readonly string[]) => kinds.some((kind) => SPLIT_MARKS.includes(kind));
   const trims = caret === undefined
     ? { closing: false, opening: false }
     : { closing: caret.blankBefore && marked(caret.marksBefore), opening: caret.blank && marked(caret.marks) };
+  const keyItem = compared.keyItem;
+  const located = keyItem === undefined
+    ? new Set<number>()
+    : new Set([...(trims.opening ? [keyItem] : []), ...(trims.closing ? [keyItem - 1] : [])]);
   const markLost =
     compared.key === "Enter" &&
-    (trims.opening || trims.closing) &&
+    located.size > 0 &&
     !sameItems(items, document.items) &&
-    splitAtKey(compared.textareaItems, document.items, trims) &&
+    splitAtKey(compared.textareaItems, document.items, trims, located) &&
     sameBlocks(compared.textareaBlocks, document.blocks);
   const textareaHolds =
     compared.textareaItems.some(([words]) => words.includes("Zed")) ||
@@ -1084,30 +1312,126 @@ export function classify(
     compared.typing !== undefined &&
     textareaHolds &&
     !markdown.includes("Zed") &&
-    typedWordsRemovedReadAsBefore(compared, compared.typing.words);
+    onlyTypedWordsLost(compared, compared.typing.words, document, markdown, textareaTaken, editorTaken);
   return documentKept || markLost || wordsLost ? EDITOR_DEFECT : "differs";
 }
 
-/** Whether the textarea's items and blocks, with the typed words taken out of their words and
- *  parents, read as the text right before typing. A lost typed word alone is not enough to make
- *  another lost item or changed structure the editor's defect. */
-function typedWordsRemovedReadAsBefore(compared: Compared, words: string): boolean {
-  if (compared.beforeTyping === undefined) return false;
-  const remove = (value: string) => value.includes(words) ? value.replace(words, "") : value.replace("Zed", "");
-  const items = compared.textareaItems.map(([own, parent, depth, checked]) => [
-    remove(own),
-    parent === null ? null : remove(parent),
-    depth,
-    checked,
-  ] as const);
-  const blocks = compared.textareaBlocks.map(([kind, own, parent, ...rest]) => [
-    kind,
-    remove(own),
-    parent === null ? null : remove(parent),
-    ...rest,
-  ] as const);
-  return sameItems(items, compared.read(compared.beforeTyping.text)) &&
-    sameBlocks(blocks, compared.readBlocks(compared.beforeTyping.text));
+/** Difference (3)'s key-stage state: the newline key made an item whose first paragraph is empty
+ *  before a later paragraph; Markdown can hold that paragraph only as the item's first words.
+ *  Fold exactly that paragraph into the new item, with its words byte for byte and at the item's
+ *  own quote depth, and require every other item, owner, depth, task state, word, mark and block
+ *  to read as the editor's document. The stored Markdown's marker-alone-before-a-block spelling is
+ *  the writer path that loses the paragraph's owner and may swallow later items; that loss is an
+ *  editor defect, not difference (3)'s permission to change any other part of the document. */
+export function blankParagraphCarried(
+  compared: Pick<Compared, "afterTyping" | "key" | "keyItem" | "parse" | "textareaItems" | "textareaBlocks" | "textareaText">,
+  document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
+  markdown: string
+): boolean {
+  const index = compared.keyItem;
+  if (compared.afterTyping || compared.key !== "Enter" || index === undefined) return false;
+  const box = compared.textareaItems[index];
+  const own = document.items[index];
+  if (box === undefined || own === undefined || box[0] === "" || own[0] !== "" || box[3] !== null) return false;
+  const [, parent, depth, checked] = own;
+  // The quotes around the box's item, which its first paragraph takes; the folded paragraph must
+  // stand at the same depth of quotes.
+  let quotes: number | undefined;
+  let seen = 0;
+  const quoteDepth = (node: MdNode, depthOfQuotes: number) => {
+    for (const child of node.children ?? []) {
+      if (quotes !== undefined) return;
+      if (child.type === "listItem" && seen++ === index) quotes = depthOfQuotes;
+      quoteDepth(child, depthOfQuotes + Number(child.type === "blockquote"));
+    }
+  };
+  quoteDepth(compared.parse(compared.textareaText), 0);
+  const block = document.blocks.findIndex(([, , holder, blockDepth, , before]) => holder === "" && blockDepth === depth && before === index + 1);
+  const paragraph = document.blocks[block];
+  if (paragraph?.[0] !== "paragraph" || paragraph[1] !== box[0] || paragraph[4] !== quotes) return false;
+  const next = document.items.findIndex(([, , later], at) => at > index && later <= depth);
+  const end = next === -1 ? document.items.length : next;
+  const items = document.items.map((item, at): GfmItem => {
+    if (at === index) return [paragraph[1], parent, depth, checked];
+    return at > index && at < end && item[1] === "" && item[2] === depth + 1 ? [item[0], paragraph[1], item[2], item[3]] : item;
+  });
+  const blocks = document.blocks.flatMap((each, at): Block[] => {
+    if (at === block) return [];
+    const [kind, words, holder, blockDepth, quotes, before] = each;
+    return [[kind, words, holder === "" && blockDepth === depth && before > index && before <= end ? paragraph[1] : holder, blockDepth, quotes, before]];
+  });
+  if (!sameItems(compared.textareaItems, items) || !sameBlocks(compared.textareaBlocks, blocks)) return false;
+  const storedItems: MdNode[] = [];
+  const visit = (node: MdNode) => {
+    if (node.type === "listItem") storedItems.push(node);
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(compared.parse(markdown));
+  const at = storedItems[index]?.position?.start.offset;
+  if (at === undefined) return false;
+  const line = markdown.indexOf("\n", at);
+  return line !== -1 && /^(?:[-+*]|\d{1,9}[.)])[ \t]*$/.test(markdown.slice(at, line)) &&
+    /^[ \t]*\n/.test(markdown.slice(line + 1));
+}
+
+/** Whether the editor lost only the typed words. The textarea must have gained just them, put in
+ *  whole at the typed `Zed` (its text without them is the text right before typing, or, at a
+ *  caret where the textarea's typing rule writes words at a line of two markers (`shapesAt`), a
+ *  text that may be spelled otherwise); its items and blocks with them taken out of the one item
+ *  or block that holds them, and of the parent words that name it, must be a reading of the text
+ *  right before typing (GFM's, or difference (2)'s with its blank lines before marker-only lines,
+ *  since typed words can turn such a line into an item), so typing changed no other structure in
+ *  the box. The one other change typing may make is difference (9)'s: words typed in an empty
+ *  item make the block at its content column after a blank line a later block of it, so the box's
+ *  text with that block at the list's margin (`indentReadOutside`), the words taken out, must read
+ *  as that text instead. And that text against the editor's own document must class as the
+ *  comparison classes it: same, a named difference or the writer's defect. Another lost item,
+ *  word or mark, or a changed structure, is no editor defect. */
+function onlyTypedWordsLost(
+  compared: ClassifiedComparison,
+  words: string,
+  document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
+  markdown: string,
+  textareaTaken: boolean,
+  editorTaken: boolean
+): boolean {
+  const { beforeTyping, typedAt, textareaText, textareaItems, textareaBlocks } = compared;
+  const at = typedAt === undefined ? -1 : typedAt - words.indexOf("Zed");
+  if (beforeTyping === undefined || words.indexOf("Zed") === -1 || at < 0 || textareaText.slice(at, at + words.length) !== words) return false;
+  const rest = textareaText.slice(0, at) + textareaText.slice(at + words.length);
+  if (rest !== beforeTyping.text && shapesAt(beforeTyping.text, beforeTyping.caret, compared.parse).length === 1) return false;
+  const before = beforeTyping.text;
+  const holders = [...textareaItems.map(([own]) => own), ...textareaBlocks.map(([, own]) => own)];
+  const span = [words, "Zed"].find((each) => holders.filter((own) => own.includes(each)).length === 1);
+  if (span === undefined) return false;
+  const remove = (value: string) => value.replace(span, "");
+  const typedOut = (items: readonly GfmItem[], blocks: readonly Block[]) => ({
+    blocks: blocks.map(([kind, own, parent, ...place]): Block => [kind, remove(own), parent === null ? null : remove(parent), ...place]),
+    items: items.map(([own, parent, depth, checked]): GfmItem => [remove(own), parent === null ? null : remove(parent), depth, checked]),
+  });
+  const readsAs = ({ items, blocks }: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] }, text: string) =>
+    sameItems(items, compared.read(text)) && sameBlocks(blocks, compared.readBlocks(text));
+  const box = typedOut(textareaItems, textareaBlocks);
+  const outside = indentReadOutside(compared);
+  const nine = outside !== undefined && readsAs(typedOut(compared.read(outside), compared.readBlocks(outside)), before);
+  if (!readsAs(box, before) && !readsAs(box, blankBeforeMarkerOnlyLines(before, compared.parse)) && !nine) return false;
+  const rested = classify(
+    {
+      ...compared,
+      afterTyping: false,
+      beforeTyping: undefined,
+      personCaret: undefined,
+      textareaBlocks: compared.readBlocks(before),
+      textareaItems: compared.read(before),
+      textareaText: before,
+      typedAt: undefined,
+      typing: undefined,
+    },
+    { blocks: document.blocks, document, items: document.items, markdown },
+    textareaTaken,
+    editorTaken
+  );
+  return rested === "same" || rested === EDITOR_DEFECT || NAMED.some((named) => named.id === rested);
 }
 
 /** Paths whose textarea texts disagree where the editor results read alike. Editor agreement
@@ -1141,25 +1465,59 @@ export function pathsDiffering(
   return differing;
 }
 
-/** The items of `markdown` without their marks: each item's own plain words (its leaves'
- *  characters, white space runs squashed; "" for an item `read` reads as empty, such as a
- *  box-only line's), its parent's, its depth and its box. */
-function plainItems(compared: Compared, markdown: string) {
+/** The items of `markdown` without their marks: each item's own plain words (by `words`, by
+ *  default `plainWords`, its inline code byte for byte; "" for an item `read` reads as empty, such
+ *  as a box-only line's), its parent's, its depth and its box. */
+function plainItems(compared: Compared, markdown: string, words: (leaves: readonly Leaf[]) => string = plainWords): GfmItem[] {
   const items = compared.read(markdown);
   const pieces = compared.leaves(markdown);
-  const words = items.map(([own], index) =>
-    own === "" ? "" : squash((pieces[index] ?? []).map((leaf) => leaf.value).join(""))
-  );
+  const own = items.map(([text], index) => (text === "" ? "" : words(pieces[index] ?? [])));
   return items.map(([, , depth, checked], index) => {
     let parent: string | null = null;
     for (let before = index - 1; before >= 0; before--) {
       if (items[before][2] === depth - 1) {
-        parent = words[before];
+        parent = own[before];
         break;
       }
     }
-    return [words[index], depth > 1 ? parent : null, depth, checked];
+    return [own[index], depth > 1 ? parent : null, depth, checked];
   });
+}
+
+/** Difference (7)'s reading of words typed at a mark's edge the caret kept. With every mark off,
+ *  both boxes' items are alike, so the typed words stand at the same place among the same words.
+ *  With inline code byte for byte, each item is alike too, or alike once the typed words are taken
+ *  out of it and of its parent's words: at a code span's edge they may stand inside the code in
+ *  one box and before it in the other, and no other byte of any code may differ. Only the typed
+ *  words' own marks may differ: every other character of every item keeps its marks in both. */
+function typedAtEdgeAlike(compared: Compared): boolean {
+  const unmarked = (leaves: readonly Leaf[]) => proseWords(serializeLeaves(leaves.map((leaf) => ({ ...leaf, marks: [] }))));
+  const { textareaText, editorMarkdown } = compared;
+  if (JSON.stringify(plainItems(compared, textareaText, unmarked)) !== JSON.stringify(plainItems(compared, editorMarkdown, unmarked))) return false;
+  const box = plainItems(compared, textareaText);
+  const editor = plainItems(compared, editorMarkdown);
+  const typed = typedWords(compared);
+  const untyped = ([words, parent, ...rest]: (typeof box)[number]) =>
+    JSON.stringify([withoutWords(words, typed), parent === null ? null : withoutWords(parent, typed), ...rest]);
+  if (box.length !== editor.length ||
+    !box.every((item, index) => JSON.stringify(item) === JSON.stringify(editor[index]) || untyped(item) === untyped(editor[index])))
+    return false;
+  const boxLeaves = compared.leaves(textareaText);
+  const editorLeaves = compared.leaves(editorMarkdown);
+  return boxLeaves.length === editorLeaves.length && boxLeaves.every((pieces, index) => {
+    const one = characters(pieces);
+    const other = characters(editorLeaves[index] ?? []);
+    if (one.length !== other.length || one.some(({ each }, at) => each !== other[at].each)) return false;
+    const own = new Set(typed.flatMap((word) => positionsOf(one.map(({ each }) => each), word)));
+    return one.every(({ marks }, at) => own.has(at) || JSON.stringify(marks) === JSON.stringify(other[at].marks));
+  });
+}
+
+/** The positions of `characters`' entries that spell `word` where it first stands among them. */
+function positionsOf(list: readonly string[], word: string): number[] {
+  const letters = [...word];
+  const at = list.findIndex((_, start) => letters.every((letter, offset) => list[start + offset] === letter));
+  return at === -1 ? [] : letters.map((_, offset) => at + offset);
 }
 
 /** The marks whose words a split at a blank keeps on both sides: strong, emphasis,
@@ -1169,11 +1527,10 @@ const SPLIT_MARKS = ["strong", "emphasis", "delete", "link", "linkReference"];
 const markOfKind = (kind: string, mark: string) =>
   kind === "link" || kind === "linkReference" ? mark.startsWith("link:") : mark === kind;
 
-const squash = (words: string) => words.replace(/\s+/g, " ").trim();
 /** Words without the blanks that open them inside the marks they start with. */
-const trimOpening = (words: string) => squash(words).replace(/^((?:\*\*|\*|~~|\[)+)\s+/, "$1");
+const trimOpening = (words: string) => proseWords(words).replace(/^((?:\*\*|\*|~~|\[)+)\s+/, "$1");
 /** Words without the blanks that close them inside the marks they end with. */
-const trimClosing = (words: string) => squash(words).replace(/\s+((?:\*\*|\*|~~|\]\([^)]*\))+)$/, "$1");
+const trimClosing = (words: string) => proseWords(words).replace(/\s+((?:\*\*|\*|~~|\]\([^)]*\))+)$/, "$1");
 
 /** Which blanks inside a mark a split may leave on one side and not the other: the blank that
  *  opens the new item's marked words (`opening`), or the one that closes the split item's
@@ -1184,25 +1541,26 @@ interface Trims {
 }
 /** Words with the blanks `trims` lets go trimmed off. */
 const trimmed = (trims: Trims, words: string) => {
-  const opened = trims.opening ? trimOpening(words) : squash(words);
+  const opened = trims.opening ? trimOpening(words) : proseWords(words);
   return trims.closing ? trimClosing(opened) : opened;
 };
 
 /** Whether the boxes right after the key differ, if at all, only as the split leaves them: one
  *  item's words open (`trims.opening`) or close (`trims.closing`) with the blank inside the mark
  *  in the editor and without it in the box, the same words with the same marks once that blank
- *  is trimmed, and the items under it name it so; every other item the same. */
-function splitAtKey(textarea: readonly GfmItem[], editor: readonly GfmItem[], trims: Trims): boolean {
+ *  is trimmed, and the items under it name it so; every other item the same. Where `at` is given,
+ *  that one item must be among those indices. */
+function splitAtKey(textarea: readonly GfmItem[], editor: readonly GfmItem[], trims: Trims, at?: ReadonlySet<number>): boolean {
   if (textarea.length !== editor.length) return false;
   let split = 0;
   for (const [index, [words, parent, depth, checked]] of textarea.entries()) {
     const [editorWords, editorParent, editorDepth, editorChecked] = editor[index];
     if (depth !== editorDepth || checked !== editorChecked) return false;
-    if (squash(words) !== squash(editorWords)) {
-      const opensInside = trims.opening && /^(?:\*\*|\*|~~|\[)+\s/.test(squash(editorWords));
-      const closesInside = trims.closing && /\s(?:\*\*|\*|~~|\]\([^)]*\))+$/.test(squash(editorWords));
-      const alike = trimmed(trims, words) === trimmed(trims, editorWords) && trimmed(trims, words) === squash(words);
-      if (!(opensInside || closesInside) || !alike) return false;
+    if (proseWords(words) !== proseWords(editorWords)) {
+      const opensInside = trims.opening && /^(?:\*\*|\*|~~|\[)+\s/.test(proseWords(editorWords));
+      const closesInside = trims.closing && /\s(?:\*\*|\*|~~|\]\([^)]*\))+$/.test(proseWords(editorWords));
+      const alike = trimmed(trims, words) === trimmed(trims, editorWords) && trimmed(trims, words) === proseWords(words);
+      if (!(opensInside || closesInside) || !alike || (at !== undefined && !at.has(index))) return false;
       split++;
     }
     const parents = [parent, editorParent].map((each) => (each === null ? null : trimmed(trims, each)));
@@ -1213,9 +1571,9 @@ function splitAtKey(textarea: readonly GfmItem[], editor: readonly GfmItem[], tr
 
 /** The index of the item that holds the typed `Zed` in both boxes, where the boxes have as many
  *  items and every other item is the same (depth, box, words, and its parent's words, but where
- *  that parent is the `Zed` item), their words read through `words` (squashed, by default);
+ *  that parent is the `Zed` item), their words read through `words` (`proseWords`, by default);
  *  -1 otherwise. */
-function zedItem({ textareaItems, editorItems }: Compared, words = squash): number {
+function zedItem({ textareaItems, editorItems }: Compared, words = proseWords): number {
   if (textareaItems.length !== editorItems.length) return -1;
   const zed = textareaItems.findIndex(([own]) => own.includes("Zed"));
   if (zed === -1 || !editorItems[zed][0].includes("Zed")) return -1;
@@ -1243,11 +1601,10 @@ function zedUnmarked(compared: Compared, splitMarks: readonly string[], trims: T
   const { textareaText, editorMarkdown, leaves } = compared;
   const zed = zedItem(compared, (words) => trimmed(trims, words));
   if (zed === -1) return false;
-  // The `Zed` item: the same words, blanks squashed; then each non-blank character and its marks.
-  const plain = (pieces: readonly Leaf[]) => squash(pieces.map((leaf) => leaf.value).join(""));
+  // The `Zed` item: the same plain words; then each non-blank character and its marks.
   const boxLeaves = leaves(textareaText)[zed] ?? [];
   const editorLeaves = leaves(editorMarkdown)[zed] ?? [];
-  if (plain(boxLeaves) !== plain(editorLeaves)) return false;
+  if (plainWords(boxLeaves) !== plainWords(editorLeaves)) return false;
   const box = characters(boxLeaves);
   const editor = characters(editorLeaves);
   if (box.map(({ each }) => each).join("") !== editor.map(({ each }) => each).join("")) return false;
@@ -1288,11 +1645,12 @@ const isLink = (mark: string) => mark.startsWith("link:");
 /** Whether, after typing, the boxes differ only in a link mark or its address on the typed `Zed`
  *  or on the run of linked characters that touches it: the item that holds `Zed` has the same
  *  characters, the same marks but links on each, and the same marks on each character outside
- *  that run; every other item is the same (`zedItem`). */
+ *  that run; every other item is the same (`zedItem`). In the editor the link keeps its own
+ *  address: each link on the run names an address the text's items held right before typing. */
 function onlyLinkAroundZed(compared: Compared): boolean {
-  const { textareaText, editorMarkdown, leaves } = compared;
+  const { textareaText, editorMarkdown, leaves, beforeTyping } = compared;
   const zed = zedItem(compared);
-  if (zed === -1) return false;
+  if (zed === -1 || beforeTyping === undefined) return false;
   const box = characters(leaves(textareaText)[zed] ?? []);
   const editor = characters(leaves(editorMarkdown)[zed] ?? []);
   const word = (list: typeof box) => list.map(({ each }) => each).join("");
@@ -1306,6 +1664,8 @@ function onlyLinkAroundZed(compared: Compared): boolean {
   while (from > 0 && touches(from) && linked(from - 1)) from--;
   let to = at + 3;
   while (to < box.length && touches(to) && linked(to)) to++;
+  const addresses = new Set(leaves(beforeTyping.text).flat().flatMap(({ marks }) => marks.filter(isLink)));
+  if (editor.slice(from, to).some(({ marks }) => marks.some((mark) => isLink(mark) && !addresses.has(mark)))) return false;
   return box.every(({ marks }, index) => {
     const editorMarks = editor[index].marks;
     if (index < from || index >= to) return JSON.stringify(marks) === JSON.stringify(editorMarks);

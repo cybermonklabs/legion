@@ -23,7 +23,10 @@ import {
   type Key,
   type MdNode,
   offsetOf,
+  pieceFamilyErrors,
+  pieceMatrix,
   r7Offset,
+  seededPlaces,
   placeLabel,
   planSet,
   type TextSpec,
@@ -34,18 +37,25 @@ import {
   type Block,
   blocksAsTasks,
   definitionsOf,
+  type CheckedHtml,
   type GfmItem,
   checkedHtmlBlocks,
   type HtmlReading,
+  type HtmlTail,
   joinLinksSplitAtBreaks,
+  linkSplitAlike,
   keyCaretAt,
   type Leaf,
   listBlocks,
   listItems,
   markdownLeaves,
+  paragraphOwnership,
   personCaret,
   sameBlocks,
   sameItems,
+  terminalLinkBreakDropped,
+  wordsAndHtmlOnOneLine,
+  wordsBeforeHtml,
 } from "./items.ts";
 import {
   editorBlocks,
@@ -54,13 +64,15 @@ import {
   editorPlaceOf,
   type Helper,
   loadEditor,
-  loadHelper,
   type MarksEditor,
   type PmView,
 } from "./editor.ts";
 import {
   CLASSES,
   type Compared,
+  blankBeforeMarkerOnlyLines,
+  blankParagraphCarried,
+  boxReadingSeed,
   classify,
   EDITOR_DEFECT,
   FAILING,
@@ -69,7 +81,7 @@ import {
   NO_OP_CHANGED,
   pathsDiffering,
 } from "./named.ts";
-import { boxEmptySinkColumns, movedQuoteLinesAt, NO_OP_KINDS, type NoOpKind, noOpOf, plainMoveAt, type ReadBackRefusal, readBackRefusalAt } from "./noop.ts";
+import { boxEmptySinkColumns, movedEmptyMarkersAt, movedQuoteLinesAt, NO_OP_KINDS, type NoOpKind, noOpOf, plainMoveAt, type ReadBackRefusal, readBackRefusalAt, splitColumnKept } from "./noop.ts";
 import {
   holdsShapesAndPaths,
   openTyping,
@@ -218,25 +230,31 @@ function baselineDiffers(
   expectedBlocks: readonly Block[],
   items: readonly ItemPlaces[],
   editor: readonly EditorItem[],
-  blocks: readonly Block[],
+  checked: Pick<CheckedHtml, "blocks" | "firstHtml" | "items">,
   emptyTasks: boolean
 ): { readonly reason: string | undefined; readonly linkSplit: boolean } {
-  const editorItemList = editor.map((each) => each.item);
-  const linkSplit =
-    !sameItems(expected, editorItemList) &&
-    sameItems(joinLinksSplitAtBreaks(expected), joinLinksSplitAtBreaks(editorItemList));
+  const editorItemList = checked.items ?? editor.map((each) => each.item);
+  const linkSplit = linkSplitAlike(expected, editorItemList);
   const differs = (reason: string) => ({ linkSplit, reason });
   if (!linkSplit && !sameItems(expected, editorItemList)) return differs("items differ");
-  if (!sameBlocks(expectedBlocks, blocks)) return differs("blocks differ");
+  if (!sameBlocks(expectedBlocks, checked.blocks)) return differs("blocks differ");
   if (items.length !== expected.length) return differs("item places and the items read differ in count");
   for (const [index, item] of items.entries()) {
     const own = editor[index];
     const size = emptyTasks && item.box !== undefined ? 0 : item.paragraphSize;
+    // A first paragraph read as GFM's HTML block holds none of the item's words, so every place
+    // of the item's words maps to that paragraph's start.
+    const ownSize = checked.firstHtml.includes(index) ? 0 : own.paragraphSize;
     if (own.paragraphStart === undefined) return differs(`item ${index + 1} opens with no paragraph`);
-    if (own.paragraphSize !== size)
+    if (ownSize !== size)
       return differs(`item ${index + 1}'s paragraph takes ${own.paragraphSize} places, GFM's words of it ${size}`);
   }
   return { linkSplit, reason: undefined };
+}
+
+/** The indices of `items` whose first paragraph holds HTML alone. */
+function htmlFirstOf(items: readonly EditorItem[]): number[] {
+  return items.flatMap((each, index) => (each.htmlOnly ? [index] : []));
 }
 
 interface TextareaPress {
@@ -345,9 +363,12 @@ interface TextRecord {
   readonly kind: TextSpec["kind"];
   readonly shape: string;
   readonly text: string;
-  /** What the editor loads: `text` with a placeholder after each box-only line's box, emptied in
-   *  the editor before any key. */
+  /** What the editor loads: `text` with a placeholder after each box-only line's box, or, for a
+   *  text whose difference (2) empty item holds a later block, the box's reading of it with that
+   *  item filled (`boxReadingSeed`), each placeholder emptied in the editor before any key. */
   readonly seed: string;
+  /** Whether the seed is the box's difference (2) reading (`boxReadingSeed`). */
+  readonly boxReadingSeed: boolean;
   readonly cases: number;
   readonly gfm: readonly GfmItem[];
   /** The text's items and blocks as the textarea reads them (`asTasks`, `blocksAsTasks`), which
@@ -365,10 +386,15 @@ interface TextRecord {
   readonly typingListener: TypingListener;
 }
 
-/** What a document of the editor's holds: its own items and blocks, and its `getMarkdown()`. */
+/** What a document of the editor's holds: its own items and blocks, the indices of its items
+ *  whose first paragraph holds HTML alone (`EditorItem.htmlOnly`), each item whose first
+ *  paragraph holds words and then HTML nodes as `[index, words, html]` (`EditorItem.htmlTail`),
+ *  and its `getMarkdown()`. */
 interface EditorState {
   readonly docItems: readonly GfmItem[];
   readonly docBlocks: readonly Block[];
+  readonly docHtmlFirst: readonly number[];
+  readonly docHtmlTails: readonly HtmlTail[];
   readonly standIn: string;
 }
 
@@ -391,9 +417,12 @@ function documentStore(): DocumentStore {
     const index = known.get(key);
     if (index !== undefined) return index;
     known.set(key, documents.length);
+    const own = editorItems(view.state.doc);
     states.push({
       docBlocks: editorBlocks(view.state.doc),
-      docItems: editorItems(view.state.doc).map((item) => item.item),
+      docHtmlFirst: htmlFirstOf(own),
+      docHtmlTails: own.flatMap((each, index) => (each.htmlTail === undefined ? [] : [[index, each.htmlTail.words, each.htmlTail.html] as const])),
+      docItems: own.map((item) => item.item),
       standIn: handle.getMarkdown(),
     });
     return documents.push(json) - 1;
@@ -460,14 +489,21 @@ async function collect(args: Args) {
   // Case ids run over the whole set, so they are the same whatever --texts and --shard pick.
   const set = planSet((text) => itemPlaces(text, readers.parse(text), readers.isReference));
   const total = set.total;
-  const plans = set.plans.map(({ cases, items, spec }) => ({
-    boxOnly: items.some((item) => item.box !== undefined),
-    cases,
-    gfm: readers.gfmItems(spec.text),
-    items,
-    seed: withPlaceholders(spec.text, items),
-    spec,
-  }));
+  const plans = set.plans.map(({ cases, items, spec }) => {
+    const boxSeed = boxReadingSeed(spec.text, readers.parse);
+    return {
+      boxOnly: items.some((item) => item.box !== undefined),
+      boxSeed: boxSeed === undefined ? undefined : {
+        offsetIn: boxSeed.offsetIn,
+        places: seededPlaces(itemPlaces(boxSeed.seed, readers.parse(boxSeed.seed), readers.isReference), boxSeed.filled),
+      },
+      cases,
+      gfm: readers.gfmItems(spec.text),
+      items,
+      seed: boxSeed?.seed ?? withPlaceholders(spec.text, items),
+      spec,
+    };
+  });
   const chosen = plans.filter((plan) => args.texts === undefined || args.texts.test(plan.spec.id));
 
   // The validation readings: the editor's Enter after the first item's words on its marker line,
@@ -517,14 +553,17 @@ async function collect(args: Args) {
       const readBlocks = (markdown: string) =>
         emptyTasks ? blocksAsTasks(readers.blocks(markdown)) : readers.blocks(markdown);
       const markdown = handle.getMarkdown();
-      const { blocks, reading: html } = checkedHtmlBlocks(editorBlocks(view.state.doc), expectedBlocks, readBlocks(markdown), markdown, own.map((item) => item.item));
-      const { linkSplit, reason } = baselineDiffers(expected, expectedBlocks, items, own, blocks, emptyTasks);
+      const checked = checkedHtmlBlocks(
+        editorBlocks(view.state.doc), expectedBlocks, readBlocks(markdown), markdown, own.map((item) => item.item), htmlFirstOf(own),
+        (source) => ({ items: emptyTasks ? asTasks(readers.items(source)) : readers.items(source), blocks: readBlocks(source) })
+      );
+      const { linkSplit, reason } = baselineDiffers(expected, expectedBlocks, items, own, checked, emptyTasks);
       result = {
         baseline: {
           baseline: reason === undefined ? "ok" : "baseline-differs",
-          editorBlocks: blocks,
-          html,
-          editorItems: own.map((each) => each.item),
+          editorBlocks: checked.blocks,
+          html: checked.reading,
+          editorItems: checked.items ?? own.map((each) => each.item),
           linkSplit,
           reason,
         },
@@ -536,10 +575,13 @@ async function collect(args: Args) {
   };
   const baselines = new Map<string, { current: Baseline; asParsed: Baseline | undefined }>();
   for (const plan of chosen) {
-    // The textarea's reading: GFM with marks, box-only lines as empty tasks.
-    const expected = asTasks(readers.items(plan.spec.text));
-    const expectedBlocks = blocksAsTasks(readers.blocks(plan.spec.text));
-    const current = await start(plan.seed, expected, expectedBlocks, plan.items, true);
+    // The textarea's reading: GFM with marks, box-only lines as empty tasks; for a text the editor
+    // starts from the box's difference (2) reading, that reading, each marker-only line under
+    // words read as its empty items.
+    const boxText = plan.boxSeed === undefined ? plan.spec.text : blankBeforeMarkerOnlyLines(plan.spec.text, readers.parse);
+    const expected = asTasks(readers.items(boxText));
+    const expectedBlocks = blocksAsTasks(readers.blocks(boxText));
+    const current = await start(plan.seed, expected, expectedBlocks, plan.boxSeed?.places ?? plan.items, true);
     const asParsed = plan.boxOnly
       ? (await start(plan.spec.text, plan.gfm, readers.blocks(plan.spec.text), plan.items, false)).baseline
       : undefined;
@@ -547,6 +589,7 @@ async function collect(args: Args) {
     if (shard !== 1) continue;
     records.push({
       asParsed,
+      boxReadingSeed: plan.boxSeed !== undefined,
       cases: plan.cases.length,
       current: current.baseline,
       expected,
@@ -576,14 +619,15 @@ async function collect(args: Args) {
     each: CaseSpec,
     emptyTasks: boolean,
     shapesAfter: (before: number, doc: number) => readonly string[] | undefined,
-    newItemAt: number | undefined
+    newItemAt: number | undefined,
+    boxSeed?: { readonly places: readonly ItemPlaces[]; readonly offsetIn: (offset: number) => number }
   ) => {
     let result: EditorPress | undefined;
     await editor.open(seed, ({ view, handle }) => {
       const own = editorItems(view.state.doc);
-      const from = editorPlaceOf(text, items, own, each.from, each.key, each.scope, emptyTasks);
+      const from = editorPlaceOf(text, items, own, each.from, each.key, each.scope, emptyTasks, false, boxSeed);
       const to =
-        each.to === undefined ? from : editorPlaceOf(text, items, own, each.to, each.key, each.scope, emptyTasks);
+        each.to === undefined ? from : editorPlaceOf(text, items, own, each.to, each.key, each.scope, emptyTasks, true, boxSeed);
       editor.select(view, from, to);
       const before = keep(view, handle);
       const taken = editor.pressKey(view, each.key).defaultPrevented;
@@ -610,7 +654,7 @@ async function collect(args: Args) {
     return result;
   };
   let pressed = 0;
-  for (const { boxOnly, spec, items, cases, seed } of chosen) {
+  for (const { boxOnly, boxSeed, spec, items, cases, seed } of chosen) {
     const baseline = baselines.get(spec.id);
     if (baseline?.current.baseline !== "ok") continue;
     for (const each of cases) {
@@ -628,9 +672,10 @@ async function collect(args: Args) {
         true,
         (before, doc) =>
           caret !== undefined && typedStage(spec.text, key.text, { before, doc })
-            ? shapesAt(helper, key.text, caret)
+            ? shapesAt(key.text, caret, readers.parse)
             : undefined,
-        above?.item
+        above?.item,
+        boxSeed
       );
       const shapes = pressedEditor.typed?.map((typed) => typed.words);
       const textarea: TextareaPress = {
@@ -695,13 +740,14 @@ async function collect(args: Args) {
     const byId = new Map(plans.map((plan) => [plan.spec.id, plan]));
     const cells = [
       ...dimensionMatrix().cells,
-      ...plans.filter((plan) => /\/(tab-after-nested-marker|new-item-marker|outer-quote-tab|move-regressions)\//.test(plan.spec.id)).map((plan) => ({
+      ...plans.filter((plan) => /\/(tab-after-nested-marker|new-item-marker|outer-quote-tab|move-regressions|reviewer-item37|empty-first-block|reviewer-v10|reviewer-v12|reviewer-v14|spec-v84|reviewer-v15|reviewer-v17)\//.test(plan.spec.id)).map((plan) => ({
         kind: plan.spec.kind,
         shape: plan.spec.id.split("/").at(-1) ?? plan.spec.shape,
         dimension: plan.spec.id.split("/")[2],
         textId: plan.spec.id,
         reused: false,
       })),
+      ...pieceMatrix().cells.map(({ textId, ...piece }) => ({ dimension: "pieces", kind: byId.get(textId)?.spec.kind, piece, reused: false, shape: textId.split("/").at(-1), textId })),
     ];
     const matrix = cells.map((cell) => {
       const plan = byId.get(cell.textId);
@@ -765,9 +811,16 @@ interface Comparison {
     /** Whether the rendering reads as the editor's own list items and blocks, read from its
      *  document (no writer's change). */
     readonly renderingReadsAsDocument: boolean;
+    /** For an editor defect, the recorded issue that carries each of its writer paths. */
+    readonly carrier?: string;
+    /** Those writer paths, as `WRITER_PATHS` words them. */
+    readonly writerPaths?: readonly string[];
   };
   /** The editor's rendering over the text as it parses it, for a text with a box-only line. */
   readonly editorAsParsed: { readonly markdown: string | undefined } | undefined;
+  /** Plan item 37, L3: words the textarea holds as an item's own words and the editor's document
+   *  only as a later paragraph, or the reverse (`paragraphOwnership`); absent where there are none. */
+  readonly ownership?: readonly string[];
 }
 
 /** A case: its comparison right after the key (for Enter, at the key), and for Enter and a caret
@@ -898,7 +951,10 @@ async function compare(args: Args) {
   // so a Go rendering that changes HTML cannot pass by the stand-in's earlier baseline.
   const texts = collectedTexts.map((text) => {
     const stored = text.startRendering.error === undefined ? blocksAsTasks(readers.blocks(text.startRendering.markdown)) : null;
-    const checked = checkedHtmlBlocks(text.startState.docBlocks, text.expectedBlocks, stored, text.startRendering.markdown, text.startState.docItems);
+    const checked = checkedHtmlBlocks(
+      text.startState.docBlocks, text.expectedBlocks, stored, text.startRendering.markdown, text.startState.docItems, text.startState.docHtmlFirst,
+      (source) => ({ items: asTasks(readers.items(source)), blocks: blocksAsTasks(readers.blocks(source)) })
+    );
     const failed = checked.reading.notHtmlOnly + checked.reading.valueDiffers + checked.reading.roundTripDiffers > 0;
     return {
       ...text,
@@ -987,15 +1043,33 @@ async function compare(args: Args) {
   say(
     `texts with a box-only line, whose editor is seeded with placeholders: ${placeholderTexts.length} (${placeholderTexts.map((text) => text.textId).join(", ")})`
   );
+  const boxSeeded = texts.filter((text) => text.boxReadingSeed);
+  say(
+    `texts whose editor starts from the box's difference (2) reading (plan v139), their marker line's empty item holding a later block: ${boxSeeded.length} (${boxSeeded.map((text) => text.textId).join(", ")})`
+  );
   say();
 
   const asParsedFailed = new Set(
     texts.filter((text) => text.asParsed !== undefined && text.asParsed.baseline !== "ok").map((text) => text.textId)
   );
   const linkSplitTexts = new Set(texts.filter((text) => text.current.linkSplit).map((text) => text.textId));
-  // Plan v98 item 31's checked HTML reading, tallied over every comparison it met.
+  // Each writer path an editor defect is carried by, and the recorded issue that carries it: the
+  // empty-task ejection and the marker alone before a later paragraph LINUX-3425 (plan v101 item
+  // 33, plan v126), words written onto an HTML block's first line LINUX-3729 and item words that
+  // begin with blank lines LINUX-3468 (the carrier placement of plan v129's two readings), and a
+  // hard break that ends a link's words, which the editor holds unmarked after the link, LINUX-3425
+  // R4's final break, which its writers write none of (plan v138).
   const WRITER_EJECTION_CARRIER = "LINUX-3425";
-  const htmlTally = { admitted: 0, carried: 0, comparisons: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 };
+  const WRITER_PATHS = {
+    blankParagraph: ["LINUX-3425", "an item's marker written alone before its later paragraph"],
+    ejection: [WRITER_EJECTION_CARRIER, "an emptied task written as its marker alone, then its box alone on the next line"],
+    leadingBreaks: ["LINUX-3468", "an item's words that begin with blank lines, written as they are"],
+    oneLine: ["LINUX-3729", "words written onto an HTML block's first line"],
+    terminalLinkBreak: ["LINUX-3425", "R4 final break: a hard break that ends a link's words, not written"],
+  } as const;
+  const terminalLinkBreakTexts = new Set<string>();
+  // Plan v98 item 31's checked HTML reading, tallied over every comparison it met.
+  const htmlTally = { admitted: 0, carried: 0, comparisons: 0, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 };
   const htmlCaseIds = new Set<number>();
   const htmlTextIds = new Set<string>();
   const countHtml = (html: HtmlReading, record: ReadCase) => {
@@ -1005,10 +1079,24 @@ async function compare(args: Args) {
     htmlTextIds.add(record.textId);
     htmlTally.admitted += html.admitted;
     htmlTally.carried += html.carried;
+    htmlTally.leadingBreaks += html.leadingBreaks;
     htmlTally.notHtmlOnly += html.notHtmlOnly;
     htmlTally.valueDiffers += html.valueDiffers;
     htmlTally.roundTripDiffers += html.roundTripDiffers;
   };
+  // Plan v129's two readings, each comparison counted by its class: an editor paragraph of the
+  // textarea's words then HTML nodes (`wordsBeforeHtml`), and an HTML round trip lost only
+  // through an item's words that begin with blank lines (`HtmlReading.leadingBreaks`); and the
+  // carried editor defects by carrier and writer path.
+  const v129 = { carried: new Map<string, number>(), leadingBreaks: new Map<string, number>(), wordsBeforeHtml: new Map<string, number>() };
+  const countUp = (counts: Map<string, number>, name: string) => counts.set(name, (counts.get(name) ?? 0) + 1);
+  const countV129 = (wordsBefore: boolean, leadingBreaks: number, current: string, carried: readonly (readonly [string, string])[]) => {
+    if (wordsBefore) countUp(v129.wordsBeforeHtml, current);
+    if (leadingBreaks > 0) countUp(v129.leadingBreaks, current);
+    for (const [carrier, path] of carried) countUp(v129.carried, `${carrier} (${path})`);
+  };
+  const classCounts = (counts: ReadonlyMap<string, number>) =>
+    [...counts].sort(([left], [right]) => left.localeCompare(right)).map(([name, count]) => `${name} ${count}`).join(", ") || "none";
   const htmlTexts = texts.filter((text) => text.current.html !== undefined && Object.values(text.current.html).some((count) => count > 0));
   const baselineHtml = (key: keyof HtmlReading) => htmlTexts.reduce((sum, text) => sum + (text.current.html?.[key] ?? 0), 0);
   say(
@@ -1025,6 +1113,20 @@ async function compare(args: Args) {
   };
   const keyCaretOf = (record: ReadCase) =>
     record.key === "Enter" ? keyCaretAt(record.text, treeOf(record.text), record.textarea.range[0]) : undefined;
+  /** For Enter: the textarea's last item whose marker starts at or before its caret right after
+   *  the key (`Compared.keyItem`), in the order the readers read items. */
+  const keyItemOf = (record: ReadCase) => {
+    const caret = record.textarea.caretAfterKey;
+    if (record.key !== "Enter" || caret === undefined) return undefined;
+    const starts: number[] = [];
+    const visit = (node: MdNode) => {
+      if (node.type === "listItem") starts.push(node.position?.start.offset ?? 0);
+      for (const child of node.children ?? []) visit(child);
+    };
+    visit(treeOf(record.textarea.text));
+    const index = starts.findLastIndex((at) => at <= caret);
+    return index === -1 ? undefined : index;
+  };
   /** For the typed stage of a caret Tab or Shift+Tab: the person's caret (`personCaret`). No rule
    *  moves a caret Tab or Shift+Tab kept, so it is kept wherever the box left it as the person put it. */
   const personCaretOf = (record: ReadCase, typedCaret: number) =>
@@ -1071,7 +1173,9 @@ async function compare(args: Args) {
       /** Right after a Tab: R2's sink column into a box-only empty item (`Compared.boxEmptySink`). */
       readonly boxEmptySink?: Compared["boxEmptySink"];
       readonly newItemLine?: Compared["newItemLine"];
+      readonly splitColumn?: Compared["splitColumn"];
       readonly movedQuoteLines?: Compared["movedQuoteLines"];
+      readonly movedEmptyMarkers?: Compared["movedEmptyMarkers"];
       /** Whether this path differs as the editor over the text as it parses it reads it. */
       readonly pathDiffersAsParsed?: boolean;
     },
@@ -1083,13 +1187,25 @@ async function compare(args: Args) {
     const { rendering, state } = at;
     const normalize = (items: readonly GfmItem[]) =>
       linkSplitTexts.has(record.textId) ? joinLinksSplitAtBreaks(items) : items;
-    const docItems = normalize(state.docItems);
     const textareaItems = readItems(textareaText);
     const textareaBlocks = readOwnBlocks(textareaText);
-    const document = checkedHtmlBlocks(state.docBlocks, textareaBlocks, rendering.error === undefined ? readOwnBlocks(rendering.markdown) : null, rendering.markdown, state.docItems);
+    const document = checkedHtmlBlocks(
+      state.docBlocks, textareaBlocks, rendering.error === undefined ? readOwnBlocks(rendering.markdown) : null, rendering.markdown, state.docItems, state.docHtmlFirst,
+      (source) => ({ items: readItems(source), blocks: readOwnBlocks(source) })
+    );
     countHtml(document.reading, record);
+    const typedBeforeHtml = wordsBeforeHtml({ blocks: document.blocks, items: document.items ?? state.docItems }, state.docHtmlTails, { blocks: textareaBlocks, items: textareaItems });
+    const docItems = normalize(typedBeforeHtml.items);
+    const docBlocks = typedBeforeHtml.blocks;
     const items = rendering.error === undefined ? readItems(rendering.markdown) : null;
     const blocks = rendering.error === undefined ? readOwnBlocks(rendering.markdown) : null;
+    const renderedAsDocument = (renderedItems: readonly GfmItem[], renderedBlocks: readonly Block[]) => {
+      const rendered = checkedHtmlBlocks(
+        state.docBlocks, renderedBlocks, renderedBlocks, undefined, state.docItems, state.docHtmlFirst,
+        (source) => ({ items: readItems(source), blocks: readOwnBlocks(source) })
+      );
+      return sameItems(renderedItems, rendered.items ?? state.docItems) && sameBlocks(renderedBlocks, rendered.blocks);
+    };
     const atKeyOf = (editorAtKey: EditorAt | undefined) =>
       record.key !== "Enter" || editorAtKey?.rendering.markdown === undefined
         ? undefined
@@ -1105,6 +1221,7 @@ async function compare(args: Args) {
       docItems,
       key: record.key,
       keyCaret: keyCaretOf(record),
+      keyItem: keyItemOf(record),
       leaves: readers.leaves,
       parse: readers.parse,
       scope: record.scope,
@@ -1122,7 +1239,7 @@ async function compare(args: Args) {
         textareaItems,
         typing,
       },
-      { blocks: document.stored, document: { blocks: document.blocks, items: docItems }, items, markdown: rendering.markdown },
+      { blocks: document.stored, document: { blocks: docBlocks, items: docItems }, items, markdown: rendering.markdown },
       record.textarea.taken,
       record.editor.taken
     );
@@ -1130,8 +1247,16 @@ async function compare(args: Args) {
     // with that editor's own document.
     const beforeAt = asParsedAt ?? at;
     const before = beforeAt.rendering;
-    const asParsedDocument = checkedHtmlBlocks(beforeAt.state.docBlocks, reading.plainBlocks(textareaText), before.error === undefined ? reading.plainBlocks(before.markdown) : null, before.markdown, beforeAt.state.docItems);
-    const beforeDocument = { blocks: asParsedDocument.blocks, items: normalize(beforeAt.state.docItems) };
+    const asParsedDocument = checkedHtmlBlocks(
+      beforeAt.state.docBlocks, reading.plainBlocks(textareaText), before.error === undefined ? reading.plainBlocks(before.markdown) : null, before.markdown, beforeAt.state.docItems, beforeAt.state.docHtmlFirst,
+      (source) => ({ items: reading.gfmItems(source), blocks: reading.plainBlocks(source) })
+    );
+    const asParsedTyped = wordsBeforeHtml(
+      { blocks: asParsedDocument.blocks, items: asParsedDocument.items ?? beforeAt.state.docItems },
+      beforeAt.state.docHtmlTails,
+      { blocks: reading.plainBlocks(textareaText), items: reading.gfmItems(textareaText) }
+    );
+    const beforeDocument = { blocks: asParsedTyped.blocks, items: normalize(asParsedTyped.items) };
     const classAsParsed = asParsedFailed.has(record.textId)
       ? "baseline-differs"
       : classify(
@@ -1157,6 +1282,24 @@ async function compare(args: Args) {
           (record.editorAsParsed ?? record.editor).taken
         );
     const kept = current !== "same" || classAsParsed !== "same";
+    const markdown = rendering.markdown;
+    const carriedPaths: (readonly [carrier: string, writerPath: string])[] =
+      current !== EDITOR_DEFECT || markdown === undefined
+        ? []
+        : [
+            ...(document.reading.carried > 0 ? [WRITER_PATHS.ejection] : []),
+            ...(blankParagraphCarried({ ...compared, textareaItems, textareaBlocks }, { blocks: docBlocks, items: docItems }, markdown)
+              ? [WRITER_PATHS.blankParagraph]
+              : []),
+            ...(document.reading.leadingBreaks > 0 ? [WRITER_PATHS.leadingBreaks] : []),
+            ...(typedBeforeHtml.read.some((tail) => wordsAndHtmlOnOneLine(markdown, tail)) ? [WRITER_PATHS.oneLine] : []),
+            ...(items !== null && document.stored !== null && terminalLinkBreakDropped({ blocks: docBlocks, items: docItems }, { blocks: document.stored, items })
+              ? [WRITER_PATHS.terminalLinkBreak]
+              : []),
+          ];
+    if (carriedPaths.includes(WRITER_PATHS.terminalLinkBreak)) terminalLinkBreakTexts.add(record.textId);
+    countV129(typedBeforeHtml.read.length > 0, document.reading.leadingBreaks, current, carriedPaths);
+    const ownership = paragraphOwnership({ blocks: textareaBlocks, items: textareaItems }, { blocks: docBlocks, items: docItems });
     return {
       class: current,
       classAsParsed,
@@ -1164,12 +1307,14 @@ async function compare(args: Args) {
         error: rendering.error,
         markdown: rendering.markdown,
         renderingReadsAsDocument:
-          items !== null && blocks !== null && sameItems(items, state.docItems) &&
-          sameBlocks(blocks, checkedHtmlBlocks(state.docBlocks, blocks, blocks).blocks),
+          items !== null && blocks !== null && renderedAsDocument(items, blocks),
         ...(kept ? { blocks, items } : {}),
-        ...(document.reading.carried > 0 && current === EDITOR_DEFECT ? { carrier: WRITER_EJECTION_CARRIER } : {}),
+        ...(carriedPaths.length > 0
+          ? { carrier: [...new Set(carriedPaths.map(([carrier]) => carrier))].join(", "), writerPaths: carriedPaths.map(([, path]) => path) }
+          : {}),
       },
       editorAsParsed: asParsedAt === undefined ? undefined : { markdown: asParsedAt.rendering.markdown },
+      ...(ownership.length > 0 ? { ownership } : {}),
       personCaret: stage.personCaret,
       textarea: { text: textareaText, ...(kept ? { blocks: textareaBlocks, items: textareaItems } : {}) },
     };
@@ -1178,7 +1323,7 @@ async function compare(args: Args) {
    *  path gave beside the editor's document that path gave. Where textarea paths disagree but the
    *  editor results read alike, both paths are `path-differs` (`pathsDiffering`). A path the editor
    *  has no document for is not compared; the coverage counts it. */
-  const typedOf = (record: ReadCase, reading: Reading, target: TypingTarget): Comparison[] => {
+  const typedOf = (record: ReadCase, reading: Reading, target: TypingTarget, movedEmptyMarkers: Compared["movedEmptyMarkers"]): Comparison[] => {
     const stage =
       target === "key-caret"
         ? { asParsed: record.asParsedTyped, caret: record.textarea.caretAfterKey, editor: record.editorTyped, typed: record.textarea.typed }
@@ -1214,6 +1359,7 @@ async function compare(args: Args) {
           {
             afterTyping: true,
             beforeTyping,
+            movedEmptyMarkers,
             pathDiffersAsParsed: differingAsParsed.has(path),
             personCaret,
             typedAt: zed === -1 ? undefined : zed,
@@ -1264,6 +1410,10 @@ async function compare(args: Args) {
     const newItemLine = !afterWords || caret === undefined || text.slice(caret, lineEnd === -1 ? undefined : lineEnd) !== ""
       ? undefined
       : text.slice(text.lastIndexOf("\n", caret - 1) + 1, caret).replace(/^(?:[ \t]*>[ \t]?)*[ \t]*/, "");
+    const splitColumn = record.key !== "Enter" || plan === undefined || caret === undefined
+      ? undefined
+      : splitColumnKept(record.text, offsetOf(plan.items, plan.spec.from), text, caret, readers.parse);
+    const movedEmptyMarkers = plan === undefined ? undefined : movedEmptyMarkersAt(record.text, readers.parse, plan.items, plan.spec);
     return {
       afterKey: judge(
         record,
@@ -1275,7 +1425,9 @@ async function compare(args: Args) {
           refusedMove: kind === undefined && record.key !== "Enter" && kept && record.editor.doc !== record.editor.before,
           boxEmptySink: plan === undefined ? undefined : boxEmptySinkColumns(record.text, readers.parse, plan.items, plan.spec),
           newItemLine,
+          splitColumn,
           movedQuoteLines: plan === undefined ? undefined : movedQuoteLinesAt(record.text, readers.parse, plan.items, plan.spec),
+          movedEmptyMarkers,
           typedAt: undefined,
         },
         record.textarea.text,
@@ -1310,7 +1462,7 @@ async function compare(args: Args) {
         taken: record.textarea.taken,
       },
       textId: record.textId,
-      typed: [...typedOf(record, reading, "key-caret"), ...typedOf(record, reading, "new-item")],
+      typed: [...typedOf(record, reading, "key-caret", movedEmptyMarkers), ...typedOf(record, reading, "new-item", movedEmptyMarkers)],
     };
   });
   const dir = join(args.out, `compare-${args.mode}`);
@@ -1386,6 +1538,23 @@ async function compare(args: Args) {
   say(
     `HTML writer ejection: ${htmlTally.carried} admitted document paragraphs with the exact empty-task writer loss, counted as editor-defect where the document agrees, carrier ${WRITER_EJECTION_CARRIER}`
   );
+  say(
+    `HTML item words opening with blank lines (plan v129): ${htmlTally.leadingBreaks} admitted document paragraphs whose stored Markdown wrote an item's words that begin with blank lines as they are, counted as editor-defect where the document agrees; comparisons by class: ${classCounts(v129.leadingBreaks)}`
+  );
+  say(
+    `HTML words before an HTML block (plan v129): comparisons where the editor's paragraph of exactly the textarea's words then HTML nodes read as those words and GFM's HTML block right after them, by class: ${classCounts(v129.wordsBeforeHtml)}`
+  );
+  say(`EDITOR DEFECT CARRIERS: carried editor-defect comparisons by recorded carrier and writer path: ${classCounts(v129.carried)}`);
+  say(`TERMINAL LINK BREAK (plan v138): the writer wrote no hard break that ends a link's words, counted under LINUX-3425 R4 final break, in ${terminalLinkBreakTexts.size} texts: ${[...terminalLinkBreakTexts].sort().join(", ") || "none"}`);
+  // Plan item 37, L3: a paragraph that changes owner between the boxes is named on each such
+  // comparison, whatever its class; difference (3)'s key-stage state, the one reading plan v126
+  // allows, shows as editor-defect with the writer path's carrier.
+  const owned = all.filter((view) => view.comparison.ownership !== undefined);
+  say(
+    `PARAGRAPH_OWNERSHIP: ${owned.length} comparisons where one box holds words as an item's own and the editor's document only as a later paragraph, or the reverse; classes: ${[...new Set(owned.map((view) => view.comparison.class))].sort().join(", ") || "none"}; ${owned.filter((view) => view.comparison.editor.carrier !== undefined).length} carried`
+  );
+  for (const view of owned.slice(0, 40))
+    say(`  ${view.result.textId} ${view.result.key} ${view.result.scope} ${view.result.place}${view.comparison.typing === undefined ? "" : ` typed ${JSON.stringify(view.comparison.typing.words)} ${view.comparison.typing.path}`}: ${JSON.stringify(view.comparison.ownership)} -> ${view.comparison.class}${view.comparison.editor.carrier === undefined ? "" : ` carrier ${view.comparison.editor.carrier}`}`);
   // What reading box-only lines as empty tasks changes: the editor's seed for a text with one,
   // and the reading of both boxes wherever one appears.
   // Only the texts with a box-only line: elsewhere the reading as parsed (plain `gfmItems`) also
@@ -1646,7 +1815,7 @@ async function compare(args: Args) {
     say(`the gate counts the ${uncompared} cases of the ${skipped.length} baseline-differs texts as unnamed differing cases`);
   const unnamed = failed + uncompared;
   // And it passes only on the whole generated set, each case once (`coverage`).
-  const covered = coverage(readers, await loadHelper(args.root), texts, cases);
+  const covered = coverage(readers, texts, cases);
   say(covered.line);
   const modelled = results.filter((result) => result.noOp !== undefined);
   say(
@@ -1686,8 +1855,8 @@ const SELECTION_FAMILIES = ["Tab selection", "Shift-Tab selection"];
  *  holding every key family (`FAMILIES`, and `SELECTION_FAMILIES` where two of its items have
  *  places); and each case typed after (Enter, a caret Tab or Shift+Tab whose key changed both the
  *  textarea's text and the editor's document, `typedStage`, read again from the record's texts and
- *  document indices) holding its caret's word shapes (`shapesAt`, read with this checkout's typing
- *  rule: every shape where the rule rewrites words, `Zed` alone elsewhere), each along every path
+ *  document indices) holding its caret's word shapes (`shapesAt`, read from GFM's tree of the
+ *  text after the key: every shape at a line of two markers, `Zed` alone elsewhere), each along every path
  *  once, in the textarea and in each editor, and no other case holding any
  *  (`holdsShapesAndPaths`). `errors` are records no run of the set could write (duplicates,
  *  strangers, a text whose case count or families differ from the set's, a typed case with other
@@ -1695,14 +1864,14 @@ const SELECTION_FAMILIES = ["Tab selection", "Shift-Tab selection"];
  *  the set leaves out. */
 function coverage(
   readers: Readers,
-  helper: Helper,
   texts: readonly { readonly textId: string; readonly cases: number; readonly current: Baseline }[],
   cases: readonly Pick<CaseRecord, "id" | "textId" | "textarea" | "editor" | "editorAsParsed">[]
 ): { readonly errors: string[]; readonly missing: string[]; readonly line: string } {
   const set = planSet((text) => itemPlaces(text, readers.parse(text), readers.isReference));
   const total = set.total;
   const plans = set.plans.map(({ cases, items, spec }) => ({ items, spec, specs: cases }));
-  const errors: string[] = [];
+  // Plan item 37's closed piece-family gate: a generator that drops a cell fails the gate.
+  const errors: string[] = pieceFamilyErrors(set.plans);
   const owner = new Map<number, string>();
   for (const { spec, specs, items } of plans) {
     for (const each of specs) owner.set(each.id, spec.id);
@@ -1769,7 +1938,7 @@ function coverage(
       untyped++;
       return sides.some((side) => side !== undefined);
     }
-    const shapes = shapesAt(helper, each.textarea.text, caretAfterKey);
+    const shapes = shapesAt(each.textarea.text, caretAfterKey, readers.parse);
     if (!sides.every((side) => side !== undefined && holdsShapesAndPaths(side, shapes))) return true;
     typedComparisons += shapes.length * TYPING_PATHS.length;
     if (shapes.length > 1) rulePlaces++;

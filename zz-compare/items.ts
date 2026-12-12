@@ -7,28 +7,79 @@
  *  with itself counted, and its box: checked, unchecked, or null where it is no task. */
 export type GfmItem = readonly [words: string, parent: string | null, depth: number, checked: boolean | null];
 
-/** Items as the comparison reads them: words and parent words with each run of white space one
- *  space, trimmed. */
+/** Words as the comparison reads them, in `serializeLeaves`' form: each run of white space
+ *  outside inline code and inline HTML one space, the ends trimmed, and inline code, from its
+ *  opening backtick to its closing one, and each raw HTML tag, comment, processing instruction,
+ *  declaration or CDATA section as CommonMark reads inline HTML (`RAW_HTML`), byte for byte, since
+ *  R2 keeps code's and HTML's bytes. A text's own backtick and backslash are escaped there, so only
+ *  an unescaped backtick opens or closes code. */
+export function proseWords(words: string): string {
+  let out = "";
+  let code = false;
+  let blank = false;
+  for (let at = 0; at < words.length; at++) {
+    const each = words[at];
+    if (!code && /\s/.test(each)) {
+      blank = true;
+      continue;
+    }
+    if (blank && out !== "") out += " ";
+    blank = false;
+    if (each === "\\" && at + 1 < words.length) {
+      out += each + words[++at];
+      continue;
+    }
+    if (!code && each === "<") {
+      RAW_HTML.lastIndex = at;
+      const html = RAW_HTML.exec(words)?.[0];
+      if (html !== undefined) {
+        out += html;
+        at += html.length - 1;
+        continue;
+      }
+    }
+    if (each === "`") code = !code;
+    out += each;
+  }
+  return out;
+}
+
+/** CommonMark's raw inline HTML at a `<`: an open tag with its attributes, a closing tag, a
+ *  comment, a processing instruction, a declaration or a CDATA section. */
+const RAW_HTML = new RegExp(
+  "<(?:[A-Za-z][A-Za-z0-9-]*(?:\\s+[A-Za-z_:][A-Za-z0-9_.:-]*(?:\\s*=\\s*(?:[^\"'=<>`\\x00-\\x20]+|'[^']*'|\"[^\"]*\"))?)*\\s*/?>" +
+    "|/[A-Za-z][A-Za-z0-9-]*\\s*>|!-->|!--->|!--[\\s\\S]*?-->|\\?[\\s\\S]*?\\?>|![A-Za-z][^>]*>|!\\[CDATA\\[[\\s\\S]*?\\]\\]>)",
+  "y"
+);
+
+/** Leaves' words with every mark but code taken off, through `proseWords`: the plain words a
+ *  named difference compares when marks may differ, their inline code still byte for byte. */
+export function plainWords(leaves: readonly Leaf[]): string {
+  return proseWords(serializeLeaves(leaves.map((leaf) => ({ ...leaf, marks: leaf.marks.filter((mark) => mark === "code") }))));
+}
+
+/** Items as the comparison reads them: words and parent words through `proseWords`. */
 function squashed(items: readonly GfmItem[]) {
-  const squash = (words: string) => words.replace(/\s+/g, " ").trim();
   return items.map(([words, parent, depth, checked]) => [
-    squash(words),
-    parent === null ? null : squash(parent),
+    proseWords(words),
+    parent === null ? null : proseWords(parent),
     depth,
     checked,
   ] as const);
 }
 
-/** Whether two item lists read alike: words and parent words squashed, depth and box. */
+/** Whether two item lists read alike: words and parent words through `proseWords`, depth and box. */
 export function sameItems(left: readonly GfmItem[], right: readonly GfmItem[]): boolean {
   return JSON.stringify(squashed(left)) === JSON.stringify(squashed(right));
 }
 
 /** Items with each link that a hard break splits into two links of one destination read as the
- *  one link around the break: `[a](u)` + line break + `[b](u)` as `[a` + line break + `b](u)`.
- *  Dispatch's tree keeps marks on text only and a hard break unmarked, so one link or two around a
- *  break are the same tree, and its writer writes the one link GFM reads in a text as two; a text
- *  whose editor document reads so is compared through this reading (`linkSplit` in run.ts). */
+ *  one link around the break: `[a](u)` + line break + `[b](u)` as `[a` + line break + `b](u)`; and
+ *  a hard break that ends a link's words read right after the link: `[a` + line break + `](u)` as
+ *  `[a](u)` + line break (plan v137). Dispatch's tree keeps marks on text only and a hard break
+ *  unmarked, so one link or two around a break, or a link with or without its last break, are the
+ *  same tree, and its writer writes the one link GFM reads in a text as two; a text whose editor
+ *  document reads so is compared through this reading (`linkSplit` in run.ts, `linkSplitAlike`). */
 export function joinLinksSplitAtBreaks(items: readonly GfmItem[]): GfmItem[] {
   const join = (words: string) => {
     const split = /\]\(([^()\s]+)\)(\n)\[([^\]]*)\]\(\1\)/;
@@ -36,9 +87,38 @@ export function joinLinksSplitAtBreaks(items: readonly GfmItem[]): GfmItem[] {
     for (let match = split.exec(joined); match !== null; match = split.exec(joined)) {
       joined = `${joined.slice(0, match.index)}${match[2]}${match[3]}](${match[1]})${joined.slice(match.index + match[0].length)}`;
     }
-    return joined;
+    return joined.replace(new RegExp(LINK_EDGE_BREAK.source, "g"), "[$1]($2)\n");
   };
   return items.map(([words, parent, depth, checked]) => [join(words), parent === null ? null : join(parent), depth, checked]);
+}
+
+/** A link whose words end in a hard break, as `serializeLeaves` writes it. */
+const LINK_EDGE_BREAK = /\[([^[\]]*)\n\]\(([^()\s]+)\)/;
+
+/** Whether `expected` and `editor` read alike only through the joined-link reading. Where that
+ *  reading moves a link's last hard break out of the link, the two must then be byte for byte the
+ *  same, every word, break, mark and item (plan v137): only the break's mark may differ. */
+export function linkSplitAlike(expected: readonly GfmItem[], editor: readonly GfmItem[]): boolean {
+  if (sameItems(expected, editor)) return false;
+  const left = joinLinksSplitAtBreaks(expected);
+  const right = joinLinksSplitAtBreaks(editor);
+  if (!sameItems(left, right)) return false;
+  const movesEdge = [...expected, ...editor].some(([words, parent]) => LINK_EDGE_BREAK.test(words) || (parent !== null && LINK_EDGE_BREAK.test(parent)));
+  return !movesEdge || JSON.stringify(left) === JSON.stringify(right);
+}
+
+/** Plan v137: whether the stored Markdown's items and blocks are the editor document's exactly, but
+ *  for a hard break that ends an item's or a parent's words right after a link, which the document
+ *  holds unmarked after the link and the writer drops; at least one such break dropped, every other
+ *  word, break, mark, item and block the same. */
+export function terminalLinkBreakDropped(
+  document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
+  stored: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] }
+): boolean {
+  const terminal = /\]\([^()\s]+\)\n$/;
+  const drop = (words: string) => (terminal.test(words) ? words.slice(0, -1) : words);
+  if (!document.items.some(([words]) => terminal.test(words)) || !sameBlocks(document.blocks, stored.blocks)) return false;
+  return JSON.stringify(stored.items) === JSON.stringify(document.items.map(([words, parent, depth, checked]) => [drop(words), parent === null ? null : drop(parent), depth, checked]));
 }
 
 /** A block of a text that is no list item's first paragraph: a later block of an item (a paragraph
@@ -60,12 +140,28 @@ export type Block = readonly [
 
 /** Whether two block lists read alike: code values exactly, since R2 keeps a code block's bytes;
  *  HTML values exactly, their opening indent already read by columns (plan v86); other words and
- *  all parent words squashed as items' are; the rest exactly. */
+ *  all parent words through `proseWords`, as items' are; the rest exactly. */
 export function sameBlocks(left: readonly Block[], right: readonly Block[]): boolean {
-  const squash = (words: string) => words.replace(/\s+/g, " ").trim();
   const read = (blocks: readonly Block[]) =>
-    blocks.map(([kind, words, parent, ...rest]) => [kind, kind === "html" || kind === "code" ? words : squash(words), parent === null ? null : squash(parent), ...rest]);
+    blocks.map(([kind, words, parent, ...rest]) => [kind, kind === "html" || kind === "code" ? words : proseWords(words), parent === null ? null : proseWords(parent), ...rest]);
   return JSON.stringify(read(left)) === JSON.stringify(read(right));
+}
+
+/** Plan item 37, L3: the words one reading holds as an item's own words (its first paragraph) and
+ *  the other only as a later paragraph of an item, in either direction. The comparison's class is
+ *  not changed by this; it names the shape so a run can classify it. */
+export function paragraphOwnership(
+  box: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
+  document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] }
+): string[] {
+  const own = (items: readonly GfmItem[]) => new Set(items.map(([words]) => proseWords(words)).filter((words) => words !== ""));
+  const later = (blocks: readonly Block[]) =>
+    new Set(blocks.filter(([kind, , parent]) => kind === "paragraph" && parent !== null).map(([, words]) => proseWords(words)));
+  const [boxOwn, boxLater, documentOwn, documentLater] = [own(box.items), later(box.blocks), own(document.items), later(document.blocks)];
+  return [
+    ...[...boxOwn].filter((words) => documentLater.has(words) && !documentOwn.has(words)),
+    ...[...documentOwn].filter((words) => boxLater.has(words) && !boxOwn.has(words)),
+  ].sort();
 }
 
 /** `blocks` as the textarea reads a box-only line: a block whose item's words are the box (`[ ]`,
@@ -85,13 +181,19 @@ export const HTML_PARAGRAPH = "html-paragraph";
 
 /** How many of a document's paragraphs the checked HTML reading met, by the first condition each
  *  failed: GFM's `html` block faces a paragraph with words or marks besides HTML (`notHtmlOnly`),
- *  an HTML-only paragraph whose joined value is not that block's (`valueDiffers`), or one whose
- *  stored Markdown, read back, does not hold the paragraph's own value there (`roundTripDiffers`);
- *  else `admitted`. `carried` counts the admitted paragraphs whose round trip failed only through
- *  the writer path `WRITER_EJECTION` names, an `editor-defect` with its recorded carrier. */
+ *  an HTML-only paragraph whose joined value is not that block's, or that no block of its holder
+ *  and place can be told apart from (`valueDiffers`), or one whose stored Markdown, read back,
+ *  does not hold the paragraph's own value at its holder and place, or holds there other HTML
+ *  blocks than the document's (`roundTripDiffers`); else `admitted`. An item's first paragraph
+ *  counts where GFM's item opens with an `html` block. `carried` counts the admitted paragraphs
+ *  whose round trip failed only through the writer path `WRITER_EJECTION` names, an
+ *  `editor-defect` with its recorded carrier; `leadingBreaks` those whose round trip failed only
+ *  because the writer wrote an item's words that begin with blank lines as they are (plan v129),
+ *  an `editor-defect` counted apart. */
 export interface HtmlReading {
   readonly admitted: number;
   readonly carried: number;
+  readonly leadingBreaks: number;
   readonly notHtmlOnly: number;
   readonly valueDiffers: number;
   readonly roundTripDiffers: number;
@@ -110,24 +212,70 @@ export function sameHtmlValue(left: string, right: string): boolean {
   return first(left) === first(right);
 }
 
+/** The checked HTML reading of an editor document (`checkedHtmlBlocks`): its blocks, the items
+ *  whose first paragraph was admitted as GFM's HTML block (`firstHtml`), its items with those
+ *  first paragraphs read as GFM reads them, the reading's counts, and the stored blocks. */
+export interface CheckedHtml {
+  readonly blocks: Block[];
+  readonly firstHtml: number[];
+  readonly items: GfmItem[] | undefined;
+  readonly reading: HtmlReading;
+  readonly stored: Block[] | null;
+}
+
 /** Plan v98 item 31 with plan v101 item 33: the editor's document blocks (`document`, from
  *  `editorBlocks`) read against GFM's blocks of the compared text (`gfm`) and the editor's own
- *  stored Markdown of that document (`storedMarkdown`, read back as `stored`). An HTML-only
- *  paragraph reads as GFM's `html` block at the same place only where its joined value is that
+ *  stored Markdown of that document (`storedMarkdown`, read back as `stored`). Each block is
+ *  matched by its holder and place (`Block`'s parent, depth, quotes and items before it) and its
+ *  rank among the blocks there, never by its array slot (plan item 37). An HTML-only paragraph
+ *  reads as GFM's `html` block of its holder and place only where its joined value is that
  *  block's (`sameHtmlValue`) and the stored Markdown holds the paragraph's own value there, or
  *  where that round trip failed only through `WRITER_EJECTION`. Any other stays a paragraph, so
  *  the blocks differ and the comparison fails. `stored` is the stored blocks with each admitted
  *  non-carried round trip read as GFM's block, so item 33's first-line indentation applies only
- *  where the HTML conditions held; every other stored HTML block stays exact. */
+ *  where the HTML conditions held; every other stored HTML block stays exact.
+ *
+ *  The same three conditions hold for an item's first paragraph (plan item 37). Where GFM's
+ *  item of `docItems` opens with an `html` block, the editor's first paragraph of that item,
+ *  HTML-only where `htmlFirst` holds the item's index (`EditorItem.htmlOnly`), is read as a block
+ *  of the item at that place: `items` is `docItems` with that item's words "" as GFM's, and its
+ *  own blocks and sublist items name "" as their holder. `firstHtml` lists the items whose first
+ *  paragraph was admitted as GFM's block. `readStored` is the reader `stored` came from, for
+ *  stored Markdown the reading must read again (plan v129's leading line breaks); without it that
+ *  writer path is never admitted. */
 export function checkedHtmlBlocks(
   document: readonly Block[],
   gfm: readonly Block[],
   stored: readonly Block[] | null,
   storedMarkdown?: string,
-  docItems?: readonly GfmItem[]
-): { readonly blocks: Block[]; readonly reading: HtmlReading; readonly stored: Block[] | null } {
-  const reading = { admitted: 0, carried: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 };
+  docItems?: readonly GfmItem[],
+  htmlFirst: readonly number[] = [],
+  readStored?: (markdown: string) => { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] }
+): CheckedHtml {
+  const reading = { admitted: 0, carried: 0, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 };
   const storedBlocks = stored === null ? null : [...stored];
+  const items = docItems === undefined ? undefined : [...docItems];
+  const projected = [...document];
+  const firstAt = new Map<number, number>();
+  for (const [index, [words, parent, depth, checked]] of (docItems ?? []).entries()) {
+    const opening = gfm.find(([, , holder, itemDepth, , before]) => holder === "" && itemDepth === depth && before === index + 1);
+    if (items === undefined || words === "" || opening?.[0] !== "html") continue;
+    if (!htmlFirst.includes(index)) {
+      reading.notHtmlOnly++;
+      continue;
+    }
+    const next = items.findIndex(([, , later], at) => at > index && later <= depth);
+    const end = next === -1 ? items.length : next;
+    items[index] = ["", parent, depth, checked];
+    for (let at = index + 1; at < end; at++)
+      if (items[at][2] === depth + 1 && items[at][1] === words) items[at] = [items[at][0], "", items[at][2], items[at][3]];
+    for (const [at, [kind, value, holder, blockDepth, quotes, before]] of projected.entries())
+      if (holder === words && blockDepth === depth && before > index && before <= end) projected[at] = [kind, value, "", blockDepth, quotes, before];
+    const after = projected.findIndex((block) => block[5] > index);
+    const at = after === -1 ? projected.length : after;
+    projected.splice(at, 0, [HTML_PARAGRAPH, words, "", depth, opening[4], index + 1]);
+    firstAt.set(at, index);
+  }
   const writerEjected = (target: Block, words: string): boolean => {
     if (stored === null || storedMarkdown === undefined || !WRITER_EJECTION.test(storedMarkdown) || docItems === undefined) return false;
     const [, , parent, depth, quotes, before] = target;
@@ -161,26 +309,87 @@ export function checkedHtmlBlocks(
     return html[1].split("\n").every((line) => line.startsWith(prefix)) &&
       html[1].split("\n").map((line) => line.slice(prefix.length)).join("\n") === words;
   };
-  const blocks = document.map((block, index): Block => {
+  // Plan v129, item 33's case: the writer writes the line breaks that open an item's words as
+  // they are, after the item's marker alone, so readers end the item there and put its words and
+  // later blocks outside it. That item must hold the HTML, or be the parent of the item the HTML
+  // opens; its words must begin with line breaks and then words; and the stored Markdown must
+  // write its marker alone, as many blank lines, and those words, once. That one located loss
+  // undone (the words back on the marker line after one space), the stored Markdown must read
+  // again exactly as the document: every item, with its words, marks, depth and box, and every
+  // block, the HTML's own value included, as the document holds them.
+  const breaksWritten = (target: Block): boolean => {
+    if (stored === null || storedMarkdown === undefined || docItems === undefined || items === undefined || readStored === undefined) return false;
+    const [, , , depth, , before] = target;
+    const holder = docItems.findLastIndex(([, , itemDepth], index) => index < before && itemDepth === depth);
+    const parent = docItems.findLastIndex(([, , itemDepth], index) => index < holder && itemDepth === depth - 1);
+    const opening = [holder, parent].filter((index) => index !== -1).map((index) => /^(\n+)([^\n]+)/.exec(docItems[index][0])).find((match) => match !== null);
+    if (opening == null) return false;
+    const [, breaks, line] = opening;
+    const written = new RegExp(
+      `^((?:[ \\t]*>[ \\t]?)*[ \\t]*)([-+*]|\\d{1,9}[.)])[ \\t]*\\n(?:(?:[ \\t]*>)*[ \\t]*\\n){${breaks.length - 1}}\\1[ \\t]+${line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+      "gm"
+    );
+    const found = [...storedMarkdown.matchAll(written)];
+    if (found.length !== 1) return false;
+    const [spelling, lead, marker] = found[0];
+    const at = found[0].index ?? 0;
+    const back = readStored(`${storedMarkdown.slice(0, at)}${lead}${marker} ${line}${storedMarkdown.slice(at + spelling.length)}`);
+    const asDocument = projected.map((block, index) => (block[0] === HTML_PARAGRAPH && facesHtml(index) ? faced[index] ?? block : block));
+    return sameItems(back.items, items) && sameBlocks(back.blocks, asDocument);
+  };
+  // Plan item 37: a block faces the block of the same holder and place, never the one at its
+  // array slot, which an earlier block that one reading holds and the other does not shifts.
+  // Paragraph-like blocks of one holder and place pair by rank only where both readings hold as
+  // many there; any other count is ambiguous or missing, and no HTML is admitted there.
+  const placeOf = (block: Block) => JSON.stringify(block.slice(2));
+  const byPlace = (blocks: readonly Block[], kinds: readonly string[]) => {
+    const found = new Map<string, number[]>();
+    for (const [at, block] of blocks.entries())
+      if (kinds.includes(block[0])) found.set(placeOf(block), [...(found.get(placeOf(block)) ?? []), at]);
+    return found;
+  };
+  const documentAt = byPlace(projected, [HTML_PARAGRAPH, "paragraph"]);
+  const gfmAt = byPlace(gfm, ["html", "paragraph"]);
+  const storedAt = stored === null ? new Map<string, number[]>() : byPlace(stored, ["html"]);
+  /** The GFM block a paragraph-like document block faces; null where none can be told apart. */
+  const faced = projected.map((block, index): Block | null | undefined => {
+    const mine = documentAt.get(placeOf(block));
+    if (mine === undefined) return undefined;
+    const theirs = gfmAt.get(placeOf(block)) ?? [];
+    return mine.length === theirs.length ? gfm[theirs[mine.indexOf(index)]] : null;
+  });
+  const facesHtml = (index: number) => {
+    const target = faced[index];
+    return projected[index][0] === HTML_PARAGRAPH && target?.[0] === "html" && sameHtmlValue(projected[index][1], target[1]);
+  };
+  const blocks = projected.map((block, index): Block => {
     const [kind, words, ...place] = block;
-    const target = gfm[index];
-    const facesHtml = target?.[0] === "html";
+    const key = placeOf(block);
+    const target = faced[index];
     if (kind !== HTML_PARAGRAPH) {
-      if (kind === "paragraph" && facesHtml) reading.notHtmlOnly++;
+      const htmlThere = target === null ? (gfmAt.get(key) ?? []).some((at) => gfm[at][0] === "html") : target?.[0] === "html";
+      if (kind === "paragraph" && htmlThere) reading.notHtmlOnly++;
       return block;
     }
     const paragraph: Block = ["paragraph", words, ...place];
-    if (target === undefined || !facesHtml) return paragraph;
-    const samePlace = (other: Block | undefined) => JSON.stringify(other?.slice(2)) === JSON.stringify(place);
-    if (!samePlace(target) || !sameHtmlValue(words, target[1])) {
+    if (target === null) {
+      reading.valueDiffers++;
+      return paragraph;
+    }
+    if (target === undefined || target[0] !== "html") return paragraph;
+    if (!facesHtml(index)) {
       reading.valueDiffers++;
       return paragraph;
     }
     // A preceding later paragraph may become its item's first paragraph when written, so the
-    // stored block index can change. Match this block's place and occurrence, not its array slot.
-    const occurrence = document.slice(0, index).filter(([previousKind, , ...previousPlace]) =>
-      previousKind === HTML_PARAGRAPH && JSON.stringify(previousPlace) === JSON.stringify(place)).length;
-    const ownIndex = stored?.flatMap((other, at) => (other[0] === "html" && samePlace(other) ? [at] : []))[occurrence] ?? -1;
+    // stored block index can change. Match this block's holder, place and rank there.
+    const siblings = (documentAt.get(key) ?? []).filter(facesHtml);
+    const storedThere = storedAt.get(key) ?? [];
+    if (storedThere.length > 0 && storedThere.length !== siblings.length) {
+      reading.roundTripDiffers++;
+      return paragraph;
+    }
+    const ownIndex = storedThere[siblings.indexOf(index)] ?? -1;
     const own = stored?.[ownIndex];
     if (own !== undefined && htmlBlockValue(own[1]) === htmlBlockValue(words)) {
       reading.admitted++;
@@ -188,13 +397,73 @@ export function checkedHtmlBlocks(
     } else if (writerEjected(target, words)) {
       reading.admitted++;
       reading.carried++;
+    } else if (breaksWritten(target)) {
+      reading.admitted++;
+      reading.leadingBreaks++;
     } else {
       reading.roundTripDiffers++;
       return paragraph;
     }
     return target;
   });
-  return { blocks, reading, stored: storedBlocks };
+  const firstHtml = [...firstAt].filter(([at]) => blocks[at][0] === "html").map(([, index]) => index);
+  return { blocks, firstHtml, items, reading, stored: storedBlocks };
+}
+
+/** An editor item whose first paragraph holds words and then HTML nodes to its end
+ *  (`EditorItem.htmlTail`): its index, those words, and the HTML nodes' joined value. */
+export type HtmlTail = readonly [index: number, words: string, html: string];
+
+/** Plan v129: words typed at the start of an HTML block that the editor holds as an HTML-only
+ *  paragraph join that paragraph, which then holds words and then HTML nodes to its end
+ *  (`EditorItem.htmlTail`); the textarea writes the words as the item's and keeps the HTML block
+ *  under them in the same item. The document's item at `index` of each tail `[index, words,
+ *  html]` reads as those words and that block only where all of these hold: `words` is exactly
+ *  the textarea's words of its item at that index, which has the same depth and box; and the
+ *  textarea's first block of that item, held by those words at its depth right after its
+ *  paragraph, is an `html` block whose value is exactly `html`. The item's words are then
+ *  `words`, its sublist items and blocks name them as their holder, and that HTML block is the
+ *  item's first block. Every other item, owner, depth, word, mark and block stays as the document
+ *  holds it, for the comparison to read exactly. `read` lists the tails read so. The HTML-only
+ *  reading (`checkedHtmlBlocks`) runs first and is not changed by this one. */
+export function wordsBeforeHtml(
+  document: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] },
+  tails: readonly HtmlTail[],
+  textarea: { readonly items: readonly GfmItem[]; readonly blocks: readonly Block[] }
+): { readonly blocks: Block[]; readonly items: GfmItem[]; readonly read: HtmlTail[] } {
+  const items = [...document.items];
+  const blocks = [...document.blocks];
+  const read: HtmlTail[] = [];
+  for (const tail of tails) {
+    const [index, words, html] = tail;
+    const own = items[index];
+    const theirs = textarea.items[index];
+    if (own === undefined || theirs === undefined || theirs[0] !== words || theirs[2] !== own[2] || theirs[3] !== own[3]) continue;
+    const first = textarea.blocks.find(([, , holder, depth, , before]) => holder === words && depth === own[2] && before === index + 1);
+    if (first?.[0] !== "html" || first[1] !== html) continue;
+    const next = items.findIndex(([, , depth], at) => at > index && depth <= own[2]);
+    const end = next === -1 ? items.length : next;
+    items[index] = [words, own[1], own[2], own[3]];
+    for (let at = index + 1; at < end; at++)
+      if (items[at][2] === own[2] + 1 && items[at][1] === own[0]) items[at] = [items[at][0], words, items[at][2], items[at][3]];
+    for (const [at, [kind, value, holder, depth, quotes, before]] of blocks.entries())
+      if (holder === own[0] && depth === own[2] && before > index && before <= end) blocks[at] = [kind, value, words, depth, quotes, before];
+    const after = blocks.findIndex((block) => block[5] > index);
+    blocks.splice(after === -1 ? blocks.length : after, 0, ["html", html, words, own[2], first[4], index + 1]);
+    read.push(tail);
+  }
+  return { blocks, items, read };
+}
+
+/** Plan v129's writer path for words typed before an HTML block (`wordsBeforeHtml`): the stored
+ *  Markdown writes the words and the HTML block's first line as one line of the item, so readers
+ *  hold the HTML as inline HTML of the item's words and the block is lost. */
+export function wordsAndHtmlOnOneLine(markdown: string, [, words, html]: HtmlTail): boolean {
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(
+    `^(?:[ \\t]*>[ \\t]?)*[ \\t]*(?:(?:[-+*]|\\d{1,9}[.)])[ \\t]+)?${escape(words + html.split("\n")[0])}[ \\t]*$`,
+    "m"
+  ).test(markdown);
 }
 
 /** `items` as the textarea reads a box-only line (`- [ ]`, `- [x]`), its empty task: GFM reads an
@@ -214,18 +483,18 @@ export function asTasks(items: readonly GfmItem[]): GfmItem[] {
 }
 
 /** Whether the box's items (`box`) and the server's reading (`server`) differ, and only in empty
- *  tasks' boxes: each item that differs has words "" on both sides, a box on one side and none on
- *  the other; or an unchecked box in the box where the server's reading has none, at an item that
- *  the editor's own document (`doc`, in the same order) holds as an unchecked task whose first
- *  paragraph is empty, the server writing that empty task with no box. */
+ *  tasks' boxes: each item that differs has a box in the box where the server's reading has none,
+ *  at an item that the editor's own document (`doc`, in the same order) holds as a task whose
+ *  first paragraph is empty with that same box, the server writing that empty task with no box;
+ *  where the box's item has words, only an unchecked box. */
 export function onlyEmptyBoxes(
   box: readonly GfmItem[],
   server: readonly GfmItem[],
   doc: readonly GfmItem[]
 ): boolean {
   const [one, other] = [squashed(box), squashed(server)];
-  const emptyTask = (index: number) =>
-    doc.length === one.length && doc[index][0].trim() === "" && doc[index][3] === false;
+  const emptyTask = (index: number, checked: boolean) =>
+    doc.length === one.length && doc[index][0].trim() === "" && doc[index][3] === checked;
   return (
     !sameItems(box, server) &&
     one.length === other.length &&
@@ -235,8 +504,7 @@ export function onlyEmptyBoxes(
         parent === other[index][1] &&
         depth === other[index][2] &&
         (checked === other[index][3] ||
-          (words === "" && (checked === null) !== (other[index][3] === null)) ||
-          (checked === false && other[index][3] === null && emptyTask(index)))
+          (checked !== null && other[index][3] === null && (words === "" || !checked) && emptyTask(index, checked)))
     )
   );
 }
