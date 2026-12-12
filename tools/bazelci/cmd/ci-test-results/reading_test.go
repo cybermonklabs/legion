@@ -50,7 +50,7 @@ func needPython(t *testing.T) {
 
 // v23TrainLines is the oracle: the pinned version 23 copy's own train_lines over a whole comment
 // list, served as its cached Dispatch read, so it makes no call. Its JSON answer holds lines,
-// no_pr, no_head and error.
+// no_pr, no_head and error, or raised, the exception v23 raised, when it cannot read the list.
 func v23TrainLines(t *testing.T, comments []byte) string {
 	t.Helper()
 	copied := filepath.Join(t.TempDir(), "ci-reading.py")
@@ -66,7 +66,11 @@ class Cached:
     def _file(self, key): return None
     def _load(self, path): return self.comments
     def stamp(self, *args): pass
-print(json.dumps(v23.train_lines(Cached(json.load(sys.stdin)))))
+try:
+    got = v23.train_lines(Cached(json.load(sys.stdin)))
+except Exception as e:
+    got = {"raised": f"{type(e).__name__}: {e}"}
+print(json.dumps(got))
 `
 	cmd := exec.Command("python3", "-I", "-B", "-c", oracle, copied)
 	cmd.Stdin = bytes.NewReader(comments)
@@ -170,30 +174,125 @@ func TestReduceTrainCommentsMatchesV23OnTheReviewersCases(t *testing.T) {
 	}
 }
 
+// v23Read is the oracle's answer decoded: each line as v23 holds it, [time, kind, pull request,
+// head] with the time in epoch seconds or null and the head null for a withdraw, or the exception
+// v23 raised.
+type v23Read struct {
+	Lines  [][]json.RawMessage `json:"lines"`
+	NoPR   int                 `json:"no_pr"`
+	NoHead int                 `json:"no_head"`
+	Raised string              `json:"raised"`
+}
+
+func readV23(t *testing.T, comments []byte) v23Read {
+	t.Helper()
+	var got v23Read
+	if err := json.Unmarshal([]byte(v23TrainLines(t, comments)), &got); err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+// approvedForm renders one of v23's own lines in the public form that would have to carry it,
+// from v23's values alone; it is empty when v23 holds no time for the line, since every approved
+// form ends with one.
+func approvedForm(t *testing.T, line []json.RawMessage) string {
+	t.Helper()
+	if len(line) != 4 {
+		t.Fatalf("version 23's line %s", line)
+	}
+	var at *float64
+	var kind string
+	var pr json.Number
+	var head *string
+	d := json.NewDecoder(bytes.NewReader(line[2]))
+	d.UseNumber()
+	if json.Unmarshal(line[0], &at) != nil || json.Unmarshal(line[1], &kind) != nil || d.Decode(&pr) != nil || json.Unmarshal(line[3], &head) != nil {
+		t.Fatalf("version 23's line %s", line)
+	}
+	if at == nil {
+		return ""
+	}
+	form := kind + " #" + pr.String()
+	if head != nil {
+		form += " " + *head
+	}
+	return form + " " + time.Unix(int64(*at), 0).UTC().Format("2006-01-02T15:04:05Z")
+}
+
+// noPublicLineCases are train comments for which v23's own read has no approved public line: a
+// line v23 reads whose pull request or time no approved form writes, or a comment v23 raises on.
+var noPublicLineCases = []struct {
+	name      string
+	body      any
+	createdAt string
+	raises    bool
+}{
+	{"pull request 0", "READY #0 " + trainHead, "2026-12-08T15:09:03Z", false},
+	{"no creation time", "READY #12 " + trainHead, "", false},
+	{"a time v23 cannot parse", "READY #12 " + trainHead, "Monday", true},
+	{"a body that is no text", 7, "2026-12-08T15:09:03Z", true},
+}
+
+func noPublicLineComments(t *testing.T, body any, createdAt string) []byte {
+	t.Helper()
+	raw, err := json.Marshal([]any{
+		map[string]any{"id": "baseline", "body": "READY #1 " + trainHead, "created_at": "2026-12-08T15:08:03Z"},
+		map[string]any{"id": "candidate", "body": body, "created_at": createdAt},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func TestReduceTrainCommentsRefusesWhatNoPublicLineCarries(t *testing.T) {
 	t.Parallel()
 	needPython(t)
-	for _, c := range []struct {
-		name      string
-		body      any
-		createdAt string
-		want      string
-	}{
-		{"pull request 0", "READY #0 " + trainHead, "2026-12-08T15:09:03Z", `version 23 reads it as line "READY #0 `},
-		{"no creation time", "READY #12 " + trainHead, "", `version 23 reads it as line "READY #12 ` + trainHead + `"`},
-		{"a time v23 cannot parse", "READY #12 " + trainHead, "Monday", "version 23 cannot read it: ValueError"},
-		{"a body that is no text", 7, "2026-12-08T15:09:03Z", "version 23 cannot read it: AttributeError"},
-	} {
-		raw, err := json.Marshal([]any{
-			map[string]any{"id": "baseline", "body": "READY #1 " + trainHead, "created_at": "2026-12-08T15:08:03Z"},
-			map[string]any{"id": "candidate", "body": c.body, "created_at": c.createdAt},
-		})
-		if err != nil {
-			t.Fatal(err)
+	for _, c := range noPublicLineCases {
+		raw := noPublicLineComments(t, c.body, c.createdAt)
+		// What v23 itself reads: it raises, or the candidate's line has no approved public form.
+		got := readV23(t, raw)
+		if c.raises {
+			if got.Raised == "" {
+				t.Errorf("%s: version 23 reads %+v, want it to raise", c.name, got)
+				continue
+			}
+		} else {
+			if got.Raised != "" || len(got.Lines) != 2 {
+				t.Errorf("%s: version 23 reads %+v, want the baseline's line and the candidate's", c.name, got)
+				continue
+			}
+			for _, line := range got.Lines {
+				if form := approvedForm(t, line); form != "READY #1 "+trainHead+" 2026-12-08T15:08:03Z" && trainLine.MatchString(form) {
+					t.Errorf("%s: version 23 reads the candidate as %q, which an approved public form carries", c.name, form)
+				}
+			}
 		}
+		// The adapter refuses the whole file and names the candidate.
 		content, err := reduceTrainComments(context.Background(), raw, "KEY-1")
-		if err == nil || content != nil || !strings.Contains(err.Error(), "dispatch://KEY-1/comment/candidate ("+c.want) {
-			t.Errorf("%s: file %q, %v, want no file and a refusal naming the candidate's link and %q", c.name, content, err, c.want)
+		if err == nil || content != nil || !strings.Contains(err.Error(), "dispatch://KEY-1/comment/candidate (") {
+			t.Errorf("%s: version 23 reads %+v; file %q, %v, want no file and a refusal naming the candidate's link", c.name, got, content, err)
+		}
+	}
+}
+
+func TestReduceTrainCommentsRefusalSaysWhy(t *testing.T) {
+	t.Parallel()
+	needPython(t)
+	for _, c := range noPublicLineCases {
+		raw := noPublicLineComments(t, c.body, c.createdAt)
+		want := map[string]string{
+			"pull request 0":   `version 23 reads it as line "READY #0 `,
+			"no creation time": `version 23 reads it as line "READY #12 ` + trainHead + `"`,
+		}[c.name]
+		if c.raises {
+			// The refusal carries the failure v23 itself raised.
+			want = "version 23 cannot read it: " + readV23(t, raw).Raised
+		}
+		_, err := reduceTrainComments(context.Background(), raw, "KEY-1")
+		if err == nil || !strings.Contains(err.Error(), "dispatch://KEY-1/comment/candidate ("+want) {
+			t.Errorf("%s: %v, want the reason %q", c.name, err, want)
 		}
 	}
 }
