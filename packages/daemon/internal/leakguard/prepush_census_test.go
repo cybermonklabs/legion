@@ -97,23 +97,44 @@ func killMarked(t testing.TB, dir string) {
 // its leader's pid, which the line that resumes it is under: ` <pid changed to <pid> ...>`.
 var prepushPidChanged = regexp.MustCompile(` <pid changed to ([0-9]+) \.\.\.>$`)
 
-// programsOf is every program strace logged in trace as started, with its arguments, with dir, the
-// push's own directory, written <push> in each, and its environment, sorted by the arguments: two
-// pushes that started the same programs give the same list, whatever order their processes ran in.
+// prepushSuperseded is the line strace writes under the pid of a process's leader when a thread of
+// the process made an execve and the process took the leader's pid, before the line that resumes
+// that execve: `+++ superseded by execve in pid <thread> +++`.
+var prepushSuperseded = regexp.MustCompile(`^\+\+\+ superseded by execve in pid ([0-9]+) \+\+\+$`)
+
+// programsOf is the programs strace logged in trace as started (programsOfLog), and fails the test
+// where it cannot read the log or a line of it.
 func programsOf(t *testing.T, trace, dir string) []prepushExec {
 	t.Helper()
 	read, err := os.ReadFile(trace)
 	if err != nil {
 		t.Fatalf("the recorder wrote no log: %v", err)
 	}
-	// An execve strace could not print whole is left unfinished on the line of the thread that
-	// made it and resumed on the line of the process: under a thread of a multi-threaded program,
-	// legion's or jj's, the process takes the pid of its leader, and strace says so on the
-	// unfinished line, or, now and then, does not; a line that resumes an execve of a pid with
-	// none unfinished resumes the one execve left unfinished, where one alone is.
+	programs, err := programsOfLog(read, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return programs
+}
+
+// programsOfLog is every program strace logged in log as started, with its arguments, with dir,
+// the push's own directory, written <push> in each, and its environment, sorted by the arguments:
+// two pushes that started the same programs give the same list, whatever order their processes
+// ran in. The error names the line it could not read.
+func programsOfLog(log []byte, dir string) ([]prepushExec, error) {
+	// An execve strace could not print whole is left unfinished on a line of the pid that made it
+	// and resumed on a later line of the pid it is under by then, so each resume is matched by its
+	// own pid alone. That pid is the maker's but in one case: when a thread of a multi-threaded
+	// program, legion's or jj's, makes an execve, its process takes the pid of its leader, and
+	// strace moves the call to the leader's pid and says so: at the end of the thread's line,
+	// ` <pid changed to <leader> ...>`, or, where another process's line came between and strace
+	// had ended the thread's line ` <unfinished ...>`, on the leader's `superseded` line, which
+	// comes before the resume in both cases. strace drops the leader's own record there, so
+	// nothing the leader left unfinished resumes. A resume under a pid with nothing unfinished is
+	// no log strace writes.
 	unfinished := map[string]string{}
 	var programs []prepushExec
-	for line := range strings.Lines(string(read)) {
+	for line := range strings.Lines(string(log)) {
 		line = strings.TrimSuffix(line, "\n")
 		pid, rest, ok := strings.Cut(line, " ")
 		if !ok {
@@ -132,15 +153,19 @@ func programsOf(t *testing.T, trace, dir string) []prepushExec {
 				unfinished[call[changed[2]:changed[3]]] = call[:changed[0]]
 				continue
 			}
-		case strings.HasPrefix(rest, "<... execve resumed>"):
-			before, ok := unfinished[pid]
-			if !ok && len(unfinished) == 1 {
-				for other, call := range unfinished {
-					pid, before, ok = other, call, true
+		case strings.HasPrefix(rest, "+++ "):
+			// Where the thread's line already moved the call, nothing is unfinished under its pid.
+			if superseded := prepushSuperseded.FindStringSubmatch(rest); superseded != nil {
+				if moved, ok := unfinished[superseded[1]]; ok {
+					delete(unfinished, superseded[1])
+					unfinished[pid] = moved
 				}
 			}
+			continue
+		case strings.HasPrefix(rest, "<... execve resumed>"):
+			before, ok := unfinished[pid]
 			if !ok {
-				t.Fatalf("the recorder's line %q resumes an execve it did not start", line)
+				return nil, fmt.Errorf("the recorder's line %q resumes an execve it did not start", line)
 			}
 			call = before + strings.TrimPrefix(rest, "<... execve resumed>")
 			delete(unfinished, pid)
@@ -152,7 +177,7 @@ func programsOf(t *testing.T, trace, dir string) []prepushExec {
 		}
 		program, env, err := straceProgram(call)
 		if err != nil {
-			t.Fatalf("the recorder's line %q: %v", line, err)
+			return nil, fmt.Errorf("the recorder's line %q: %w", line, err)
 		}
 		for i := range program {
 			program[i] = strings.ReplaceAll(program[i], dir, "<push>")
@@ -160,7 +185,85 @@ func programsOf(t *testing.T, trace, dir string) []prepushExec {
 		programs = append(programs, prepushExec{argv: program, env: env})
 	}
 	sortPrograms(programs)
-	return programs
+	return programs, nil
+}
+
+// programsOf reads back each execve with its own arguments: one resumed under the pid that made
+// it, and one a thread of a multi-threaded process made, which strace resumes under the pid of the
+// process's leader and says so at the end of the thread's line or, where it had ended that line
+// unfinished, on the leader's `superseded` line, while another process's execve may be unfinished.
+func TestProgramsOfFollowsAThreadsExecveIntoItsLeadersPid(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		log  string
+		want []prepushExec
+	}{
+		{
+			name: "an execve resumed under its own pid",
+			log: `100   execve("/bin/sh", ["sh", "-c", "true"], ["S=1"] <unfinished ...>
+101   execve("/usr/bin/true", ["true"], ["T=1"]) = 0
+100   <... execve resumed>) = 0
+`,
+			want: []prepushExec{
+				{argv: []string{"/bin/sh", "sh", "-c", "true"}, env: []string{"S=1"}},
+				{argv: []string{"/usr/bin/true", "true"}, env: []string{"T=1"}},
+			},
+		},
+		{
+			name: "a thread's execve whose line says the pid changed",
+			log: `201   execve("/usr/bin/git", ["git", "push"], ["G=1"] <pid changed to 200 ...>
+200   +++ superseded by execve in pid 201 +++
+200   <... execve resumed>) = 0
+`,
+			want: []prepushExec{
+				{argv: []string{"/usr/bin/git", "git", "push"}, env: []string{"G=1"}},
+			},
+		},
+		{
+			name: "a thread's unfinished execve beside another process's",
+			log: `201   execve("/usr/bin/git", ["git", "push"], ["G=1"] <unfinished ...>
+300   execve("/bin/sh", ["sh", "-c", "true"], ["S=1"] <unfinished ...>
+200   +++ superseded by execve in pid 201 +++
+200   <... execve resumed>) = 0
+300   <... execve resumed>) = 0
+`,
+			want: []prepushExec{
+				{argv: []string{"/bin/sh", "sh", "-c", "true"}, env: []string{"S=1"}},
+				{argv: []string{"/usr/bin/git", "git", "push"}, env: []string{"G=1"}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			trace := filepath.Join(dir, "trace")
+			if err := os.WriteFile(trace, []byte(tc.log), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			got := programsOf(t, trace, dir)
+			if !slices.EqualFunc(got, tc.want, func(a, b prepushExec) bool {
+				return slices.Equal(a.argv, b.argv) && slices.Equal(a.env, b.env)
+			}) {
+				t.Errorf("programsOf read the log\n%s\nas the programs %q, want %q", tc.log, got, tc.want)
+			}
+		})
+	}
+}
+
+// A line that resumes an execve under a pid with none unfinished there, and no `superseded` line
+// that moved one there, is refused with an error that names the line, though another process has
+// an execve unfinished: that call is the other process's, and the reader does not hand it to this
+// pid.
+func TestProgramsOfRefusesAResumeOfNoStartedExecve(t *testing.T) {
+	t.Parallel()
+	const resume = `200   <... execve resumed>) = 0`
+	log := `300   execve("/bin/sh", ["sh", "-c", "true"], ["S=1"] <unfinished ...>` + "\n" + resume + "\n"
+	programs, err := programsOfLog([]byte(log), "/push")
+	want := fmt.Sprintf("the recorder's line %q resumes an execve it did not start", resume)
+	if err == nil || err.Error() != want {
+		t.Errorf("programsOfLog read the log\n%s\nas the programs %q and the error %v, want the error %q", log, programs, err, want)
+	}
 }
 
 // sortPrograms sorts programs by their arguments.
