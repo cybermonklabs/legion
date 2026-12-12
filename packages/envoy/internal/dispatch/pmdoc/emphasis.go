@@ -486,9 +486,12 @@ func linkSyntaxBetween(nodes []*Node, left, right int) bool {
 // run and its mark; goldmark takes the run beside either for one beside punctuation, which closes
 // before U+0085, whitespace to it.
 func tildeBeforeAsIs(nodes []*Node, index int, next, following []Mark) bool {
+	if lastRune(nodes[index].Text) != '~' {
+		return false
+	}
 	shared := sharedMarks(next, following)
-	return lastRune(nodes[index].Text) == '~' && shared < len(next) && writtenWith(next[shared:], '*') &&
-		writtenWith(following[shared:], '*') && apartAsIs(firstAfterDelimiters(nodes, index, next, following))
+	return shared < len(next) && writtenWith(next[shared:], '*') && writtenWith(following[shared:], '*') &&
+		apartAsIs(firstAfterDelimiters(nodes, index, next, following))
 }
 
 // runEdges is how a run that opens (opening) or closes reads the text outside it and the text

@@ -52,11 +52,13 @@
  * item; and chains of three and four touching strong and emphasis marks held with `*` or `_`; a
  * literal backslash before a letter at a junction or right before a run; a symbol outside the
  * Basic Multilingual Plane, a flag or a ZWJ sequence alone between two runs; a strong or emphasis
- * nested at the edge of another, whose only character stands beside a joined run; and a byte-order
- * mark at a junction. Where two runs of `*` touch, the readers join them, and the writer must write
- * the characters beside the joined run so that it closes the first mark and opens the second for
- * both readers. Milkdown's writer moves a U+0020 at a mark's edge out of the mark, so a row whose
- * mark holds one there reads back with the space outside it.
+ * nested at the edge of another, whose only character stands beside a joined run; a byte-order
+ * mark at a junction; and five touching marks whose first strong closes after a literal tilde
+ * before U+0085, held by its `readsBack` to its reading without the emphasis that opens on
+ * U+0085. Where two runs of `*` touch, the readers join them, and the writer must write the
+ * characters beside the joined run so that it closes the first mark and opens the second for both
+ * readers. Milkdown's writer moves a U+0020 at a mark's edge out of the mark, so a row whose mark
+ * holds one there reads back with the space outside it.
  *
  * `marks whose run cannot open or close beside U+000B or U+0085 are written as no mark` holds the
  * writer to the rule of `src/undelimitable-marks.ts`: neither character can be written as a
@@ -525,7 +527,8 @@ test("touching and nested marks keep their marks at any junction", () => {
   // either order or one nested in the other, with an edge character at the start or the end of
   // the second mark's words; and a mark whose only text is a delimiter character, touching another
   // mark, alone between letters, or a list item's only text; and chains of three and four touching
-  // marks, backslashes, symbols alone between two runs and nested marks at a junction. Where two
+  // marks, backslashes, symbols alone between two runs and nested marks at a junction; and five
+  // touching marks whose first strong closes before U+0085, held to its `readsBack`. Where two
   // runs of `*` touch, the readers join them into one, which must close the first mark and open
   // the second.
   expectRowsReadBack(touchingEdges, "the touching and nested marks");

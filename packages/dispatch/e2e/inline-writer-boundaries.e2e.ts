@@ -704,6 +704,26 @@ async function expectBothWriters(
   return records;
 }
 
+/** Builds `trees` as the whole document `editor` holds (`buildTrees`), holds both writers'
+ *  Markdown of it to the readings the trees declare (`expectBothWriters`), and attaches the tree
+ *  the editor holds and each writer's Markdown and readings to the row's report, named for `set`
+ *  where a row builds more than one. */
+async function expectBuiltTreesWritten(
+  editor: Locator,
+  trees: readonly WriterTree[],
+  set?: string
+): Promise<void> {
+  const document = treesDocument(trees);
+  const { held, live } = await buildTrees(editor, trees, document);
+  const from = set === undefined ? "" : ` from ${set}`;
+  const of = set === undefined ? "" : ` of ${set}`;
+  await attach(`the tree the editor holds as built${from}`, held);
+  await attach(
+    `each writer's Markdown and readings${of}`,
+    await expectBothWriters(engineDocumentWriting(document), live, declaredReadings(trees))
+  );
+}
+
 /** For each writer of `records` and each reader, how many paragraphs of `expected` the reader
  *  reads otherwise, and each of them by name, with the writer's Markdown of it and Go's rendering
  *  of that (`markdownBlocks`), and the reading. */
@@ -844,7 +864,6 @@ test("inline Unicode boundary fixtures preserve live text and marks", async ({ b
   expect(BOUNDARIES, "the shared inventory's members").toHaveLength(MEMBERS);
   expect(UNICODE_TREES, "the shared trees' unicode set").toHaveLength(1);
   const paragraphs = [...DECLARED, LAST_PARAGRAPH];
-  const document = treesDocument(UNICODE_TREES);
   await withPriority(
     browser,
     "Inline boundaries written live",
@@ -875,16 +894,7 @@ test("inline Unicode boundary fixtures preserve live text and marks", async ({ b
       expectReadings(engine, paragraphs, "the engine's reading of the live writer's Markdown");
       expectReadings(go, paragraphs, "Go's reading of the live writer's Markdown");
 
-      const tab = await buildTrees(editor, UNICODE_TREES, document);
-      await attach("the tree the editor holds as built from the unicode set", tab.held);
-      await attach(
-        "each writer's Markdown and readings of the unicode set",
-        await expectBothWriters(
-          engineDocumentWriting(document),
-          tab.live,
-          declaredReadings(UNICODE_TREES)
-        )
-      );
+      await expectBuiltTreesWritten(editor, UNICODE_TREES, "the unicode set");
     }
   );
 });
@@ -1037,10 +1047,9 @@ test("astral symbol run edges keep their marks", async ({ browser }) => {
 // as each reader reads it, and for the literal text the tree the editor holds, each writer's
 // Markdown, Go's rendering of it and both readings.
 // SLOW(>=2s): a priority written, pasted into and drawn, a copy, five paragraphs built, four Go
-// renderings and nine bun runs.
+// renderings and ten bun runs.
 test("characters that decode as U+FFFD are written raw", async ({ browser }) => {
   const document = treesDocument(REPLACED_EDGES);
-  const literal = treesDocument(LITERAL_TREES);
   expect(documentReadings(document), "the headless writer's input trees").toEqual(
     REPLACED_DECLARED.map(({ reading }) => reading)
   );
@@ -1093,16 +1102,7 @@ test("characters that decode as U+FFFD are written raw", async ({ browser }) => 
       }
       await attach("each writer's Markdown and each reader's code points", records);
 
-      const built = await buildTrees(editor, LITERAL_TREES, literal);
-      await attach("the tree the editor holds as built from the literal set", built.held);
-      await attach(
-        "each writer's Markdown and readings of the literal set",
-        await expectBothWriters(
-          engineDocumentWriting(literal),
-          built.live,
-          declaredReadings(LITERAL_TREES)
-        )
-      );
+      await expectBuiltTreesWritten(editor, LITERAL_TREES, "the literal set");
     }
   );
 });
@@ -1124,21 +1124,13 @@ test("characters that decode as U+FFFD are written raw", async ({ browser }) => 
 // SLOW(>=2s): a priority written and drawn, 24 paragraphs built as its document, two Go renderings
 // and five bun runs.
 test("touching underscore marks keep both marks", async ({ browser }) => {
-  const document = treesDocument(TOUCHING_TREES);
   await withPriority(
     browser,
     "Touching underscore marks written",
     `${WORD}\n`,
     [LAST_PARAGRAPH],
     async (_page, editor) => {
-      const { held, live } = await buildTrees(editor, TOUCHING_TREES, document);
-      await attach("the tree the editor holds as built", held);
-      const records = await expectBothWriters(
-        engineDocumentWriting(document),
-        live,
-        declaredReadings(TOUCHING_TREES)
-      );
-      await attach("each writer's Markdown and readings", records);
+      await expectBuiltTreesWritten(editor, TOUCHING_TREES);
     }
   );
 });

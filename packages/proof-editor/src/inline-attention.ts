@@ -856,8 +856,6 @@ function attentionHandler({ construct, length, marker }: DelimiterRun): Handle &
     const tail = lastCodePoint(between);
     const close = encodeSides(outsideAfter, tail, char);
     if (close.inside) between = withReferenceAtEnd(between, tail);
-    // The low half of a pair that is all of the text before this mark, whose high half the mark
-    // before that text asked for, stays as it is (`highHalfAskedFor`).
     requestReferences(node, state, {
       after: close.outside,
       before: open.outside && !highHalfAskedFor(parent, index, outsideBefore),

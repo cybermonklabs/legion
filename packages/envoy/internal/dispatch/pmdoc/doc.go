@@ -125,15 +125,14 @@
 //     the Basic Multilingual Plane alone between two strong runs, which the set
 //     holds because the check that no writer writes a reference both readers
 //     decode as U+FFFD reads this set and no corpus entry; `literal` holds
-//     inline code whose text is `&#xD834;&#xDD1E;`, the references to both
-//     halves of a surrogate pair, with no mark, beside strong or emphasis runs
-//     or inside a strong, trees a parse does give, which the set holds because
-//     the browser writers' rows of characters that decode as U+FFFD read it
-//     beside `replaced` and hold each writer to writing that text as it is;
-//     `touching` holds
-//     marks held with `_`, which no parse gives, since a parse holds every mark
-//     with `*`; `astral` holds paragraphs as a paste leaves them, a space under
-//     strong among them; and
+//     inline code holding `&#xD834;&#xDD1E;`, the references to both halves of
+//     a surrogate pair, with no mark, beside strong or emphasis runs or inside
+//     a strong, trees a parse does give, which the set holds because the
+//     browser writers' rows of characters that decode as U+FFFD read it beside
+//     `replaced` and hold each writer to writing that text as it is; `touching`
+//     holds marks held with `_`, which no parse gives, since a parse holds
+//     every mark with `*`; `astral` holds paragraphs as a paste leaves them, a
+//     space under strong among them; and
 //     `unicode` holds a strong over a tab and `Mid` with an emphasis over `Mid`
 //     alone, the tree each writer starts from, built as the editor's document
 //     because a person's edit leaves it so (a paste turns a tab into a space).
