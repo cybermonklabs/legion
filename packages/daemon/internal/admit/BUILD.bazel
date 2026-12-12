@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # These concurrency tests must run with the race detector.
 # keep
 OPERATION_RACE_TESTS = [
-    "TestAFactAndATurnOnOneAdmissionShareNoState",
+    "TestConcurrentFactsKeepAdmissionPassStateSeparate",
     "TestConcurrentUnclassifiedLogsAreDeduplicated",
 ]
 

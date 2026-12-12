@@ -3,9 +3,9 @@ package admit
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"sync"
 	"testing"
 
@@ -16,23 +16,25 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// TestAFactAndATurnOnOneAdmissionShareNoState bypasses the fact serializer so
-// the admission calls use independent transactions concurrently.
-func TestAFactAndATurnOnOneAdmissionShareNoState(t *testing.T) {
+// TestConcurrentFactsKeepAdmissionPassStateSeparate bypasses the fact serializer
+// so admission applies independent transactions concurrently.
+func TestConcurrentFactsKeepAdmissionPassStateSeparate(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedNoRankRoute(t, pool)
 	admission := newAdmission(t, 2, nil)
+	timer := timed(admission)
 	ctx := context.Background()
 	var wg sync.WaitGroup
-	rollback := errors.New("roll back the concurrent test transaction")
-	errs := make(chan error, 2)
+	errs := make(chan error, 3)
 	for _, worker := range []struct {
 		name string
 		n    int
 		fact intake.Fact
 	}{
-		{"ordinary", 200, intake.LingerDeadline{}},
-		{"turn", 50, intake.ControllerTick{}},
+		{"tick", 120, intake.ControllerTick{}},
+		{"deadline", 120, intake.SignalDeadline{}},
+		{"linger", 120, intake.LingerDeadline{}},
 	} {
 		wg.Add(1)
 		go func() {
@@ -44,12 +46,10 @@ func TestAFactAndATurnOnOneAdmissionShareNoState(t *testing.T) {
 			}()
 			for range worker.n {
 				err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					if _, err := admission.Apply(ctx, tx, worker.fact); err != nil {
-						return err
-					}
-					return rollback
+					_, err := admission.Apply(ctx, tx, worker.fact)
+					return err
 				})
-				if !errors.Is(err, rollback) {
+				if err != nil {
 					errs <- fmt.Errorf("%s apply: %w", worker.name, err)
 					return
 				}
@@ -60,6 +60,15 @@ func TestAFactAndATurnOnOneAdmissionShareNoState(t *testing.T) {
 	close(errs)
 	for err := range errs {
 		t.Error(err)
+	}
+	_, reports := timer.told()
+	got := make(map[string]int)
+	for _, report := range reports {
+		got[report.Fact]++
+	}
+	want := map[string]int{"intake.ControllerTick": 120, "intake.SignalDeadline": 120}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("committed pass reports = %v, want %v", got, want)
 	}
 }
 

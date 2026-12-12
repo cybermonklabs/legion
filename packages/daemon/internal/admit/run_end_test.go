@@ -69,7 +69,7 @@ func appliedFactKinds(t *testing.T) []string {
 		}
 	}
 	collect("../workflow/engine.go", "Engine", "apply")
-	collect("admit.go", "Admission", "applyFact")
+	collect("admit.go", "operation", "applyFact")
 	var list []string
 	for kind := range kinds {
 		list = append(list, kind)
