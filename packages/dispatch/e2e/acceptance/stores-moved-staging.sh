@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The driver of the check c-stores-moved-staging. It reads one completed run of the deployment
 # repository's staging workflow, staging.yaml, whose staging test moved the priority store and the
-# workflow store of a staging database into the graph store, and proves each clause of the check
-# from that run's answer, its jobs and its artifact staging-test-<STAGING_TEST_NAME>-<STAGING_RUN_ID>.
+# workflow store of a staging database into the graph store. It checks the machine-readable
+# clauses in the run's answer, jobs and artifact staging-test-stores-moved-<STAGING_RUN_ID>.
 #
 # It starts no run, waits for none and writes nothing. Its only remote reads are `gh api` reads, as
 # the account gh is signed in with: the run, the run's jobs and artifacts (100 to a page) and the
@@ -11,7 +11,7 @@
 #
 # Inputs, each required; an unset or malformed one exits 2 before any read:
 #   STAGING_REPOSITORY      owner/name of the repository whose staging.yaml ran the test
-#   STAGING_TEST_NAME       the staging test (stores-moved)
+#   STAGING_TEST_NAME       exactly stores-moved, the one test this verifier serves
 #   STAGING_RUN_ID          the id of a completed run of that workflow that ran the test
 #   CANDIDATE_SHA           this head, the source commit of the candidate image
 #   CANDIDATE_IMAGE_DIGEST  sha256:<64 hex digits>, the digest of the image built from this head
@@ -64,8 +64,8 @@ malformed() {
 }
 [[ "$STAGING_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
   malformed "STAGING_REPOSITORY is '$STAGING_REPOSITORY', not owner/name"
-[[ "$STAGING_TEST_NAME" =~ ^[a-z0-9][a-z0-9-]*$ ]] ||
-  malformed "STAGING_TEST_NAME is '$STAGING_TEST_NAME', no staging test's name"
+[[ "$STAGING_TEST_NAME" == stores-moved ]] ||
+  malformed "STAGING_TEST_NAME is '$STAGING_TEST_NAME'. This verifier serves only stores-moved."
 [[ "$STAGING_RUN_ID" =~ ^[1-9][0-9]*$ ]] || malformed "STAGING_RUN_ID is '$STAGING_RUN_ID', no run's id"
 [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] ||
   malformed "CANDIDATE_SHA is '$CANDIDATE_SHA', not a commit's 40 hex digits"
@@ -207,9 +207,11 @@ JQ
 boot_program="$(
   cat <<'JQ'
 def comparison:
-  capture("^(?<store>[a-z]+): (?<what>[a-z ]+): old (?<old>[0-9]+) \\(md5 (?<old_md5>[0-9a-f]*)\\), moved (?<moved>[0-9]+) \\(md5 (?<moved_md5>[0-9a-f]*)\\), (?<differing>[0-9]+) differing$");
+  capture("^(?<store>[a-z]+): (?<what>[a-z ]+): old (?<old>[0-9]+) \\(md5 (?<old_md5>[0-9a-f]{32})\\), moved (?<moved>[0-9]+) \\(md5 (?<moved_md5>[0-9a-f]{32})\\), (?<differing>[0-9]+) differing$");
 def counted: capture("^(?<store>[a-z]+): (?<what>.+): (?<rows>[0-9]+)$");
-def took: [capture("(^| )took=(?<took>\"[^\"]*\"|[^ ]+)") | .took] | first;
+def took:
+  [capture("(^| )took=(?<value>\"[^\"]*\"|[^ ]+)") | .value
+   | if startswith("\"") then fromjson else . end] | first;
 "dispatch: the boot's migrations begin" as $migrations_begin
 | "dispatch: the boot's migrations ended" as $migrations_end
 | "dispatch: the move of the priority store and the workflow store into the graph store begins" as $move_begin
@@ -243,9 +245,10 @@ def took: [capture("(^| )took=(?<took>\"[^\"]*\"|[^ ]+)") | .took] | first;
         | [$rest[] | select(startswith("first difference: ") | not) | counted] as $counts
         | [$rest[] | select(startswith("first difference: ") | not) | select([counted] | length == 0)] as $unread
         | ($lines[$ve].body | took) as $took
+        | ($lines[$me[0]].body | took) as $migrations_took
         | {prefix: $prefix, pod: $source.pod, container: $source.container,
            lines: [$range[] | .raw], census: $taken, took: $took,
-           migrations_took: ($lines[$me[0]].body | took),
+           migrations_took: $migrations_took,
            faults: [
              (if ($taken | length) == 0 then "the boot logged no census before the drop" else empty end),
              ($differences[] | "the census before the drop read a difference: \(.)"),
@@ -259,7 +262,10 @@ def took: [capture("(^| )took=(?<took>\"[^\"]*\"|[^ ]+)") | .took] | first;
                 elif $found[0].old != $found[0].moved or $found[0].old_md5 != $found[0].moved_md5 then
                   "the census reads the \($store) store's \($what) old \($found[0].old) (md5 \($found[0].old_md5)), moved \($found[0].moved) (md5 \($found[0].moved_md5))"
                 else empty end),
-             (if $took == null then "the line \"\($move_end)\" holds no took" else empty end)]}
+             (if ($took | type) != "string" or $took == "" then
+                "the move duration took is missing or empty: \($took | tojson)" else empty end),
+             (if ($migrations_took | type) != "string" or $migrations_took == "" then
+                "the migrations duration took is missing or empty: \($migrations_took | tojson)" else empty end)]}
       end
   end
 JQ
@@ -298,24 +304,28 @@ gh_read() {
     fail "$1" "read $2" "gh api failed: $(head -c 600 "$work/gh")"
 }
 
-# gh_pages SECTION PATH KEY FILE: every page of the list PATH answers, 100 to a page, its KEY arrays
-# joined in order into FILE, which must hold as many entries as GitHub's total_count.
+# gh_pages SECTION PATH KEY FILE: gh follows every page, 100 entries per page. Validate each
+# response and its total_count before joining its KEY arrays in response order.
 gh_pages() {
-  local section=$1 path=$2 key=$3 file=$4 page=1 count total
-  printf '[]\n' >"$file"
-  while :; do
-    gh_read "$section" "$path?per_page=100&page=$page" "$work/page.json"
-    jq -e --arg key "$key" '.[$key] | type == "array"' "$work/page.json" >/dev/null 2>&1 ||
-      fail "$section" "read $path" "page $page holds no $key array: $(head -c 300 "$work/page.json")"
-    jq -s --arg key "$key" '.[0] + .[1][$key]' "$file" "$work/page.json" >"$work/joined.json"
-    mv "$work/joined.json" "$file"
-    count="$(jq --arg key "$key" '.[$key] | length' "$work/page.json")"
-    total="$(jq -r '.total_count // "none"' "$work/page.json")"
-    [[ "$count" -eq 100 ]] || break
-    page=$((page + 1))
-  done
-  [[ "$total" == none || "$total" -eq "$(jq length "$file")" ]] ||
-    fail "$section" "read $path" "GitHub counts $total, and its pages held $(jq length "$file")"
+  local section=$1 path=$2 key=$3 file=$4
+  gh api --paginate --slurp "$path?per_page=100" >"$work/pages.json" 2>"$work/gh" </dev/null ||
+    fail "$section" "read $path" "gh api --paginate --slurp failed: $(head -c 600 "$work/gh")"
+  jq -e --arg key "$key" '
+    if type != "array" or length == 0 then error("GitHub returned no pages") else . end
+    | . as $pages
+    | [to_entries[] | select((.value | type) != "object" or (.value[$key] | type) != "array") | .key + 1] as $bad
+    | if ($bad | length) > 0 then error("page \($bad[0]) holds no \($key) array") else . end
+    | [ .[][$key][] ] as $entries
+    | $pages[0].total_count as $total
+    | if ($total | type) != "number" or $total < 0 or ($total | floor) != $total then
+        error("GitHub returned invalid total_count \($total | tojson)")
+      elif any($pages[]; .total_count != $total) then
+        error("GitHub returned inconsistent total_count values \($pages | map(.total_count) | tojson)")
+      elif ($entries | length) != $total then
+        error("GitHub counts \($total), and its pages held \($entries | length)")
+      else $entries end
+  ' "$work/pages.json" >"$file" 2>"$work/page-error" ||
+    fail "$section" "read $path" "invalid gh api pages: $(<"$work/page-error")"
 }
 
 section inputs
@@ -323,7 +333,6 @@ printf '  STAGING_REPOSITORY: %s\n  STAGING_TEST_NAME: %s\n  STAGING_RUN_ID: %s\
   "$STAGING_REPOSITORY" "$STAGING_TEST_NAME" "$STAGING_RUN_ID"
 printf '  CANDIDATE_SHA: %s\n  CANDIDATE_IMAGE_DIGEST: %s\n  BASELINE_SHA: %s\n' \
   "$CANDIDATE_SHA" "$CANDIDATE_IMAGE_DIGEST" "$BASELINE_SHA"
-pass inputs "the six inputs name one run, one candidate and one baseline"
 
 section run
 gh_read run "$api/runs/$STAGING_RUN_ID" "$work/run-answer.json"
@@ -354,6 +363,10 @@ JQ
 holds "$run_file" run "its workflow file is staging.yaml" <<'JQ'
 verdict((.path | split("@") | first) == ".github/workflows/staging.yaml";
   "the run's workflow file is \(.path | tojson), not .github/workflows/staging.yaml")
+JQ
+holds "$run_file" run "staging.yaml was dispatched from main" <<'JQ'
+verdict(.head_branch == "main" and .event == "workflow_dispatch";
+  "the run has head_branch \(.head_branch | tojson) and event \(.event | tojson). Expected main and workflow_dispatch.")
 JQ
 holds "$run_file" run "it has completed" <<'JQ'
 verdict(.status == "completed";
@@ -437,7 +450,7 @@ holds "$result" artifact "its six stages succeeded for this run, head and databa
 | [($names[] as $n | $o.stages[$n] as $s
     | verdict($s.result == "success" and ($s.runId | tostring) == $run and $s.headCommit == $o.headCommit
         and $s.database == $o.resources.database.id and ($s.completedAt | second_time);
-      "the stage \($n) is \($s | tojson | .[0:400])")),
+      "the stage \($n) is \($s | tojson). Expected success for run \($run), head \($o.headCommit), database \($o.resources.database.id).")),
    verdict([$names[] as $n | $o.stages[$n].completedAt | at] as $t | all(range(1; $t | length); $t[. - 1] <= $t[.]);
      "the stages completed out of order: \([$names[] as $n | "\($n) \($o.stages[$n].completedAt)"] | join(", "))")]
 | first_fault
@@ -484,22 +497,23 @@ show "$result" "the run's own database, login and binding" '.lifecycle.ownership
 show "$result" "claimed at" '.lifecycle.ownership.claimedAt'
 show "$result" "the first Job of the run created at" '[.lifecycle.ownership.resources[] | .execution.createdAt // empty] | sort | first'
 holds "$result" isolation "the ownership record names only this run's own database, login and objects" <<'JQ'
+def owned_resource($db):
+  if .kind == "database" or .kind == "login" then .id == $db
+  else (.id | test("^stores-moved-" + $run + "(-[a-z-]+)?$")) end;
 .lifecycle.ownership.resources as $r | ("stores_moved_" + $run) as $db
 | [verdict($r.database.kind == "database" and $r.database.id == $db and $r.login.kind == "login" and $r.login.id == $db;
      "the record names the database \($r.database | tojson) and the login \($r.login | tojson), not \($db)"),
    verdict($r.binding.kind == "secret" and $r.binding.id == ("stores-moved-" + $run + "-database");
      "the record names the binding \($r.binding | tojson), not stores-moved-\($run)-database"),
-   verdict(all($r | to_entries[];
-       if .value.kind == "database" or .value.kind == "login" then .value.id == $db
-       else (.value.id | test("^stores-moved-" + $run + "(-[a-z-]+)?$")) end);
-     "the record names an object outside this run: \([$r | to_entries[] | .value.id | select(test("^(stores_moved_|stores-moved-)" + $run) | not)] | tojson)")]
+   verdict(all($r[]; owned_resource($db));
+     "the record names objects outside this run: \([$r[] | select(owned_resource($db) | not) | .id] | tojson)")]
 | first_fault
 JQ
-holds "$result" isolation "the record was claimed before any Job of the run was created, and so before the first write" <<'JQ'
+holds "$result" isolation "the claim time is not after any recorded Job creation" <<'JQ'
 .lifecycle.ownership as $o | ($o.claimedAt | at) as $claimed
 | [verdict($o.claimedAt | second_time; "the record holds the claim time \($o.claimedAt | tojson)"),
    verdict($o.resources.baseline.execution.createdAt | at != null;
-     "the record holds no creation of the baseline Job, which writes first: \($o.resources.baseline.execution | tojson)"),
+     "the record holds no creation time for the baseline Job: \($o.resources.baseline.execution | tojson)"),
    ($o.resources | to_entries[] | select(.value.execution != null)
     | verdict((.value.execution.createdAt | at) >= $claimed;
         "the Job \(.value.id) was created at \(.value.execution.createdAt | tojson), before the claim at \($o.claimedAt)"))]
@@ -543,7 +557,7 @@ show "$result" "the tester's own record is the authority" '"compare this observa
 holds "$result" provenance "the run carried the production bridge of its ownership record, read from the applied pull request" <<'JQ'
 .baseline.productionProvenance as $p | .lifecycle.ownership as $o
 | [verdict($p != null and $p == $o.baselineProvenance;
-     "baseline.productionProvenance is \($p | tojson | .[0:300]), and lifecycle.ownership.baselineProvenance is \($o.baselineProvenance | tojson | .[0:300])"),
+     "baseline.productionProvenance is \($p | tojson), and lifecycle.ownership.baselineProvenance is \($o.baselineProvenance | tojson)"),
    verdict($p | keys_are(["bodySha256", "headCommit", "object", "objectText", "pullRequest", "readAt", "selectedBaseline"]);
      "the bridge has the keys \($p | keys | tojson)"),
    verdict($p.headCommit == $o.headCommit and ($p.pullRequest | tostring) == ($o.pullRequest | tostring)
@@ -551,7 +565,8 @@ holds "$result" provenance "the run carried the production bridge of its ownersh
      "the bridge was read from #\($p.pullRequest) at \($p.headCommit | tojson), and the run applied #\($o.pullRequest) at \($o.headCommit | tojson)"),
    verdict($p.bodySha256 | type == "string" and test("^[0-9a-f]{64}$"); "the bridge's bodySha256 is \($p.bodySha256 | tojson)"),
    verdict($p.readAt | second_time; "the bridge's readAt is \($p.readAt | tojson)"),
-   verdict(($p.objectText | fromjson) == $p.object; "the bridge's objectText is not the JSON of its object")]
+   verdict(($p.objectText | fromjson) == $p.object;
+     "the transported objectText is \($p.objectText | tojson), and the object is \($p.object | tojson)")]
 | first_fault
 JQ
 holds "$result" provenance "the transported observation of the tester has its agreed form" <<'JQ'
@@ -598,7 +613,7 @@ holds "$result" provenance "BASELINE_SHA is the production commit observed befor
      verdict($obs.sqlComparisons[0].fromCommit == $obs.production.sourceCommit and $obs.sqlComparisons[0].toCommit == $baseline_sha
          and $obs.sqlComparisons[1].fromCommit == $baseline_sha and $obs.sqlComparisons[1].toCommit == $obs.preMoveBaselineSha
          and $obs.sqlComparisons[0].paths == $obs.sqlComparisons[1].paths;
-       "the guards compare \([$obs.sqlComparisons[] | "\(.fromCommit) to \(.toCommit)"] | join(" and ")), not production \($obs.production.sourceCommit) to \($baseline_sha) and \($baseline_sha) to the pre-move baseline \($obs.preMoveBaselineSha) over the same paths")]
+       "the SQL comparisons are \($obs.sqlComparisons | tojson). Expected production \($obs.production.sourceCommit) to \($baseline_sha), then \($baseline_sha) to \($obs.preMoveBaselineSha), with identical path sets.")]
     | first_fault
   end
 JQ
@@ -613,11 +628,11 @@ holds "$result" baseline "staging served the build of BASELINE_SHA, from the ima
 .baseline as $b | .baseline.productionProvenance.selectedBaseline as $s
 | [verdict($b.api.stage == "baseline" and $b.api.health.commit == $baseline_sha and $b.api.baseline.commit == $baseline_sha
        and $b.api.health.db == true;
-     "the baseline read is the stage \($b.api.stage | tojson), its /healthz commit \($b.api.health.commit | tojson), db \($b.api.health.db | tojson); BASELINE_SHA is \($baseline_sha)"),
+     "the baseline read has stage \($b.api.stage | tojson), health.commit \($b.api.health.commit | tojson), baseline.commit \($b.api.baseline.commit | tojson), db \($b.api.health.db | tojson). Expected baseline, \($baseline_sha), \($baseline_sha), true."),
    verdict(.lifecycle.ownership.baselineCommit == $baseline_sha;
      "the ownership record holds the baseline commit \(.lifecycle.ownership.baselineCommit | tojson), and BASELINE_SHA is \($baseline_sha)"),
-   verdict($b.image == $s.image and $b.image == .lifecycle.ownership.images.baseline;
-     "the baseline ran \($b.image | tojson), the run selected \($s.image | tojson) and pinned \(.lifecycle.ownership.images.baseline | tojson)"),
+   verdict($b.image == $s.image and $b.image == .lifecycle.ownership.images.baseline and $b.api.baseline.image == $s.image;
+     "baseline.image is \($b.image | tojson), baseline.api.baseline.image is \($b.api.baseline.image | tojson), the run selected \($s.image | tojson) and pinned \(.lifecycle.ownership.images.baseline | tojson)"),
    verdict(($b.pods.items | length) > 0; "the artifact records no baseline pod"),
    (($b.pods.items // [])[]
     | verdict(([(.spec.initContainers // [])[] | select(.name == "baseline") | .image] == [$b.image])
@@ -645,6 +660,20 @@ JQ
 section old-tables
 show "$result" "pg_class just before the candidate's boot" '.baseline.snapshot.relkinds | to_entries | map("\(.key) \(.value)") | join(", ")'
 show "$result" "rows and tuples in the old tables" '.baseline.snapshot.populations | to_entries | map("\(.key): \(.value.nodes) rows, \(.value.tuples) tuples") | join("; ")'
+show "$result" "the baseline API and old-table snapshot capture times" '"API \(.baseline.api.captured_at | tojson), snapshot \(.baseline.snapshot.captured_at | tojson)"'
+holds "$result" old-tables "the old-table snapshot is at or after the API capture and before every candidate pod" <<'JQ'
+.baseline.api.captured_at as $api_time | .baseline.snapshot.captured_at as $snapshot_time
+| ($api_time | at) as $api_at | ($snapshot_time | at) as $snapshot_at
+| [verdict($api_at != null and $snapshot_at != null;
+     "the baseline API capture time is \($api_time | tojson), and its snapshot time is \($snapshot_time | tojson). Both must be parseable timestamps."),
+   verdict($api_at <= $snapshot_at;
+     "the old-table snapshot at \($snapshot_time | tojson) precedes the baseline API capture at \($api_time | tojson)"),
+   ((.candidate.pods.items // [])[]
+    | (.metadata.creationTimestamp | at) as $boot_at
+    | verdict($boot_at != null and $snapshot_at < $boot_at;
+        "the old-table snapshot at \($snapshot_time | tojson) must precede candidate pod \(.metadata.name | tojson) created at \(.metadata.creationTimestamp | tojson)"))]
+| first_fault
+JQ
 holds "$result" old-tables "pg_class holds the four old names as tables before the candidate's boot" <<'JQ'
 .baseline.snapshot.relkinds as $kinds
 | [("priority_nodes", "priority_tuples", "workflow_nodes", "workflow_tuples") as $name
@@ -668,14 +697,13 @@ show "$work/boot.json" "its lines from the start of the migrations to the end of
 holds "$work/boot.json" boot "the candidate's boot logged its migrations, the move and each line of the census before the drop with 0 differing" <<'JQ'
 if .fault != null then .fault elif (.faults | length) > 0 then .faults[0] else "ok" end
 JQ
-holds "$work/boot.json" boot "a candidate pod ran that boot" --slurpfile result "$result" <<'JQ'
+holds "$work/boot.json" boot "the application container of a candidate pod ran that boot" --slurpfile result "$result" <<'JQ'
 .pod as $pod
-| verdict(any($result[0].candidate.pods.items[]; .metadata.name == $pod);
-    "the move ran in the pod \($pod | tojson), which is none of the candidate pods \([$result[0].candidate.pods.items[]?.metadata.name] | tojson)")
+| verdict(.container == "envoy-dispatch" and any($result[0].candidate.pods.items[]; .metadata.name == $pod);
+    "the boot source is pod \($pod | tojson), container \(.container | tojson). Expected envoy-dispatch in one of \([$result[0].candidate.pods.items[]?.metadata.name] | tojson).")
 JQ
 show "$work/boot.json" "the duration of the migrations" '.migrations_took'
 show "$work/boot.json" "the duration of the move, held to no bound (no source bounds it on staging's hardware)" '.took'
-pass boot "the duration of the move is printed"
 
 section move
 show "$result" "the snapshot method, before and after" '"\(.baseline.snapshot.normalization); after: \(.postmove.snapshot.normalization)"'
@@ -711,7 +739,7 @@ holds "$result" move "for each store and kind the count and the digest of the ol
    | verdict($a == $b;
        "\($t | tally_name): before the move \($b.count) rows, sha256 \($b.digest); after it \($a.count), sha256 \($a.digest)")]
   + [verdict(.baseline.snapshot.stores == .postmove.snapshot.stores;
-       "the stores of the two snapshots differ beyond the listed kinds: \(.baseline.snapshot.stores | tojson | .[0:300]) against \(.postmove.snapshot.stores | tojson | .[0:300])"),
+       "the stores of the two snapshots differ beyond the listed kinds: \(.baseline.snapshot.stores | tojson) against \(.postmove.snapshot.stores | tojson)"),
      verdict(.baseline.snapshot.normalization == .postmove.snapshot.normalization
          and (.baseline.snapshot.normalization | type == "string" and length > 0);
        "the two snapshots name the methods \(.baseline.snapshot.normalization | tojson) and \(.postmove.snapshot.normalization | tojson)")]
@@ -732,11 +760,12 @@ holds "$result" ready "the candidate started and became ready, and its versions 
 | [verdict(.applied.ready == true; "the artifact records the applied candidate ready as \(.applied.ready | tojson)"),
    verdict($n > 0 and $d.status.observedGeneration == $d.metadata.generation and $d.status.updatedReplicas == $n
        and $d.status.readyReplicas == $n and $d.status.replicas == $n;
-     "the candidate Deployment wants \($n) replicas at generation \($d.metadata.generation | tojson), observed \($d.status.observedGeneration | tojson), with \($d.status.updatedReplicas | tojson) updated and \($d.status.readyReplicas | tojson) ready"),
+     "the candidate Deployment wants \($n) replicas at generation \($d.metadata.generation | tojson), observed \($d.status.observedGeneration | tojson), with \($d.status.replicas | tojson) total, \($d.status.updatedReplicas | tojson) updated and \($d.status.readyReplicas | tojson) ready"),
    ((.candidate.pods.items // [])[]
     | verdict(any(.status.conditions[]?; .type == "Ready" and .status == "True"); "the candidate pod \(.metadata.name) is not Ready")),
-   verdict(any(.candidate.versionsGate.status.conditions[]?; .type == "Complete" and .status == "True");
-     "the candidate's versions gate is \([.candidate.versionsGate.status.conditions[]? | "\(.type)=\(.status)"] | join(", ")), not Complete")]
+   verdict(any(.candidate.versionsGate.status.conditions[]?; .type == "Complete" and .status == "True")
+       and (any(.candidate.versionsGate.status.conditions[]?; .type == "Failed" and .status == "True") | not);
+     "the candidate versions gate must be Complete and not Failed. Observed \([.candidate.versionsGate.status.conditions[]? | "\(.type)=\(.status)"] | join(", ")).")]
 | first_fault
 JQ
 
@@ -747,9 +776,11 @@ show "$result" "its writes" '.postmove.api.writes | "priority \(.priority); adva
 holds "$result" writes "after the move the baseline build wrote a priority, an advances relation and a run through the four views" <<'JQ'
 .postmove.api as $p | ("stores-moved-" + $run + "-after") as $after
 | [verdict($p.stage == "postmove" and $p.health.commit == $baseline_sha and $p.baseline.commit == $baseline_sha and $p.health.db == true;
-     "the writer is the stage \($p.stage | tojson) at \($p.health.commit | tojson), not the baseline build \($baseline_sha)"),
-   verdict($p.candidate_health.commit == $candidate_sha;
-     "it read the candidate at \($p.candidate_health.commit | tojson), not \($candidate_sha)"),
+     "the writer has stage \($p.stage | tojson), health.commit \($p.health.commit | tojson), baseline.commit \($p.baseline.commit | tojson), db \($p.health.db | tojson). Expected postmove, \($baseline_sha), \($baseline_sha), true."),
+   verdict($p.baseline.image == .baseline.productionProvenance.selectedBaseline.image;
+     "postmove.api.baseline.image is \($p.baseline.image | tojson). Expected selected baseline image \(.baseline.productionProvenance.selectedBaseline.image | tojson)."),
+   verdict($p.candidate_health.commit == $candidate_sha and $p.candidate_health.db == true;
+     "the postmove reader observed candidate commit \($p.candidate_health.commit | tojson), db \($p.candidate_health.db | tojson). Expected \($candidate_sha), true."),
    verdict(($p.writes | keys_are(["advances", "priority", "run"])) and $p.writes.priority == $after
        and $p.writes.advances == {issue: $p.readbacks.after.baseline.ids.retracted, priority: $after}
        and ($p.writes.run | type == "string" and length > 0);
@@ -773,11 +804,11 @@ holds "$result" writes "each write reads back through that build and through the
    ((["after", "baseline"], ["after", "candidate"]) as $side
     | $r | getpath($side) | fixture_faults(true)[] | "the \($side[1]) read \($side[0]) the writes: " + .),
    verdict(($r.before.baseline | without_revision) == ($r.before.candidate | without_revision);
-     "before the writes the baseline build and the candidate read the fixtures differently"),
+     "before the writes the baseline read is \($r.before.baseline | without_revision | tojson), and the candidate read is \($r.before.candidate | without_revision | tojson)"),
    verdict(($r.before.baseline | without_revision) == (.baseline.api.fixtures | without_revision);
-     "before the writes the baseline build reads the fixtures otherwise than it wrote them before the move"),
+     "before the writes the baseline read is \($r.before.baseline | without_revision | tojson), and the pre-move fixture read is \(.baseline.api.fixtures | without_revision | tojson)"),
    verdict(($r.after.baseline | without_revision) == ($r.after.candidate | without_revision);
-     "after the writes the baseline build and the candidate read the fixtures differently"),
+     "after the writes the baseline read is \($r.after.baseline | without_revision | tojson), and the candidate read is \($r.after.candidate | without_revision | tojson)"),
    ((["after", "baseline"], ["after", "candidate"]) as $side
     | ($r | getpath($side)) as $read
     | verdict(any($read.priorities.priorities[]; .id == $p.writes.priority)
@@ -817,7 +848,7 @@ JQ
 holds "$result" restore "staging serves the build of BASELINE_SHA again, on its ordinary bindings, to its reopened callers" <<'JQ'
 .lifecycle as $l | ($l.restore.versionsGate | container("versions")) as $gate
 | [verdict($l.servedBuild == $l.restore.servedBuild and $l.servedBuild.commit == $baseline_sha and $l.servedBuild.db == true;
-     "after the restore staging serves \($l.servedBuild | tojson), not the build of BASELINE_SHA \($baseline_sha) with its database"),
+     "lifecycle.servedBuild is \($l.servedBuild | tojson), and restore.servedBuild is \($l.restore.servedBuild | tojson). Expected equal health reads with commit \($baseline_sha) and db true."),
    verdict(($l.binding.deployment | type == "string" and length > 0) and $l.binding.versions == $l.binding.deployment
        and $l.binding.deployment != $l.ownership.resources.binding.id;
      "after the restore the Deployment reads \($l.binding.deployment | tojson) and the versions gate \($l.binding.versions | tojson), and the run's own binding is \($l.ownership.resources.binding.id)"),
@@ -830,7 +861,7 @@ holds "$result" restore "cleanup dropped the run's own database and removed exac
 .lifecycle as $l | ("stores_moved_" + $run) as $db
 | [verdict($l.cleanup.closed == true; "the cleanup record is closed: \($l.cleanup.closed | tojson)"),
    verdict($l.cleanup.resources == $l.ownership.resources;
-     "the cleanup removed \($l.cleanup.resources | keys | tojson), and the ownership record names \($l.ownership.resources | keys | tojson)"),
+     "cleanup.resources is \($l.cleanup.resources | tojson), and ownership.resources is \($l.ownership.resources | tojson)"),
    verdict($l.cleanup.resources.database.kind == "database" and $l.cleanup.resources.database.id == $db
        and $l.cleanup.resources.database.removed == true;
      "the run's own database is \($l.cleanup.resources.database | tojson), not \($db) removed"),
@@ -839,11 +870,10 @@ holds "$result" restore "cleanup dropped the run's own database and removed exac
 JQ
 
 section output
-producer_pass="$(grep '^PASS: ' "$output" || true)"
-printf '  the PASS line of the kept output: %s\n' "${producer_pass:-none}"
-last_line="$(tail -n 1 "$output")"
-[[ -n "$producer_pass" && "$last_line" == "PASS: "* ]] ||
-  fail output "the kept output ends on its PASS line" "its last line is '${last_line:0:300}'"
+last_line="$(jq -R -s -r 'split("\n") | map(select(length > 0)) | last // ""' "$output")"
+printf '  the final nonempty line of the kept output: %s\n' "${last_line:-none}"
+[[ "$last_line" == "PASS: "* ]] ||
+  fail output "the kept output ends on its PASS line" "its final nonempty line is '$last_line'"
 pass output "the kept output ends on its PASS line"
 skipped="$(grep -nE '^(\[[^]]*\] )?SKIP' "$output" || true)"
 [[ -z "$skipped" ]] || fail output "the kept output holds no SKIP line" "${skipped:0:600}"
@@ -853,4 +883,12 @@ sections="$(grep '^== lifecycle ' "$output" | cut -c 14- | tr '\n' ' ' || true)"
   fail output "the kept output holds the lifecycle's sections in order" "its sections are '$sections'"
 pass output "the kept output holds the lifecycle's sections in order"
 
-pass stores-moved-staging "run $STAGING_RUN_ID of $STAGING_REPOSITORY proves each clause of c-stores-moved-staging for $CANDIDATE_SHA over $BASELINE_SHA"
+replaced_reads=()
+[[ -z "${STAGING_RUN_FILE:-}" ]] || replaced_reads+=("STAGING_RUN_FILE (run and jobs)")
+[[ -z "${STAGING_EVIDENCE_DIR:-}" ]] || replaced_reads+=("STAGING_EVIDENCE_DIR (artifact files)")
+if ((${#replaced_reads[@]} > 0)); then
+  printf -v replacements '%s, ' "${replaced_reads[@]}"
+  pass stores-moved-staging "CONTROL - not staging evidence: all machine-readable clauses passed for run $STAGING_RUN_ID of $STAGING_REPOSITORY, candidate $CANDIDATE_SHA, baseline $BASELINE_SHA. Replaced reads: ${replacements%, }."
+else
+  pass stores-moved-staging "all machine-readable clauses passed for run $STAGING_RUN_ID of $STAGING_REPOSITORY, candidate $CANDIDATE_SHA, baseline $BASELINE_SHA. The tester must compare the printed production observation with its prior Dispatch record before recording a result."
+fi
