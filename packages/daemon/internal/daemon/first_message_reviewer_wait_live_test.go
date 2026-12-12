@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
@@ -138,6 +139,9 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			return r.admit(context.Background(), tx, issue2)
 		}); err != nil {
 			t.Fatal(err)
+		}
+		if _, err := r.st.OpenTreeLifecycle(context.Background(), r.project, issue2, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open the lifecycle of %s: %v", issue2, err)
 		}
 		seedFirstMessagePlan(t, r, issue2, implementer2)
 		if _, err := r.st.AdmitClaim(context.Background(), supervise.Claim{
