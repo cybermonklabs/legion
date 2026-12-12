@@ -33,7 +33,8 @@ A lookup whose output the launcher cannot read counts as failed.
 Docker may still finish a removal that did not answer in time, so the report of a container still there says that an empty listing means the removal finished.
 When the reaper has reported its removal, the launcher's lookup only confirms it: if that lookup fails or does not answer, as on a slow daemon, the launcher says the removal is unconfirmed and prints the inspect command, but keeps the command's exit status.
 From the moment the run ends, whether the command returned, the launcher reported an error, a command it runs outside its functions failed under `set -e`, or HUP, INT or TERM ended it, those three signals are ignored until cleanup sets its own handling, so one of them in that instant cannot skip cleanup.
-A second signal that arrived together with the one that ended the run cannot cut cleanup's waits short either.
+More of those signals that arrived together with the one that ended the run cannot cut cleanup's waits short either, also when the launcher's parent ignored or blocked one of the three, or a signal the launcher does not use, such as USR2.
+In Bash 5.1 to 5.3, unlike 4.4 and 5.0, a signal Bash still holds as pending ends every wait at once; cleanup sends HUP, INT and TERM to itself under a trap that does nothing: only a signal Bash could trap and receive can be pending, so one of them reaches Bash, which then forgets the pending one.
 Cleanup ignores HUP and TERM and waits for Docker, also for a reaper whose daemon does not answer.
 The first interrupt during cleanup says so; a second one stops waiting, prints `docker ps -a --filter label=<this run's label>` and exits 130, while a live reaper and the Docker calls already sent go on.
 Further interrupts, however fast they come, change nothing after that second one.
