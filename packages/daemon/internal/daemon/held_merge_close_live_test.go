@@ -76,9 +76,8 @@
 // What the proof stands in for lies outside the change. The broker is a native nats-server the
 // script starts and names in LEGION_E2E_NATS_URL. Envoy's listener is the package's
 // noticeListener. GitHub is the harness's REST stand-in for the root's pull request (liveGitHub),
-// which answers the create of an issue branch, grown by the default branch's ref, which that create
-// reads first; a child that runs again asks for both. The two Apps' tokens are
-// workflowTokenRecorder's placeholders. No agent runs: every claim is launched by the package's
+// which answers the create of the issue branch a child that runs again makes. The two Apps' tokens
+// are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by the package's
 // fake runtime, which provisions each workspace in the claim's own pod. The root, its pull request,
 // its slot, its approved design gate and its implementer's and architect's claims, and each child's
 // record, plan, hold, slot and claims, are seeded through the store, as every daemon test seeds its
@@ -105,17 +104,15 @@ import (
 )
 
 // heldMergeCloseBase is the root's base branch, the repository's default, which every child's pull
-// request merges into; heldMergeCloseHead is the head of the root's own pull request, and
-// heldMergeCloseBaseHead the commit the default branch stands at, where the issue branch of a child
-// that runs again is made. heldMergeCloseArchitect is the session the root's architect registers
-// as, which writes each done, and heldMergeCloseRank the rank of every child, on the board and in
-// each envelope of it. heldMergeCloseWait bounds each wait for what a scenario's daemon must do,
-// asked every heldMergeClosePoll, and heldMergeCloseEchoRounds is how many rounds of status writes
-// the echoes of one child follow before the driver takes them for writes that never settle.
+// request merges into; heldMergeCloseHead is the head of the root's own pull request.
+// heldMergeCloseArchitect is the session the root's architect registers as, which writes each
+// done, and heldMergeCloseRank the rank of every child, on the board and in each envelope of it.
+// heldMergeCloseWait bounds each wait for what a scenario's daemon must do, asked every
+// heldMergeClosePoll, and heldMergeCloseEchoRounds is how many rounds of status writes the echoes
+// of one child follow before the driver takes them for writes that never settle.
 const (
 	heldMergeCloseBase       = "main"
 	heldMergeCloseHead       = "hmc-root"
-	heldMergeCloseBaseHead   = "base-main"
 	heldMergeCloseArchitect  = "ses_architect"
 	heldMergeCloseRank       = "U"
 	heldMergeCloseWait       = time.Minute
@@ -188,12 +185,8 @@ func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 	project.ProductionCheck = ""
 	r.cfg.Projects[r.cfg.Project] = project
 	// Every child's pull request is answered 404, as a read the proof did not foresee: its opening
-	// and its merge reach the daemon as GitHub's envelopes. The default branch's ref is the read the
-	// create of an issue branch makes before the create, both of which a child that runs again makes
-	// before its first phase starts (outbox's issueBranch).
-	r.serveGitHub(&liveGitHub{sha: heldMergeCloseHead, also: map[string]any{
-		"/git/ref/heads/" + r.base: map[string]any{"ref": "refs/heads/" + r.base, "object": map[string]string{"sha": heldMergeCloseBaseHead}},
-	}})
+	// and its merge reach the daemon as GitHub's envelopes.
+	r.serveGitHub(&liveGitHub{sha: heldMergeCloseHead})
 	r.seed()
 	r.boot(nil)
 	r.architect = r.register(claim.RoleArchitect, heldMergeCloseArchitect)
@@ -204,20 +197,18 @@ func newHeldMergeCloseLive(t *testing.T) *heldMergeCloseLive {
 	return r
 }
 
-// seed records the tree as the daemon would hold it mid-run. The root is seeded as seedGatedRoot
-// records a root whose children run, on an open pull request at heldMergeCloseHead, holding its
-// slot, its implementer mid-launch, its design gate approved and its architect's claim a launch a
-// previous daemon began and never recorded, which the boot relaunches. Each child is recorded
-// under the root, handed to Legion, at generation 1 with a plan of one task, a, whose steps
-// are the implementer's and the reviewer's, on the child's own issue branch (record.Store's
-// AssignTaskBranch), so the child's pull request is that task's own. The six held children stand
-// held from admitted for their stopped task at the status todo, holding no slot, task a stopped
-// before its first step, as the workflow's own tests of these scenarios seed one. The running child
-// stands implementing at the status in_progress, holding a slot of its own, task a running at its
-// implementer's step, and its implementer's claim mid-launch, serving run 1, as the package's proofs
-// seed a running issue. Each child is on the board under the root at its status, and the board
-// answers the results read of a, b, c, e and g with their one check (verify). No child has a pull
-// request yet: each one's opens and merges as GitHub's envelopes say.
+// seed records the tree as the daemon would hold it mid-run. seedGatedRoot records the root at
+// heldMergeCloseHead. Each child is recorded under the root, handed to Legion, at generation 1
+// with a plan of one task, a, whose steps are the implementer's and the reviewer's, on the child's
+// own issue branch (record.Store's AssignTaskBranch), so the child's pull request is that task's
+// own. The six held children stand held from admitted for their stopped task at the status todo,
+// holding no slot, task a stopped before its first step, as the workflow's own tests of these
+// scenarios seed one. The running child stands implementing at the status in_progress, holding a
+// slot of its own, task a running at its implementer's step, and its implementer's claim
+// mid-launch, serving run 1, as the package's proofs seed a running issue. Each child is on the
+// board under the root at its status, and the board answers the results read of a, b, c, e and g
+// with their one check (verify). No child has a pull request yet: each one's opens and merges as
+// GitHub's envelopes say.
 func (r *heldMergeCloseLive) seed() {
 	t := r.t
 	t.Helper()

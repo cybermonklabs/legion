@@ -408,9 +408,8 @@ func (r *lookIDLive) rootFixture(where string) *lookIDFixture {
 
 // fixtureOf is fixture, with the root as the proof's issue where rootChecked is set. GitHub's
 // stand-in serves the proof's pull request and the create of an issue's branch (liveGitHub), and
-// its also the read of the default branch's head that the create makes first. A run that starts
-// again after a re-entry or a re-admission makes its branch before any start of its roles, which
-// waits for it.
+// its also the pull requests serve adds. A run that starts again after a re-entry or a
+// re-admission makes its branch before any start of its roles, which waits for it.
 func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overrides)) *lookIDFixture {
 	r.t.Helper()
 	p := newLiveIssueProof(r.t, lookIDScript, lookIDBranch, "the child whose production check a report names by its look id")
@@ -429,9 +428,7 @@ func (r *lookIDLive) fixtureOf(where string, rootChecked bool, tune func(*overri
 	// A root's close lingers its tree for the shipped 72 hours, inside which a person's todo
 	// re-admits the root (the package's test configuration lingers none).
 	f.cfg.Linger = 72 * time.Hour
-	f.serveGitHub(&liveGitHub{sha: lookIDHead, also: map[string]any{
-		"/git/ref/heads/" + lookIDBranch: map[string]any{"ref": "refs/heads/" + lookIDBranch, "object": map[string]string{"sha": "base-0"}},
-	}})
+	f.serveGitHub(&liveGitHub{sha: lookIDHead, also: map[string]any{}})
 	f.rootGate = openSpecGate(f.root, 1)
 	board := httptest.NewServer(lookIDDispatch{liveDispatch: f.board, gate: f.rootGate})
 	r.t.Cleanup(board.Close)

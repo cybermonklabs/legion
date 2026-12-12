@@ -32,14 +32,13 @@
 // live proofs share (liveDispatch), which lists no issue at boot, so the child is in no mirror row
 // until its release's own event. Envoy's listener is the package's noticeListener. GitHub is the
 // harness's REST stand-in for the root's one pull request (liveGitHub), which answers the create
-// of an issue branch, grown by the default branch's ref, which that create reads first; the
-// child's first phase asks for both. The two Apps' tokens are workflowTokenRecorder's
-// placeholders. No agent runs: every claim is launched by the package's fake runtime, which
-// provisions each workspace in the claim's own pod, and each role the proof acts as is driven over
-// the daemon's own worker stream and HTTP routes. The root, its pull request, its slot, its
-// approved design gate and its implementer's and architect's claims are seeded through the store,
-// as every daemon test seeds its fixture; the child is recorded by the daemon from its own release
-// and envelope.
+// of the issue branch the child's first phase makes. The two Apps' tokens are
+// workflowTokenRecorder's placeholders. No agent runs: every claim is launched by the package's
+// fake runtime, which provisions each workspace in the claim's own pod, and each role the proof
+// acts as is driven over the daemon's own worker stream and HTTP routes. The root, its pull
+// request, its slot, its approved design gate and its implementer's and architect's claims are
+// seeded through the store, as every daemon test seeds its fixture; the child is recorded by the
+// daemon from its own release and envelope.
 package daemon
 
 import (
@@ -65,13 +64,11 @@ import (
 
 // parentWaitsBase is the root's base branch, the repository's default, which the child's pull
 // request merges into; parentWaitsHead is the head of the root's pull request, which its
-// implementer's completion reports; parentWaitsBaseHead is the commit the default branch stands
-// at, where the child's issue branch is created; and parentWaitsChildHead and
-// parentWaitsChildMerge are the head the child's pull request merges at and its merge commit.
+// implementer's completion reports; and parentWaitsChildHead and parentWaitsChildMerge are the
+// head the child's pull request merges at and its merge commit.
 const (
 	parentWaitsBase       = "main"
 	parentWaitsHead       = "pw1"
-	parentWaitsBaseHead   = "base-main"
 	parentWaitsChildHead  = "pw-child"
 	parentWaitsChildMerge = "pw-child-merge"
 )
@@ -106,29 +103,21 @@ func TestParentWaitsLive(t *testing.T) {
 }
 
 // newParentWaitsLive boots the daemon over the script's broker with the root recorded as
-// seedGatedRoot records it, its design gate approved and its implementer's and architect's claims
-// mid-launch, and the child filed beneath it on the Dispatch stand-in alone, in backlog, as an
-// architect files a child it has not released.
+// seedGatedRoot records it and the child filed beneath it on the Dispatch stand-in alone, in
+// backlog, as an architect files a child it has not released.
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 	t.Helper()
 	r := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child goes first")}
 	r.child, r.childPR, r.seq = r.cfg.Project+"-2", r.number+1, 1
-	// The default branch's ref is the read the create of an issue branch makes before the create,
-	// both of which the child's first phase makes before its planner starts (outbox's issueBranch).
-	r.serveGitHub(&liveGitHub{sha: parentWaitsHead, also: map[string]any{
-		"/git/ref/heads/" + parentWaitsBase: map[string]any{"ref": "refs/heads/" + parentWaitsBase, "object": map[string]string{"sha": parentWaitsBaseHead}},
-	}})
+	r.serveGitHub(&liveGitHub{sha: parentWaitsHead})
 	r.seed()
 	r.boot(nil)
 	return r
 }
 
-// seed records the root as seedGatedRoot does, on an open pull request at parentWaitsHead: as
-// seedImplementing records an issue, with its implementer serving run 1 and no phases row, so its
-// implementing phase stands under way with no start written and not delivered, the case where the
-// admission pass stops the worker in the middle of its phase; with its design gate approved, so a
-// child released under it starts its first phase; and with its architect's claim a launch a
-// previous daemon began and never recorded, which the boot relaunches. The child is on the
+// seed records the fixture. seedGatedRoot records the root at parentWaitsHead with no phases row,
+// so its implementing phase stands under way with no start written and not delivered: the case
+// where the admission pass stops the worker in the middle of its phase. The child is on the
 // Dispatch stand-in alone, unlabelled in backlog under the root: the board lists nothing at boot,
 // so the daemon has neither a record nor a mirror row of it until its release.
 func (r *parentWaitsLive) seed() {
