@@ -212,11 +212,17 @@ function refreshAfter(
     const comments = commentListKey(owner);
     // Dispatch has answered an edit by now, so this read reads it, and the edit's own event,
     // arriving while the read is out, writes its mark without giving the read up
-    // (`readAfterOwnEdit`).
+    // (`readAfterOwnEdit`). The Threads box's name survives keep/restore, so its landing reads
+    // whole threads too, even without its mounted host. Other editors keep the list-only default.
     if (request.edit === undefined) {
       keys.push(comments);
     } else {
-      void readAfterOwnEdit(client, comments, request.edit.id);
+      void readAfterOwnEdit(
+        client,
+        comments,
+        request.edit.id,
+        mutationKey[0] === "threads-comment-edit" ? "whole-threads" : undefined
+      );
     }
     if (!inInbox) keys.push(inboxQuery().queryKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);

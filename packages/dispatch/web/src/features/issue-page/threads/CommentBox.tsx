@@ -97,8 +97,11 @@ export function CommentBox({
  * `PUT /api/v2/comments/{id}/body` held to the body its editor read (`commentEditRequest`), as
  * part L's edit line does (`IssueComposer.tsx`'s `EditLine`), under this part's own box id
  * (`threads-comment-edit` in `DISPATCH_WRITING_BOXES`). Once the save lands, the issue's comment
- * reads (and, for a comment inside an ask thread, its ask reads) are read again, which Threads'
- * pages stand under, and the box goes.
+ * reads, each whole thread read that holds the comment (`readAfterOwnEdit`'s `"whole-threads"`,
+ * which a record held in part draws from), and, for a comment inside an ask thread, its ask reads
+ * are read again, which Threads' pages stand under, and the box goes. The save's landing reads the
+ * comments and those whole threads again too, by the box's `threads-comment-edit` name, whether or
+ * not the box is still mounted.
  */
 export function CommentEditBox({
   body,
@@ -131,7 +134,7 @@ export function CommentEditBox({
       palette="page"
       saveEdit={async (comment, save) => {
         const saved = await save();
-        await readAfterOwnEdit(queryClient, ["comments", issueKey], comment);
+        await readAfterOwnEdit(queryClient, ["comments", issueKey], comment, "whole-threads");
         if (inAsk) await queryClient.invalidateQueries({ queryKey: ["asks", issueKey] });
         return saved;
       }}

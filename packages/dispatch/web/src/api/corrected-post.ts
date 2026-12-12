@@ -552,48 +552,72 @@ const ownEditReads = new WeakMap<QueryClient, Set<OwnEditRead>>();
 
 /**
  * Reads again every query under `queryKey` (`invalidateQueries`) once Dispatch has answered this
- * page's save of comment `commentId`'s body, and with it each comment's read that holds that
- * comment (`commentReadsHolding`), and answers once those reads have. A thread record the outline
- * holds in part draws its whole thread from such a read (`wholeThreadRead` in `thread-lookup.ts`),
- * which no read under the comments' key reaches, so the record would keep the old words until the
- * edit's own event refreshed it. Dispatch answers the save once the edit is committed, so each
- * read reads the edit: while it is out, the edit's own event, by the viewer, writes its mark over
- * the queries the read reads without giving the read up (`markCorrectedPost`), where giving it up
- * would ask the same read again. Each host's save of an edit reads the comments again through
- * this, and so does the save's landing (`refreshAfter` in `held-sends.ts`).
+ * page's save of comment `commentId`'s body, and answers once that read has. Dispatch answers the
+ * save once the edit is committed, so the read reads the edit: while it is out, the edit's own
+ * event, by the viewer, writes its mark over the queries the read reads without giving the read
+ * up (`markCorrectedPost`), where giving it up would ask the same read again. Each host's save of
+ * an edit reads the comments again through this, and so does the save's landing (`refreshAfter`
+ * in `held-sends.ts`).
+ *
+ * With `mode` `"whole-threads"` it also reads again each whole comment or ask thread read that
+ * holds the comment (`wholeThreadReadsHolding`), each kept through the viewer's edit event in the
+ * same way, and answers once every read has. A Threads record a page holds in part draws its whole
+ * thread from such a read (`wholeThreadRead` in `thread-lookup.ts`), which no read under the
+ * comments' key reaches, so the record would keep the old words until the edit's own event
+ * refreshed it. Only the Threads edit box asks for it: its own save (`CommentEditBox`) and its
+ * save's landing, by the box's `threads-comment-edit` name (`refreshAfter` in `held-sends.ts`).
+ * With no `mode`, the read under `queryKey` is the only read, and no other query is looked for.
  */
 export function readAfterOwnEdit(
   queryClient: QueryClient,
   queryKey: QueryKey,
-  commentId: string
+  commentId: string,
+  mode?: "whole-threads"
 ): Promise<void> {
   const reads = ownEditReads.get(queryClient) ?? new Set<OwnEditRead>();
   ownEditReads.set(queryClient, reads);
-  const asked = [queryKey, ...commentReadsHolding(queryClient, commentId)].map((queryKey) => ({
-    commentId,
-    queryKey,
-  }));
-  for (const read of asked) reads.add(read);
+  if (mode === undefined) return readAgainAfterOwnEdit(queryClient, reads, commentId, queryKey);
   return Promise.all(
-    asked.map((read) =>
-      queryClient.invalidateQueries({ queryKey: read.queryKey }).finally(() => reads.delete(read))
+    [queryKey, ...wholeThreadReadsHolding(queryClient, commentId)].map((read) =>
+      readAgainAfterOwnEdit(queryClient, reads, commentId, read)
     )
   ).then(() => undefined);
 }
 
-/** The key of each comment's read (`commentQuery`, `["comment", id]`) whose answer holds comment
- *  `commentId`, as its root or as one of its replies. */
-function commentReadsHolding(queryClient: QueryClient, commentId: string): QueryKey[] {
+/** Reads every query under `queryKey` again for `readAfterOwnEdit`, marked among `reads` as a read
+ *  after the page's own save of comment `commentId` until it answers. */
+function readAgainAfterOwnEdit(
+  queryClient: QueryClient,
+  reads: Set<OwnEditRead>,
+  commentId: string,
+  queryKey: QueryKey
+): Promise<void> {
+  const read = { commentId, queryKey };
+  reads.add(read);
+  return queryClient.invalidateQueries({ queryKey }).finally(() => reads.delete(read));
+}
+
+/** The key of each whole comment or ask thread read (`commentQuery`, `askQuery`, `askThreadQuery`)
+ *  whose answer holds comment `commentId`, as its root or as one of its replies. */
+function wholeThreadReadsHolding(queryClient: QueryClient, commentId: string): QueryKey[] {
   return queryClient
     .getQueryCache()
-    .findAll({ queryKey: ["comment"] })
-    .filter((query) => {
-      const read = query.state.data as CommentRead | undefined;
-      return (
-        query.queryKey.length === 2 &&
-        read !== undefined &&
-        (read.comment.id === commentId || (read.replies ?? []).some(({ id }) => id === commentId))
-      );
+    .findAll({
+      predicate: (query) => {
+        const family = query.queryKey[0];
+        if (
+          query.queryKey.length !== 2 ||
+          (family !== "comment" && family !== "ask" && family !== "ask-thread")
+        ) {
+          return false;
+        }
+        const read = query.state.data as CommentRead | AskThread | undefined;
+        return (
+          read !== undefined &&
+          ((family === "comment" && (read as CommentRead).comment.id === commentId) ||
+            (read.replies ?? []).some(({ id }) => id === commentId))
+        );
+      },
     })
     .map((query) => query.queryKey);
 }

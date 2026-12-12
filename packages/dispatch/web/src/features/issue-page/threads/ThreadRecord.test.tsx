@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import type {
+  CommentHead,
   CommentThreadHeadsPage,
   CommentThreadPage,
   MessageThreadPage,
@@ -88,6 +89,21 @@ function newestOf(thread: (typeof COMMENTS)[number]): string {
     .reduce((newest, at) => (compareTimestamps(at, newest) > 0 ? at : newest));
 }
 
+/** A reply's head, without the words its whole-thread read supplies. */
+function replyHead(reply: CommentWithTrees): CommentHead {
+  return {
+    answers: reply.answers,
+    ask_id: reply.ask_id,
+    author: reply.author,
+    created_at: reply.created_at,
+    deleted_at: reply.deleted_at,
+    id: reply.id,
+    issue_key: reply.issue_key,
+    reply_to: reply.reply_to,
+    words_omitted: true,
+  };
+}
+
 /** `page` as the server answers it under `replies=heads`, the shape of
  *  `testdata/first_load/comments-threads.replies-heads.json`: every reply of these threads
  *  joins its parent's record - none quotes a parent on no text - so each comes as its head, its
@@ -97,17 +113,7 @@ function pageWithHeads(page: CommentThreadPage): CommentThreadHeadsPage {
     ...page,
     threads: (page.threads ?? []).map((row) => ({
       ...row,
-      replies: (row.replies ?? []).map((reply) => ({
-        answers: reply.answers,
-        ask_id: reply.ask_id,
-        author: reply.author,
-        created_at: reply.created_at,
-        deleted_at: reply.deleted_at,
-        id: reply.id,
-        issue_key: reply.issue_key,
-        reply_to: reply.reply_to,
-        words_omitted: true,
-      })),
+      replies: (row.replies ?? []).map(replyHead),
     })),
   };
 }
@@ -563,7 +569,7 @@ describe("the boxes and the send (R9, R11)", () => {
     }
   });
 
-  test("a thread edit's held comments read survives the viewer's edit event and keeps the saved body and edit mark", async () => {
+  test("a root edit rereads its whole thread, and its held comments read survives the viewer's edit event and keeps the saved body and edit mark", async () => {
     const window = stubWindow(1440);
     answerThreads();
     const user = userEvent.setup();
@@ -676,6 +682,108 @@ describe("the boxes and the send (R9, R11)", () => {
       window.restore();
     }
   });
+
+  for (const kind of ["comment", "ask"] as const) {
+    test(`a saved reply in a partial ${kind} record shows its new body before any edit event`, async () => {
+      const window = stubWindow(1440);
+      const ask = SETTLED;
+      const original = kind === "comment" ? REMARK.replies?.[0] : ask?.thread.replies[1];
+      if (ask === undefined || original === undefined) throw new Error("the thread has no reply");
+      const reply = { ...original, author: REMARK.comment.author } as CommentWithTrees;
+      const root = kind === "comment" ? REMARK.comment.id : ask.id;
+      answerThreads(
+        kind === "comment"
+          ? {
+              comments: () =>
+                pageWithHeads({
+                  ...commentsInBody,
+                  threads: COMMENTS.map((row) =>
+                    row.comment.id === root ? { ...row, replies: [reply] } : row
+                  ),
+                }),
+            }
+          : {
+              asks: () => ({
+                ...asksThreadBody,
+                threads: asksThreadBody.threads.map((row) =>
+                  row.id === root
+                    ? { ...row, thread: { ...row.thread, replies: [replyHead(reply)] } }
+                    : row
+                ),
+              }),
+            }
+      );
+      const body = "The saved reply is visible before its edit event.";
+      const saved = { ...reply, body, edited_at: EDITED_AT };
+      const save = spyOn(api, "saveCommentBody").mockResolvedValue({
+        blocks: [],
+        body,
+        id: reply.id,
+        indexed: false,
+      });
+      const read = spyOn(api, "getCommentBody").mockResolvedValue({
+        answer: { blocks: [], body: reply.body, id: reply.id, indexed: false },
+        etag: '"0"',
+      });
+      let wholeReads = 0;
+      answerRequests(
+        http.get(`/api/v1/${kind === "comment" ? "comments" : "asks"}/:id`, ({ params }) => {
+          if (params.id !== root) return new Response(null, { status: 404 });
+          wholeReads += 1;
+          const replies = [save.mock.calls.length === 0 ? reply : saved];
+          return Response.json(
+            kind === "comment"
+              ? { comment: REMARK.comment, replies }
+              : { ...ask.thread, ask, replies }
+          );
+        })
+      );
+      const client = signedInAsReader(
+        new DispatchQueryClient({
+          defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+        })
+      );
+      const drawn = drawThreads(threadsAt(root), { client });
+      const user = userEvent.setup();
+      try {
+        await waitFor(() => expect(entry(reply.id)).toHaveTextContent(reply.body));
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+        expect(wholeReads).toBe(1);
+        await user.click(
+          within(entry(reply.id) as HTMLElement).getByRole("button", {
+            name: CONTROL_LABELS.edit,
+          })
+        );
+        const field = within(entry(reply.id) as HTMLElement).getByRole("textbox", {
+          name: "Edit comment",
+        });
+        await user.clear(field);
+        await user.paste(body);
+        await user.click(
+          within(entry(reply.id) as HTMLElement).getByRole("button", { name: "Save" })
+        );
+        await waitFor(() =>
+          expect(
+            within(entry(reply.id) as HTMLElement).queryByRole("textbox", {
+              name: "Edit comment",
+            })
+          ).toBeNull()
+        );
+        await waitFor(() => expect(entry(reply.id)).toHaveTextContent(body));
+        // Opening, the host's save refresh, and the intentionally separate landing refresh.
+        await waitFor(() => expect(wholeReads).toBe(3));
+        await waitFor(() => expect(client.isFetching()).toBe(0));
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(entry(reply.id)).toHaveTextContent(body);
+      } finally {
+        drawn.done();
+        save.mockRestore();
+        read.mockRestore();
+        client.clear();
+        window.restore();
+      }
+    });
+  }
 
   test("a reply under an ask refreshes its pages, and an edit waits for its comments read through the viewer's edit event before refreshing asks", async () => {
     const window = stubWindow(1440);

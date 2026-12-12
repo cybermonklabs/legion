@@ -56,7 +56,8 @@ Conversation follows its retained Focus branch and wide or narrow fold, includin
 Details starts its history, whole threads and steps when opened; Development's backlinks and visible GitHub links wait for that section to be open too.
 The history's refused-check words and each pull request's checks follow their first answer without waiting for React to mount the dependent rows.
 A partial Threads record starts its whole thread read on the row's click.
-Saving a comment edit rereads each open whole thread containing that comment, so the record shows the saved text without waiting for the live edit event.
+Saving a comment edit in Threads rereads each open whole comment or ask thread containing that comment, so the record shows the saved text without waiting for the live edit event.
+Other comment editors keep their existing comment-list refresh after saving.
 A check reads deferred result bodies only when its unfold draws result rows, not when a phone draws only the counted line.
 
 Title-only agent readers share one QueryCache listener per client and stable snapshots for the whole list and merged named rows.
