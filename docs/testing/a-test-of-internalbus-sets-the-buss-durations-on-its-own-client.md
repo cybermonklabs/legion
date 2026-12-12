@@ -5,7 +5,7 @@ The two exceptions are `pause(bucketAppliedInterval)` and the per-try real-clock
 
 Each other timer of the bus's own code that a test depends on runs on a clock that the test gives its client.
 The test uses `clock.Clock`, which `clocktest` fakes.
-The test moves that clock after the code has armed the timer.
+A test that needs a timer to expire moves that clock after the code has armed the timer.
 The clock options are `WithClock`, `WithDialClock`, `WithStartClock`, `WithKeepClock`, `WithPullClock`, `WithStreamSubjectsRefreshClock`, `WithWindowClock` and `WithPublishAcknowledgementClock`.
 `WithClock` also runs the `ConnLockWait` grace for a connection-state read whose context ends (`readWithin`).
 The grace stays 100 ms and is independent of an already-ended context.
@@ -146,12 +146,23 @@ With no deadline armed, it moves nothing.
 Under `-timeout 0`, `answered` sets none of these options, so the client keeps the bus's waits, guard and acknowledgement clock, and the real pull clock.
 
 `answered` leaves `WithWindowClock` unset.
-With a nil window deadline, `pinToSend` still gives `pinFirst` the five-second `publishAcknowledgementTimeout`.
-`pinFirst` arms that wait through `windowTime().WithTimeout`, independently of the acknowledgement clock and any explicit `RequestOptions.Timeout`.
-`TestARequestAnswersUnavailableOnceItsWindowsLifeEndsBeforeTheClientHearsOfTheLoss` and `TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage` each give their own client `WithWindowClock(movedAtTheGiveUp(t, clocktest.New(time.Now())))`.
-Those window clocks stand still until the shared give-up.
-Neither row needs first-pin expiry.
-The life-loss row keeps its day-long request timeout, and both rows keep their acknowledgement options and nil window deadlines.
+A fresh window's first pin arms `windowTime().WithTimeout` before checking the connection, even when the connection is ready.
+With a nil window deadline, `pinToSend` gives `pinFirst` the five-second `publishAcknowledgementTimeout`.
+Neither `WithClock`, the acknowledgement clock nor an explicit `RequestOptions.Timeout` configures that window clock.
+For an incidental first pin, a row supplies an independent stationary window fake through its client's constructor options: `WithWindowClock(movedAtTheGiveUp(t, clocktest.New(time.Now())))`.
+The row constructs that window-only fake on the test goroutine before starting an abandonable worker.
+It keeps acknowledgement, read-grace and client clocks separate, with their existing movements unchanged.
+Seeding the window fake with `time.Now()` keeps literal past window deadlines in the past.
+
+This local option covers incidental pins in async-send, spent-flush, held-handshake Request, permission-window, clustered retry and window-Request tests without changing a helper default.
+Both the denied and granted clients in a permission-window row get separate window fakes.
+`TestARequestAnswersUnavailableOnceItsWindowsLifeEndsBeforeTheClientHearsOfTheLoss` and `TestAFullStreamRefusesAPublishAndKeepsEveryStoredMessage` follow the same rule.
+Window fakes supplied this way stand still until the shared give-up because these rows need no first-pin expiry.
+They keep their acknowledgement options and explicit or nil window deadlines.
+The life-loss row also keeps its day-long Request timeout.
+A configured window clock also runs confirmation-flush timeouts through `flushWithin`, so a healthy flush still needs the server's answer rather than a clock move.
+Rows that assert a window or flush deadline keep their existing arm witnesses and clock movements.
+`TestEveryDeniedRequestOfOneWindowNamesItsOwnSubject` keeps its real-clock caller exception: it supplies no window clock, and that exception covers no other permission row.
 
 `TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce` gives its stream owner and session-consumers client options through separate calls to `answered`.
 In a bounded run, the owner's stationary acknowledgement fake covers the later control write, and the session-consumers client's own fake covers the retried resume write and later resume record.

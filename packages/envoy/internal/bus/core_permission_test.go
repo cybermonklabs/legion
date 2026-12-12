@@ -239,9 +239,11 @@ func TestStartRequestStoredToReportsAForwardNATSDenies(t *testing.T) {
 // fails the row naming the answer it waited for.
 func TestAWindowRequestReportsAForwardNATSDenies(t *testing.T) {
 	t.Parallel()
-	client, _ := grantedClient(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
-	// The timeout's timer, on the fake, never fires here; it still bounds the Request's flush, on
-	// the wall clock.
+	client, _ := grantedClient(t,
+		bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())),
+		bus.WithWindowClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
+	// A separate window fake keeps the first pin and the Request's flush from timing out before
+	// the shared give-up, independently of the acknowledgement timeout.
 	answered := client.WindowUntil(nil).Request(deniedRole, roleEnvelope(deniedRole), bus.RequestOptions{MsgID: bus.ForwardMsgID("denied", deniedRole), Timeout: 2 * time.Second})
 	if err := testwait.Receive(t, "the denied Request to be answered, which its timeout never does here", answered); !errors.Is(err, bus.ErrPublishDenied) || errors.Is(err, bus.ErrNotAcknowledged) {
 		t.Fatalf("denied Request answered %v, want ErrPublishDenied", err)

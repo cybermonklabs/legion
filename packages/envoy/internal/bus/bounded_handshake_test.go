@@ -862,7 +862,9 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())
 	reads := movedAtTheGiveUp(t, clocktest.New(time.Now()))
-	client, hold := heldHandshakeClient(t, WithClock(reads), WithReconnectWait(shortReconnectWait), WithPublishAcknowledgementClock(acknowledgements))
+	client, hold := heldHandshakeClient(t, WithClock(reads), WithReconnectWait(shortReconnectWait),
+		WithPublishAcknowledgementClock(acknowledgements),
+		WithWindowClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	conn := client.Connection()
 	silent := testnats.Connect(t, testnats.URL(t))
 	subject := fmt.Sprintf("held-handshake.window.%d", time.Now().UnixNano())
@@ -986,7 +988,9 @@ func TestAWindowRequestAnswersAtItsDeadlineWhenAHandshakeIsHeldBeforeItsSend(t *
 // held attempt holds.
 func TestAWindowRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t *testing.T) {
 	t.Parallel()
-	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait), WithPublishAcknowledgementClock(clocktest.Held()))
+	client, hold := heldHandshakeClient(t, WithReconnectWait(shortReconnectWait),
+		WithPublishAcknowledgementClock(clocktest.Held()),
+		WithWindowClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	conn := client.Connection()
 	subject := contracts.LegacyAgentSubject(fmt.Sprintf("ses_held_handshake_window_answer_%d", time.Now().UnixNano()))
 	item := contracts.Envelope{EventID: "evt-held-handshake-window-answer", Topic: subject}

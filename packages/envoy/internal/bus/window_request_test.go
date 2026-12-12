@@ -141,7 +141,8 @@ func answerOf(t *testing.T, outcome <-chan error) error {
 func TestARequestIsAnsweredByTheStreamsAcknowledgementAlone(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())
-	_, url, client := requestClient(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+	_, url, client := requestClient(t, bus.WithPublishAcknowledgementClock(acknowledgements),
+		bus.WithWindowClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	window := client.WindowUntil(nil)
 
 	stored := contracts.LegacyAgentSubject("ses_request_stored")
@@ -187,7 +188,8 @@ func TestARequestNobodyAnswersIsNotAcknowledgedWithinItsTimeout(t *testing.T) {
 		timeout = 300 * time.Millisecond
 	)
 	acknowledgements := clocktest.New(time.Now())
-	_, _, client := requestClient(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+	_, _, client := requestClient(t, bus.WithPublishAcknowledgementClock(acknowledgements),
+		bus.WithWindowClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	marker, marked := markers(t, client, "nobody")
 
 	due := acknowledgements.Now().Add(timeout)
@@ -343,7 +345,7 @@ func TestAnUnansweredRequestSaysWhetherItsPublishWasConfirmed(t *testing.T) {
 // for a JetStream answer.
 func TestRequestsUnderOneMsgIDLeaveTheStreamOneCopy(t *testing.T) {
 	t.Parallel()
-	server, _, client := requestClient(t)
+	server, _, client := requestClient(t, bus.WithWindowClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	window := client.WindowUntil(nil)
 	timeout := beyondTheWaits(t)
 	item := forwardEnvelope("once")
@@ -397,6 +399,7 @@ func TestARequestWhoseConnectionIsLostAnswersUnavailable(t *testing.T) {
 	// sleepsOn is the channel the request's wait last went to sleep on for the loss.
 	var sleepsOn atomic.Pointer[<-chan struct{}]
 	server, _, client := requestClient(t,
+		bus.WithWindowClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))),
 		bus.WithBeforeRequestFlush(func() { <-lost }),
 		bus.WithBeforeRequestWait(func(loss <-chan struct{}) { sleepsOn.Store(&loss) }))
 	heard := make(chan struct{})
@@ -475,11 +478,13 @@ func TestARequestAFullStreamRefusesIsAnsweredByThatRefusalAtOnce(t *testing.T) {
 	const (
 		limit = 16 << 10
 		// timeout is the outbox's own wait for a role forward's answer (roleForwardAckTimeout).
-		// Its timer, on the fake, never fires here; it still bounds the request's flush, on the
-		// wall clock.
+		// Its timer, on the acknowledgement fake, never fires here. A separate window fake keeps
+		// the first pin and request's flush from timing out before the shared give-up.
 		timeout = 5 * time.Second
 	)
-	_, _, client := requestClient(t, bus.WithStreamMaxBytes(limit), bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	_, _, client := requestClient(t, bus.WithStreamMaxBytes(limit),
+		bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())),
+		bus.WithWindowClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	bustest.FillStream(t, client)
 
 	holder := contracts.LegacyAgentSubject("ses_request_full")
@@ -505,7 +510,8 @@ func TestARequestAFullStreamRefusesIsAnsweredByThatRefusalAtOnce(t *testing.T) {
 func TestManyRequestsInFlightOnOneWindowEachTakeTheirOwnAnswer(t *testing.T) {
 	t.Parallel()
 	const senders = 20
-	_, _, client := requestClient(t, bus.WithPublishAcknowledgementClock(clocktest.Held()))
+	_, _, client := requestClient(t, bus.WithPublishAcknowledgementClock(clocktest.Held()),
+		bus.WithWindowClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	subject := contracts.LegacyAgentSubject("ses_request_many")
 	window := client.WindowUntil(nil)
 	timeout := beyondTheWaits(t)

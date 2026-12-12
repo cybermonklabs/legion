@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -13,7 +14,7 @@ import (
 // publish and flush with time left, which the server confirms.
 func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithWindowClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -31,7 +32,8 @@ func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 		}
 		return client.confirmFlushed(context.Background(), w.conn, subject, before, deadline, clientWindow{})
 	}
-	// The control's window ends at testnats.Context's deadline, so a slow server can still answer.
+	// The control keeps testnats.Context's deadline, with time left to flush. Its independent
+	// window clock stands still, so the server must confirm the flush.
 	control, _ := testnats.Context(t).Deadline()
 	if err := flushWithin(control); err != nil {
 		t.Fatalf("control: a flush with its window to spend answered %v", err)

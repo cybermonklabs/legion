@@ -4,10 +4,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -49,7 +51,8 @@ func windowAnswer(t *testing.T, topic string, outcome <-chan error) error {
 // covers those same subjects, both sends are accepted.
 func TestAWindowAnswersEachDeniedJetStreamSendItsOwnDenial(t *testing.T) {
 	t.Parallel()
-	window := jetStreamGrantedClient(t).WindowUntil(nil)
+	window := jetStreamClientAllowing(t, nil,
+		bus.WithWindowClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now())))).WindowUntil(nil)
 	issue := window.PublishAsync(streamEnvelope(deniedIssueTopic))
 	session := window.PublishAsync(streamEnvelope(deniedSessionTopic))
 
@@ -78,7 +81,8 @@ func TestAWindowAnswersEachDeniedJetStreamSendItsOwnDenial(t *testing.T) {
 		}
 	}
 
-	granted := jetStreamGrantedClient(t, "notifications.dispatch.>", "notifications.agent.>").WindowUntil(nil)
+	granted := jetStreamClientAllowing(t, []string{"notifications.dispatch.>", "notifications.agent.>"},
+		bus.WithWindowClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now())))).WindowUntil(nil)
 	issue = granted.PublishAsync(streamEnvelope(deniedIssueTopic))
 	session = granted.PublishAsync(streamEnvelope(deniedSessionTopic))
 	for _, send := range []struct {
@@ -115,7 +119,8 @@ func batchEnvelope(topic, event string) contracts.Envelope {
 // stream holds both.
 func TestAWindowAnswersEachDeniedSendOfOneSubjectItsOwnDenial(t *testing.T) {
 	t.Parallel()
-	window := jetStreamGrantedClient(t).WindowUntil(nil)
+	window := jetStreamClientAllowing(t, nil,
+		bus.WithWindowClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now())))).WindowUntil(nil)
 	first := window.PublishAsync(batchEnvelope(deniedIssueTopic, "comment-1"))
 	second := window.PublishAsync(batchEnvelope(deniedIssueTopic, "comment-2"))
 
@@ -140,7 +145,8 @@ func TestAWindowAnswersEachDeniedSendOfOneSubjectItsOwnDenial(t *testing.T) {
 		}
 	}
 
-	client := jetStreamGrantedClient(t, "notifications.dispatch.>")
+	client := jetStreamClientAllowing(t, []string{"notifications.dispatch.>"},
+		bus.WithWindowClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	granted := client.WindowUntil(nil)
 	first = granted.PublishAsync(batchEnvelope(deniedIssueTopic, "comment-1"))
 	second = granted.PublishAsync(batchEnvelope(deniedIssueTopic, "comment-2"))

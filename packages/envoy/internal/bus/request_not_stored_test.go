@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -25,7 +26,8 @@ func TestAForwardRequestTheFullClusterStreamRefusedIsStoredOnceTheStreamHasRoom(
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitStatistics(t)
-	client := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithStreamMaxBytes(limit))...)
+	client := startOnCluster(t, cluster, answered(t, WithReplicas(3), WithStreamMaxBytes(limit),
+		WithWindowClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	// The row's own reads and purges of the stream need answers, so its JetStream context waits to
 	// the test's give-up (testnats.MaxWait), not Cluster.JetStream's ten seconds, which a loaded
 	// runner can pass. nats.go's PurgeStream takes no wait of its own call, so the context's is the

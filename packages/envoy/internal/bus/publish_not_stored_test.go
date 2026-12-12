@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -27,7 +28,8 @@ func TestARetryOfAGitHubDeliveryTheFullClusterStreamRefusedIsStoredOnceTheStream
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitStatistics(t)
-	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))
+	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit),
+		WithWindowClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	js := rawJetStream(t, cluster.URL())
 	testnats.AwaitSettledStream(t, js, Stream)
 
@@ -154,7 +156,8 @@ func TestAWindowSendTheFullStreamRefusedIsStoredOnceAndAPassedDeadlineSendsNothi
 	const limit = 16 << 10
 	cluster := testnats.StartCluster(t, 3)
 	cluster.AwaitStatistics(t)
-	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit))
+	client := startOnCluster(t, cluster, WithReplicas(3), WithStreamMaxBytes(limit),
+		WithWindowClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))))
 	js := rawJetStream(t, cluster.URL())
 	testnats.AwaitSettledStream(t, js, Stream)
 
