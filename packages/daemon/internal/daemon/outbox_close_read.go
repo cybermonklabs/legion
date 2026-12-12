@@ -26,7 +26,8 @@ import (
 // again, so the read below is made at the merge's final head and the close judged on it can
 // count it. That step is not part of the read's time.
 //
-// The read's time is the moment the row begins its first Dispatch call, so a read in flight across
+// The read keeps the generation of that issue snapshot, not the generation the row was queued for.
+// Its time is the moment the row begins its first Dispatch call, so a read in flight across
 // an entry into verifying is not taken as one after it. The read is:
 //   - the issue's results (dispatch.Client.IssueResults);
 //   - the results at the recorded merge's final head (IssueResultsAt, the record's Merge.Head),
@@ -44,7 +45,7 @@ import (
 // The failure is kept as the daemon stores a far side's error text (storetext.FarSideError): an
 // upstream error page is cut to its start, since the record, the close's wait and its notices all
 // carry it.
-func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow, payload record.CloseRead) error {
+func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow) error {
 	if r.dispatch == nil {
 		return errors.New("close read executor has no Dispatch client")
 	}
@@ -61,7 +62,7 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow, payload re
 	}
 	readAt := r.now().UTC()
 	answer, readErr := r.readCloseChecks(ctx, *issue)
-	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: payload.Generation, ReadAt: readAt}
+	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: issue.Generation, ReadAt: readAt}
 	if readErr != nil {
 		fact.Failure = storetext.FarSideError(readErr.Error())
 	} else {
@@ -139,7 +140,7 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue) (recor
 	}
 	answer.Children = children
 	if results.VerificationArtifactID != "" {
-		approval, err := r.readCheckApproval(ctx, results.VerificationArtifactID)
+		approval, err := r.readCheckApproval(ctx, issue.Key, results.VerificationArtifactID)
 		if err != nil {
 			return record.CheckReadAnswer{}, fmt.Errorf("read the approval of %s's Verification document: %w", issue.Key, err)
 		}
@@ -227,10 +228,12 @@ func needsReadAtHead(results dispatch.IssueResults, mergeHead string) bool {
 	return false
 }
 
-// readCheckApproval reads the Verification document artifactID's newest approved version and its
-// latest version, with the blocks of each: Version 0 and no approved blocks where no version is
-// approved.
-func (r *outbox) readCheckApproval(ctx context.Context, artifactID string) (record.CheckApproval, error) {
+// readCheckApproval reads the Verification document artifactID of issue: its newest version a
+// person approved and its latest version, with the blocks of each: Version 0 and no approved blocks
+// where no person approved a version. Each approval Dispatch does not record as a person's, which
+// the read passed over, is logged right after the read (intake.NotAPersonsApprovalLine), with read
+// `close_checks`.
+func (r *outbox) readCheckApproval(ctx context.Context, issue, artifactID string) (record.CheckApproval, error) {
 	approval, err := r.dispatch.Approval(ctx, artifactID)
 	if err != nil {
 		return record.CheckApproval{}, err
@@ -238,7 +241,10 @@ func (r *outbox) readCheckApproval(ctx context.Context, artifactID string) (reco
 	if approval.LatestVersion < 1 {
 		return record.CheckApproval{}, fmt.Errorf("Dispatch names no latest version of %s", artifactID)
 	}
-	approved, err := r.dispatch.ApprovedVersionBefore(ctx, artifactID, approval.LatestVersion+1)
+	approved, passed, err := r.dispatch.ApprovedVersionBefore(ctx, artifactID, approval.LatestVersion+1)
+	for _, review := range passed {
+		intake.LogRefusedReview(r.log, issue, artifactID, review, "read", "close_checks")
+	}
 	if err != nil {
 		return record.CheckApproval{}, err
 	}

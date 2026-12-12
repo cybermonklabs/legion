@@ -3,13 +3,13 @@
 // every model role is that stand-in, one `omp --mode rpc` child with only the caller's extensions
 // loaded, one interactive `omp` under a pseudo-terminal whose screen a test reads as an operator
 // sees it (`spawnInteractive`), and the Legion pane runner (`runLegionPane`) that puts those
-// together as one Legion pane against a stand-in daemon and listener. The profile format, the
-// flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin bump that
-// changes one is fixed here once.
+// together as one Legion pane against a stand-in daemon and listener. The jj and git binaries a
+// test links into a pane's `bin` are `@legion/test-fixtures/version-control-tools`'s. The profile
+// format, the flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin
+// bump that changes one is fixed here once.
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import * as os from "node:os";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
 import type { InboundSubscription } from "@legion/envoy-client/inbound-connection";
@@ -25,6 +25,7 @@ import { settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
 import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
+import { ompScratch } from "./test-paths";
 
 export interface Request {
   readonly path: string;
@@ -48,6 +49,15 @@ export type Cleanup = (() => Promise<void>)[];
  * A scratch root with the profile's home, the session's workspace and its transcript directory.
  * The home's Oh My Pi natives are hardlinks to `binary`'s one cached copy (omp-natives.ts), so
  * a case writes none of them.
+ *
+ * The root's path holds no '?' or '\': Bun, which Oh My Pi runs on, loads no module from a path
+ * that holds a '?', in any form, and reads a '\' as a separator, so under such a root Oh My Pi loads
+ * neither its natives nor an extension a case writes there. It is under os.tmpdir() when that
+ * holds no '?' or '\', else under its closest ancestor that holds neither, else under this
+ * package's .cache/test-omp, else /tmp; the case fails naming what each base answered when none
+ * takes one (`ompScratch`, test-paths.ts). A base on
+ * another filesystem than the natives cache takes symlinks to it in place of hardlinks
+ * (omp-natives.ts's `linkTree`).
  */
 export async function ompRoot(
   binary: string,
@@ -59,7 +69,7 @@ export async function ompRoot(
   readonly sessions: string;
   readonly root: string;
 }> {
-  const root = await mkdtemp(path.join(os.tmpdir(), prefix));
+  const root = ompScratch(prefix);
   cleanup.push(() => rm(root, { recursive: true, force: true }));
   const home = path.join(root, "home");
   const workspace = path.join(root, "workspace");
@@ -86,7 +96,8 @@ export function serveStandin(
     url: URL,
     body: Record<string, unknown>,
     request: globalThis.Request
-  ) => Response | Promise<Response>
+  ) => Response | Promise<Response>,
+  options?: { idleTimeout?: number }
 ): { readonly requests: Request[]; readonly base: string } {
   const requests: Request[] = [];
   const server = Bun.serve({
@@ -94,6 +105,7 @@ export function serveStandin(
     // An address of its own, out of reach of a client of another test that still dials this port
     // at 127.0.0.1 (`loopbackHost`); the clients' URLs are built from `base` below.
     hostname: loopbackHost(),
+    ...options,
     fetch: keyedLayer(async (request: globalThis.Request) => {
       const url = new URL(request.url);
       // A body that is no JSON object is refused by name, and is neither recorded nor handed to
@@ -1128,7 +1140,8 @@ function withoutDateCwdReminder(message: unknown): unknown {
  * as a case that runs across midnight UTC does.
  */
 export function ownMessages(body: Record<string, unknown>): unknown[] {
-  const messages: unknown[] = Array.isArray(body.messages) ? body.messages : [];
+  const { messages: listed } = body;
+  const messages: unknown[] = Array.isArray(listed) ? listed : [];
   return messages.map(withoutDateCwdReminder).filter((message) => message !== undefined);
 }
 
@@ -1158,7 +1171,8 @@ export interface ToolResult {
 
 /** The `tool_result` blocks of a Messages request's user messages, in conversation order. */
 export function toolResultsIn(request: Request): ToolResult[] {
-  const messages: unknown[] = Array.isArray(request.body.messages) ? request.body.messages : [];
+  const { messages: listed } = request.body;
+  const messages: unknown[] = Array.isArray(listed) ? listed : [];
   return messages.flatMap((message) => {
     if (typeof message !== "object" || message === null) return [];
     if (!("role" in message) || message.role !== "user") return [];
@@ -1204,14 +1218,15 @@ export function call(name: string, input: Record<string, unknown>): Block {
 /** Whether a Messages request is one of a compaction's summary calls, which the host sends under
  *  their own system prompt: a host that rewords that prompt is fixed here. */
 export function isSummarization(request: Request): boolean {
-  return JSON.stringify(request.body.system ?? null).includes(
+  const { system } = request.body;
+  return JSON.stringify(system ?? null).includes(
     "Summarize user–AI coding-assistant conversations"
   );
 }
 
 /** The text of a Messages request's system prompt: its string, or its text blocks joined. */
 export function systemText(request: Request): string {
-  const system = request.body.system;
+  const { system } = request.body;
   if (typeof system === "string") return system;
   if (!Array.isArray(system)) return "";
   return system
@@ -1280,9 +1295,8 @@ export interface OmpNatsGuard {
  * switch is `GITHUB_ACTIONS === "true"`, not `CI`, which agent harnesses on the devbox export.
  */
 export function ompNatsGuard(): OmpNatsGuard {
-  const binary = process.env.LEGION_TEST_OMP;
-  const nats = process.env.LEGION_TEST_NATS_URL;
-  const onActions = process.env.GITHUB_ACTIONS === "true";
+  const { LEGION_TEST_OMP: binary, LEGION_TEST_NATS_URL: nats, GITHUB_ACTIONS } = process.env;
+  const onActions = GITHUB_ACTIONS === "true";
   return {
     skip: (binary === undefined || nats === undefined) && !onActions,
     onActions,
@@ -1430,11 +1444,12 @@ export function transcriptRecordsIn(
   customType: string
 ): TranscriptRecord[] {
   return customEntriesIn(entries, customType).map((entry) => {
-    const at = Date.parse(String(entry.timestamp));
+    const { timestamp, data } = entry;
+    const at = Date.parse(String(timestamp));
     if (!Number.isFinite(at)) {
       throw new Error(`a ${customType} entry carries no timestamp: ${JSON.stringify(entry)}`);
     }
-    return { at, data: entry.data };
+    return { at, data };
   });
 }
 
@@ -1578,7 +1593,8 @@ export async function runLegionPane(
     if (!url.pathname.startsWith("/v1/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
-    const sessionID = typeof body.session_id === "string" ? body.session_id : "";
+    const { session_id: named } = body;
+    const sessionID = typeof named === "string" ? named : "";
     return Response.json({
       session_id: sessionID,
       machine_id: `${name}-machine`,
@@ -1600,7 +1616,12 @@ export async function runLegionPane(
     turns: turnRequests,
     selfChecks: selfCheckRequests,
   };
-  await writeStandinProfile(home, base, options.config ?? [], { providers: options.providers });
+  await writeStandinProfile(
+    home,
+    base,
+    options.config ?? [],
+    options.providers === undefined ? {} : { providers: options.providers }
+  );
 
   /**
    * One life of the pane: omp started with `args` on its command line, given each prompt of
@@ -1729,7 +1750,7 @@ export async function runLegionPane(
     },
     transcript,
     transcriptEntries: async (customType) =>
-      customEntriesIn(await transcript(), customType).map((entry) => entry.data),
+      customEntriesIn(await transcript(), customType).map(({ data }) => data),
     transcriptRecords: async (customType) => transcriptRecordsIn(await transcript(), customType),
     resume: async (more, prompt) => {
       scripted.push(...more);

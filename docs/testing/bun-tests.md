@@ -38,6 +38,14 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   Both remove a tree a test left read-only:
   the removal chmods `u+rwX` down the tree first, following no symlink out of it and leaving a file's own mode alone, because `rmSync` alone fails on the 0555 directories and 0444 files a Go module cache writes, and because a file in such a tree can be a hard link to one outside it.
 
+- When a test writes temporary files Bun loads as modules, pass `bunModuleRoot()` (`@legion/test-fixtures/bun-module-root`) as the `root` of `temporaryDirectory` or `temporaryDirectories`.
+  It tries `tmpdir()`, its nearest clean non-root ancestor when `tmpdir()` holds `?` or `\`, then `/tmp`.
+  Passing `{ from: import.meta.dir }` adds the caller's package's `.cache/test-tmp` fallback before `/tmp`.
+  It refuses the filesystem root and any candidate whose path or real path holds `?` or `\`, verifies it by making and removing a probe directory, and returns its real path.
+  `{ outsideRepository: true }` omits the package cache and also refuses any root whose real path is inside the repository, including a symlink into it.
+  Move only module paths to this root.
+  Keep non-module paths such as `HOME`, `TMPDIR` and configuration files under the suite's ordinary base so a dirty `TMPDIR` still exercises quoting.
+
 - Put a variable back with `restoreEnvironment` or `captureEnvironment` (`@legion/test-fixtures/environment`), which set and delete the names themselves.
   A name that held no value is captured as unset and the restore deletes it again;
   setting it to the empty string instead would leave the next reader a value its caller never had.
@@ -63,6 +71,12 @@ The one Bun package that does not is the fixture package itself, whose tests imp
   So neither the developer's `~/.jjconfig.toml`, nor their `~/.gitconfig`, nor the system gitconfig decides a result.
   In an issue pod the `git` first on `PATH` is Legion's wrapper, whose pre-push hook clears a push that can only write to a local path, such as a row's push to a bare repository under its own directory, so the fixture carries no shared leak check and a suite whose rows push only to such a path names none.
   A suite whose code under test starts jj with the process's own environment puts those names on `process.env` itself, and hands `versionControlNames` to `restoreEnvironment` so the next file finds its own again.
+
+- A suite that means git or jj itself runs the binary that `git` or `jj` on `PATH` runs, `gitBinary(dir)` or `jjBinary(dir)` (`@legion/test-fixtures/version-control-tools`), by its path, and hands that path to the code under test as well (an argument, or a directory of its own first on the child's `PATH`), never the bare name.
+  Both read the running binary from `/proc`; on a machine with none (macOS) they answer the first `git` or `jj` on `PATH`, so there a wrapper still answers in the tool's place.
+  A developer's machine and a Legion pod put their own wrappers of these tools first on `PATH`, and a wrapper's hooks and checks then decide the row.
+  The dotfiles git shim gives every commit hooks that refuse it where the shim cannot read its term list.
+  A suite that needs other behaviour of a tool puts a stand-in of its own first on the `PATH` it hands the child, as `daemon-pane.test.ts` in `packages/pi-legion/scripts/skill-scenarios` does for gh.
 
 - Take a port from the kernel: bind port 0, read back the port the listener reports, and hold that listener from the moment it binds, so nothing else on the machine can take the port between the question and the row that asks it (`stubBroker` in `packages/envoy-client/src/__tests__/broker-stand-ins.ts`).
   Never write a port number into a test.

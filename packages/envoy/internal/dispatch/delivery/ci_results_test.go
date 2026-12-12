@@ -469,8 +469,8 @@ type ciResultsRig struct {
 	waits  *clocktest.Fake
 }
 
-// newCIResultsRig is a rig whose reader waits between the tries of its GitHub page reads
-// (waitBeforeRetry) on waits, a fake at the run's updated_at that nothing moves unless a row does.
+// newCIResultsRig is a rig whose reader waits between the tries of its GitHub page reads on waits,
+// a fake at the run's updated_at that nothing moves unless a row does.
 // On clock.Real, which NewCIResults gives a reader, a read GitHub answers 502 or 504, or that times
 // out, would hold its row 1 s and then 2 s of the real clock (githubPageRetryWait) before it asks
 // again; on the fake, the row that makes such a read moves the fake past each wait once the read
@@ -587,6 +587,42 @@ func TestACompletedPushRunRecordsEachResultOfItsReport(t *testing.T) {
 	if !found || stored.Outcome != specresults.ReadRecorded || stored.Results != 2 || stored.Project != ciResultsProject ||
 		stored.WorkflowPath != contracts.CIResultsPushPath || stored.Event != "push" || stored.HeadSHA != ciResultsHead {
 		t.Fatalf("the record of the read = %+v, %v; want recorded with 2 results, of %s on push at %s", stored, found, contracts.CIResultsPushPath, ciResultsHead)
+	}
+}
+
+// TestAReportsCarriageReturnsAreStoredAsLineFeeds: a test whose output ends a line with a lone
+// carriage return, as a progress line does, or with a CR LF gives a result whose stored
+// observed holds a line feed for each and no carriage return, as the results read decodes the
+// stored attestation. The read is recorded, so the report's bytes still matched the artifact's
+// digest: only the stored text is changed.
+func TestAReportsCarriageReturnsAreStoredAsLineFeeds(t *testing.T) {
+	t.Parallel()
+	rig := newCIResultsRig(t)
+	const test = "TestWidget"
+	report := reportLines(t,
+		map[string]any{"Action": "start", "Package": ciResultsPackage},
+		map[string]any{"Action": "run", "Package": ciResultsPackage, "Test": test},
+		map[string]any{"Action": "output", "Package": ciResultsPackage, "Test": test, "OutputType": "frame", "Output": "=== RUN   " + test + "\n"},
+		map[string]any{"Action": "output", "Package": ciResultsPackage, "Test": test, "Output": "    widgets_test.go:9: progress\rnext\r\nread the widget\n"},
+		map[string]any{"Action": "output", "Package": ciResultsPackage, "Test": test, "OutputType": "frame", "Output": "--- PASS: " + test + " (0.00s)\n"},
+		map[string]any{"Action": "pass", "Package": ciResultsPackage, "Test": test, "Elapsed": 0},
+		map[string]any{"Action": "output", "Package": ciResultsPackage, "OutputType": "frame", "Output": "ok  \t" + ciResultsPackage + "\t0.01s\n"},
+		map[string]any{"Action": "pass", "Package": ciResultsPackage, "Elapsed": 0.01},
+	)
+	rig.github.change(func(g *ciResultsGitHub) {
+		g.artifacts = nil
+		g.upload(t, ciResultsArtifact, "go-checks", report)
+	})
+	if read := rig.read(t); read.Outcome != specresults.ReadRecorded || read.Results != 1 {
+		t.Fatalf("Read = %+v, want recorded with 1 result", read)
+	}
+	results := rig.results(t)
+	if len(results) != 1 {
+		t.Fatalf("the read stored %d results, want the one of widget-passes", len(results))
+	}
+	observed := results[0].Attestation.Predicate.Observed
+	if strings.Contains(observed, "\r") || !strings.Contains(observed, "widgets_test.go:9: progress\nnext\nread the widget\n") {
+		t.Fatalf("stored observed = %q, want the test's output with a line feed for its lone CR and its CR LF and no carriage return", observed)
 	}
 }
 
@@ -1028,7 +1064,7 @@ func TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused(t *testing.T) {
 // TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead: GitHub's 502 to the read of the run,
 // and a storage that does not answer the download of the report, are errors that write no row; the
 // next read, once GitHub answers, records the run. The read GitHub answers 502 asks it again after
-// githubPageRetryWait and then after twice that (waitBeforeRetry), each wait on the rig's fake
+// githubPageRetryWait and then after twice that (githubPageBackoff), each wait on the rig's fake
 // clock, which the row moves past once the read has armed it (movePastPageRetries), and gives up
 // at its third 502 (githubPageAttempts); the storage's dropped connection is no timeout
 // (retryGitHubPage), so that download is asked once and arms no wait.

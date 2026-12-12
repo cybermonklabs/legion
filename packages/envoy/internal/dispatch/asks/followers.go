@@ -89,7 +89,7 @@ func Follow(ctx context.Context, tx pgx.Tx, askID, sessionID string, who model.A
 		return followed, nil
 	}
 	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{relation}); err != nil {
-		return Followed{}, fmt.Errorf("state that the session follows ask %q: %w", askID, err)
+		return Followed{}, fmt.Errorf("state that a session follows ask %q: %w", askID, err)
 	}
 	return followed, nil
 }
@@ -387,7 +387,7 @@ func CatchUpFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string, ad
 		}
 		nodes := []graphstore.Node{graphstore.SessionNode(sessionID, who, since, event)}
 		if err := graphstore.Write(ctx, tx, nodes, []graphstore.Tuple{FollowedBy(askID, sessionID, true, who, since, event)}); err != nil {
-			return false, fmt.Errorf("state that the session follows ask %q: %w", askID, err)
+			return false, fmt.Errorf("state that a session follows ask %q: %w", askID, err)
 		}
 		return true, nil
 	}
@@ -405,7 +405,7 @@ func CatchUpFollower(ctx context.Context, tx pgx.Tx, askID, sessionID string, ad
 		return false, nil
 	}
 	if err := graphstore.Write(ctx, tx, nil, []graphstore.Tuple{FollowedBy(askID, sessionID, false, who, at, event)}); err != nil {
-		return false, fmt.Errorf("state that the session no longer follows ask %q: %w", askID, err)
+		return false, fmt.Errorf("state that a session no longer follows ask %q: %w", askID, err)
 	}
 	return true, nil
 }

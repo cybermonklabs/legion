@@ -58,10 +58,10 @@ func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (Docum
 	return stamp, nil
 }
 
-// documentReadBudget is the most weight (documentRead.weight) the cold reads' cache holds: 256 MiB
-// in every process, whatever its Go memory limit, and what boot logs as read_budget_bytes. An
-// entry heavier than an eighth of the budget is never stored.
-const documentReadBudget = 256 << 20
+// ColdReadBudgetDefault is the most weight (documentRead.weight) the cold reads' cache holds:
+// 256 MiB in every process, whatever its Go memory limit, logged at boot as read_budget_bytes.
+// An entry heavier than an eighth of the budget is never stored.
+const ColdReadBudgetDefault = 256 << 20
 
 // coldReadTimeout bounds a cold read's fold of the stored history (LoadDocument), which belongs to
 // the document rather than to the request that started it, so no request's end cancels it. It runs

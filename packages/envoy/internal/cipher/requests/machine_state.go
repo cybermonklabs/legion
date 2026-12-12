@@ -372,6 +372,13 @@ type Machine struct {
 	// of that account acts as its account's own at its next call. From then on, its requests are
 	// its own enrollment's alone.
 	PodOperators map[string]string
+	// AzureLoginSecret is BROKER_AZURE_LOGIN_SECRET: the stored azure-login secret whose release,
+	// and each profile's, needs a person's approval (release), since its minter releases the
+	// broker's own projected token (secrets.AzureLogin.SecretName, the same setting), which any
+	// identity that trusts the broker's subject takes. Every other azure-login secret mints a
+	// token of its own ServiceAccount and follows its tier, as a secret of any other type does.
+	// Empty holds no secret to it.
+	AzureLoginSecret string
 	// Subjects reads a launcher credential's subject and spells a pod's principal, each as its
 	// identity provider writes it (the identity registry): a machine's own session proves the
 	// service Exchange lists its account for (serviceOf), names the projects and the person its
@@ -633,9 +640,8 @@ type enrollmentRow struct {
 // Otherwise the pod acts for no person: it is its account's own, and its service is read as
 // serviceOf reads it. A pod whose login carried no person acts for no person.
 // Every other session acts for its enrollment's operator. The enrollment row keeps the person it
-// was made for, which the approval record, the grant log and the grant list's selection read;
-// mayRevoke, the person rule's exemption and the grant list's operator read whom the enrollment
-// acts for now (operatorOf), as this does.
+// was made for, which the approval record and the grant log read; mayRevoke, the person rule's
+// exemption and the grant list read whom the enrollment acts for now (operatorOf), as this does.
 // It is read on every request, decision and release, so a change to one of these settings
 // changes what an enrolled pod or machine gets at its next call, not at its lease's end. A
 // caller that decides
@@ -2504,10 +2510,15 @@ func (d decider) eventLogin() *string {
 // grantApprover is the approver the grant this decision mints records: the deciding person, and
 // for the judge the record's own approver — the owner's login, or record.AnyoneApprover for a
 // shared secret — since the judge approves in that approver's stead and holds none of their
-// rights over the grant afterwards (D1: the grant's approver is what GrantsForApprover lists and
-// what mayRevoke reads). A grant a member of a group approver decided records the group, as
-// written, and not the member: the grant is the group's to list and revoke, every member's as it
-// was the one owner's, while requests.decided_by and the record's decision name the member.
+// rights over the grant afterwards (D1). Two rules read this stored approver, and they differ.
+// GrantsForApprover lists the grant to the person it names, or to each member of the group it
+// names, and never lists a grant through record.AnyoneApprover. mayRevoke lets that person, or a
+// member of that group, end the grant by its id, and lets anyone who may see a
+// record.AnyoneApprover grant, and whom Dispatch calls no restricted member, end it by its id
+// whether or not their list shows it. A grant a member of a group approver decided records the
+// group, as written, and not the member: the grant is the group's to list and revoke, every
+// member's as it was the one owner's, while requests.decided_by and the record's decision name
+// the member.
 func (d decider) grantApprover(recordApprover string) string {
 	if _, group := record.GroupOf(record.CanonicalLogin(recordApprover)); d.isJudge() || group {
 		return recordApprover

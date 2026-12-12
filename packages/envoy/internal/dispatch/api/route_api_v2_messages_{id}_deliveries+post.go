@@ -15,8 +15,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"urgency: in the same mode, or in any mode where no session had been resolved for it. An owed attempt already " +
 			"resolved to a session in another mode is failed, whether or not its send went out, and the retry opens an " +
 			"attempt of its own, carrying none, as it " +
-			"does when none is owed. Answers 201 the attempt as " +
-			"its send settled. A message that targets nobody is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
+			"does when none is owed. Normally answers 201 the attempt as its send settled. If the call's context ends " +
+			"or the caller's document-work bound expires before the attempt commits, no new attempt is stored and the " +
+			"response is 503 DOC_SERVICE_UNAVAILABLE; a slot refusal retains 503 SERVICE_BUSY. After attempt commit, a recognized " +
+			"server bound instead returns 201 with the stored attempt. An unsent attempt remains pending for the " +
+			"delivery sweep; interrupted settlement finishes in the background. A message that targets nobody " +
+			"is 404 MESSAGE_NOT_FOUND, as is an id no message has.",
 		Handler:  s.createMessageDeliveryV2,
 		Resource: "deliveries", Kind: kindCollection, Key: "{attempt}",
 		Body:  requestBody{Kind: bodyJSON, Type: createDeliveryInput{}},

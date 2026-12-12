@@ -42,6 +42,14 @@ name: CI job test
 # ci.yaml ends. `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
   workflow_call:
+    # why: .github/ci-notes/ci-caches.md#the-remote-cache
+    secrets:
+      LEGION_CACHE_BUCKET:
+        required: false
+      LEGION_CACHE_REGION:
+        required: false
+      LEGION_CACHE_WRITER_ROLE:
+        required: false
     inputs:
       job:
         description: >-
@@ -79,7 +87,11 @@ jobs:
       - name: Setup Bun
         uses: ./.github/actions/setup-bun
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --ignore-scripts
+      # scripts/dispatch/__tests__/moved-approval-production-check.test.ts and scripts/e2e/lib/dispatch-keyed-comment.test.ts
+      # import packages/envoy-client/test/route-answers.ts, which reads the assembled OpenAPI document as it loads.
+      - name: Generate Dispatch API types
+        run: bun packages/contracts/scripts/gen-api.ts
       - uses: ./.github/actions/install-changie
 
       # These three harnesses run on the step's shell before the pool starts any other work.
@@ -173,8 +185,12 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/select-e2e-proofs.test.sh .github/scripts/select-e2e-proofs.test.sh
       - name: Test the worker-image dispatch (a stand-in gh)
         run: .github/scripts/harness-pool.sh start .github/scripts/dispatch-worker-image.test.sh .github/scripts/dispatch-worker-image.test.sh
+      - name: Test the worker image tag read (a stand-in docker)
+        run: .github/scripts/harness-pool.sh start .github/scripts/worker-image-keep-tag.test.sh .github/scripts/worker-image-keep-tag.test.sh
       - name: Test the build-tag test lister
         run: .github/scripts/harness-pool.sh start .github/scripts/go-tagged-tests.test.sh .github/scripts/go-tagged-tests.test.sh
+      - name: Test stable proof declarations, native reports and provenance
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-unit-results.test.sh .github/scripts/ci-unit-results.test.sh
       - name: Test ci-ok's verdict
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok.test.sh .github/scripts/ci-ok.test.sh
       - name: Test ci-ok's report and the check-run post (a stand-in gh)
@@ -197,6 +213,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/main-bypass-check.test.sh .github/scripts/main-bypass-check.test.sh
       - name: Test the edited-migrations check's choice of base (fixture git remotes; no GitHub)
         run: .github/scripts/harness-pool.sh start .github/scripts/edited-migrations-base.test.sh .github/scripts/edited-migrations-base.test.sh
+      - name: Test the migration lint's file selection (fixture git repositories; a stand-in Squawk)
+        run: .github/scripts/harness-pool.sh start .github/scripts/squawk-migrations.test.sh .github/scripts/squawk-migrations.test.sh
       - name: Test the fetch that gives a depth to a shallow checkout alone (fixture git remotes; no GitHub)
         run: .github/scripts/harness-pool.sh start .github/scripts/fetch-depth-if-shallow.test.sh .github/scripts/fetch-depth-if-shallow.test.sh
       - name: Test the Dispatch lint's choice of check or check --exact (fixture git remotes; no GitHub)
@@ -256,6 +274,8 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-go-work-sum.test.sh .github/scripts/check-go-work-sum.test.sh
       - name: Test the Go CPU record's wrapper and runner
         run: .github/scripts/harness-pool.sh start .github/scripts/go-cpu.test.sh .github/scripts/go-cpu.test.sh
+      - name: Test setup-bazel's remote cache with owned stand-in processes
+        run: .github/scripts/harness-pool.sh start .github/actions/setup-bazel/remote-cache.test.sh .github/actions/setup-bazel/remote-cache.test.sh
       - name: Test the legion release path check and the legion build it asks
         run: |
           .github/scripts/harness-pool.sh start .github/scripts/check-legion-release-paths.test.sh .github/scripts/check-legion-release-paths.test.sh
@@ -289,7 +309,6 @@ jobs:
         name: Test the live proofs' libraries (the proof human's check, the held-port helper)
         run: >-
           .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib
-          --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts
           --path-ignore-patterns=scripts/e2e/lib/worker-tar.test.ts
       - id: harness-wait
         name: Wait for the script harnesses and judge them
@@ -357,6 +376,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: tooling-checks
+          cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
+          cache-region: ${{ secrets.LEGION_CACHE_REGION }}
+          cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
       # The Claude Code plugin's build, check and pack as release.yaml's claude_envoy_build runs
       # it (packages/claude-envoy/scripts/verify-build.sh), so a source that job would refuse fails
       # here and not every release; its build input list against what the build reads

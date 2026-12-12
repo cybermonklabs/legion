@@ -143,8 +143,12 @@ code, so they agree. `flags_source` says whether recorded flags fed the change f
 the deprecated `/api/v1` until a deployment ends it
 ([The HTTP API](/legion/dispatch/running-dispatch/#the-http-api)).
 
-`GET /ws/live` is the one websocket each browser tab keeps open for all of its live views. A
-signed-in person or agent token may open it; only a person may subscribe to an agent conversation.
+`GET /ws/live` is the one websocket each browser tab keeps open for all of its live views.
+A signed-in person's upgrade must carry a nonempty `web_build` query parameter; otherwise Dispatch refuses it before upgrading with HTTP 400 `WEB_BUILD_REQUIRED`.
+The browser supplies its build; a signed-in probe may use `web_build=dev`.
+The shared agent bearer, personal `dsp_` tokens, broker-issued DPoP session tokens and Kubernetes service tokens do not need that parameter.
+Browser cookies are not exempt.
+Only a person may subscribe to an agent conversation.
 Every client message is one JSON object:
 
 ```json

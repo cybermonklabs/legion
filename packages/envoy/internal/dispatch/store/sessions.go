@@ -10,9 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 )
 
-// PgSessionStore records the generation used to revoke signed browser sessions. The errors of
-// CurrentSessionGeneration and RevokeSessions, which a request's cookie identity runs, name the
-// step and never the login, as PgPeopleStore's of those steps do.
+// PgSessionStore records the generation used to revoke signed browser sessions. Its errors say
+// what failed and never whose login it was, as PgPeopleStore's do: a caller that logs one and
+// means to name the person names the login beside it, as the sign-in routes' lines do, and one
+// that logs it alone names nobody.
 type PgSessionStore struct {
 	pool *Pool
 }
@@ -36,14 +37,14 @@ func (s *PgSessionStore) EnsureSession(ctx context.Context, login string) (int64
 		return generation, nil
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return 0, fmt.Errorf("ensure session for %q: %w", login, err)
+		return 0, fmt.Errorf("ensure a login's session: %w", err)
 	}
 	generation, found, err := s.CurrentSessionGeneration(ctx, login)
 	if err != nil {
 		return 0, err
 	}
 	if !found {
-		return 0, fmt.Errorf("ensure session for %q: session row disappeared", login)
+		return 0, errors.New("ensure a login's session: session row disappeared")
 	}
 	return generation, nil
 }
@@ -59,7 +60,7 @@ func (s *PgSessionStore) CurrentSessionGeneration(ctx context.Context, login str
 		if errors.Is(err, pgx.ErrNoRows) {
 			return 0, false, nil
 		}
-		return 0, false, fmt.Errorf("read the person's session generation: %w", err)
+		return 0, false, fmt.Errorf("read a login's session generation: %w", err)
 	}
 	return generation, true, nil
 }
@@ -80,7 +81,7 @@ func (s *PgSessionStore) RevokeSessions(ctx context.Context, login string) error
 		return errors.New("revoke sessions: Postgres pool required")
 	}
 	if _, err := s.pool.Exec(ctx, revokeSessionsSQL, login); err != nil {
-		return fmt.Errorf("revoke the person's sessions: %w", err)
+		return fmt.Errorf("revoke a login's sessions: %w", err)
 	}
 	return nil
 }

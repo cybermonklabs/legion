@@ -38,17 +38,15 @@ func publishedLine(topic, targetID, result string) string {
 func TestAResendWhoseFirstTryWasStoredLogsStored(t *testing.T) {
 	logged := captureLog(t)
 	_, uri := testnats.Start(t)
-	direct, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	direct, err := connectOwningStream(t, []string{uri}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
-	t.Cleanup(direct.Close)
 	proxy := testnats.StartProxy(t, uri)
-	reconnecting, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1))
+	reconnecting, err := connectOwningStream(t, []string{proxy.URL()}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect through the reply gate: %v", err)
 	}
-	t.Cleanup(reconnecting.Close)
 	const topic = "notifications.github.example-org.example-repo.push.branch.main"
 	stored := func() uint64 {
 		info, err := direct.JS().StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: topic})

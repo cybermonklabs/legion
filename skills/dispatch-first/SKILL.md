@@ -8,14 +8,16 @@ description: "Use when a session has the dispatch command."
 ## Search before you act
 
 - Before you plan, file an issue, ask, post a finding or start work, run `dispatch search`.
-- Each query word must match. Use two or three: the thing and what is wrong. Never paste a draft.
+- Any query word may match; an item with more of the words, and rarer ones, ranks first. Use two or three: the thing and what is wrong. Never paste a draft.
+- A `"quoted phrase"`, a `-word` or `OR` makes the search match as Postgres's `websearch_to_tsquery` does: every other word is then required too.
 
 ```bash
 dispatch search --query 'broadcast send order'
-dispatch search --query 'reviewer threads OR review comments'
+dispatch search --query '"merge window" stuck -done'
 ```
 
 - No hits: remove a word before adding one. Try two or three wordings before deciding nothing exists.
+- Search fails on Dispatch's side or gets no answer (`SEARCH_BUSY`, `SEARCH_TIMEOUT`, `SEARCH_ITEMS_NOT_FILLED`, `INTERNAL`, another 5xx, a timeout): the result is unknown. Do not run this search again or reword it now. Go on without it: `dispatch issue` and `dispatch ask` check for related items on their own. If that check says its search did not answer or failed, do not run the search it offers now either. A refusal of your input (exit 2, or a code that names your input, such as `INVALID_QUERY`) is yours to fix and run again.
 - Open each hit that can be yours with `dispatch read --issue KEY`, then its parent (`child_of` under `Links:`, or a document's `Issue:`), with its status and recent events.
 
 ## What to do with what you find

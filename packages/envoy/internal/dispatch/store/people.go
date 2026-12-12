@@ -22,14 +22,10 @@ type RefreshTokenRevoker interface {
 
 // PgPeopleStore records the people who have signed in to Dispatch and each sign-in's membership
 // (migration 0068), its refresh token sealed (refreshTokenSeal), with the Google account that last
-// signed in to the address for a Workspace domain (migration 0112).
-//
-// The steps a request's identity runs (Record, Membership, Confirm, ConfirmSubject, End and
-// EndSubject) answer errors that name the step and never the person: the identity hands such an
-// error on as its own, and the API logs one it cannot name whole (writeHandlerError), so an email
-// in it would put the caller's identity header in the operator's log (CodeQL
-// go/clear-text-logging). The sign-in's own steps and the boot's sweep still name the person,
-// whom their callers' lines name beside the error.
+// signed in to the address for a Workspace domain (migration 0112). Its errors say what failed and
+// never whose row it was, as Record's does: a caller that logs one and means to name the person
+// names the address beside it, as the sign-in routes' lines do, and one that logs it alone names
+// nobody.
 type PgPeopleStore struct {
 	pool    *Pool
 	seal    refreshTokenSeal
@@ -64,7 +60,7 @@ func (s *PgPeopleStore) retirePlainBeforeSignIn(ctx context.Context, email strin
 	var stored *string
 	err := s.pool.QueryRow(ctx, `select refresh_token from people where email = $1`, email).Scan(&stored)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("read the refresh token the sign-in of %q replaces: %w", email, err)
+		return fmt.Errorf("read the refresh token a sign-in replaces: %w", err)
 	}
 	if stored != nil && !strings.HasPrefix(*stored, sealedRefreshTokenPrefix) {
 		switch err := s.retire(ctx, email, *stored); {
@@ -115,7 +111,7 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name st
 		on conflict (email) do update
 		set signed_in_at = now(), refresh_token = excluded.refresh_token, confirmed_at = excluded.confirmed_at, name = coalesce(excluded.name, people.name)
 	`, email, s.seal.seal(email, refreshToken), safePersonName(name)); err != nil {
-		return fmt.Errorf("record sign-in of %q: %w", email, err)
+		return fmt.Errorf("record a sign-in: %w", err)
 	}
 	return nil
 }
@@ -139,21 +135,21 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("record sign-in of %q: %w", email, err)
+		return fmt.Errorf("record a sign-in: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	inserted, err := tx.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email)
 	if err != nil {
-		return fmt.Errorf("record sign-in of %q: %w", email, err)
+		return fmt.Errorf("record a sign-in: %w", err)
 	}
 	var stored string
 	if err := tx.QueryRow(ctx, `select coalesce(sub, '') from people where email = $1 for update`, email).Scan(&stored); err != nil {
-		return fmt.Errorf("read the subject the sign-in of %q replaces: %w", email, err)
+		return fmt.Errorf("read the subject a sign-in replaces: %w", err)
 	}
 	revoked := inserted.RowsAffected() == 0 && stored != subject
 	if revoked {
 		if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {
-			return fmt.Errorf("end the sessions of %q, which another Google account signs in to now: %w", email, err)
+			return fmt.Errorf("end the sessions of an address another Google account signs in to now: %w", err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `
@@ -162,10 +158,10 @@ func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refre
 		    name = case when $5 then coalesce(nullif($4, ''), name) else nullif($4, '') end
 		where email = $1
 	`, email, s.seal.seal(email, refreshToken), subject, safePersonName(name), stored == subject); err != nil {
-		return fmt.Errorf("record sign-in of %q: %w", email, err)
+		return fmt.Errorf("record a sign-in: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("record sign-in of %q: %w", email, err)
+		return fmt.Errorf("record a sign-in: %w", err)
 	}
 	if revoked {
 		slog.Warn("dispatch: a sign-in under another Google account ended every session of the address", "email", email)
@@ -190,7 +186,7 @@ func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.Pers
 		return auth.PersonMembership{}, false, nil
 	}
 	if err != nil {
-		return auth.PersonMembership{}, false, fmt.Errorf("read the person's membership: %w", err)
+		return auth.PersonMembership{}, false, fmt.Errorf("read a person's membership: %w", err)
 	}
 	// people's check pairs the two: a row holds both or neither.
 	if sealed == nil {
@@ -209,7 +205,7 @@ func (s *PgPeopleStore) Membership(ctx context.Context, email string) (auth.Pers
 // now(), with the refresh token to use next (auth.PeopleStore.Confirm).
 func (s *PgPeopleStore) Confirm(ctx context.Context, email, refreshToken string) error {
 	if _, err := s.pool.Exec(ctx, `update people set refresh_token = $2, confirmed_at = now() where email = $1`, email, s.seal.seal(email, refreshToken)); err != nil {
-		return fmt.Errorf("confirm the person's membership: %w", err)
+		return fmt.Errorf("confirm a person's membership: %w", err)
 	}
 	return nil
 }
@@ -222,7 +218,7 @@ func (s *PgPeopleStore) Confirm(ctx context.Context, email, refreshToken string)
 // generation, so that browser's next request fails the check.
 func (s *PgPeopleStore) ConfirmSubject(ctx context.Context, email, subject, refreshToken string) error {
 	if _, err := s.pool.Exec(ctx, `update people set refresh_token = $2, confirmed_at = now() where email = $1 and sub is not distinct from $3`, email, s.seal.seal(email, refreshToken), subject); err != nil {
-		return fmt.Errorf("confirm the person's membership: %w", err)
+		return fmt.Errorf("confirm a person's membership: %w", err)
 	}
 	return nil
 }
@@ -230,7 +226,7 @@ func (s *PgPeopleStore) ConfirmSubject(ctx context.Context, email, subject, refr
 // End forgets email's refresh token and confirmation, keeping the person.
 func (s *PgPeopleStore) End(ctx context.Context, email string) error {
 	if _, err := s.pool.Exec(ctx, `update people set refresh_token = null, confirmed_at = null where email = $1`, email); err != nil {
-		return fmt.Errorf("end the person's membership: %w", err)
+		return fmt.Errorf("end a person's membership: %w", err)
 	}
 	return nil
 }
@@ -287,7 +283,7 @@ func (s *PgPeopleStore) retire(ctx context.Context, email, plain string) error {
 		return fmt.Errorf("%w: %w", errNotRevoked, err)
 	}
 	if _, err := s.pool.Exec(ctx, `update people set refresh_token = null, confirmed_at = null where email = $1 and refresh_token = $2`, email, plain); err != nil {
-		return fmt.Errorf("forget the revoked refresh token of %q: %w", email, err)
+		return fmt.Errorf("forget a revoked refresh token: %w", err)
 	}
 	return nil
 }
@@ -302,7 +298,7 @@ var _ auth.PeopleStore = (*PgPeopleStore)(nil)
 func (s *PgPeopleStore) EndSubject(ctx context.Context, email, subject string) (bool, error) {
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return false, fmt.Errorf("end the person's sign-in: %w", err)
+		return false, fmt.Errorf("end a sign-in: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	var stored string
@@ -311,19 +307,19 @@ func (s *PgPeopleStore) EndSubject(ctx context.Context, email, subject string) (
 		return false, nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("read the subject the end of the person's sign-in expects: %w", err)
+		return false, fmt.Errorf("read the subject the end of a sign-in expects: %w", err)
 	}
 	if stored != subject {
 		return false, nil
 	}
 	if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {
-		return false, fmt.Errorf("end the person's sessions: %w", err)
+		return false, fmt.Errorf("end the sessions of a sign-in: %w", err)
 	}
 	if _, err := tx.Exec(ctx, `update people set refresh_token = null, confirmed_at = null where email = $1`, email); err != nil {
-		return false, fmt.Errorf("end the person's membership: %w", err)
+		return false, fmt.Errorf("end a person's membership: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return false, fmt.Errorf("end the person's sign-in: %w", err)
+		return false, fmt.Errorf("end a sign-in: %w", err)
 	}
 	return true, nil
 }

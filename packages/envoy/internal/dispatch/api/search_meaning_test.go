@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/embed/embedtest"
@@ -295,7 +296,7 @@ func TestSearchAskStateRidesAMeaningMatch(t *testing.T) {
 	processAllPending(t, database, embedder)
 
 	response := searchRequest(t, handler, "q=wibbleflorp")
-	if degraded := decodeBody[model.SearchResponse](t, response).Degraded; degraded != "" {
+	if degraded := decodeBody[displaymodel.SearchResponse](t, response).Degraded; degraded != "" {
 		t.Fatalf("Degraded = %q, want empty: the embedder is configured and did not fail", degraded)
 	}
 	hit := rawSearchHit(t, rawSearchResults(t, response), "ask", askID)
@@ -417,7 +418,7 @@ func TestSearchStaysNonDegradedWhileEmbedqueueIsThrottled(t *testing.T) {
 		if raw.Code != http.StatusOK {
 			t.Fatalf("search request %d: status=%d body=%s", i, raw.Code, raw.Body.String())
 		}
-		response := decodeBody[model.SearchResponse](t, raw)
+		response := decodeBody[displaymodel.SearchResponse](t, raw)
 		if response.Degraded != "" {
 			t.Errorf("search request %d: Degraded = %q, want empty - a live query must stay non-degraded while only background document traffic is throttled", i, response.Degraded)
 		}
@@ -533,15 +534,17 @@ func TestSearchSkipsTheEmbedderForAStopWordOnlyQuery(t *testing.T) {
 	}
 }
 
-// TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning exercises the two-leg score
+// TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning exercises the score
 // search.go's "fused" CTE sums (grouped by (kind, id), the invariant Round 3's review of PR #1764
-// flagged a second per-kind list must preserve): an issue the query both keyword-matches and
-// whose embedding cosine-matches at 0.9 is on both lists, and scores its own weighted
-// ts_rank_cd plus its own weighted cosine; an issue the query shares no word with (so it never
-// enters the keyword list at all) and whose embedding cosine-matches at a weaker 0.4 (above
-// searchMeaningFloor, so it still reaches legs) is on the meaning list alone and scores that leg
-// alone. Summing the legs, rather than taking the better one, is what puts an item both legs
-// found above the same item one leg found - asserted here against each of its own two terms.
+// flagged a second per-kind list must preserve): reciprocal rank fusion of the lists that hold a
+// hit (searchBM25FusedSQL), each contributing 1/(searchFusionK + place). An
+// issue the query both keyword-matches and whose embedding cosine-matches at 0.9 is first on every
+// list: the body list (its title and spec hold both words), the title list (its name holds every
+// word) and the meaning list, so it scores 3/61. An issue the query shares no word with (so it never
+// enters a keyword list at all) and whose embedding cosine-matches at a weaker 0.4 (above
+// searchMeaningFloor, so it still reaches legs) is second on the meaning list alone and scores 1/62.
+// Summing the lists, rather than taking the better one, is what puts an item both halves found
+// above the same item one half found - asserted here against each of its own terms.
 func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.T) {
 	t.Parallel()
 	const bothTitle, bothSpec = "Harbor lantern inspection report", "Body text one."
@@ -573,17 +576,17 @@ func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.
 	if !sawBoth || !sawMeaningOnly {
 		t.Fatalf("expected both issues in the results; got %+v", response.Results)
 	}
-	// The keyword term is the issue's own rank, read from the same vector the keyword leg ranks,
-	// rather than a number guessed from the title's shape.
-	keywordAlone := searchKeywordWeight * issueKeywordRank(t, database, "lantern inspection", both.Key) / (searchFusionK + 1)
-	meaningAlone := searchMeaningWeight * 0.9 / (searchFusionK + 1)
+	// Each list's first place is worth 1/61 and its second 1/62 (searchFusionK is 60).
+	first, second := 1.0/(searchFusionK+1), 1.0/(searchFusionK+2)
+	keywordAlone := first + first // the body list and the title list
+	meaningAlone := first
 	wantBoth := keywordAlone + meaningAlone
-	wantMeaningOnly := searchMeaningWeight * 0.4 / (searchFusionK + 1)
+	wantMeaningOnly := second
 	if math.Abs(scoreBoth-wantBoth) > 1e-6 {
-		t.Errorf("score for the both-lists issue = %v, want %v (its own rank and its own cosine, weighted and summed)", scoreBoth, wantBoth)
+		t.Errorf("score for the both-lists issue = %v, want %v (first on the body, the title and the meaning list, 3/61)", scoreBoth, wantBoth)
 	}
 	if math.Abs(scoreMeaningOnly-wantMeaningOnly) > 1e-6 {
-		t.Errorf("score for the meaning-only issue = %v, want %v (the meaning leg alone)", scoreMeaningOnly, wantMeaningOnly)
+		t.Errorf("score for the meaning-only issue = %v, want %v (second on the meaning list alone, 1/62)", scoreMeaningOnly, wantMeaningOnly)
 	}
 	if scoreBoth <= keywordAlone || scoreBoth <= meaningAlone {
 		t.Errorf("fused score for the both-lists issue = %v, want it above either leg alone (%v keyword, %v meaning)",
@@ -592,19 +595,6 @@ func TestSearchFusesAnItemFoundByBothListsAboveOneFoundOnlyByMeaning(t *testing.
 	if scoreBoth <= scoreMeaningOnly {
 		t.Errorf("fused score for the both-lists issue = %v, want it greater than the meaning-only issue's %v", scoreBoth, scoreMeaningOnly)
 	}
-}
-
-// issueKeywordRank is what search's keyword leg ranks issue key at for query: ts_rank_cd over the
-// issue's own search vector with the length normalisation searchKeywordLegsSQL passes.
-func issueKeywordRank(t *testing.T, database *store.Store, query, key string) float64 {
-	t.Helper()
-	var rank float32
-	if err := database.Pool.QueryRow(context.Background(),
-		"select ts_rank_cd(search, websearch_to_tsquery('english', $1), 32) from issues where key = $2",
-		query, key).Scan(&rank); err != nil {
-		t.Fatalf("read issue %s's keyword rank: %v", key, err)
-	}
-	return float64(rank)
 }
 
 // TestSearchNeverRanksAVectorOfAnotherIdentity is INFRA-393's "search never compares a query with
@@ -775,8 +765,8 @@ func requireEveryStretchEmbedded(t *testing.T, owner, body string, embedded []st
 // than dead-lettering it (the canary call fails too, so the failure is never the row's own).
 // Once the endpoint answers 200 and the queue runs again, the message is embedded under the
 // Azure identity, the coverage report says so, and search ranks it by meaning, not degraded.
-// The post is a message because the present's meaning search reads message windows and reads
-// no comment window (searchMeaningUnindexedKinds).
+// The post is a message because the present's meaning search reads message windows and finds no
+// comment by meaning alone (searchMeaningUnindexedKinds).
 func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 	t.Parallel()
 	const messageBody = "Recalibrate the theodolite before the survey."
@@ -886,7 +876,7 @@ func TestSearchAndWritesRideOutAnAzureOutage(t *testing.T) {
 }
 
 // searchHit is the one result of kind and id, failing the test when the page lacks it.
-func searchHit(t *testing.T, response model.SearchResponse, kind, id string) model.SearchResult {
+func searchHit(t *testing.T, response displaymodel.SearchResponse, kind, id string) displaymodel.SearchResult {
 	t.Helper()
 	for _, result := range response.Results {
 		if result.Kind == kind && result.ID == id {
@@ -894,7 +884,7 @@ func searchHit(t *testing.T, response model.SearchResponse, kind, id string) mod
 		}
 	}
 	t.Fatalf("results = %+v, want a %s hit %q", response.Results, kind, id)
-	return model.SearchResult{}
+	return displaymodel.SearchResult{}
 }
 
 // requireNoKeywordHit fails unless the keyword leg alone (?keywords_only=true) finds nothing for
@@ -944,8 +934,8 @@ func TestMeaningSearchFindsAMessageByItsBestBlock(t *testing.T) {
 // only distinctive passage is at its end. The block is embedded as the pieces that cover it
 // (itemblocks.Windows), and the piece holding its tail is the only one this query matches. The
 // query shares no term with the message, so no keyword leg can find it, and the hit names the
-// long block. The block is a message's because the present's meaning search reads no document
-// or comment window (searchMeaningUnindexedKinds).
+// long block. The block is a message's because the present finds no document or comment by
+// meaning alone (searchMeaningUnindexedKinds).
 func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 	t.Parallel()
 	const tail = "Vernier scales are read against the limb."
@@ -979,8 +969,8 @@ func TestALongBlocksTailIsFoundByMeaning(t *testing.T) {
 // pieces that cover it, and the piece holding its tail is the only one this query matches. The
 // query shares no term with the document, so no keyword leg can find it, and the hit names the
 // long block and opens the document at it. The search is at a cut taken once the pieces were
-// embedded, since the present's meaning search reads no document window
-// (searchMeaningUnindexedKinds) and a search at a cut does (searchAsOfMeaningBody).
+// embedded, since the present finds no document by meaning alone (searchMeaningUnindexedKinds)
+// and a search at a cut does (searchAsOfMeaningBody).
 func TestALongDocumentBlocksTailIsFoundByMeaningAtACut(t *testing.T) {
 	t.Parallel()
 	const tail = "Vernier scales are read against the limb."
@@ -1378,7 +1368,7 @@ func embeddingProjectKeyFillIsDone(t *testing.T, database *store.Store) bool {
 // resultProject is the project a search result belongs to, read off the page as a person
 // reading it would: an issue-owned hit from its issue's key, a document-owned one from the
 // owner's own project. It is how the test below filters an unscoped page by hand.
-func resultProject(result model.SearchResult) string {
+func resultProject(result displaymodel.SearchResult) string {
 	if result.Owner.Kind == "issue" {
 		project, _, _ := strings.Cut(result.Owner.Key, "-")
 		return project
@@ -1388,7 +1378,7 @@ func resultProject(result model.SearchResult) string {
 
 // searchResultKeys is a page as a set of "<kind>/<id>" in one order, for comparing two pages by
 // what they hold rather than by the order fusion ranked them in.
-func searchResultKeys(results []model.SearchResult) []string {
+func searchResultKeys(results []displaymodel.SearchResult) []string {
 	keys := make([]string, 0, len(results))
 	for _, result := range results {
 		keys = append(keys, result.Kind+"/"+result.ID)
@@ -1420,8 +1410,8 @@ func searchResultKeys(results []model.SearchResult) []string {
 // - the answer that does not depend on the column at all - and by name each of the three items
 // the present's meaning statement reads, the issue, the message and the ask, so a fixture that
 // quietly stopped embedding one of them fails here rather than passing on two short pages. The
-// comment and the document are in neither page: the present's meaning statement reads no
-// comment or document window (searchMeaningUnindexedKinds), and neither shares a word with the
+// comment and the document are in neither page: the present finds no comment or document by
+// meaning alone (searchMeaningUnindexedKinds), and neither shares a word with the
 // query for its keyword arm to find. The issue's own auto-created spec document is a sixth
 // embeddings row and is in neither page for the same reason, which is why three rather than six
 // is the whole answer.
@@ -1480,7 +1470,7 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 	}
 
 	unscoped := searchResponse(t, handler, "q=wibbleflorp")
-	owned := make([]model.SearchResult, 0, len(unscoped.Results))
+	owned := make([]displaymodel.SearchResult, 0, len(unscoped.Results))
 	for _, result := range unscoped.Results {
 		if resultProject(result) == project {
 			owned = append(owned, result)
@@ -1503,7 +1493,7 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 // fill's progress row: the joined statement answers from the owner each arm joins, and the
 // column's own predicate would answer nothing at all. It answers the handler, the store, the
 // server's dependencies, and the two items a scoped search has to come back with. The post is a
-// message because the present's meaning search reads no comment window
+// message because the present finds no comment by meaning alone
 // (searchMeaningUnindexedKinds).
 func unlabelledFillWindow(t *testing.T, project string) (http.Handler, *store.Store, Deps, string, string) {
 	t.Helper()
@@ -1585,10 +1575,10 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 	// not the one connection above, so the search below is still the first on that connection.
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
 	response, err := served.runSearch(context.Background(), directSearchOrigin(),
-		searchParameters{text: "wibbleflorp", project: project, limit: searchDefaultLimit})
+		searchParameters{text: "wibbleflorp", project: project, limit: searchDefaultLimit, viewer: everyProjectViewer})
 	// The search's record is stored on the direct server's own background work, which no cleanup
 	// waits for.
-	served.detached.wait()
+	served.detached.Wait()
 	if err != nil {
 		t.Fatalf("the first scoped search on the connection holding that plan: %v, want the joined statement's page", err)
 	}
