@@ -189,6 +189,7 @@ The same holds for a report with a row other than the two, a Playwright that exi
 A run that an INT, a TERM or a HUP ends exits 130, 143 or 129, and its last line says FAIL.
 Each step runs in a session of its own (`setsid`), so a Ctrl-C at the run's terminal reaches the driver alone.
 The driver then sends the step's process group one TERM, waits up to 120 seconds for the group to end, and KILLs what still runs.
+It reaps the step only after that bounded wait, so a step that ignores TERM cannot hold the driver past the bound.
 One TERM is what the browser harness stops its stacks on: a second TERM during that stop makes it stop at once and leave them running.
 A step that ends by itself leaves no process of its group running either: the driver waits for the group in the same way before the next step.
 Every last line comes through [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh), so a run that did not reach its end never reads as a pass.

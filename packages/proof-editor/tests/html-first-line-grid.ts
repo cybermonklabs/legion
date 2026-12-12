@@ -31,7 +31,7 @@ export const PMDOC_TESTDATA = new URL(
 );
 
 /** The Go golden, which Go's test writes. */
-export const GRID_PATH = new URL("html-first-line-grid.json", PMDOC_TESTDATA);
+const GRID_PATH = new URL("html-first-line-grid.json", PMDOC_TESTDATA);
 
 /** The browser golden, which tests/html-first-line.test.ts writes in its update mode. */
 export const BROWSER_GRID_PATH = new URL("html-first-line-grid-browser.json", PMDOC_TESTDATA);
@@ -49,8 +49,8 @@ export const CONTROLS_MAIN_BROWSER_PATH = new URL(
 );
 
 /** The fixture table and the span escape table, which a comparison of writers reads first. */
-export const FIXTURES_PATH = new URL("fixtures.json", PMDOC_TESTDATA);
-export const SPAN_ESCAPE_PATH = new URL("span-escape.json", PMDOC_TESTDATA);
+const FIXTURES_PATH = new URL("fixtures.json", PMDOC_TESTDATA);
+const SPAN_ESCAPE_PATH = new URL("span-escape.json", PMDOC_TESTDATA);
 
 /** The files a comparison of writers (`gen/compare-writers.ts`) writes whole and block by block,
  *  in its order, before the grid's inputs. */
@@ -61,7 +61,7 @@ export const COMPARISON_FIXTURE_PATHS: readonly URL[] = [
 ];
 
 /** The text that stands alone at the start of each container's textblock. */
-export const PLACEHOLDER = "PHX";
+const PLACEHOLDER = "PHX";
 
 /** A verdict per follower: absent where no follower's is true, true where every one's is, else
  *  one per follower. */
@@ -253,7 +253,7 @@ function withPlaceholder(
 
 /** Container `container`'s tree with `first` and `after` in the place of the text PHX and `tail`
  *  at the document's end. */
-export function firstLineTree(
+function firstLineTree(
   grid: GoGrid,
   container: number,
   first: DocumentJSON,
@@ -280,7 +280,7 @@ function valueAt(grid: GoGrid, value: number): GridValue {
 }
 
 /** The html node holding `value`. */
-export function htmlNode(grid: GoGrid, value: string): DocumentJSON {
+function htmlNode(grid: GoGrid, value: string): DocumentJSON {
   return { ...grid.html, attrs: { ...grid.html.attrs, value } };
 }
 

@@ -12,7 +12,7 @@
  * writing starts). Each is written as the writer's own handler writes it, and its first line is
  * judged as it is written, the syntax after the node included: it opens a block of HTML where the
  * engine's own reader opens one on it, or goldmark's block parser, which Go's reader keeps, opens
- * one micromark does not (`opensGoldmarkOnlyBlock`). Where it does:
+ * one micromark does not (`opensGoldmarkOnlyFirstLine`). Where it does:
  *   - Where the engine reads an empty link, `[]()`, and then the value as one html node of that
  *     value, and the value is no mark span (`htmlMarkSpan`), `[]()` is written right before the
  *     node. Both readers read the empty link as nothing, and a line that opens with a link opens no
@@ -46,7 +46,7 @@ type Phrasing = Paragraph["children"][number];
 
 /** The link of no text and no destination written before a node its line keeps: both readers read
  *  it as nothing. */
-export const EMPTY_LINK = "[]()";
+const EMPTY_LINK = "[]()";
 
 /** An mdast node as this module reads one. */
 export interface FirstLineNode {
@@ -72,11 +72,13 @@ export interface FirstLineHtml {
    *  the judgement of the first line, once for each state: the `root` handler calls it before the
    *  tree is written. */
   install(root: FirstLineNode, state: State): void;
-  /** Whether `line`, a textblock's first line from its first node to its end as written, opens a
-   *  block of HTML in either reader: in the engine's (`engineOpensHtmlBlock`), or in goldmark's
-   *  block parser, which Go's reader keeps, where micromark opens none (`goldmarkOnlyOpens`). */
+  /** Whether `line`, a textblock's whole first line as written, opens a block of HTML in either
+   *  reader: the engine's (`engineOpensHtmlBlock`), or goldmark's where micromark opens none
+   *  (`goldmarkOnlyOpens`), including type 7, which cannot interrupt a paragraph. */
   opensHtmlBlock(line: string): boolean;
   engineOpensHtmlBlock(line: string): boolean;
+  /** goldmark's openings beyond micromark's on the whole first line: its later-line openings
+   *  (meta and self-closing raw tags), spaced closing block tags, and complete type-7 tag lines. */
   goldmarkOnlyOpens(line: string): boolean;
   /** Whether the engine reads `[]()` and `value` as one html node of `value`, and `value` is no
    *  mark span: the empty link keeps such a node on its line. */
@@ -153,12 +155,12 @@ function withFirstAsText(children: readonly Phrasing[], value: string): Phrasing
 
 /**
  * The writer's judgement of a first line, over `reader`, the engine's own reader, and
- * `opensGoldmarkOnlyBlock`, the goldmark-only rule of `./hard-break-before-html`, which reads a
- * line as written and whether nothing follows it (`alone`).
+ * `opensGoldmarkOnlyFirstLine`, goldmark's first-line openings beyond micromark's, from
+ * `./hard-break-before-html`. It judges the whole line as written, including following syntax.
  */
 export function firstLineJudge(
   reader: FirstLineReader,
-  opensGoldmarkOnlyBlock: (html: string, alone: boolean) => boolean
+  opensGoldmarkOnlyFirstLine: (line: string) => boolean
 ): FirstLineHtml {
   /** The textblocks of the tree each writer state writes (`firstLineTextblocks`): none where the
    *  writing starts below the tree's root. */
@@ -166,7 +168,7 @@ export function firstLineJudge(
 
   const engineOpensHtmlBlock = (line: string): boolean =>
     reader.parse(line).children?.[0]?.type === "html";
-  const goldmarkOnlyOpens = (line: string): boolean => opensGoldmarkOnlyBlock(line, true);
+  const goldmarkOnlyOpens = opensGoldmarkOnlyFirstLine;
   const opensHtmlBlock = (line: string): boolean =>
     engineOpensHtmlBlock(line) || goldmarkOnlyOpens(line);
 

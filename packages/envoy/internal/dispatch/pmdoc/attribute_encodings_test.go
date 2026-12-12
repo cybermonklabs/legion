@@ -125,11 +125,10 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 		if partial {
 			readAttributeCaptureJSON(t, path, &capture)
 			capture.recordRecapture(base, names, reason)
-			_, inputs = attributeWireInputs(t)
 		} else {
 			readAttributeCaptureJSON(t, attributeCapturePath, &capture)
-			_, inputs = attributeWireInputs(t)
 		}
+		_, inputs = attributeWireInputs(t)
 		if capture.Base == nil {
 			t.Fatalf("%s is missing its base field", attributeCapturePath)
 		}

@@ -157,8 +157,10 @@ end_group() {
 }
 
 # stopped STATUS SIGNAL is the trap of INT, TERM and HUP. It sends the running step one TERM, to
-# the step's process group, waits until that group has ended (end_group), and exits with STATUS,
-# for which cleanup prints FAIL. One TERM is what the browser harness stops its stacks on: a
+# the step's process group, waits up to stop_seconds for that group to end and KILLs what still
+# runs (end_group), then reaps the step, and exits with STATUS, for which cleanup prints FAIL. The
+# step leads its group, so a step that ignores the TERM is KILLed at the bound. One TERM is what
+# the browser harness stops its stacks on: a
 # second TERM during that stop makes it stop at once and leave them running. Right after the step
 # starts, before setsid has made its group, the TERM goes to the step's subshell itself. The trap
 # ignores the three signals from its start, so that a second Ctrl-C does not cut the stop short.
@@ -169,8 +171,8 @@ stopped() {
   if [ -n "$step_pid" ]; then
     echo "$label: $2: the driver sends one TERM to the step $step_name. It waits up to ${stop_seconds}s for the step to stop." >&2
     kill -TERM -- "-$step_pid" 2>/dev/null || kill -TERM "$step_pid" 2>/dev/null || :
-    wait "$step_pid" 2>/dev/null || :
     end_group
+    wait "$step_pid" 2>/dev/null || :
     step_pid=''
   fi
   exit "$1"

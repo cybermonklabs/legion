@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"maps"
 	"os"
@@ -22,7 +23,10 @@ const htmlFirstLineChunk = 100
 // top level before a paragraph; one value of each kind of block of HTML and of goldmark's own, each
 // value of the composite and the unclosed class, and each span of testdata/html-mark-spans.json,
 // the empty data-proof and data-dispatch spans and the lone `</span>` among them, in every
-// container; every value before every follower; and each following block in every container. Its
+// container; the unclosed values goldmark alone opens a block on (`</ div>` whatever follows it,
+// the others only alone on their line, and the browser editor's parser on none) and the two lines
+// goldmark's type 7 excludes, which open no block in either reader, at the top level; every value
+// before every follower; and each following block in every container. Its
 // containers are a paragraph at the top level, in a quote, in a footnote definition, in each typed
 // block of the schema, and the first and a later paragraph of bullet, ordered and task items,
 // nested too, before a sublist, a sibling item and another paragraph, and a heading of level 1 and
@@ -107,6 +111,23 @@ func TestTheHTMLFirstLineGridHoldsEveryValueContainerFollowerAndBlock(t *testing
 				}
 			}
 		}
+		// goldmark's block parser alone opens a block on these, which the browser editor's parser
+		// reads as text: type 7 only on a line of the tag alone, type 6 whatever follows it.
+		for _, value := range htmlFirstLineGoldmarkUnclosed {
+			holds(t, value.html, unclosedHTML, false)
+			if kind := htmlFlowKind(value.html, 0); kind != 0 || !firstLineOpensHTML(value.html) {
+				t.Errorf("%q opens a block of HTML of kind %d in the browser editor's parser, and one in either reader: %t; want goldmark's alone", value.html, kind, firstLineOpensHTML(value.html))
+			}
+			if followed := firstLineOpensHTML(value.html + " x"); followed == value.aloneOnly {
+				t.Errorf("%q opens a block of HTML with text after it on its line: %t, want %t", value.html, followed, !value.aloneOnly)
+			}
+		}
+		for _, html := range htmlFirstLineGoldmarkExclusions {
+			holds(t, html, keptHTML, false)
+			if firstLineOpensHTML(html) {
+				t.Errorf("%q, an exclusion of goldmark's type 7, opens a block of HTML alone on its line", html)
+			}
+		}
 		spans := readHTMLMarkSpans(t)
 		recognizers := make(map[string]bool)
 		for _, span := range spans {
@@ -141,6 +162,7 @@ func TestTheHTMLFirstLineGridHoldsEveryValueContainerFollowerAndBlock(t *testing
 		}
 		for _, value := range g.values {
 			accepted := slices.Contains(htmlFirstLineComposites, value.html) || slices.Contains(htmlFirstLineUnclosed, value.html) ||
+				slices.ContainsFunc(htmlFirstLineGoldmarkUnclosed, func(goldmark htmlFirstLineGoldmarkValue) bool { return goldmark.html == value.html }) ||
 				slices.ContainsFunc(spans, func(span htmlMarkSpanEntry) bool { return span.MarkSpan && span.HTML == value.html })
 			if value.class != keptHTML && !accepted {
 				t.Errorf("%q is in the class %q, and no list of the accepted classes holds it", value.html, value.class)
@@ -731,14 +753,6 @@ func htmlFirstLineProbeWritingOf(writing string) (htmlFirstLineProbeWriting, err
 	return htmlFirstLineProbeWriting{rest: rest, verdict: htmlFirstLineVerdictOf(writing, read)}, nil
 }
 
-// htmlFirstLineRefusal is err's text, "" where err is nil.
-func htmlFirstLineRefusal(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
-}
-
 // writeProbesWithGo writes each probe with Go into golden, and answers Go's writing of each, by
 // container and follower (htmlFirstLineProbeWriting).
 func (g *firstLineGrid) writeProbesWithGo(t *testing.T, golden *htmlFirstLineGolden) map[[2]int]htmlFirstLineProbeWriting {
@@ -840,8 +854,8 @@ func checkHTMLFirstLineGoWriting(t *testing.T, name, written string, want *Node,
 	if !read.Equal(want) {
 		t.Errorf("%s: Go writes %q, which Go reads back as%s", name, written, htmlFirstLineDifference(read, want))
 	}
-	if _, err := ParseForWrite(written, nil); htmlFirstLineRefusal(err) != probe.WriteRefusal {
-		t.Errorf("%s: ParseForWrite answers Go's writing %q with the refusal %q, and its probe's with %q", name, written, htmlFirstLineRefusal(err), probe.WriteRefusal)
+	if _, err := ParseForWrite(written, nil); errorText(err) != probe.WriteRefusal {
+		t.Errorf("%s: ParseForWrite answers Go's writing %q with the refusal %q, and its probe's with %q", name, written, errorText(err), probe.WriteRefusal)
 	}
 	for index, display := range htmlFirstLineDisplayModes {
 		shown, parsed := ReadForDisplay(written, display.mode), displayModeSteps(cloneNode(read), display.mode)
@@ -1020,8 +1034,8 @@ func checkHTMLFirstLineBrowserWriting(t *testing.T, name, writer, written string
 	} else if !read.Equal(want) {
 		t.Errorf("%s: %s writes %q, which Go reads back as%s", name, writer, written, htmlFirstLineDifference(read, want))
 	}
-	if _, err := ParseForWrite(written, nil); htmlFirstLineRefusal(err) != probe {
-		t.Errorf("%s: ParseForWrite answers %s's writing %q with the refusal %q, and its writing of the probe with %q", name, writer, written, htmlFirstLineRefusal(err), probe)
+	if _, err := ParseForWrite(written, nil); errorText(err) != probe {
+		t.Errorf("%s: ParseForWrite answers %s's writing %q with the refusal %q, and its writing of the probe with %q", name, writer, written, errorText(err), probe)
 	}
 }
 
@@ -1083,7 +1097,7 @@ type htmlFirstLineControl struct {
 // an ATX heading of level 3 and a table cell opening with each value the grid holds in every
 // container; a paragraph of the one atom `<kbd>Ctrl</kbd>`, whose line opens no block; and each
 // mark span in the middle of a line.
-func htmlFirstLineControls(t *testing.T, g *firstLineGrid) []htmlFirstLineControl {
+func htmlFirstLineControls(t *testing.T, values []firstLineValue) []htmlFirstLineControl {
 	t.Helper()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
 	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
@@ -1111,7 +1125,7 @@ func htmlFirstLineControls(t *testing.T, g *firstLineGrid) []htmlFirstLineContro
 	add("html-first-line-value-holding-a-carriage-return", paragraph, htmlFirstLineNode("<div>\rx"))
 	add("html-first-line-one-atom-opening-no-block", paragraph, htmlFirstLineNode("<kbd>Ctrl</kbd>"))
 	count := 0
-	for _, value := range g.values {
+	for _, value := range values {
 		if !value.every {
 			continue
 		}
@@ -1136,11 +1150,13 @@ func htmlFirstLineControls(t *testing.T, g *firstLineGrid) []htmlFirstLineContro
 // writing of them at two checkouts; -update writes the file, and the test fails where it differs.
 // The one atom `<kbd>Ctrl</kbd>` stands among them because its line opens no block of HTML.
 func TestTheHTMLFirstLineControlsAreShapesOutsideTheRule(t *testing.T) {
-	t.Parallel()
+	if !*updateGoldens {
+		t.Parallel()
+	}
 	if htmlFirstLineR1(false, "<kbd>Ctrl</kbd>", "") {
 		t.Error("the line <kbd>Ctrl</kbd> opens a block of HTML, so its control is no shape outside R1")
 	}
-	controls := htmlFirstLineControls(t, htmlFirstLineGrid(t))
+	controls := htmlFirstLineControls(t, htmlFirstLineValues(t))
 	var encoded bytes.Buffer
 	encoded.WriteString("{\n  \"comparisonFixtures\": [\n")
 	encodeHardBreakGridLines(t, &encoded, controls)
@@ -1209,13 +1225,17 @@ func TestTheMarkSpanRuleIsTheUnionOfTheReadersRecognizers(t *testing.T) {
 // wrote it at main, with Go's reading of that writing or its refusal
 // (TestHTMLOutsideTheFirstLineShapeKeepsMainsBytes), and htmlFirstLineExchangePath the node
 // exchange's writing of every row of the grid, of the tree after Enter and of every control
-// (TestTheExchangeKeepsMainsBytesForABlockThatOpensWithHTML). Both pins are main's bytes: -update
-// wrote them from main's writer, before Go's writer judged a first line, and a writer that changes
-// them changes a shape outside R1.
+// (TestTheExchangeKeepsMainsBytesForABlockThatOpensWithHTML). Both pin main's bytes, which a writer
+// changes only outside R1: -update never rewrites them. Use -update-main-pins only at a checkout
+// whose writers of the pinned bytes are main's (the controls' Go writer outside R1 and the node
+// exchange), never to make a head pass.
 var (
 	htmlFirstLineControlsMainPath = filepath.Join("testdata", "html-first-line-controls-main.json")
 	htmlFirstLineExchangePath     = filepath.Join("testdata", "html-first-line-exchange.json")
 )
+
+// updateMainPins rewrites the pins only where the writers of those bytes remain main's.
+var updateMainPins = flag.Bool("update-main-pins", false, "rewrite testdata/html-first-line-controls-main.json and testdata/html-first-line-exchange.json only at a checkout whose writers of the pinned bytes are main's (the controls' Go writer outside R1 and the node exchange), never to make a head pass")
 
 // htmlFirstLineNamedTree is a control of testdata/html-first-line.json: its name and its tree.
 type htmlFirstLineNamedTree struct {
@@ -1255,11 +1275,11 @@ func readHTMLFirstLineControls(t *testing.T) []htmlFirstLineNamedTree {
 }
 
 // htmlFirstLinePinsAgree holds encoded, the pins this build computes, to the committed file at
-// path, or writes it with -update. Where the two differ, differ reports each pin that differs, from
+// path, or writes it with -update-main-pins. Where the two differ, differ reports each pin that differs, from
 // the committed file's bytes, and answers whether it reported any.
 func htmlFirstLinePinsAgree(t *testing.T, path string, encoded []byte, differ func(committed []byte) bool) {
 	t.Helper()
-	if *updateGoldens {
+	if *updateMainPins {
 		if err := os.WriteFile(path, encoded, 0o644); err != nil {
 			t.Fatalf("write %s: %v", path, err)
 		}

@@ -20,15 +20,28 @@ import (
 // TestEachWriterKeepsABlockThatOpensWithHTML writes with -update, and
 // testdata/html-first-line-grid-browser.json, the browser editor's writers' writing of every row of
 // the first, which packages/proof-editor/tests/html-first-line.test.ts writes in its update mode
-// and which the Go test reads. html_first_line_test.go holds the tests. Regenerate them in this
-// order, after any change to a writer or to the grid, and commit all three files together:
+// and which the Go test reads. html_first_line_test.go holds the tests. After any change to a writer
+// or to the grid, regenerate the three files in these four steps, in this order, and commit them
+// together:
+//
+//  1. testdata/html-first-line.json, the controls, which the grid's values decide:
+//
+//	go test ./internal/dispatch/pmdoc/ -run '^TestTheHTMLFirstLineControlsAreShapesOutsideTheRule$' -update
+//
+//  2. testdata/html-first-line-grid.json, the Go golden, which fails while the browser golden was
+//     written from other inputs:
 //
 //	go test ./internal/dispatch/pmdoc/ -run '^TestEachWriterKeepsABlockThatOpensWithHTML$' -update
-//	(the update mode of packages/proof-editor/tests/html-first-line.test.ts)
+//
+//  3. testdata/html-first-line-grid-browser.json, the browser golden: the update mode of
+//     packages/proof-editor/tests/html-first-line.test.ts.
+//  4. testdata/html-first-line-grid.json again, which now writes the verdicts on the browser
+//     writers' lines (editorR1, goOpens) into it:
+//
 //	go test ./internal/dispatch/pmdoc/ -run '^TestEachWriterKeepsABlockThatOpensWithHTML$' -update
 //
-// The first run writes the Go golden and fails while the browser golden was written from other
-// inputs; the second writes the verdicts on the browser writers' lines (editorR1, goOpens) into it.
+// A change of the grid's rows or controls also changes the pins of main's bytes, which -update
+// does not write (updateMainPins in html_first_line_test.go).
 
 // htmlFirstLineAccepted names the record that accepted the composite, unclosed and mark-span
 // classes (htmlFirstLineClass) for text substitution. The golden carries it beside the values whose
@@ -90,6 +103,29 @@ var htmlFirstLineComposites = []string{
 
 // htmlFirstLineUnclosed are the values of the unclosed class, which stand in every container.
 var htmlFirstLineUnclosed = []string{"<!-- c", "<?x", "<![CDATA[x", "<!X", "<div", "<pre", "<div x", "<script"}
+
+// htmlFirstLineGoldmarkUnclosed are values of the unclosed class that goldmark's block parser alone
+// opens a block of HTML on, and micromark reads as text: a closing tag with spaces after its slash,
+// or one `/>` ends. goldmark's type 7 (htmlBlockType7Regexp) opens one on a line of the tag and
+// nothing but spaces after it alone (aloneOnly); its type 6 (htmlBlockType6Regexp) opens one on a
+// closing tag of a block-level name whatever follows it. Each stands at the top level alone: the
+// rule judges the line alone, whatever its container.
+var htmlFirstLineGoldmarkUnclosed = []htmlFirstLineGoldmarkValue{
+	{"</ kbd>", true}, {"</kbd />", true}, {`</ kbd a="b">`, true}, {"</ div>", false},
+}
+
+// htmlFirstLineGoldmarkValue is a value of htmlFirstLineGoldmarkUnclosed: its HTML, and whether
+// goldmark opens a block on it only alone on its line.
+type htmlFirstLineGoldmarkValue struct {
+	html      string
+	aloneOnly bool
+}
+
+// htmlFirstLineGoldmarkExclusions are lines goldmark's type 7 matches and opens no block on, a raw
+// name (`script`) and a closing tag that holds an attribute and no space after its slash, which
+// micromark reads as text too: rows outside R1 that pin main's bytes, and that hold the browser
+// writers' goldmark rule to the exclusions (goOpens). Each stands at the top level alone.
+var htmlFirstLineGoldmarkExclusions = []string{"</ script>", `</kbd a="b">`}
 
 // htmlFirstLineBlockValues stand, alone, before each following block in every container: a lone
 // tag (kind 7), a block-level tag (kind 6), and an unclosed comment, whose block runs to the
@@ -294,28 +330,27 @@ type firstLineRow struct {
 	followers        []int
 }
 
-// htmlFirstLineGrid builds the grid. Its values are every single-line value of hardBreakGridValues
-// (each name of goldmarkBlockTags, htmlRawNames and htmlBlockNames, and span and custom-el, in each
-// one-line form, in lower and upper case; a comment, a processing instruction, a declaration of
-// each case and a CDATA section), each at the top level before a paragraph; and one value of each
-// kind (htmlFirstLineKinds), each value of the composite and unclosed classes, and each span of
-// testdata/html-mark-spans.json, each in every container. Each stands before every follower.
-// Each value of htmlFirstLineBlockValues stands, alone, before each following block in every
-// container. Each container is the reading of its markdown, its block ids from a counter.
-func htmlFirstLineGrid(t testing.TB) *firstLineGrid {
+// htmlFirstLineValues are the grid's values, each once, in this order: every single-line value of
+// hardBreakGridValues (each name of goldmarkBlockTags, htmlRawNames and htmlBlockNames, and span
+// and custom-el, in each one-line form, in lower and upper case; a comment, a processing
+// instruction, a declaration of each case and a CDATA section), at the top level alone; one value
+// of each kind (htmlFirstLineKinds), each value of the composite and unclosed classes, and each
+// span of testdata/html-mark-spans.json, in every container; then the goldmark-only unclosed
+// values and the exclusions of goldmark's type 7, at the top level alone.
+func htmlFirstLineValues(t testing.TB) []firstLineValue {
 	t.Helper()
-	g := &firstLineGrid{}
+	var values []firstLineValue
 	index := make(map[string]int)
 	add := func(html string, class htmlFirstLineClass, every bool) {
 		if at, found := index[html]; found {
-			if g.values[at].class != class {
-				t.Fatalf("%q is in two classes, %q and %q", html, g.values[at].class, class)
+			if values[at].class != class {
+				t.Fatalf("%q is in two classes, %q and %q", html, values[at].class, class)
 			}
-			g.values[at].every = g.values[at].every || every
+			values[at].every = values[at].every || every
 			return
 		}
-		index[html] = len(g.values)
-		g.values = append(g.values, firstLineValue{html: html, class: class, every: every})
+		index[html] = len(values)
+		values = append(values, firstLineValue{html: html, class: class, every: every})
 	}
 	for _, value := range hardBreakGridValues() {
 		if !strings.Contains(value.html, "\n") {
@@ -338,6 +373,22 @@ func htmlFirstLineGrid(t testing.TB) *firstLineGrid {
 		}
 		add(span.HTML, class, true)
 	}
+	for _, value := range htmlFirstLineGoldmarkUnclosed {
+		add(value.html, unclosedHTML, false)
+	}
+	for _, html := range htmlFirstLineGoldmarkExclusions {
+		add(html, keptHTML, false)
+	}
+	return values
+}
+
+// htmlFirstLineGrid builds the grid. Each of its values (htmlFirstLineValues) stands before every
+// follower, at the top level or in every container as the value says. Each value of
+// htmlFirstLineBlockValues stands, alone, before each following block in every container. Each
+// container is the reading of its markdown, its block ids from a counter.
+func htmlFirstLineGrid(t testing.TB) *firstLineGrid {
+	t.Helper()
+	g := &firstLineGrid{values: htmlFirstLineValues(t)}
 
 	for _, container := range htmlFirstLineContainers {
 		g.containers = append(g.containers, htmlFirstLineContainerOf(t, container.name, container.markdown))
@@ -360,12 +411,16 @@ func htmlFirstLineGrid(t testing.TB) *firstLineGrid {
 			g.rows = append(g.rows, firstLineRow{value: value, container: container})
 		}
 	}
+	blockValues := make([]int, len(htmlFirstLineBlockValues))
+	for at, html := range htmlFirstLineBlockValues {
+		value := slices.IndexFunc(g.values, func(value firstLineValue) bool { return value.html == html })
+		if value < 0 {
+			t.Fatalf("htmlFirstLineBlockValues holds %q, which no other list of values does", html)
+		}
+		blockValues[at] = value
+	}
 	for container := bases; container < len(g.containers); container++ {
-		for _, html := range htmlFirstLineBlockValues {
-			value, found := index[html]
-			if !found {
-				t.Fatalf("htmlFirstLineBlockValues holds %q, which no other list of values does", html)
-			}
+		for _, value := range blockValues {
 			g.rows = append(g.rows, firstLineRow{value: value, container: container, followers: []int{0}})
 		}
 	}
@@ -455,8 +510,12 @@ func (g *firstLineGrid) withBlock(t testing.TB, base, block int) firstLineContai
 			t.Fatalf("%s: Render: %v", name, err)
 		}
 		reread, err := ParseWithBlockIDs(written, counterBlockIDs())
+		if err != nil {
+			refused = append(refused, fmt.Sprintf("at depth %d: Go writes %q, which Go reads with no textblock opening with PHX that deep (%v)", depth, written, err))
+			continue
+		}
 		path, found := htmlFirstLinePlaceholderPath(reread)
-		if err != nil || !found || depth >= len(path) {
+		if !found || depth >= len(path) {
 			refused = append(refused, fmt.Sprintf("at depth %d: Go writes %q, which Go reads with no textblock opening with PHX that deep (%v)", depth, written, err))
 			continue
 		}
@@ -780,11 +839,11 @@ func htmlFirstLineEnterProbe(t testing.TB, enter *Node) *Node {
 }
 
 // firstLineOpensHTML reports whether line, a textblock's first line from its first inline node to
-// the line's end as a writer writes it, opens a block of HTML in either reader there: one of the
-// seven kinds the browser editor's parser opens (htmlFlowKind), or one Go's reader refuses that
-// line for written alone (refusesBlockHTML), which holds goldmark's own beyond them.
+// the line's end as a writer writes it, opens a block of HTML in either reader there, as Go's
+// writer judges its own line (opensHTMLBlockAlone): the browser editor's parser's seven kinds, or
+// a block Go's reader refuses the line for, goldmark's own beyond them included.
 func firstLineOpensHTML(line string) bool {
-	return htmlFlowKind(line, 0) != 0 || refusesBlockHTML([]byte(line))
+	return opensHTMLBlockAlone([]byte(line))
 }
 
 // htmlFirstLineR1 is R1's verdict on one writer's writing of a row: whether the textblock's first

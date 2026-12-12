@@ -13,9 +13,9 @@
  * The controls, shapes the rule does not reach, keep the bytes both writers wrote at the recorded
  * base (testdata/html-first-line-controls-main-browser.json): mid-line HTML, HTML after a hard
  * break, a value holding a line ending, a task item's first paragraph, an ATX heading and a table
- * cell opening with each value of the grid, the one atom `<kbd>Ctrl</kbd>`, each mark span in the
- * middle of a line, and, in the live editor alone, which alone puts a mark on an html node, `<div>`
- * under emphasis.
+ * cell opening with each value the grid holds in every container (`every`), the one atom
+ * `<kbd>Ctrl</kbd>`, each mark span in the middle of a line, and, in the live editor alone, which
+ * alone puts a mark on an html node, `<div>` under emphasis.
  *
  * The editor sequence on the corpus file inline-html-split-in-a-list-item.md (case 32304): Enter
  * right after `Ctrl` leaves the tree the Go golden holds after Enter; a second Enter leaves a tree
@@ -30,9 +30,11 @@
  * HTML_FIRST_LINE_UPDATE=1 the test writes their writings into the browser golden
  * (testdata/html-first-line-grid-browser.json), which Go's test reads with Go's reader; otherwise
  * it fails on any byte that differs from that golden. A writer that throws on a tree fails the
- * test, and no golden is written. The engine reads every writing of both goldens: Go's first and
- * second writing, and each browser writer's. Where a writer's line puts the row in R1, that
- * writing must read back as the row's tree for that writer (`wantTree`): Go's line by the Go
+ * test, and no golden is written. The engine reads every row's writings in both goldens: Go's
+ * first and second writing, and each browser writer's. Of the probes, it reads back only those of a
+ * container with a following block, in every writer's writing, as the probe's tree; every other
+ * probe is held to its bytes alone. Where a writer's line puts the row in R1, that writing must
+ * read back as the row's tree for that writer (`wantTree`): Go's line by the Go
  * golden's `r1`, the browser writers' by their own verdict on the line they write
  * (`firstLineHtml.opensHtmlBlock` over what each writes after a probe's text there), which must be
  * the Go golden's `editorR1` once that golden holds it (`editorVerdicts`), the goldmark part of it

@@ -4,7 +4,7 @@
 // committed grid builders with the Bun grid and the two-checkout comparison, never bun:test.
 import { readFileSync } from "node:fs";
 import { type DocumentJSON, documentFromJSON } from "@legion/proof-editor/document-json";
-import { createHeadlessProof } from "@legion/proof-editor/headless";
+import { createHeadlessProof, type HeadlessProofEditor } from "@legion/proof-editor/headless";
 import { readDocument } from "@legion/proof-editor/reading";
 import { Window } from "happy-dom";
 import {
@@ -17,13 +17,16 @@ import {
   type GridInput,
 } from "./html-first-line-fixtures";
 
-const blockSchema = JSON.parse(
-  readFileSync(
-    new URL("../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
-    "utf8"
-  )
-);
-const engine = await createHeadlessProof({ blockSchema });
+/** Builds the engine only in modes that read or build documents, not those that list fixtures. */
+function headlessEngine(): Promise<HeadlessProofEditor> {
+  const blockSchema = JSON.parse(
+    readFileSync(
+      new URL("../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
+      "utf8"
+    )
+  );
+  return createHeadlessProof({ blockSchema });
+}
 const mode = process.argv[2];
 
 /** This test loading boundary uses a URL import: a static import would pull proof-editor's test
@@ -38,7 +41,7 @@ async function goldens() {
   return { tools, grid: tools.readGoGrid(), browser: tools.requireBrowserGrid() };
 }
 
-function built(tree: DocumentJSON): DocumentJSON {
+function built(engine: HeadlessProofEditor, tree: DocumentJSON): DocumentJSON {
   return canonical(documentFromJSON(engine.schema, tree).toJSON() as DocumentJSON);
 }
 
@@ -86,6 +89,7 @@ if (mode === "html-first-line-fixtures") {
   };
   process.stdout.write(JSON.stringify(entry));
 } else if (mode === "documents") {
+  const engine = await headlessEngine();
   const { readingRecord } = await gridTools();
   const requests: BatchRequest[] = JSON.parse(readFileSync(0, "utf8"));
   const readings: BatchReading[] = requests.map((request) => {
@@ -94,7 +98,7 @@ if (mode === "html-first-line-fixtures") {
     try {
       const tree =
         "tree" in request
-          ? built(request.tree)
+          ? built(engine, request.tree)
           : canonical(engine.parseMarkdown(request.markdown).toJSON() as DocumentJSON);
       reading = { tree };
       record = readingRecord(JSON.stringify(tree));
@@ -106,11 +110,12 @@ if (mode === "html-first-line-fixtures") {
     return {
       reading,
       record,
-      ...(request.want === undefined ? {} : { want: built(request.want) }),
+      ...(request.want === undefined ? {} : { want: built(engine, request.want) }),
     };
   });
   process.stdout.write(JSON.stringify(readings));
 } else {
+  const engine = await headlessEngine();
   const doc = engine.parseMarkdown(readFileSync(0, "utf8"));
   if (mode === "document") {
     process.stdout.write(JSON.stringify(doc.toJSON()));

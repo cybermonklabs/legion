@@ -124,6 +124,15 @@ function setupError(message: string): never {
   process.exit(2);
 }
 
+/** Runs one setup step, reporting a throw or rejected promise as a setup error, not a difference. */
+async function setupStep<T>(context: string, run: () => T | Promise<T>): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    setupError(`${context}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
 if (values.base === undefined || values.head === undefined) setupError(usage);
 const checkouts = { base: resolve(values.base), head: resolve(values.head) };
 const chromiumFiles =
@@ -635,39 +644,46 @@ const fixtureModulePath = join(
 );
 if (!existsSync(fixtureModulePath)) setupError(`the head holds no ${fixtureModulePath}`);
 // The head's module, by a path known only at run time: the collection is the head's own.
-const fixtures = (await import(fixtureModulePath)) as FixtureModule;
+const fixtures = await setupStep(
+  `import the head's fixture module ${fixtureModulePath}`,
+  async () => (await import(fixtureModulePath)) as FixtureModule
+);
 
-let collection: Collection;
-try {
-  collection =
-    values.fixtures === undefined
-      ? fixtures.collectFixtureInputs()
-      : { inputs: "", counts: {}, fixtures: readFixtures(resolve(values.fixtures)), grid: [] };
-} catch (error) {
-  setupError(
-    `the head's fixture collection: ${error instanceof Error ? error.message : String(error)}`
-  );
-}
-const units = [...fixtures.fixtureUnits(collection)];
+const collection = await setupStep<Collection>("the head's fixture collection", () =>
+  values.fixtures === undefined
+    ? fixtures.collectFixtureInputs()
+    : { inputs: "", counts: {}, fixtures: readFixtures(resolve(values.fixtures)), grid: [] }
+);
+const units = await setupStep("the head's fixture units", () => [
+  ...fixtures.fixtureUnits(collection),
+]);
 const captures =
   chromiumFiles === undefined
     ? undefined
     : {
-        base: readCapture(chromiumFiles.base, fixtures, collection),
-        head: readCapture(chromiumFiles.head, fixtures, collection),
+        base: await setupStep(`the base's Chromium writings ${chromiumFiles.base}`, () =>
+          readCapture(chromiumFiles.base, fixtures, collection)
+        ),
+        head: await setupStep(`the head's Chromium writings ${chromiumFiles.head}`, () =>
+          readCapture(chromiumFiles.head, fixtures, collection)
+        ),
       };
 const writers: readonly Writer[] = captures === undefined ? ownWriters : writerOrder;
 const complete = values.fixtures === undefined && captures !== undefined;
 
-// The accepted classes of a value, as the head's Go golden records them.
+// The values of an accepted class, as the head's Go golden records them.
 const goldenPath = pmdocPath(checkouts.head, "testdata", "html-first-line-grid.json");
 if (!existsSync(goldenPath)) setupError(`the head holds no ${goldenPath}`);
-const acceptedClass = new Map<string, string>();
-for (const value of (
-  JSON.parse(readFileSync(goldenPath, "utf8")) as { values: { html: string; class?: string }[] }
-).values) {
-  if (value.class !== undefined) acceptedClass.set(value.html, value.class);
-}
+const acceptedClass = await setupStep(`read the head's accepted classes from ${goldenPath}`, () => {
+  const accepted = new Set<string>();
+  const golden = JSON.parse(readFileSync(goldenPath, "utf8")) as {
+    values: { html: string; class?: string }[];
+  };
+  for (const value of golden.values) {
+    if (value.class !== undefined) accepted.add(value.html);
+  }
+  return accepted;
+});
 
 // Each distinct unit document once: unit `u` is document `documentOf[u]`.
 const documents: DocumentJSON[] = [];
@@ -690,8 +706,12 @@ const documentOf: number[] = [];
 const window = new Window();
 Object.assign(globalThis, { document: window.document, window });
 const tools = {
-  base: await checkoutTools(checkouts.base, window, fixtures.canonical),
-  head: await checkoutTools(checkouts.head, window, fixtures.canonical),
+  base: await setupStep(`the base's editor tools in ${checkouts.base}`, () =>
+    checkoutTools(checkouts.base, window, fixtures.canonical)
+  ),
+  head: await setupStep(`the head's editor tools in ${checkouts.head}`, () =>
+    checkoutTools(checkouts.head, window, fixtures.canonical)
+  ),
 };
 
 /** `writer`'s writing at `side` of `docs`. */

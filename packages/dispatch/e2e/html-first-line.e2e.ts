@@ -2,8 +2,7 @@
  *  editors and stored by Dispatch: the whole grid through the live spec editor offline, case
  *  32304's trusted Enter saved, read back and reloaded in a document and in a priority's
  *  description, and, on request, every comparison fixture's live writing */
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { writeFileSync } from "node:fs";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
@@ -31,7 +30,7 @@ import { asUser } from "./users";
 /** The corpus file of case 32304, which the grid golden's Enter names and every row seeds. */
 const SEED = "inline-html-split-in-a-list-item";
 
-/** Trees sent to the page in one call: a call stays small, and a failure names its chunk. */
+/** Trees sent to the page in one call: a call stays small. */
 const CHUNK = 100;
 
 /** The bulk rows replace every grid or comparison input in one live editor. Their runtime is
@@ -92,7 +91,6 @@ async function recordingContext(
 async function keep(testInfo: TestInfo, name: string, value: unknown): Promise<void> {
   const markdown = typeof value === "string";
   const path = testInfo.outputPath(`${name}.${markdown ? "md" : "json"}`);
-  mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, markdown ? value : `${JSON.stringify(value, null, 2)}\n`);
   await testInfo.attach(name, {
     contentType: markdown ? "text/markdown" : "application/json",
@@ -138,7 +136,7 @@ async function offlineSpec(browser: Browser): Promise<{
     const before = (await getArtifactText(issue.primary_artifact_id)).markdown;
     transport.hold();
     await transport.sever();
-    await expect(connectedDot(page)).not.toHaveText("connected");
+    await expect(connectedDot(page)).toHaveCount(0);
     return {
       context,
       editor,
@@ -371,7 +369,7 @@ test.describe(() => {
   });
 
   // @pr: c-html-enter: case 32304's Enter in a description, which stores the live editor's writing.
-  // Slow: a seeded priority, a trusted Enter, a save on blur, two engine reads and a reload.
+  // Slow: a seeded priority, a trusted Enter, a save on blur, three engine reads and a reload.
   test("a priority description keeps Bravo under the </kbd> item through Enter, the stored text and a reload @pr", async ({
     browser,
   }, testInfo) => {
@@ -447,7 +445,6 @@ test.describe(() => {
     };
     validateFixtureWritings(output, collection);
     const path = testInfo.outputPath(basename);
-    mkdirSync(dirname(path), { recursive: true });
     writeFileSync(path, `${JSON.stringify(output)}\n`);
     await testInfo.attach("fixture-writings", { contentType: "application/json", path });
     console.log(`fixture-writings: ${path}`);
