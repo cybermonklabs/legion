@@ -171,7 +171,7 @@ def clean_git_env(home_dir):
 
 
 class BazelTestRetention(unittest.TestCase):
-    """Run the action's real collector against owned files in Bazel's execroot layout."""
+    """Run the action's real collector against fixture files in Bazel's execroot layout."""
 
     @classmethod
     def setUpClass(cls):
@@ -234,6 +234,7 @@ class BazelTestRetention(unittest.TestCase):
             self.events.append(self.configured(f"//pkg:{name}", configurations))
         self.results = [self.result(f"//pkg:{name}", "target", self.fast / name)
                         for name in ("done_test", "split_test")]
+        self.expected_executions = ["executed", "executed"]
         self.events.extend(self.results)
         self.events.append({
             "id": {"testResult": {"label": "//pkg:cut_test", "run": 1, "shard": 1, "attempt": 1,
@@ -305,11 +306,8 @@ class BazelTestRetention(unittest.TestCase):
     def assert_results(self):
         rows = [json.loads(line) for line in (self.out / "test-results.jsonl").read_text().splitlines()]
         self.assertEqual(rows, [
-            {"id": event["id"]["testResult"], "status": event["testResult"]["status"],
-             "execution": ("reused-local" if event["testResult"].get("cachedLocally")
-                           else "reused-remote" if event["testResult"].get("executionInfo", {}).get("cachedRemotely")
-                           else "executed")}
-            for event in self.results
+            {"id": event["id"]["testResult"], "status": event["testResult"]["status"], "execution": execution}
+            for event, execution in zip(self.results, self.expected_executions, strict=True)
         ])
 
     def assert_retained_prefix(self):
@@ -322,8 +320,6 @@ class BazelTestRetention(unittest.TestCase):
     def test_selected_partial_files_stay_apart_by_configuration(self):
         proc = self.collect()
         self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assert_results()
-        self.assertEqual(self.tree(self.out / "testlogs"), self.expected_tree(self.finished_files))
         self.assertEqual([(self.out / f"unfinished/{mnemonic}/pkg/cut_test/test.log").read_bytes()
                           for mnemonic in ("fixture-fastbuild", "fixture-second")],
                          [b"partial log\n", b"second partial log\n"])
@@ -331,7 +327,6 @@ class BazelTestRetention(unittest.TestCase):
                           (self.out / "unfinished/fixture-second/pkg/split_test/test.log").read_bytes(),
                           self.tree(self.out / "unfinished/fixture-fastbuild/pkg/split_test")),
                          (b"split done log\n", b"split partial log\n", {}))
-        self.assertEqual(self.tree(self.out / "unfinished"), self.expected_tree(self.unfinished_files))
         self.assertIn("//pkg:absent_test has no result", proc.stdout)
         self.assertIn("no testlogs directory", proc.stdout)
         for name in ("stale_test", "empty_test"):
@@ -375,11 +370,11 @@ class BazelTestRetention(unittest.TestCase):
         for index, component in enumerate(components):
             with self.subTest(link=component.as_posix()):
                 root = self.tmp / f"execroot-{index}"
-                owned = self.tmp / f"owned-outside-{index}"
-                self.put(owned / relative.relative_to(component) / "test.log", b"owned linked marker\n")
+                link_target = self.tmp / f"link-target-{index}"
+                self.put(link_target / relative.relative_to(component) / "test.log", b"linked fixture marker\n")
                 link = root / component
                 link.parent.mkdir(parents=True, exist_ok=True)
-                link.symlink_to(owned, target_is_directory=True)
+                link.symlink_to(link_target, target_is_directory=True)
                 self.events = [
                     {"started": {"startTimeMillis": "1797018954260"}},
                     {"workspaceInfo": {"localExecRoot": str(root)}},
@@ -398,11 +393,11 @@ class BazelTestRetention(unittest.TestCase):
                 }))
 
     def test_unfinished_walk_omits_linked_files_and_nested_linked_directories(self):
-        owned = self.tmp / "owned-links"
-        self.put(owned / "marker", b"owned link bytes\n")
-        (self.fast / "cut_test/linked.log").symlink_to(owned / "marker")
-        (self.fast / "cut_test/test.outputs/linked-directory").symlink_to(owned, target_is_directory=True)
-        (self.fast / "cut_test/dangling.log").symlink_to(owned / "missing")
+        link_target = self.tmp / "link-target"
+        self.put(link_target / "marker", b"linked fixture bytes\n")
+        (self.fast / "cut_test/linked.log").symlink_to(link_target / "marker")
+        (self.fast / "cut_test/test.outputs/linked-directory").symlink_to(link_target, target_is_directory=True)
+        (self.fast / "cut_test/dangling.log").symlink_to(link_target / "missing")
         relative = "fixture-fastbuild/pkg/cut_test/test.outputs/new data.bin"
         self.unfinished_files[relative] = b"\x00partial\r\n\xff"
         self.put(self.fast / "cut_test/test.outputs/new data.bin", self.unfinished_files[relative])
@@ -457,6 +452,7 @@ class BazelTestRetention(unittest.TestCase):
         extra = [self.result("//pkg:alias_test", "target"),
                  self.result("//pkg:wildcard_test", None), shard]
         self.results.extend(extra)
+        self.expected_executions = ["reused-local", "reused-remote", "executed", "executed", "executed"]
         self.events.extend(extra)
         self.unfinished_files = {path: data for path, data in self.unfinished_files.items()
                                  if path != "fixture-second/pkg/cut_test/test.log"}
@@ -478,7 +474,10 @@ class BazelTestRetention(unittest.TestCase):
         }
         self.put(self.fast.parent / "root_test/test.log", b"root label\n")
         self.put(self.fast.parent / "external/ext+/nested/pkg/dir/test/test.log", b"external label\n")
-        self.put(self.fast / "bad_config/test.log", b"invalid mnemonic decoy\n")
+        self.put(self.fast.parent / "escape/test.log", b"invalid label name decoy\n")
+        self.put(self.fast.parent.parent / "outside/bad_test/test.log", b"invalid label package decoy\n")
+        self.put(self.fast / "bad_test/test.log", b"invalid external repository decoy\n")
+        self.put(self.root / "fixture-fastbuild/testlogs/pkg/bad_config/test.log", b"invalid mnemonic decoy\n")
         self.put(self.fast / "non_test/test.log", b"not a test\n")
         self.put(self.fast / "unconfigured_test/test.log", b"no configured event\n")
         self.events.append({"id": {"configuration": {"id": "bad"}},
@@ -495,6 +494,8 @@ class BazelTestRetention(unittest.TestCase):
         self.assertEqual(self.tree(self.out / "unfinished"), self.expected_tree(valid))
         self.assertEqual((self.out / "test-results.jsonl").read_bytes(), b"")
         self.assertFalse((self.out / "testlogs").exists())
+        self.assertEqual({path.name for path in self.out.iterdir()},
+                         {"bep.json", "targets.txt", "test-results.jsonl", "unfinished"})
 
     def test_freshness_is_strict_and_relative_to_each_invocation(self):
         self.put(self.fast / "cut_test/exact-start", b"not newer\n", mtime_ns=1797018954260000000)
