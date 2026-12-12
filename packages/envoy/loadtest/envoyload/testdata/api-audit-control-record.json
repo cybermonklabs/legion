@@ -516,7 +516,8 @@
           "next_pulls": 0,
           "unknown_clients": [],
           "unnamed_other_kinds": {},
-          "unknown_subjects": {}
+          "unknown_subjects": {},
+          "observers": {}
         },
         "failures": []
       },
@@ -599,7 +600,8 @@
           "next_pulls": 0,
           "unknown_clients": [],
           "unnamed_other_kinds": {},
-          "unknown_subjects": {}
+          "unknown_subjects": {},
+          "observers": {}
         },
         "failures": []
       },
@@ -682,7 +684,8 @@
           "next_pulls": 0,
           "unknown_clients": [],
           "unnamed_other_kinds": {},
-          "unknown_subjects": {}
+          "unknown_subjects": {},
+          "observers": {}
         },
         "failures": []
       },
@@ -765,7 +768,8 @@
           "next_pulls": 0,
           "unknown_clients": [],
           "unnamed_other_kinds": {},
-          "unknown_subjects": {}
+          "unknown_subjects": {},
+          "observers": {}
         },
         "failures": []
       },
@@ -848,7 +852,8 @@
           "next_pulls": 0,
           "unknown_clients": [],
           "unnamed_other_kinds": {},
-          "unknown_subjects": {}
+          "unknown_subjects": {},
+          "observers": {}
         },
         "failures": []
       },
@@ -931,7 +936,8 @@
           "next_pulls": 0,
           "unknown_clients": [],
           "unnamed_other_kinds": {},
-          "unknown_subjects": {}
+          "unknown_subjects": {},
+          "observers": {}
         },
         "failures": []
       }
