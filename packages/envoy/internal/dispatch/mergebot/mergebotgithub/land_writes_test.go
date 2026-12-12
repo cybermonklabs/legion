@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,11 +36,31 @@ func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
 			}
 			token := "read-token"
 			if len(body.RepositoryIDs) > 0 {
-				token = "scoped-token"
+				if !reflect.DeepEqual(body.RepositoryIDs, []int64{11}) || len(body.Permissions) != 1 {
+					t.Errorf("repository-scoped grant = %+v", body)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				switch {
+				case body.Permissions["actions"] == "write":
+					token = "actions-write-token"
+				case body.Permissions["checks"] == "write":
+					token = "checks-write-token"
+				default:
+					t.Errorf("unexpected scoped permission grant: %+v", body.Permissions)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
 			}
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": token, "expires_at": time.Now().Add(time.Hour), "permissions": body.Permissions, "repositories": []map[string]any{{"id": 11, "full_name": "acme/widgets"}}})
 		default:
+			if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/repos/acme/widgets/actions/") &&
+				(strings.HasSuffix(r.URL.Path, "/dispatches") || strings.HasSuffix(r.URL.Path, "/cancel")) &&
+				r.Header.Get("Authorization") != "Bearer actions-write-token" {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
 			handle(w, r)
 		}
 	}})
@@ -54,7 +75,7 @@ func landClient(t *testing.T, handle http.HandlerFunc) *githubapp.Client {
 func TestLandWritesDispatchesWithTheScopedTokenAndIntent(t *testing.T) {
 	var got map[string]any
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/dispatches" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer scoped-token" {
+		if r.URL.Path != "/repos/acme/widgets/actions/workflows/ci.yaml/dispatches" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer actions-write-token" {
 			t.Errorf("dispatch %s %s auth=%s", r.Method, r.URL, r.Header.Get("Authorization"))
 		}
 		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
@@ -128,7 +149,7 @@ func TestLandReadsTheTreeAndFiltersTheCheckExternalID(t *testing.T) {
 
 func TestLandWritesCancelsTheExtraIntentRunWithActionsWrite(t *testing.T) {
 	client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/repos/acme/widgets/actions/runs/800/cancel" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer scoped-token" || r.ContentLength != 0 {
+		if r.URL.Path != "/repos/acme/widgets/actions/runs/800/cancel" || r.Method != "POST" || r.Header.Get("Authorization") != "Bearer actions-write-token" || r.ContentLength != 0 {
 			t.Errorf("cancel %s %s length=%d", r.Method, r.URL, r.ContentLength)
 		}
 		w.WriteHeader(http.StatusAccepted)
@@ -163,6 +184,29 @@ func TestTreeCheckReadersOnlyAcceptTheirOwnGitHubApp(t *testing.T) {
 			ids, err := reads.CheckRunsByExternalID(t.Context(), repo, head, "intent")
 			if err != nil || !reflect.DeepEqual(ids, []int64{501}) {
 				t.Fatalf("owned check ids=%v error=%v; want [501]", ids, err)
+			}
+		})
+	}
+}
+
+func TestActionsWriteFixtureRefusesChecksOnlyTokens(t *testing.T) {
+	for _, action := range []string{"dispatch", "cancel"} {
+		t.Run(action, func(t *testing.T) {
+			client := landClient(t, func(w http.ResponseWriter, r *http.Request) {
+				t.Errorf("a Checks-only token reached the Actions handler: %s", r.URL.Path)
+				w.WriteHeader(http.StatusNoContent)
+			})
+			token, _, err := client.RepositoryChecksToken(t.Context(), "acme", "widgets")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action == "dispatch" {
+				err = client.DispatchWorkflow(t.Context(), token, "acme", "widgets", "main", "base", "intent")
+			} else {
+				err = client.CancelWorkflowRun(t.Context(), token, "acme", "widgets", 800)
+			}
+			if err == nil || !strings.Contains(err.Error(), "403") {
+				t.Fatalf("Checks-only %s answered %v, want HTTP 403", action, err)
 			}
 		})
 	}
