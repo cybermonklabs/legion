@@ -284,6 +284,7 @@ check("production refuses C=0 H>0", lambda: production_change(lambda x: empty_ca
 # satisfy these standalone wiring tests; it is never supplied as real process evidence.
 DRIVER = """#!/usr/bin/env python3
 import json, os, pathlib, sys
+(pathlib.Path(__file__).parents[1] / 'invoked').touch()
 m = json.load(open(pathlib.Path(__file__).parents[1] / 'manifest.json'))
 test = m['fixture_test']
 if '-test.list' in sys.argv:
@@ -309,6 +310,9 @@ b = m.get('fixture_behavior')
 verdict = 'FAIL' if label != 'head' or b == 'failure' else 'PASS'
 rows = [{'row':'synthetic-contract', 'verdict': verdict}]
 summary = {'row':'summary', 'verdict':verdict, 'control':'CAUGHT' if label != 'head' else 'not-a-control'}
+if b == 'uncaught': summary['control'] = 'NOT_CAUGHT'
+if b == 'failed-row': rows[0]['verdict'] = 'FAIL'
+if b == 'unknown-row': rows[0]['verdict'] = 'UNKNOWN'
 if b == 'unknown': summary['verdict'] = 'UNKNOWN'
 if b == 'smoke': summary.update(verdict='SMOKE_PASS', smoke=True)
 if b != 'missing-summary': rows.append(summary)
@@ -329,7 +333,7 @@ SYNTHETIC_MODES = {
 }
 
 
-def inputs(mode, behavior=None):
+def inputs(mode, behavior=None, behavior_label="head"):
     prefix, test, labels = SYNTHETIC_MODES[mode]
     base = WORK / ("inputs-" + str(cases))
     for label in ["head"] + labels:
@@ -338,7 +342,7 @@ def inputs(mode, behavior=None):
                     if mode in ("held", "reread") else ["broker", "baseline-broker"] if mode == "membership-migrate" else
                     ["broker", "dispatch", "dev-oidc-issuer", "listener", "agent-secrets", "agent-secrets-helper", "natsd", "natsprobe"] + (["baseline-broker"] if mode in ("pending", "skew") else []))
         manifest = dict(label=label, source_root=str(ROOT), binaries={}, fixture_prefix=prefix, fixture_test=test,
-                        fixture_behavior=behavior if label == "head" else None, fixture_deployment=str(producer / "readback.json"))
+                        fixture_behavior=behavior if label == behavior_label else None, fixture_deployment=str(producer / "readback.json"))
         for name in programs + ["driver"]:
             binary = executable(path / "bin" / name, DRIVER if name == "driver" else "#!/bin/sh\nexit 92\n")
             manifest["binaries"][name] = dict(sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
@@ -354,25 +358,64 @@ def wiring(mode):
     assert len(report["controls"]) == len(SYNTHETIC_MODES[mode][2])
     assert all(row["control"] == "CAUGHT" for row in report["controls"])
     assert len(report["runs"]) == 1 + len(report["controls"])
+    assert {row["row"] for row in report["controls"]} == set(SYNTHETIC_MODES[mode][2])
+    assert all((base / label / "invoked").is_file() for label in ["head"] + SYNTHETIC_MODES[mode][2])
 
 
 for mode in SYNTHETIC_MODES:
     check(mode + " synthetic driver receives exact run inputs, isolates credentials and catches every declared control", lambda mode=mode: wiring(mode))
 
 
-def broken_driver(behavior):
-    base = inputs("page-accounting", behavior)
-    invoke("page-accounting", 3, extra=("--binaries", str(base), "--mutants-dir", str(base)))
+def broken_driver(behavior, mode="page-accounting", expected=3):
+    base = inputs(mode, behavior)
+    report = invoke(mode, expected, extra=("--binaries", str(base), "--mutants-dir", str(base),
+                                         "--deployment-input", str(producer / "readback.json")))
+    assert (base / "head/invoked").is_file()
+    assert not any((base / label / "invoked").exists() for label in SYNTHETIC_MODES[mode][2])
+    assert report["controls"] == []
+    assert [run["label"] for run in report["runs"]] == ([] if behavior == "absent-test" else ["head"])
 
 
 for behavior in ("absent-test", "skip", "crash", "unknown", "smoke", "missing-summary", "duplicate-summary"):
     check("page-accounting refuses synthetic " + behavior + " evidence", lambda behavior=behavior: broken_driver(behavior))
+check("page-accounting failed head assertion stops controls despite a passing summary",
+      lambda: broken_driver("failed-row", expected=1))
+check("page-accounting unknown head assertion stops controls despite a passing summary",
+      lambda: broken_driver("unknown-row"))
+
+
+def stopped_control(mode, behavior, expected):
+    labels = SYNTHETIC_MODES[mode][2]
+    stop_at = 1 if len(labels) > 2 else 0
+    stopped = labels[stop_at]
+    base = inputs(mode, behavior, stopped)
+    report = invoke(mode, expected, extra=("--binaries", str(base), "--mutants-dir", str(base),
+                                         "--deployment-input", str(producer / "readback.json")))
+    completed = labels[:stop_at]
+    assert [run["label"] for run in report["runs"]] == ["head"] + completed + [stopped]
+    assert all((base / label / "invoked").is_file() for label in ["head"] + completed + [stopped])
+    assert not any((base / label / "invoked").exists() for label in labels[stop_at + 1:])
+    assert report["runs"][0]["summary"]["verdict"] == "PASS"
+    assert all(row["control"] == "CAUGHT" and row["verdict"] == "PASS" for row in report["controls"][:len(completed)])
+    assert [row["row"] for row in report["controls"]] == completed + ([stopped] if expected == 1 else [])
+    if expected == 1:
+        assert report["controls"][-1]["verdict"] == "FAIL"
+
+
+for mode in SYNTHETIC_MODES:
+    check(mode + " failed head stops before any control executable",
+          lambda mode=mode: broken_driver("failure", mode, 1))
+    check(mode + " uncaught control stops before downstream control executables",
+          lambda mode=mode: stopped_control(mode, "uncaught", 1))
+    check(mode + " incomplete control stops before downstream control executables",
+          lambda mode=mode: stopped_control(mode, "missing-summary", 3))
 
 
 def missing_program():
     base = inputs("page-accounting")
     (base / "head/bin/broker").unlink()
     invoke("page-accounting", 3, extra=("--binaries", str(base), "--mutants-dir", str(base)), detail="missing required executable")
+    assert not any((base / label / "invoked").exists() for label in ["head"] + SYNTHETIC_MODES["page-accounting"][2])
 
 
 check("page-accounting refuses a missing M3 stack executable without building", missing_program)

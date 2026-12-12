@@ -86,6 +86,13 @@ An ambiguous acquisition or failed unlock discards that backend instead of retur
 The deployed classes keep their exact keys and scopes in `internal/cipher/store/advisory`;
 the storetest template still uses blocking `Hold` on the server's `postgres` database.
 
+The explicit runner initializes pending memberships after every pending migration file commits.
+Its source projection reads at most two request rows per record and rejects source multiplicity at reconciliation rather than selecting an arbitrary request.
+Seed and backfill transactions change at most 1,000 anchors each.
+Reconciliation reads pages of at most 25,000 rows within one read-only `REPEATABLE READ` snapshot.
+It checks source coverage and active-entry equality before committing readiness.
+Every page keeps the command's original cancellation and deadline.
+
 Serving also opens one Store-owned work pool, capped at four connections, alongside its request
 pool and dedicated LISTEN connection.
 Grant-log reads use only the work pool; saturation or connection failure never borrows request

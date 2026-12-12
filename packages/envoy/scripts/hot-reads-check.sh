@@ -186,6 +186,10 @@ def retained_inputs(base, mode, label):
 
 
 def process_run(report, options, capture, mode, label, env):
+    if label != "head":
+        require(any(row["row"] == "head/terminal" and row["verdict"] == "PASS" for row in report["assertions"]) and
+                all(row["verdict"] == "PASS" for row in report["assertions"]),
+                "control requires a passing head run")
     prefix, test, timeout = DRIVERS[mode]
     inputs = retained_inputs(options.get("binaries") if label == "head" else options.get("mutants-dir"), mode, label)
     manifest = read_json(inputs / "manifest.json")
@@ -259,18 +263,18 @@ def process_run(report, options, capture, mode, label, env):
                 assertion(report, row["row"], status)
     if label == "head":
         assertion(report, "head/terminal", summary["verdict"])
-        return summary["verdict"] == "PASS"
-    require(any(row["row"] == "head/terminal" and row["verdict"] == "PASS" for row in report["assertions"]),
-            "control requires a passing head run")
+        return summary["verdict"] == "PASS" and all(row["verdict"] == "PASS" for row in report["assertions"])
     caught = summary.get("control") == "CAUGHT"
     report["controls"].append(dict(row=label, verdict="PASS" if caught else "FAIL", control=summary.get("control")))
     return caught
 
 
 def process_mode(report, options, capture, mode, env):
-    attempt(report, "head/inputs-or-run", lambda: process_run(report, options, capture, mode, "head", env))
+    if not attempt(report, "head/inputs-or-run", lambda: process_run(report, options, capture, mode, "head", env)):
+        return
     for label in CONTROLS[mode]:
-        attempt(report, "control/" + label, lambda label=label: process_run(report, options, capture, mode, label, env))
+        if not attempt(report, "control/" + label, lambda label=label: process_run(report, options, capture, mode, label, env)):
+            return
 
 
 def plans_mode(report, options, capture, env):

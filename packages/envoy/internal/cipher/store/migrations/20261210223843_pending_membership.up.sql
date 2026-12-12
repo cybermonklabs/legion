@@ -120,11 +120,20 @@ language sql stable security invoker as $$
       when cr.kind='launcher_credential' and te.n=0 and cr.expires_at is not null then tstzrange(cr.expires_at,null,'[)')
       when cr.kind='launcher_credential' and te.n=1 and te.event='expired' then tstzrange(null,null,'[)')
     end,
-    dm.dismissed, rc.n, te.n
+    dm.dismissed, req.n, te.n
   from unnest(record_ids) ids(id)
   left join credential_requests cr on cr.id=ids.id
-  cross join lateral (select count(*) n from (select 1 from requests r where r.record_id=ids.id limit 2) multiple) rc
-  left join requests req on req.record_id=ids.id and rc.n=1
+  -- One read of the record's request rows counts them and, only when exactly one
+  -- exists, returns its fields.
+  cross join lateral (
+    select count(*) n,
+      case when count(*)=1 then min(r.state) end state,
+      case when count(*)=1 then min(r.judge_until) end judge_until,
+      case when count(*)=1 then min(r.pending_expires_at) end pending_expires_at,
+      case when count(*)=1 then min(r.decided_at) end decided_at
+    from (select q.state,q.judge_until,q.pending_expires_at,q.decided_at from requests q
+      where q.record_id=ids.id limit 2) r
+  ) req
   cross join lateral (select count(*) n, min(terminal.event) event from (select ev.event from credential_request_events ev
     where cr.kind='launcher_credential' and ev.record_id=ids.id and ev.event in ('approved','denied','expired','cancelled')
     limit 2) terminal) te

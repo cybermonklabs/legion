@@ -21,6 +21,11 @@ const pendingMembershipBatchRows = 1000
 // marker, never the newest, while the later generation initializes.
 const PendingMembershipGeneration int64 = 2
 
+// pendingMembershipReconcileBatchRows sizes reconciliation's read-only pages.
+// Reconciliation runs in one read-only REPEATABLE READ snapshot and takes no
+// write locks, so the write batches' bound does not apply to it.
+const pendingMembershipReconcileBatchRows = 25000
+
 // PendingMembershipReport is the explicit runner's payload-free readback. Counts
 // describe committed work, except reconciliation, which describes this run's
 // single snapshot. An absent marker leaves Generation zero and writes no lines.
@@ -381,7 +386,7 @@ func reconcilePendingMembership(ctx context.Context, run pgmigrate.Locking, conn
      and (e.record_id is null or (e.approver,e.created_at,e.stored_pending,e.pending,e.expired)
       is distinct from (a.approver,a.created_at,a.stored_pending,a.pending,a.expired)))
    from page a join derived d using(record_id) left join credential_requests cr on cr.id=a.record_id
-   left join pending_membership_entries e on e.record_id=a.record_id`, cursor, pendingMembershipBatchRows).Scan(&next, &count, &mismatches, &multipleRequests, &multipleTerminal, &activeMismatches)
+   left join pending_membership_entries e on e.record_id=a.record_id`, cursor, pendingMembershipReconcileBatchRows).Scan(&next, &count, &mismatches, &multipleRequests, &multipleTerminal, &activeMismatches)
 			if err != nil {
 				return err
 			}
@@ -405,7 +410,7 @@ func reconcilePendingMembership(ctx context.Context, run pgmigrate.Locking, conn
 			err := tx.QueryRow(ctx, `with page as materialized (
     select id from credential_requests where id>$1 order by id limit $2
    ) select coalesce(max(p.id),''),count(*),count(*) filter(where a.record_id is null)
-   from page p left join pending_memberships a on a.record_id=p.id`, cursor, pendingMembershipBatchRows).Scan(&next, &count, &missing)
+   from page p left join pending_memberships a on a.record_id=p.id`, cursor, pendingMembershipReconcileBatchRows).Scan(&next, &count, &missing)
 			if err != nil {
 				return err
 			}
@@ -428,7 +433,7 @@ func reconcilePendingMembership(ctx context.Context, run pgmigrate.Locking, conn
     or not (coalesce(not isempty(a.stored_pending),false) or coalesce(not isempty(a.pending),false) or coalesce(not isempty(a.expired),false))
     or (e.approver,e.created_at,e.stored_pending,e.pending,e.expired)
      is distinct from (a.approver,a.created_at,a.stored_pending,a.pending,a.expired))
-   from page e left join pending_memberships a on a.record_id=e.record_id`, cursor, pendingMembershipBatchRows).Scan(&next, &count, &mismatches)
+   from page e left join pending_memberships a on a.record_id=e.record_id`, cursor, pendingMembershipReconcileBatchRows).Scan(&next, &count, &mismatches)
 			if err != nil {
 				return err
 			}

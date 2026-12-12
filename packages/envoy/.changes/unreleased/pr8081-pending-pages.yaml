@@ -26,3 +26,10 @@ body: |-
 
   Local rig banner readers decode exports without readonly-variable errors when
   the caller keeps a readonly log binding.
+
+  The retained-process hot-reads wrapper starts no control executable until its head
+  finishes with valid passing evidence. A failed or incomplete head ends that mode
+  with its original FAIL or UNKNOWN verdict. The first uncaught or incomplete control
+  stops the remaining controls in that mode. Completed evidence is retained; missing
+  or unrun controls remain unproven, never passed. A passing head followed by caught
+  controls still runs the full declared inventory.
