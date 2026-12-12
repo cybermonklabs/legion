@@ -2368,6 +2368,12 @@ export const dispatchToolSpecs = [
   },
   {
     name: "dispatch_followers",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing who follows {comment|{issue|this session's issue}}",
+      past: "Listed who follows {comment|{issue|this session's issue}}",
+    },
     example: { comment: "01234567-0000-4000-8000-000000000001" },
     description:
       "Print the sessions that follow a comment thread, with how each follows it, or the sessions subscribed to an issue. It writes nothing. " +
