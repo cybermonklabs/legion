@@ -354,7 +354,7 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                     if name not in entries or not isinstance(entries[name], list):
                         refuse(where, "leg projection has no matching partial producer hold")
             for name, job in receipts.items():
-                where = f"{caller}/{name}"
+                where = f"{path} job {name} (caller {caller})"
                 needs = _needs(job)
                 if any(producer not in jobs for producer in needs):
                     refuse(where, "receipt names a missing producer")
@@ -368,7 +368,7 @@ def pull_request_held_back(checkout, event_fields, raw_outputs):
                                        "outputs": {} if producer in skipped else outputs[producer]} for producer in needs}
                 baseline = context(inputs, needs=dependencies(set()))
                 if not evaluate(job, baseline, where):
-                    refuse(where, "receipt or aggregate gate suppresses successful producers on a pull request")
+                    refuse(where, f"receipt or aggregate gate suppresses successful producers {', '.join(needs)} on a pull request")
                 all_skipped = context(inputs, needs=dependencies(set(needs)))
                 if len(needs) == 1 and evaluate(job, all_skipped, where):
                     refuse(where, "receipt gate can run when all producers skipped")
