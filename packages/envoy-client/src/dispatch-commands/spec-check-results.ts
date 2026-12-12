@@ -12,6 +12,7 @@ import { printable, printableJson } from "../runner-log";
 import { printsJson } from "./as-of";
 import { type DispatchToolResult, optionalBoolean, optionalString, stringArg } from "./context";
 import { observedAsKept } from "./observed-text";
+import { withWriteRecipients } from "./results";
 
 /**
  * `dispatch result --project`: a CI job's record of its result of one check of the spec files,
@@ -34,16 +35,20 @@ export async function specCheckResultCommand(
     ...(observed === undefined ? {} : { observed: observedAsKept(observed) }),
   });
   const { predicate } = stored.attestation;
-  return {
-    text: JSON.stringify(stored, null, 2),
-    details: {
-      project,
-      result: stored.id,
-      seq: stored.seq,
-      check: predicate.check,
-      verdict: predicate.verdict,
+  return withWriteRecipients(
+    {
+      text: JSON.stringify(stored, null, 2),
+      details: {
+        project,
+        result: stored.id,
+        seq: stored.seq,
+        check: predicate.check,
+        verdict: predicate.verdict,
+      },
     },
-  };
+    stored,
+    { json: true }
+  );
 }
 
 /** One stored result of a check of the spec files, as `dispatch results --project` lists it:

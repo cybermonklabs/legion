@@ -155,8 +155,11 @@ const CodeIdentityUnchecked = "identity_unchecked"
 // session's unread messages was not recorded: the rule that holds a handover to one principal
 // could not be read, or the handover record did not store. The claimant holds the role; a caller
 // claims again (Retry-After: 1), and the claim it makes again judges and writes the handover.
-// Every other 503 of that route is a claim that wrote nothing.
+// A 503 with no code does not establish whether the claim landed.
 const CodeHandoverUnrecorded = "handover_unrecorded"
+
+// CodeRoleClaimNotWritten marks a role claim refused before its claim write landed.
+const CodeRoleClaimNotWritten = "role_claim_not_written"
 
 // CodeRoleNotKept is the code of POST /v1/messages/send's 404 for a send marked with a role
 // (SendRequest.Role) that names no source session, whose role no session holds live and no Legion
@@ -629,6 +632,8 @@ type SessionSuccessors struct {
 	SessionID  string   `json:"session_id"`
 	Principal  string   `json:"principal"`
 	Successors []string `json:"successors"`
+	// ReadPending is reported to Dispatch when the known-session store cannot yet answer.
+	ReadPending bool `json:"read_pending,omitempty"`
 }
 
 // Interest is one session's persisted Envoy topic subscriptions, as the listener's interest bucket
@@ -794,10 +799,11 @@ type UnsubscribeResponse struct {
 	Removed []string `json:"removed"`
 }
 
-// RoleSetRequest is the body of POST /v1/roles/set: a session's claim of a role. The listener
-// trims SessionID, Role, PreviousSessionID and ClientInstanceID before it reads them, and refuses
-// a claim that names no session or no role (400). Its 200 answers the claimant's interest record
-// with the claim's warnings, which no Go client reads.
+// RoleSetRequest is the body of POST /v1/roles/set and of its conditional route, POST
+// /v1/roles/set-if-holder: a session's claim of a role. The listener trims SessionID, Role,
+// PreviousSessionID and ClientInstanceID before it reads them, and refuses a claim that names no
+// session or no role (400). Its 200 answers the claimant's interest record with the claim's
+// warnings, which no Go client reads.
 type RoleSetRequest struct {
 	SessionID string `json:"session_id,omitempty"`
 	Role      string `json:"role,omitempty"`
@@ -834,6 +840,12 @@ type RoleSetRequest struct {
 	// record the route decided on, which it reads again and decides again once where that record
 	// moved in between. It is a pointer because an explicit 0 and an absent field differ.
 	IfClaimRevision *uint64 `json:"if_claim_revision,omitempty"`
+	// IfHolderSessionID is the holder condition of the conditional route, POST
+	// /v1/roles/set-if-holder: it must name this claim's own session, and that route then accepts
+	// an unheld role, this session, or its named predecessor. Any other route refuses it (400),
+	// and so does one that is null, names another session or comes with IfClaimRevision. It is
+	// raw because an explicit null and an absent field differ.
+	IfHolderSessionID json.RawMessage `json:"if_holder_session_id,omitempty"`
 	// ClientInstanceID is the client instance of the process making this claim: the id its plugin
 	// minted at its own start, the same one its registration carries
 	// (SubscribeRequest.ClientInstanceID). The claim records it as the process that holds the

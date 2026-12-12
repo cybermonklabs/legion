@@ -60,12 +60,13 @@ const (
 	attemptCancelled   = "cancelled"
 )
 
-// Retry is the one policy every call of the three HTTP minters (GitHubApp, GoogleLogin and
-// GoogleServiceAccount) is retried under (mintCall), and the one process-wide budget their
-// retries draw from. The broker builds one (NewRetry) and sets it on all three, so a GitHub
-// brownout that spends the budget leaves a Google mint's failure unretried as well. A give-back's
-// revokes (GitHubApp.GiveBack), which nobody waits on, make one attempt each and draw nothing from
-// it (startOnce). A nil Retry makes one attempt of each call and counts nothing.
+// Retry is the one policy every call of the four HTTP minters (GitHubApp, GoogleLogin,
+// GoogleServiceAccount, and AzureLogin's calls to the cluster's Kubernetes API) is retried under
+// (mintCall), and the one process-wide budget their retries draw from. The broker builds one
+// (NewRetry) and sets it on all four, so a GitHub brownout that spends the budget leaves a Google
+// mint's failure unretried as well. A give-back's revokes (GitHubApp.GiveBack), which nobody
+// waits on, make one attempt each and draw nothing from it (startOnce). A nil Retry makes one
+// attempt of each call and counts nothing.
 //
 // Now, Sleep and Draw are the clock, the wait and the jitter's draw, each the real one when nil,
 // so a test sets all three and never sleeps.

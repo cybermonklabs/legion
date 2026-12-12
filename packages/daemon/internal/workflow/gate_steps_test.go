@@ -1089,11 +1089,13 @@ func TestARegisteredVerificationDocumentHoldsTheTreeUntilItsOwnApproval(t *testi
 // A new version of a registered Verification document closes the standing gate under the workers
 // already running, as a new spec version does: the merger and the root architect are told it
 // closed, and the predicate the merger's start hold reads (classify.StandingGate, which the
-// outbox's readGateSnapshot asks) holds the merge until a person approves that version. The
-// approval opens the gate, and they are told that too: each took the version
-// before, so each is owed the new one's news, and the task that carries it leads with the opening,
-// its told row recording the opening as owed in place of the opened message (openingDelivery).
-func TestANewVerificationVersionClosesTheGateAndHoldsTheMerger(t *testing.T) {
+// outbox's readGateSnapshot asks) holds the start of a merger that has not started until a person
+// approves that version. The merger here is at work, so it is told that its phase goes on and no
+// row stops it, and the architect is told that a merger that has not started waits. The approval
+// opens the gate, and they are told that too: each took the version before, so each is owed the
+// new one's news, and the task that carries it leads with the opening, its told row recording the
+// opening as owed in place of the opened message (openingDelivery).
+func TestANewVerificationVersionClosesTheGateAndHoldsAMergerThatHasNotStarted(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedMergingRoot(t, pool)
@@ -1113,19 +1115,16 @@ func TestANewVerificationVersionClosesTheGateAndHoldsTheMerger(t *testing.T) {
 	applyMirrored(t, pool, engine, "criteria-2", intake.DispatchArtifact{
 		Key: gatedRoot, ArtifactID: criteriaDoc, Kind: intake.DispatchArtifactVersion, Version: 2})
 	closed := gateMovedBody(record.DesignStepCriteria, criteriaDoc, 2, false)
-	assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: closed},
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
-	})
+	assertCloseLetsTheMergerGoOn(t, pool, closed)
+	if suspends := superviseRowsOf(t, pool, gatedRoot, "suspend"); len(suspends) != 0 {
+		t.Fatalf("the close wrote the suspends %+v, want none: a merger at work goes on", suspends)
+	}
 	if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); !held {
-		t.Fatal("the standing gate is open under a new Verification version nobody approved, want it closed: the merge waits")
+		t.Fatal("the standing gate is open under a new Verification version nobody approved, want it closed: a merger that has not started waits")
 	}
 
 	applyMirrored(t, pool, engine, "criteria-approved-2", stepApproval(gatedRoot, criteriaDoc, 2, record.EventMark{Seq: 11}))
-	assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: closed},
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
-	})
+	assertCloseLetsTheMergerGoOn(t, pool, closed)
 	assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder")
 	if _, held := classify.StandingGate(engine.cfg.Steps, gatesOf(t, pool, gatedRoot)); held {
 		t.Fatal("the standing gate is closed once the new Verification version is approved, want it open")
