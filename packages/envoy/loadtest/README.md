@@ -7137,6 +7137,20 @@ writes `analysis.json` and `analysis.md`:
   fails on one in the measured reading.
   `r3.log_lines` and `r3_cold.log_lines` keep each verdict's transaction and coverage records as
   JSON strings, every one.
+- **R3's observer.** The serving process's observer reads a candidate 4.5 s after it opened, once
+  more 4.95 s after its transaction's earliest start while that transaction is not proven long,
+  and then 1 ms past the moment Postgres's view would prove it 5 s old: a transaction that ends
+  before that look is proven short, and one still open at the read after it is proven long at
+  about 5.001 s. A transaction that ends between those two reads, or that a late read finds gone
+  past 5 s, stays an unresolved coverage record, which the head fails on: a read's due time is
+  never evidence. Every read shares the observer's one connection, which starts at most one read
+  each 10 ms, each asking about every backend in question, so it makes at most 100 reads, 300
+  statements and 200 scans of `pg_locks` a second however many candidates ask; a run past that
+  rate reads late, which writes coverage, and opens no connection. Where pgx closes one of the
+  observer's own connections with its read open, a PostgreSQL restart or failover among the
+  causes, that read stays counted incomplete in every acknowledgement until a read on the
+  replacement connection finds the old backend gone, and the acknowledgements after that count
+  nothing incomplete.
 - **Driven or not.** An R1 group counts as driven only on evidence of its work: a sampled
   transaction, a call of its statements in `pg_stat_statements` or a log line of its own (the
   recount's, the block index's windows), reported for the whole window and for each phase apart

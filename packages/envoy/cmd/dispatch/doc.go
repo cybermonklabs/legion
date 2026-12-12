@@ -414,7 +414,25 @@
 // backends' virtual-transaction locks, in one implicit transaction on a connection of its own
 // (application_name=dispatch-transaction-observer), whose statement_timeout of 1 s the server
 // enforces. The observer reads only its own login's backends, which needs no pg_read_all_stats, and
-// never reads its own backend.
+// never reads a backend through that backend's own connection.
+//
+// A read that finds a transaction not yet proven long makes one more look, due 4.95 s after the
+// earliest the transaction can have started while that moment is still ahead, and then a read due
+// 1 ms past the moment Postgres's view would prove it 5 s old; once it is proven long, reads come
+// every 500 ms and 20 ms past each further 5 s. A transaction the look before 5 s finds gone, while
+// the client's bound on its length is still within 5 s, is known short. A due time is never
+// evidence: a read is judged by when it was sent and answered and by the database's own times, so
+// a late read that finds the transaction gone past 5 s writes a coverage line, and one that finds
+// it open with a proven age past 5 s writes its line. A transaction that ends between the look
+// before 5 s and the read after it stays a coverage line. Every read goes through the observer's
+// one connection, a read starting no sooner than 10 ms after the one before it, with every request
+// made meanwhile in it.
+//
+// Each of the observer's own connections reads its backend's start as it connects. When pgx closes
+// one with a read of the observer still open, a FATAL answer of the server among the causes, that
+// read stays incomplete, and the observer reads the old backend through the replacement connection:
+// the read ends only once that backend's pid is gone, or held by a backend of another start. A
+// failed read, or the same backend still there, ends nothing.
 //
 // Evidence that settles neither side of 5 s writes a coverage line instead, and never a pass:
 //

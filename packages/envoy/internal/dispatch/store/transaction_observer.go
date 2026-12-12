@@ -17,14 +17,22 @@ import (
 )
 
 // observerPoolSize bounds the pool the transaction observer reads Postgres's view of the server's
-// backends through (transactionObserver): one connection, since one goroutine makes every read
-// and each read asks about every backend in question at once. It is taken from the shared pool's
-// count (sharedPoolSize), so a process opens no more connections than before it, and like the
-// health probe's it is the same whatever a test process's budget.
+// backends through (transactionObserver): one connection, since one goroutine makes every read,
+// each read asks about every backend in question at once, and reads start at most once each
+// observerBatchInterval. A connection that fails is replaced in the same pool, and the replacement
+// makes the reads that settle the failed one's open read (watchedConn.retire). It is taken from
+// the shared pool's count (sharedPoolSize), so a process opens no more connections than before it,
+// and like the health probe's it is the same whatever a test process's budget.
 const observerPoolSize = 1
 
+// observerBatchInterval is the least time from the start of one of the observer's reads to the
+// start of the next, so its one connection starts at most 100 reads a second whatever the number
+// of candidates: requests made meanwhile wait, and go in the next read together.
+const observerBatchInterval = 10 * time.Millisecond
+
 // observerApplicationName is how the observer's connection names itself in pg_stat_activity, and
-// how the watch tells it apart: the observer never asks itself to read its own backend.
+// how the watch tells it apart: the observer never asks to read a backend through that backend's
+// own connection.
 const observerApplicationName = "dispatch-transaction-observer"
 
 // observerStatementTimeout is the statement_timeout of the observer's connection, which the
@@ -63,6 +71,12 @@ const (
 	observerLocksBehind = `select statement_timestamp(), pid, virtualxid from pg_locks where locktype = 'virtualxid' and mode = 'ExclusiveLock' and granted and pid = any($1)`
 )
 
+// observerIdentity reads the start of the backend it runs on, in microseconds since the Unix
+// epoch, as the transaction fixtures and longtx.TxID count it. The observer's own connection reads
+// it once as it connects (watchedConn.identify), so a read on a replacement connection can tell
+// whether that backend is gone.
+const observerIdentity = `select (extract(epoch from backend_start) * 1000000)::bigint from pg_stat_get_activity(pg_backend_pid())`
+
 // errObserverStopped is a read asked for once the observer has stopped.
 var errObserverStopped = errors.New("the transaction observer has stopped")
 
@@ -92,11 +106,17 @@ type transactionObserver struct {
 	// lifecycle record.
 	observations atomic.Int64
 	failures     atomic.Int64
+
+	// readBackends reads the backends pids name: read, on the pool; a test hands it a reader of
+	// its own.
+	readBackends func(ctx context.Context, pids []int32) (map[uint32]backendView, error)
 }
 
 func newTransactionObserver(watch *transactionWatch, coverage time.Duration) *transactionObserver {
-	return &transactionObserver{watch: watch, coverage: coverage,
+	o := &transactionObserver{watch: watch, coverage: coverage,
 		wake: make(chan struct{}, 1), quit: make(chan struct{}), done: make(chan struct{})}
+	o.readBackends = o.read
+	return o
 }
 
 // start runs the observer on pool, its own.
@@ -129,8 +149,9 @@ func (o *transactionObserver) run() {
 	// One read of no backend first, so the connection is dialled and the three statements are
 	// prepared before a candidate's first read waits on either. A read that fails here is tried
 	// again by the first candidate's.
+	started := time.Now()
 	warm, cancel := context.WithTimeout(context.Background(), observerReadTimeout)
-	_, _ = o.read(warm, []int32{})
+	_, _ = o.readBackends(warm, []int32{})
 	cancel()
 	var tick <-chan time.Time
 	if o.coverage > 0 {
@@ -138,22 +159,45 @@ func (o *transactionObserver) run() {
 		defer ticker.Stop()
 		tick = ticker.C
 	}
+	// A read starts no sooner than observerBatchInterval after the one before it started: a
+	// request made sooner arms timer, and every request made until it fires goes in that read. A
+	// read that took longer lets the next start at once, and only that one, so no missed interval
+	// is made up. With nothing queued no read starts.
+	timer := time.NewTimer(observerBatchInterval)
+	timer.Stop()
+	defer timer.Stop()
+	var armed <-chan time.Time
 	for {
+		// A stop comes before any more work, so it waits at most for the read in progress.
+		select {
+		case <-o.quit:
+			return
+		default:
+		}
 		select {
 		case <-o.quit:
 			return
 		case <-tick:
 			o.lifecycle(longtx.CoveredMessage)
+			continue
 		case <-o.wake:
-		}
-		for {
-			o.mu.Lock()
-			batch := o.queue
-			o.queue = nil
-			o.mu.Unlock()
-			if len(batch) == 0 {
-				break
+			if armed != nil {
+				continue
 			}
+			if wait := time.Until(started.Add(observerBatchInterval)); wait > 0 {
+				timer.Reset(wait)
+				armed = timer.C
+				continue
+			}
+		case <-armed:
+			armed = nil
+		}
+		o.mu.Lock()
+		batch := o.queue
+		o.queue = nil
+		o.mu.Unlock()
+		if len(batch) > 0 {
+			started = time.Now()
 			o.observe(batch)
 		}
 	}
@@ -167,7 +211,7 @@ func (o *transactionObserver) observe(batch []*watchedConn) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), observerReadTimeout)
 	sent := time.Now()
-	views, err := o.read(ctx, pids)
+	views, err := o.readBackends(ctx, pids)
 	answered := time.Now()
 	cancel()
 	o.observations.Add(1)

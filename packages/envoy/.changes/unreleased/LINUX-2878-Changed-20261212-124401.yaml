@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The transaction observer keeps its read 4.5 s after a candidate opens, reads a transaction not
+  yet proven long once more 4.95 s after its earliest start, and makes its first attempt to prove
+  it long 1 ms past the moment Postgres's view would prove it 5 s old, so a transaction that ends
+  before 4.95 s is proven short where it was a coverage line. A read is judged by its own times,
+  never by when it was due, and an end between the reads on each side of 5 s stays a coverage line.
+  Every read still goes through the observer's one connection, now starting at most one read each
+  10 ms with every request made meanwhile in it.
+time: 2026-12-12T12:44:01Z
+custom:
+    Issue: LINUX-2878

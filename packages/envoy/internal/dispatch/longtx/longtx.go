@@ -146,7 +146,8 @@ const (
 	ReasonUnsettled = "unsettled"
 	// ReasonStopped is a transaction still unclassified when the observer stopped.
 	ReasonStopped = "stopped"
-	// ReasonOwnRead is an observer's own read that had not ended After after it began.
+	// ReasonOwnRead is an observer's own read still open at its first look, 4.5 s after it began:
+	// the observer never reads a backend through that backend's own connection.
 	ReasonOwnRead = "own read"
 )
 

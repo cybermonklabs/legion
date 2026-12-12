@@ -6,11 +6,12 @@ package main
 // starts the real envoy-dispatch as a login that is no superuser, on a database of the test's own,
 // holds real transactions open on the paths the check classifies - an edit's version insert (an R1
 // path), a title change's write at a moved lock wait's site, a transaction fixture of the test hook
-// (a path of neither) - and drives a late, a failed and a threshold-straddling observation through
-// the authenticated test hook POST /api/v1/transactions/_test/fixture, then judges each window with
-// the check's own programs: `envoy-dispatch serving-processes` over the window's export and rollout
-// events, and the judge, `envoy-dispatch cause-paths --local`, which runs the reader. Each case is
-// one subtest, which fails unless the judge gives the verdict the check requires.
+// (a path of neither) - and drives a late and a failed observation through the authenticated test
+// hook POST /api/v1/transactions/_test/fixture, and an edit that ends near 5 s, read on time and
+// with the observer held across its look before 5 s, then judges each window with the check's own
+// programs: `envoy-dispatch serving-processes` over the window's export and rollout events, and the
+// judge, `envoy-dispatch cause-paths --local`, which runs the reader. Each case is one subtest,
+// which fails unless the judge gives the verdict the check requires.
 // scripts/e2e/dispatch-cause-paths-production.sh builds the binary and runs this test;
 // scripts/e2e/docs/dispatch-cause-paths-production.md maps each case.
 
@@ -65,13 +66,18 @@ const cppHold = 7 * time.Second
 // case starts.
 const cppSettle = time.Second
 
-// The straddling edit's timing, from its xact_start: the table it waits on is let go at
-// cppStraddleEnd, between the observer's first read (4.5 s) and its next (5 s), so the transaction
-// ends on the server inside that interval; its client reads the ReadyForQuery that says so at
-// cppStraddleTold, past 5 s, which the relay holds it back to.
+// The timing of the edits that end near 5 s, from their xact_start: the table each waits on is let
+// go at cppStraddleEnd, between the observer's first read (4.5 s) and its look before 5 s (4.95 s),
+// so the transaction ends on the server inside that interval; its client reads the ReadyForQuery
+// that says so at cppStraddleTold, past 5 s, which the relay holds it back to. For the second edit
+// the relay also holds back what the server sends the observer's connection from
+// cppObserverHeldFrom, after the first read has answered, until cppObserverHeldUntil, past 5 s, so
+// the look before 5 s comes late.
 const (
-	cppStraddleEnd  = 4750 * time.Millisecond
-	cppStraddleTold = 6500 * time.Millisecond
+	cppStraddleEnd       = 4750 * time.Millisecond
+	cppStraddleTold      = 6500 * time.Millisecond
+	cppObserverHeldFrom  = 4650 * time.Millisecond
+	cppObserverHeldUntil = 5400 * time.Millisecond
 )
 
 // cppSigningKey is the session cookies' signing key both processes are given.
@@ -286,13 +292,16 @@ func (rig *cppRig) holdOn(t *testing.T, table string, send func() (httpAnswer, e
 // connection, the ReadyForQuery that says its transaction ended: the transaction has ended on the
 // server, and the process does not know it until the relay lets the message go. It is how an R1
 // path's transaction ends unseen by its own client near 5 s while the observer's reads, on their
-// own connection, stay on time. Each connection is named by the port it comes to PostgreSQL from,
-// which pg_stat_activity's client_port reads.
+// own connection, stay on time. It can also hold back everything the server sends one connection
+// over a span of time, which makes the observer's reads in that span late. Each connection is
+// named by the port it comes to PostgreSQL from, which pg_stat_activity's client_port reads.
 type cppRelay struct {
 	url   string
 	mu    sync.Mutex
 	holds map[int]time.Time
-	ports map[int]bool
+	// pauses is, by port, the span in which what the server sends waits for the span's end.
+	pauses map[int][2]time.Time
+	ports  map[int]bool
 }
 
 // startCppRelay listens on a loopback port of its own and relays each connection to databaseURL's
@@ -314,7 +323,7 @@ func startCppRelay(t *testing.T, databaseURL string) *cppRelay {
 	if err != nil {
 		t.Fatalf("listen for the relay: %v", err)
 	}
-	relay := &cppRelay{holds: map[int]time.Time{}, ports: map[int]bool{}}
+	relay := &cppRelay{holds: map[int]time.Time{}, pauses: map[int][2]time.Time{}, ports: map[int]bool{}}
 	through := *target
 	through.Host = listener.Addr().String()
 	query := through.Query()
@@ -384,10 +393,32 @@ func (r *cppRelay) take(port int) time.Time {
 	return until
 }
 
+// pause holds back what the server sends the connection from port from from until until: what the
+// relay reads from it in that span, it writes at the span's end.
+func (r *cppRelay) pause(t *testing.T, port int, from, until time.Time) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.ports[port] {
+		t.Fatalf("no connection of the relay comes from port %d", port)
+	}
+	r.pauses[port] = [2]time.Time{from, until}
+}
+
+// pausedUntil is the end of the pause on port at now, zero where none holds then.
+func (r *cppRelay) pausedUntil(port int, now time.Time) time.Time {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if span, ok := r.pauses[port]; ok && !now.Before(span[0]) && now.Before(span[1]) {
+		return span[1]
+	}
+	return time.Time{}
+}
+
 // forward copies the server's messages to the client, reading each message's type and length
 // (every message the server sends after a startup without TLS is typed), and at a ReadyForQuery
 // with status I that a hold is armed for, writes what came before it and waits for the hold's end
-// before writing it.
+// before writing it. What it reads during a pause waits for the pause's end.
 func (r *cppRelay) forward(to, from net.Conn, port int) {
 	buffer := make([]byte, 32<<10)
 	var header [5]byte
@@ -395,6 +426,9 @@ func (r *cppRelay) forward(to, from net.Conn, port int) {
 	var kind byte
 	for {
 		n, err := from.Read(buffer)
+		if until := r.pausedUntil(port, time.Now()); !until.IsZero() {
+			time.Sleep(time.Until(until))
+		}
 		data, written, start := buffer[:n], 0, -1
 		for i := 0; i < n; {
 			if remaining == 0 {
@@ -571,11 +605,41 @@ func cppLong(report causepaths.Report, tx string) (causepaths.Transaction, bool)
 
 func cppReasons(report causepaths.Report) string { return strings.Join(report.Reasons, "\n") }
 
+// cppKnownShort holds report, of a window whose one transaction the observer proved short, to a
+// pass with no long transaction, no coverage failure and no gap.
+func cppKnownShort(report causepaths.Report) []string {
+	if report.Verdict != causepaths.Pass || len(report.ByPath) != 0 || len(report.CoverageFailures) != 0 || len(report.Gaps) != 0 {
+		return []string{fmt.Sprintf("reads %s, %d long paths, coverage failures %+v, %d gaps: %s",
+			report.Verdict, len(report.ByPath), report.CoverageFailures, len(report.Gaps), cppReasons(report))}
+	}
+	return nil
+}
+
+// observerPort is the port process A's observer connection comes to PostgreSQL from, through
+// the relay.
+func (rig *cppRig) observerPort(t *testing.T) int {
+	t.Helper()
+	rows, err := rig.db.Query(context.Background(),
+		`select client_port from pg_stat_activity where usename = $1 and application_name = 'dispatch-transaction-observer'`, rig.role)
+	if err != nil {
+		t.Fatalf("read the observer's connection: %v", err)
+	}
+	var ports []int
+	var port int
+	if _, err := pgx.ForEachRow(rows, []any{&port}, func() error { ports = append(ports, port); return nil }); err != nil {
+		t.Fatalf("read the observer's connection: %v", err)
+	}
+	if len(ports) != 1 {
+		t.Fatalf("the observer's connections come from ports %v, want one", ports)
+	}
+	return ports[0]
+}
+
 func TestCausePathsProductionControls(t *testing.T) {
 	rig := newCppRig(t)
 	rig.a.call(t, http.MethodPost, "/api/v1/projects", `{"key":"CPP","name":"Cause paths"}`, http.StatusCreated)
 	issues := map[string]cppIssue{}
-	for _, name := range []string{"short-edit", "short-retitle", "held-retitle", "held-edit", "straddle-edit", "stopped-edit"} {
+	for _, name := range []string{"short-edit", "short-retitle", "held-retitle", "held-edit", "straddle-edit", "held-observer-edit", "stopped-edit"} {
 		issues[name] = rig.issue(t, "Cause paths "+name)
 	}
 	rig.a.awaitCovered(t, time.Now())
@@ -619,22 +683,38 @@ func TestCausePathsProductionControls(t *testing.T) {
 		}
 	}
 
-	// A late observation, a failed one, and an end that straddles 5 s with on-time reads.
+	// A late observation, a failed one, and two edits that end near 5 s.
 	lateRun, lateFrom, lateTo := rig.fixtureCase(t, txobsAsk(txobsHeldObserver, 5300*time.Millisecond, false, 5800*time.Millisecond))
 	failedRun, failedFrom, failedTo := rig.fixtureCase(t, txobsAsk(txobsHeldObserver, 7*time.Second, false, 7500*time.Millisecond))
 	// An edit whose transaction ends on the server cppStraddleEnd after it began, its client told
-	// only at cppStraddleTold: an end interval straddling 5 s on an R1 path. The observer's first
-	// read, at 4.5 s, finds the transaction open, and its next, at 5 s, finds it gone, both on
-	// time on their own connection.
+	// only at cppStraddleTold, on an R1 path. The observer's first read, at 4.5 s, finds the
+	// transaction open, and its look before 5 s, at 4.95 s, finds it gone, both on time on their
+	// own connection: the client's bound then proves it short.
 	straddle := rig.holdOn(t, "artifact_versions",
 		func() (httpAnswer, error) { return edit(rig.a, issues["straddle-edit"], "before", "after") },
 		func(held cppHeld) { rig.relay.holdEnd(t, held.clientPort, held.xactStart.Add(cppStraddleTold)) },
 		func(held cppHeld) time.Time { return held.xactStart.Add(cppStraddleEnd) })
 	if straddle.err != nil || straddle.answer.status != http.StatusOK {
-		t.Fatalf("the straddling edit answered %s (%v), want 200", straddle.answer, straddle.err)
+		t.Fatalf("the edit ending at %s answered %s (%v), want 200", cppStraddleEnd, straddle.answer, straddle.err)
 	}
 	straddleFrom, straddleTo := straddle.sent, straddle.answered.Add(cppSettle)
 	time.Sleep(time.Until(straddleTo.Add(cppSettle)))
+	// The same edit with what the server sends the observer's connection held back across its look
+	// before 5 s: that look answers past 5 s and finds the transaction gone, so the transaction's
+	// end interval straddles 5 s on an R1 path.
+	observerPort := rig.observerPort(t)
+	heldObserver := rig.holdOn(t, "artifact_versions",
+		func() (httpAnswer, error) { return edit(rig.a, issues["held-observer-edit"], "before", "after") },
+		func(held cppHeld) {
+			rig.relay.holdEnd(t, held.clientPort, held.xactStart.Add(cppStraddleTold))
+			rig.relay.pause(t, observerPort, held.xactStart.Add(cppObserverHeldFrom), held.xactStart.Add(cppObserverHeldUntil))
+		},
+		func(held cppHeld) time.Time { return held.xactStart.Add(cppStraddleEnd) })
+	if heldObserver.err != nil || heldObserver.answer.status != http.StatusOK {
+		t.Fatalf("the edit ending at %s beside the held observer answered %s (%v), want 200", cppStraddleEnd, heldObserver.answer, heldObserver.err)
+	}
+	heldFrom, heldTo := heldObserver.sent, heldObserver.answered.Add(cppSettle)
+	time.Sleep(time.Until(heldTo.Add(cppSettle)))
 
 	// A second process, which served beside A: a window both cover.
 	rig.b = rig.start(t, rig.a.databaseURL, cppSourceB)
@@ -742,17 +822,24 @@ func TestCausePathsProductionControls(t *testing.T) {
 		}
 	})
 
-	t.Run("an end interval straddling 5 s with otherwise on-time reads stays incomplete", func(t *testing.T) {
-		report := rig.judge(t, "straddling end", straddleFrom, straddleTo)
+	t.Run("an end before the look before 5 s, its answer held back past 5 s, is proven short", func(t *testing.T) {
+		for _, fault := range cppKnownShort(rig.judge(t, "end before the look before 5 s", straddleFrom, straddleTo)) {
+			t.Errorf("the edit %s, which ended %s after it began: %s", straddle.tx, cppStraddleEnd, fault)
+		}
+	})
+
+	t.Run("an end interval straddling 5 s, the observer held across its look before 5 s, stays incomplete", func(t *testing.T) {
+		report := rig.judge(t, "straddling end", heldFrom, heldTo)
 		if report.Verdict != causepaths.Incomplete || len(report.ByPath) != 0 || len(report.CoverageFailures) != 1 {
 			t.Fatalf("the straddling edit %s reads %s, %d long paths, coverage failures %+v; want incomplete with one coverage record and no long transaction: %s",
-				straddle.tx, report.Verdict, len(report.ByPath), report.CoverageFailures, cppReasons(report))
+				heldObserver.tx, report.Verdict, len(report.ByPath), report.CoverageFailures, cppReasons(report))
 		}
 		record := report.CoverageFailures[0]
-		if record.Reason != longtx.ReasonUnresolved || record.Tx != straddle.tx || record.Class.Role != causepaths.R1 || record.Class.ID != "version-insert" ||
+		if record.Reason != longtx.ReasonUnresolved || record.Tx != heldObserver.tx || record.Class.Role != causepaths.R1 || record.Class.ID != "version-insert" ||
 			record.LengthMinMs >= longtx.After.Milliseconds() || record.LengthMs <= longtx.After.Milliseconds() {
-			t.Errorf("the straddling edit's record reads %+v; want an unresolved record of %s on the R1 path version-insert, its length's bounds on both sides of 5 s", record, straddle.tx)
+			t.Errorf("the straddling edit's record reads %+v; want an unresolved record of %s on the R1 path version-insert, its length's bounds on both sides of 5 s", record, heldObserver.tx)
 		}
+		txobsControl(t, "the check of the edit read on time, over the edit whose look before 5 s came late", cppKnownShort(report))
 	})
 
 	t.Run("an export missing one serving process is nonpassing", func(t *testing.T) {

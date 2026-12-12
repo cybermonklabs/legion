@@ -47,7 +47,7 @@ for t in TestATransactionOpenPast5sThenCommittedLogsItsLineAndItsEnd \
   TestATransactionStillOpenPast6sHasItsLineInTheLogBeforeItEnds \
   TestATransactionOpenPast16sLogsALineEach5sUnderOneID \
   TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart \
-  TestAnUnreadResponseThatEndsUnseenNearTheThresholdIsIncompleteCoverage \
+  TestAnUnreadResponseThatEndsWhileTheObserverIsHeldIsIncompleteCoverage \
   TestAFailedObservationIsACoverageRecordAndNeverAPass \
   TestTheServerStoreWritesItsLifecycleAndShortWorkPasses; do
   GOMAXPROCS=2 GOGC=20 GOMEMLIMIT=768MiB GOFLAGS=-p=1 GOCACHE=$TMPDIR/go-build \
@@ -57,6 +57,7 @@ done
 ```
 
 The first four tests write the records of their `Pool.Begin` way; the others write all their records.
+The file's unresolved record of the unread response was written by an observer that read at 4.5 s and past 5 s alone; read just before 5 s as well, as the observer is, that response is proven short, so the case that writes the record holds the observer's connection across that read.
 One line was removed by hand: the end record of the 7 s case's transaction (`tx=46404@1796783025340344#532/7`, written at `2026-12-09T02:23:52.565Z`), so the fixture holds a long transaction with no end record.
 Every other captured line is unchanged.
 

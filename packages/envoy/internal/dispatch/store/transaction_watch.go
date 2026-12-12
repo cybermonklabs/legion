@@ -6,6 +6,8 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -85,12 +87,50 @@ type connectingWatchKey struct{}
 
 // TraceConnectStart wraps the frontend of the configuration pgx owns for this connection
 // (pgx.connect takes ownership of it before calling here), allocating the connection's state once.
+// On the observer's own connection it also chains identify after the configuration's pgconn
+// AfterConnect, so the connection reads its backend's start before anything watches it.
 func (w *transactionWatch) TraceConnectStart(ctx context.Context, data pgx.TraceConnectStartData) context.Context {
 	state := &watchedConn{watch: w, own: data.ConnConfig.RuntimeParams["application_name"] == observerApplicationName}
 	data.ConnConfig.BuildFrontend = func(r io.Reader, out io.Writer) *pgproto3.Frontend {
 		return w.frontend(&protocolReader{Reader: r, conn: state}, &protocolWriter{Writer: out, conn: state, headerFilled: 1})
 	}
+	if state.own {
+		next := data.ConnConfig.AfterConnect
+		data.ConnConfig.AfterConnect = func(ctx context.Context, pg *pgconn.PgConn) error {
+			if next != nil {
+				if err := next(ctx, pg); err != nil {
+					return err
+				}
+			}
+			return state.identify(ctx, pg)
+		}
+	}
 	return context.WithValue(ctx, connectingWatchKey{}, state)
+}
+
+// identify reads the backend start of pg, the observer's own connection, as it connects
+// (observerIdentity), within observerReadTimeout. TraceConnectEnd has not yet marked the
+// connection connected, so the read opens no candidate. A connection whose start it cannot read
+// fails to connect: a backend of no known start could not be told apart from a later one that
+// takes its pid, so a retired candidate on it could never be proven gone (retire).
+func (c *watchedConn) identify(ctx context.Context, pg *pgconn.PgConn) error {
+	ctx, cancel := context.WithTimeout(ctx, observerReadTimeout)
+	defer cancel()
+	results, err := pg.Exec(ctx, observerIdentity).ReadAll()
+	if err == nil && (len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1) {
+		err = errors.New("the read answered no single value")
+	}
+	var micros int64
+	if err == nil {
+		micros, err = strconv.ParseInt(string(results[0].Rows[0][0]), 10, 64)
+	}
+	if err != nil {
+		return fmt.Errorf("read the transaction observer's own backend start: %w", err)
+	}
+	c.mu.Lock()
+	c.backendStart = time.UnixMicro(micros)
+	c.mu.Unlock()
+	return nil
 }
 
 // TraceConnectEnd records the connected backend's pid and starts watching its protocol. Writes
@@ -145,10 +185,15 @@ func (w *transactionWatch) traced(ctx context.Context, conn *pgx.Conn) {
 	state.calledAt = time.Now()
 }
 
-// untraced is a traced call's end.
+// untraced is a traced call's end. A call that leaves the observer's own connection closed retires
+// it (watchedConn.retire): pgx sends nothing on it again, and a FATAL answer closes it with no
+// Terminate for terminating to see.
 func (w *transactionWatch) untraced(conn *pgx.Conn) {
 	if state, _ := conn.PgConn().CustomData()[transactionWatchKey].(*watchedConn); state != nil {
 		state.calledAt = time.Time{}
+		if state.own && conn.IsClosed() {
+			state.retire()
+		}
 	}
 }
 
@@ -193,15 +238,22 @@ const (
 	// firstLook is how long after a candidate opens the observer first reads its backend: early
 	// enough that a read finding the transaction gone proves it ended within longtx.After.
 	firstLook = longtx.After - 500*time.Millisecond
+	// beforeLook is how long after a transaction's earliest start (tracked.startLo) the observer
+	// reads it once more while it is not proven long and that moment is still ahead: a read that
+	// finds it gone then still proves it short, which no read past longtx.After can. It is a
+	// deadline, never evidence: a read answered late is judged by its own times.
+	beforeLook = longtx.After - 50*time.Millisecond
 	// unconfirmedLook is the longest between two reads of a transaction not yet proven long, and
 	// confirmedLook of one proven long, so an end the client cannot see is bounded closely: a
 	// server sends no answer of a message or a pipeline before its last, so the client sees no end
 	// inside one.
 	unconfirmedLook = time.Second
 	confirmedLook   = 500 * time.Millisecond
-	// markMargin is how far past the moment a transaction would cross a mark its next read is
-	// due, so the read's own time is past the mark.
-	markMargin = 20 * time.Millisecond
+	// thresholdMargin is how far past the moment a transaction's proven age would reach
+	// longtx.After the read that may first prove it long is due, and markMargin the same for each
+	// later mark, so the read's own time is past the mark.
+	thresholdMargin = time.Millisecond
+	markMargin      = 20 * time.Millisecond
 	// retryLook is how soon a failed read is tried again, and unsettledLook how soon a read that
 	// found a backend's transaction changing.
 	retryLook     = 250 * time.Millisecond
@@ -234,8 +286,9 @@ const (
 type watchedConn struct {
 	watch *transactionWatch
 	pid   uint32
-	// own is whether this is the observer's own connection, whose reads it never asks itself to
-	// observe.
+	// own is whether this is the observer's own connection, whose open read it never asks itself
+	// to observe: only once pgx has closed the connection (retire) does a read on a replacement
+	// connection settle it.
 	own       bool
 	connected atomic.Bool
 	// pending counts the Sync, Query and FunctionCall messages written that no ReadyForQuery has
@@ -267,10 +320,14 @@ type watchedConn struct {
 	cand  candidate
 	timer *time.Timer
 	// queued is whether a read is queued for the candidate queuedFor.
-	queued       bool
-	queuedFor    uint64
+	queued    bool
+	queuedFor uint64
+	// backendStart is the backend's start: on the observer's own connection read as it connects
+	// (identify), on any other from the first read that finds the backend.
 	backendStart time.Time
 	seq          uint64
+	// retired is whether pgx has closed this, the observer's own, connection (retire).
+	retired bool
 }
 
 // candidate is the client's work from a write that can open a transaction to the ReadyForQuery
@@ -392,19 +449,23 @@ func (c *watchedConn) finish() {
 func (c *watchedConn) fire() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.cand.open || c.cand.exempt || time.Now().Before(c.cand.due) {
+	now := time.Now()
+	if !c.cand.open || c.cand.exempt || now.Before(c.cand.due) {
 		return
 	}
 	if c.own {
 		// The observer cannot read its own backend while that read is the one in question, so a
-		// read still open here is a coverage fault, never a pass: the candidate stays incomplete
-		// until it ends (finish).
-		c.setIncomplete(true)
-		if !c.cand.ownRead {
+		// read still open at firstLook is a coverage fault, never a pass: the candidate stays
+		// incomplete until it ends. A retired connection's candidate writes it too, once overdue,
+		// and goes on asking for the read a replacement connection makes.
+		if !c.cand.ownRead && !now.Before(c.cand.epoch.Add(firstLook)) {
+			c.setIncomplete(true)
 			c.cand.ownRead = true
 			c.coverage(longtx.ReasonOwnRead, c.cand.epoch, -1, -1, nil)
 		}
-		return
+		if !c.retired {
+			return
+		}
 	}
 	c.request()
 }
@@ -515,15 +576,35 @@ func (c *watchedConn) terminating() {
 		c.cand.closeOutcome = longtx.Rollback
 	}
 	if c.own {
-		// The observer's own read ends at the server within its statement_timeout.
-		bound := time.Since(c.cand.epoch) + observerStatementTimeout
-		if bound > longtx.After && !c.cand.ownRead {
-			c.cand.ownRead = true
-			c.coverage(longtx.ReasonOwnRead, c.cand.epoch, -1, bound, nil)
-		}
-		c.finish()
+		c.retireLocked()
 		return
 	}
+	c.schedule(time.Now())
+	c.request()
+}
+
+// retire is the end of the observer's own connection on the client's side: pgx has closed it and
+// sends nothing on it again. Its backend may still be running what it was sent, or still be
+// leaving, so an open candidate stays open and incomplete and asks for a read, which the observer
+// makes on a replacement connection and which ends the candidate only once the backend it names
+// is gone (observed). The own-read and failed coverage records it wrote stay. A later call does
+// nothing.
+func (c *watchedConn) retire() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.retireLocked()
+}
+
+// retireLocked is retire with mu held.
+func (c *watchedConn) retireLocked() {
+	if c.retired {
+		return
+	}
+	c.retired = true
+	if !c.cand.open || c.cand.exempt {
+		return
+	}
+	c.setIncomplete(true)
 	c.schedule(time.Now())
 	c.request()
 }
@@ -593,6 +674,23 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 			c.coverage(longtx.ReasonFailed, c.cand.epoch, -1, -1, readErr)
 		}
 		c.schedule(answered.Add(retryLook))
+		return
+	}
+	if c.retired {
+		// A read on a replacement of the observer's own connection, which only the end of the
+		// old backend settles: its pid gone, or held by a backend of another start. That backend
+		// still there settles nothing, even idle: what the closed client sent may still wait
+		// unread in its socket.
+		if view.found && (c.backendStart.IsZero() || view.backendStart.Equal(c.backendStart)) {
+			c.schedule(answered.Add(retryLook))
+			return
+		}
+		outcome := longtx.Unknown
+		if c.cand.closing {
+			outcome = c.cand.closeOutcome
+		}
+		c.ended(answered, outcome, longtx.SeenClosed, true)
+		c.finish()
 		return
 	}
 	if view.found && c.backendStart.IsZero() {
@@ -669,12 +767,17 @@ func (c *watchedConn) observed(view backendView, sent, answered time.Time, readE
 		t.marks = int64(least / longtx.After)
 		c.writeOpen(least)
 	}
-	due := answered.Add(time.Duration(t.marks+1)*longtx.After - least + markMargin)
-	look := unconfirmedLook
+	margin, look := thresholdMargin, unconfirmedLook
 	if t.confirmed {
-		look = confirmedLook
+		margin, look = markMargin, confirmedLook
 	}
+	due := answered.Add(time.Duration(t.marks+1)*longtx.After - least + margin)
 	due = minTime(due, answered.Add(look))
+	if before := t.startLo.Add(beforeLook); !t.confirmed && before.After(answered) {
+		// The look just before longtx.After, while it is still ahead: a read answered past it
+		// schedules none, so a late read makes no catch-up read.
+		due = minTime(due, before)
+	}
 	if c.cand.closing {
 		c.cand.closeReads++
 		look := retryLook

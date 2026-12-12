@@ -345,3 +345,21 @@ A record an older build stored can also hold `rarest_words` and `broadened_state
 The `fallback_reason=none` filter includes records of shape `keyword-busy`.
 The access log's `search_shape` is `keyword-busy` for this fallback, including at a past time.
 The search coverage statement's timeout leaves its counts unknown, not zero.
+
+**The transaction observer reads a candidate on each side of 5 s.**
+The transaction watch (`transaction_watch.go`) follows each connection's protocol, and the observer (`transaction_observer.go`) reads Postgres's view of a backend whose work is still open 4.5 s after it began (`firstLook`).
+A read that finds a transaction not yet proven long makes one more look due 4.95 s after that transaction's earliest start (`beforeLook`), while that moment is still ahead, and then the read due 1 ms past the moment its proven age would reach 5 s (`thresholdMargin`); once it is proven long, reads come every 500 ms and 20 ms past each further 5 s (`markMargin`).
+A transaction the look before 5 s finds gone, while the client's bound on its length is still within 5 s, is proven short and writes nothing.
+A due time is a deadline, never evidence: a read is judged by when it was sent and answered and by the database's own timestamps, so a late look that finds the transaction gone past 5 s writes unresolved coverage, and one that finds it open with a proven age past 5 s writes its record.
+A transaction that ends between the look before 5 s and the read after it, with no read proving either side, stays unresolved coverage: the looks narrow that interval and cannot close it.
+
+Every read goes through the observer's one connection (`observerPoolSize`), and a read starts no sooner than 10 ms after the one before it started (`observerBatchInterval`).
+The requests made meanwhile go in the next read together, one read of three statements asking about every backend in question, so the observer starts at most 100 reads, 300 statements and 200 scans of `pg_locks` a second, on no more connections, however many candidates ask.
+A read that took longer than 10 ms lets the next start at once and makes up no missed interval, and with no request no read starts.
+A process past that rate reads late, which writes coverage, never a looser verdict or another connection.
+
+The observer never reads a backend through that backend's own connection: its own read still open at 4.5 s writes `own read` coverage and counts incomplete until it ends.
+Each own connection reads its backend's start as it connects (`watchedConn.identify`), before the watch follows it, and fails to connect where it cannot.
+When pgx closes an own connection with a read open, a FATAL answer of the server among the causes, which closes it with no Terminate, the candidate is retired (`watchedConn.retire`): it stays open and incomplete, and the observer reads the old backend through the replacement connection the pool opens.
+The candidate ends only once a read finds that backend's pid gone or held by a backend of another start; a failed read, or the same backend still there, idle or not, keeps it incomplete and reads it again 250 ms later.
+Its `own read` and `failed` records stay, it writes unresolved coverage where it ended past 5 s, and an acknowledgement after its end counts nothing incomplete.

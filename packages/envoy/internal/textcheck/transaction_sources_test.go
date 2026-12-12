@@ -108,7 +108,10 @@ type transactionWay struct {
 // function of internal/dispatch/store/transaction_watch_test.go that opens one that way in each
 // case of the transaction log's tests there, which run every way through each of them
 // (transactionWatchCases). The observer's own reads are their own way, which
-// TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves opens on its connection.
+// TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves opens on its connection: each
+// such connection reads its backend's start once as it connects, before the watch follows it, and
+// an own read left open when pgx closes the connection ends only once a read on a replacement
+// connection finds that backend gone (TestAFatalObserverConnectionRecoversWithoutPoisoningLaterCoverage).
 var transactionWays = map[string]transactionWay{
 	"Pool.Begin":        {opener: "beginOnPool", bound: callerTransactionBound},
 	"Pool.BeginTx":      {opener: "beginTxOnPool", bound: callerTransactionBound},
@@ -136,8 +139,10 @@ var transactionWays = map[string]transactionWay{
 	},
 	"the transaction observer's own read": {
 		opener: "TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves",
-		bound: transactionBound{text: "none", why: "configureObserver sets a 1 s statement_timeout for each of a read's three statements; " +
-			"that is not a bound on their whole transaction or on a backend blocked writing to a stalled client"},
+		bound: transactionBound{text: "none", why: "configureObserver sets a 1 s statement_timeout for each of a read's three statements, " +
+			"and the backend-start read each own connection makes as it connects (watchedConn.identify) runs under the same setting and " +
+			"observerReadTimeout; neither is a bound on a whole transaction or on a backend blocked writing to a stalled client, so a " +
+			"closed own connection's open read stays incomplete until a read on a replacement connection finds that backend gone"},
 	},
 }
 
@@ -154,9 +159,17 @@ var transactionWatchCases = []string{
 	"TestABatchThatCommitsAndGoesOnLogsEachTransactionApart",
 	"TestATransactionWhoseConnectionClosesLogsItsEndClosed",
 	"TestATransactionWhoseStatementsShareOneMessageLogsEachTransactionApart",
-	"TestAnUnreadResponseThatEndsUnseenNearTheThresholdIsIncompleteCoverage",
+	"TestAnUnreadResponseThatEndsBeforeTheLookBefore5sLogsNothing",
+	"TestAnUnreadResponseThatEndsWhileTheObserverIsHeldIsIncompleteCoverage",
+	"TestTheObserverLooksBeforeAndAfterTheThreshold",
+	"TestALateLookUsesItsEvidenceTimesNotItsDeadline",
+	"TestAnEndBetweenTheThresholdLooksRemainsUnresolved",
+	"TestTheObserverBatchesDueCandidatesWithinItsReadRate",
 	"TestAFailedObservationIsACoverageRecordAndNeverAPass",
 	"TestTheObserversOwnReadsAreBoundedTracedAndNeverObserveThemselves",
+	"TestARetiredOwnReadFinishesOnlyWhenItsBackendIdentityIsGone",
+	"TestAnOwnReadErrorDoesNotProveItsBackendEnded",
+	"TestAFatalObserverConnectionRecoversWithoutPoisoningLaterCoverage",
 	"TestTheObserverReadsItsOwnLoginsBackendsWithoutAStatisticsGrant",
 	"TestTheServerStoreWritesItsLifecycleAndShortWorkPasses",
 }

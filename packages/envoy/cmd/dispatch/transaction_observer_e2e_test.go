@@ -161,6 +161,9 @@ type txobsRun struct {
 	sent, answered time.Time
 	answer         txobsAnswer
 	err            error
+	// terminated is whether the test itself ends the fixture's backend while the fixture holds its
+	// transaction, so the fixture's commit fails on the server's termination.
+	terminated bool
 }
 
 func txobsAsk(way txobsWay, hold time.Duration, fail bool, keep time.Duration) txobsRun {
@@ -422,6 +425,10 @@ func txobsFixtureFaults(run txobsRun) []string {
 			// The identity is read in a statement of its own before the build, which then fails.
 			wantError = "the concurrent index build fixture fails, as it was asked to"
 		}
+	}
+	if run.terminated {
+		// The commit after the hold meets the termination the test sent the backend.
+		wantError = "57P01"
 	}
 	if wantError == "" && run.answer.Error != "" {
 		faults = append(faults, fmt.Sprintf("%s: unexpected fixture error: %s", run.way.name, run.answer.Error))
@@ -888,6 +895,112 @@ func txobsFailed(run txobsRun, lines []longtx.Line, hold time.Duration) []string
 	return nil
 }
 
+// txobsEndedOwn holds lines to the observer's own transaction whose backend the test ended: its
+// own-read record, then, once a replacement connection read that backend gone after the
+// fixture's failed commit, an unresolved record from 0 to about hold, both on the observer's
+// connection.
+func txobsEndedOwn(run txobsRun, lines []longtx.Line, hold time.Duration) []string {
+	if len(lines) != 2 || lines[0].Kind != longtx.CoverageLine || lines[0].Reason != longtx.ReasonOwnRead ||
+		lines[1].Kind != longtx.CoverageLine || lines[1].Reason != longtx.ReasonUnresolved || lines[1].LengthMinMs != 0 ||
+		lines[1].LengthMs < hold.Milliseconds() || lines[1].LengthMs >= hold.Milliseconds()+2000 {
+		return []string{fmt.Sprintf("%s: want its own-read record, then an unresolved record of 0 to about %d ms, got %+v", run.way.name, hold.Milliseconds(), lines)}
+	}
+	var faults []string
+	for _, line := range lines {
+		if line.Application != run.way.application {
+			faults = append(faults, fmt.Sprintf("%s: application %q, want %q", run.way.name, line.Application, run.way.application))
+		}
+	}
+	return faults
+}
+
+// txobsRecovered holds the span after the observer's ended backend was read gone to a pass with no
+// record of the transaction log, each acknowledgement that covers the span alone counting nothing
+// incomplete: the ended backend's candidate counts no more.
+func txobsRecovered(verdict longtx.Verdict) []string {
+	faults := txobsShortWindow(verdict)
+	if verdict.Acknowledgements < 2 {
+		faults = append(faults, fmt.Sprintf("%d acknowledgements, want at least 2", verdict.Acknowledgements))
+	}
+	for _, line := range verdict.Records {
+		if line.Kind == longtx.CoveredLine && !line.From.Before(verdict.From) && line.Incomplete != 0 {
+			faults = append(faults, fmt.Sprintf("an acknowledgement after the recovery %+v, want nothing incomplete", line))
+		}
+	}
+	return faults
+}
+
+// txobsIncompleteAt is text with its acknowledgement written at at made to count one candidate
+// incomplete.
+func txobsIncompleteAt(t *testing.T, text string, at time.Time) string {
+	t.Helper()
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if !strings.Contains(line, `msg="`+longtx.CoveredMessage+`"`) {
+			continue
+		}
+		written, _, _ := strings.Cut(strings.TrimPrefix(line, "time="), " ")
+		if stamped, err := time.Parse(time.RFC3339Nano, written); err == nil && stamped.Equal(at) {
+			lines[i] = strings.Replace(line, " "+longtx.IncompleteKey+"=0", " "+longtx.IncompleteKey+"=1", 1)
+			return strings.Join(lines, "\n")
+		}
+	}
+	t.Fatalf("no acknowledgement written at %s", at.Format(time.RFC3339Nano))
+	return ""
+}
+
+// awaitObserverRead waits until the process's observer connection starts a statement after after,
+// as pg_stat_activity's query_start reads it on the database's clock.
+func (rig *txobsRig) awaitObserverRead(t *testing.T, after time.Time) {
+	t.Helper()
+	testwait.Until(t, "a read of the observer after "+after.Format(time.RFC3339Nano), func() (string, bool) {
+		var read bool
+		if err := rig.db.QueryRow(context.Background(),
+			`select exists (select from pg_stat_activity where usename = $1 and application_name = $2 and query_start > $3)`,
+			rig.role, txobsOwnRead.application, after).Scan(&read); err != nil {
+			t.Fatalf("read the observer's backend: %v", err)
+		}
+		return "none yet", read
+	})
+}
+
+// awaitOwnRead waits for an own-read record of the observer-own-read fixture written after after,
+// and answers the pid of the backend it names.
+func (rig *txobsRig) awaitOwnRead(t *testing.T, after time.Time) int {
+	t.Helper()
+	return testwait.Until(t, "the own-read record of the observer's held transaction", func() (int, bool) {
+		for _, line := range rig.lines(t) {
+			if line.Kind == longtx.CoverageLine && line.Reason == longtx.ReasonOwnRead && line.Time.After(after) &&
+				strings.HasPrefix(line.Path, txobsOwnRead.pathPrefix()) {
+				return line.PID, true
+			}
+		}
+		return 0, false
+	})
+}
+
+// txobsBackend is a backend as pg_stat_activity names it: its pid and its start.
+type txobsBackend struct {
+	pid   int
+	start time.Time
+}
+
+// observerBackends is each backend of the process's observer connections.
+func (rig *txobsRig) observerBackends(t *testing.T) []txobsBackend {
+	t.Helper()
+	rows, err := rig.db.Query(context.Background(), `select pid, backend_start from pg_stat_activity where usename = $1 and application_name = $2`,
+		rig.role, txobsOwnRead.application)
+	if err != nil {
+		t.Fatalf("read the observer's backends: %v", err)
+	}
+	var backends []txobsBackend
+	var backend txobsBackend
+	if _, err := pgx.ForEachRow(rows, []any{&backend.pid, &backend.start}, func() error { backends = append(backends, backend); return nil }); err != nil {
+		t.Fatalf("read the observer's backends: %v", err)
+	}
+	return backends
+}
+
 // txobsShortWindow holds a window of known short transactions to the reader's pass: complete
 // coverage, no record of the transaction log at all.
 func txobsShortWindow(verdict longtx.Verdict) []string {
@@ -1128,14 +1241,44 @@ func TestTransactionObserverLive(t *testing.T) {
 	})
 	contract.to = time.Now().Add(txobsSettle)
 	time.Sleep(2 * txobsSettle)
-	straddle := rig.runCase(t, "unread response ending near 5 s", []txobsRun{txobsAsk(txobsUnread, 4800*time.Millisecond, false, 6500*time.Millisecond)}, nil)
+	shortUnread := rig.runCase(t, "unread response ending at 4.8 s", []txobsRun{txobsAsk(txobsUnread, 4800*time.Millisecond, false, 6500*time.Millisecond)}, nil)
+	// The same unread response, with the observer's one connection held by the observer-held
+	// fixture from just after the observer's first read of it until past its look before 5 s.
+	var heldRun txobsRun
+	heldBefore := rig.runCase(t, "unread response ending at 4.8 s, the observer held across its look before 5 s",
+		[]txobsRun{txobsAsk(txobsUnread, 4800*time.Millisecond, false, 6500*time.Millisecond)}, func(sent time.Time) {
+			rig.awaitObserverRead(t, sent.Add(4*time.Second))
+			heldRun = rig.call(txobsAsk(txobsHeldObserver, 100*time.Millisecond, false, 800*time.Millisecond))
+		})
+	if faults := txobsFixtureFaults(heldRun); len(faults) != 0 {
+		t.Fatalf("the observer-held fixture beside the unread response did not complete its controlled work:\n%s", strings.Join(faults, "\n"))
+	}
+	heldBefore.runs = append(heldBefore.runs, heldRun)
 	ownRead := rig.runCase(t, "observer's own read", []txobsRun{txobsAsk(txobsOwnRead, 9*time.Second, false, 0)}, nil)
 	late := rig.runCase(t, "late observation", []txobsRun{txobsAsk(txobsHeldObserver, 5300*time.Millisecond, false, 5800*time.Millisecond)}, nil)
 	failed := rig.runCase(t, "failed observation", []txobsRun{txobsAsk(txobsHeldObserver, 7*time.Second, false, 7500*time.Millisecond)}, nil)
+	// The observer's own backend ended by the server while the observer-own-read fixture holds a
+	// transaction open on it: the test waits for that transaction's own-read record and ends the
+	// backend the record names, and the fixture's commit then fails on the closed connection. A
+	// replacement connection reads the old backend gone, and the acknowledgements after the window
+	// are the recovery's span.
+	ended := txobsAsk(txobsOwnRead, 7*time.Second, false, 0)
+	ended.terminated = true
+	var endedPID int
+	endedOwn := rig.runCase(t, "the observer's own backend ended", []txobsRun{ended}, func(sent time.Time) {
+		endedPID = rig.awaitOwnRead(t, sent)
+		var signalled bool
+		if err := rig.db.QueryRow(ctx, `select pg_terminate_backend($1)`, endedPID).Scan(&signalled); err != nil || !signalled {
+			t.Fatalf("end the observer's backend %d: %t, %v", endedPID, signalled, err)
+		}
+	})
+	recovery := rig.awaitCovered(t, endedOwn.to, 3)
+	recoveryFrom, recoveryTo := recovery[0].Time, recovery[2].Time
+	observers := rig.observerBackends(t)
 
-	// The last window's records are covered once a covered record follows it; then the process is
-	// killed, as a node lost or an out-of-memory kill ends it, with no stop record.
-	rig.awaitCovered(t, failed.to, 1)
+	// The last window's records are covered once covered records follow it, as the recovery's are;
+	// then the process is killed, as a node lost or an out-of-memory kill ends it, with no stop
+	// record.
 	if err := rig.process.Cmd.Process.Kill(); err != nil {
 		t.Fatalf("kill the process: %v", err)
 	}
@@ -1277,14 +1420,23 @@ func TestTransactionObserverLive(t *testing.T) {
 		}
 	})
 
-	t.Run("an end that straddles 5 s is incomplete coverage, never long and never a pass", func(t *testing.T) {
-		verdict := rig.judge(t, "straddle", final, straddle.from, straddle.to)
-		run := straddle.runs[0]
-		txobsReport(t, txobsStray(verdict.Records, straddle.runs))
+	t.Run("an unread response ending at 4.8 s is found gone by the look before 5 s and logs nothing", func(t *testing.T) {
+		verdict := rig.judge(t, "unread 4.8 s", final, shortUnread.from, shortUnread.to)
+		run := shortUnread.runs[0]
+		txobsReport(t, txobsShortWindow(verdict))
+		txobsReport(t, txobsNone(run, txobsLinesOf(verdict.Records, run)))
+	})
+
+	t.Run("with the observer held across its look before 5 s, the same end is incomplete coverage, never long and never a pass", func(t *testing.T) {
+		verdict := rig.judge(t, "held before 5 s", final, heldBefore.from, heldBefore.to)
+		run := heldBefore.run(txobsUnread.name)
+		txobsReport(t, txobsStray(verdict.Records, heldBefore.runs))
 		txobsReport(t, txobsStraddles(run, txobsLinesOf(verdict.Records, run), run.tx(0)))
+		txobsReport(t, txobsNone(heldRun, txobsLinesOf(verdict.Records, heldRun)))
 		if verdict.Pass || len(verdict.Transactions) > 0 || len(verdict.Coverage) != 1 {
-			t.Errorf("the straddling window: pass %t, %+v, %+v; want no pass, no long transaction and its one coverage record", verdict.Pass, verdict.Transactions, verdict.Coverage)
+			t.Errorf("the window with the observer held: pass %t, %+v, %+v; want no pass, no long transaction and its one coverage record", verdict.Pass, verdict.Transactions, verdict.Coverage)
 		}
+		txobsControl(t, "the short check of the window with the observer held", txobsShortWindow(verdict))
 	})
 
 	t.Run("the observer's reads are bounded at the server and it never reads its own backend", func(t *testing.T) {
@@ -1325,6 +1477,25 @@ func TestTransactionObserverLive(t *testing.T) {
 		if lateVerdict.Pass || failedVerdict.Pass || len(lateVerdict.Transactions) > 0 || len(failedVerdict.Transactions) > 0 {
 			t.Errorf("late: pass %t, %+v; failed: pass %t, %+v; want neither to pass or to hold a long transaction",
 				lateVerdict.Pass, lateVerdict.Transactions, failedVerdict.Pass, failedVerdict.Transactions)
+		}
+	})
+
+	t.Run("the observer's own backend ended by the server is coverage until a replacement reads it gone, and the span after passes", func(t *testing.T) {
+		run := endedOwn.runs[0]
+		if run.answer.ProbeCode != "57014" || len(run.answer.Transactions) != 1 || run.pid() != endedPID {
+			t.Fatalf("the ended fixture: probe %q, identities %+v; want the probe ended by the server and its one transaction on the backend %d the test ended",
+				run.answer.ProbeCode, run.answer.Transactions, endedPID)
+		}
+		outage := rig.judge(t, "own backend ended", final, endedOwn.from, endedOwn.to)
+		txobsReport(t, txobsStray(outage.Records, endedOwn.runs))
+		txobsReport(t, txobsEndedOwn(run, txobsLinesOf(outage.Records, run), 7*time.Second))
+		if outage.Pass || len(outage.Transactions) > 0 {
+			t.Errorf("the window of the ended backend: pass %t, %+v; want no pass and no long transaction", outage.Pass, outage.Transactions)
+		}
+		txobsReport(t, txobsRecovered(rig.judge(t, "after the own backend ended", final, recoveryFrom, recoveryTo)))
+		identity := run.answer.Transactions[0]
+		if len(observers) != 1 || observers[0].pid == identity.PID && observers[0].start.Equal(identity.BackendStart) {
+			t.Errorf("the observer's backends after the recovery: %+v; want one, another than the ended backend %d started %s", observers, identity.PID, identity.BackendStart)
 		}
 	})
 
@@ -1404,7 +1575,8 @@ func TestTransactionObserverLive(t *testing.T) {
 		}{
 			{"failed", failed, func(run txobsRun, lines []longtx.Line) []string { return txobsFailed(run, lines, 7*time.Second) }},
 			{"late", late, func(run txobsRun, lines []longtx.Line) []string { return txobsLate(run, lines, 5300*time.Millisecond) }},
-			{"straddle", straddle, func(run txobsRun, lines []longtx.Line) []string { return txobsStraddles(run, lines, run.tx(0)) }},
+			{"held before 5 s", heldBefore, func(run txobsRun, lines []longtx.Line) []string { return txobsStraddles(run, lines, run.tx(0)) }},
+			{"own backend ended", endedOwn, func(run txobsRun, lines []longtx.Line) []string { return txobsEndedOwn(run, lines, 7*time.Second) }},
 		} {
 			verdict := rig.read(t, "control dropped "+row.name, dropped, row.window.from, row.window.to, true, txobsSource)
 			missing := false
@@ -1417,6 +1589,11 @@ func TestTransactionObserverLive(t *testing.T) {
 			run := row.window.runs[0]
 			txobsControl(t, "dropped "+row.name, row.check(run, txobsLinesOf(verdict.Records, run)))
 		}
+	})
+
+	t.Run("control: a later acknowledgement counting the ended backend incomplete fails the recovery", func(t *testing.T) {
+		log := rig.writeLocal(t, "control-recovery-incomplete", txobsIncompleteAt(t, final.text, recovery[1].Time))
+		txobsControl(t, "recovery incomplete", txobsRecovered(rig.read(t, "control recovery incomplete", log, recoveryFrom, recoveryTo, true, txobsSource)))
 	})
 
 	t.Run("control: merging the two transactions' identities fails their cases", func(t *testing.T) {
@@ -1506,10 +1683,12 @@ func TestTransactionObserverLive(t *testing.T) {
 			txobsOneMessage.name: {"coverage", "long"},
 			txobsGoesOn.name:     {"long", "long"},
 		}},
-		{straddle, "coverage", nil},
+		{shortUnread, "short", nil},
+		{heldBefore, "coverage", map[string][]string{txobsHeldObserver.name: {"short"}}},
 		{ownRead, "coverage", nil},
 		{late, "coverage", nil},
 		{failed, "coverage", nil},
+		{endedOwn, "coverage", nil},
 	}, final)
 }
 

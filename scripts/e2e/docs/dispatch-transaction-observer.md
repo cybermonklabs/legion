@@ -82,11 +82,15 @@ The windows run one after another, each judged with the actual reader as the pro
 
 - an unread response whose transaction ends at 4.8 s, left unread 6.5 s
 
+- the same unread response, with the observer's connection held 0.8 s by an observer-held fixture of a 0.1 s transaction, sent once the observer's backend has started a statement more than 4 s after the window's send (its `query_start`), which is the observer's first read of the response's transaction
+
 - a 1.5 s probe and a 9 s idle transaction on the transaction observer's own connection
 
 - a 5.3 s transaction beside the observer's connection held 5.8 s, then a 7 s transaction beside it held 7.5 s
 
-After an acknowledgement follows the last window, the test kills the process with SIGKILL.
+- a 1.5 s probe and a 7 s idle transaction on the observer's own connection, whose backend the test ends (`pg_terminate_backend`) once that transaction's `own read` record is written, so the fixture's commit fails on the closed connection; then three acknowledgements after the window, and the observer's backends as `pg_stat_activity` lists them
+
+After those acknowledgements, the test kills the process with SIGKILL.
 
 ## The cases
 
@@ -140,9 +144,14 @@ Each item below names a subtest, then what it requires.
   the batch's first transaction ends `unknown`, `seen=observed`, and its second `commit`, `seen=ready`, each under its own identity;
   each closed connection's transaction ends `closed=true end=rollback` at 5.3 to 6.3 s
 
-- `an end that straddles 5 s is incomplete coverage, never long and never a pass`
+- `an unread response ending at 4.8 s is found gone by the look before 5 s and logs nothing`
 
-  the response unread past its transaction's end at 4.8 s is one unresolved coverage record, its length's bounds on both sides of 5 s, naming the transaction the fixture read, with no long transaction, and the window does not pass
+  the response unread past its transaction's end at 4.8 s writes no record and the window passes: the observer's look due 4.95 s after the candidate opened finds the transaction gone while the client's bound on its length is still within 5 s
+
+- `with the observer held across its look before 5 s, the same end is incomplete coverage, never long and never a pass`
+
+  with that look held past 5 s, the same response is one unresolved coverage record, its length's bounds on both sides of 5 s, naming the transaction the fixture read, with no long transaction, and the window does not pass;
+  the observer-held fixture's 0.1 s transaction writes nothing, and the check that passes the 4.8 s window read on time fails on this one
 
 - `the observer's reads are bounded at the server and it never reads its own backend`
 
@@ -156,6 +165,12 @@ Each item below names a subtest, then what it requires.
   the one it cannot read is a `failed` record with its error, then an unresolved record of about 7 s;
   neither window passes or holds a long transaction
 
+- `the observer's own backend ended by the server is coverage until a replacement reads it gone, and the span after passes`
+
+  the fixture's probe was ended by the server (SQLSTATE 57014), it read one transaction on the backend the test ended, and its commit failed with the termination (57P01), the one error the fixture-completion guard requires of this run;
+  the window holds that transaction's `own read` record and then, once the replacement connection read the old backend gone, an unresolved record from 0 to 7 to 9 s, both on the observer's connection, and does not pass;
+  the span of the three acknowledgements after the window passes, each counting nothing incomplete, and the process then holds one observer connection, another backend than the ended one
+
 - `a killed process is an interrupted gap`
 
   the span of the kill reads an `interrupted` gap of the process, and the log holds no stop record
@@ -166,7 +181,7 @@ Each item below names a subtest, then what it requires.
   The export's first four entries were captured with the `gcloud logging read` command `internal/dispatch/longtx/testdata/README.md` names
 
 `classifications.json` records a separate entry for each transaction identity, from the actual reader verdict, beside the class that window's check expects.
-The two transactions of one message remain separate `coverage` and `long` entries; the actually short 4.8 s edge keeps its `coverage` class and fixture hold.
+The two transactions of one message remain separate `coverage` and `long` entries; the 4.8 s unread response is `short` read on time and `coverage` with the observer held, the observer-held fixture beside it is `short`, and the transaction on the ended own backend is `coverage`.
 The migration runner and the concurrent index build are `exempt`, never `short`.
 Short implicit fixtures that return no identity are explicitly unnamed, rather than assigned a fabricated id.
 Every entry keeps its identity source, fixture hold, reader transaction and records, and a class different from the expected one fails the test.
@@ -192,8 +207,12 @@ The reader's controls change the captured log, not the code.
 
 - `control: a dropped failure, late or straddling record still fails the reader`
 
-  with every coverage record removed, the failed, late and straddling windows still fail, each with a `missing failure record` gap, since the acknowledgement after each counts the failure its record held;
-  each window's own check of its records (the failed read's record and the unresolved one, the late record, the straddling record) fails too
+  with every coverage record removed, the failed, late, held-before-5-s and ended-own-backend windows still fail, each with a `missing failure record` gap, since the acknowledgement after each counts the failure its record held;
+  each window's own check of its records (the failed read's record and the unresolved one, the late record, the straddling record, the own-read record and the unresolved one) fails too
+
+- `control: a later acknowledgement counting the ended backend incomplete fails the recovery`
+
+  the whole log with the second acknowledgement after the ended own backend's window changed to `incomplete=1` fails the recovery's check
 
 - `control: merging the two transactions' identities fails their cases`
 

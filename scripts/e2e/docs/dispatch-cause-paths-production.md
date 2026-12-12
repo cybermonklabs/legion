@@ -49,13 +49,15 @@ A request that waits there has already opened its transaction, after the locks i
 
 - the moved lock wait is a title change, `PATCH /api/v1/issues/{key}`, whose transaction opens in `writeIssue` once it holds the issue's owner before `BEGIN` (the owner lock's wait, which R1 does not find), held on `issues`.
 
-The threshold-straddling case is also a real edit, on the R1 version-insert path.
+The two edits that end near 5 s are real edits too, on the R1 version-insert path.
 Both processes reach PostgreSQL through a TCP relay.
-Once the edit waits on the held table, the relay is armed on that backend's connection, identified by `pg_stat_activity.client_port`, to delay only its next `ReadyForQuery` with status `I` until 6.5 s after its `xact_start`.
-The table lock is released at 4.75 s, so the edit commits on PostgreSQL between the observer's first read at 4.5 s and its next at 5 s.
+Once such an edit waits on the held table, the relay is armed on that backend's connection, identified by `pg_stat_activity.client_port`, to delay only its next `ReadyForQuery` with status `I` until 6.5 s after its `xact_start`.
+The table lock is released at 4.75 s, so the edit commits on PostgreSQL between the observer's first read at 4.5 s and its look before 5 s at 4.95 s.
 The process cannot yet read the commit's `ReadyForQuery`.
-The observer's own connection is not delayed: its two on-time reads bracket the end across 5 s.
-The case requires an unresolved record of that transaction identity, classified as R1 `version-insert`, its lower length below 5 s and its upper length above 5 s, and no confirmed long transaction.
+For the first edit the observer's own connection is not delayed: its look before 5 s finds the transaction gone while the client's bound on its length is still within 5 s, which proves it short.
+The case requires the window to pass with no long transaction, no coverage failure and no gap.
+For the second edit the relay also holds back what PostgreSQL sends the observer's connection, identified the same way, from 4.65 s after the edit's `xact_start`, after the first read has answered, until 5.4 s, so the look before 5 s answers past 5 s and finds the transaction gone.
+That case requires an unresolved record of that transaction identity, classified as R1 `version-insert`, its lower length below 5 s and its upper length above 5 s, and no confirmed long transaction; the first case's check must fail on its window.
 
 Every other case is a call of the test hook `POST /api/v1/transactions/_test/fixture`, as `dispatch-transaction-observer.sh` makes them ([its document](dispatch-transaction-observer.md#how-it-drives-the-process)), and each fixture must complete its controlled work (`txobsFixtureFaults`).
 
@@ -105,9 +107,13 @@ Each item below names a subtest, then what it requires.
 
   a 7 s transaction beside the observer's connection held 7.5 s reads as no pass, with a failed coverage record
 
-- `an end interval straddling 5 s with otherwise on-time reads stays incomplete`
+- `an end before the look before 5 s, its answer held back past 5 s, is proven short`
 
-  the real edit whose commit's `ReadyForQuery` the relay holds back reads as incomplete: one unresolved coverage record naming its transaction and R1 path, length bounds on both sides of 5 s, and no long transaction
+  the real edit that commits at 4.75 s, whose `ReadyForQuery` the relay holds back to 6.5 s, reads as a pass with no long transaction, no coverage failure and no gap
+
+- `an end interval straddling 5 s, the observer held across its look before 5 s, stays incomplete`
+
+  the same edit with the observer's answers held back from 4.65 s to 5.4 s reads as incomplete: one unresolved coverage record naming its transaction and R1 path, length bounds on both sides of 5 s, and no long transaction; the check of the first edit's window fails on it
 
 - `an export missing one serving process is nonpassing`
 
