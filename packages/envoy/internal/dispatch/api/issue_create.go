@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -54,10 +55,12 @@ type createIssueInput struct {
 	// Dispatch finds no project from a repository. Title is not required of a caller: an import
 	// takes the external ref as its title when the body names none, and only a create that names
 	// neither a title nor an external ref is refused ("title is required").
-	Project   string   `json:"project" required:"true"`
-	Title     string   `json:"title"`
-	Parent    *string  `json:"parent"`
-	BlockedBy []string `json:"blocked_by"`
+	Project   string          `json:"project" required:"true"`
+	Title     string          `json:"title"`
+	Parent    *string         `json:"parent"`
+	Needs     json.RawMessage `json:"needs"`
+	BlockedBy json.RawMessage `json:"blocked_by"`
+	waits     issueWaitsInput
 	// Advances is the priorities the new issue advances, a list of priority ids. A create
 	// carries the whole list and no revision, and is never refused for it: the issue holds no
 	// relation yet, so there is no read to be answering (refuseAdvancesRevision).
@@ -97,12 +100,17 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	if err := refuseIssueCreateWithoutScope(s.deps.IssueCreateScope, caller); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	actor := caller.actor
-	blockers, err := normalizeIssueBlockers(input.BlockedBy)
+	waits, err := resolveIssueWaits(input.waits)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	blockers := waits.targets
 	advances, err := normalizeIssueAdvances(input.Advances)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -122,7 +130,10 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		}
 	}
 	input.Project = strings.TrimSpace(input.Project)
-	input.Title = strings.TrimSpace(input.Title)
+	// The title is stored with line feeds alone (pmdoc.LineFeeds), as every text a write stores
+	// is, read so before it is trimmed, so the duplicate check and the near-copy row read the title
+	// the issue stores.
+	input.Title = strings.TrimSpace(pmdoc.LineFeeds(input.Title))
 	parentKey := ""
 	if input.Parent != nil {
 		parentKey = strings.TrimSpace(*input.Parent)
@@ -178,7 +189,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// not name, gets here the 400 of a parent or a target that does not exist. The lock step and
 	// the reads under the locks ask again, the final check.
 	if callerProject != "" && (parentKey != "" || len(blockers) > 0) {
-		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, blockers, parentKey); err != nil {
+		if _, err := foreignDependencyTargets(r.Context(), s.deps.Store.Pool, input.Project, callerProject, waits, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -231,6 +242,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		capExceeded(w, r, "title", length, contracts.IssueTitleMax)
 		return
 	}
+	warnOfALoneCR(r, "labels", input.Labels...)
 	labels, err := normalizeIssueLabels(input.Labels)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -366,7 +378,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// takes none. The blockers and the parent may each be an issue of another project, whose
 	// dependency lock the write takes too.
 	if len(blockers) > 0 || parentKey != "" {
-		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, blockers, parentKey); err != nil {
+		if err := lockIssueDependencyWrite(r.Context(), tx, input.Project, callerProject, waits, parentKey); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -597,7 +609,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := writeBlockedBy(r.Context(), tx, key, input.Project, callerProject, blockers); err != nil {
+	if err := writeBlockedBy(r.Context(), tx, key, input.Project, callerProject, waits); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

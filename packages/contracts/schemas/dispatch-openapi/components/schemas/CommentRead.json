@@ -3,6 +3,9 @@
     "comment": {
       "$ref": "#/components/schemas/CommentWithTrees"
     },
+    "replaced_session": {
+      "type": "string"
+    },
     "replies": {
       "items": {
         "$ref": "#/components/schemas/CommentWithTrees"

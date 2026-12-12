@@ -678,11 +678,11 @@ func leftAtTop(gitDir, name string) (string, error) {
 // it was last written, rounded to the second as the rest of this tree prints a duration, and why
 // no process can be holding it, which is the caller's to say. A read or a removal that fails is
 // an error naming the file, and it fails the work that asked for the removal: the issue pod's
-// provisioning, the cache's fetch or the review clone's provisioning.
+// provisioning or the cache's fetch.
 //
 // Both of its callers remove stale locks under repositories of their own: removeLocksUnder under
-// the repository cache's (RemoveStaleCacheLocks) and a review clone's (refreshReviewClone), and
-// RemoveStaleGitLocks under the issue clone's (the list GitLocksOf answers).
+// the repository cache's (RemoveStaleCacheLocks), and RemoveStaleGitLocks under the issue clone's
+// (the list GitLocksOf answers).
 // It is written once: a second copy would take a change to one of the three texts here — the line
 // an operator greps for and the two failures — and leave the other copy as it was.
 func removeStaleLock(path string, now time.Time, log func(string), why string) error {

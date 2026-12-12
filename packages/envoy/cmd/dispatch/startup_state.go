@@ -52,19 +52,24 @@ type startupState struct {
 	cancel context.CancelFunc
 
 	natsClient     *bus.Client
+	presence       *streamPresence
 	agentStream    agentstream.Source
 	agentPublisher api.AgentPublisher
 
-	database       *store.Store
-	renamePairs    []store.RepoRename
-	renamesErr     error
-	renames        refs.Renames
-	mergeWindow    []string
-	approvalCheck  mergewindow.ApprovalCheck
-	attributor     *delivery.Attributor
-	webDistDir     string
-	dashboardBuild dashboard.Published
-	fileStore      files.Store
+	database           *store.Store
+	renamePairs        []store.RepoRename
+	renamesErr         error
+	renames            refs.Renames
+	mergeWindow        []string
+	approvalCheck      mergewindow.ApprovalCheck
+	mergeableReadSince time.Time
+	attributor         *delivery.Attributor
+	webDistDir         string
+	dashboardBuild     dashboard.Published
+	fileStore          files.Store
+	// searchIndexesInBackground is that openDatabase left the search indexes to the background
+	// task, which startStoreLoops starts (buildSearchIndexesAtBoot).
+	searchIndexesInBackground bool
 
 	signIn          *oidc.CodeFlow
 	people          *store.PgPeopleStore

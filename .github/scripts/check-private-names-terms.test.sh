@@ -289,17 +289,20 @@ check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
 echo "case: the packed plugin's dist/ and legion/, scanned as the private-names-packed-plugin action scans them"
 # The action lays the tarball's two directories out at packages/claude-envoy below a directory of
 # its own, which is no git repository, and runs the checkout's script from that directory with
-# PRIVATE_NAME_SCAN_ROOT naming it, over the two paths: so the vendored NATS client's exception,
-# a path, holds for that client's bundle there as in the repository, and for no other file.
+# PRIVATE_NAME_SCAN_ROOT naming it, over packages/claude-envoy, which holds only those two (this
+# case names them): so the vendored NATS client's exception, a path, holds for that client's
+# bundle there as in the repository, and for no other file.
 plugin_tree="$work/term-plugin-tree"
 plugin_paths=(packages/claude-envoy/dist packages/claude-envoy/legion)
-# run_plugin_tree: this checkout's script, run from plugin_tree with PRIVATE_NAME_SCAN_ROOT naming
-# it, over plugin_paths, on a merge group with the planted terms.
-run_plugin_tree() {
+# run_tree <tree> <path>...: this checkout's script, run from <tree> with PRIVATE_NAME_SCAN_ROOT
+# naming it, over the <path>s, on a merge group with the planted terms.
+run_tree() {
+  local tree=$1
+  shift
   set +e
   out=$(
-    export GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS=$planted_terms PRIVATE_NAME_SCAN_ROOT=$plugin_tree
-    cd "$plugin_tree" && "$check_script" "${plugin_paths[@]}" 2>&1
+    export GITHUB_EVENT_NAME=merge_group PRIVATE_NAME_TERMS=$planted_terms PRIVATE_NAME_SCAN_ROOT=$tree
+    cd "$tree" && "$check_script" "$@" 2>&1
   )
   status=$?
   set -e
@@ -307,24 +310,61 @@ run_plugin_tree() {
 mkdir -p "$plugin_tree/$(dirname "$vendored_nats")" "$plugin_tree/packages/claude-envoy/legion/skills"
 printf 'export {};\n' > "$plugin_tree/$vendored_nats"
 printf 'Nothing private here.\n' > "$plugin_tree/packages/claude-envoy/legion/skills/notes.md"
-run_plugin_tree
+run_tree "$plugin_tree" "${plugin_paths[@]}"
 check "a clean packed plugin passes on a merge group" "$(is "$status" 0)"
 printf '        this.%s.push(sv);\n' "$internal" > "$plugin_tree/$vendored_nats"
-run_plugin_tree
+run_tree "$plugin_tree" "${plugin_paths[@]}"
 check "the vendored NATS client's property passes in that client's bundle" "$(is "$status" 0)"
 cp "$plugin_tree/$vendored_nats" "$plugin_tree/packages/claude-envoy/dist/other.js"
-run_plugin_tree
+run_tree "$plugin_tree" "${plugin_paths[@]}"
 check "the same line in another file of the tree fails" "$(is "$status" 1)"
 check "names that file and its line" \
   "$(contains "$out" 'packages/claude-envoy/dist/other\.js:1: names a private internal host')"
 check "and not the client's bundle" "$(is "$(contains "$out" "$vendored_nats")" false)"
 rm "$plugin_tree/packages/claude-envoy/dist/other.js"
 printf 'Ask the %s team.\n' "${planted^}" > "$plugin_tree/packages/claude-envoy/legion/skills/notes.md"
-run_plugin_tree
+run_tree "$plugin_tree" "${plugin_paths[@]}"
 check "a packed file naming a term fails" "$(is "$status" 1)"
 check "names the file and its line" \
   "$(contains "$out" 'packages/claude-envoy/legion/skills/notes.md:1: names a term')"
 check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+
+echo "case: the packed Codex plugin's whole package, scanned as the private-names-packed-plugin action scans it"
+# The action's Codex mode lays the tarball's whole package/ tree out at packages/claude-envoy below
+# a directory of its own, which is no git repository, and runs the checkout's script from that
+# directory with PRIVATE_NAME_SCAN_ROOT naming it, over packages/claude-envoy: so every path the
+# package ships is read, its dot directory included, and the vendored NATS client's exception holds
+# for that client's bundle there, the Claude plugin's same file, and for no other file.
+codex_tree="$work/term-codex-tree"
+codex_root="$codex_tree/packages/claude-envoy"
+codex_files=(.codex-plugin/plugin.json bin/dispatch dist/envoy-channel.js hooks/hooks.json
+  skills/dispatch/SKILL.md README.md package.json)
+for file in "${codex_files[@]}"; do
+  mkdir -p "$codex_root/$(dirname "$file")"
+  printf 'Nothing private here.\n' > "$codex_root/$file"
+done
+run_tree "$codex_tree" packages/claude-envoy
+check "a clean packed Codex plugin passes on a merge group" "$(is "$status" 0)"
+check "and reads each of its seven files" "$(contains "$out" '(7 files under packages/claude-envoy)$')"
+printf '        this.%s.push(sv);\n' "$internal" > "$codex_root/dist/envoy-channel.js"
+run_tree "$codex_tree" packages/claude-envoy
+check "the vendored NATS client's property passes in that client's bundle" "$(is "$status" 0)"
+cp "$codex_root/dist/envoy-channel.js" "$codex_root/dist/dispatch.js"
+run_tree "$codex_tree" packages/claude-envoy
+check "the same line in another file of the package fails" "$(is "$status" 1)"
+check "names that file and its line" \
+  "$(contains "$out" 'packages/claude-envoy/dist/dispatch\.js:1: names a private internal host')"
+check "and not the client's bundle" "$(is "$(contains "$out" "$vendored_nats")" false)"
+rm "$codex_root/dist/dispatch.js"
+for file in "${codex_files[@]}"; do
+  kept=$(< "$codex_root/$file")
+  printf 'Ask the %s team.\n' "${planted^}" > "$codex_root/$file"
+  run_tree "$codex_tree" packages/claude-envoy
+  check "a term in $file fails" "$(is "$status" 1)"
+  check "names $file and its line" "$(contains "$out" "packages/claude-envoy/$file:1: names a term")"
+  check "prints no spelling of the term" "$(is "$(names_planted "$out")" false)"
+  printf '%s\n' "$kept" > "$codex_root/$file"
+done
 
 echo "case: a release's rendered changelog entries, scanned as the private-names-release-notes action scans them"
 # The action downloads the entries a release's build job rendered (release-push.sh fold-notes) to
@@ -358,6 +398,8 @@ unset_warning='^::warning::check-private-names: PRIVATE_NAME_TERMS is unset or e
 run_check_as pull_request - "$root"
 check "pull_request, unset: exits 0" "$(is "$status" 0)"
 check "pull_request, unset: warns that only the rules the script spells ran" "$(contains "$out" "$unset_warning")"
+check "pull_request, unset: names no broker command, since a job maps the list from its Environment" \
+  "$(is "$(contains "$out" 'agent-secrets')" false)"
 run_check_as pull_request "" "$root"
 check "an empty list exits 0 and warns the same way" \
   "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
@@ -365,6 +407,8 @@ run_check_as pull_request "$(printf '\n \n\t')" "$root"
 check "a list of blank lines is an empty one" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
 run_check_as - - "$root"
 check "outside Actions, an unset list warns too" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
+check "outside Actions, the warning names the command that reads the list from a secrets broker" \
+  "$(contains "$out" 'run the check under it: agent-secrets PRIVATE_NAME_TERMS -- \.github/scripts/check-private-names\.sh \[path\.\.\.\]$')"
 printf '%s\n' "$key-7" > "$root/docs/notes.md"
 run_check_as pull_request - "$root"
 check "a hit of the rules the script spells still fails" "$(is "$status" 1)"
@@ -375,6 +419,7 @@ check "names the hit" "$(contains "$out" 'docs/notes.md:1: names the private dep
 root=$(fixture terms-unset-review)
 run_check_as pull_request_review - "$root"
 check "pull_request_review, unset: exits 0 and warns" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
+check "pull_request_review, unset: names no broker command" "$(is "$(contains "$out" 'agent-secrets')" false)"
 run_check_as pull_request_review "" "$root"
 check "pull_request_review, empty: exits 0 and warns" "$(is "$status:$(contains "$out" "$unset_warning")" 0:true)"
 printf 'line one\n%s\n' "$key-7" > "$root/docs/notes.md"
@@ -415,7 +460,9 @@ public_notice='^::notice::check-private-names: a public-only run (PRIVATE_NAME_P
 echo "case: a public-only run checks the rules this script spells on every event, with no list"
 # ci-job-lint.yaml's private-names job, docs-site.yaml's build job, the packed plugin's check in
 # ci-job-claude-envoy.yaml's claude-envoy job, and both pr-title jobs run a pull request's own
-# workflow files, on its events and on the merge queue's group, so they hold no secret and say so;
+# workflow files, on its events and on the merge queue's group, so they hold no private-name terms
+# and no release credential (the first three receive only the three cache secrets, the pr-title
+# jobs no secret) and say so;
 # private-names.yaml's job reads the list, with the base branch's scripts.
 root=$(fixture terms-public-only)
 for event in pull_request merge_group push workflow_dispatch; do

@@ -71,6 +71,10 @@ func authErrorClientName(data []byte) (string, error) {
 // published in the order of the refusals, so an event read before it with no such name is an
 // earlier refusal's: StartGranted's own wait for the server to refuse a client with no credential
 // (awaitAuth) makes one.
+//
+// The admin and granted-user connects retry their own timeouts (AwaitConnectSeed), since they
+// set up the row. The named refusal makes one ConnectSeed attempt, bounded by the test's wait,
+// so the event identifies that attempt.
 func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 	t.Parallel()
 	seed, public := User(t)
@@ -81,8 +85,9 @@ func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 	if strings.Contains(granted.URL(), "@") {
 		t.Fatalf("the server's URL %s names a user", granted.URL())
 	}
+
 	// The admin's credential is in its URL, so the connect presents no seed of its own.
-	admin, err := ConnectSeed(t, granted.AdminURL, "")
+	admin, err := AwaitConnectSeed(t, granted.AdminURL, "")
 	if err != nil {
 		t.Fatalf("connect as the admin: %v", err)
 	}
@@ -117,7 +122,7 @@ func TestAGrantedServerHoldsEachUserToItsGrant(t *testing.T) {
 	}
 
 	errs := make(chan error, 4)
-	user, err := ConnectSeed(t, granted.URL(), seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
+	user, err := AwaitConnectSeed(t, granted.URL(), seed, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) { errs <- err }))
 	if err != nil {
 		t.Fatalf("connect as the granted user: %v", err)
 	}

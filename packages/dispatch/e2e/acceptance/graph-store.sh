@@ -508,7 +508,9 @@ settles G5 "the store holds one delivered_to tuple of it" 1 \
      and kind = 'delivered_to' and to_kind = 'session' and to_id = '$loose_session' and asserted" \
   "A zero here is the bus before it is the store: the publisher writes this tuple only for a
      batch it delivered. Read the server's log for 'no NATS client' or 'jetstream not enabled',
-     and start the server with DISPATCH_E2E_NATS_URLS naming a nats-server run with -js"
+     and start the server with DISPATCH_E2E_NATS_URLS naming a bus that holds ENVOY_NOTIFICATIONS:
+     natsd -envoy-stream once it logs that it provisioned the stream, or a shared listener's bus
+     once that listener's /readyz answers 200"
 want_value G5 "the comment that reached nobody has no delivered_to tuple" 0 \
   "select count(*) from graph_tuples where from_kind = 'comment' and from_id = '$quiet_comment'
      and kind = 'delivered_to'"
