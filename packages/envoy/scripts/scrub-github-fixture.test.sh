@@ -571,6 +571,20 @@ scrub login-git
 judge "$([ "$(cat "$WORK/login-git.exit")" = 0 ] && cmp -s "$WORK/login-git.out" "$WORK/login-git.expected" && echo 0 || echo 1)" \
   "6: a login before .git in a clone URL is rewritten, and before .gitkeep is not" \
   "$(seen login-git); diff: $(diff "$WORK/login-git.expected" "$WORK/login-git.out" | tr '\n' '|')"
+printf '%s\n' '{"sender":{"login":"git","id":3},"t":"clone git@github.com:o/r.git or ssh://git@github.com/o/r, by git"}' >"$WORK/login-named-git.in"
+cat >"$WORK/login-named-git.expected" <<'EOF'
+{
+  "sender": {
+    "login": "scrubbed-login-1",
+    "id": 1000001
+  },
+  "t": "clone git@example.invalid:o/r.git or ssh://git@example.invalid/o/r, by scrubbed-login-1"
+}
+EOF
+scrub login-named-git
+judge "$([ "$(cat "$WORK/login-named-git.exit")" = 0 ] && cmp -s "$WORK/login-named-git.out" "$WORK/login-named-git.expected" && echo 0 || echo 1)" \
+  "6: a login named git leaves the git@ of a git address and of an ssh:// URL as it is, and maps everywhere else" \
+  "$(seen login-named-git); diff: $(diff "$WORK/login-named-git.expected" "$WORK/login-named-git.out" | tr '\n' '|')"
 
 echo "scrub-github-fixture.test.sh: 7, ids in strings and numbers that stay" >&2
 cat >"$WORK/string-ids.in" <<'EOF'
