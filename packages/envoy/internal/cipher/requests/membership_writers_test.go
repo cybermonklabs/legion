@@ -348,9 +348,11 @@ func (r *membershipRig) timeOf(t *testing.T, sql, id string) time.Time {
 func (r *membershipRig) oldCreate(t *testing.T, enr string, key *ecdsa.PrivateKey, deadline *time.Time, withRequest bool) (string, string) {
 	t.Helper()
 	ctx := t.Context()
-	expires := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+	var expires time.Time
 	if deadline != nil {
 		expires = *deadline
+	} else {
+		expires = r.present(t).Add(time.Hour).UTC()
 	}
 	body := record.Body{
 		Request:      signRequest(t, r.m, key, "asked of an older broker", "DEEL_API_KEY"),
@@ -842,8 +844,11 @@ func (r *membershipRig) present(t *testing.T) time.Time {
 	return now
 }
 
-// pastDeadlineAt is a deadline an hour gone, to the microsecond Postgres keeps.
-func pastDeadlineAt() time.Time { return time.Now().Add(-time.Hour).UTC().Truncate(time.Microsecond) }
+// pastDeadlineAt is a deadline an hour before the database's present.
+func (r *membershipRig) pastDeadlineAt(t *testing.T) time.Time {
+	t.Helper()
+	return r.present(t).Add(-time.Hour).UTC()
+}
 
 func membershipRecordInsert(t *testing.T, r *membershipRig) {
 	before := r.count(t, `select count(*) from pending_memberships`)
@@ -943,7 +948,7 @@ func membershipRecordInsert(t *testing.T, r *membershipRig) {
 func membershipRequestInsertStateDeadlineHold(t *testing.T, r *membershipRig) {
 	ctx := t.Context()
 	plain := r.ask(t, time.Time{})
-	overdue := r.ask(t, pastDeadlineAt())
+	overdue := r.ask(t, r.pastDeadlineAt(t))
 	held := r.askJudged(t)
 	r.requireEqual(t, "after Create inserted requests with a deadline, one already passed, and a judge's hold")
 	if _, err := r.m.ApplyDecision(ctx, *plain.RecordID, false, fixtureOperator); err != nil {
@@ -952,7 +957,7 @@ func membershipRequestInsertStateDeadlineHold(t *testing.T, r *membershipRig) {
 	r.requireEqual(t, "after a denial changed one request's state")
 	handOver(t, r.m, *held.RecordID)
 	r.requireEqual(t, "after the judge's hand-over cleared the hold")
-	if n, err := r.m.ExpirePending(ctx, time.Now()); err != nil || n != 1 {
+	if n, err := r.m.ExpirePending(ctx, r.present(t)); err != nil || n != 1 {
 		t.Fatalf("ExpirePending = %d, %v; want the overdue request %s alone", n, err, overdue.ID)
 	}
 	r.requireEqual(t, "after the sweep changed the overdue request's state")
@@ -982,16 +987,16 @@ func membershipDismissal(t *testing.T, r *membershipRig) {
 	}
 
 	// The dismissal commits, then the sweep's expiry writes.
-	first := r.ask(t, pastDeadlineAt())
+	first := r.ask(t, r.pastDeadlineAt(t))
 	r.dismiss(t, r.m, *first.RecordID)
-	if n, err := r.m.ExpirePending(ctx, time.Now()); err != nil || n != 1 {
+	if n, err := r.m.ExpirePending(ctx, r.present(t)); err != nil || n != 1 {
 		t.Fatalf("ExpirePending = %d, %v; want the dismissed overdue request", n, err)
 	}
 	r.requireEqual(t, "dismissal then expiry, READ COMMITTED")
 
 	// The same order at REPEATABLE READ: the expiry's snapshot predates the dismissal's commit,
 	// so its derivation would miss the dismissal. It is refused, and commits nothing.
-	second := r.ask(t, pastDeadlineAt())
+	second := r.ask(t, r.pastDeadlineAt(t))
 	stale, err := rr.Store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -1012,15 +1017,15 @@ func membershipDismissal(t *testing.T, r *membershipRig) {
 	r.requireEqual(t, "dismissal then a stale expiry, REPEATABLE READ")
 
 	// The expiry commits, then the dismissal writes.
-	third := r.ask(t, pastDeadlineAt())
-	if _, err := r.m.ExpirePending(ctx, time.Now()); err != nil {
+	third := r.ask(t, r.pastDeadlineAt(t))
+	if _, err := r.m.ExpirePending(ctx, r.present(t)); err != nil {
 		t.Fatalf("ExpirePending: %v", err)
 	}
 	r.dismiss(t, r.m, *third.RecordID)
 	r.requireEqual(t, "expiry then dismissal, READ COMMITTED")
 
 	// The same order at REPEATABLE READ: the dismissal's snapshot predates the expiry's commit.
-	fourth := r.ask(t, pastDeadlineAt())
+	fourth := r.ask(t, r.pastDeadlineAt(t))
 	held, err := r.st.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -1045,8 +1050,8 @@ func membershipDismissal(t *testing.T, r *membershipRig) {
 	r.requireEqual(t, "expiry then a stale dismissal, REPEATABLE READ")
 
 	// A machine login's dismissal after its sweep.
-	login, _ := r.login(t, time.Now().Add(-time.Minute))
-	if err := r.logins.ExpirePending(ctx, time.Now()); err != nil {
+	login, _ := r.login(t, r.present(t).Add(-time.Minute))
+	if err := r.logins.ExpirePending(ctx, r.present(t)); err != nil {
 		t.Fatal(err)
 	}
 	r.dismiss(t, r.m, login)
@@ -1056,7 +1061,7 @@ func membershipDismissal(t *testing.T, r *membershipRig) {
 func membershipOldWriter(t *testing.T, r *membershipRig) {
 	ctx := t.Context()
 	enr, key := newEnrollment(t, r.st, "session", "older-box-"+t.Name(), new(fixtureOperator), nil)
-	deadline := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+	deadline := r.present(t).Add(time.Hour).UTC()
 	recordID, requestID := r.oldCreate(t, enr, key, &deadline, true)
 	r.requireEqual(t, "after an older broker's create")
 	// An older broker's enrollment end cancelled the request and wrote no event.
@@ -1066,11 +1071,11 @@ func membershipOldWriter(t *testing.T, r *membershipRig) {
 	}
 	r.requireEqual(t, "after an older broker's cancel with no event")
 	// An older broker's machine login, written before dispatch_scopes, and its sweep's event.
-	insertMachineLogin(t, r.m, fixtureOperator, "older-host", "OLDR-0001", time.Now().Add(-time.Minute))
-	insertMachineLogin(t, r.m, fixtureOperator, "older-live-host", "OLDR-0002", time.Now().Add(time.Hour))
+	insertMachineLogin(t, r.m, fixtureOperator, "older-host", "OLDR-0001", r.present(t).Add(-time.Minute))
+	insertMachineLogin(t, r.m, fixtureOperator, "older-live-host", "OLDR-0002", r.present(t).Add(time.Hour))
 	insertLoginRecord(t, r.m, record.AnyoneApprover, "", record.AuthorizationDetail{
 		Type: record.KindLauncherCredential, Identifier: "older-service-host", Service: fixtureService,
-	}, "OLDR-0003", time.Now().Add(time.Hour))
+	}, "OLDR-0003", r.present(t).Add(time.Hour))
 	r.requireEqual(t, "after an older broker's machine logins")
 	r.exec(t, `insert into credential_request_events (record_id, event, actor) select id, 'expired', 'broker' from credential_requests
 		where kind='launcher_credential' and expires_at < now() on conflict do nothing`)
@@ -1224,8 +1229,8 @@ func membershipRollback(t *testing.T, r *membershipRig) {
 
 func membershipBackfillDismissExpireAdopt(t *testing.T, r *membershipRig) {
 	ctx := t.Context()
-	overdueLogin, _ := r.login(t, time.Now().Add(-time.Minute))
-	overdue := r.ask(t, pastDeadlineAt())
+	overdueLogin, _ := r.login(t, r.present(t).Add(-time.Minute))
+	overdue := r.ask(t, r.pastDeadlineAt(t))
 	session := "membership-adopted-" + uuid.NewString()
 	from, fromKey := r.sessionEnrollment(t, session)
 	moved, err := r.m.Create(ctx, from, signRequest(t, r.m, fromKey, "asked before the move", "DEEL_API_KEY"), "")
@@ -1284,8 +1289,9 @@ func membershipBackfillDismissExpireAdopt(t *testing.T, r *membershipRig) {
 		_, err := r.m.Dismiss(ctx, overdueLogin, fixtureOperator)
 		writes <- err
 	}()
+	sweepAt := r.present(t)
 	go func() {
-		_, err := r.m.ExpirePending(ctx, time.Now())
+		_, err := r.m.ExpirePending(ctx, sweepAt)
 		writes <- err
 	}()
 	go func() {
@@ -1352,8 +1358,8 @@ func membershipExactJudgeBoundary(t *testing.T, r *membershipRig) {
 }
 
 func membershipExactDeadlineBoundary(t *testing.T, r *membershipRig) {
-	req := r.ask(t, time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond))
-	login, _ := r.login(t, time.Now().Add(2*time.Hour).UTC().Truncate(time.Second))
+	req := r.ask(t, r.present(t).Add(time.Hour).UTC())
+	login, _ := r.login(t, r.present(t).Add(2*time.Hour).UTC().Truncate(time.Second))
 	d := r.timeOf(t, `select pending_expires_at from requests where id=$1`, req.ID)
 	e := r.timeOf(t, `select expires_at from credential_requests where id=$1`, login)
 	micro := time.Microsecond
@@ -1378,12 +1384,12 @@ func membershipSourceDelete(t *testing.T, r *membershipRig) {
 	ctx := t.Context()
 	req := r.ask(t, time.Time{})
 	login, _ := r.login(t, time.Time{})
-	overdue, _ := r.login(t, time.Now().Add(-time.Minute))
+	overdue, _ := r.login(t, r.present(t).Add(-time.Minute))
 	r.requireEqual(t, "before the deletions")
 	r.exec(t, `delete from request_secrets where request_id=$1`, req.ID)
 	r.exec(t, `delete from requests where id=$1`, req.ID)
 	r.requireEqual(t, "after a request row's deletion")
-	if err := r.logins.ExpirePending(ctx, time.Now()); err != nil {
+	if err := r.logins.ExpirePending(ctx, r.present(t)); err != nil {
 		t.Fatal(err)
 	}
 	r.requireEqual(t, "after the sweep's expired event")
@@ -1405,9 +1411,9 @@ func membershipSourceDelete(t *testing.T, r *membershipRig) {
 
 func membershipEventUpdateDelete(t *testing.T, r *membershipRig) {
 	ctx := t.Context()
-	a, _ := r.login(t, time.Now().Add(-time.Minute))
-	b, _ := r.login(t, time.Now().Add(time.Hour))
-	if err := r.logins.ExpirePending(ctx, time.Now()); err != nil {
+	a, _ := r.login(t, r.present(t).Add(-time.Minute))
+	b, _ := r.login(t, r.present(t).Add(time.Hour))
+	if err := r.logins.ExpirePending(ctx, r.present(t)); err != nil {
 		t.Fatal(err)
 	}
 	r.requireEqual(t, "after the sweep's expired event")
@@ -1422,9 +1428,9 @@ func membershipEventUpdateDelete(t *testing.T, r *membershipRig) {
 }
 
 func membershipDismissalUpdateDelete(t *testing.T, r *membershipRig) {
-	a, _ := r.login(t, time.Now().Add(-time.Minute))
-	b, _ := r.login(t, time.Now().Add(-time.Minute))
-	secret := r.ask(t, pastDeadlineAt())
+	a, _ := r.login(t, r.present(t).Add(-time.Minute))
+	b, _ := r.login(t, r.present(t).Add(-time.Minute))
+	secret := r.ask(t, r.pastDeadlineAt(t))
 	r.dismiss(t, r.m, a)
 	r.dismiss(t, r.m, *secret.RecordID)
 	r.requireEqual(t, "after two dismissals")
@@ -1446,19 +1452,19 @@ func membershipMigrationsAndMaintenanceSQL(t *testing.T, r *membershipRig) {
 	// among the final schema's expired and cancelled records. So each is replayed here, after the
 	// cutover, on records no one has dismissed yet, and must dismiss at least one of them; its
 	// create table and foreign key, which the migrate already applied, are not replayed.
-	expired := r.ask(t, pastDeadlineAt())
-	late := r.ask(t, pastDeadlineAt())
+	expired := r.ask(t, r.pastDeadlineAt(t))
+	late := r.ask(t, r.pastDeadlineAt(t))
 	if err := r.m.Cancel(ctx, late.ID, r.requestEnrollment(t, late.ID)); err != nil {
 		t.Fatalf("cancel after the deadline: %v", err)
 	}
-	if n, err := r.m.ExpirePending(ctx, time.Now()); err != nil || n != 1 {
+	if n, err := r.m.ExpirePending(ctx, r.present(t)); err != nil || n != 1 {
 		t.Fatalf("ExpirePending = %d, %v; want one", n, err)
 	}
-	login, _ := r.login(t, time.Now().Add(-time.Minute))
-	if err := r.logins.ExpirePending(ctx, time.Now()); err != nil {
+	login, _ := r.login(t, r.present(t).Add(-time.Minute))
+	if err := r.logins.ExpirePending(ctx, r.present(t)); err != nil {
 		t.Fatal(err)
 	}
-	r.ask(t, pastDeadlineAt()) // overdue and still pending: 0033 leaves it listed
+	r.ask(t, r.pastDeadlineAt(t)) // overdue and still pending: 0033 leaves it listed
 	ended := []string{*expired.RecordID, *late.RecordID, login}
 	if n := r.count(t, `select count(*) from credential_request_dismissals where record_id = any($1::text[])`, ended); n != 0 {
 		t.Fatalf("%d of the three records the sweep had ended are dismissed before migration 0033's backfill; want none", n)
@@ -1575,7 +1581,8 @@ func membershipMigrationTwentySixHistory(t *testing.T, r *membershipRig) {
 		t.Fatal(err)
 	}
 	credential, vm, session, request, granted, grant := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
-	deadline := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	h := &membershipRig{st: hist}
+	deadline := h.present(t).Add(time.Hour).UTC().Truncate(time.Second)
 	body := record.Body{
 		Request:      signRequest(t, r.m, key, "asked from a vm", "DEEL_API_KEY"),
 		Approver:     fixtureOperator,
@@ -1649,7 +1656,6 @@ func membershipMigrationTwentySixHistory(t *testing.T, r *membershipRig) {
 	require("0026 left every field the session enrollment had at 0025 as it was",
 		`select to_jsonb(e) @> $2::jsonb from enrollments e where id=$1`, session, control)
 
-	h := &membershipRig{st: hist}
 	h.requireActivated(t)
 	h.requireAnchorsCurrent(t, "migration 0026 history")
 	require("the cancelled request's record has its computed anchor, on no list, and no active entry",
@@ -1758,13 +1764,13 @@ func membershipApplyDecisionDeny(t *testing.T, r *membershipRig) {
 
 func membershipEndPendingRequestsIdempotentEvent(t *testing.T, r *membershipRig) {
 	ctx := t.Context()
-	overdue := r.ask(t, pastDeadlineAt())
-	if n, err := r.m.ExpirePending(ctx, time.Now()); err != nil || n != 1 {
+	overdue := r.ask(t, r.pastDeadlineAt(t))
+	if n, err := r.m.ExpirePending(ctx, r.present(t)); err != nil || n != 1 {
 		t.Fatalf("ExpirePending = %d, %v; want one", n, err)
 	}
 	r.requireEqual(t, "after the sweep's expiry")
 	revision := r.revision(t, *overdue.RecordID)
-	if n, err := r.m.ExpirePending(ctx, time.Now()); err != nil || n != 0 {
+	if n, err := r.m.ExpirePending(ctx, r.present(t)); err != nil || n != 0 {
 		t.Fatalf("a second ExpirePending = %d, %v; want none", n, err)
 	}
 	actor := "session:" + r.requestEnrollment(t, overdue.ID)
@@ -1781,12 +1787,12 @@ func membershipEndPendingRequestsIdempotentEvent(t *testing.T, r *membershipRig)
 	if got, events := r.revision(t, *overdue.RecordID), r.count(t, `select count(*) from credential_request_events where record_id=$1`, *overdue.RecordID); got != revision || events != 1 {
 		t.Fatalf("the repeated ends left the anchor at revision %d (was %d) and %d events; want both unchanged, one event", got, revision, events)
 	}
-	login, _ := r.login(t, time.Now().Add(-time.Minute))
-	if err := r.logins.ExpirePending(ctx, time.Now()); err != nil {
+	login, _ := r.login(t, r.present(t).Add(-time.Minute))
+	if err := r.logins.ExpirePending(ctx, r.present(t)); err != nil {
 		t.Fatal(err)
 	}
 	revision = r.revision(t, login)
-	if err := r.logins.ExpirePending(ctx, time.Now()); err != nil {
+	if err := r.logins.ExpirePending(ctx, r.present(t)); err != nil {
 		t.Fatal(err)
 	}
 	if got := r.revision(t, login); got != revision {
@@ -1806,7 +1812,7 @@ func membershipCancelBeforeDeadline(t *testing.T, r *membershipRig) {
 
 func membershipCancelAtOrAfterDeadline(t *testing.T, r *membershipRig) {
 	ctx := t.Context()
-	late := r.ask(t, pastDeadlineAt())
+	late := r.ask(t, r.pastDeadlineAt(t))
 	if err := r.m.Cancel(ctx, late.ID, r.requestEnrollment(t, late.ID)); err != nil {
 		t.Fatalf("Cancel after the deadline: %v", err)
 	}
@@ -1817,7 +1823,7 @@ func membershipCancelAtOrAfterDeadline(t *testing.T, r *membershipRig) {
 		early   time.Duration
 		expired bool
 	}{{"at the deadline", 0, true}, {"a microsecond before the deadline", time.Microsecond, false}} {
-		deadline := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
+		deadline := r.present(t).Add(time.Hour).UTC()
 		req := r.ask(t, deadline)
 		decidedAt := deadline.Add(-c.early)
 		actor := "session:" + r.requestEnrollment(t, req.ID)
@@ -1848,10 +1854,10 @@ func membershipCancelNullDeadline(t *testing.T, r *membershipRig) {
 
 func membershipDenyUndecidable(t *testing.T, r *membershipRig) {
 	r.ask(t, time.Time{})
-	r.ask(t, pastDeadlineAt())
+	r.ask(t, r.pastDeadlineAt(t))
 	r.requireEqual(t, "before the sign-in-off sweep")
 	r.m.SignInOff = true
-	ended, err := r.m.denyUndecidable(t.Context(), time.Now())
+	ended, err := r.m.denyUndecidable(t.Context(), r.present(t))
 	r.m.SignInOff = false
 	if err != nil || len(ended) != 2 {
 		t.Fatalf("denyUndecidable = %v, %v; want both pending requests denied", ended, err)
@@ -1910,8 +1916,8 @@ func membershipLogJudgedHandover(t *testing.T, r *membershipRig) {
 }
 
 func membershipDismissKeepsStoredPending(t *testing.T, r *membershipRig) {
-	overdue := r.ask(t, pastDeadlineAt())
-	login, _ := r.login(t, time.Now().Add(-time.Minute))
+	overdue := r.ask(t, r.pastDeadlineAt(t))
+	login, _ := r.login(t, r.present(t).Add(-time.Minute))
 	r.dismiss(t, r.m, *overdue.RecordID)
 	r.dismiss(t, r.m, login)
 	now := r.present(t)
@@ -1951,8 +1957,10 @@ func membershipExpirePending(t *testing.T, r *membershipRig) {
 	ctx := t.Context()
 	// The sweep's Go clock is ahead of the database's: its committed expired event is expired
 	// membership with no lower bound, though the database's clock has not reached the deadline.
-	ahead, _ := r.login(t, time.Now().Add(time.Hour).UTC().Truncate(time.Second))
-	if err := r.logins.ExpirePending(ctx, time.Now().Add(2*time.Hour)); err != nil {
+	// The deadline is an hour past the database's present, and the sweep's clock two hours past it.
+	now := r.present(t)
+	ahead, _ := r.login(t, now.Add(time.Hour).UTC().Truncate(time.Second))
+	if err := r.logins.ExpirePending(ctx, now.Add(2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	r.requireFamilies(t, "an expired event before the database's deadline", ahead, r.present(t), false, false, true)
@@ -1978,6 +1986,7 @@ func membershipExpirePending(t *testing.T, r *membershipRig) {
 			}
 			decided <- err
 		}
+		// The login's deadline is LoginDevice's, off the process clock: the sweep runs far past it.
 		sweep := func() { swept <- r.logins.ExpirePending(ctx, time.Now().Add(1000*time.Hour)) }
 		if expiryFirst {
 			go sweep()
@@ -2090,7 +2099,7 @@ func membershipDirectFixtureWrite(t *testing.T, r *membershipRig) {
 		r.exec(t, `update requests set record_id=$2 where id=$1`, linked.ID, copyID)
 		r.requireEqual(t, "after a fixture reassigned the request's record link")
 	}
-	insertMachineLogin(t, r.m, fixtureOperator, "fixture-host", "FXTR-0001", time.Now().Add(time.Hour))
+	insertMachineLogin(t, r.m, fixtureOperator, "fixture-host", "FXTR-0001", r.present(t).Add(time.Hour))
 	overdue := r.ask(t, time.Time{})
 	pastDeadline(t, r.m, overdue.ID)
 	cloned := r.ask(t, time.Time{})
@@ -2150,7 +2159,7 @@ func membershipDirectFixtureWrite(t *testing.T, r *membershipRig) {
 func membershipRestart(t *testing.T, r *membershipRig) {
 	ctx := t.Context()
 	pending := r.ask(t, time.Time{})
-	overdue := r.ask(t, pastDeadlineAt())
+	overdue := r.ask(t, r.pastDeadlineAt(t))
 	login, _ := r.login(t, time.Time{})
 	r.requireEqual(t, "before the interrupted migrate")
 	r.newGeneration(t, 3)
@@ -2197,7 +2206,7 @@ func membershipInitializedReaderActivation(t *testing.T, r *membershipRig) {
 	// Every store test database starts on the explicit runner's completed generation.
 	r.requireActivated(t)
 	r.ask(t, time.Time{})
-	r.ask(t, pastDeadlineAt())
+	r.ask(t, r.pastDeadlineAt(t))
 	r.askJudged(t)
 	r.login(t, time.Time{})
 	r.requireEqual(t, "on the initialized generation")
@@ -2207,7 +2216,8 @@ func membershipInitializedReaderActivation(t *testing.T, r *membershipRig) {
 	if err := r.st.Pool.QueryRow(ctx, `select ready from pending_membership_generations where generation=3`).Scan(&ready); err != nil || ready {
 		t.Fatalf("the interrupted generation is ready=%v (%v); want not ready", ready, err)
 	}
-	r.dismiss(t, r.m, *r.ask(t, pastDeadlineAt()).RecordID)
+	r.dismiss(t, r.m, *r.ask(t, r.pastDeadlineAt(t)).RecordID)
+	// The login's deadline is LoginDevice's, off the process clock: the sweep runs far past it.
 	if err := r.logins.ExpirePending(ctx, time.Now().Add(1000*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
