@@ -1,0 +1,849 @@
+{
+  "subscriptions": [
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [],
+            "total": 0,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {},
+            "last_activity": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {}
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {},
+              "open_asks": {},
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-nightly-planner&id=e2e-morning-auditor"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "delta",
+          "seq": "2",
+          "changed_at": null,
+          "set": {},
+          "items": {},
+          "maps": {},
+          "counts": {},
+          "revs": {}
+        }
+      ],
+      "resume": {
+        "seq": "1",
+        "revs": {
+          "items": {
+            "agents": {}
+          },
+          "maps": {
+            "last_activity": {},
+            "last_seen": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "counts": {},
+          "fields": {
+            "complete": "5b5c98ef514dbfa5",
+            "listener": "4539379743e73c34",
+            "total": "af63ad4c86019caf"
+          }
+        }
+      },
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-nightly-planner&id=e2e-morning-auditor"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [],
+            "total": 0,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {},
+            "last_activity": {},
+            "open_asks": {},
+            "tmux_place": {}
+          },
+          "revs": {
+            "items": {
+              "agents": {}
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {},
+              "open_asks": {},
+              "tmux_place": {}
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
+        "query": "id=e2e-nightly-planner"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "pending": [
+              {
+                "record_id": "record-search-alice",
+                "kind": "agent_secret",
+                "identifiers": [
+                  "LEDGER_API_KEY"
+                ],
+                "requested_at": "2026-12-06T18:51:12.358Z",
+                "session": {
+                  "request": null,
+                  "enrollment": null
+                },
+                "approve_url": "https://secrets.internal.example/approve/search",
+                "dispatch_scopes": null,
+                "reason": ""
+              }
+            ],
+            "total": 1,
+            "broker": "answered"
+          },
+          "revs": {
+            "items": {
+              "pending": {
+                "record-search-alice": "0db68d7580576b77"
+              }
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "broker": "4539379743e73c34",
+              "total": "af63ac4c86019afc"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "credential_requests"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "20",
+          "replay_complete": false
+        }
+      ],
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "20",
+          "replay_complete": true
+        }
+      ],
+      "resume": {
+        "since": "20"
+      },
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "asks": [
+              {
+                "id": "b97bd09e-dfb7-4422-b4e5-302a7897a81a",
+                "issue_key": "LEDGER-1",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-nightly-planner",
+                  "origin": {
+                    "session_title": "Nightly planner"
+                  }
+                },
+                "kind": "question",
+                "question": "Which source of truth does the ledger read at startup?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 5,
+                "created_at": "2026-12-06T18:51:11.99125Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Which source of truth does the ledger read at startup?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "LEDGER-1",
+                  "title": "Clock drift",
+                  "assignee": "alice"
+                },
+                "priority": 0,
+                "resolved_priority": 0,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-nightly-planner",
+                      "since": "2026-12-06T18:51:11.99125Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "53b13ce8-b9a0-4cc7-94da-8435ecedb93f",
+                "issue_key": "LEDGER-2",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-nightly-planner",
+                  "origin": {
+                    "session_title": "Nightly planner"
+                  }
+                },
+                "kind": "question",
+                "question": "Does the budget reset after a successful write?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 10,
+                "created_at": "2026-12-06T18:51:12.102642Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Does the budget reset after a successful write?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "LEDGER-2",
+                  "title": "Retry budget",
+                  "assignee": "alice"
+                },
+                "priority": 1,
+                "resolved_priority": 1,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-nightly-planner",
+                      "since": "2026-12-06T18:51:12.102642Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "84a10317-fd72-4a7b-a8db-f62122b5501c",
+                "issue_key": "LEDGER-2",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-morning-auditor",
+                  "origin": {
+                    "session_title": "Morning auditor"
+                  }
+                },
+                "kind": "question",
+                "question": "Should a refused attempt page the operator when the drift widens?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 9,
+                "created_at": "2026-12-06T18:51:12.083126Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Should a refused attempt page the operator when the drift widens?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "LEDGER-2",
+                  "title": "Retry budget",
+                  "assignee": "alice"
+                },
+                "priority": 1,
+                "resolved_priority": 1,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-morning-auditor",
+                      "since": "2026-12-06T18:51:12.083126Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "b706cfa3-df8f-438e-8504-d71620b4da25",
+                "issue_key": "LEDGER-2",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-morning-auditor",
+                  "origin": {
+                    "session_title": "Morning auditor"
+                  }
+                },
+                "kind": "question",
+                "question": "How many attempts before the lease is dropped?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 8,
+                "created_at": "2026-12-06T18:51:12.06564Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "alice",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "How many attempts before the lease is dropped?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "LEDGER-2",
+                  "title": "Retry budget",
+                  "assignee": "alice"
+                },
+                "priority": 1,
+                "resolved_priority": 1,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-morning-auditor",
+                      "since": "2026-12-06T18:51:12.06564Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "1a6a2f98-33f2-4039-80d9-712f340db066",
+                "issue_key": "MIRROR-1",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-nightly-planner",
+                  "origin": {
+                    "session_title": "Nightly planner"
+                  }
+                },
+                "kind": "question",
+                "question": "Which window does the mirror replay first?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 14,
+                "created_at": "2026-12-06T18:51:12.183474Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "bob",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Which window does the mirror replay first?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "MIRROR-1",
+                  "title": "Replay window",
+                  "assignee": "bob"
+                },
+                "priority": 2,
+                "resolved_priority": 2,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-nightly-planner",
+                      "since": "2026-12-06T18:51:12.183474Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "608093a4-c7c5-49cc-a9e3-f12a4adeaa01",
+                "issue_key": "MIRROR-1",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-nightly-planner",
+                  "origin": {
+                    "session_title": "Nightly planner"
+                  }
+                },
+                "kind": "question",
+                "question": "Does a cold start need a second pass?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 13,
+                "created_at": "2026-12-06T18:51:12.16358Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "agent",
+                "waiting_on_person": "bob",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Does a cold start need a second pass?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "MIRROR-1",
+                  "title": "Replay window",
+                  "assignee": "bob"
+                },
+                "priority": 2,
+                "resolved_priority": 2,
+                "priority_from": null,
+                "last_reply": {
+                  "author": {
+                    "kind": "user",
+                    "id": "alice",
+                    "proven": true
+                  },
+                  "created_at": "2026-12-06T18:51:12.202989Z"
+                },
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [
+                    {
+                      "id": "e80dda63-e7d2-4a24-9ea5-6d50450e684b",
+                      "issue_key": "MIRROR-1",
+                      "artifact_id": null,
+                      "author": {
+                        "kind": "user",
+                        "id": "alice",
+                        "proven": true
+                      },
+                      "body": "Cold start from which snapshot?",
+                      "anchor": null,
+                      "reply_to": null,
+                      "answers": null,
+                      "ask_id": "608093a4-c7c5-49cc-a9e3-f12a4adeaa01",
+                      "turn": "agent",
+                      "resolved": false,
+                      "resolved_by": null,
+                      "resolved_at": null,
+                      "edited_at": null,
+                      "deleted_at": null,
+                      "deleted_by": null,
+                      "suggestion": null,
+                      "created_at": "2026-12-06T18:51:12.202989Z",
+                      "mentions": [],
+                      "deliveries": [],
+                      "body_tree": {
+                        "type": "doc",
+                        "content": [
+                          {
+                            "type": "paragraph",
+                            "content": [
+                              {
+                                "type": "text",
+                                "text": "Cold start from which snapshot?"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      "reply_block": null
+                    }
+                  ],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-nightly-planner",
+                      "since": "2026-12-06T18:51:12.16358Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "0a131cae-a551-4b25-9afb-6ac532fa1220",
+                "issue_key": "MIRROR-2",
+                "artifact_id": null,
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-sweep-runner",
+                  "origin": {
+                    "session_title": "Sweep runner"
+                  },
+                  "owner": "bob"
+                },
+                "kind": "question",
+                "question": "Who holds the lease during a cold handover?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 18,
+                "created_at": "2026-12-06T18:51:12.276466Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "dave",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Who holds the lease during a cold handover?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "issue": {
+                  "key": "MIRROR-2",
+                  "title": "Lease handover",
+                  "assignee": "dave"
+                },
+                "priority": 3,
+                "resolved_priority": 3,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-sweep-runner",
+                      "since": "2026-12-06T18:51:12.276466Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              },
+              {
+                "id": "7df5b83d-2e81-4f75-b6c7-673a98df7dd4",
+                "issue_key": null,
+                "artifact_id": "27b2d14c-f0d1-47ee-a2e2-dd1717e88897",
+                "block_id": null,
+                "author": {
+                  "kind": "session",
+                  "id": "e2e-nightly-planner",
+                  "origin": {
+                    "session_title": "Nightly planner"
+                  }
+                },
+                "kind": "question",
+                "question": "Who signs off the evening checklist?",
+                "multiple": false,
+                "urgency": "med",
+                "anchor": null,
+                "state": "open",
+                "opened_event_id": 20,
+                "created_at": "2026-12-06T18:51:12.344641Z",
+                "referenced_by_count": 0,
+                "revision": 1,
+                "edited_at": null,
+                "asked_of": null,
+                "asked_of_by": null,
+                "asked_of_at": null,
+                "waiting_on": "human",
+                "waiting_on_person": "dave",
+                "question_tree": {
+                  "type": "doc",
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Who signs off the evening checklist?"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                "options": [],
+                "answer": null,
+                "document": {
+                  "project": "MIRROR",
+                  "slug": "mirror-runbook",
+                  "name": "Mirror runbook"
+                },
+                "priority": null,
+                "resolved_priority": null,
+                "priority_from": null,
+                "last_reply": null,
+                "snoozed_until": null,
+                "thread": {
+                  "replies": [],
+                  "edits": [],
+                  "answers": [],
+                  "followers": [
+                    {
+                      "session_id": "e2e-nightly-planner",
+                      "since": "2026-12-06T18:51:12.344641Z"
+                    }
+                  ],
+                  "claimant": null,
+                  "route": null,
+                  "route_status": null,
+                  "route_holder": null,
+                  "route_status_reason": null
+                }
+              }
+            ],
+            "total": 8
+          },
+          "revs": {
+            "items": {
+              "asks": {
+                "0a131cae-a551-4b25-9afb-6ac532fa1220": "2355b2e17d25f5a8",
+                "1a6a2f98-33f2-4039-80d9-712f340db066": "2c3b9e16fac84909",
+                "53b13ce8-b9a0-4cc7-94da-8435ecedb93f": "a917f9f8ab85536f",
+                "608093a4-c7c5-49cc-a9e3-f12a4adeaa01": "eda36b28828bd6c5",
+                "7df5b83d-2e81-4f75-b6c7-673a98df7dd4": "e9b4436704c51582",
+                "84a10317-fd72-4a7b-a8db-f62122b5501c": "5e6d82c66f6d5ddc",
+                "b706cfa3-df8f-438e-8504-d71620b4da25": "9e8e9ebe8986a80e",
+                "b97bd09e-dfb7-4422-b4e5-302a7897a81a": "0beca34d100644e2"
+              }
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "total": "af63b54c8601aa47"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "inbox"
+      }
+    }
+  ]
+}

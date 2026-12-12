@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { RECONNECT_SPREAD_MS } from "../web/src/api/live-socket";
 import {
+  insertMergedPR,
   PIPELINE_AT,
   seedDeliveryFixture,
   seededRunSha,
@@ -189,22 +190,6 @@ function snapshotSubscription(frame: LiveFrame): string {
     throw new Error("Delivery socket sent a snapshot without its subscription id");
   }
   return frame.sub;
-}
-
-function insertMergedPR(
-  number: number,
-  title: string,
-  issue: string | null = null
-): Promise<string> {
-  const issueValue = issue === null ? "null" : `'${issue}'`;
-  return sql(
-    `INSERT INTO delivery_pull_requests (
-       repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
-     ) VALUES (
-       'acme/widgets', ${number}, '${title}', 'https://github.com/acme/widgets/pull/${number}', 'octocat',
-       now() - interval '1 minute', now(), 3, 1, false, ${issueValue}, ARRAY[]::text[], false
-     )`
-  );
 }
 
 /** Inserts a merged pull request and waits for the delta it sends, which marks every frame the

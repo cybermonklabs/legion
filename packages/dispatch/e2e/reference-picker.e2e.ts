@@ -6,7 +6,7 @@ import { searchResponse } from "../web/src/__tests__/search-fixture";
 import type { Issue, SearchResult, SearchResultKind } from "../web/src/api/types";
 import { REF_PICKER_PARTY_WORDS, REF_PICKER_WORDS } from "../web/src/features/refs/ref-picker";
 import { MEANING_PAUSE_MS } from "../web/src/features/search/useTieredSearch";
-import { setLiveSessions } from "./agents";
+import { setListsState, setLiveSessions } from "./agents";
 import {
   createIssue,
   createPriority,
@@ -25,6 +25,7 @@ import { expectIssuePageDrawn } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { editTitleButton, issueHeader } from "./issue-page-p";
 import { modKey } from "./keyboard-palette";
+import { gateListFrames } from "./list-views";
 import {
   commentField,
   documentHit,
@@ -512,46 +513,42 @@ test("spaces keep matching queries open, and Escape dismisses the current trigge
 });
 
 // SLOW(>=2s): the one reference world, and the Conversation loaded twice, each time with every
-// read of the agent list held, or refused, from the page's first.
+// read of the full agent list, which the @ picker reads while it is open, held or refused.
 test("a space keeps @ open while the agent list is out, lists the role once it answers, and says when it failed", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   const world = await seedReferenceWorld();
   const alice = await asUser(browser, "alice");
-  const isAgentList = (url: URL) => url.pathname === "/api/v1/agents";
-  const listed = Promise.withResolvers<void>();
   // The role's token, its hyphen typed as a space.
   const typed = `@${ROLE_TOKEN.replace("-", " ")}`;
 
   try {
     const page = await alice.newPage();
-    await page.route(isAgentList, async (route) => {
-      await listed.promise;
-      await route.continue().catch(() => undefined);
-    });
+    const gate = await gateListFrames(page, "agents", { holding: true });
     await page.goto(`/issues/${world.host.key}/conversation`);
     const field = commentField(page);
     const list = refPicker(page);
     await field.pressSequentially(typed);
     await expect(field).toHaveValue(typed);
     await expect(list).toContainText(REF_PICKER_PARTY_WORDS.loading);
-    listed.resolve();
+    await expect.poll(() => gate.held()).toBeGreaterThan(0);
+    gate.release();
     await expect.poll(() => pickerRows(list)).toEqual([`Roles: ${ROLE_TOKEN}`]);
 
     const refusedPage = await alice.newPage();
-    await refusedPage.route(isAgentList, (route) =>
-      route.fulfill({ json: { code: "INTERNAL", error: "The agent list is down." }, status: 500 })
-    );
+    const unavailable = Date.now();
+    await setListsState("down");
     await refusedPage.goto(`/issues/${world.host.key}/conversation`);
     const refusedField = commentField(refusedPage);
     const refusedList = refPicker(refusedPage);
     await refusedField.pressSequentially(typed);
     await expect(refusedField).toHaveValue(typed);
-    await expect(refusedList).toContainText(REF_PICKER_PARTY_WORDS.unreachable);
+    await expect(refusedList).toContainText(REF_PICKER_PARTY_WORDS.unreachable, {
+      timeout: Math.max(1, 10_000 - (Date.now() - unavailable)),
+    });
     await expect(refusedList).toBeVisible();
   } finally {
-    listed.resolve();
     await alice.close();
   }
 });

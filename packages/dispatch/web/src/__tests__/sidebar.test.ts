@@ -1,12 +1,13 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../api/client";
-import { whoAmIQuery } from "../api/queries";
+import { ApiError, api } from "../api/client";
+import { liveSocketFor } from "../api/live-socket";
+import { asksWaitingCountQuery, whoAmIQuery } from "../api/queries";
 import type {
   CredentialPendingRow,
   IssueSummary,
@@ -15,11 +16,16 @@ import type {
   Project,
 } from "../api/types";
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
+import { credentialPendingQuery, useCredentialRequestsView } from "../features/credentials/pending";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
+import { errorFrame, serveListViews } from "./live-socket-harness";
 
+/** The rail as the shell draws it: under the agents' workspace, and beside the credential
+ *  requests' view, which the shell holds on every signed-in page. */
 function WorkspaceSidebar(props: ComponentProps<typeof Sidebar>) {
   const workspace = useAgentWorkspace(props.user.login, false);
+  useCredentialRequestsView();
   return createElement(
     AgentWorkspaceNavigation.Provider,
     { value: workspace.navigation },
@@ -99,148 +105,36 @@ function project(overrides: Partial<Project> = {}): Project {
   };
 }
 
-/** `pending` is the broker's list of credential requests waiting on the viewer; without it this
- *  Dispatch has no broker (the list answers `null`), and `"unreadable"` is a list whose first
- *  read failed. `priorities` is what the rail's summary call answers; by default this
- *  deployment has written none. */
+/** `pending` is the broker's list of credential requests waiting on the viewer, which the
+ *  credential requests' view answers; without it this Dispatch has no broker (the view answers
+ *  `null`), and `"unreadable"` is a list whose first read failed (Dispatch's read of the broker
+ *  failed). `priorities` is what the rail's summary call answers; by default this deployment has
+ *  written none. `waiting` is what the count of the asks waiting on the reader answers: two by
+ *  default, or a refusal. */
 function renderSidebar(
   pathname = "/",
   pending?: CredentialPendingRow[] | "unreadable",
   priorities: Priorities = summary(0, 0, false),
-  unreadThreads: number | null = 0
+  unreadThreads: number | null = 0,
+  waiting: number | Error = 2
 ) {
   const listPriorities = spyOn(api, "listPriorities").mockResolvedValue(priorities);
   railSpies.push(listPriorities);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([
-    {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "alice", kind: "user" },
-      block_id: null,
-      created_at: "2026-09-10T00:00:00Z",
-      edited_at: null,
-      id: "ask-1",
-      // Needs you counts the questions waiting on the reader, which is what the server answers
-      // in `waiting_on_person`: these have no explicit recipients, so it is their issue's assignee.
-      issue: { assignee: "alice", key: "CORE-1", title: "Pinned work" },
-      issue_key: "CORE-1",
-      last_reply: null,
-      waiting_on_person: "alice",
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      kind: "question",
-      multiple: false,
-      opened_event_id: 1,
-      options: [],
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-      question: "Ship?",
-      state: "open",
-      waiting_on: "human",
-      urgency: "med",
-    },
-    {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "alice", kind: "user" },
-      block_id: null,
-      created_at: "2026-09-10T00:00:00Z",
-      edited_at: null,
-      id: "ask-2",
-      issue_key: "OPS-1",
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      kind: "question",
-      multiple: false,
-      opened_event_id: 2,
-      options: [],
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-      question: "Review?",
-      state: "open",
-      waiting_on: "agent",
-      last_reply: { author: { id: "alice", kind: "user" }, created_at: "2026-09-10T01:00:00Z" },
-      urgency: "med",
-    },
-    {
-      anchor: null,
-      answer: null,
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: { id: "agent-2", kind: "session" },
-      block_id: null,
-      created_at: "2026-09-10T00:00:00Z",
-      edited_at: null,
-      id: "ask-3",
-      issue: { assignee: "alice", key: "OPS-2", title: "Operations work" },
-      issue_key: "OPS-2",
-      waiting_on_person: "alice",
-      priority: null,
-      priority_from: null,
-      resolved_priority: null,
-      snoozed_until: null,
-      kind: "question",
-      multiple: false,
-      opened_event_id: 3,
-      options: [],
-      thread: {
-        answers: [],
-        claimant: null,
-        edits: [],
-        followers: [],
-        replies: [],
-        route: null,
-        route_status: null,
-        route_holder: null,
-        route_status_reason: null,
-      },
-      question: "Confirm?",
-      state: "open",
-      waiting_on: "human",
-      last_reply: {
-        author: { id: "agent-3", kind: "session" },
-        created_at: "2026-09-10T01:00:00Z",
-      },
-      urgency: "med",
-    },
-  ]);
-  const getCredentialPending = spyOn(api, "getCredentialPending");
-  if (pending === "unreadable") {
-    getCredentialPending.mockRejectedValue(new Error("the broker is unreachable"));
+  // The asks waiting on alice, whose turn they are: the count read answers that number alone,
+  // and the rail reads no Inbox row (a read of `/api/v1/inbox` reaches the network, which fails
+  // the row).
+  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount");
+  railSpies.push(getAsksWaitingCount);
+  if (waiting instanceof Error) {
+    getAsksWaitingCount.mockRejectedValue(waiting);
   } else {
-    getCredentialPending.mockResolvedValue(pending === undefined ? null : { pending });
+    getAsksWaitingCount.mockResolvedValue({ count: waiting });
+  }
+  const views = serveListViews();
+  if (pending === "unreadable") {
+    views.credentials.brokerUnavailable(true);
+  } else {
+    views.credentials.serve(pending ?? null);
   }
   // The rail's one Inbox number adds the threads the reader has not read to the work waiting on
   // them, and draws no number at all until every read it adds up has answered, so that read is
@@ -265,6 +159,12 @@ function renderSidebar(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
+  railSpies.push({
+    mockRestore: () => {
+      liveSocketFor(queryClient).close();
+      views.restore();
+    },
+  });
   // Needs you counts the reader's own questions, so the badge waits on `/auth/whoami`; the
   // sidebar is handed the same person below.
   queryClient.setQueryData(whoAmIQuery().queryKey, {
@@ -284,13 +184,14 @@ function renderSidebar(
     )
   );
   return {
-    getCredentialPending,
-    getInbox,
+    getAsksWaitingCount,
     getIssue,
     listIssues,
     listPriorities,
     listProjects,
+    queryClient,
     view,
+    views,
   };
 }
 
@@ -308,8 +209,6 @@ test("sidebar lists Inbox, Pinned, Projects, and Settings with a truthful Inbox 
     expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
   } finally {
     sidebar.view.unmount();
-    sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -333,8 +232,6 @@ test("sidebar counts a pending credential request in the Inbox count, beside the
     expect(await screen.findByRole("link", { name: "Inbox 3" })).toBeTruthy();
   } finally {
     sidebar.view.unmount();
-    sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -374,8 +271,6 @@ test("sidebar leaves an expired credential request out of the Inbox count", asyn
     expect(screen.queryByRole("link", { name: "Inbox 4" })).not.toBeInTheDocument();
   } finally {
     sidebar.view.unmount();
-    sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -390,8 +285,6 @@ test("sidebar marks the current project", async () => {
     expect(core).toHaveAttribute("aria-current", "page");
   } finally {
     sidebar.view.unmount();
-    sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -408,8 +301,6 @@ test("sidebar never requests the full issue list", async () => {
     expect(sidebar.getIssue).not.toHaveBeenCalled();
   } finally {
     sidebar.view.unmount();
-    sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -447,8 +338,6 @@ for (const [unread, name] of [
       expect(screen.queryByRole("link", { name: /^Replies/ })).not.toBeInTheDocument();
     } finally {
       sidebar.view.unmount();
-      sidebar.getCredentialPending.mockRestore();
-      sidebar.getInbox.mockRestore();
       sidebar.getIssue.mockRestore();
       sidebar.listIssues.mockRestore();
       sidebar.listProjects.mockRestore();
@@ -481,8 +370,6 @@ test("the rail draws no Inbox number while a read it adds up is out, and the sum
     );
   } finally {
     sidebar.view.unmount();
-    sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -504,8 +391,6 @@ test("the rail draws no Inbox number after the credential list's first read fail
     expect(inbox.textContent).toBe("Inbox");
   } finally {
     sidebar.view.unmount();
-    sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -513,22 +398,97 @@ test("the rail draws no Inbox number after the credential list's first read fail
   }
 });
 
+/** A credential request waiting on alice for the secret `identifier`, which she may still decide. */
+function pendingRequest(recordId: string, identifier: string): CredentialPendingRow {
+  return {
+    dispatch_scopes: null,
+    identifiers: [identifier],
+    kind: "agent_secret",
+    reason: "",
+    record_id: recordId,
+    requested_at: "2026-09-10T00:00:00Z",
+    session: { enrollment: null, request: null },
+    state: "pending",
+  };
+}
+
+// A process of an older build refuses the credential requests' view after it listed a request,
+// and the route read in its place lands in a read that fails until the view's next frame, which
+// the next socket's resume brings: nothing keeps those rows current, and the rail has no mark to
+// say so, so it draws no Inbox number from them. No read is out once the route's rows have landed,
+// so the link carries no pending mark either. The view's next frame draws the sum again.
+test("the rail draws no Inbox number while the credential list is not current, and the sum again after the view's next frame", async () => {
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
+    pending: [
+      pendingRequest("record-route-1", "ROUTE_KEY"),
+      pendingRequest("record-route-2", "OTHER_KEY"),
+    ],
+  });
+  const sidebar = renderSidebar("/", [pendingRequest("record-1", "DEMO_API_KEY")]);
+
+  try {
+    // Two asks wait on alice, beside the one request the view lists.
+    expect(await screen.findByRole("link", { name: "Inbox 3" })).toBeTruthy();
+
+    const socket = sidebar.views.sockets.latest();
+    await act(async () => {
+      socket.receive(
+        errorFrame(socket.subscribed("credential_requests").sub, "INVALID_FRAME", "unknown view")
+      );
+    });
+    // The read settles as the refusal, holding the route's two rows, and the link is drawn again
+    // from it: no longer the sum of the view's list, and with no read out.
+    await waitFor(() => {
+      const read = sidebar.queryClient.getQueryState(credentialPendingQuery().queryKey);
+      expect([read?.status, read?.fetchStatus]).toEqual(["error", "idle"]);
+      const inbox = screen.getByRole("link", { name: /^Inbox/ });
+      expect(inbox).not.toHaveAttribute("data-inbox-count-pending");
+      expect(inbox.textContent).not.toBe("Inbox3");
+    });
+    expect(getCredentialPending).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox");
+
+    socket.restart();
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox3")
+    );
+  } finally {
+    sidebar.view.unmount();
+    sidebar.getIssue.mockRestore();
+    sidebar.listIssues.mockRestore();
+    sidebar.listProjects.mockRestore();
+    whoAmI.mockRestore();
+    getCredentialPending.mockRestore();
+  }
+});
+
+// The navigation waits on its own two lists alone (the pinned issues and the projects): the hide
+// control is there while they are out.
 test("sidebar keeps its hide control available while navigation loads", async () => {
   const user = userEvent.setup();
-  const getInbox = spyOn(api, "getInbox").mockImplementation(() => new Promise<never>(() => {}));
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
+  // Dispatch answers nothing of the credential requests' view.
+  const views = serveListViews();
+  views.credentials.hold();
+  const listIssues = spyOn(api, "listIssues").mockImplementation(
     () => new Promise<never>(() => {})
   );
-  const listIssues = spyOn(api, "listIssues").mockResolvedValue([]);
-  const listProjects = spyOn(api, "listProjects").mockResolvedValue([]);
+  const listProjects = spyOn(api, "listProjects").mockImplementation(
+    () => new Promise<never>(() => {})
+  );
   let hideCount = 0;
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     createElement(
       MemoryRouter,
       { initialEntries: ["/"] },
       createElement(
         QueryClientProvider,
-        { client: new QueryClient({ defaultOptions: { queries: { retry: false } } }) },
+        { client },
         createElement(WorkspaceSidebar, {
           onHide: () => {
             hideCount += 1;
@@ -545,8 +505,8 @@ test("sidebar keeps its hide control available while navigation loads", async ()
     expect(hideCount).toBe(1);
   } finally {
     view.unmount();
-    getInbox.mockRestore();
-    getCredentialPending.mockRestore();
+    liveSocketFor(client).close();
+    views.restore();
     listIssues.mockRestore();
     listProjects.mockRestore();
   }
@@ -563,8 +523,6 @@ test("the rail's Priorities entry opens the page and counts both faults as one n
     await waitFor(() => expect(entry).toHaveTextContent("12"));
   } finally {
     sidebar.view.unmount();
-    sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
@@ -582,8 +540,61 @@ test("the rail's Priorities entry carries no number where no priority exists", a
     expect(entry.textContent).toBe("PrioritiesPriorities and the work under them");
   } finally {
     sidebar.view.unmount();
-    sidebar.getCredentialPending.mockRestore();
-    sidebar.getInbox.mockRestore();
+    sidebar.getIssue.mockRestore();
+    sidebar.listIssues.mockRestore();
+    sidebar.listProjects.mockRestore();
+  }
+});
+
+// The rail shows on every page, and reads no Inbox for its number. The asks part is the count
+// read's alone, added to the credential requests and the unread threads; the Inbox read itself is
+// spied through, so a call reaches the network and fails too. Nor does the rail hold the Inbox's
+// view.
+test("the rail's Inbox number is the count read's, and the rail reads no Inbox", async () => {
+  const getInbox = spyOn(api, "getInbox");
+  const sidebar = renderSidebar("/", undefined, undefined, 1, 4);
+
+  try {
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox5")
+    );
+    expect(sidebar.getAsksWaitingCount).toHaveBeenCalledTimes(1);
+    expect(getInbox).not.toHaveBeenCalled();
+    expect(sidebar.views.inbox.subscribes()).toEqual([]);
+  } finally {
+    sidebar.view.unmount();
+    getInbox.mockRestore();
+    sidebar.getIssue.mockRestore();
+    sidebar.listIssues.mockRestore();
+    sidebar.listProjects.mockRestore();
+  }
+});
+
+// A server built before the count read answers it `404 no route`: the rail still draws every
+// link, with no Inbox number, since no gate of the navigation waits on a count read.
+test("a count read that fails hides no navigation, and the rail draws the Inbox with no number", async () => {
+  const sidebar = renderSidebar(
+    "/",
+    undefined,
+    undefined,
+    0,
+    new ApiError(404, { code: "NOT_FOUND", error: "no route" })
+  );
+
+  try {
+    await screen.findByRole("link", { name: /CORE.*Core/ });
+    await waitFor(() => expect(sidebar.getAsksWaitingCount).toHaveBeenCalled());
+    // The count's read has failed, so what the rail draws now is its answer to that failure.
+    await waitFor(() =>
+      expect(sidebar.queryClient.getQueryState(asksWaitingCountQuery().queryKey)?.status).toBe(
+        "error"
+      )
+    );
+    expect(screen.getByRole("link", { name: "Inbox" }).textContent).toBe("Inbox");
+    expect(screen.getByRole("link", { name: "Settings" })).toBeTruthy();
+    expect(screen.queryByText("Could not load navigation.")).not.toBeInTheDocument();
+  } finally {
+    sidebar.view.unmount();
     sidebar.getIssue.mockRestore();
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();

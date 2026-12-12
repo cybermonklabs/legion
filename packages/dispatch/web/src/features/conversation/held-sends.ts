@@ -22,7 +22,7 @@ import {
 
 import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { agentMessagesQuery, inboxQuery } from "../../api/queries";
+import { agentMessagesQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -198,7 +198,11 @@ export type HeldSendOutcome =
   | { readonly kind: "discarded" | "refused"; readonly send: HeldSend };
 
 /** What a send that landed wrote, refreshed whether or not its composer is still on screen: the
- * caches it is named by its own request. An Inbox reply shares the completion with its host. */
+ * caches it is named by its own request. An Inbox thread composer shares the completion with its
+ * host, which holds it through the Inbox's threads read (`readInboxAfterSend`) and waits on no
+ * frame of the Inbox's view: the thread has no ask row of its own there to wait on. A send that
+ * cites an ask the view lists can still change that ask's row, as Dispatch reads the view again
+ * for the citation. */
 function refreshAfter(
   client: QueryClient,
   { detail: { focus, mutationKey, request } }: Write<ComposerSend>
@@ -209,6 +213,8 @@ function refreshAfter(
   if (owner.kind === "session") {
     keys.push(agentMessagesQuery(owner.sessionId).queryKey);
   } else {
+    // The Inbox's rows are its view's, which Dispatch reads again after the write
+    // (`features/inbox/inbox-query.ts`), so no landing reads them here.
     const comments = commentListKey(owner);
     // Dispatch has answered an edit by now, so this read reads it, and the edit's own event,
     // arriving while the read is out, writes its mark without giving the read up
@@ -218,7 +224,6 @@ function refreshAfter(
     } else {
       void readAfterOwnEdit(client, comments, request.edit.id);
     }
-    if (!inInbox) keys.push(inboxQuery().queryKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
     if (owner.kind === "issue") {
       // The Conversation lists the issue's messages itself, and comments in the read above.
@@ -233,8 +238,7 @@ function refreshAfter(
   }
   for (const queryKey of keys) void client.invalidateQueries({ queryKey });
   if (inInbox) {
-    const read = readInboxAfterSend(client, owner.kind !== "session");
-    return holdReadThrough(client, mutationKey, read, focus ?? null);
+    return holdReadThrough(client, mutationKey, readInboxAfterSend(client), focus ?? null);
   }
 }
 

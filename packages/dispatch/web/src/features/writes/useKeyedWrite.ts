@@ -587,12 +587,13 @@ function pressCallbacks<TData, TVariables, TContext>(
  * press the hook made last (`mutate`, `mutateAsync` or `again`), clears its error (`reset`), so
  * the surface's note that Dispatch has not confirmed it goes with the row. No press of the hook
  * awaited that landing, so none of the surface's own callbacks run for it; the store reads every
- * query again instead, as it does for each landing of a plain write no press awaited
- * (`plainWrite`, `Writes.#landed`). The press the hook made last is not always the newest press
- * React drew (`variables`): a press made just before that landing is not drawn yet, and it keeps
- * its own pending state and its refusal. The surface's own Retry of the press (`retry`, `again`)
- * lets the stopped row go as it makes the press again under the same key (`Writes.supersede`), so
- * the shell's line never names the write twice.
+ * ordinary query again instead, and leaves each live-owned one, the Inbox's rows among them, to
+ * its view, as it does for each landing of a plain write no press awaited (`plainWrite`,
+ * `Writes.#landed`). The press the hook made last is not always the newest press React drew
+ * (`variables`): a press made just before that landing is not drawn yet, and it keeps its own
+ * pending state and its refusal. The surface's own Retry of the press (`retry`, `again`) lets the
+ * stopped row go as it makes the press again under the same key (`Writes.supersede`), so the
+ * shell's line never names the write twice.
  *
  * A Retry (`retry`, `again`) runs the newest render's `write` or `request`, and its callbacks,
  * with the press's own variables. So a press carries every value they read - an upload's base

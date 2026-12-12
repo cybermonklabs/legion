@@ -32,6 +32,7 @@ import {
   restoreQuietConsoleError,
 } from "./act-warnings";
 import { reportableJestDomMatchers } from "./jest-dom-matchers";
+import { restoreServedListViews } from "./live-socket-harness";
 import { forgetTestAnswers, requestsThatReachedNetwork } from "./network";
 import { resetRouteAnswers } from "./send-answers";
 
@@ -304,6 +305,10 @@ afterEach(resetQuotes);
 // `afterEach` of that row, this preload's included (the hook order below).
 beforeEach(resetRowReferenceReadings);
 afterEach(resetRowReferenceReadings);
+// The list views a row served stand in for Dispatch (`serveListViews`), on the fake sockets they
+// installed: each row serves its own, and a row that serves none finds this file's socket stub.
+// This runs after the file's own `afterEach` hooks, which unmount what holds those views first.
+afterEach(restoreServedListViews);
 
 // A fake clock a test installed is put back here as well as in that test's own `finally` or its
 // file's `afterEach`, because Bun keeps it across files: a test that installs it and then fails

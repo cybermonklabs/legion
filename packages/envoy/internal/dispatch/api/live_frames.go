@@ -62,10 +62,9 @@ type DeliveryLiveView struct {
 	// reads, held as the frame's raw JSON. The socket's decode is a plain json.Unmarshal (the
 	// server's decodeSocketClientFrame, in internal/dispatch/api), which type-checks every member
 	// its struct declares, so a typed field would refuse a frame whose issue is a number or an
-	// object on any kind, although non-legion_issue kinds ignore it. Raw, the decode accepts an
-	// `issue` member of any JSON type on every kind; only legion_issue's parse reads it, as a
-	// string, and refuses what is not one (the server's parseLegionIssueLiveView), and every other
-	// kind ignores it whatever its type.
+	// object on any kind, before the view reaches its kind's own checks. Raw, the decode accepts an
+	// `issue` member of any JSON type on every kind. Only legion_issue's parse reads it, as a
+	// string, and refuses what is not one (the server's parseLegionIssueLiveView).
 	Issue json.RawMessage `json:"issue,omitempty"`
 }
 
@@ -89,17 +88,37 @@ type DeliveryLiveRevChanges struct {
 }
 
 // LiveView is one view a subscription follows: a delivery view, by DeliveryLiveView's fields; the
-// events view, by its kind alone; or an agent view, which names the session it watches.
+// events view, by its kind alone; an agent view, which names the session it watches; or a list
+// view (listLiveKinds), by its kind and, for an agents view, its scope: the query of GET
+// /api/v1/agents/states in Query, the sessions and roles a page draws, or All true, every session,
+// and whether Seen is true, the seen maps of its rows (parseAgentsView).
 type LiveView struct {
 	DeliveryLiveView
 	SessionID *string `json:"session_id,omitempty"`
+	// All and Seen are an agents view's members, each held as the frame's raw JSON, as Issue is and
+	// for the same reason: a typed field would make the socket's decode (decodeSocketClientFrame)
+	// refuse a frame whose all or seen is neither a boolean nor null on any kind, before the view
+	// reaches its kind's own checks. Raw, the decode accepts either member of any JSON type. Only
+	// the agents kind's parse reads them, as booleans, and refuses a value that is neither a boolean
+	// nor null (parseAgentsView); a list view of another kind that names either is refused
+	// (unreadListMembers), and a delivery, events or agent view ignores them.
+	All  json.RawMessage `json:"all,omitempty"`
+	Seen json.RawMessage `json:"seen,omitempty"`
+	// named is every member a list view's frame names, its kind among them, as the socket read it
+	// (listViewMembers): a list view is held to the members it names, whatever each holds
+	// (unreadListMembers, LiveView.names), since a typed field does not retain whether its zero
+	// value was named. It is nil on every other view, which ignores a member it does not read.
+	named []string
 }
 
 // LiveSubscribe starts the subscription Sub names, following View, in place of any the socket
 // already holds under Sub, of whatever kind. Resume, from a reconnecting page, is its view's kind's:
-// a DeliveryLiveResume for a delivery view, an EventsLiveResume for the events view, and none for
-// an agent view. It stays raw until the socket has read the view's kind, and is then decoded as
-// that kind's alone, so a resume of another kind's shape is refused.
+// a DeliveryLiveResume for a delivery or list view, an EventsLiveResume for the events view, and
+// none for an agent view. It stays raw until the socket has read the view's kind, and is then
+// decoded as that kind's alone: a delivery or events view refuses a resume of another kind's shape,
+// or one carrying a member its resume does not declare (decodeLiveResume), and a list view ignores
+// a member it does not declare and answers a resume it cannot use with a snapshot of that view
+// (readListResume).
 type LiveSubscribe struct {
 	Type   string          `json:"type"`
 	Sub    string          `json:"sub"`
@@ -107,8 +126,8 @@ type LiveSubscribe struct {
 	Resume json.RawMessage `json:"resume,omitempty"`
 }
 
-// DeliveryLiveResume is a reconnecting page's last applied change and its revisions: a delivery
-// view's resume, from which Dispatch answers the delta.
+// DeliveryLiveResume is a reconnecting page's last applied change and its revisions: a delivery or
+// list view's resume, from which Dispatch answers the delta.
 type DeliveryLiveResume struct {
 	Seq  string           `json:"seq"`
 	Revs DeliveryLiveRevs `json:"revs"`
@@ -202,10 +221,13 @@ type LiveAgentFrame struct {
 	timing agentFrameTiming
 }
 
-// LiveEnded says Dispatch ended the subscription Sub: it fell behind or lost frames ("behind"), as
-// an agent view does when Dispatch's connection to the sessions is lost while it is open, or when
-// its session stops answering while the view holds its frames for a replay; or the relay dropped
-// its viewer ("dropped"). The page subscribes it again at once.
+// LiveEnded says Dispatch ended the subscription Sub. "behind" means it fell behind or lost
+// session frames. An agent view loses frames when Dispatch's NATS connection drops while the
+// view is open, or its session stops answering while the view holds frames for replay.
+// "dropped" means the relay dropped the viewer, a relay call failed, or moveViewers could not
+// re-read a list viewer after an access or mark-feed change.
+// The page subscribes again at once. An agent view rebuilds from the session's replay or
+// reports that no responder is available.
 type LiveEnded struct {
 	Type   string `json:"type"`
 	Sub    string `json:"sub"`
@@ -219,8 +241,9 @@ type LiveEnded struct {
 // whose session stopped listening while the view held its frames for a replay that cannot come.
 const liveEndedBehind = "behind"
 
-// liveEndedDropped is an ended frame's reason for an agent view the relay dropped, as a connection
-// lost on the way to the page does, or whose relay call failed.
+// liveEndedDropped is an ended frame's reason when the relay drops an agent view or its relay call
+// fails. It also covers a list view whose reader's viewer moveViewers cannot read again on an
+// access change or a take of the mark feed.
 const liveEndedDropped = "dropped"
 
 // liveEnded is the frame ending sub, for reason.
@@ -301,14 +324,20 @@ func (r viewReads) refusal(err error) (code, message string, refused bool) {
 // hub's shared code branches on no kind's name and a new kind is one entry rather than a line in
 // each of its files. What a view names beside its kind is its parse's to read and refuse, but for
 // a project: the shared gate (parseDeliveryLiveView) refuses one on every kind that reads no
-// project's daemon (the timeline, measures and pipeline) before that kind's parse runs. An
-// existing kind's parse ignores an `issue` member of any type, as it always did, and only
-// legion_issue's reads one.
+// project's daemon (the timeline, measures and pipeline) before that kind's parse runs. Every
+// other delivery kind's parse (the timeline, measures, pipeline and legion) ignores an `issue`
+// member of any type, and only legion_issue's reads one. A list view kind's entry
+// (listLiveKinds) declares only how its body is sent, which is all encodeDeliveryBody and
+// diffDeliveryBody read of it.
 type deliveryLiveClasses struct {
 	// body is the response struct the matching GET route writes.
 	body reflect.Type
-	// lists are sent item by item, each item by its "id" field.
+	// lists are sent item by item, each item by its id field (idField).
 	lists []string
+	// ids names the id field of each list whose items are keyed by a field other than "id": a
+	// credential request's record_id. Every list it does not name is keyed by "id", as each
+	// delivery kind's is.
+	ids map[string]string
 	// maps are sent entry by entry, by key, an entry whole when its revision changes: its
 	// encoding's, or the body's own for a map the body revises itself (deliveryLiveMapReviser).
 	maps []string
@@ -444,6 +473,14 @@ var deliveryLiveKinds = map[string]deliveryLiveClasses{
 // since parseDeliveryLiveView refuses every other one.
 func (spec deliveryLiveSpec) classes() deliveryLiveClasses {
 	return deliveryLiveKinds[spec.kind]
+}
+
+// idField is the field the items of list are keyed by: its entry in ids, else "id".
+func (c deliveryLiveClasses) idField(list string) string {
+	if field, named := c.ids[list]; named {
+		return field
+	}
+	return "id"
 }
 
 // deliveryLiveRevision is a value's revision: the 64-bit FNV-1a of its encoding, as 16 lowercase

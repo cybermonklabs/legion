@@ -99,6 +99,33 @@ and listeners as `DISPATCH_E2E_REAL_BROKER` (`e2e/harness-real-broker.ts`). A st
 both unless `DISPATCH_E2E_REAL_BROKER` is `0`. `e2e/visual-run.sh` starts its harness with it at
 `0`, since the `visual` and `visual-phone` projects it runs select `e2e/visual.e2e.ts` alone.
 
+The list-view rows are `e2e/list-views.e2e.ts`.
+`listFrames(page)` in `e2e/list-views.ts` records all three list kinds and applies bodies per subscription, including resumes.
+`of(kind, scope?)` and `body(kind, scope?)` accept an agents scope (`{query}`, `{all: true}`, either with `seen: true`); without a scope they return every frame or the latest body of that kind.
+Each recorded frame carries its `view`, so a row can assert the exact sessions or roles the page requested.
+Its `events` array records the real event-feed frames beside those lists, for an ownerless write and the ordered feed's progress after a held horizon.
+`agentsBody` narrows a recorded body, and `statesRoute` reads the matching scoped route with the page's credential.
+`allAgentsPage` seeds a broadcast and returns its detail route, whose reader holds the all-states view without seen.
+`listRequests` counts browser requests to every list route, including v2 aliases.
+`listGapSocket` routes the real socket, holds its reconnect before the upstream connection opens, records close codes and resumes, and keeps a delivery subscription beside the page's own lists and events.
+Its optional unreadable-Inbox control changes only that resume's revisions.
+`seedListGapSources` and `moveListGapSources` drive one session, ask and credential row per round; the latter pins Dispatch writes when a process is named.
+`listMetrics(process?)` fetches `/metrics` without browser traffic.
+In two-process mode it pins the scrape to the named process (A by default).
+A missing counter fails with `UNKNOWN`, not a zero measurement.
+`getListEventMarks` in `e2e/api.ts` reads the test hook's event ids for one reader and kind, including irrelevant events and repeated deliveries.
+The burst row compares that log for two logical Inbox views and counts bounded read-ahead statements and relay turns.
+`gateListFrames` in `e2e/list-views.ts` holds a list view's answers back until the row releases them.
+Install it before navigation.
+The fake broker's `failPendingReads(503)` fixture makes its pending read fail until the fixture is cleared or the row's reset runs.
+The broker-reader rows use the server's real 15 s period, not `page.clock`.
+Each has its own timeout and a `SLOW(>=2s)` explanation.
+
+`e2e/inbox-reads.e2e.ts` inventories the Inbox readers across the reviewed routes.
+The Inbox page and drawer must receive a live Inbox snapshot.
+Every other route, including the sidebar and project pages, must send no Inbox subscription.
+No route or drawer may read `GET /api/v1/inbox` over HTTP.
+
 `DISPATCH_E2E_EMBEDDER=fake` starts one listener more, `e2e/fake-embedder.ts`, and points the
 server's meaning search at it: the server calls it as it calls Bedrock, and it counts the calls
 it was asked for, so a row reads back how many embeddings a stretch of typing cost. The rows of

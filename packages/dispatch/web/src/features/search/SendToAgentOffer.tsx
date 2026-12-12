@@ -87,7 +87,9 @@ export function useSendToAgentOffer({
   const writes = useWrites();
   const detail = useQuery({ ...issueQuery(issue), enabled: issue !== undefined && words !== "" });
   const claim = detail.data?.claim;
-  const registry = useAgentRegistry(claim?.actor.kind === "session");
+  const registry = useAgentRegistry({
+    sessions: claim?.actor.kind === "session" ? [claim.actor.id] : [],
+  });
   const text = useAgentText();
   const [here, setState] = useWordsState<OfferState>(words);
   const holder = liveHolderOf(detail.data, registry);

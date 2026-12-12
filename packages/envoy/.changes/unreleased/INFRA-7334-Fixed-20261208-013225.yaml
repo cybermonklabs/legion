@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Send no longer loses a click when reference pills disappear while the button is pressed.
+  The page keeps enough space until that press finishes.
+  Keep reference choices open through a pointer press that moves focus, until its click or cancellation.
+  A drag's end, a context menu and loss of window focus also end that press.
+  A later keyboard focus change closes the choices immediately.
+  Keep an Inbox Answer or Reply held until the Inbox reflects that write, not an unrelated change.
+  The Agents page no longer moves a row from Active to Needs you under a click on its first draw.
+  Its list waits up to 2 s after the page opens for the ask counts and the reader's agent state, also on a return to the page while a read refetches an answer the cache kept that is no longer fresh.
+  If either read fails, or is still out after 2 s, the rows draw: with no group counts and nobody in Needs you where no earlier answer is kept, and from the kept answer where one is. The later answer moves them.
+  A read asked again after a failure keeps the drawn rows, their drafts and the selection.
+  If the agent list answers with no agents, or its first read fails or finds the listener refilling, the page says so without waiting for the ask counts or the agent state.
+time: 2026-12-08T01:32:25Z
+custom:
+  Issue: INFRA-7334

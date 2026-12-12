@@ -91,13 +91,18 @@
 //
 // # Conditional reads
 //
-// Every /api/v2 GET whose answer is JSON, the delivery and Legion rows' and the test hooks' included, is a
-// conditional read (conditional_reads.go, tagAnswers). Its 200 carries a strong ETag, the quoted
-// hex SHA-256 of the bytes sent, so a gzip answer and a plain one carry different tags, and
-// Cache-Control: private, no-cache unless its route sets a Cache-Control of its own.
+// Every /api/v2 GET whose answer is JSON, the delivery and Legion rows' and the test hooks'
+// included, is a conditional read (conditional_reads.go, tagAnswers), as is each /api/v1 read
+// whose row states why in routeShape.TaggedAtV1: GET /api/v1/agents, /api/v1/agents/states,
+// /api/v1/inbox, /api/v1/credential-requests, /api/v1/me/asks/waiting-count,
+// /api/v1/projects/{key}/asks/waiting-count and /api/v1/me/asks/by-session.
+// Its 200 carries a strong ETag, the quoted hex SHA-256 of the bytes sent, so a gzip answer and a
+// plain one carry different tags, and Cache-Control: private, no-cache unless its route sets a
+// Cache-Control of its own.
 //
-// On /api/v2, If-None-Match is read as RFC 9110 section 13.1.2 reads it: a list of tags compared
-// weakly (W/"x" matches "x"), or *, and a field that does not parse matches nothing. A read whose
+// On /api/v2 and those /api/v1 reads, If-None-Match is read as RFC 9110 section 13.1.2 reads it: a
+// list of tags compared weakly (W/"x" matches "x"), or *, and a field that does not parse matches
+// nothing. A read whose
 // If-None-Match matches is answered 304 with no body, carrying the ETag, Cache-Control and Vary of
 // the 200 and no Content-Type, Content-Encoding or Content-Length.
 //
@@ -117,9 +122,13 @@
 //
 // A row whose answer carries no ETag names why in its shape (routeShape.NoETag).
 //
-// A /api/v1 answer carries none of this: the five list routes keep their own ETags and answer 304
-// only where the first If-None-Match field line is exactly the tag, and a file version keeps its
-// bare stored hash and answers no 304.
+// On a /api/v1 read whose row names TaggedAtV1, a request without If-None-Match is answered the
+// same 200 and the same bytes as before it was a conditional read, with the ETag and Cache-Control
+// beside them, so a client that keeps no tag reads it as it did.
+//
+// Every other /api/v1 answer carries none of this: the five list routes keep their own ETags and
+// answer 304 only where the first If-None-Match field line is exactly the tag, and a file version
+// keeps its bare stored hash and answers no 304.
 //
 // A version read with its blocks (include=blocks, and /api/v1's blocks=true) gives each block the
 // same id on each read, the id its stored text names or one named from the stored text and the
@@ -172,7 +181,7 @@
 //
 // # Live socket: subscriptions and close codes
 //
-// The dashboard uses one live socket per tab for delivery, event and agent subscriptions.
+// The dashboard uses one live socket per tab for delivery, list, event and agent subscriptions.
 //
 // A legion_issue view takes kind: "legion_issue" and issue. Its snapshot and deltas carry the
 // issue’s Legion state, as GET /api/v1/issues/{key}/legion does. A legion view carries its
@@ -273,6 +282,258 @@
 //
 // The socket closes with 1012 on restart, 1008 when the caller no longer resolves and 1013 when
 // the hub queue fills.
+//
+// # Live socket: list views
+//
+// The list views are one reader's lists, each sent in the delivery views' frames by a hub of its
+// own beside the delivery hub (live_list_hub.go): {kind: "agents", query} and
+// {kind: "agents", all: true}, the agent states of the sessions and roles a page draws or of
+// every session (live_list_agents.go); {kind: "credential_requests"}, the reader's own
+// credential requests as GET /api/v1/credential-requests?approver=me answers them; and
+// {kind: "inbox"}, the Inbox as GET /api/v1/inbox answers it to the browser.
+//
+// A credential_requests or inbox view names its kind and nothing else, and an agents view its
+// scope, query or all, and may name seen. A view that names window, at, project, issue or
+// session_id, or a member its kind does not take (query, all or seen beside a kind but agents),
+// is INVALID_FRAME, naming the member, even when its value is false or null. An agents view that
+// names both query and all, or neither, is also INVALID_FRAME.
+//
+// The credential_requests and inbox kinds need the person scope, as their routes do, and answer
+// any other credential an error frame OAUTH_SCOPE_REQUIRED. The agents kind, as the agents
+// reads, needs none.
+//
+// A snapshot holds the first rows of the list in its order, up to the kind's bound, total, the
+// count of every row including those past the bound, and a revision of each row keyed by its id
+// field. Its changed_at is null, since a list view reads no change log. A delta holds the rows
+// that changed, whole, the ids of the rows that left, each map entry that moved (null for one that
+// left), and the fields set replaces.
+//
+// The tabs of one reader on a process share one view of each kind and scope, held under its kind,
+// scope, reader and the fingerprint of what that reader may see (listViewKey), so one person's
+// cookie and a narrower token of theirs hold a view each.
+//
+// An agents view's body is {agents, total, complete, listener, last_seen, last_activity,
+// open_asks, tmux_place}. Its agents are the state rows of GET /api/v1/agents/states, keyed by
+// session_id, in that read's order (by session id). A scoped view's query is the states read's
+// own: id and role, each repeated, 1 to 100 values in all, parsed and refused as that read parses
+// and refuses it, with its code and message (INVALID_QUERY, INVALID_LIMIT, INVALID_OFFSET or
+// QUERY_KEY_UNKNOWN, naming the parameter). It answers each session the query names and each
+// holder of a role it names, once, and the page its limit and offset name. A view of every
+// session holds every row, at most 5,000 (listAgentsBound). total counts them, including those
+// past the page or bound.
+//
+// Each row passes access.SessionClause for the reader, judged in one statement over a list of
+// session ids, and only for a session new to the view, a session whose listener record moved, a
+// session an event marked, and every session once the reader's access changed or the mark feed
+// was taken again. A refresh that moved only heartbeats judges nothing, and a viewer the clause
+// passes every session for (the server's own, or an open one while no project is private) runs
+// no statement.
+//
+// complete is false when the clause withheld a session of the view's own scope that the
+// listener's answer lists. listener is answered, or refilling or unreachable when the listener
+// gave no list, whose rows then stay.
+//
+// With seen, the four maps hold, by session id and for the sessions of its rows alone, what a
+// full row of GET /api/v1/agents adds to a state row: last_seen, the listener's epoch
+// milliseconds, for every one; last_activity, for a session that wrote an event; open_asks, for
+// every one; and tmux_place, for a session in a pane. Without seen each map is empty.
+//
+// The process's roster refresher builds the state rows of each listener answer once and marks
+// the views a change moves: a view of every session for any join, leave or record move, a scoped
+// view for one of a session it names or of a holder, before or after, of a role it names, a seen
+// view for a heartbeat of a session of its rows, and every view when the listener's word moved.
+// So a heartbeat sends a seen view one last_seen entry and no row, and a view without seen
+// nothing.
+//
+// An event whose actor is a session marks that session's last_activity, an ask event its author's
+// open_asks, and an issue's close or reopen the open_asks of each session with an open ask on it,
+// which one statement finds. A seen view reads those values again (agentOpenAskCounts,
+// agentLastActivity) only for the sessions of its rows a mark named, a session new to its rows,
+// and every session once the mark feed was taken again.
+//
+// A page that moves a scoped view to a new set subscribes a new sub with a resume of what it holds,
+// and is answered one delta: the rows that came or changed, with their seen entries, and the ids
+// of the rows that left.
+//
+// A list view's cursor is its seq and the revisions of the rows the tab holds. It reads no event
+// id, no owner's sequence and no change log, and moves no delivery change position. seq counts
+// the frames of one subscription: 1 at a snapshot, the resume's seq plus 1 at the delta that
+// answers a resume, and 1 more at each later delta. Each delta follows the frame before it, and
+// tabs that share a view keep their own counts.
+//
+// A resume, {seq, revs}, is answered on any process with exactly one delta against the revisions
+// it holds, sent even when nothing differs. A member the resume does not declare is ignored
+// (readListResume). A resume whose seq is no decimal of at least 1, or whose revisions are not
+// each 16 lowercase hex digits, is answered with a snapshot at seq 1: it costs the page that one
+// view, and the socket's other views go on.
+//
+// A credential_requests view's body is {pending, total, broker}. pending is the reader's own
+// rows as the route answers them, keyed by record_id, at most 200 (credentialRequestsBound):
+// pending rows, and the rows with no state that a broker from before states sends, before
+// expired ones, each newest requested_at first, then by record_id.
+//
+// total counts every row the broker listed. broker is answered, unavailable, or none for a
+// Dispatch with no broker, whose pending is null, as the route answers null, and which reads
+// nothing.
+//
+// A process keeps one broker reader for each login that holds a view on it
+// (live_list_credentials.go). It reads the broker's list as the login's first view starts, again
+// 15 s after each read began, and again at once after the login approves, denies or dismisses a
+// request through Dispatch on any process. That decision reaches every other process as a
+// notification on dispatch_credentials_decided, which each process with a broker hears on its
+// shared listener hub (CredentialDecisions). A LISTEN on a new connection of that hub reads every
+// login's list again, since a decision announced while the hub had no connection reached nobody.
+//
+// A read that fails keeps the rows of the read before, says broker unavailable, and logs one WARN
+// as the broker turns unavailable. A read whose rows or answer moved marks every view of its
+// login, and the kind has no floor between two reads. A request's arrival, expiry or decision on
+// the broker's own page reaches the tab within 20 s, and a decision or dismissal through Dispatch
+// within 3 s.
+//
+// An inbox view's body is {asks, total}. asks is the Inbox's rows as GET /api/v1/inbox answers
+// them with Dispatch-Trees: 1, as the browser asks, keyed by id, in the route's order, at most
+// 500: the priority each ask's issue resolves to, none last, a person's turn before an agent's,
+// the newest of the last reply and the ask itself first, then id descending.
+//
+// total counts every row, and each row passes access.ItemOwnerClause over its ask's issue and
+// document for the reader, whether or not the route applies that clause yet. The view's read
+// retains lightweight keys and document dependencies for every listed row, including rows past
+// 500, without reading those overflow rows' details, threads or trees. It also keeps each listed
+// issue's selected gate documents and effective gate roles, so a write that moves a row into the
+// first page still marks the view.
+//
+// An event marks a view only where it can move a row for its reader: an event of a listed ask,
+// an ask opened or an issue reopened in a project the reader sees, a comment or follow of a listed
+// ask, or a change of an issue field or document dependency that row reads.
+//
+// Issue updates whose changed fields are all absent from the row, its priority, reach and gate
+// make no read. Title, assignee, route, parent and effective-priority changes still mark it,
+// including the quiet issue.updated a priority above the issue writes.
+//
+// Document versions and reviews mark only listed approval-request documents or selected gate
+// documents; versions change no displayed own-document metadata. Renames mark documents whose
+// names a row reads live: its own document, anchor or lead approval-request document. Secondary
+// approval-document names remain the request's stored snapshot.
+//
+// Removal and retirement match any retained row or gate dependency, using the event's payload
+// target independently of its envelope owner; an unreadable target keeps the owner match for
+// older events. A create marks only a primary or Verification role the listed issue's effective
+// steps select. Verification creation with no criteria step and ordinary document creation make
+// no read.
+//
+// Delayed human-edit notices and block invalid/repair notices make no read: their covering version
+// and ask events carry any Inbox field changes. A move of the project's default assignee or
+// gated steps marks its listed asks. Project updates carry a flat project row plus changed:
+// default_repo and proven_sessions updates make no read, while gated_steps updates can change
+// the gate. An absent, malformed or unknown change list is kept conservatively.
+//
+// The reader's own snooze and any event whose reference change names a listed ask or cut asks
+// past its limit also mark the view, since a row shows its ask's backlink count. A
+// references.published event marks every inbox view, since a mention it publishes can move any
+// listed ask's backlink count, and so does an event of a type this build's rules do not name, one
+// a newer build writes. Every other event reads nothing.
+//
+// A change of what readers may see (project.access_changed, access_group.changed,
+// project.created) marks no view. Dispatch resolves each subscription's reader again, moves
+// each whose viewer moved to the view of its new viewer, which reads at once where it is new, and
+// ends with ended dropped each whose viewer it cannot read.
+//
+// While a process holds an agents or inbox view, one roster refresher on that process reads the
+// stored listener answer each time that answer is 5 s old by its sent_at (routeRosterTTL), and
+// every 5 s on its own clock where the process reads no stored answer. It marks each inbox view
+// one of whose rows names a route whose state moved. Each of its reads while an agents view
+// stands counts as one listener read of the agents kind.
+//
+// An inbox view reads no sooner than 2 s after its last read began (listInboxFloor), so a
+// committed write that moves a row reaches the tab within 5 s, also while another owner's event
+// write stays open.
+//
+// A list view reads as its first subscription comes, and again once something marks it: when no
+// mark has come for 250 ms, or 2 s after its first mark, whichever is sooner (viewQuiet,
+// viewMaxWait), and no sooner than its kind's floor after its last read began (listView.dueAt).
+// The reads run on a pool of at most four at once, apart from the delivery hub's one worker, each
+// on a connection of its own, so the reads of the views one event marks run beside each other.
+// A read that fails is tried again 5 s later.
+//
+// A kind an event can move takes the event stream relay's marks at commit, whatever older event
+// write is still open. After each dispatch_events notification the relay reads, ahead of the safe
+// horizon and without moving its cursor, the events above the highest id it read ahead, at most
+// 1,000, and the open gaps below that id, the ids it did not find, in one statement, and hands the
+// list hub each event's mark at once (relayReadAhead).
+//
+// A full page of 1,000 events above the previous high mark wakes another bounded read, until a
+// short page drains the commit; filled gaps do not count toward that page size. Each relay turn
+// serves the ordered feed first and then reads ahead once. The queued turn takes the usual 2 ms
+// coalescing window unless an eager gap re-read takes its wake.
+//
+// With one notification and a held horizon, N new events cost floor(N/1,000) + 1 read-ahead turns
+// and statements, including the short or empty final page. This needs no further commit
+// notification, since Postgres folds one transaction's empty-payload notifications into one.
+// The ordered feed marks only the events the read ahead did not, so each event marks each view
+// at most once.
+//
+// Past 1,000 open gaps the relay drops the oldest, and that event's mark comes when the safe
+// horizon passes it, which adds no read. A lost notification delays a mark until the next
+// notification or the horizon, and loses none.
+//
+// The hub takes the marks while a view of such a kind stands, and marks each such view every time
+// it takes the feed again, since a view read before the feed stood may have missed an event. It
+// keeps an overflowed subscription until its replacement stands, so replacing the sole mark feed
+// does not restart the relay and wait on a held horizon.
+//
+// /metrics counts the list views:
+//
+//   - envoy_dispatch_list_view_reads_total{kind,source}: each read of a view's list by what it
+//     read, listener, broker or database.
+//   - envoy_dispatch_list_view_frames_total{kind,frame} and
+//     envoy_dispatch_list_view_frame_bytes_total{kind,frame}: the frames sent and their bytes as
+//     JSON, by snapshot or delta.
+//   - envoy_dispatch_list_read_ahead_turns_total: the relay turns that read ahead.
+//   - envoy_dispatch_list_read_ahead_statements_total: their bounded queries.
+//   - envoy_dispatch_list_marks_ahead_total: the events marked ahead of the safe horizon.
+//   - envoy_dispatch_list_marks_ordered_total: the events the ordered feed marked rather than
+//     the read ahead.
+//   - envoy_dispatch_list_rows_read_ahead_total: the rows the read ahead read.
+//   - envoy_dispatch_list_gaps_dropped_total: the open gaps dropped past the limit.
+//   - envoy_dispatch_list_read_ahead_held_total: the relay turns in which the read ahead's bound
+//     cut its page of new rows short or left it empty. While the safe horizon is held, the read
+//     ahead reads no more new rows than keep the ids it marked ahead and the open gaps at 10,000
+//     together. An event no read ahead read is marked once, when the horizon passes it.
+//
+// Under DISPATCH_TEST_HOOKS=1 it also counts
+// envoy_dispatch_list_view_reader_reads_total{kind,source,reader}, each read by its reader
+// (person:<login>, <kind>:<id>, service:<subject>, owner:<login> or shared), since its series
+// grow with the readers a process serves, and envoy_dispatch_list_roster_reads_total{age},
+// each roster refresher read by the age of the stored listener answer it found: fresh (under
+// 1 s), due (at least 4.5 s), between, or snapshot for a read a view's start made.
+//
+// Four test hooks serve the list views' checks, each mounted only under DISPATCH_TEST_HOOKS=1:
+//
+// PUT /api/v1/live/_test/list-settings takes {inbox_bound, open_gap_limit, roster_stored} and
+// sets each value it names on every process: the inbox bound (500 by default), the limit of
+// open gaps (1,000 by default), and whether a read of the listener's session list reads and
+// stores the answer every process shares, whatever DISPATCH_TEST_ROSTER_UNCACHED set at boot.
+// DELETE sets each back on every process and clears the mark log below.
+//
+// GET /api/v1/live/_test/list-marks?reader=<listReader>&kind=inbox answers {events: string[]},
+// the decimal event ids handed to that reader's logical views of the kind on this process, in
+// delivery order, before matching their row sets. Shared tabs add no copy, and repeated
+// deliveries remain visible. Production keeps no such log.
+//
+// PUT /api/v1/live/_test/event-holds/{name} arms a hold with {type, issue} on the process it
+// reaches (409 PAUSE_ARMED when it is armed already). The next event write there whose appended
+// event has that type and names that issue parks in its transaction just after its event row is
+// inserted, holding the event horizon back, until DELETE of that hold,
+// DELETE /api/v1/live/_test/event-holds, which releases every hold, or shutdown.
+// GET answers {armed, parked} at once.
+//
+// POST /api/v1/live/_test/access takes
+// {op, project, visibility, kind, principal, session, group, members} and runs the access write
+// its op names (visibility, add, remove, session_project, session_projects_filled, group_put
+// or group_delete) on the process it reaches, writing only where the store differs, so a second
+// copy of the request appends no second event. A project or group op appends its event, and a
+// session op appends none and notifies events.SessionAccessChannel, as the store's own session
+// writes do.
 //
 // # Live socket: dashboard build retirement
 //

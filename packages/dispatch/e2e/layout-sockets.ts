@@ -1,26 +1,19 @@
-/** The two sockets a layout row's page draws from beside its HTTP answers, recorded and replayed
- *  for the stubbed layout rows (`e2e/layout-rule.stub.e2e.ts`): `/ws/doc/<artifact>`, the live
- *  document a spec, a plan, a Verification document or an artifact is drawn from, and `/ws/live`,
- *  over which an agent's turns reach its live view. A HAR records no socket and
- *  `page.routeWebSocket` has no replay mode (`e2e/stub/live-frames.ts`), so this writes what the
- *  server sent beside the row's HAR, as `<row>.sockets.json`, and answers from it.
+/** The document sockets a layout row's page draws from beside its HTTP answers, recorded and
+ *  replayed for the stubbed layout rows (`e2e/layout-rule.stub.e2e.ts`): `/ws/doc/<artifact>`, the
+ *  live document a spec, a plan, a Verification document or an artifact is drawn from. A HAR
+ *  records no socket and `page.routeWebSocket` has no replay mode, so this writes what the server
+ *  sent beside the row's HAR, as `<row>.sockets.json`, and answers from it: the Hocuspocus and Yjs
+ *  frames of the first connection to each document, in the order they crossed. On replay each
+ *  frame the page sends is answered with the server's frames that followed the page's frame of
+ *  the same position in the recording. The frames name the document by the artifact id the scene
+ *  replays, and the page's own frames (its state vector, its awareness) change no frame the
+ *  server answered with that the page reads.
  *
- *  - `/ws/doc`: the Hocuspocus and Yjs frames of the first connection to each document, in the
- *    order they crossed. On replay each frame the page sends is answered with the server's frames
- *    that followed the page's frame of the same position in the recording. The frames name the
- *    document by the artifact id the scene replays, and the page's own frames (its state vector,
- *    its awareness) change no frame the server answered with that the page reads.
- *  - `/ws/live`: each subscription's frames, keyed by its view. A subscription carries an id the
- *    page picks (`sub`), so a replayed frame takes the id of the page's own subscription to that
- *    view, and a heartbeat is answered as the server answers it.
- *
- *  Registered on the page before its first load and after the stub fixture's own `/ws/live`
- *  answer, which it replaces for these rows: Playwright reads the last route registered first
- *  (`routeWebSocket` unshifts its handler, playwright-core 1.64.1). */
+ *  `/ws/live`, over which an agent's turns reach its live view, is the stub fixture's on every
+ *  stubbed row, these among them (`e2e/stub/live-frames.ts`). */
 import { readFileSync, writeFileSync } from "node:fs";
 import type { Page, TestInfo, WebSocketRoute } from "@playwright/test";
 
-import { answerTo, type LiveClientFrame } from "./stub/live-frames";
 import { recordingPath } from "./stub/recordings";
 import { stubRecording } from "./stub/selection";
 
@@ -35,11 +28,9 @@ interface DocConnection {
 
 interface Recorded {
   readonly doc: Record<string, DocConnection>;
-  readonly live: Record<string, readonly string[]>;
 }
 
 const DOC = /\/ws\/doc\//;
-const LIVE = /\/ws\/live/;
 
 function frameOf(message: string | Buffer): Frame {
   return typeof message === "string"
@@ -51,15 +42,8 @@ function messageOf(frame: Frame): string | Buffer {
   return frame.binary ? Buffer.from(frame.data, "base64") : frame.data;
 }
 
-function viewKey(view: unknown): string {
-  return JSON.stringify(view ?? null);
-}
-
 async function record(page: Page, testInfo: TestInfo): Promise<() => void> {
-  const recorded: { doc: Record<string, DocConnection>; live: Record<string, string[]> } = {
-    doc: {},
-    live: {},
-  };
+  const recorded: Recorded = { doc: {} };
   await page.routeWebSocket(DOC, (socket: WebSocketRoute) => {
     const path = new URL(socket.url()).pathname;
     const frames: ({ from: "page" | "server" } & Frame)[] | undefined =
@@ -72,30 +56,6 @@ async function record(page: Page, testInfo: TestInfo): Promise<() => void> {
     });
     server.onMessage((message) => {
       frames?.push({ from: "server", ...frameOf(message) });
-      socket.send(message);
-    });
-  });
-  await page.routeWebSocket(LIVE, (socket: WebSocketRoute) => {
-    const views = new Map<string, string>();
-    const server = socket.connectToServer();
-    socket.onMessage((message) => {
-      if (typeof message === "string") {
-        const sent = JSON.parse(message) as LiveClientFrame;
-        if (sent.type === "subscribe" && sent.sub !== undefined) {
-          views.set(sent.sub, viewKey(sent.view));
-        }
-      }
-      server.send(message);
-    });
-    server.onMessage((message) => {
-      if (typeof message === "string") {
-        const answered = JSON.parse(message) as LiveClientFrame;
-        const view = answered.sub === undefined ? undefined : views.get(answered.sub);
-        if (view !== undefined) {
-          recorded.live[view] ??= [];
-          recorded.live[view].push(message);
-        }
-      }
       socket.send(message);
     });
   });
@@ -125,25 +85,11 @@ async function replay(page: Page, testInfo: TestInfo): Promise<void> {
       }
     });
   });
-  await page.routeWebSocket(LIVE, (socket: WebSocketRoute) => {
-    socket.onMessage((message) => {
-      if (typeof message !== "string") return;
-      const sent = JSON.parse(message) as LiveClientFrame;
-      if (sent.type === "heartbeat") {
-        socket.send(JSON.stringify(answerTo({ type: "heartbeat" })));
-        return;
-      }
-      if (sent.type !== "subscribe" || sent.sub === undefined) return;
-      for (const frame of recorded.live[viewKey(sent.view)] ?? []) {
-        socket.send(JSON.stringify({ ...(JSON.parse(frame) as LiveClientFrame), sub: sent.sub }));
-      }
-    });
-  });
 }
 
-/** Routes the page's document and live sockets for one stubbed layout row: recorded against the
- *  harness in a recording run, answered from the recording otherwise. Returns what the row calls
- *  after its last read, which writes the recording in a recording run and does nothing else. */
+/** Routes the page's document sockets for one stubbed layout row: recorded against the harness
+ *  in a recording run, answered from the recording otherwise. Returns what the row calls after
+ *  its last read, which writes the recording in a recording run and does nothing else. */
 export async function routeLayoutSockets(page: Page, testInfo: TestInfo): Promise<() => void> {
   if (stubRecording()) return await record(page, testInfo);
   await replay(page, testInfo);

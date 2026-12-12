@@ -46,6 +46,14 @@ func (startup *startupState) buildAppContext() bool {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
 	}
+	// The decisions of a credential request made through Dispatch on any process, which the shared
+	// listener hub (configureWakes) hears (api.CredentialsDecidedChannel) and the API's
+	// credential_requests views take, so the deciding person's views on this process read the
+	// broker again at once. Only a process with a broker reads it.
+	if boot.AgentSecretsURL != "" {
+		startup.credentialDecisions = api.NewCredentialDecisions()
+		built.CredentialDecisions = startup.credentialDecisions
+	}
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule

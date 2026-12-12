@@ -7,6 +7,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { realClock } from "../../__tests__/fake-clock";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
@@ -112,7 +113,7 @@ interface Stubs {
 function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | null): Stubs {
   const search = spyOn(api, "search").mockResolvedValue(oneHit());
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issueDetails(claim, holderState));
-  const listAgents = spyOn(api, "listAgents").mockRejectedValue(new Error("no registry"));
+  const listAgentStates = answerRegistry(new Error("no registry")).listAgentStates;
   const createAgentMessage = spyOn(api, "createAgentMessage").mockResolvedValue({
     deliveries: [{ delivery: "aside", state: "sent" }],
   } as Message);
@@ -130,7 +131,7 @@ function openBar(claim: IssueClaim | null, holderState: IssueClaimHolderState | 
     createAgentMessage,
     queryClient,
     restore: () => {
-      for (const stub of [search, getIssue, listAgents, createAgentMessage]) {
+      for (const stub of [search, getIssue, listAgentStates, createAgentMessage]) {
         stub.mockRestore();
       }
       view.unmount();

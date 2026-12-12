@@ -3,12 +3,15 @@
  *  its typed code */
 import type { FakePendingRequest } from "./fake-broker";
 import {
+  brokerMoment,
   expiredCredentialRequest,
   expiredMachineLogin,
   setMachineLogins,
   setPendingCredentialRequests,
 } from "./fake-broker-helpers";
 import { expectInboxCount } from "./inbox-threads";
+import { LIST_ROUTES } from "./list-views";
+import { watchLiveSockets } from "./live-socket-watch";
 import { expect, test } from "./test";
 import { withAlice } from "./users";
 
@@ -26,9 +29,10 @@ import { withAlice } from "./users";
  * queue and on the nightly.
  */
 
-/** When the expired rows' deadlines passed, as the broker wrote them: an hour before this run.
- *  Dispatch relays the broker's body unchanged, so the page's `<time>` carries this string. */
-const deadline = new Date(Date.now() - 3_600_000).toISOString();
+/** When the expired rows' deadlines passed, as the broker writes a time: an hour before this run.
+ *  The page's `<time>` carries this string: the Inbox reads it from the credential_requests view,
+ *  which writes the broker's rows again in that form (`brokerMoment`). */
+const deadline = brokerMoment(Date.now() - 3_600_000);
 /** When they were asked, an hour before that. */
 const askedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
 /** The deadline of each pending row, an hour from now. */
@@ -126,9 +130,11 @@ const expiredLogin = expiredMachineLogin(
 // The pending request beside it is the control: it is a link to its broker page and is the one
 // thing "Needs you" counts, before the dismissal and after it, so the expired row's lack of a
 // link and of a count is its own and not a list that failed to load.
+// SLOW(>=2s): reads the credential view, dismisses at the broker, then reloads to prove it stayed gone.
 test("an expired secret request is marked with its deadline, leads to no decision page, is not counted, and Dismiss takes it off for good", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await withAlice(browser, async (page) => {
     await setPendingCredentialRequests([pendingSecret, expiredSecret]);
     await page.goto("/");
@@ -171,9 +177,11 @@ test("an expired secret request is marked with its deadline, leads to no decisio
 
 // A pending machine login's row leads to the machine-code page, where its code decides it; an
 // expired one's leads nowhere, since the broker refuses its decision there too.
+// SLOW(>=2s): reads the credential view, dismisses the machine request, then reloads.
 test("an expired machine login is marked with its deadline, leads to no machine-code page, and Dismiss takes it off for good", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await withAlice(browser, async (page) => {
     await setPendingCredentialRequests([pendingMachine, expiredMachine]);
     await page.goto("/");
@@ -210,9 +218,11 @@ test("an expired machine login is marked with its deadline, leads to no machine-
 // The code still selects the login, so a person who typed it before reading the Inbox learns
 // what happened to it: its facts, and one line saying it expired, in place of the two buttons
 // whose decision the broker would refuse.
+// SLOW(>=2s): looks up the expired login on the real server and reads its rendered facts.
 test("the machine-login page shows an expired login's facts and that it expired, with no Approve or Deny", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await withAlice(browser, async (page) => {
     await setMachineLogins([expiredLogin]);
 
@@ -228,5 +238,93 @@ test("the machine-login page shows an expired login's facts and that it expired,
     await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Deny" })).toHaveCount(0);
     await expect(page.getByText(/^Approving lets/)).toHaveCount(0);
+  });
+});
+
+// A write the store makes again after a reload lands with no surface waiting for it, and the
+// store then reads the page's queries again. The list views are not among them: each keeps its
+// own body current over the socket, and a view dropped and subscribed again costs the server a
+// whole new snapshot for nothing. No list route is read over HTTP either way, so only the socket
+// shows the difference.
+// SLOW(>=2s): two loads of the Inbox around a reload, a Dismiss held over it, and the broker
+// read the credential view makes after the dismissal lands.
+test("a Dismiss made again after a reload lands without dropping or subscribing a list view again", async ({
+  browser,
+}) => {
+  test.setTimeout(60_000);
+  await withAlice(browser, async (page) => {
+    await setPendingCredentialRequests([pendingSecret, expiredSecret]);
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    let dismissCalls = 0;
+    await page.route("**/api/v1/credential-requests/*/dismiss", async (route) => {
+      dismissCalls += 1;
+      if (dismissCalls === 1) {
+        await first.promise;
+        await route.abort().catch(() => undefined);
+        return;
+      }
+      await second.promise;
+      await route.continue();
+    });
+    const requests: { at: number; path: string }[] = [];
+    page.on("request", (request) => {
+      requests.push({ at: Date.now(), path: new URL(request.url()).pathname });
+    });
+    const sockets = watchLiveSockets(page);
+    const listKinds = new Set(["agents", "credential_requests", "inbox"]);
+    // Every unsubscribe, and every subscribe of a list view, the page has sent.
+    const listFramesSent = () =>
+      sockets.sent.filter((frame) => {
+        const view = (frame as { view?: { kind?: string } }).view;
+        return (
+          frame.type === "unsubscribe" ||
+          (frame.type === "subscribe" && listKinds.has(view?.kind ?? ""))
+        );
+      });
+    try {
+      await page.goto("/");
+      const region = page.getByRole("region", { name: "Credential requests" });
+      const expired = region.getByRole("listitem").filter({ hasText: "RETIRED_API_KEY" });
+      await expired
+        .getByRole("button", { name: "Dismiss expired secret request RETIRED_API_KEY" })
+        .click();
+      await expect.poll(() => dismissCalls, "the first dismissal went out").toBe(1);
+
+      const reloadedAt = Date.now();
+      await page.reload();
+      await expect(
+        region.getByRole("listitem").filter({ hasText: "LEDGER_API_KEY" })
+      ).toBeVisible();
+      await expect(expired).toBeVisible();
+      await expect
+        .poll(() => dismissCalls, "the write store made the dismissal again after the reload")
+        .toBe(2);
+      const sentBefore = listFramesSent().length;
+      const receivedBefore = sockets.received.length;
+      const answered = page.waitForResponse((response) =>
+        /\/api\/v1\/credential-requests\/[^/]+\/dismiss$/.test(new URL(response.url()).pathname)
+      );
+      second.resolve();
+      expect((await answered).ok(), "the dismissal made again lands").toBe(true);
+      // The view takes the row away with a frame of its own, after the landing's refresh has run.
+      await expect(expired).toHaveCount(0);
+      await expect
+        .poll(() => sockets.received.length, "the socket carries a frame after the landing")
+        .toBeGreaterThan(receivedBefore);
+      expect(
+        listFramesSent()
+          .slice(sentBefore)
+          .map((frame) => JSON.stringify(frame)),
+        "list views dropped or subscribed again after the landing"
+      ).toEqual([]);
+      expect(
+        requests.filter((r) => r.at >= reloadedAt && LIST_ROUTES.test(r.path)).map((r) => r.path),
+        "list routes read after the reload"
+      ).toEqual([]);
+    } finally {
+      first.resolve();
+      second.resolve();
+    }
   });
 });

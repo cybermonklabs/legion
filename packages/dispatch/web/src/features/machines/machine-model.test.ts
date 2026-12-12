@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook, waitFor } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+
+import { serveListViews } from "../../__tests__/live-socket-harness";
+import { liveSocketFor } from "../../api/live-socket";
 
 import type { Agent, TmuxPlace } from "../../api/types";
+import { useAgentRows } from "../refs/agent-registry";
 import {
   chosenWindowId,
   DRAWING_STALE_AFTER_MS,
@@ -419,5 +426,48 @@ test("a window choice survives the address, socket path and all, and anything el
   // leaves the server to draw its first window.
   for (const value of ["", "@11", `${socket}:4242:`, `${socket}:4242`]) {
     expect(chosenWindowId(value, socket, "4242")).toBeUndefined();
+  }
+});
+
+test("seen-view snapshots and map deltas supply the panes, pane counts and oldest report", async () => {
+  const first = session({
+    session_id: "first",
+    last_seen: NOW - 40_000,
+    tmux_place: place({ layout: LAYOUT }),
+  });
+  const second = session({ session_id: "second", last_seen: NOW - 10_000 });
+  const views = serveListViews();
+  views.agents.serve([first, second]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const hook = renderHook(() => useAgentRows(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  try {
+    await waitFor(() => expect(hook.result.current.agents).toHaveLength(2));
+    const snapshot = machineGrouping(hook.result.current.agents, "devbox");
+    expect(snapshot.summary).toEqual({ host: "devbox", sessions: 2, inTmux: 1 });
+    expect(panesOf(snapshot).map((pane) => pane.paneId)).toEqual(["%0"]);
+    expect(machineDrawingAge(snapshot, NOW)?.oldestSeen).toBe(NOW - 40_000);
+
+    await views.agents.send([
+      { ...first, tmux_place: place({ layout: LAYOUT, pane_id: "%2", pane_index: 2 }) },
+      {
+        ...second,
+        last_seen: NOW - 60_000,
+        tmux_place: place({ layout: LAYOUT, pane_id: "%1", pane_index: 1 }),
+      },
+    ]);
+    const moved = machineGrouping(hook.result.current.agents, "devbox");
+    expect(machineList(hook.result.current.agents)).toEqual([
+      { host: "devbox", sessions: 2, inTmux: 2 },
+    ]);
+    expect(panesOf(moved).map((pane) => pane.paneId)).toEqual(["%1", "%2"]);
+    expect(machineDrawingAge(moved, NOW)?.oldestSeen).toBe(NOW - 60_000);
+  } finally {
+    hook.unmount();
+    liveSocketFor(client).close();
+    client.clear();
+    views.restore();
   }
 });

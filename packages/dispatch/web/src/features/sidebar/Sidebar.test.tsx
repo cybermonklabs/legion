@@ -6,8 +6,11 @@ import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 
 import { type Commits, recordCommits } from "../../__tests__/commits";
+import { type ServedListViews, serveListViews } from "../../__tests__/live-socket-harness";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
+import { liveSocketFor } from "../../api/live-socket";
 import { whoAmIQuery } from "../../api/queries";
 import type { Agent, MyRepliesResponse, UserAgentStates } from "../../api/types";
 import { useAgentWorkspace } from "../agent-view/agent-workspace";
@@ -46,7 +49,10 @@ const clients: QueryClient[] = [];
 
 afterEach(() => {
   cleanup();
-  for (const client of clients.splice(0)) liveViewsOf(client).signOut("alice");
+  for (const client of clients.splice(0)) {
+    liveViewsOf(client).signOut("alice");
+    liveSocketFor(client).close();
+  }
   window.sessionStorage.removeItem("dispatch.agents.open:alice");
   window.sessionStorage.removeItem("dispatch.agents.last-live:alice");
   for (const spy of spies.splice(0)) spy.mockRestore();
@@ -78,7 +84,8 @@ function Rail(): ReactNode {
 
 /** The rail, signed in as alice, with `agentState` her per-agent state and `listed` the sessions
  *  Dispatch lists. `entries` is the history it is rendered over, newest last, and `commits`, when
- *  given, records each commit of the rail. */
+ *  given, records each commit of the rail. Dispatch's list views answer the rail's live socket:
+ *  the credential requests' with `null`, a Dispatch with no secrets broker. */
 function renderRail({
   agentState = {},
   commits,
@@ -89,11 +96,15 @@ function renderRail({
   commits?: Commits<null>;
   entries?: string[];
   listed?: Agent[];
-} = {}): { putAgentState: Mock<typeof api.putAgentState>; queryClient: QueryClient } {
+} = {}): {
+  putAgentState: Mock<typeof api.putAgentState>;
+  queryClient: QueryClient;
+  views: ServedListViews;
+} {
+  const views = serveListViews();
+  views.credentials.serve(null);
   spies.push(
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "getCredentialPending").mockResolvedValue(null),
     // The rail reads the two fault counts on every page; this deployment has written no
     // priority, so its entry carries no number and these rows are about the agents alone.
     spyOn(api, "listPriorities").mockResolvedValue({
@@ -104,7 +115,8 @@ function renderRail({
     }),
     spyOn(api, "listIssues").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "listAgents").mockResolvedValue(listed),
+    // The rail names each pinned agent through `AgentName`, which reads its state row.
+    answerRegistry(listed).listAgentStates,
     spyOn(api, "getMyAgentState").mockResolvedValue(agentState)
   );
   // Dispatch answers a state write with the session's whole state, `pinned_at` gone once the
@@ -134,7 +146,7 @@ function renderRail({
       </QueryClientProvider>
     </MemoryRouter>
   );
-  return { putAgentState, queryClient };
+  return { putAgentState, queryClient, views };
 }
 
 /** The rows under the Agents heading, as the rail draws them. */
@@ -304,12 +316,16 @@ test("a move between pinned agents from the rail replaces the address, and one f
 // read a number about to change, or hold it past the number's own commit.
 test("the rail's Inbox link is marked while a read of its number is out, and loses the mark in the commit that draws the number", async () => {
   const unread = Promise.withResolvers<MyRepliesResponse>();
-  spies.push(spyOn(api, "listMyReplies").mockReturnValue(unread.promise));
+  spies.push(
+    spyOn(api, "listMyReplies").mockReturnValue(unread.promise),
+    spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 0 })
+  );
   const commits = recordCommits<null>(drawnInbox);
   const { queryClient } = renderRail({ commits });
 
-  // The link is drawn once the inbox, the pinned issues and the projects have answered, and the
-  // unread total is then the one read still out.
+  // The link is drawn once the pinned issues and the projects have answered, and its number's
+  // other reads - the count of the asks waiting on alice and the credential requests' view, both
+  // empty - answer at once, so the unread total is then the one read still out.
   await waitFor(() => expect(queryClient.isFetching()).toBe(1));
   expect(drawnInbox()).toBe("Inbox marked");
 

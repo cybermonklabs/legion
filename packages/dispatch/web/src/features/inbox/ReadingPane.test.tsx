@@ -14,9 +14,11 @@ import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/d
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerAskAnswers, answerAskHandOns, answerAskSnoozes } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
+import { myAsksKey } from "../../api/queries";
 import type {
   Agent,
   Anchor,
@@ -1167,8 +1169,10 @@ test("an approval of two documents answers the ask at the revision shown", async
     // The refresh's reads land before the stubs go, so none reaches the network.
     await waitFor(() => expect(client.isFetching()).toBe(0));
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
+    // The reader's ask counts too: a settled answer reads them again. The Inbox's rows come from
+    // its view, so no write reads them.
     const expected = [
-      ["inbox"],
+      myAsksKey,
       ["asks", "CORE-1"],
       ["issue", "CORE-1"],
       ["issues"],
@@ -1180,6 +1184,7 @@ test("an approval of two documents answers the ask at the revision shown", async
     ];
     expect(keys).toHaveLength(expected.length);
     expect(keys).toEqual(expect.arrayContaining(expected));
+    expect(keys).not.toContainEqual(["inbox"]);
   } finally {
     // The view goes before the stubs: a refresh it starts after `isFetching` read 0 then has no
     // observer to run for, where with the stubs gone first it read the version from the network.
@@ -1238,8 +1243,9 @@ test("an Inbox approval refreshes the project document list and reference card",
       referenceCard: client.getQueryState(referenceCard)?.isInvalidated,
     }).toEqual({ projectList: true, referenceCard: true });
     const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
+    // The Inbox's rows come from its view, so the approval reads none of them again.
     const expected = [
-      ["inbox"],
+      myAsksKey,
       ["projects"],
       projectList,
       referenceCard,
@@ -1251,6 +1257,7 @@ test("an Inbox approval refreshes the project document list and reference card",
     ];
     expect(keys).toHaveLength(expected.length);
     expect(keys).toEqual(expect.arrayContaining(expected));
+    expect(keys).not.toContainEqual(["inbox"]);
   } finally {
     view.unmount();
     answerAsk.mockRestore();
@@ -3102,7 +3109,7 @@ test("an issue message conversation reads the issue's messages", async () => {
 
 test("an Agent row shows the session's name and reads that session's messages", async () => {
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([]);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = answerRegistry([]).listAgents;
   const { view } = renderThread(plannerAgentRow());
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "agent");
@@ -3345,7 +3352,7 @@ const shot = new File(["bytes"], "shot.png", { type: "image/png" });
 // comments already read, shows no refusal of it, so no Retry that would upload the file to the
 // first thread's issue, and the Retry it does show is of its own upload, to its own issue.
 test("the next thread's reply box shows no upload refused in the thread before it, and its Retry uploads to its own issue", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = answerRegistry([]).listAgents;
   const uploadArtifact = spyOn(api, "uploadArtifact").mockRejectedValue(
     new ApiError(413, { code: "FILE_TOO_LARGE", error: "That file is too large." })
   );
@@ -3400,7 +3407,7 @@ test("the next thread's reply box shows no upload refused in the thread before i
 // Text typed in a thread's reply box and not sent is that thread's. The column draws the next
 // thread's box without it, and back on the first thread its box holds the text again.
 test("text typed and not sent in a thread's reply box waits there for the reader's return, and never shows in another thread's", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = answerRegistry([]).listAgents;
   const first = threadRow({ issue: { key: "CORE-1", title: "Fix the thing" }, unread: false });
   const { rerender, view } = renderThread(first, {
     seed: (client) => {
@@ -3490,7 +3497,8 @@ function plannerExchange(id: string, reply: string): MessageRead {
 // shows none of it - no draft, no refusal, no pending turn, no Retry that would send it as a reply
 // there - and what that box sends is its own reply, under its own thread's newest message.
 test("the next Agent thread of a session shows nothing of a reply refused in the thread before it", async () => {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  // Each Agent thread reads its session's state row, which lists the planner.
+  const listAgentStates = answerRegistry([planner]).listAgentStates;
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     plannerExchange("message-1", "reply-1"),
     plannerExchange("message-2", "reply-2"),
@@ -3540,7 +3548,7 @@ test("the next Agent thread of a session shows nothing of a reply refused in the
     ]);
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     listAgentMessages.mockRestore();
     createAgentMessage.mockRestore();
   }

@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "written": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "written"
+  ],
+  "type": "object"
+}

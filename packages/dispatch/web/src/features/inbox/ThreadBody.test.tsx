@@ -4,7 +4,9 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import type { ServedListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { agentMessagesQuery, inboxThreadsQuery, issueQuery } from "../../api/queries";
 import type {
@@ -18,6 +20,7 @@ import type {
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
+import { AgentRegistryViews } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
@@ -67,6 +70,14 @@ const test = (name: string, body: () => Promise<void>): void =>
 
 function spy<K extends keyof typeof api>(name: K, value: unknown): void {
   restores.push(spyOn(api, name).mockResolvedValue(value as never));
+}
+
+/** The listener lists `agents`, as both registry reads answer it: the states of the sessions a
+ *  card names, and the full list. Answers the views that send them. */
+function listed(agents: Agent[]): ServedListViews {
+  const registry = answerRegistry(agents);
+  restores.push(registry.listAgents, registry.listAgentStates);
+  return registry.views;
 }
 
 const session: Agent = {
@@ -267,7 +278,7 @@ test("a thread opened at its first unread message is the page's own move", async
 });
 
 test("an Agent row's card draws the message, the session's reply and the composer", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -299,7 +310,7 @@ test("an Agent row's card draws the message, the session's reply and the compose
 });
 
 function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -356,7 +367,7 @@ test("a session the live list no longer holds says so and offers no composer", a
   // The reply is read as soon as the ended note shows, and only a loaded engine has drawn it by
   // then (`MarkdownBody`): the first body of a file takes the asynchronous path.
   await warmMarkdownRenderer();
-  spy("listAgents", []);
+  listed([]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -377,8 +388,87 @@ test("a session the live list no longer holds says so and offers no composer", a
   expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Looked at it.");
 });
 
+// A list whose view withheld a session (`complete` false) says nothing of one it does not hold:
+// that session may be the withheld one, so the ended line goes with the list's next frame. The
+// shell's holder of the sessions' views is mounted, as the app mounts it, so that frame reaches
+// the card: a card alone takes its session's first answer and lets the view go.
+test("a session a live list withholding sessions does not hold is not said to have ended", async () => {
+  await warmMarkdownRenderer();
+  const views = listed([]);
+  spy("listAgentMessages", [
+    { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
+  ]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AgentRegistryViews />
+        <ThreadRowCard thread={plannerAgentRow({ unread_reply_ids: [] })} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await screen.findByTestId("agent-session-ended");
+
+  views.agents.complete(false);
+  await views.agents.send();
+  await waitFor(() => expect(screen.queryByTestId("agent-session-ended")).not.toBeInTheDocument());
+  expect(document.querySelector("[data-inbox-agent-composer]")).toBeNull();
+  expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Have a look");
+});
+
+// A roster view Dispatch refused reads the route in its place, and those rows are not current: a
+// session the route does not list is not said to have ended, since nothing current says so. The
+// shell's holder of the sessions' views is mounted, as the app mounts it.
+test("a session a refused roster read's route does not list is not said to have ended", async () => {
+  await warmMarkdownRenderer();
+  const registry = answerRegistry([]);
+  restores.push(registry.listAgents, registry.listAgentStates);
+  registry.listAgentStates.mockResolvedValue([]);
+  registry.views.agents.hold();
+  spy("listAgentMessages", [
+    { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
+  ]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AgentRegistryViews />
+        <ThreadRowCard thread={plannerAgentRow({ unread_reply_ids: [] })} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await screen.findByTestId("inbox-thread-agent");
+  await waitFor(() => expect(registry.views.agents.subscribes()).not.toHaveLength(0));
+  // A process of an older build refuses every view of the roster the page sent.
+  await act(async () => {
+    for (const { sub } of registry.views.agents.subscribes()) {
+      registry.views.sockets.latest().receive({
+        type: "error",
+        sub,
+        code: "INVALID_FRAME",
+        message: "view kind agents is unknown",
+      });
+    }
+  });
+  // The route's rows, which list no session, land in the session's read, which fails.
+  await waitFor(() =>
+    expect(
+      client
+        .getQueryCache()
+        .findAll({ queryKey: ["agent-states"] })
+        .find((query) => Array.isArray(query.queryKey[1]))?.state
+    ).toMatchObject({ data: { rows: [] }, fetchStatus: "idle", status: "error" })
+  );
+  await act(async () => {});
+  expect(screen.queryByTestId("agent-session-ended")).not.toBeInTheDocument();
+  expect(document.querySelector("[data-inbox-agent-composer]")).toBeNull();
+  expect(registry.listAgentStates).toHaveBeenCalledTimes(1);
+});
+
 test("a listed session that advertises no delivery mode warns above its composer", async () => {
-  spy("listAgents", [{ ...session, capabilities: [] }]);
+  listed([{ ...session, capabilities: [] }]);
   spy("listAgentMessages", [
     { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
   ]);
@@ -394,7 +484,7 @@ test("a listed session that advertises no delivery mode warns above its composer
 // A list that holds only capabilities that are no delivery mode takes no message either, and the
 // warning says that is why, not that the plugin cannot reach the conversation.
 test("a listed session whose capabilities hold no delivery mode warns the same way", async () => {
-  spy("listAgents", [{ ...session, capabilities: ["future-capability"] }]);
+  listed([{ ...session, capabilities: ["future-capability"] }]);
   spy("listAgentMessages", [
     { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
   ]);
@@ -525,7 +615,7 @@ test("a comment thread on a project document heads each turn with the document's
 });
 
 test("an Agent thread heads each turn with the author and the time, and names nothing it is on", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -652,7 +742,7 @@ test("an Inbox thread box, comment or Agent, draws no Cancel reply", async () =>
   expect(within(thread).queryAllByRole("button", { name: "Cancel reply" }).length).toBe(0);
   cleanup();
 
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Have a look at the build"),
@@ -744,7 +834,7 @@ function cardOf(id: string): HTMLElement {
 // no refusal, no pending turn, no Retry that would send it as a reply there - and the refused
 // card's Retry replies under its own thread's newest message.
 test("an Agent card shows nothing of a reply refused in another card of its session", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy(
     "listAgentMessages",
     ["1", "2"].map(
@@ -822,13 +912,12 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   });
   let served = [first, next];
   spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
-  spy("getCredentialPending", { pending: [] });
-  spy("listAgents", [session]);
+  const views = listed([session]);
+  views.inbox.serve([]);
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     { message: message("message-1", "Question one"), replies: [] },
     { message: message("message-2", "Question two"), replies: [] },
   ]);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => ({
     as_of: "2026-10-12T01:00:00Z",
     limit: 200,
@@ -838,7 +927,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
   }));
   const sent = Promise.withResolvers<Message>();
   const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValue(sent.promise);
-  restores.push(getInbox, listAgentMessages, listMyReplies, createAgentMessage);
+  restores.push(listAgentMessages, listMyReplies, createAgentMessage);
   const { queryClient, unmount } = renderInbox();
   const invalidate = spyOn(queryClient, "invalidateQueries");
   const user = userEvent.setup();
@@ -878,7 +967,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
     expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]);
     expect(shortRow("agent:message-1").querySelector('[aria-label="Unread"]')).toBeNull();
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(views.inbox.frames(), "the view's one snapshot").toBe(1);
     expect(
       invalidate.mock.calls.filter(
         ([filters]) =>
@@ -899,7 +988,7 @@ test("an Agent reply on a phone keeps its row, drawn read, and its reading view,
 // refusal has no Retry there, and the box says what it can do: Discard, to write a reply to the
 // newer message - never "reply to that message again", which it offers no way to do.
 test("an Agent card whose thread moves on under a refused reply says what its box can do", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   const answer = (id: string, body: string, at: string) =>
     message(id, body, {
       author: { id: "planner", kind: "session" },
@@ -939,7 +1028,7 @@ test("an Agent card whose thread moves on under a refused reply says what its bo
 });
 
 test("a selection in an Agent card's turns offers Quote reply and q puts it in the composer", async () => {
-  spy("listAgents", [session]);
+  listed([session]);
   spy("listAgentMessages", [
     {
       message: message("message-1", "Which checks have you read?"),

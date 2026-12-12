@@ -1,5 +1,7 @@
 /** @stack real the answer is a write; approval is the server's computation; the withdrawal is the
  *  server's */
+import type { DeliveryLiveBody } from "@legion/contracts";
+
 import {
   createAsk,
   createIssue,
@@ -60,11 +62,11 @@ import {
 } from "./inbox-reading-pane";
 import { onBody } from "./keyboard-issue";
 import { answerTo, pendingWrites, watchWrites } from "./keyed-writes";
+import { gateListFrames, type ListFrameGate, listFrames } from "./list-views";
 import {
   expectReadWhileHeld,
   holdIssuePatches,
-  inboxRead,
-  logReads,
+  logInboxReads,
   savesEnded,
   watchShown,
 } from "./pick-writes";
@@ -76,7 +78,7 @@ import {
   walkTabStops,
 } from "./scroll-box-stops";
 import { navigateInApp } from "./sends";
-import { type BrowserContext, expect, type Locator, type Page, test } from "./test";
+import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
 
@@ -245,17 +247,20 @@ function paneHoldsText(page: Page, text: string): Promise<boolean> {
   }, text);
 }
 
-async function openQuestionInColumns(context: BrowserContext, askId: string) {
-  const page = await context.newPage();
+/** Opens the Inbox at `askId` on `page`, at a width that sets the list and the reading column
+ *  side by side. A row that records or holds the page's live socket installs that on `page`
+ *  first, since the socket opens as the page loads. */
+async function openQuestionInColumns(page: Page, askId: string) {
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto(inboxAt(askId));
   const card = inboxPane(page).getByTestId(`ask-${askId}`);
   const row = inboxList(page).locator(`[data-inbox-row="${askId}"]`);
-  return { card, page, row };
+  return { card, row };
 }
 
-function omitsAsk(body: unknown, askId: string): boolean {
-  return Array.isArray(body) && !body.some((ask: { id: string }) => ask.id === askId);
+/** Whether an `inbox` view's body lists no row of `askId`; false before the view's snapshot. */
+function omitsAsk(body: DeliveryLiveBody | undefined, askId: string): boolean {
+  return body !== undefined && "asks" in body && !body.asks.some((ask) => ask.id === askId);
 }
 
 function retractQuestion(askId: string, reason = "No longer needed.") {
@@ -391,7 +396,8 @@ test("a withdrawn question the reader was answering keeps its text in the column
   const alice = await asUser(browser, "alice");
   const typed = "Only on a cold start, and only back to the last lease.";
   try {
-    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
+    const page = await alice.newPage();
+    const { card, row } = await openQuestionInColumns(page, seed.anchoredAskId);
     await expect(card).toContainText(ANCHORED_QUESTION);
 
     // The reader is writing an answer to this question when the server takes it away.
@@ -415,22 +421,22 @@ test("a withdrawn question the reader was answering keeps its text in the column
     await alice.close();
   }
 });
-// SLOW(>=2s): seed an anchored question, await its withdrawn Inbox read, then release row focus.
+// SLOW(>=2s): seed an anchored question, await the Inbox frame without it, then release row focus.
 test("j releases a withdrawn Inbox row that still has keyboard focus", async ({ browser }) => {
   const seed = await seedInbox();
   const alice = await asUser(browser, "alice");
   try {
-    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
+    const page = await alice.newPage();
+    const frames = listFrames(page);
+    const { card, row } = await openQuestionInColumns(page, seed.anchoredAskId);
     await card.locator("[data-ask-answer]").fill("Keep the last lease.");
     await row.focus();
     await expect(row).toBeFocused();
 
-    const inboxAfterRetraction = page.waitForResponse(async (response) => {
-      if (!inboxRead(new URL(response.url())) || !response.ok()) return false;
-      return omitsAsk(await response.json(), seed.anchoredAskId);
-    });
     await retractQuestion(seed.anchoredAskId);
-    await inboxAfterRetraction;
+    // The Inbox's answer after the withdrawal is the view's frame that no longer lists the
+    // question, on the page's socket.
+    await expect.poll(() => omitsAsk(frames.body("inbox"), seed.anchoredAskId)).toBe(true);
     await expect(card.getByTestId("ask-resolution-badge")).toBeVisible();
     await expect(row).toBeFocused();
 
@@ -440,37 +446,35 @@ test("j releases a withdrawn Inbox row that still has keyboard focus", async ({ 
     await alice.close();
   }
 });
-// SLOW(>=2s): hold the withdrawn Inbox response across a step, then deliver and remove its row.
+// SLOW(>=2s): hold the Inbox frame without it across a step, then deliver and remove its row.
 test("j releases a withdrawn Inbox row whose removal arrives after the step", async ({
   browser,
 }) => {
   const seed = await seedInbox();
   const alice = await asUser(browser, "alice");
-  const inboxHeld = Promise.withResolvers<void>();
-  const releaseInbox = Promise.withResolvers<void>();
+  let gate: ListFrameGate | undefined;
   try {
-    const { card, page, row } = await openQuestionInColumns(alice, seed.anchoredAskId);
+    const page = await alice.newPage();
+    gate = await gateListFrames(page, "inbox");
+    const frames = listFrames(page);
+    const { card, row } = await openQuestionInColumns(page, seed.anchoredAskId);
     await card.locator("[data-ask-answer]").fill("Keep the last lease.");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", seed.anchoredAskId);
 
-    await page.route(inboxRead, async (route) => {
-      const response = await route.fetch();
-      if (response.ok() && omitsAsk(await response.json(), seed.anchoredAskId)) {
-        inboxHeld.resolve();
-        await releaseInbox.promise;
-      }
-      await route.fulfill({ response });
-    });
+    // Keep the view's frames back from before the withdrawal: the frame that no longer lists the
+    // question has come from Dispatch, and the page has not taken it, when the reader steps.
+    gate.hold();
     await retractQuestion(seed.anchoredAskId);
-    await inboxHeld.promise;
+    await expect.poll(() => omitsAsk(frames.body("inbox"), seed.anchoredAskId)).toBe(true);
+    await expect.poll(() => gate?.held() ?? 0).toBeGreaterThan(0);
     await row.focus();
     await page.keyboard.press("j");
     await expect(selectedRow(page)).not.toHaveAttribute("data-inbox-row", seed.anchoredAskId);
 
-    releaseInbox.resolve();
+    gate.release();
     await expect(row).toHaveCount(0);
   } finally {
-    releaseInbox.resolve();
+    gate?.release();
     await alice.close();
   }
 });
@@ -570,6 +574,7 @@ test("Enter puts the focus in the selected decision block's answer field", async
 test("picker keeps a pick on screen: the priority on an Inbox row, over a read that answers while its save is out", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Priority under a held save" });
   await patchIssue(issue.key, { priority: 3 });
@@ -585,7 +590,7 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
     await page.setViewportSize({ height: 800, width: 1100 });
     const shown = await watchShown(page, `Priority of ${issue.key}`);
     const held = await holdIssuePatches(page, issue.key);
-    const reads = logReads(page, inboxRead);
+    const reads = logInboxReads(page);
     await page.goto(INBOX);
     await selectRow(page, ask.id);
     const picker = listTrigger(page, `Priority of ${issue.key}`);
@@ -1747,25 +1752,22 @@ test("a refused approval in the Inbox writes nothing more @phone", async ({ brow
 test("an approval whose document changed after the Inbox drew it stores no review @phone", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   const seed = await seedPairedRequest("verification");
   const alice = await asUser(browser, "alice");
-  const release = Promise.withResolvers<void>();
+  let gate: ListFrameGate | undefined;
   try {
     const page = await alice.newPage();
+    gate = await gateListFrames(page, "inbox");
     const sent = watchWrites(page, "POST", `/api/v1/asks/${seed.askId}/answer`);
     const head = await pairedHead(page, seed.askId);
     await expect(requestDocuments(head)).toHaveText([
       "spec.md v1 · Approved",
       "verification.md v2 · Awaiting approval",
     ]);
-    // From here every read of the Inbox waits, so the head keeps the revision it drew while the
+    // Keep the view's next answers back, so the head keeps the revision it drew while the
     // Verification document takes version 3 and the request moves to it.
-    let held = 0;
-    await page.route("**/api/v1/inbox", async (route) => {
-      held += 1;
-      await release.promise;
-      await route.continue();
-    });
+    gate.hold();
     await newVersion(seed.verification, "a second.", "a second and a third.");
     await expect
       .poll(async () =>
@@ -1785,7 +1787,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     await expect(
       page.getByRole("alert").filter({ hasText: "a document of this request changed" })
     ).toBeVisible();
-    expect(held).toBeGreaterThan(0);
+    await expect.poll(() => gate?.held() ?? 0).toBeGreaterThan(0);
     expect((await getAsk(seed.askId, { login: "alice" })).ask.state).toBe("open");
     expect((await getArtifact(seed.spec, { login: "alice" })).approval?.ask_id).not.toBe(
       seed.askId
@@ -1795,7 +1797,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     );
 
     // The Inbox read again holds the request at version 3, which the head offers anew.
-    release.resolve();
+    gate.release();
     const again = isPhone(page) ? await headControls(page) : head;
     await expect(requestDocuments(again)).toHaveText([
       "spec.md v1 · Approved",
@@ -1804,7 +1806,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     await expect(again.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     expect(sent).toHaveLength(1);
   } finally {
-    release.resolve();
+    gate?.release();
     await alice.close();
   }
 });

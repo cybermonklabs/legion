@@ -301,7 +301,7 @@ func TestTheHubWritesTheLegionBoardsBodyAsTheGETWritesIt(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: json.Marshal: %v", board.name, err)
 		}
-		encoded, _, err := encodeDeliveryBody(legionBoardView, board.body)
+		encoded, _, err := encodeDeliveryBody(legionBoardView, deliveryLiveKinds[legionBoardView], board.body)
 		if err != nil {
 			t.Fatalf("%s: the hub's encoding: %v", board.name, err)
 		}

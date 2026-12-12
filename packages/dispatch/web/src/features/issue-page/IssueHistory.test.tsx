@@ -29,7 +29,7 @@ import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
-import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
+import { installFakeLiveSockets, serveListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -462,7 +462,7 @@ test("a turn's Reply sets the writer to reply to that turn", async () => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(["agents"], { complete: true, rows: [] });
   const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
   let writer: OutlineWriter | undefined;
   function Probe(): ReactNode {
@@ -720,7 +720,7 @@ function drawHistory(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(["agents"], { complete: true, rows: [] });
   const issue = { artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails;
   const history = (
     <HeldHistory
@@ -3005,7 +3005,7 @@ test("a turn past the first 20 entries is drawn by its address, also when the ad
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(["agents"], { complete: true, rows: [] });
   const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
   const at = (item: AddressedTurn) => (
     <MemoryRouter>
@@ -3693,7 +3693,7 @@ test("a turn its author edited reads edited after its author, and a turn its aut
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(["agents"], { complete: true, rows: [] });
   const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
   let unmount: (() => void) | undefined;
 
@@ -3922,11 +3922,17 @@ test("a handoff is drawn open with its fields and each proof entry, and a press 
 test("a handoff's opened fields are not read again when every read of the page is, and stay drawn", async () => {
   const near = installIntersectionObserver();
   const bodies = spyOn(api, "getHandoffBodies").mockResolvedValue(bodiesOf("Second pass"));
+  // The history names agents, whose state rows come from a roster view: served here, so the
+  // invalidation of every read, which reads that view again too, answers.
+  const views = serveListViews();
   let unmount: (() => void) | undefined;
 
   try {
     const drawn = await drawHandoffs(near);
-    unmount = drawn.unmount;
+    unmount = () => {
+      drawn.unmount();
+      liveSocketFor(drawn.queryClient).close();
+    };
     await screen.findByText("Second pass");
 
     bodies.mockRejectedValue(new Error("the bodies are down"));
@@ -3952,6 +3958,7 @@ test("a handoff's opened fields are not read again when every read of the page i
     ).not.toBeNull();
   } finally {
     unmount?.();
+    views.restore();
     near.restore();
     bodies.mockRestore();
   }
@@ -4778,7 +4785,7 @@ describe("the history is the issue's one timeline", () => {
       const queryClient = new DispatchQueryClient({
         defaultOptions: { queries: { retry: queryRetry, retryDelay: queryRetryDelay } },
       });
-      queryClient.setQueryData(["agents"], []);
+      queryClient.setQueryData(["agents"], { complete: true, rows: [] });
       const { unmount } = render(
         <MemoryRouter>
           <QueryClientProvider client={queryClient}>
@@ -4862,7 +4869,7 @@ describe("the history is the issue's one timeline", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
-    queryClient.setQueryData(["agents"], []);
+    queryClient.setQueryData(["agents"], { complete: true, rows: [] });
     const { unmount } = render(
       <MemoryRouter>
         <QueryClientProvider client={queryClient}>
@@ -4969,7 +4976,7 @@ describe("the history is the issue's one timeline", () => {
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
-    queryClient.setQueryData(["agents"], []);
+    queryClient.setQueryData(["agents"], { complete: true, rows: [] });
     const drawer: MarginDrawer = {
       closedByReader: () => false,
       open: true,
@@ -5658,7 +5665,7 @@ function drawAtAddress(path: string, events: readonly DispatchEvent[] = [claim(1
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(["agents"], { complete: true, rows: [] });
   const hold: AddressHold = {};
   const view = render(
     <MemoryRouter initialEntries={[path]}>

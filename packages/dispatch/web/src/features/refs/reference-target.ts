@@ -17,6 +17,7 @@ import { ApiError, api, artifactVersionPath, isRefusal } from "../../api/client"
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueCollaboratorsQuery, issueQuery, usersQuery } from "../../api/queries";
 import type {
+  Actor,
   ArchitectureComponentRead,
   Artifact,
   ArtifactText,
@@ -31,21 +32,15 @@ import type {
   ReferenceQuestions,
 } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
-import { useAgentText } from "./AgentName";
-import {
-  agentsQuery,
-  EMPTY_AGENTS,
-  registeredAgent,
-  registeredTitle,
-  useRegistryPolling,
-} from "./agent-registry";
+import { type AgentText, useAgentText } from "./AgentName";
+import { EMPTY_AGENTS, registeredAgent, registeredTitle, useAgentRegistry } from "./agent-registry";
 import { itemOfBlock } from "./block-reference";
 import { knownSessionQuery } from "./known-sessions";
 import { type ReferenceNaming, useMarkdownHeadline } from "./markdown-engine";
 import type { IssueRoute } from "./page-routes";
 import { type AskPartType, type CitedPost, citedPostName, citesPost } from "./post-citation";
 import { deletedLineText, editedName, type PostDeletion, postDeletion } from "./post-marks";
-import { linkTitleMax } from "./reference-names";
+import { linkTitleMax, usePagePublishesNames } from "./reference-names";
 import { ReferenceReadsHeld } from "./reference-reads-held";
 import { RecordIssue, recordedRoles, roleHolders } from "./role-holders";
 import {
@@ -57,6 +52,7 @@ import {
   referencedArtifact,
   referenceHref,
 } from "./routes";
+import { isSessionActor } from "./SessionName";
 import { referenceTargetKind } from "./target-id";
 import { prefixReference, routeWithWholeIds, type TextSource } from "./text-references";
 
@@ -241,9 +237,8 @@ export const REFERENCE_READ = {
  * `REFERENCE_READ` says (`shouldFetchOptionally`). So the read is a list of zero or one read
  * (`useQueries`): a read that arrives later is a new observer, which subscribes enabled and
  * holds to `REFERENCE_READ` as a read made at mount does. A read that says otherwise for itself
- * keeps what it says - the registry, which the shell's poller refreshes, is never read again on
- * mount. Under a hold (`ReferenceReadsHeld`) the observer stays unsubscribed, and subscribes when
- * the hold ends, under the same rule. Undefined while there is no read.
+ * keeps what it says. Under a hold (`ReferenceReadsHeld`) the observer stays unsubscribed, and
+ * subscribes when the hold ends, under the same rule. Undefined while there is no read.
  */
 export function useReferenceQuery<
   TQueryFnData,
@@ -806,46 +801,51 @@ export function useReferenceData(
   const component = (architecture?.data?.components ?? []).find(
     (candidate) => candidate.id === componentRoute?.id
   );
-  // A session is a target while Dispatch holds any record of it: listed in the registry, which
-  // the page already reads, or, for one the registry does not list, answered by the one batched
-  // read of the page's unlisted sessions. An ended session keeps its conversation, so it stays a
-  // link; an id no agent ever held does not (R8). While a session reference is drawn it keeps the
-  // shell's one registry poll running, so a session renamed since the page loaded reads as it is
-  // called now (R4) - in a draft's pill as in the record. A role reference reads the same
-  // registry, by the one rule of what a known role is (`role-holders.ts`), which the picker's
-  // role rows follow too, and keeps the same poll running, so a role a session takes up while
-  // the page is open comes to be named. A reference that holds its reads (`ReferenceReadsHeld`)
-  // keeps no poll running until the hold ends.
+  // A session is a target while Dispatch holds any record of it: listed by the registry read the
+  // page already sends, or, for one that read does not list, answered by the one batched read of
+  // the page's unlisted sessions. An ended session keeps its conversation, so it stays a link; an
+  // id no agent ever held does not. While a session reference is drawn it names the session
+  // in the scoped view of the page's set, which the shell holds, so a session renamed since the
+  // page loaded reads as it is called now - in a draft's pill as in the record. A role
+  // reference names the role in the same view, by `role=T` alone, so it follows whoever holds the
+  // role through the one rule of what a known role is (`role-holders.ts`), which the picker's role
+  // rows follow too, and a role a session takes up while the page is open comes to be named. A
+  // view that withheld a session (`complete` false) says nothing of a role nobody it lists holds.
+  // A reference that holds its reads (`ReferenceReadsHeld`) names nothing in the page's set until
+  // the hold ends, and reads only what the client already holds of its session or role
+  // (`useAgentRegistry`).
   const sessionRoute = route?.kind === "agent-session" ? route : undefined;
   const roleRoute = route?.kind === "role" ? route : undefined;
-  const readsRegistry = sessionRoute !== undefined || roleRoute !== undefined;
-  const held = useContext(ReferenceReadsHeld);
-  useRegistryPolling(readsRegistry && !held);
-  const registry = useReferenceQuery(
-    readsRegistry ? { ...agentsQuery(), refetchOnMount: false } : undefined
+  const registry = useAgentRegistry(
+    { roles: [roleRoute?.role], sessions: [sessionRoute?.session] },
+    sessionRoute !== undefined || roleRoute !== undefined
   );
   const listed =
-    sessionRoute === undefined ? undefined : registeredAgent(registry?.data, sessionRoute.session);
+    sessionRoute === undefined ? undefined : registeredAgent(registry.rows, sessionRoute.session);
   // The registry answered and does not list the session: only then is Dispatch's record of it
   // read, and only then can that record's answer make the reference missing.
   const unlisted =
-    sessionRoute !== undefined && registry?.data !== undefined && listed === undefined;
+    sessionRoute !== undefined && registry.rows !== undefined && listed === undefined;
   const recorded = useReferenceQuery(
     unlisted ? knownSessionQuery(sessionRoute.session) : undefined
   );
   const listedTitle =
-    sessionRoute === undefined ? undefined : registeredTitle(registry?.data, sessionRoute.session);
+    sessionRoute === undefined ? undefined : registeredTitle(registry.rows, sessionRoute.session);
   // A role is known while a session the registry lists holds it, or while the collaborators of
   // the issue the record is on record it: the issue's stopped roles, which the picker offers
   // under "Not running". Those collaborators are read only for a role the registry answered no
   // holder for, on a record of an issue, from the one entry the picker and the Collaborators tab
-  // read. A role neither answer knows is no target: it reads as the words its writer wrote,
-  // with no link. A collaborators answer made while the Legion registry did not answer holds no
-  // role of anyone, so it is no answer about this one.
+  // read. That answer need not be complete: a view that withheld a session (`complete` false) can
+  // hide the role's holder, so its "no holder" sends the reference to the collaborators too, and
+  // a role the issue records is named on such a page. A role neither answer knows is no target
+  // only once the registry's answer says nobody holds it (`roleAbsent`), which only an answer that
+  // withheld no session says: it then reads as the words its writer wrote, with no link. A
+  // collaborators answer made while the Legion registry did not answer holds no role of anyone,
+  // so it is no answer about this one.
   const recordIssue = useContext(RecordIssue);
   const roleHeld =
-    roleRoute !== undefined && roleHolders(registry?.data ?? EMPTY_AGENTS).has(roleRoute.role);
-  const roleUnheld = roleRoute !== undefined && registry?.isSuccess === true && !roleHeld;
+    roleRoute !== undefined && roleHolders(registry.rows ?? EMPTY_AGENTS).has(roleRoute.role);
+  const roleUnheld = roleRoute !== undefined && registry.known && !roleHeld;
   const collaborators = useReferenceQuery(
     roleUnheld && recordIssue !== undefined ? issueCollaboratorsQuery(recordIssue) : undefined
   );
@@ -854,6 +854,8 @@ export function useReferenceData(
     (roleRoute !== undefined && recordedRoles(collaborators?.data?.agents).has(roleRoute.role));
   const roleUnknown =
     roleUnheld &&
+    roleRoute !== undefined &&
+    registry.roleAbsent(roleRoute.role) &&
     !roleKnown &&
     (collaborators === undefined ||
       collaborators.data?.legion_registry === "ok" ||
@@ -1214,7 +1216,7 @@ export interface ReferenceLabel {
  *   loads, and where its read failed for any reason but that it does not exist, it reads as the
  *   key and the kind; a post Dispatch answered does not exist, or refused (an id no post can
  *   carry, a short id that names no one post, a post the reader may not see: `refused`), has no
- *   words, so the written words stand (R8). One its author deleted reads as its citation, then
+ *   words, so the written words stand. One its author deleted reads as its citation, then
  *   the deleted line's words (`deletedLineText`), never as the headline of its emptied body, and
  *   one its author edited as its citation then ` · edited`, as the post's byline writes it
  *   (`EditedMark`);
@@ -1227,6 +1229,14 @@ export interface ReferenceLabel {
  *   marked (`editedName`), so no cut takes the mark; and anything else as its title, where an
  *   empty title is no title: the written words stand, so a link never renders with no text. A
  *   `#id` reads so as the question of the ask it names.
+ *
+ * Each session the words name - the cited post's author, the actor of its delete - is named in the
+ * page's set while they are drawn (`useAgentRegistry`), as that session's `AgentName` names it, so
+ * its title comes with the scoped view of the set whatever else the page draws. A page that names
+ * what it cites from its own batched read (`usePagePublishesNames`: Dashboard, the new issue
+ * page's outline and its filters' bodies) sends only the reads it lists, so under it the label
+ * names no session. Until a view answers, and under such a page, the words name the session as
+ * `AgentText` does before any answer.
  */
 export function useReferenceLabel(
   route: DispatchReferenceRoute | undefined,
@@ -1234,6 +1244,7 @@ export function useReferenceLabel(
   address: boolean
 ): ReferenceLabel {
   const agentText = useAgentText();
+  const pageNames = usePagePublishesNames();
   const cites = address && citesPost(route);
   // Read under the route with its short ids written whole, the read `useReferenceData` keys it
   // by, so no read is made, or cached, under a prefix, and the label adds no request. A
@@ -1242,28 +1253,55 @@ export function useReferenceLabel(
     useWholeRouteRead(cites ? route : undefined, REFERENCE_READ).route,
     target.cited
   );
+  const { label, named } = referenceWords(route, target, cites, cited, agentText);
+  useAgentRegistry({
+    sessions: pageNames
+      ? []
+      : named.map((actor) => (actor != null && isSessionActor(actor) ? actor.id : undefined)),
+  });
+  return label;
+}
+
+/** `useReferenceLabel`'s words, and the actors they name: the cited post's author and the actor
+ *  of its delete, each only where the words draw it. */
+function referenceWords(
+  route: DispatchReferenceRoute | undefined,
+  target: Pick<ReferenceTarget, "deleted" | "edited" | "missing" | "refused" | "title">,
+  cites: boolean,
+  cited: CitedPost,
+  agentText: AgentText
+): { readonly label: ReferenceLabel; readonly named: readonly (Actor | null | undefined)[] } {
   const kind = route === undefined ? undefined : referenceTargetKind(route);
   if (route !== undefined && cites) {
     if (target.missing || target.refused || (target.deleted !== null && kind === "block")) {
-      return { deleted: false, text: undefined };
+      return { label: { deleted: false, text: undefined }, named: [] };
     }
     return {
-      deleted: target.deleted !== null,
-      text: citedPostName(route, cited, agentText, {
-        deleted: target.deleted,
-        edited: target.edited !== null,
-      }),
+      label: {
+        deleted: target.deleted !== null,
+        text: citedPostName(route, cited, agentText, {
+          deleted: target.deleted,
+          edited: target.edited !== null,
+        }),
+      },
+      named: [cited.author, target.deleted?.by],
     };
   }
   if (target.deleted !== null) {
     return kind === "comment" || kind === "message"
-      ? { deleted: true, text: deletedLineText(target.deleted, agentText) }
-      : { deleted: false, text: undefined };
+      ? {
+          label: { deleted: true, text: deletedLineText(target.deleted, agentText) },
+          named: [target.deleted.by],
+        }
+      : { label: { deleted: false, text: undefined }, named: [] };
   }
   const title = target.title === "" ? undefined : target.title;
   return {
-    deleted: false,
-    text: title === undefined ? undefined : editedName(title, target.edited !== null),
+    label: {
+      deleted: false,
+      text: title === undefined ? undefined : editedName(title, target.edited !== null),
+    },
+    named: [],
   };
 }
 

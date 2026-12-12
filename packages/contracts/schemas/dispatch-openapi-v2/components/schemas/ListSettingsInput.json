@@ -1,0 +1,14 @@
+{
+  "properties": {
+    "inbox_bound": {
+      "type": "integer"
+    },
+    "open_gap_limit": {
+      "type": "integer"
+    },
+    "roster_stored": {
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}

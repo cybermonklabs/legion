@@ -87,6 +87,10 @@ type serverWriteState struct {
 	// slowWrites and leaves its record here, so a test can disarm a route and still read what the
 	// hook did before and since.
 	slowWriteRuns sync.Map
+	// eventHolds is the event-hold test hook's holds (event_hold_hook.go, PUT
+	// /api/v1/live/_test/event-holds/{name}), which park an event write of this process after its
+	// append; nil on a server without TestHooksEnabled, which mounts no hook.
+	eventHolds *eventHolds
 	// newIssueOverride is what the new-issue test hook last set
 	// (POST /api/v1/settings/new-issue/_test and POST /api/v2/_test/settings/new-issue), which GET
 	// /api/v1/settings/new-issue and GET /api/v2/settings/new-issue answer in place of the two

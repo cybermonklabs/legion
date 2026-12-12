@@ -5,7 +5,11 @@
 // against the same bound (sjawhar/legion#2612).
 import { relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { LiveClientFrame } from "@legion/contracts";
 import { expect, type Page, test } from "@playwright/test";
+
+import type { ListKind } from "./list-views";
+import { isLiveSocketUrl } from "./live-socket-watch";
 
 declare global {
   interface Window {
@@ -101,7 +105,8 @@ function refuseASharedRun(): void {
  * ticks a parse holding the main thread widens to the parse's length - and starts the record
  * again when the page first asks for the data the body comes in, before that request goes out:
  * the bundle has been evaluated and the tab drawn by then, and the body cannot draw before the
- * answer.
+ * answer. The request is a GET, or the subscribe of a list view on the page's live socket, whose
+ * snapshot brings the rows: the Inbox's rows come in its view.
  *
  * A gap counts three things, and only the first is what these rows are about: the page's own
  * work on its own thread; wall time in which the operating system did not schedule this renderer
@@ -147,8 +152,9 @@ export async function measureDraw(
     readonly drawn: () => Promise<void>;
     /** What the reader does: open the page, and whatever else reaches the body. */
     readonly open: () => Promise<void>;
-    /** The first GET of this request starts the record. */
-    readonly reset: RegExp;
+    /** What starts the record: the first GET of a request this matches, or the page's first
+     *  subscribe of the list view of this kind, whose snapshot brings the body. */
+    readonly reset: RegExp | ListKind;
   }
 ): Promise<Measured> {
   // Before the page is touched at all, so no work is done for a reading that would not be kept.
@@ -173,18 +179,43 @@ export async function measureDraw(
   });
   // Only the first request resets: a later one could wait out the draw, then erase its gap.
   let started = false;
-  await page.route(reset, async (route) => {
-    if (!started && route.request().method() === "GET") {
-      started = true;
-      await page.evaluate(() => window.__mainThreadResetGap?.());
-    }
-    await route.continue();
-  });
+  if (typeof reset === "string") {
+    // The subscribe goes on to Dispatch once the record has started, and every frame the page
+    // sends after it waits behind it, so the page's frames keep their order.
+    await page.routeWebSocket(isLiveSocketUrl, (route) => {
+      const server = route.connectToServer();
+      server.onClose((code, reason) =>
+        route.close({
+          ...(code === undefined ? {} : { code }),
+          ...(reason === undefined ? {} : { reason }),
+        })
+      );
+      let sent = Promise.resolve();
+      route.onMessage((message) => {
+        const frame = JSON.parse(String(message)) as LiveClientFrame;
+        const first = !started && frame.type === "subscribe" && frame.view.kind === reset;
+        if (first) started = true;
+        sent = sent.then(async () => {
+          if (first) await page.evaluate(() => window.__mainThreadResetGap?.());
+          server.send(message);
+        });
+      });
+    });
+  } else {
+    await page.route(reset, async (route) => {
+      if (!started && route.request().method() === "GET") {
+        started = true;
+        await page.evaluate(() => window.__mainThreadResetGap?.());
+      }
+      await route.continue();
+    });
+  }
 
   await open();
   await drawn();
   if (!started) {
-    throw new Error(`the page never asked for ${reset.source}`);
+    const asked = typeof reset === "string" ? `its ${reset} view` : reset.source;
+    throw new Error(`the page never asked for ${asked}`);
   }
   // `drawn` above waited for the formatted body, so the record read once here is the
   // measurement of that draw, which is what the row asserts.

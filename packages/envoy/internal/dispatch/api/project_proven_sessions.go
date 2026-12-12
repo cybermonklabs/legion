@@ -101,8 +101,9 @@ func (s *server) storeProjectProvenSessions(ctx context.Context, key string, act
 }
 
 // writeProjectProvenSessions writes project's setting to on in tx, under the project's owner
-// lock, and appends project.updated with the project row and its writer, answering the event for
-// the caller to publish once tx commits; it sets *project to the row as the write leaves it.
+// lock, and appends project.updated with the flat project row, changed ["proven_sessions"] and its
+// writer, answering the event for the caller to publish once tx commits; it sets *project to the row
+// as the write leaves it.
 // project names the project by its Key, and an unknown project is 404 PROJECT_NOT_FOUND
 // (loadProject), before anything is written. A write that finds the setting already as asked
 // changes nothing: the update names `proven_sessions is distinct from $2`, so it touches no row,
@@ -134,7 +135,9 @@ func (s *server) writeProjectProvenSessions(ctx context.Context, tx pgx.Tx, acto
 		return nil, nil
 	}
 	project.ProvenSessions = on
-	event, err := s.appendEvent(ctx, tx, projectOwner(project.Key).event("project.updated", actor, *project))
+	event, err := s.appendEvent(ctx, tx, projectOwner(project.Key).event("project.updated", actor, projectUpdated{
+		Project: *project, Changed: []string{"proven_sessions"},
+	}))
 	if err != nil {
 		return nil, err
 	}

@@ -42,6 +42,7 @@ import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
+import { addressNames } from "../refs/agent-registry";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
@@ -449,10 +450,23 @@ export function ConversationTab({
     onFirstPlacement,
     ownSendCount,
   });
+  // The sessions and roles the tab's sends went to - each message thread's target and each
+  // comment's delivery target - whose capabilities decide what a retry offers: the tab reads
+  // their state rows (`TabAgents`).
+  const deliveryTargets = useMemo(
+    () =>
+      addressNames([
+        ...(messages.data ?? []).map((read) => read.message.target),
+        ...commentRows.flatMap((comment) =>
+          (comment.deliveries ?? []).map((delivery) => delivery.target)
+        ),
+      ]),
+    [commentRows, messages.data]
+  );
   // One store for the tab's life, which the context below hands down unchanged: a change of the
-  // agent list (`TabAgents`, which reads it) or the boundary tells the components that read it,
-  // and draws neither the tab nor any card (`tab-values.ts`).
-  const tabValues = useTabValuesStore(unreadFrom);
+  // delivery targets' rows (`TabAgents`, which reads them) or the boundary tells the components
+  // that read it, and draws neither the tab nor any card (`tab-values.ts`).
+  const tabValues = useTabValuesStore(unreadFrom, deliveryTargets);
   const scrolledToFocus = useRef<string | undefined>(undefined);
   // `Jump to latest` is a float of the foot's top layer (`hooks/useFootInset.ts` lists the foot's
   // layers and the elements in each) while it shows, which is only once the reads have loaded and
@@ -663,7 +677,7 @@ export function ConversationTab({
   // a hidden tab or a covering phone thread disables it and gives native anchoring back.
   return (
     <TabValuesContext.Provider value={tabValues}>
-      <TabAgents store={tabValues} visible={visible} />
+      <TabAgents names={deliveryTargets} store={tabValues} visible={visible} />
       {loading ? (
         <p className={textMutedOnCanvas}>Loading conversation…</p>
       ) : (
@@ -829,7 +843,9 @@ export function ConversationTab({
                         : undefined
                     }
                     issueArtifacts={issueArtifacts}
-                    composerClassName={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+                    composerFrame={{
+                      atFoot: `fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`,
+                    }}
                     current={phoneThread.id === focus?.id}
                     currentReplyId={phoneThread.id === focus?.id ? focus?.replyId : undefined}
                     viewerLogin={viewerLogin}
@@ -863,7 +879,9 @@ export function ConversationTab({
                   <MentionComposer
                     box="phone-thread-composer"
                     closed={isClosed}
-                    frame={`fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+                    frame={{
+                      atFoot: `fixed inset-x-0 bottom-0 z-20 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`,
+                    }}
                     intake={phone.threadIntake}
                     listed={listed}
                     mutationKey={phone.composerKey}

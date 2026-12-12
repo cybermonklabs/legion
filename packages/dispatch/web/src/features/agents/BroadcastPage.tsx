@@ -5,7 +5,7 @@ import { Link, useParams } from "react-router-dom";
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
 import type {
-  Agent,
+  AgentStateRow,
   BroadcastExclusion,
   BroadcastRecipient,
   MessageDeliveryMode,
@@ -38,8 +38,8 @@ import {
   DeliveryRetry,
   DeliveryStatus,
 } from "../conversation/TargetedMessageCard";
-import { useAgents } from "../conversation/useAgents";
 import { AgentName, type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
+import { useAgentStateRows } from "../refs/agent-registry";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
@@ -78,7 +78,7 @@ function BroadcastRecipientRow({
   delivery: MessageDeliveryMode;
   /** `undefined` while the agent list's read is not current: every capability is then unknown
    *  (`capabilitiesForTarget`), never "not supported". */
-  liveAgents: readonly Agent[] | undefined;
+  liveAgents: readonly AgentStateRow[] | undefined;
   recipient: BroadcastRecipient;
 }): ReactNode {
   const text = useAgentText();
@@ -191,7 +191,9 @@ function BroadcastRecipientRow({
 export function BroadcastPage(): ReactNode {
   const { id = "" } = useParams<{ id: string }>();
   const excluded = exclusionsFromState(useNavigationState());
-  const { agents, current } = useAgents(true, true);
+  // Every session's state row, for the modes each recipient advertises: the view of every session
+  // without `seen`, since the page draws no seen value.
+  const { agents, current } = useAgentStateRows();
   const broadcast = useQuery(broadcastQuery(id));
 
   if (broadcast.isPending) return <LoadingSkeleton label="Loading broadcast" />;

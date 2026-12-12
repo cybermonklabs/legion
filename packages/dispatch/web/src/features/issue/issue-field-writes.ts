@@ -29,7 +29,6 @@ import {
   cacheOf,
   everyField,
   fieldLook,
-  inboxKey,
   issueAnswer,
   issueLook,
   type Look,
@@ -523,11 +522,13 @@ function confirmLanding(
   });
 }
 
-/** Has the client read again what a pick of `issueKey` showed on, as Dispatch now holds it. */
+/** Has the client read again what a pick of `issueKey` showed on, as Dispatch now holds it: the
+ *  issue's detail and the lists of issues. The Inbox's rows of the issue are its view's, which
+ *  Dispatch reads again after the write, and a frame that carries such a row replaces the pick
+ *  shown over it (`features/inbox/inbox-query.ts`). */
 function readAgain(client: QueryClient, issueKey: string): void {
   void client.invalidateQueries({ queryKey: ["issue", issueKey] });
   void client.invalidateQueries({ queryKey: ["issues"] });
-  void client.invalidateQueries({ queryKey: inboxKey });
 }
 
 /** Holds each read out now on a cache a pick shows on that was sent before the answer `record`
@@ -857,17 +858,18 @@ const KIND = "issue-field";
  * each the answer carries: a Dispatch that predates due dates answers with none, which tells
  * nothing of a due date, so a due-date pick it answers shows what the reads its landing starts
  * answer. Where a live write of the field is left, the newest of them shows. Where none is, the
- * landed value shows and the issue, the lists and the Inbox are read again; a read that was out
- * at the landing may have been composed before it, and its answer can still come back with the
- * old value (`DispatchQueryClient` cancels no read, and reads again once it is in), so over the
- * answer of each read out at the landing the landed value shows again, and a read that begins
- * after the landing answers for itself. Refused, discarded or dropped (`undone`), a pick that
- * was shown - it had joined its line, and no earlier refusal of it put a value back - leaves the
- * newest live write of the field showing, so a pick a newer one took out puts nothing back; where
- * none is left, the value Dispatch last confirmed shows, over the answer of each read out then
- * that was sent before the answer that value comes from too, and the caches are read again
- * (`putBack`). A pick that never joined its line - one a reload kept refused, for the reader to
- * Retry or Discard - was never shown, and puts nothing back when it goes.
+ * landed value shows and the issue and the lists are read again, the Inbox's rows left to its view
+ * (`readAgain`); a read that was out at the landing may have been composed before it, and its
+ * answer can still come back with the old value (`DispatchQueryClient` cancels no read, and reads
+ * again once it is in), so over the answer of each read out at the landing the landed value shows
+ * again, and a read that begins after the landing answers for itself. Refused, discarded or
+ * dropped (`undone`), a pick that was shown - it had joined its line, and no earlier refusal of it
+ * put a value back - leaves the newest live write of the field showing, so a pick a newer one took
+ * out puts nothing back; where none is left, the value Dispatch last confirmed shows, over the
+ * answer of each read out then that was sent before the answer that value comes from too, and the
+ * caches are read again (`putBack`). A pick that never joined its line - one a reload kept
+ * refused, for the reader to Retry or Discard - was never shown, and puts nothing back when it
+ * goes.
  *
  * The value Dispatch last confirmed is the field in the newest answer Dispatch gave the client
  * for the issue, kept apart from the pick shown over it (`confirmedOf`): the answer of the last

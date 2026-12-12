@@ -2,9 +2,9 @@
  *
  *  A stubbed row runs in a real browser against a recording: the page and its assets come from
  *  the build under test over e2e/stub/static-server.ts, every `/api/v1/**`, `/api/github/**` and
- *  `/auth/whoami` answer comes from a committed HAR, `/ws/live` answers from the contract fixtures
- *  (e2e/stub/live-frames.ts), and there is no Go server, no Postgres, no fake listener, no
- *  sign-in and no database reset in the run at all.
+ *  `/auth/whoami` answer comes from a committed HAR, `/ws/live` answers with the frames Dispatch
+ *  sent the row's page in its recording run (e2e/stub/live-frames.ts), and there is no Go
+ *  server, no Postgres, no fake listener, no sign-in and no database reset in the run at all.
  *
  *  A file that holds such rows is named `*.stub.e2e.ts`, which is the `testMatch` of the
  *  stubbed projects `stub` and `stub-phone` and is in the `testIgnore` of every project but
@@ -31,7 +31,8 @@
  *      bun run e2e:stub:record -- layout.stub       # one file
  *
  *  which runs the same rows against the real harness, writes each row's HAR normalised
- *  (e2e/stub/recording.ts) and each row's scene beside it under `e2e/__recordings__/`.
+ *  (e2e/stub/recording.ts), and beside it the row's scene and the live socket's frames
+ *  (`<row>.live.json`), under `e2e/__recordings__/`.
  *
  *  What a stubbed row may assert, and what it may not, is `packages/dispatch/e2e/stub/README.md`,
  *  "The stubbed layer". The short of it: a row that writes and then reads its own write does not
@@ -43,7 +44,7 @@ import { dirname } from "node:path";
 import { test as base, type Page } from "@playwright/test";
 
 import { isLiveSocketUrl } from "../live-socket-watch";
-import { answerTo, type LiveClientFrame } from "./live-frames";
+import { liveRecorder, liveRecordingOf, liveReplay } from "./live-frames";
 import { type Har, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";
 import { stubRecording } from "./selection";
@@ -72,25 +73,6 @@ async function answerTheBuildPoll(page: Page): Promise<void> {
     await route.fulfill({
       contentType: "application/json",
       body: JSON.stringify({ live: [entry], serving: entry }),
-    });
-  });
-}
-
-/** Answers `/ws/live` from the committed contract fixtures (e2e/stub/live-frames.ts). The socket
- *  is accepted rather than refused: a page whose live socket keeps failing shows its reconnecting
- *  state, which is a state no stubbed row means to assert. */
-async function answerTheLiveSocket(page: Page): Promise<void> {
-  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
-    socket.onMessage((sent) => {
-      if (typeof sent !== "string") return;
-      let frame: LiveClientFrame;
-      try {
-        frame = JSON.parse(sent) as LiveClientFrame;
-      } catch {
-        return;
-      }
-      const answer = answerTo(frame);
-      if (answer !== undefined) socket.send(JSON.stringify(answer));
     });
   });
 }
@@ -140,8 +122,9 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         if (why === "") return;
         throw new Error(
           `${har} is committed and ${why}, so no row writes it any more. Delete it, with the ` +
-            "`.scene.json` beside it. A recording nothing writes passes every check of a pull " +
-            "request and fails the next re-record run of the nightly."
+            "`.scene.json`, the `.live.json` and any `.sockets.json` beside it. A recording " +
+            "nothing writes passes every check of a pull request and fails the next re-record " +
+            "run of the nightly."
         );
       },
       { auto: true },
@@ -171,7 +154,16 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           retargetedHar,
           retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
         );
-        await answerTheLiveSocket(page);
+        const live = recordingPath(test, ".live.json");
+        if (!existsSync(live)) {
+          throw new Error(
+            `This row has no recording of its live socket at ${live}. Record it with ` +
+              "`bun run e2e:stub:record` in packages/dispatch, which writes it beside the row's " +
+              "HAR and scene; nothing else answers the page's live views in a replay."
+          );
+        }
+        const replay = liveReplay(liveRecordingOf(readFileSync(live, "utf8"), live));
+        await page.routeWebSocket(isLiveSocketUrl, replay.route);
         await page.routeFromHAR(retargetedHar, {
           notFound: "abort",
           update: false,
@@ -183,6 +175,12 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
         // handler would never run and the build poll would be aborted rather than answered.
         await answerTheBuildPoll(page);
         await use(JSON.parse(readFileSync(recordingPath(test, ".scene.json"), "utf8")) as Scene);
+        // The page's subscription of a view this recording holds no answer of was answered with
+        // nothing, as a server that has not answered yet answers it. One the page let go during
+        // the row passes - a chunk of the agents set it moved past - and one it still holds fails
+        // the row: what the page drew of that view is no answer a recording run saw. A row that
+        // skipped itself drew nothing to judge.
+        if (test.status !== "skipped") replay.refuseUnrecordedHeld(live);
         return;
       }
 
@@ -198,7 +196,8 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       mkdirSync(dirname(scene), { recursive: true });
       writeFileSync(scene, `${JSON.stringify(value, null, 2)}\n`);
       const fresh = test.outputPath("recorded.har");
-      await answerTheLiveSocket(page);
+      const recorder = liveRecorder();
+      await page.routeWebSocket(isLiveSocketUrl, recorder.route);
       await page.routeFromHAR(fresh, {
         update: true,
         updateContent: "embed",
@@ -218,12 +217,17 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
       if (test.status === "skipped") {
         rmSync(scene, { force: true });
         rmSync(recordingPath(test, ".har"), { force: true });
+        rmSync(recordingPath(test, ".live.json"), { force: true });
         return;
       }
       const recorded = JSON.parse(readFileSync(fresh, "utf8")) as Har;
       writeFileSync(
         recordingPath(test, ".har"),
         written(normalise(recorded, new URL(baseURL ?? "").origin))
+      );
+      writeFileSync(
+        recordingPath(test, ".live.json"),
+        `${JSON.stringify(recorder.recording(), null, 2)}\n`
       );
     },
   });

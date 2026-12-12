@@ -7,7 +7,6 @@ import {
   newReviewer,
   oldImplementer,
   oldReviewer,
-  pollAgentListEvery,
   seedCollaboratorsFixture,
   setListsState,
   setLiveSessions,
@@ -222,7 +221,6 @@ test("the no-tooltip issue page keeps picker selection visible and fits the draf
   const { issueKey } = await seedCollaboratorsFixture();
   const alice = await asUser(browser, "alice");
   try {
-    await pollAgentListEvery(alice, 250);
     await withIssuePage(alice, "alice");
     const page = await alice.newPage();
     await page.setViewportSize(test.info().project.name === "iphone" ? PHONE : DESKTOP);

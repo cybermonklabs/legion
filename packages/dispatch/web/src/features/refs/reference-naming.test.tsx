@@ -3,8 +3,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode } from "../../__tests__/graph-fixture";
+import { serveRegistry } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import type {
   Agent,
@@ -306,12 +306,12 @@ const stalled: Agent = {
   title: "Watcher",
 };
 
-/** A query client holding the registry's answer - the renamed session, the session that holds
- *  the reviewer role and the unresponsive one that holds the watcher role - and the people
+/** A query client over a listener that lists the renamed session, the session that holds the
+ *  reviewer role and the unresponsive one that holds the watcher role, holding the people
  *  Dispatch knows, of whom dana is one and nobody is not. */
 function clientWithParties(): QueryClient {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["agents"], [renamed, reviewing, stalled]);
+  listening([renamed, reviewing, stalled]);
   client.setQueryData(["users"], [{ login: "dana@example.test" }]);
   return client;
 }
@@ -645,6 +645,11 @@ afterEach(() => {
   }
 });
 
+/** The listener lists these sessions for each scoped view a reference opens. */
+function listening(agents: readonly Agent[]): void {
+  serveRegistry([...agents]);
+}
+
 const ASK_ID = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b";
 const ASK = `dispatch://CORE-1/ask/${ASK_ID}`;
 
@@ -801,15 +806,12 @@ test("a stopped role the record's issue's collaborators record reads as its toke
 test("a role whose recorded session runs on without it reads as its token, linked", async () => {
   answerCollaborators();
   const client = clientWithParties();
-  client.setQueryData(
-    ["agents"],
-    [
-      renamed,
-      reviewing,
-      stalled,
-      { ...renamed, roles: [], session_id: "old-implementer", title: "Old implementer" },
-    ]
-  );
+  listening([
+    renamed,
+    reviewing,
+    stalled,
+    { ...renamed, roles: [], session_id: "old-implementer", title: "Old implementer" },
+  ]);
   const view = draw(
     <MarkdownBody markdown={`Ask dispatch://role/${STOPPED_ROLE}.`} source={COMMENT} />,
     client
@@ -874,6 +876,26 @@ test("a held role is linked with no read of the record's issue's collaborators",
     const role = await within(view.container).findByRole("link", { name: "reviewer" });
     expect(role).toHaveAttribute("href", "/agents?role=reviewer");
     expect(read).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
+});
+
+// An answer from a view that withheld a session (`complete` false) can hide the role's holder, so
+// its "no holder" sends the reference to the record's issue's collaborators all the same: a role
+// they record reads as its token, linked, though no whole view of the registry answered.
+test("a role an incomplete view lists no holder of reads as its token when the record's issue's collaborators record it", async () => {
+  const read = answerCollaborators();
+  const client = clientWithParties();
+  serveRegistry([renamed, reviewing, stalled]).agents.complete(false);
+  const view = draw(
+    <MarkdownBody markdown={`Ask dispatch://role/${STOPPED_ROLE}.`} source={COMMENT} />,
+    client
+  );
+  try {
+    const role = await within(view.container).findByRole("link", { name: STOPPED_ROLE });
+    expect(role).toHaveAttribute("href", `/agents?role=${STOPPED_ROLE}`);
+    expect(read).toHaveBeenCalledWith("CORE-1");
   } finally {
     view.unmount();
   }
@@ -993,7 +1015,7 @@ test("a reader with no facts for a form projects it as written", async () => {
 // is the words its writer wrote, linked in the painted line and written out in the projection.
 test("a known session with no title, written as its bare address, projects as written", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["agents"], [{ ...renamed, title: "" }]);
+  listening([{ ...renamed, title: "" }]);
   const markdown = `Ask dispatch://agent/${SESSION} now.`;
   const view = draw(
     <>
@@ -1122,7 +1144,7 @@ test("a mention whose sign is written escaped reads as the party's current name"
 // the link to the session, and in the projection alike.
 test("a mention of a known session with no title reads as @ and its short form", async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["agents"], [{ ...renamed, title: "" }]);
+  listening([{ ...renamed, title: "" }]);
   const markdown = `Ask [@Alice](dispatch://agent/${SESSION}) now.`;
   const short = shortForm({ kind: "agent-session", session: SESSION });
   const view = draw(

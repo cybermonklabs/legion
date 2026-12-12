@@ -1,4 +1,5 @@
-/** @stack real writes after load must reach the open page within 2 s */
+/** @stack real ordinary event refreshes reach the page within 2 s; a held Inbox answer follows
+ *  its live view's 5 s bound */
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
@@ -18,13 +19,22 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxRow } from "./inbox-pane";
+import {
+  byDeadline,
+  gateListFrames,
+  type ListFrameGate,
+  listFrames,
+  reportedListViews,
+  untilFrame,
+} from "./list-views";
 import { issueReferenceName } from "./reference-surfaces";
 import { type APIResponse, expect, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
 
-// INFRA-492: what an open page shows must still follow the writes it shows, once an event
+// What an open page shows must still follow the writes it shows, once an event
 // refreshes only what it can change. Each test writes as another party through the API while
-// alice's page stays open, and expects the change on the page within 2 s, with no reload.
+// alice's page stays open, with no reload. Ordinary refreshes keep the 2 s assertion; the held
+// Inbox answer follows the Inbox view's 5 s bound.
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
 const live = { timeout: 2_000 };
 
@@ -147,41 +157,92 @@ test("reference: a title written while the reference's read is in flight shows a
   }
 });
 
+// SLOW(>=2s): holds the view's new-ask frame across the close, then observes its removal frame.
 test("inbox: an issue closed while the Inbox read is in flight drops its ask from the Inbox", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await createProject({ key: "CORE", name: "Core" });
   const other = await createIssue({ project: "CORE", title: "Quarterly budget review" });
   const staying = await createAsk(other.key, { question: "An ask that stays" }, bob);
   const closing = await createIssue({ project: "CORE", title: "Flaky deploy step" });
 
   const alice = await asUser(browser, "alice");
+  let gate: ListFrameGate | undefined;
   try {
     const page = await alice.newPage();
-    // The pause below is a page timer of the refresh scheduler: the page's clock fires it.
-    await page.clock.install();
+    gate = await gateListFrames(page, "inbox");
+    const frames = listFrames(page);
     await openLive(page, "/?assignee=everyone");
     // The question the Inbox keeps, read as the row it is: from 1280 px its text is also in the
     // reading pane, which draws the selected row's card (INFRA-575).
     await expect(inboxRow(page, staying.id)).toBeVisible();
 
-    // The Inbox read the new ask owes is composed with the ask and held; the close lands while it
-    // is in flight.
-    const held = await holdNextRead(page, /\/api\/v1\/inbox(\?|$)/);
+    // The view's new-ask answer is composed, then kept back while its issue closes. `listFrames`
+    // hears each frame when Dispatch sends it, before the gate keeps it (`heldFrames`), so the
+    // held answer is named by its sub and seq, never by when it was heard.
+    gate.hold();
     const ask = await createAsk(closing.key, { question: "An ask whose issue closes" }, bob);
-    await held.arrived;
+    // The sub and seq of the first frame whose body holds the new ask, the answer that brings it,
+    // while the gate holds that very frame.
+    const heldAnswer = () => {
+      for (const taken of frames.of("inbox")) {
+        if (taken.frame.type === "error" || taken.body === undefined || !("asks" in taken.body))
+          continue;
+        if (!taken.body.asks.some((row) => row.id === ask.id)) continue;
+        const { seq, sub } = taken.frame;
+        const kept = gate?.heldFrames().some((held) => held.sub === sub && held.seq === seq);
+        return kept ? { seq: Number(seq), sub } : undefined;
+      }
+      return undefined;
+    };
+    await expect
+      .poll(heldAnswer, { message: "the gate holds the answer that brings the new ask" })
+      .toBeDefined();
+    const added = heldAnswer();
+    if (added === undefined) throw new Error("the gate let the answer that brings the ask go");
     const projectsRead = page.waitForRequest(
       (request) => new URL(request.url()).pathname === "/api/v1/projects"
     );
+    const closed = Date.now();
     await patchIssue(closing.key, { status: "done" }, bob);
     // A close refreshes the sidebar's project list: the page has handled the close's event.
     await projectsRead;
-    await page.clock.fastForward(300);
-    await held.release();
-
-    await expect(page.locator(`[data-inbox-row="${ask.id}"]`)).toHaveCount(0, live);
-    await expect(page.getByText("An ask whose issue closes")).toHaveCount(0, live);
+    gate.release();
+    // Only a later frame of that subscription takes the ask out: a higher seq, which Dispatch
+    // sends once the close is written, so it is heard after `closed`. A frame that never held the
+    // ask proves no removal.
+    const removed = await untilFrame(
+      frames,
+      "inbox",
+      "the close removes the ask after the held answer lands",
+      closed,
+      5_000,
+      (body, taken) =>
+        taken.frame.type !== "error" &&
+        taken.frame.sub === added.sub &&
+        Number(taken.frame.seq) > added.seq &&
+        "asks" in body &&
+        !body.asks.some((row) => row.id === ask.id)
+    );
+    if (removed.frame.type === "error") throw new Error(removed.frame.message);
+    const removal = Number(removed.frame.seq);
+    // The page takes the view's frames from the gate alone, in the order Dispatch sent them, and
+    // a list view's seq counts its subscription's frames: a page that reports the removal's seq
+    // applied the held answer before it.
+    await byDeadline(
+      "the page applies the held answer, then the removal",
+      closed,
+      5_000,
+      () => reportedListViews(page),
+      (views) => (views.inbox?.seq ?? 0) >= removal
+    );
+    const remaining = { timeout: Math.max(1, 5_000 - (Date.now() - closed)) };
+    await expect(page.locator(`[data-inbox-row="${ask.id}"]`)).toHaveCount(0, remaining);
+    await expect(page.getByText("An ask whose issue closes")).toHaveCount(0, remaining);
+    await expect(inboxRow(page, staying.id)).toBeVisible();
   } finally {
+    gate?.release();
     await alice.close();
   }
 });
@@ -316,7 +377,7 @@ test("document panel: an edit of a comment on a project document shows its new t
   }
 });
 
-test("budget: a document in another project citing 25 documents reads no issue detail, Inbox or ask list for an open issue page", async ({
+test("budget: a document in another project citing 25 documents reads no issue detail, Inbox count or ask list for an open issue page", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -365,6 +426,9 @@ test("budget: a document in another project citing 25 documents reads no issue d
         { intervals: [50, 50, 100, 200, 500] }
       )
       .toBe(0);
+    // The page reads the count of the asks waiting on alice at its load, so that path, counted
+    // below, is one the page sends.
+    expect(gets, "the page's opening reads").toContain("/api/v1/me/asks/waiting-count");
     gets.length = 0;
 
     // One document in another project whose one paragraph cites 25 documents.
@@ -378,10 +442,12 @@ test("budget: a document in another project citing 25 documents reads no issue d
     // own clock cannot do. A read that is never made marks nothing else to wait on.
     await sleep(200);
     console.log(`REFETCH-INDEX [${testInfo.project.name}] GETs: ${gets.join(", ")}`);
+    // The issue page reads the asks waiting on alice for its Inbox number
+    // (`GET /api/v1/me/asks/waiting-count`), and no page but the Inbox reads the Inbox's own list.
     const unrelated = gets.filter(
       (path) =>
         path === `/api/v1/issues/${issue.key}` ||
-        path === "/api/v1/inbox" ||
+        path === "/api/v1/me/asks/waiting-count" ||
         /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/.test(path)
     );
     expect(unrelated, "reads of what a citation in another project cannot change").toEqual([]);

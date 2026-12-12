@@ -1,6 +1,5 @@
 import type { DispatchWriting } from "@legion/contracts/dispatch-writing-boxes";
 import type { MutationKey } from "@tanstack/react-query";
-import type { Agent } from "../../api/types";
 import {
   calloutInfoBg,
   calloutInfoBorder,
@@ -64,10 +63,10 @@ export function composerNamesOf(mutationKey: MutationKey | undefined, hosted: bo
   return { composerName, keptName: hosted ? undefined : composerName };
 }
 
-/** Whether the composer reads the agents itself: not where its host hands them, nor in a
- *  session's own thread, whose one party needs no list. */
+/** Whether the composer reads the registry itself: not where its host hands it the rows, nor in a
+ *  session's own thread, whose one party the session's own page reads. */
 export function composerReadsAgents(
-  suppliedAgents: readonly Agent[] | undefined,
+  suppliedAgents: readonly unknown[] | undefined,
   owner: ComposerOwner
 ): boolean {
   return suppliedAgents === undefined && owner.kind !== "session";
@@ -208,6 +207,41 @@ export function composerFieldsetClass(compact: boolean, docked: boolean): string
   if (compact) return "min-w-0 space-y-2 border-0 p-0";
   if (docked) return "min-w-0 border-0 p-0";
   return "min-w-0 space-y-3 border-0 p-0";
+}
+
+/** The gap between the parts of a composer's foot (`ComposerFoot`): the space its fieldset sets
+ *  between its other parts (`composerFieldsetClass`), as a flex column's gap, which follows the
+ *  order the parts are drawn in where `composerRedrawOrder` moves some of them. */
+export function composerFootGap(compact: boolean, docked: boolean): string {
+  if (compact) return "gap-2";
+  if (docked) return "";
+  return "gap-3";
+}
+
+/**
+ * Where a composer's foot draws the parts that redraw without the reader's own act - the draft's
+ * pills once the typing rests, the kept offers and the delivery notices once a read answers, the
+ * send state once a send, an upload or the host's read answers (`ComposerFoot`'s group): on the
+ * side of Send away from the edge the composer's box is held at. Growth then changes only the
+ * box's free side. Ordering cannot prevent document scroll clamping when the group shrinks.
+ * `ComposerFoot` holds the group's minimum height through a page press to prevent that shrinkage.
+ *
+ * A box in the page's flow, or stuck to the top of the screen, is held at its top and grows
+ * downward: the parts go after Send, in the document's order. A box fixed at the foot of the screen
+ * is held at its bottom and grows upward: the parts go before Send (`order-first`). The docked look
+ * is fixed at the foot below `sm` and sticks to the top from `sm` up (`composerFormClass`), so its
+ * order switches at `sm`; a compact composer is never drawn docked. A host's frame fixed at the
+ * foot (`ComposerFrame`'s `atFoot`) is fixed there at every width. The document keeps one order
+ * everywhere, Send and its line first, so only the drawn order changes.
+ */
+export function composerRedrawOrder(
+  compact: boolean,
+  docked: boolean,
+  frameAtFoot: boolean
+): string {
+  if (frameAtFoot) return "order-first";
+  if (docked && !compact) return "order-first sm:order-none";
+  return "";
 }
 
 export function composerFootInsetActive(

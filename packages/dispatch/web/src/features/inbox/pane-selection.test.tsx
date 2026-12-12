@@ -14,7 +14,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { inboxQuery, inboxThreadsQuery } from "../../api/queries";
+import { inboxThreadsQuery } from "../../api/queries";
 import type { MyReplyRow } from "../../api/types";
 import { useHistoryEntry } from "../../lib/page-address";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -41,7 +41,7 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-installInboxApiMocks();
+const mocks = installInboxApiMocks();
 
 /** Whether the history entry the page is on says the column picked its row by itself. */
 function DefaultPickProbe() {
@@ -71,7 +71,7 @@ function widenToReadingPane(): () => void {
 
 /** The Inbox page a row reads, and what it holds of it. */
 interface MountedInbox {
-  /** Has the asks' read answer `ask-a`, `ask-b` and `ask-c` from now on, and asks it again. */
+  /** Has Dispatch's Inbox view hold `ask-a`, `ask-b` and `ask-c` from now on, and send them. */
   readonly addAskC: () => Promise<void>;
   /** Unmounts the page and puts back every answer it was mounted with. */
   readonly end: () => void;
@@ -88,7 +88,7 @@ function inboxAt(paths: readonly string[]): MountedInbox {
   const askA = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const askB = inboxIssue("ask-b", "CORE-2", "Which format?");
   const askC = inboxIssue("ask-c", "CORE-3", "Which release?");
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([askA, askB]);
+  mocks.views.inbox.serve([askA, askB]);
   const getAsk = mockAskReads([askA, askB, askC]);
   const getIssue = mockIssueReads();
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
@@ -109,8 +109,7 @@ function inboxAt(paths: readonly string[]): MountedInbox {
   );
   return {
     addAskC: async () => {
-      getInbox.mockResolvedValue([askA, askB, askC]);
-      await act(() => queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey }));
+      await mocks.views.inbox.send([askA, askB, askC]);
     },
     end: () => {
       view.unmount();
@@ -119,7 +118,6 @@ function inboxAt(paths: readonly string[]): MountedInbox {
       listComments.mockRestore();
       getIssue.mockRestore();
       getAsk.mockRestore();
-      getInbox.mockRestore();
     },
     land: threads.land,
     refuse: threads.refuse,
@@ -377,9 +375,7 @@ test("an own Answer held before the first thread read keeps its hand-off until a
     options: [{ label: "Ship" }],
   });
   const next = inboxIssue("ask-b", "CORE-2", "Which format?");
-  const getInbox = spyOn(api, "getInbox")
-    .mockResolvedValueOnce([first, next])
-    .mockResolvedValue([next]);
+  mocks.views.inbox.serve([first, next]);
   const getAsk = mockAskReads([first, next]);
   const getIssue = mockIssueReads();
   const response = Promise.withResolvers<typeof first>();
@@ -407,7 +403,8 @@ test("an own Answer held before the first thread read keeps its hand-off until a
       await response.promise;
     });
     await threads.land([]);
-    await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
+    // Dispatch reads the view again for the answer, which takes ask-a out.
+    await mocks.views.inbox.send([next]);
     expect(address()).toBe("/?item=ask-a&assignee=everyone");
     expect(send).toHaveAttribute("aria-disabled", "true");
     expect(send).not.toBeDisabled();
@@ -427,7 +424,6 @@ test("an own Answer held before the first thread read keeps its hand-off until a
     answerAsk.mockRestore();
     getIssue.mockRestore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     narrow();
   }
 });
@@ -445,7 +441,7 @@ for (const [order, title] of [
   test.each(["list row", "column head"] as const)(`${title} (%s)`, async (surface) => {
     const narrow = widenToReadingPane();
     const user = userEvent.setup();
-    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    mocks.views.inbox.serve([]);
     const getIssue = mockIssueReads();
     const listComments = spyOn(api, "listComments").mockResolvedValue([]);
     const threads = holdThreadsRead();
@@ -508,7 +504,6 @@ for (const [order, title] of [
       threads.restore();
       listComments.mockRestore();
       getIssue.mockRestore();
-      getInbox.mockRestore();
       narrow();
     }
   });

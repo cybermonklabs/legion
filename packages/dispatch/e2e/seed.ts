@@ -1,10 +1,16 @@
 import { resetFakeEnvoy } from "./agents";
-import { forgetSessions, quiesceDocuments, resetLogins } from "./api";
+import {
+  forgetSessions,
+  quiesceDocuments,
+  releaseEventWrites,
+  resetListSettings,
+  resetLogins,
+} from "./api";
 import { resetFakeBroker } from "./fake-broker-helpers";
 import { resetFakeEmbedder } from "./fake-embedder-helpers";
 import { resetFakeGithub } from "./fake-github-helpers";
 import { resetFakeModel } from "./fake-model-helpers";
-import { harnessProcessCount } from "./harness-processes";
+import { binaryB, harnessProcessCount } from "./harness-processes";
 import { measured } from "./measure";
 import { controlPort, restoreProcesses } from "./process-control";
 import { harnessApplicationName, sql } from "./psql";
@@ -906,6 +912,13 @@ ${rewrites
  * last reset); a context signing in as one of them carries the kept cookie instead of minting
  * (e2e/users.ts).
  *
+ * It sets the list views' settings back to their defaults on every process
+ * (`resetListSettings`), so a row that set one (`setListSettings`) leaves the next row none. It
+ * releases every event hold (`releaseEventWrites`) before the quiesce and delete, so a write a row
+ * left parked (`holdEventWrite`) commits rather than holding the delete's lock on `events` back.
+ * A previous release's build (`DISPATCH_E2E_BINARY_B`) serves neither hook, and no row of a run
+ * that drives one uses them, so such a run resets neither.
+ *
  * The two sides are the timing fixture's parts `reset-sql` and `reset-fakes` (e2e/measure.ts):
  * the fakes are one part, settled together so one failing still lets the others finish.
  */
@@ -919,7 +932,11 @@ export async function resetDatabase(): Promise<void> {
     await restoreProcesses();
   }
   const resets = await Promise.allSettled([
-    measured("reset-sql", () => quiesceDocuments().then(resetDatabaseOnce)),
+    measured("reset-sql", () =>
+      (binaryB === undefined ? releaseEventWrites() : Promise.resolve())
+        .then(() => quiesceDocuments())
+        .then(resetDatabaseOnce)
+    ),
     measured("reset-fakes", async () => {
       const fakes = await Promise.allSettled([
         resetFakeEnvoy(),
@@ -930,6 +947,7 @@ export async function resetDatabase(): Promise<void> {
       ]);
       for (const fake of fakes) if (fake.status === "rejected") throw fake.reason;
     }),
+    binaryB === undefined ? resetListSettings() : Promise.resolve(),
   ]);
   for (const reset of resets) if (reset.status === "rejected") throw reset.reason;
   forgetSessions();

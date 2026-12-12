@@ -36,6 +36,7 @@ import {
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import type { IssueAskRow, IssueDetails, Message } from "../../api/types";
@@ -117,7 +118,7 @@ beforeAll(async () => {
 
 function serveThreads(beforeRead?: () => Promise<void> | undefined): void {
   spies.push(
-    spyOn(api, "listAgents").mockResolvedValue([]),
+    answerRegistry([]).listAgents,
     spyOn(api, "getComment").mockImplementation(async (id) => {
       await beforeRead?.();
       return { comment: comment(id), replies: [] };

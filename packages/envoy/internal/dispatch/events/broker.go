@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -24,6 +25,15 @@ import (
 // stream (api/event_stream_relay.go), which carries the other process's events too.
 type Broker struct {
 	stream *Stream[model.Event]
+	// AfterAppend, when it holds a function, is called with each event the broker appends
+	// (QueueAppendWithLogins, which QueueAppend and Append run through), once its row is inserted
+	// and the caller's appended has run, inside the batch's results and so before the transaction
+	// that inserted it commits: a function that waits holds the write open there, with its event
+	// id open, which is what the server's event-hold test hook does (api's eventHolds). It takes
+	// no context, since QueueAppend has none, so the function ends its own wait. It holds nothing
+	// in production; the server sets it only under its test hooks, after other writers of this
+	// broker may already run, so it is an atomic.
+	AfterAppend atomic.Pointer[func(model.Event)]
 }
 
 // brokerBuffer is how far behind a Broker subscriber may fall before the stream drops it: 64
@@ -289,6 +299,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 		}
 		if event.Type != "ask.opened" {
 			appended(*event)
+			b.afterAppend(*event)
 		}
 		return nil
 	})
@@ -300,10 +311,18 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			opened.OpenedEventID = &event.ID
 			event.Payload = opened
 			appended(*event)
+			b.afterAppend(*event)
 			return nil
 		})
 	}
 	return nil
+}
+
+// afterAppend calls AfterAppend's function with event, where it holds one.
+func (b *Broker) afterAppend(event model.Event) {
+	if hook := b.AfterAppend.Load(); hook != nil {
+		(*hook)(event)
+	}
 }
 
 // SessionAccessChannel is the Postgres channel each write of what the session content rule reads

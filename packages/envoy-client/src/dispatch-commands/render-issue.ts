@@ -186,7 +186,7 @@ export interface LiveAgents {
 /**
  * The registry behind one piece of output: at most one `GET /api/v1/agents` per tool call, never
  * per row, and none at all unless a session holds something being rendered — the same gate the
- * dashboard applies with `useAgents(holdsSession)`.
+ * dashboard's issue lists apply: their registry read names only claim holders (`claimHolders`).
  *
  * `undefined` is no registry: none was needed, the agents request failed, or the read is at a cut
  * (`cut`), where the registry, which answers the present only, is not read and is left out. Names

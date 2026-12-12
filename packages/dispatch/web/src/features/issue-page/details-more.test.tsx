@@ -166,7 +166,7 @@ function readsHeld(): QueryClient {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  client.setQueryData(["agents"], []);
+  client.setQueryData(["agents"], { complete: true, rows: [] });
   client.setQueryData(["asks", KEY], []);
   client.setQueryData(["comments", KEY], [OWN_COMMENT]);
   client.setQueryData(["issue-messages", KEY], []);

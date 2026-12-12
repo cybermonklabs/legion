@@ -88,6 +88,10 @@ type startupState struct {
 	leaseCallers *store.LeaseCallers
 	leases       startupLeases
 	appCtx       *routes.AppContext
+	// credentialDecisions is what this process hears on api.CredentialsDecidedChannel, which
+	// buildAppContext makes where a broker is configured and configureWakes registers on the
+	// shared listener hub; nil hears none.
+	credentialDecisions *api.CredentialDecisions
 
 	outboxPublisher   *outbox.Outbox
 	outboxStopped     chan struct{}

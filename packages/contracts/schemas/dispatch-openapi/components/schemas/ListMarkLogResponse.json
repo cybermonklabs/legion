@@ -1,0 +1,17 @@
+{
+  "properties": {
+    "events": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "events"
+  ],
+  "type": "object"
+}

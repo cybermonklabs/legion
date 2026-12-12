@@ -378,8 +378,8 @@ const marginReply: Comment = {
  *  is refused, and the comment's body reads not indexed, so a save carries no block ids: under
  *  the ETag of `revision` where one is given, to which a stopped save is held too, and else of
  *  revision 0. The reader is signed in, since a card draws Edit for the reader's own comments
- *  alone. A save that lands refreshes the reader's inbox too (`refreshAfter`), which answers
- *  empty. */
+ *  alone. A save that lands reads no Inbox row: the Inbox's rows are its view's
+ *  (`refreshAfter`). */
 async function openMargin(
   phone: boolean,
   stopped: boolean,
@@ -394,7 +394,6 @@ async function openMargin(
   let queryClient = signedInAsReader(marginClient(comments));
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "listComments").mockImplementation(async () => [...comments]),
     spyOn(api, "getCommentBody").mockImplementation(async (id) => {
       const comment = comments.find((row) => row.id === id);

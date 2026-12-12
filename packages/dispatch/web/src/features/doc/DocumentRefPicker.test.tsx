@@ -4,6 +4,7 @@ import { act, cleanup, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { answerRegistry } from "../../__tests__/registry-states";
 import {
   architectureTree,
   issueCollaborators,
@@ -54,7 +55,7 @@ function fakeEditor() {
 // written as plain text.
 test("a party picked after a `](` typed in a document is its mention", async () => {
   const restore = [
-    spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]),
+    answerRegistry([plannerAgent()]).listAgents,
     spyOn(api, "listUsers").mockResolvedValue([]),
     spyOn(api, "getIssueCollaborators").mockResolvedValue(issueCollaborators()),
     spyOn(api, "getArchitecture").mockResolvedValue(architectureTree()),

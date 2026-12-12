@@ -4,9 +4,11 @@ import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
+import { seedChunk } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { IssueReferenceSummary, PersonNode, PersonNodes } from "../../api/types";
 import { PERSON_PATH } from "../../app-route-paths";
+import { namesValues } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { PersonPage } from "./PersonPage";
@@ -120,7 +122,9 @@ test("a role the line's issue records reads as that role, read by the issue its 
     people: [],
   } as never);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  client.setQueryData(["agents"], []);
+  // The scoped view's read of the role, answered before the page mounts: a whole view that lists
+  // no holder of it, so the reference reads the collaborators of the issue its comment is on.
+  seedChunk(client, namesValues({ roles: ["legion-p-core-1-reviewer"] }), []);
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={["/people/alice"]}>

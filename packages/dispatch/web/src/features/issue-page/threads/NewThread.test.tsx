@@ -6,6 +6,7 @@ import { http } from "msw";
 
 import { REFUSAL } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
+import { answerRegistry, serveRegistry } from "../../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";
@@ -95,9 +96,16 @@ function drawWithParties() {
     })
   );
   const drawn = drawThreads(threadsAt());
-  const agents = spyOn(api, "listAgents").mockResolvedValue([plannerAgent()]);
+  const registry = answerRegistry([plannerAgent()]);
+  const agents = registry.listAgents;
   return {
     agents,
+    /** The views of every session the page subscribed, in order. */
+    fullViews: () =>
+      registry.views.agents
+        .subscribes()
+        .map(({ view }) => view)
+        .filter((view) => "all" in view),
     collaborators,
     reads,
     sent,
@@ -129,10 +137,8 @@ describe("New thread (R10, R11, R15)", () => {
     const user = userEvent.setup();
     try {
       await waitFor(() => expect(document.querySelector("[data-thread-row]")).toBeTruthy());
-      expect(
-        at.agents,
-        "the chooser read the registry before New thread opened"
-      ).not.toHaveBeenCalled();
+      expect(at.fullViews(), "the chooser held the roster before New thread opened").toEqual([]);
+      expect(at.agents, "the chooser read the registry route").not.toHaveBeenCalled();
       expect(at.collaborators.reads, "the chooser read the collaborators before it opened").toBe(0);
       const before = { ...at.sent };
       at.record();
@@ -143,7 +149,9 @@ describe("New thread (R10, R11, R15)", () => {
       await waitFor(() =>
         expect(partiesOffered()).toEqual([PLANNER_ROLE, PLANNER_SESSION, STOPPED_ROLE])
       );
-      expect(at.agents).toHaveBeenCalledTimes(1);
+      // Opening holds the view of every session with `seen`, whose snapshot answers it: no route.
+      expect(at.fullViews()).toEqual([{ kind: "agents", all: true, seen: true }]);
+      expect(at.agents).not.toHaveBeenCalled();
       expect(at.reads, "New thread read what the @ picker does not").toEqual([
         `/api/v1/issues/${KEY}/collaborators`,
       ]);
@@ -202,7 +210,7 @@ describe("New thread (R10, R11, R15)", () => {
   test("the chooser shows a live party's last activity after its folder as a relative timestamp", async () => {
     const at = drawWithParties();
     const seen = new Date(Date.now() - 5 * 60_000);
-    at.agents.mockResolvedValue([plannerAgent({ last_seen: seen.getTime() })]);
+    serveRegistry([plannerAgent({ last_seen: seen.getTime() })]);
     const user = userEvent.setup();
     try {
       await openNewThread(user);
@@ -247,7 +255,7 @@ describe("New thread (R10, R11, R15)", () => {
     // The session is live and listed, but its capabilities hold no delivery mode
     // (`deliveryModesOf`), as a session whose plugin cannot reach its conversation advertises.
     // `plainDelivery` then answers steer, which the server records as a failed attempt.
-    at.agents.mockResolvedValue([plannerAgent({ capabilities: [] })]);
+    serveRegistry([plannerAgent({ capabilities: [] })]);
     const user = userEvent.setup();
     try {
       await openNewThread(user);

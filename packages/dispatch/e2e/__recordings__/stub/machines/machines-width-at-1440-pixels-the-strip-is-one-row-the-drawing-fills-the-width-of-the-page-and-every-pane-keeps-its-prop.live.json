@@ -1,0 +1,773 @@
+{
+  "subscriptions": [
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "agents": [
+              {
+                "session_id": "019a1c31-6d4b-7e8a-bf39-4a1b5c8d9e31",
+                "title": "Runner one",
+                "dir": "/workspaces/legion",
+                "machine_id": "cluster-pool",
+                "host": "cluster-pool",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c32-7e5c-7f9b-8a4a-5b2c6d9e0f32",
+                "title": "Runner two",
+                "dir": "/workspaces/legion",
+                "machine_id": "cluster-pool",
+                "host": "cluster-pool",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c34-9a7e-7b1d-8c6c-7d4e8f1a2b34",
+                "title": "Planner",
+                "dir": "/workspaces/cybermonklabs/legion/infra-883",
+                "machine_id": "legion-infra",
+                "host": "legion-infra",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c35-ab8f-7c2e-9d7d-8e5f9a2b3c35",
+                "title": "Devbox planner",
+                "dir": "/workspaces/legion",
+                "machine_id": "some-devbox",
+                "host": "some-devbox",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c36-bc9a-7d3f-ae8e-9f6a0b3c4d36",
+                "title": "Reviewer",
+                "dir": "/workspaces/cybermonklabs/legion/infra-812",
+                "machine_id": "legion-infra",
+                "host": "legion-infra",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c51-6d4b-7e8a-bf39-4a1b5c8d9e51",
+                "title": "Release writer",
+                "dir": "/workspaces/legion",
+                "machine_id": "sand-laptop",
+                "host": "sand-laptop",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c52-7e5c-7f9b-8a4a-5b2c6d9e0f52",
+                "title": "Deploy watcher",
+                "dir": "/workspaces/legion",
+                "machine_id": "sand-laptop",
+                "host": "sand-laptop",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c53-8f6d-7a0c-9b5b-6c3d7e0f1a53",
+                "title": "Agent one",
+                "dir": "/workspaces/legion",
+                "machine_id": "sand-laptop",
+                "host": "sand-laptop",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c54-9a7e-7b1d-8c6c-7d4e8f1a2b54",
+                "title": "Agent six",
+                "dir": "/workspaces/legion",
+                "machine_id": "sand-laptop",
+                "host": "sand-laptop",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c55-ab8f-7c2e-9d7d-8e5f9a2b3c55",
+                "title": "Agent twenty-two",
+                "dir": "/workspaces/legion",
+                "machine_id": "sand-laptop",
+                "host": "sand-laptop",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c56-bc9a-7d3f-ae8e-9f6a0b3c4d56",
+                "title": "Layout reviewer",
+                "dir": "/workspaces/legion",
+                "machine_id": "sand-laptop",
+                "host": "sand-laptop",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c57-cdab-7e40-bf9f-0a7b1c4d5e57",
+                "title": "Release tester",
+                "dir": "/workspaces/legion",
+                "machine_id": "sand-laptop",
+                "host": "sand-laptop",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1c58-dbac-7f51-8a0a-1b8c2d5e6f58",
+                "title": "Release reviewer",
+                "dir": "/workspaces/legion",
+                "machine_id": "sand-laptop",
+                "host": "sand-laptop",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1d11-0000-7000-8000-000000000001",
+                "title": "Planner",
+                "dir": "/workspaces/legion",
+                "machine_id": "example-host-split",
+                "host": "example-host-split",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1d11-0000-7000-8000-000000000002",
+                "title": "Builder",
+                "dir": "/workspaces/legion",
+                "machine_id": "example-host-split",
+                "host": "example-host-split",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1d11-0000-7000-8000-000000000003",
+                "title": "Tester",
+                "dir": "/workspaces/legion",
+                "machine_id": "example-host-split",
+                "host": "example-host-split",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1d11-0000-7000-8000-000000000004",
+                "title": "Reviewer",
+                "dir": "/workspaces/legion",
+                "machine_id": "example-host-split",
+                "host": "example-host-split",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1d11-0000-7000-8000-000000000005",
+                "title": "Just split",
+                "dir": "/workspaces/legion",
+                "machine_id": "example-host-split",
+                "host": "example-host-split",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1e11-0000-7000-8000-000000000001",
+                "title": "Shell",
+                "dir": "/workspaces/legion",
+                "machine_id": "sand-twoservers",
+                "host": "sand-twoservers",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1e11-0000-7000-8000-000000000002",
+                "title": "Editor",
+                "dir": "/workspaces/legion",
+                "machine_id": "sand-twoservers",
+                "host": "sand-twoservers",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1e11-0000-7000-8000-000000000003",
+                "title": "Legion daemon",
+                "dir": "/workspaces/legion",
+                "machine_id": "sand-twoservers",
+                "host": "sand-twoservers",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              },
+              {
+                "session_id": "019a1e11-0000-7000-8000-000000000004",
+                "title": "Builds",
+                "dir": "/workspaces/legion",
+                "machine_id": "sand-twoservers",
+                "host": "sand-twoservers",
+                "roles": [],
+                "capabilities": [
+                  "aside",
+                  "btw"
+                ],
+                "state": "live",
+                "last_seen": null
+              }
+            ],
+            "total": 22,
+            "complete": true,
+            "listener": "answered",
+            "last_seen": {
+              "019a1c31-6d4b-7e8a-bf39-4a1b5c8d9e31": 1796588967854,
+              "019a1c32-7e5c-7f9b-8a4a-5b2c6d9e0f32": 1796588967854,
+              "019a1c34-9a7e-7b1d-8c6c-7d4e8f1a2b34": 1796588967854,
+              "019a1c35-ab8f-7c2e-9d7d-8e5f9a2b3c35": 1796588967854,
+              "019a1c36-bc9a-7d3f-ae8e-9f6a0b3c4d36": 1796588967854,
+              "019a1c51-6d4b-7e8a-bf39-4a1b5c8d9e51": 1796588967854,
+              "019a1c52-7e5c-7f9b-8a4a-5b2c6d9e0f52": 1796588967854,
+              "019a1c53-8f6d-7a0c-9b5b-6c3d7e0f1a53": 1796588967854,
+              "019a1c54-9a7e-7b1d-8c6c-7d4e8f1a2b54": 1796588967854,
+              "019a1c55-ab8f-7c2e-9d7d-8e5f9a2b3c55": 1796588967854,
+              "019a1c56-bc9a-7d3f-ae8e-9f6a0b3c4d56": 1796588967854,
+              "019a1c57-cdab-7e40-bf9f-0a7b1c4d5e57": 1796588967854,
+              "019a1c58-dbac-7f51-8a0a-1b8c2d5e6f58": 1796588967854,
+              "019a1d11-0000-7000-8000-000000000001": 1796588997854,
+              "019a1d11-0000-7000-8000-000000000002": 1796588977854,
+              "019a1d11-0000-7000-8000-000000000003": 1796588977854,
+              "019a1d11-0000-7000-8000-000000000004": 1796588977854,
+              "019a1d11-0000-7000-8000-000000000005": 1796588996854,
+              "019a1e11-0000-7000-8000-000000000001": 1796588967854,
+              "019a1e11-0000-7000-8000-000000000002": 1796588967854,
+              "019a1e11-0000-7000-8000-000000000003": 1796588967854,
+              "019a1e11-0000-7000-8000-000000000004": 1796588967854
+            },
+            "last_activity": {},
+            "open_asks": {
+              "019a1c31-6d4b-7e8a-bf39-4a1b5c8d9e31": 0,
+              "019a1c32-7e5c-7f9b-8a4a-5b2c6d9e0f32": 0,
+              "019a1c34-9a7e-7b1d-8c6c-7d4e8f1a2b34": 0,
+              "019a1c35-ab8f-7c2e-9d7d-8e5f9a2b3c35": 0,
+              "019a1c36-bc9a-7d3f-ae8e-9f6a0b3c4d36": 0,
+              "019a1c51-6d4b-7e8a-bf39-4a1b5c8d9e51": 0,
+              "019a1c52-7e5c-7f9b-8a4a-5b2c6d9e0f52": 0,
+              "019a1c53-8f6d-7a0c-9b5b-6c3d7e0f1a53": 0,
+              "019a1c54-9a7e-7b1d-8c6c-7d4e8f1a2b54": 0,
+              "019a1c55-ab8f-7c2e-9d7d-8e5f9a2b3c55": 0,
+              "019a1c56-bc9a-7d3f-ae8e-9f6a0b3c4d56": 0,
+              "019a1c57-cdab-7e40-bf9f-0a7b1c4d5e57": 0,
+              "019a1c58-dbac-7f51-8a0a-1b8c2d5e6f58": 0,
+              "019a1d11-0000-7000-8000-000000000001": 0,
+              "019a1d11-0000-7000-8000-000000000002": 0,
+              "019a1d11-0000-7000-8000-000000000003": 0,
+              "019a1d11-0000-7000-8000-000000000004": 0,
+              "019a1d11-0000-7000-8000-000000000005": 0,
+              "019a1e11-0000-7000-8000-000000000001": 0,
+              "019a1e11-0000-7000-8000-000000000002": 0,
+              "019a1e11-0000-7000-8000-000000000003": 0,
+              "019a1e11-0000-7000-8000-000000000004": 0
+            },
+            "tmux_place": {
+              "019a1c34-9a7e-7b1d-8c6c-7d4e8f1a2b34": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "7700",
+                "session_name": "work",
+                "window_id": "@1",
+                "window_index": 1,
+                "window_name": "agents",
+                "pane_id": "%3",
+                "pane_index": 0,
+                "layout": "b262,80x24,0,0,3",
+                "zoomed": false
+              },
+              "019a1c36-bc9a-7d3f-ae8e-9f6a0b3c4d36": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "7700",
+                "session_name": "work",
+                "window_id": "@1",
+                "window_index": 1,
+                "window_name": "agents",
+                "pane_id": "%4",
+                "pane_index": 0,
+                "layout": "b262,80x24,0,0,4",
+                "zoomed": false
+              },
+              "019a1c51-6d4b-7e8a-bf39-4a1b5c8d9e51": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "5150",
+                "session_name": "work",
+                "window_id": "@1",
+                "window_index": 1,
+                "window_name": "release-notes",
+                "pane_id": "%0",
+                "pane_index": 0,
+                "layout": "b05b,80x24,0,0[80x12,0,0,0,80x11,0,13{40x11,0,13,1,39x11,41,13,2}]",
+                "zoomed": false
+              },
+              "019a1c52-7e5c-7f9b-8a4a-5b2c6d9e0f52": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "5150",
+                "session_name": "work",
+                "window_id": "@2",
+                "window_index": 2,
+                "window_name": "deploy-watch",
+                "pane_id": "%20",
+                "pane_index": 0,
+                "layout": "b262,80x24,0,0,20",
+                "zoomed": false
+              },
+              "019a1c53-8f6d-7a0c-9b5b-6c3d7e0f1a53": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "5150",
+                "session_name": "work",
+                "window_id": "@3",
+                "window_index": 3,
+                "window_name": "agents",
+                "pane_id": "%100",
+                "pane_index": 0,
+                "layout": "9f2a,203x64,0,0[203x15,0,0{33x15,0,0,100,33x15,34,0,101,33x15,68,0,102,33x15,102,0,103,33x15,136,0,104,33x15,170,0,105},203x15,0,16{33x15,0,16,106,33x15,34,16,107,33x15,68,16,108,33x15,102,16,109,33x15,136,16,110,33x15,170,16,111},203x15,0,32{33x15,0,32,112,33x15,34,32,113,33x15,68,32,114,33x15,102,32,115,33x15,136,32,116,33x15,170,32,117},203x16,0,48{50x16,0,48,118,50x16,51,48,119,50x16,102,48,120,50x16,153,48,121}]",
+                "zoomed": false
+              },
+              "019a1c54-9a7e-7b1d-8c6c-7d4e8f1a2b54": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "5150",
+                "session_name": "work",
+                "window_id": "@3",
+                "window_index": 3,
+                "window_name": "agents",
+                "pane_id": "%105",
+                "pane_index": 5,
+                "layout": "9f2a,203x64,0,0[203x15,0,0{33x15,0,0,100,33x15,34,0,101,33x15,68,0,102,33x15,102,0,103,33x15,136,0,104,33x15,170,0,105},203x15,0,16{33x15,0,16,106,33x15,34,16,107,33x15,68,16,108,33x15,102,16,109,33x15,136,16,110,33x15,170,16,111},203x15,0,32{33x15,0,32,112,33x15,34,32,113,33x15,68,32,114,33x15,102,32,115,33x15,136,32,116,33x15,170,32,117},203x16,0,48{50x16,0,48,118,50x16,51,48,119,50x16,102,48,120,50x16,153,48,121}]",
+                "zoomed": false
+              },
+              "019a1c55-ab8f-7c2e-9d7d-8e5f9a2b3c55": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "5150",
+                "session_name": "work",
+                "window_id": "@3",
+                "window_index": 3,
+                "window_name": "agents",
+                "pane_id": "%121",
+                "pane_index": 21,
+                "layout": "9f2a,203x64,0,0[203x15,0,0{33x15,0,0,100,33x15,34,0,101,33x15,68,0,102,33x15,102,0,103,33x15,136,0,104,33x15,170,0,105},203x15,0,16{33x15,0,16,106,33x15,34,16,107,33x15,68,16,108,33x15,102,16,109,33x15,136,16,110,33x15,170,16,111},203x15,0,32{33x15,0,32,112,33x15,34,32,113,33x15,68,32,114,33x15,102,32,115,33x15,136,32,116,33x15,170,32,117},203x16,0,48{50x16,0,48,118,50x16,51,48,119,50x16,102,48,120,50x16,153,48,121}]",
+                "zoomed": false
+              },
+              "019a1c56-bc9a-7d3f-ae8e-9f6a0b3c4d56": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "5150",
+                "session_name": "work",
+                "window_id": "@4",
+                "window_index": 4,
+                "window_name": "layout-review",
+                "pane_id": "%30",
+                "pane_index": 0,
+                "layout": "b262,80x24,0,0,30",
+                "zoomed": false
+              },
+              "019a1c57-cdab-7e40-bf9f-0a7b1c4d5e57": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "5150",
+                "session_name": "work",
+                "window_id": "@1",
+                "window_index": 1,
+                "window_name": "release-notes",
+                "pane_id": "%2",
+                "pane_index": 2,
+                "layout": "b05b,80x24,0,0[80x12,0,0,0,80x11,0,13{40x11,0,13,1,39x11,41,13,2}]",
+                "zoomed": false
+              },
+              "019a1c58-dbac-7f51-8a0a-1b8c2d5e6f58": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "5150",
+                "session_name": "work",
+                "window_id": "@1",
+                "window_index": 1,
+                "window_name": "release-notes",
+                "pane_id": "%1",
+                "pane_index": 1,
+                "layout": "b05b,80x24,0,0[80x12,0,0,0,80x11,0,13{40x11,0,13,1,39x11,41,13,2}]",
+                "zoomed": false
+              },
+              "019a1d11-0000-7000-8000-000000000001": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "4242",
+                "session_name": "main",
+                "window_id": "@1",
+                "window_index": 1,
+                "window_name": "agents",
+                "pane_id": "%0",
+                "pane_index": 0,
+                "layout": "b7c1,200x50,0,0[200x24,0,0{100x24,0,0,0,99x24,101,0,1},200x25,0,25{100x25,0,25,2,99x25,101,25,3}]",
+                "zoomed": false
+              },
+              "019a1d11-0000-7000-8000-000000000002": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "4242",
+                "session_name": "main",
+                "window_id": "@1",
+                "window_index": 1,
+                "window_name": "agents",
+                "pane_id": "%1",
+                "pane_index": 1,
+                "layout": "b7c1,200x50,0,0[200x24,0,0{100x24,0,0,0,99x24,101,0,1},200x25,0,25{100x25,0,25,2,99x25,101,25,3}]",
+                "zoomed": false
+              },
+              "019a1d11-0000-7000-8000-000000000003": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "4242",
+                "session_name": "main",
+                "window_id": "@1",
+                "window_index": 1,
+                "window_name": "agents",
+                "pane_id": "%2",
+                "pane_index": 2,
+                "layout": "b7c1,200x50,0,0[200x24,0,0{100x24,0,0,0,99x24,101,0,1},200x25,0,25{100x25,0,25,2,99x25,101,25,3}]",
+                "zoomed": false
+              },
+              "019a1d11-0000-7000-8000-000000000004": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "4242",
+                "session_name": "main",
+                "window_id": "@1",
+                "window_index": 1,
+                "window_name": "agents",
+                "pane_id": "%3",
+                "pane_index": 3,
+                "layout": "b7c1,200x50,0,0[200x24,0,0{100x24,0,0,0,99x24,101,0,1},200x25,0,25{100x25,0,25,2,99x25,101,25,3}]",
+                "zoomed": false
+              },
+              "019a1d11-0000-7000-8000-000000000005": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "4242",
+                "session_name": "main",
+                "window_id": "@1",
+                "window_index": 1,
+                "window_name": "agents",
+                "pane_id": "%7",
+                "pane_index": 4,
+                "layout": "c8d2,200x50,0,0[200x24,0,0{100x24,0,0,0,99x24,101,0,1},200x25,0,25{100x25,0,25,2,99x25,101,25[99x12,101,25,3,99x12,101,38,7]}]",
+                "zoomed": false
+              },
+              "019a1e11-0000-7000-8000-000000000001": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "4242",
+                "session_name": "main",
+                "window_id": "@0",
+                "window_index": 0,
+                "window_name": "shell",
+                "pane_id": "%0",
+                "pane_index": 0,
+                "layout": "b262,80x24,0,0,0",
+                "zoomed": false
+              },
+              "019a1e11-0000-7000-8000-000000000002": {
+                "socket": "/tmp/tmux-1000/default",
+                "server_pid": "4242",
+                "session_name": "main",
+                "window_id": "@1",
+                "window_index": 1,
+                "window_name": "agents",
+                "pane_id": "%1",
+                "pane_index": 0,
+                "layout": "b262,80x24,0,0,1",
+                "zoomed": false
+              },
+              "019a1e11-0000-7000-8000-000000000003": {
+                "socket": "/var/run/legion/tmux-daemon.sock",
+                "server_pid": "9001",
+                "session_name": "legion",
+                "window_id": "@0",
+                "window_index": 0,
+                "window_name": "daemon",
+                "pane_id": "%9",
+                "pane_index": 0,
+                "layout": "b262,80x24,0,0,9",
+                "zoomed": false
+              },
+              "019a1e11-0000-7000-8000-000000000004": {
+                "socket": "/var/run/legion/tmux-daemon.sock",
+                "server_pid": "9001",
+                "session_name": "legion",
+                "window_id": "@1",
+                "window_index": 1,
+                "window_name": "builds",
+                "pane_id": "%8",
+                "pane_index": 0,
+                "layout": "b262,80x24,0,0,8",
+                "zoomed": false
+              }
+            }
+          },
+          "revs": {
+            "items": {
+              "agents": {
+                "019a1c31-6d4b-7e8a-bf39-4a1b5c8d9e31": "046ef3dcba818341",
+                "019a1c32-7e5c-7f9b-8a4a-5b2c6d9e0f32": "8b549e3e572490e2",
+                "019a1c34-9a7e-7b1d-8c6c-7d4e8f1a2b34": "c965cb34d4e2db76",
+                "019a1c35-ab8f-7c2e-9d7d-8e5f9a2b3c35": "ef44fea3843552c2",
+                "019a1c36-bc9a-7d3f-ae8e-9f6a0b3c4d36": "abca98d81180517b",
+                "019a1c51-6d4b-7e8a-bf39-4a1b5c8d9e51": "ea9df647f9d79f11",
+                "019a1c52-7e5c-7f9b-8a4a-5b2c6d9e0f52": "a377eb24f0ad8525",
+                "019a1c53-8f6d-7a0c-9b5b-6c3d7e0f1a53": "efe82525dd09703a",
+                "019a1c54-9a7e-7b1d-8c6c-7d4e8f1a2b54": "dffe257943841de5",
+                "019a1c55-ab8f-7c2e-9d7d-8e5f9a2b3c55": "7338f0a3ef8e50bd",
+                "019a1c56-bc9a-7d3f-ae8e-9f6a0b3c4d56": "b4dcf75dec5abb01",
+                "019a1c57-cdab-7e40-bf9f-0a7b1c4d5e57": "a77e71aa162137c5",
+                "019a1c58-dbac-7f51-8a0a-1b8c2d5e6f58": "93a06f380994b91f",
+                "019a1d11-0000-7000-8000-000000000001": "7ec16aa6af71db4d",
+                "019a1d11-0000-7000-8000-000000000002": "b3deadef9a9c8827",
+                "019a1d11-0000-7000-8000-000000000003": "156cadfc15a08482",
+                "019a1d11-0000-7000-8000-000000000004": "8f75f92440087113",
+                "019a1d11-0000-7000-8000-000000000005": "c12280efa2f7a2ab",
+                "019a1e11-0000-7000-8000-000000000001": "58f913c409d35a00",
+                "019a1e11-0000-7000-8000-000000000002": "14c7a9275e3baeba",
+                "019a1e11-0000-7000-8000-000000000003": "f4f023e51ef46c82",
+                "019a1e11-0000-7000-8000-000000000004": "a7ad6e09f02971ac"
+              }
+            },
+            "maps": {
+              "last_activity": {},
+              "last_seen": {
+                "019a1c31-6d4b-7e8a-bf39-4a1b5c8d9e31": "2e495b041999f728",
+                "019a1c32-7e5c-7f9b-8a4a-5b2c6d9e0f32": "2e495b041999f728",
+                "019a1c34-9a7e-7b1d-8c6c-7d4e8f1a2b34": "2e495b041999f728",
+                "019a1c35-ab8f-7c2e-9d7d-8e5f9a2b3c35": "2e495b041999f728",
+                "019a1c36-bc9a-7d3f-ae8e-9f6a0b3c4d36": "2e495b041999f728",
+                "019a1c51-6d4b-7e8a-bf39-4a1b5c8d9e51": "2e495b041999f728",
+                "019a1c52-7e5c-7f9b-8a4a-5b2c6d9e0f52": "2e495b041999f728",
+                "019a1c53-8f6d-7a0c-9b5b-6c3d7e0f1a53": "2e495b041999f728",
+                "019a1c54-9a7e-7b1d-8c6c-7d4e8f1a2b54": "2e495b041999f728",
+                "019a1c55-ab8f-7c2e-9d7d-8e5f9a2b3c55": "2e495b041999f728",
+                "019a1c56-bc9a-7d3f-ae8e-9f6a0b3c4d56": "2e495b041999f728",
+                "019a1c57-cdab-7e40-bf9f-0a7b1c4d5e57": "2e495b041999f728",
+                "019a1c58-dbac-7f51-8a0a-1b8c2d5e6f58": "2e495b041999f728",
+                "019a1d11-0000-7000-8000-000000000001": "7a0d32d1970d8fd9",
+                "019a1d11-0000-7000-8000-000000000002": "efd92b8c6d858667",
+                "019a1d11-0000-7000-8000-000000000003": "efd92b8c6d858667",
+                "019a1d11-0000-7000-8000-000000000004": "efd92b8c6d858667",
+                "019a1d11-0000-7000-8000-000000000005": "2ec3b2da89e0f658",
+                "019a1e11-0000-7000-8000-000000000001": "2e495b041999f728",
+                "019a1e11-0000-7000-8000-000000000002": "2e495b041999f728",
+                "019a1e11-0000-7000-8000-000000000003": "2e495b041999f728",
+                "019a1e11-0000-7000-8000-000000000004": "2e495b041999f728"
+              },
+              "open_asks": {
+                "019a1c31-6d4b-7e8a-bf39-4a1b5c8d9e31": "af63ad4c86019caf",
+                "019a1c32-7e5c-7f9b-8a4a-5b2c6d9e0f32": "af63ad4c86019caf",
+                "019a1c34-9a7e-7b1d-8c6c-7d4e8f1a2b34": "af63ad4c86019caf",
+                "019a1c35-ab8f-7c2e-9d7d-8e5f9a2b3c35": "af63ad4c86019caf",
+                "019a1c36-bc9a-7d3f-ae8e-9f6a0b3c4d36": "af63ad4c86019caf",
+                "019a1c51-6d4b-7e8a-bf39-4a1b5c8d9e51": "af63ad4c86019caf",
+                "019a1c52-7e5c-7f9b-8a4a-5b2c6d9e0f52": "af63ad4c86019caf",
+                "019a1c53-8f6d-7a0c-9b5b-6c3d7e0f1a53": "af63ad4c86019caf",
+                "019a1c54-9a7e-7b1d-8c6c-7d4e8f1a2b54": "af63ad4c86019caf",
+                "019a1c55-ab8f-7c2e-9d7d-8e5f9a2b3c55": "af63ad4c86019caf",
+                "019a1c56-bc9a-7d3f-ae8e-9f6a0b3c4d56": "af63ad4c86019caf",
+                "019a1c57-cdab-7e40-bf9f-0a7b1c4d5e57": "af63ad4c86019caf",
+                "019a1c58-dbac-7f51-8a0a-1b8c2d5e6f58": "af63ad4c86019caf",
+                "019a1d11-0000-7000-8000-000000000001": "af63ad4c86019caf",
+                "019a1d11-0000-7000-8000-000000000002": "af63ad4c86019caf",
+                "019a1d11-0000-7000-8000-000000000003": "af63ad4c86019caf",
+                "019a1d11-0000-7000-8000-000000000004": "af63ad4c86019caf",
+                "019a1d11-0000-7000-8000-000000000005": "af63ad4c86019caf",
+                "019a1e11-0000-7000-8000-000000000001": "af63ad4c86019caf",
+                "019a1e11-0000-7000-8000-000000000002": "af63ad4c86019caf",
+                "019a1e11-0000-7000-8000-000000000003": "af63ad4c86019caf",
+                "019a1e11-0000-7000-8000-000000000004": "af63ad4c86019caf"
+              },
+              "tmux_place": {
+                "019a1c34-9a7e-7b1d-8c6c-7d4e8f1a2b34": "aac2ea10e5e92005",
+                "019a1c36-bc9a-7d3f-ae8e-9f6a0b3c4d36": "705e96cd44fbcafb",
+                "019a1c51-6d4b-7e8a-bf39-4a1b5c8d9e51": "c937756a8a3fb9fb",
+                "019a1c52-7e5c-7f9b-8a4a-5b2c6d9e0f52": "6ab7cb9eb17ccd0d",
+                "019a1c53-8f6d-7a0c-9b5b-6c3d7e0f1a53": "04de57712856eb36",
+                "019a1c54-9a7e-7b1d-8c6c-7d4e8f1a2b54": "55eff81972fc50ae",
+                "019a1c55-ab8f-7c2e-9d7d-8e5f9a2b3c55": "2b70d7f7a5b8ed9a",
+                "019a1c56-bc9a-7d3f-ae8e-9f6a0b3c4d56": "bce5a5622ae3f525",
+                "019a1c57-cdab-7e40-bf9f-0a7b1c4d5e57": "5ae2d9fad1c3cfa7",
+                "019a1c58-dbac-7f51-8a0a-1b8c2d5e6f58": "f8245a13ee24b0c3",
+                "019a1d11-0000-7000-8000-000000000001": "f3511572fc0dad2f",
+                "019a1d11-0000-7000-8000-000000000002": "df36198d550d597f",
+                "019a1d11-0000-7000-8000-000000000003": "2f8190823c30f8ab",
+                "019a1d11-0000-7000-8000-000000000004": "df802da4f41f9683",
+                "019a1d11-0000-7000-8000-000000000005": "3b487aabad2c0f61",
+                "019a1e11-0000-7000-8000-000000000001": "a7be8c4bef5aebf3",
+                "019a1e11-0000-7000-8000-000000000002": "96b008e6240b6c0b",
+                "019a1e11-0000-7000-8000-000000000003": "edefe63e55a58d72",
+                "019a1e11-0000-7000-8000-000000000004": "c70382b76abe395f"
+              }
+            },
+            "counts": {},
+            "fields": {
+              "complete": "5b5c98ef514dbfa5",
+              "listener": "4539379743e73c34",
+              "total": "08030607b4c32245"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "agents",
+        "all": true,
+        "seen": true
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "snapshot",
+          "seq": "1",
+          "changed_at": null,
+          "body": {
+            "pending": [],
+            "total": 0,
+            "broker": "answered"
+          },
+          "revs": {
+            "items": {
+              "pending": {}
+            },
+            "maps": {},
+            "counts": {},
+            "fields": {
+              "broker": "4539379743e73c34",
+              "total": "af63ad4c86019caf"
+            }
+          }
+        }
+      ],
+      "view": {
+        "kind": "credential_requests"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "0",
+          "replay_complete": false
+        }
+      ],
+      "view": {
+        "kind": "events"
+      }
+    },
+    {
+      "frames": [
+        {
+          "type": "events_start",
+          "since": "0",
+          "replay_complete": true
+        }
+      ],
+      "resume": {
+        "since": "0"
+      },
+      "view": {
+        "kind": "events"
+      }
+    }
+  ]
+}

@@ -1,11 +1,14 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { type ServedListViews, serveListViews } from "../../__tests__/live-socket-harness";
 import { api } from "../../api/client";
-import type { CredentialPendingResponse } from "../../api/types";
+import { liveSocketFor } from "../../api/live-socket";
+import type { CredentialPendingRow } from "../../api/types";
+import { credentialPendingQuery } from "../credentials/pending";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -18,18 +21,51 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-function renderPage() {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
+/** Each client a row made, whose live socket goes after the row, and Dispatch's list views the
+ *  row served it (`serveCredentials`). */
+const clients: QueryClient[] = [];
+let served: ServedListViews | undefined;
+
+afterEach(() => {
+  for (const client of clients.splice(0)) liveSocketFor(client).close();
+  served?.restore();
+  served = undefined;
+});
+
+/** Dispatch's list views on the page's live socket, its credential requests' view holding
+ *  `pending`: `null` is a Dispatch with no secrets broker, which reads the broker's sections out
+ *  of the page. */
+function serveCredentials(pending: readonly CredentialPendingRow[] | null): ServedListViews {
+  served = serveListViews();
+  served.credentials.serve(pending);
+  return served;
+}
+
+function newClient(): QueryClient {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(client);
+  return client;
+}
+
+/** Resolves once the credential requests' read holds `null`: the view's answer of a Dispatch with
+ *  no secrets broker has landed. */
+async function untilNoBroker(client: QueryClient): Promise<void> {
+  await waitFor(() => expect(client.getQueryData(credentialPendingQuery().queryKey)).toBeNull());
+}
+
+function renderPage(): QueryClient {
+  const queryClient = newClient();
+  render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
         <SettingsPage />
       </QueryClientProvider>
     </MemoryRouter>
   );
+  return queryClient;
 }
 
-/** Every query `SettingsPage` and its child sections issue besides the credential pending and
+/** Every query `SettingsPage` and its child sections issue besides the credential requests and
  *  grants reads each test sets, resolved with empty fixtures so the page settles past its own
  *  loading states. */
 function stubUnrelatedQueries() {
@@ -55,16 +91,15 @@ function stubUnrelatedQueries() {
 
 test("hides the Live grants section on a Dispatch with no secrets broker", async () => {
   const unrelated = stubUnrelatedQueries();
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  serveCredentials(null);
 
   try {
-    renderPage();
+    const client = renderPage();
 
-    await waitFor(() => expect(getCredentialPending).toHaveBeenCalledTimes(1));
+    await untilNoBroker(client);
     await waitFor(() => expect(screen.queryByText("Live grants")).not.toBeInTheDocument());
   } finally {
     cleanup();
-    getCredentialPending.mockRestore();
     for (const spy of Object.values(unrelated)) {
       spy.mockRestore();
     }
@@ -124,10 +159,10 @@ function installPageLayout(): { placements: number[]; restore: () => void } {
 // page reads it as such (`thePageLeftItThere`).
 test("an address naming a section opens Settings at that section", async () => {
   const unrelated = stubUnrelatedQueries();
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  serveCredentials(null);
   const layout = installPageLayout();
   try {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = newClient();
     render(
       <MemoryRouter initialEntries={[ADD_SOURCE_PATH]}>
         <QueryClientProvider client={queryClient}>
@@ -143,7 +178,6 @@ test("an address naming a section opens Settings at that section", async () => {
   } finally {
     cleanup();
     layout.restore();
-    getCredentialPending.mockRestore();
     for (const spy of Object.values(unrelated)) {
       spy.mockRestore();
     }
@@ -155,15 +189,13 @@ test("an address naming a section opens Settings at that section", async () => {
 // the page scrolls to it again once that read has settled (dispatch://INFRA-5200).
 test("Settings scrolls to the section again once the broker's read has drawn the sections above it", async () => {
   const unrelated = stubUnrelatedQueries();
-  // A Dispatch with a secrets broker, whose list answers only once the test says so.
-  const pending = Promise.withResolvers<CredentialPendingResponse>();
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
-    () => pending.promise
-  );
+  // A Dispatch with a secrets broker, whose view answers only once the test says so.
+  const views = serveCredentials([]);
+  views.credentials.hold();
   const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({ grants: [] });
   const layout = installPageLayout();
   try {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = newClient();
     render(
       <MemoryRouter initialEntries={[ADD_SOURCE_PATH]}>
         <QueryClientProvider client={queryClient}>
@@ -174,7 +206,7 @@ test("Settings scrolls to the section again once the broker's read has drawn the
     await waitFor(() => expect(layout.placements).toEqual([SECTION_TOP]));
     expect(screen.queryByRole("heading", { name: "Live grants" })).not.toBeInTheDocument();
 
-    pending.resolve({ pending: [] });
+    await views.credentials.release();
     expect(await screen.findByRole("heading", { name: "Live grants" })).toBeDefined();
     await waitFor(() => expect(layout.placements).toEqual([SECTION_TOP, SECTION_TOP_UNDER_GRANTS]));
     expect(thePageLeftItThere(null)).toBe(true);
@@ -182,7 +214,6 @@ test("Settings scrolls to the section again once the broker's read has drawn the
     cleanup();
     layout.restore();
     getCredentialGrants.mockRestore();
-    getCredentialPending.mockRestore();
     for (const spy of Object.values(unrelated)) {
       spy.mockRestore();
     }
@@ -206,15 +237,13 @@ test.each([
   "a reader's own scroll (%s) before the broker's read settles keeps Settings from scrolling them back",
   async (_way, readerScrolls) => {
     const unrelated = stubUnrelatedQueries();
-    const pending = Promise.withResolvers<CredentialPendingResponse>();
-    const getCredentialPending = spyOn(api, "getCredentialPending").mockImplementation(
-      () => pending.promise
-    );
+    const views = serveCredentials([]);
+    views.credentials.hold();
     const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({ grants: [] });
     // Its restore puts back the page's own `scrollY`, which the second way overwrites.
     const layout = installPageLayout();
     try {
-      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const queryClient = newClient();
       render(
         <MemoryRouter initialEntries={[ADD_SOURCE_PATH]}>
           <QueryClientProvider client={queryClient}>
@@ -225,7 +254,7 @@ test.each([
       await waitFor(() => expect(layout.placements).toEqual([SECTION_TOP]));
       readerScrolls();
 
-      pending.resolve({ pending: [] });
+      await views.credentials.release();
       expect(await screen.findByRole("heading", { name: "Live grants" })).toBeDefined();
       // The settled read's render has run its effects by the time its heading is drawn.
       await new Promise((resolve) => setTimeout(resolve, 50));
@@ -234,7 +263,6 @@ test.each([
       cleanup();
       layout.restore();
       getCredentialGrants.mockRestore();
-      getCredentialPending.mockRestore();
       for (const spy of Object.values(unrelated)) {
         spy.mockRestore();
       }
@@ -246,10 +274,10 @@ test.each([
 // stays usable, rather than the decode throwing from the page's effect (dispatch://INFRA-5200).
 test("an address whose # part cannot be decoded opens Settings at its top", async () => {
   const unrelated = stubUnrelatedQueries();
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  serveCredentials(null);
   const layout = installPageLayout();
   try {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const queryClient = newClient();
     render(
       <MemoryRouter initialEntries={["/settings#%E0%A4%A"]}>
         <QueryClientProvider client={queryClient}>
@@ -257,14 +285,13 @@ test("an address whose # part cannot be decoded opens Settings at its top", asyn
         </QueryClientProvider>
       </MemoryRouter>
     );
-    await waitFor(() => expect(getCredentialPending).toHaveBeenCalledTimes(1));
+    await untilNoBroker(queryClient);
     expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeDefined();
     expect(screen.getByRole("heading", { name: "Architecture sources" })).toBeDefined();
     expect(layout.placements).toEqual([]);
   } finally {
     cleanup();
     layout.restore();
-    getCredentialPending.mockRestore();
     for (const spy of Object.values(unrelated)) {
       spy.mockRestore();
     }
@@ -274,9 +301,7 @@ test("an address whose # part cannot be decoded opens Settings at its top", asyn
 test("lists live grants once credential requests are configured, and Revoke is one plain POST", async () => {
   const user = userEvent.setup();
   const unrelated = stubUnrelatedQueries();
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
-    pending: [],
-  });
+  serveCredentials([]);
   const getCredentialGrants = spyOn(api, "getCredentialGrants").mockResolvedValue({
     grants: [
       {
@@ -309,7 +334,6 @@ test("lists live grants once credential requests are configured, and Revoke is o
     expect(revokeCredentialGrant).toHaveBeenCalledWith("grant-1", keyedAttempt);
   } finally {
     cleanup();
-    getCredentialPending.mockRestore();
     getCredentialGrants.mockRestore();
     revokeCredentialGrant.mockRestore();
     for (const spy of Object.values(unrelated)) {
@@ -322,9 +346,7 @@ test("lists live grants once credential requests are configured, and Revoke is o
 // policy without asking, or on the approval of a login it names, which can be another person's.
 test("names how each grant was granted: automatically, or approved by whom", async () => {
   const unrelated = stubUnrelatedQueries();
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
-    pending: [],
-  });
+  serveCredentials([]);
   const enrollment = {
     kind: "session",
     operator: "sami@example.com",
@@ -367,7 +389,6 @@ test("names how each grant was granted: automatically, or approved by whom", asy
     expect(screen.getAllByRole("button", { name: "Revoke" })).toHaveLength(2);
   } finally {
     cleanup();
-    getCredentialPending.mockRestore();
     getCredentialGrants.mockRestore();
     for (const spy of Object.values(unrelated)) {
       spy.mockRestore();
@@ -379,9 +400,7 @@ test("names how each grant was granted: automatically, or approved by whom", asy
 // grant on an enrollment with no slot names none.
 test("two grants on one pod read apart by their slots", async () => {
   const unrelated = stubUnrelatedQueries();
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
-    pending: [],
-  });
+  serveCredentials([]);
   const grant = (grantId: string, slot: string | null) => ({
     approver: "sami@example.com",
     created_at: "2026-09-30T00:00:00Z",
@@ -410,7 +429,6 @@ test("two grants on one pod read apart by their slots", async () => {
     expect(unslotted).toHaveLength(1);
   } finally {
     cleanup();
-    getCredentialPending.mockRestore();
     getCredentialGrants.mockRestore();
     for (const spy of Object.values(unrelated)) {
       spy.mockRestore();
@@ -422,9 +440,7 @@ test("two grants on one pod read apart by their slots", async () => {
 // row says so rather than a time read from null (1970), and a grant with an expiry still shows it.
 test("a grant with no expiry says it ends when its session ends", async () => {
   const unrelated = stubUnrelatedQueries();
-  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
-    pending: [],
-  });
+  serveCredentials([]);
   const grant = (grantId: string, expiresAt: string | null) => ({
     approver: null,
     created_at: "2026-09-30T00:00:00Z",
@@ -449,7 +465,6 @@ test("a grant with no expiry says it ends when its session ends", async () => {
     expect(document.querySelectorAll("time")).toHaveLength(3);
   } finally {
     cleanup();
-    getCredentialPending.mockRestore();
     getCredentialGrants.mockRestore();
     for (const spy of Object.values(unrelated)) {
       spy.mockRestore();

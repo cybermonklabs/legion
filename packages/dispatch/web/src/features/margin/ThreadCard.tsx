@@ -38,7 +38,7 @@ import { DECIDED_REPLY_WORDS } from "../conversation/composer-words";
 import { useHeldSend, useHeldSends, useHeldSendsUnder } from "../conversation/held-sends";
 import { KeptReplyOffer, KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { KeptReply } from "../conversation/KeptReply";
-import { MentionComposer } from "../conversation/MentionComposer";
+import { type ComposerFrame, MentionComposer } from "../conversation/MentionComposer";
 import { passageItem, ReplyQuote } from "../conversation/ReplyQuote";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import { useUnsentDrafts } from "../conversation/unsent-drafts";
@@ -128,7 +128,9 @@ export interface ThreadCardProps {
   /** The reply a deep link named, which only the Conversation passes: that reply's row carries
    *  `aria-current`, as the card itself does when the link names its root. */
   currentReplyId?: string;
-  composerClassName?: string;
+  /** The box of the card's reply composer, where a phone's thread view fixes it at the foot of
+   *  the screen (`ComposerFrame`); none in the page's flow. */
+  composerFrame?: ComposerFrame;
   /** Another composer answers this thread - the Conversation's docked composer, or a phone
    *  thread's own - so the card's reply composer stays mounted, hidden, keeping an unsent draft
    *  for when that reply ends. */
@@ -404,7 +406,7 @@ export function ThreadCard({
   artifactSlug,
   className,
   currentReplyId,
-  composerClassName,
+  composerFrame,
   hideReplyComposer = false,
   expanded,
   hovered,
@@ -535,7 +537,7 @@ export function ThreadCard({
           box="margin-thread-reply"
           closed={isClosed}
           finishing={terminalSuggestion}
-          frame={composerClassName}
+          frame={composerFrame}
           inline
           kind="comment"
           mutationKey={replyMutationKey}

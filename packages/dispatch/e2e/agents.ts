@@ -1,6 +1,5 @@
 import { DELIVERY_CAPABILITIES, type LegionRole, roleToken } from "@legion/contracts";
 import {
-  type BrowserContext,
   expect,
   type Locator,
   type Page,
@@ -93,6 +92,25 @@ export function listedSession(sessionID: string, title: string): FakeSession {
     roles: [title.toLowerCase()],
     session_id: sessionID,
     title,
+  };
+}
+
+/** A session on the machine `box-1`, in `/srv/<id>`, that takes asides and btws and holds no
+ *  role; `fields` replaces any of those. With no `last_seen` the fake Envoy stamps each read's own
+ *  time on it (`asSeen`, `fake-envoy.ts`), so it never ages. */
+export function boxSession(
+  sessionID: string,
+  title: string,
+  fields: Partial<FakeSession> = {}
+): FakeSession {
+  return {
+    capabilities: ["aside", "btw"],
+    dir: `/srv/${sessionID}`,
+    machine_id: "box-1",
+    roles: [],
+    session_id: sessionID,
+    title,
+    ...fields,
   };
 }
 
@@ -225,19 +243,6 @@ export async function setListsState(
       ? {}
       : { retry_after_seconds: options.retryAfterSeconds }),
   });
-}
-
-/** Makes every page `context` opens from now on poll the agent list every `pollMs` in place of the
- *  shell's 15 s (`AGENT_REGISTRY_POLL_MS`, read through `agentRegistryPollMs` in
- *  `web/src/features/refs/agent-registry.ts`), so a row that waits for a change of the list to
- *  reach an open page waits one short poll. Set before the page loads, as the poller reads it.
- *  `Reflect.set` rather than the property itself: the `Window` field is declared in that web
- *  module, which the docs site's program, which reads this file for its screenshots, does not
- *  load. */
-export async function pollAgentListEvery(context: BrowserContext, pollMs: number): Promise<void> {
-  await context.addInitScript((ms) => {
-    Reflect.set(window, "__dispatchAgentRegistryPollMs", ms);
-  }, pollMs);
 }
 
 /** The role token Dispatch's collaborators view names `role` of `issue` by: the token the Legion
@@ -565,7 +570,7 @@ export const QUEUED = (name: string) =>
 /** Refuses every broadcast POST as Dispatch does one no selected session can receive (400
  *  `BROADCAST_EMPTY`), until `allow()`. A broadcast tries a failed fetch, a 5xx or a 429 again
  *  under its key until Dispatch answers, so a refusal is a 4xx of Dispatch's own. The selected
- *  sessions stay live, so the page's 15 s agent poll cannot empty the list mid-row. */
+ *  sessions stay live, so no frame of the page's agents view takes one out of the list mid-row. */
 export async function refuseBroadcasts(page: Page): Promise<{ allow: () => void }> {
   let refusing = true;
   await page.route("**/api/v1/broadcasts", (route) =>

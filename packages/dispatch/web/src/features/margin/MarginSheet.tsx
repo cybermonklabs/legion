@@ -81,7 +81,6 @@ export interface MarginSheetModel {
      *  not in, or it has not yet shown again what it holds there, a compose that comes back with
      *  the arrival included. The margin's card list (`CommentsTab`) is `aria-busy` until then. */
     arriving: boolean;
-    asksPending: boolean;
     commentsError: boolean;
     commentsPending: boolean;
     /** The decisions beside the spec's blocks, in the spec's order; none beside any other
@@ -207,7 +206,6 @@ export function MarginSheet({
       actionFailure,
       answeredAsksPending,
       arriving,
-      asksPending,
       commentsError,
       commentsPending,
       decisions,
@@ -516,7 +514,6 @@ export function MarginSheet({
               answeredAsksPending={answeredAsksPending}
               arriving={arriving}
               artifactSlug={visibleArtifact.slug}
-              asksPending={asksPending}
               commentsError={commentsError}
               commentsPending={commentsPending}
               decisions={decisions}
@@ -580,7 +577,9 @@ export function MarginSheet({
                 actionFailure={actionFailure?.id === phoneThread.key ? actionFailure : undefined}
                 artifactSlug={visibleArtifact.slug}
                 className="min-h-full pb-32"
-                composerClassName={`fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`}
+                composerFrame={{
+                  atFoot: `fixed inset-x-0 bottom-0 z-10 border-t px-4 pt-4 pb-2 ${FOOT_COMPOSER_FRAME_BOUND} ${card} ${borderDefault}`,
+                }}
                 expanded
                 hovered={selection.hoveredMarkId === phoneThread.anchor?.mark_id}
                 editingCommentId={selection.editingCommentId}

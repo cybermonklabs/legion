@@ -14,6 +14,7 @@ import { MemoryRouter } from "react-router-dom";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
@@ -157,7 +158,7 @@ function Harness({
 }
 
 function renderThread(commands?: AgentStreamCommand[]): HTMLTextAreaElement {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([planner]);
+  const listAgents = answerRegistry([planner]).listAgents;
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([{ login: "alice@example.com" }]);
   const search = spyOn(api, "search").mockImplementation(async (query: string) =>
     searchResponse(

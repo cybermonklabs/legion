@@ -8,7 +8,7 @@
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
 import { isPages } from "../../api/corrected-post";
-import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
+import { projectDefaultAssigneesQuery } from "../../api/queries";
 import type {
   InboxRow,
   Issue,
@@ -17,6 +17,7 @@ import type {
   IssueSummaryPage,
 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
+import { inboxQuery } from "../inbox/inbox-query";
 import type { IssueField, IssueFieldPick } from "./issue-field-writes";
 
 /** Every field of an issue a pick changes. */
@@ -28,8 +29,9 @@ export const everyField: readonly IssueField[] = ["assignee", "due_date", "prior
  *  page of a list read in pages (`listRows`). */
 const issueLists: readonly unknown[] = ["project", "advances"];
 
-/** The key of the Inbox's read, every row of which a pick of its issue shows on. */
-export const inboxKey = inboxQuery().queryKey;
+/** The key of the Inbox's read, every row of which a pick of its issue shows on until a frame of
+ *  the Inbox's view carries the row. */
+const inboxKey = inboxQuery().queryKey;
 
 /** The fields of an issue a pick changes, as its detail and its row of each list of issues carry
  *  them, with the priority and the repository the issue resolves to, which a pick of its own moves

@@ -71,6 +71,17 @@ func lastProjectUpdate(t *testing.T, database *store.Store, project string) map[
 	return members
 }
 
+func requireProjectChanged(t *testing.T, payload map[string]json.RawMessage, field string) {
+	t.Helper()
+	var changed []string
+	if err := json.Unmarshal(payload["changed"], &changed); err != nil {
+		t.Fatalf("decode the project event's changed fields: %v", err)
+	}
+	if len(changed) != 1 || changed[0] != field {
+		t.Errorf("project.updated changed = %v, want [%s]", changed, field)
+	}
+}
+
 // A project's default repository is set, read back off the project list, written again with the
 // same value, and cleared. The value is stored in the canonical form an issue's own repository
 // takes. A change appends one project.updated that carries the project row, and a write of the
@@ -95,6 +106,7 @@ func TestAProjectsDefaultRepositoryIsSetAndCleared(t *testing.T) {
 		t.Fatalf("the set appended %d project events, want one", updates)
 	}
 	event := lastProjectUpdate(t, database, "CORE")
+	requireProjectChanged(t, event, "default_repo")
 	if string(event["key"]) != `"CORE"` || string(event["default_repo"]) != `"acme/widgets"` {
 		t.Fatalf("the project event carries %v, want CORE's row holding acme/widgets", event)
 	}
@@ -122,6 +134,7 @@ func TestAProjectsDefaultRepositoryIsSetAndCleared(t *testing.T) {
 	if cleared, present := lastProjectUpdate(t, database, "CORE")["default_repo"]; present {
 		t.Fatalf("the clear's project event carries default_repo %s, want no member", cleared)
 	}
+	requireProjectChanged(t, lastProjectUpdate(t, database, "CORE"), "default_repo")
 	setDefaultRepository(t, handler, "CORE", nil)
 	if updates := projectUpdates(t, database, "CORE"); updates != 2 {
 		t.Fatalf("a second clear left %d project events, want the two already there", updates)

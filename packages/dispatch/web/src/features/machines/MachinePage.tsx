@@ -2,8 +2,9 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 import { Link, useLocation } from "react-router-dom";
 
-import { inboxQuery, userAgentStateQuery, whoAmIQuery } from "../../api/queries";
+import { userAgentStateQuery } from "../../api/queries";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { AgentListRefilling, AgentListRefreshLine } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useCappedAddressParam } from "../../lib/page-address";
 import {
@@ -21,9 +22,8 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { agentsAddress } from "../agents/agent-search";
-import { tallyBySession } from "../agents/ask-tally";
-import { useAgents } from "../conversation/useAgents";
-import { waitingOnYou } from "../inbox/BlockedOnYou";
+import { useSessionAskCounts } from "../inbox/useInboxCount";
+import { useAgentRows } from "../refs/agent-registry";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { parseMachinePath } from "../refs/routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -49,9 +49,16 @@ import { type PaneCounts, WindowDrawing } from "./WindowDrawing";
  */
 
 /** What the page says about what it does not know. Each sentence is one line of the page, named
- *  by the `data-testid` it is drawn under, so a browser check reads it where it is said. */
+ *  by the `data-testid` it is drawn under, so a browser check reads it where it is said. A list
+ *  that does not hold every session (`complete` false: its view withheld one, or cut the list at
+ *  its bound) says nothing of a session it does not hold, so the two sentences about the
+ *  machine's sessions then speak of the sessions the reader can see alone. */
 const NO_SESSION_REPORTS_IT = "No live session reports this machine, so there is nothing to draw.";
+const NO_SEEN_SESSION_REPORTS_IT =
+  "No live session you can see reports this machine, so there is nothing to draw.";
 const NONE_IN_TMUX = "No session on this machine is in tmux, so there is no layout to draw.";
+const NONE_SEEN_IN_TMUX =
+  "No session you can see on this machine is in tmux, so there is no layout to draw.";
 const WINDOWS_WITH_AGENTS =
   "This server shows only the windows that hold an agent: a window with no agent reports nothing.";
 const DRAWING_STALE = "This drawing is stale: its oldest report is over three minutes old.";
@@ -83,22 +90,23 @@ export function MachinePage(): ReactNode {
 
 function MachineView({ host }: { host: string }): ReactNode {
   useDocumentTitle(`${host} · Machines · Dispatch`);
-  const { agents, error, isError, isPending } = useAgents(true, true);
+  const { agents, complete, error, isError, isPending, refilling } = useAgentRows();
   // The picked window rides the address (`?window=<socket>:<pid>:<window id>`), so the picker
   // is a link, the back button means something across a window change, and one window is
   // deep-linkable. The server is in the value because tmux numbers windows per server, so a
   // bare `@1` would name a window on every server of the machine at once (`windowChoice`).
   const [picked] = useCappedAddressParam("window");
-  // What the viewer is owed, read once for the page from the two queries the shell already
-  // makes - never once per pane - so a pane that needs them reads `needs-you`, the first of
-  // the four states, and the page adds no request of its own.
-  const inbox = useQuery(inboxQuery());
-  // Until `/auth/whoami` answers, no question is counted as the reader's.
-  const viewer = useQuery(whoAmIQuery()).data?.login;
+  // What the viewer is owed, read once for the page - never once per pane - so a pane that needs
+  // them reads `needs-you`, the first of the four states: each session's asks waiting on the
+  // reader, from the by-session count read (`useSessionAskCounts`), and its unread replies, from
+  // the agent state the shell already reads.
+  const sessionCounts = useSessionAskCounts().data;
   const agentState = useQuery(userAgentStateQuery()).data;
   const counts = useMemo<PaneCounts>(
     () => ({
-      asksForYou: tallyBySession(waitingOnYou(inbox.data ?? [], viewer)),
+      asksForYou: new Map(
+        (sessionCounts ?? []).map((entry) => [entry.session_id, entry.waiting_on_you])
+      ),
       unreadReplies: new Map(
         Object.entries(agentState ?? {}).map(([sessionId, state]) => [
           sessionId,
@@ -106,7 +114,7 @@ function MachineView({ host }: { host: string }): ReactNode {
         ])
       ),
     }),
-    [agentState, inbox.data, viewer]
+    [agentState, sessionCounts]
   );
   // The grouping is the registry's alone, so it is rebuilt only when the rows change; the
   // drawing's age is this render's clock, so it goes on ageing while the page sits open.
@@ -115,8 +123,14 @@ function MachineView({ host }: { host: string }): ReactNode {
   const age = machineDrawingAge(model, now);
 
   if (isPending) return <LoadingSkeleton label="Loading machine" />;
+  // A refresh that fails keeps the rows it has; with no rows there is nothing to keep, and the
+  // page says only why it has no list. A list that is refilling is no failure to report.
   if (isError && agents.length === 0) {
-    return <p className={dangerText}>Could not load agents: {error}</p>;
+    return refilling ? (
+      <AgentListRefilling className={`text-sm ${textSecondaryOnCanvas}`} />
+    ) : (
+      <p className={dangerText}>Could not load agents: {error}</p>
+    );
   }
 
   const oldest =
@@ -148,6 +162,7 @@ function MachineView({ host }: { host: string }): ReactNode {
           )}
         </p>
       </header>
+      <AgentListRefreshLine error={error} isError={isError} refilling={refilling} />
       {model.sharedName ? (
         <p className={`mb-3 text-sm ${textSecondaryOnCanvas}`} data-testid="machine-shared-name">
           {SHARED_NAME}
@@ -163,13 +178,16 @@ function MachineView({ host }: { host: string }): ReactNode {
           {DRAWING_STALE}
         </p>
       ) : null}
-      {model.summary.sessions === 0 ? (
+      {/* Only a list whose latest answer succeeded says what the machine lacks. One that failed or
+          is refilling keeps the rows it had, which say nothing about now: the page draws the
+          servers those rows hold, and says no absence from them. */}
+      {isError && model.noneInTmux ? null : model.summary.sessions === 0 ? (
         <p className={`text-sm ${textSecondaryOnCanvas}`} data-testid="machine-unknown">
-          {NO_SESSION_REPORTS_IT}
+          {complete ? NO_SESSION_REPORTS_IT : NO_SEEN_SESSION_REPORTS_IT}
         </p>
       ) : model.noneInTmux ? (
         <p className={`text-sm ${textSecondaryOnCanvas}`} data-testid="machine-none-in-tmux">
-          {NONE_IN_TMUX}
+          {complete ? NONE_IN_TMUX : NONE_SEEN_IN_TMUX}
         </p>
       ) : (
         <div className="space-y-5">

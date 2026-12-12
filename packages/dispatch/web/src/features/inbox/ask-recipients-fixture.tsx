@@ -4,8 +4,10 @@ import { render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { serveRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
+import { AgentRegistryViews } from "../refs/agent-registry";
 import { AskRecipients, type AskRecipientsProps } from "./AskRecipients";
 
 // The recipients `AskRecipients.test.tsx` and `AskRecipients.stopped-writes.test.tsx` both
@@ -51,12 +53,8 @@ export async function renderRecipients({
   /** An Error rejects the subscribers fetch, as an unreachable Envoy listener does. */
   subscribers?: Subscriber[] | Error;
 } = {}) {
-  const listAgents = spyOn(api, "listAgents");
-  if (agents instanceof Error) {
-    listAgents.mockRejectedValue(agents);
-  } else {
-    listAgents.mockResolvedValue(agents);
-  }
+  // Each recipient's name reads its scoped roster view, including listener failures.
+  const views = serveRegistry(agents);
   const getIssueSubscribers = spyOn(api, "getIssueSubscribers");
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers");
   if (subscribers instanceof Error) {
@@ -84,7 +82,10 @@ export async function renderRecipients({
     );
     return (
       <MemoryRouter>
-        <QueryClientProvider client={queryClient}>{card}</QueryClientProvider>
+        <QueryClientProvider client={queryClient}>
+          <AgentRegistryViews />
+          {card}
+        </QueryClientProvider>
       </MemoryRouter>
     );
   };
@@ -105,7 +106,7 @@ export async function renderRecipients({
       view.rerender(recipients({ ...props, ...next })),
     unmount: () => {
       view.unmount();
-      listAgents.mockRestore();
+      views.restore();
       getIssueSubscribers.mockRestore();
       getArtifactSubscribers.mockRestore();
     },

@@ -6,8 +6,8 @@ import {
   detailRead,
   expectReadWhileHeld,
   holdIssuePatches,
-  inboxRead,
   lastEventSeq,
+  logInboxReads,
   logReads,
   openInboxDrawer,
   pagePicker,
@@ -137,6 +137,7 @@ test("picker keeps the newest pick: a pick in the Inbox drawer's row after two i
 test("picker keeps a pick on screen: the assignee on the issue page and on its Inbox row, over reads that answer while its save is out", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   const { askId, key } = await issueWithQuestion("bob");
   const renamed = "Picked under a held save, renamed while it is out";
   const inDrawer = '[role="dialog"][aria-label="Inbox"]';
@@ -155,7 +156,7 @@ test("picker keeps a pick on screen: the assignee on the issue page and on its I
     const cardInDrawer = await watchText(page, `${inDrawer} [data-testid="ask-${askId}"]`);
     const held = await holdIssuePatches(page, key);
     const detailReads = logReads(page, detailRead(key));
-    const inboxReads = logReads(page, inboxRead);
+    const inboxReads = logInboxReads(page);
     const picker = pagePicker(page, `Assignee of ${key}`);
     await page.goto(`/issues/${key}`);
     await expect(picker).toHaveAccessibleName(`Assignee of ${key} bob`);

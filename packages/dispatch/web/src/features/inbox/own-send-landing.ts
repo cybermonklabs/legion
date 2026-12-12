@@ -166,7 +166,16 @@ function askOfRow(id: string): string {
 }
 
 /** Keeps the Inbox's own writes by the row they are sent from, which an answer or a decline takes
- *  out of the Inbox and a reply keeps, even when their controls unmount. */
+ *  out of the Inbox and a reply keeps, even when their controls unmount. An Answer's or a Reply's
+ *  rows are kept from the press (`onAskSendStart`) through the read of the Inbox after its landing
+ *  (`onAskSendLanded`'s `readBack`, `readInboxAfterSend`): the Inbox's threads read again, and the
+ *  ask is absent or closed, or the reply's returned comment ID is in its thread. A frame before
+ *  the write's answer already counts. A missing or refused read also ends the wait, which
+ *  `holdReadThrough` bounds. A composer's Send on a thread is kept through the threads read alone.
+ *  The rows of both stay kept after that read settles, as a Decline's or a pane-head review's row
+ *  does from its write's answer (`markOtherAnswer`), until the list draws the newest read
+ *  (`readsAdopted`) or `afterSelection` drops the row's mark in `sentHere` once the mark keeps its
+ *  Send no longer (`keepsSend`). */
 export function useInboxOwnSend({
   inInbox,
   presented,
@@ -221,7 +230,8 @@ export function useInboxOwnSend({
     });
   /** Whether `mark`, the reader's own Send on row `id`, still keeps its Send: an Answer's or a
    *  Reply's form (`settling`), or a composer Send's press (`composerHold`). It keeps it while the
-   *  read its write's answer brought is out, while a newer press of the ask has overtaken it, for
+   *  read of the Inbox its write's answer began is out (`readInboxAfterSend`, including the ask's
+   *  own outcome for an Answer or Reply), while a newer press of the ask has overtaken it, for
    *  that press's own refusal (a composer's mark has no ask, so no press overtakes it), and while
    *  either the row is in the Inbox read the list draws, whatever its filters narrow it to
    *  (`inInbox`), or it is open in the reading pane (`id === shownId`), and the list does not draw
@@ -230,10 +240,10 @@ export function useInboxOwnSend({
    *  still draws the older one or holds back the first read (`useMotionHold`): the form or the
    *  composer's box goes in the commit that hands selection on, while its press is still live
    *  (`useHeldThroughAnswer`), and its hand-off finds the row gone (`landAfterOwnSend`). The
-   *  composer's press is kept from the answer on, not only once the
-   *  read settles: a hold begun then would begin in that commit's passive effects, which can run
-   *  after the read's own hold has let the press end (`focus-place.ts`'s `afterComponents`). A
-   *  mark that keeps nothing goes a commit later (`afterSelection`). */
+   *  composer's press is kept from the answer on, not only once the read settles: a hold begun
+   *  then would begin in that commit's passive effects, which can run after the read's own hold
+   *  has let the press end (`focus-place.ts`'s `afterComponents`). A mark that keeps nothing goes
+   *  a commit later (`afterSelection`). */
   const keepsSend = (id: string, mark: SendMark): boolean =>
     mark.settledAt === undefined ||
     !noNewerPress(mark.ask) ||

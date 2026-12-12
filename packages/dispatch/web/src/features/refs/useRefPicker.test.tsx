@@ -4,9 +4,9 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type {
@@ -22,6 +22,7 @@ import type {
 import * as readersPlace from "../doc/readers-place";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import fixtures from "./__fixtures__/display-trees.json";
+import { AgentRegistryViews } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { RefPickerList } from "./RefPickerList";
 import {
@@ -252,7 +253,7 @@ function renderHost({
   onRows?: (rows: readonly RefPickerRow[]) => void;
   searchAnswer?: typeof api.search;
 } = {}): Pane {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue(agents);
+  const listAgents = answerRegistry(agents).listAgents;
   const getIssueCollaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(
     collaborators
   );
@@ -266,6 +267,7 @@ function renderHost({
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
+        <AgentRegistryViews />
         {noTooltips ? <NoTooltips>{host}</NoTooltips> : host}
       </QueryClientProvider>
     </MemoryRouter>
@@ -846,7 +848,7 @@ test("a kept active option scrolls again when a refreshed party list moves its p
   const user = userEvent.setup();
   const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
   try {
-    const page = renderHost();
+    renderHost();
     const comment = await field();
     await user.click(comment);
     await user.keyboard("@");
@@ -859,7 +861,7 @@ test("a kept active option scrolls again when a refreshed party list moves its p
     placed.mockClear();
 
     // A newly seen agent sorts ahead of both existing sessions; the selected session stays.
-    page.listAgents.mockResolvedValue([
+    await serveRegistry([
       planner,
       worker,
       {
@@ -868,10 +870,7 @@ test("a kept active option scrolls again when a refreshed party list moves its p
         session_id: "observer-session",
         title: "Observer",
       },
-    ]);
-    await act(async () => {
-      await page.client.refetchQueries({ queryKey: ["agents"] });
-    });
+    ]).agents.send();
     await waitFor(() =>
       expect(drawnRows().slice(0, 3)).toEqual([
         "Agents: Observer",
@@ -893,7 +892,7 @@ test("a kept active option scrolls when a preceding directory grows at the same 
   const user = userEvent.setup();
   const placed = spyOn(readersPlace, "placeInView").mockImplementation(() => undefined);
   try {
-    const page = renderHost({ noTooltips: true });
+    renderHost({ noTooltips: true });
     const comment = await field();
     await user.click(comment);
     await user.keyboard("@");
@@ -908,10 +907,7 @@ test("a kept active option scrolls when a preceding directory grows at the same 
     placed.mockClear();
 
     const directory = "/workspaces/a-directory-with-wrapped-details/".repeat(20);
-    page.listAgents.mockResolvedValue([{ ...planner, dir: directory }, worker]);
-    await act(async () => {
-      await page.client.refetchQueries({ queryKey: ["agents"] });
-    });
+    await serveRegistry([{ ...planner, dir: directory }, worker]).agents.send();
     await waitFor(() => expect(before).toHaveTextContent(directory));
     expect(screen.getAllByRole("option")[0]).toBe(before);
     expect(screen.getByRole("option", { selected: true })).toBe(active);
@@ -919,21 +915,18 @@ test("a kept active option scrolls when a preceding directory grows at the same 
     expect(placed).toHaveBeenCalledTimes(1);
     expect(placed).toHaveBeenLastCalledWith(active, { block: "nearest" });
 
-    // A new answer with the same prefix content needs no second placement.
+    // A new answer with the same prefix content needs no second placement. Dispatch sends a view
+    // again only where a fact of it moved, so the answer moves one that no row draws: the
+    // planner's count of open asks.
     placed.mockClear();
-    await act(async () => {
-      await page.client.refetchQueries({ queryKey: ["agents"] });
-    });
+    await serveRegistry([{ ...planner, dir: directory, open_asks: 1 }, worker]).agents.send();
     expect(placed).not.toHaveBeenCalled();
 
     // The active row's own wrapped detail can grow without changing its place, too.
-    page.listAgents.mockResolvedValue([
+    await serveRegistry([
       { ...planner, dir: directory },
       { ...worker, dir: directory },
-    ]);
-    await act(async () => {
-      await page.client.refetchQueries({ queryKey: ["agents"] });
-    });
+    ]).agents.send();
     await waitFor(() => expect(active).toHaveTextContent(directory));
     expect(screen.getByRole("option", { selected: true })).toBe(active);
     expect(screen.getAllByRole("option").indexOf(active)).toBe(1);
@@ -1312,7 +1305,7 @@ test("a picker holding only stopped roles does not say no agent matches", async 
 test("the picker adds no stopped option while the live agents list failed", async () => {
   const user = userEvent.setup();
   const page = renderHost();
-  page.listAgents.mockRejectedValue(new Error("listener down"));
+  serveRegistry(new Error("listener down"));
 
   const comment = await field();
   await user.click(comment);
@@ -1337,7 +1330,7 @@ test("the picker adds no stopped option while the live agents list failed", asyn
 test("an agent list that failed is said by its own line alone, never as Dispatch unreachable", async () => {
   const user = userEvent.setup();
   const page = renderHost();
-  page.listAgents.mockRejectedValue(new Error("listener down"));
+  serveRegistry(new Error("listener down"));
 
   const comment = await field();
   await user.click(comment);
@@ -1377,12 +1370,9 @@ test("mention suggestions say the agent list is refilling instead of that no age
   await user.click(comment);
   await user.keyboard("@");
   await waitFor(() => expect(drawnRows()).toContain("Agents: Planner"));
-  page.listAgents.mockRejectedValue(
+  await serveRegistry(
     new ApiError(503, { code: "ENVOY_REFILLING", error: "The agent list is refilling." })
-  );
-  await act(async () => {
-    await page.client.refetchQueries({ queryKey: ["agents"] });
-  });
+  ).agents.send();
   await waitFor(() =>
     expect(screen.getByTestId("agent-list-refilling").textContent).toBe(AGENT_LIST_REFILLING)
   );

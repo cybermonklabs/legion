@@ -4,11 +4,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { type ReactNode, useEffect, useRef } from "react";
 import { Link, MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { graphNodeFields } from "../../__tests__/graph-fixture";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -1451,7 +1451,7 @@ test("a comment card names its agent by its current title and state, without a s
     replies: [],
   };
   const getComment = spyOn(api, "getComment").mockResolvedValue(commentRead);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
+  const listAgentStates = answerRegistry([
     {
       capabilities: [],
       dir: "/work",
@@ -1465,7 +1465,7 @@ test("a comment card names its agent by its current title and state, without a s
       state: "live",
       title: "Current title",
     },
-  ]);
+  ]).listAgentStates;
   jest.useFakeTimers();
   const view = render(
     <Harness>
@@ -1496,7 +1496,7 @@ test("a comment card names its agent by its current title and state, without a s
     expect(card.querySelectorAll("a")).toHaveLength(1);
   } finally {
     view.unmount();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getComment.mockRestore();
     getIssue.mockRestore();
   }

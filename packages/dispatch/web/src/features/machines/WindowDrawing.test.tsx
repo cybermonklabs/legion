@@ -1,10 +1,10 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { answerRegistry } from "../../__tests__/registry-states";
 import type { Agent } from "../../api/types";
 import releaseCaptures from "./fixtures/tmux-3.8-release-captures.json";
 import type { MachinePane, MachineWindow } from "./machine-model";
@@ -68,7 +68,7 @@ function boxes(): HTMLElement[] {
 }
 
 test("a window is drawn at its own aspect ratio, each pane at the layout's percentages", () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   const view = draw(
     <WindowDrawing
       counts={NOTHING_OWED}
@@ -118,7 +118,7 @@ test("a window is drawn at its own aspect ratio, each pane at the layout's perce
 });
 
 test("a pane names its session and its state; one with no session says so and shows its index", () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   const view = draw(
     <WindowDrawing
       counts={NOTHING_OWED}
@@ -149,7 +149,7 @@ test("a pane names its session and its state; one with no session says so and sh
 });
 
 test("a pane with no session takes its index from the layout's order and the window's base", () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   const view = draw(
     <WindowDrawing
       counts={NOTHING_OWED}
@@ -173,7 +173,7 @@ test("a pane with no session takes its index from the layout's order and the win
 });
 
 test("a zoomed pane is marked, and a pane two sessions name says how many", () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   const view = draw(
     <WindowDrawing
       counts={NOTHING_OWED}
@@ -205,7 +205,7 @@ test("a zoomed pane is marked, and a pane two sessions name says how many", () =
 });
 
 test("a zoomed pane is marked in the complete saved JSON tiled layout", () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   const capture = releaseCaptures["zoomed-saved-tiled"];
   // The capture's `zoomed` is its window's flag, and every session in that window reports it.
   const panes = capturedPanes(capture).map(({ cell, paneIndex }, index) => {
@@ -251,7 +251,7 @@ test("a zoomed pane is marked in the complete saved JSON tiled layout", () => {
 });
 
 test("a pane box too narrow or too short to read draws the window as a list, and says why", () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   const panes = [pane("%0", 0, session("a".repeat(16), "Planner"))];
   const view = draw(
     <>
@@ -293,7 +293,7 @@ test("a pane box too narrow or too short to read draws the window as a list, and
 });
 
 test("a window with no layout, and one whose layout will not read, are lists with their reasons", () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   const panes = [
     pane("%7", 7, session("a".repeat(16), "Planner")),
     pane("%4", 4, session("b".repeat(16), "Builder")),
@@ -334,7 +334,7 @@ test("a window with no layout, and one whose layout will not read, are lists wit
 test.each(["positive-mixed", "negative-offset"] as const)(
   "a floating layout lists every reported session instead of drawing a tiled subset: %s",
   (arrangement) => {
-    const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const agents = answerRegistry([]).listAgents;
     const capture = releaseCaptures[arrangement];
     const panes = capturedPanes(capture).map(({ cell, paneIndex }, index) => {
       const reported = session(String(index).repeat(16), `${arrangement} pane ${paneIndex}`);
@@ -381,7 +381,7 @@ test.each(["positive-mixed", "negative-offset"] as const)(
 );
 
 test("a pane whose session holds an open ask waiting on the viewer needs them", () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   const view = draw(
     <WindowDrawing
       counts={{ asksForYou: new Map([["a".repeat(16), 2]]), unreadReplies: new Map() }}
@@ -410,7 +410,7 @@ test("a pane whose session holds an open ask waiting on the viewer needs them", 
 });
 
 test("a pane whose session has replies the viewer has not read needs them too", () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   const view = draw(
     <WindowDrawing
       counts={{ asksForYou: new Map(), unreadReplies: new Map([["a".repeat(16), 1]]) }}
@@ -436,7 +436,7 @@ test("a pane whose session has replies the viewer has not read needs them too", 
 });
 
 test("a pane the drawn layout does not name is named under the window, drawn or listed", () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   const split = session("c".repeat(16), "Just split");
   const panes = [
     pane("%0", 0, session("a".repeat(16), "Planner")),
@@ -496,7 +496,7 @@ test("a pane the drawn layout does not name is named under the window, drawn or 
 });
 
 test("a session whose pane a fresher session took is named in that pane's box", () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   const stray = session("c".repeat(16), "Stray");
   const moved = session("d".repeat(16), "Moved");
   const view = draw(

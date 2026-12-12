@@ -15,10 +15,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // updateFixtures is this package's one -update flag: a test binary takes one flag of a name, and
@@ -65,12 +69,11 @@ func liveJSONFields(t reflect.Type) []liveJSONField {
 
 func TestEveryResponseFieldHasOneClass(t *testing.T) {
 	t.Parallel()
-	// Every kind the hub serves, so a kind added to deliveryLiveKinds is held to this at once.
-	for _, kind := range slices.Sorted(maps.Keys(deliveryLiveKinds)) {
-		classes, ok := deliveryLiveKinds[kind]
-		if !ok {
-			t.Fatalf("%s: no classes", kind)
-		}
+	// Every kind whose body is encoded, so a kind added to deliveryLiveKinds or listLiveKinds is
+	// held to this at once.
+	kinds := everyLiveKind(t)
+	for _, kind := range slices.Sorted(maps.Keys(kinds)) {
+		classes := kinds[kind]
 		classOf := map[string][]string{}
 		note := func(class string, names []string) {
 			for _, name := range names {
@@ -104,18 +107,9 @@ func TestEveryResponseFieldHasOneClass(t *testing.T) {
 			}
 		}
 
-		// Each class's shape: a list's items carry an id, a count map is two levels of counts, a
-		// map is keyed by string, and the subfields a whole field's revision leaves out exist.
-		for _, list := range classes.lists {
-			typ := fields[list]
-			if typ == nil || typ.Kind() != reflect.Slice || typ.Elem().Kind() != reflect.Struct {
-				t.Errorf("%s: list %q is %v, want a slice of structs", kind, list, typ)
-				continue
-			}
-			if !slices.ContainsFunc(liveJSONFields(typ.Elem()), func(f liveJSONField) bool { return f.name == "id" }) {
-				t.Errorf("%s: list %q's items have no id", kind, list)
-			}
-		}
+		// Each class's shape: a count map is two levels of counts, a map is keyed by string, and
+		// the subfields a whole field's revision leaves out exist. A list's shape and its id field
+		// are TestEveryListOfEveryLiveKindNamesItsIDField's.
 		for _, name := range classes.maps {
 			if typ := fields[name]; typ == nil || typ.Kind() != reflect.Map || typ.Key().Kind() != reflect.String {
 				t.Errorf("%s: map %q is %v, want a map by string", kind, name, typ)
@@ -382,9 +376,115 @@ func liveLegionBoard(at time.Time, started bool) legionBoardResponse {
 	}
 }
 
+// liveCredentialAt is the moment the fixture's credential requests are first read, which every
+// moment of them is written from.
+var liveCredentialAt = liveFrom.Add(72 * time.Hour)
+
+// liveCredentialRequest is a secret request of the reader's, asked at liveCredentialAt plus asked,
+// in state, its deadline two hours after it was asked, as GET /api/v1/credential-requests answers
+// it; or, where machine is set, a machine login naming that machine, which has no approval page,
+// no requesting enrollment and no reason.
+func liveCredentialRequest(record string, asked time.Duration, state, machine string) wire.PendingEntry {
+	requested := liveCredentialAt.Add(asked)
+	entry := wire.PendingEntry{
+		RecordID: record, Kind: "agent_secret", Identifiers: []string{"GITHUB_TOKEN"}, RequestedAt: requested,
+		Session:    wire.RecordSessionResp{Enrollment: new("6f1c2a4e-8b3d-4c5e-9f7a-1b2c3d4e5f60")},
+		ApproveURL: "https://broker.internal.example/approve/" + record, State: state,
+		ExpiresAt: requested.Add(2 * time.Hour), Reason: "push the fix branch",
+	}
+	if machine != "" {
+		entry.Kind, entry.Identifiers, entry.ApproveURL, entry.Session.Enrollment, entry.Reason = "launcher_credential", []string{machine}, "", nil, ""
+	}
+	return entry
+}
+
+// liveInboxAt is the moment the fixture's Inbox is first read, which every moment of it is written
+// from.
+var liveInboxAt = liveFrom.Add(72 * time.Hour)
+
+// liveAsker is the session that asks the fixture's questions, and liveAlice the person they wait on.
+var (
+	liveAsker = model.Actor{Kind: "session", ID: "6f1c2a4e-8b3d-4c5e-9f7a-1b2c3d4e5f60"}
+	liveAlice = model.Actor{Kind: "user", ID: "alice@example.com"}
+)
+
+// liveInboxAsk is an open question liveAsker asked at created on issue key, held by alice, whose
+// own priority is priority, waiting on waitingOn ("human" or "agent"), as GET /api/v1/inbox answers
+// it to a browser, with its display trees.
+func liveInboxAsk(id, question string, created time.Time, key string, priority int, waitingOn string) inboxAsk {
+	return inboxAsk{
+		shapedAsk: shapedAsk{
+			Ask: model.Ask{
+				ID: id, IssueKey: new(key), Author: liveAsker, Kind: "question", Question: question, Urgency: "med",
+				State: "open", CreatedAt: created, WaitingOn: waitingOn, WaitingOnPerson: liveAlice.ID,
+			},
+			QuestionTree: liveTextTree(question),
+			Options:      []askOptionRead{},
+		},
+		Issue:    &inboxIssue{Key: key, Title: "The " + key + " issue", Assignee: new(liveAlice.ID)},
+		Priority: new(priority), ResolvedPriority: new(priority),
+		Thread: askThread{
+			Replies: []shapedComment{}, Edits: []askEditRead{}, Answers: []displaymodel.AskAnswerWithTree{}, Followers: []model.AskFollower{},
+		},
+	}
+}
+
+// withLiveReply is ask with a reply of author's at at, the last of its thread.
+func withLiveReply(ask inboxAsk, id string, author model.Actor, body string, at time.Time) inboxAsk {
+	reply := shapedComment{
+		Comment: model.Comment{
+			ID: id, IssueKey: ask.IssueKey, ArtifactID: ask.ArtifactID, Author: author, Body: body, AskID: new(ask.ID),
+			CreatedAt: at, Mentions: []model.Mention{}, Deliveries: []model.CommentDelivery{},
+		},
+		BodyTree: liveTextTree(body),
+	}
+	ask.Thread.Replies = append(slices.Clone(ask.Thread.Replies), reply)
+	ask.LastReply = &model.AskLastReply{Author: author, CreatedAt: timestampValue(at)}
+	return ask
+}
+
+// liveAgentRow is a session's state row as the states read answers it: live, with no last_seen,
+// or in another state since lastSeen.
+func liveAgentRow(id, name, state string, lastSeen int64, roles ...string) agentStateRow {
+	row := agentStateRow{
+		SessionID: id, Title: "The " + name + " session", Dir: "/work/" + name, MachineID: "listener-a", Host: "box-" + name,
+		Roles: append([]string{}, roles...), Capabilities: []string{"steer"}, State: state,
+	}
+	if state != envoy.StateLive {
+		row.LastSeen = &lastSeen
+	}
+	return row
+}
+
+// liveAgentPane is a pane of window index, in the tmux window named window.
+func liveAgentPane(window string, index int) listenerwire.TmuxPlace {
+	return listenerwire.TmuxPlace{
+		Socket: "/tmp/tmux-1000/default", ServerPID: "4242", SessionName: "work", WindowID: fmt.Sprintf("@%d", index),
+		WindowIndex: index, WindowName: window, PaneID: fmt.Sprintf("%%%d", index), Layout: "b25d,200x50,0,0,1",
+	}
+}
+
+// liveTextTree is text as the display tree of one paragraph.
+func liveTextTree(text string) displaymodel.DisplayTree {
+	tree, _ := json.Marshal(map[string]any{"type": "doc", "content": []any{map[string]any{
+		"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": text}},
+	}}})
+	return displaymodel.DisplayTree(tree)
+}
+
+// liveKindClasses is kind's classes, of a delivery view kind or a list view kind (everyLiveKind).
+func liveKindClasses(t *testing.T, kind string) deliveryLiveClasses {
+	t.Helper()
+	classes, known := everyLiveKind(t)[kind]
+	if !known {
+		t.Fatalf("no view kind %q", kind)
+	}
+	return classes
+}
+
 func mustEncodeLive(t *testing.T, kind string, body any) deliveryLiveEncoded {
 	t.Helper()
-	encoded, _, err := encodeDeliveryBody(kind, body)
+	encoded, _, err := encodeDeliveryBody(kind, liveKindClasses(t, kind), body)
 	if err != nil {
 		t.Fatalf("encode %s body: %v", kind, err)
 	}
@@ -392,8 +492,9 @@ func mustEncodeLive(t *testing.T, kind string, body any) deliveryLiveEncoded {
 }
 
 // liveDiff is what a subscriber holding held is sent so that it holds next, after checking the delta
-// lands: applied to held's body and revisions, it gives exactly next's (lists compared by id, the
-// fields out of change detection and the subfields a whole field's revision leaves out aside).
+// lands: applied to held's body and revisions, it gives exactly next's (lists compared by their id
+// field, the fields out of change detection and the subfields a whole field's revision leaves
+// out aside).
 func liveDiff(t *testing.T, held, next deliveryLiveEncoded) (DeliveryLiveDelta, bool) {
 	t.Helper()
 	delta, ok := diffDeliveryBody(next, held.revs)
@@ -401,7 +502,7 @@ func liveDiff(t *testing.T, held, next deliveryLiveEncoded) (DeliveryLiveDelta, 
 		// A field sent only with changes (the window) never makes a delta by itself, so the bodies
 		// agree but for it.
 		got, want := liveComparable(t, held), liveComparable(t, next)
-		for _, field := range deliveryLiveKinds[next.kind].withChanges {
+		for _, field := range next.classes.withChanges {
 			delete(got, field)
 			delete(want, field)
 		}
@@ -432,8 +533,8 @@ func liveDecoded(t *testing.T, encoded deliveryLiveEncoded) map[string]any {
 
 // liveApplied is a body a delta was applied to, standing in for an encoded one.
 type liveApplied struct {
-	kind string
-	body map[string]any
+	classes deliveryLiveClasses
+	body    map[string]any
 }
 
 // liveApply is held's body with delta applied, as a page applies it.
@@ -457,12 +558,13 @@ func liveApply(t *testing.T, held deliveryLiveEncoded, delta DeliveryLiveDelta) 
 		t.Fatalf("decode delta: %v", err)
 	}
 	for list, changes := range wire.Items {
-		byID := liveByID(t, body[list])
+		field := held.classes.idField(list)
+		byID := liveByID(t, body[list], field)
 		for _, id := range changes.Remove {
 			delete(byID, id)
 		}
 		for _, item := range changes.Upsert {
-			byID[liveID(t, item)] = item
+			byID[liveID(t, item, field)] = item
 		}
 		items := []any{}
 		for _, id := range slices.Sorted(maps.Keys(byID)) {
@@ -500,22 +602,22 @@ func liveApply(t *testing.T, held deliveryLiveEncoded, delta DeliveryLiveDelta) 
 	for name, value := range wire.Set {
 		body[name] = value
 	}
-	return liveApplied{kind: held.kind, body: body}
+	return liveApplied{classes: held.classes, body: body}
 }
 
-// liveComparable is a body as two bodies a page shows alike compare: lists keyed by id, and neither
-// the fields out of change detection nor the subfields a whole field's revision leaves out.
+// liveComparable is a body as two bodies a page shows alike compare: lists keyed by their id field,
+// and neither the fields out of change detection nor the subfields a whole field's revision leaves
+// out.
 func liveComparable(t *testing.T, of any) map[string]any {
 	t.Helper()
-	var kind string
+	var classes deliveryLiveClasses
 	var body map[string]any
 	switch of := of.(type) {
 	case deliveryLiveEncoded:
-		kind, body = of.kind, liveDecoded(t, of)
+		classes, body = of.classes, liveDecoded(t, of)
 	case liveApplied:
-		kind, body = of.kind, of.body
+		classes, body = of.classes, of.body
 	}
-	classes := deliveryLiveKinds[kind]
 	for _, name := range classes.out {
 		delete(body, name)
 	}
@@ -527,30 +629,30 @@ func liveComparable(t *testing.T, of any) map[string]any {
 		}
 	}
 	for _, list := range classes.lists {
-		body[list] = liveByID(t, body[list])
+		body[list] = liveByID(t, body[list], classes.idField(list))
 	}
 	return body
 }
 
-func liveByID(t *testing.T, list any) map[string]any {
+func liveByID(t *testing.T, list any, field string) map[string]any {
 	t.Helper()
 	byID := map[string]any{}
 	items, _ := list.([]any)
 	for _, item := range items {
-		byID[liveID(t, item)] = item
+		byID[liveID(t, item, field)] = item
 	}
 	return byID
 }
 
-func liveID(t *testing.T, item any) string {
+func liveID(t *testing.T, item any, field string) string {
 	t.Helper()
-	switch id := item.(map[string]any)["id"].(type) {
+	switch id := item.(map[string]any)[field].(type) {
 	case string:
 		return id
 	case float64:
 		return strconv.FormatFloat(id, 'f', -1, 64)
 	default:
-		t.Fatalf("item without an id: %v", item)
+		t.Fatalf("item without its %s: %v", field, item)
 		return ""
 	}
 }
@@ -664,12 +766,12 @@ func liveCounts(delta DeliveryLiveDelta, name string) map[string]map[string]int 
 	return out
 }
 
-// liveUpsertIDs is the ids of a delta's upserts to list, in order.
+// liveUpsertIDs is the ids of a timeline delta's upserts to list, in order.
 func liveUpsertIDs(t *testing.T, delta DeliveryLiveDelta, list string) []string {
 	t.Helper()
 	ids := []string{}
 	for _, raw := range delta.Items[list].Upsert {
-		id, err := deliveryLiveItemID(raw)
+		id, err := deliveryLiveItemID(raw, deliveryLiveKinds[deliveryLiveTimeline].idField(list))
 		if err != nil {
 			t.Fatalf("%s upsert: %v", list, err)
 		}
@@ -1057,8 +1159,40 @@ func TestDiffAgainstAPagesRevsAfterReconnect(t *testing.T) {
 func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 	t.Parallel()
 	body := liveTimelineOf(liveFrom.Add(time.Hour), []delivery.DeliveryPRView{livePR(1), livePR(1)}, []delivery.DeliveryWaitingPRView{}, []delivery.DeliveryRunView{})
-	if _, _, err := encodeDeliveryBody(deliveryLiveTimeline, body); err == nil || !strings.Contains(err.Error(), `"acme/widgets#1" twice`) {
+	if _, _, err := encodeDeliveryBody(deliveryLiveTimeline, deliveryLiveKinds[deliveryLiveTimeline], body); err == nil || !strings.Contains(err.Error(), `"acme/widgets#1" twice`) {
 		t.Fatalf("encode = %v, want a refusal naming the repeated id", err)
+	}
+}
+
+// TestAListItemIsKeyedByItsKindsIDField: a credential request carries no id, only its record_id,
+// so a credential_requests view's pending list is keyed by the field its classes name, and the
+// same rows keyed by id are refused rather than sent under a key no page can merge them by.
+func TestAListItemIsKeyedByItsKindsIDField(t *testing.T) {
+	t.Parallel()
+	const first, second = "2f1b6c0e-4d7a-4b1e-9c3f-8a5d7e6b4c21", "5c8e1a7d-2b4f-4e6a-8d1c-3f9b2a7e5d10"
+	body := credentialRequestsLiveBody{
+		Pending: []wire.PendingEntry{
+			liveCredentialRequest(first, -time.Hour, "pending", ""),
+			liveCredentialRequest(second, -2*time.Hour, "pending", ""),
+		},
+		Total: 2, Broker: "answered",
+	}
+	encoded := mustEncodeLive(t, credentialRequestsLiveView, body)
+	ids := []string{}
+	for _, item := range encoded.items["pending"] {
+		ids = append(ids, item.id)
+	}
+	if !slices.Equal(ids, []string{first, second}) {
+		t.Errorf("the pending items are %v, want the two rows by record_id, in the body's order", ids)
+	}
+	if got := slices.Sorted(maps.Keys(encoded.revs.Items["pending"])); !slices.Equal(got, []string{first, second}) {
+		t.Errorf("revs.items.pending names %v, want the two rows by record_id", got)
+	}
+
+	byID := listLiveKinds[credentialRequestsLiveView]
+	byID.ids = nil
+	if _, _, err := encodeDeliveryBody(credentialRequestsLiveView, byID, body); err == nil || !strings.Contains(err.Error(), "no id") {
+		t.Errorf("the rows keyed by id encode with %v, want a refusal: a credential request has no id", err)
 	}
 }
 
@@ -1071,7 +1205,16 @@ func TestAListWithARepeatedIDIsRefused(t *testing.T) {
 // Dispatch writes itself. It writes a `legion` view's snapshot and delta as well
 // (liveLegionBoard), which carry the board's issues map: the delta sends the entry whose stored
 // row moved, whole, null for the entry that left, and the header and the columns that moved, and
-// no entry whose values only grew with the clock. `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
+// no entry whose values only grew with the clock. It writes the three list views' frames too, a
+// snapshot, a delta and the snapshot a page subscribing afterwards gets: a credential_requests
+// view's, keyed by record_id, whose delta sends a row that expired, two new rows and the count,
+// and removes a dismissed one; an inbox view's, whose delta sends a new ask and an ask with a new
+// reply, and removes an answered one; and the view of every session's with seen, keyed by
+// session_id, whose delta sends a session that started, removes one that ended with its seen
+// entries, and sends a heartbeat's last_seen and an answered ask's open_asks entry and no row. A
+// list view counts its own frames, so each snapshot is seq 1 and the delta seq 2, and it reads no
+// change log, so each frame's changed_at is null.
+// `go test ./internal/dispatch/api -run TestTheLiveFixturesAreWhatTheDiffWrites -update`
 // rewrites them.
 func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	// Not parallel: it sets pmdoc's block ID generator for the whole process
@@ -1120,14 +1263,124 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	legionSnapshotAt, legionChangedAt := liveLegionAt.Add(-time.Minute), legionNextAt.Add(-time.Minute)
 	legionDelta.Sub, legionDelta.Seq, legionDelta.ChangedAt = "legion-1", "42", &legionChangedAt
 
+	// Fifteen minutes on: B's deadline passed, so it expired and stands after the pending rows;
+	// the reader dismissed C, which had expired; and a secret request (D) and a machine login (E)
+	// were asked.
+	const (
+		recordA = "2f1b6c0e-4d7a-4b1e-9c3f-8a5d7e6b4c21"
+		recordB = "5c8e1a7d-2b4f-4e6a-8d1c-3f9b2a7e5d10"
+		recordC = "9a3d5f7b-6e2c-4a8d-b1f4-7c6e8d2a9b35"
+		recordD = "c4e7b2a9-8f1d-4c3b-a6e5-2d8f4b7c1e63"
+		recordE = "e1d9c6b3-7a4f-4d2e-9b8c-5f3a1e7d2c84"
+	)
+	credentialsHeld := mustEncodeLive(t, credentialRequestsLiveView, credentialRequestsLiveBody{
+		Pending: []wire.PendingEntry{
+			liveCredentialRequest(recordA, -time.Hour, "pending", ""),
+			liveCredentialRequest(recordB, -110*time.Minute, "pending", ""),
+			liveCredentialRequest(recordC, -30*time.Hour, "expired", ""),
+		},
+		Total: 3, Broker: "answered",
+	})
+	credentialsNext := mustEncodeLive(t, credentialRequestsLiveView, credentialRequestsLiveBody{
+		Pending: []wire.PendingEntry{
+			liveCredentialRequest(recordE, 10*time.Minute, "pending", "build-runner-1"),
+			liveCredentialRequest(recordD, 5*time.Minute, "pending", ""),
+			liveCredentialRequest(recordA, -time.Hour, "pending", ""),
+			liveCredentialRequest(recordB, -110*time.Minute, "expired", ""),
+		},
+		Total: 4, Broker: "answered",
+	})
+	credentialsDelta, ok := liveDiff(t, credentialsHeld, credentialsNext)
+	if !ok {
+		t.Fatal("the credential requests' change sent no delta")
+	}
+	credentialsDelta.Sub, credentialsDelta.Seq = "credential-requests-1", "2"
+
+	// Twenty minutes on: alice answered X, so it left the Inbox; the asker replied on Y, whose
+	// newest moment is now that reply's, newer than W, a question asked since on an issue of Y's
+	// priority; and Z, a project document's ask waiting on its agent, stands.
+	const (
+		askW = "5f6a7b8c-9d0e-4f1a-8b2c-3d4e5f6a7b8c"
+		askX = "1c2d3e4f-5a6b-4c7d-8e9f-0a1b2c3d4e5f"
+		askY = "3e4f5a6b-7c8d-4e9f-8a1b-2c3d4e5f6a7b"
+		askZ = "7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d"
+	)
+	askedX := liveInboxAsk(askX, "Ship the fix to production tonight?", liveInboxAt.Add(-3*time.Hour), "ACME-1", 0, "human")
+	askedY := withLiveReply(liveInboxAsk(askY, "Which region takes the replica first?", liveInboxAt.Add(-5*time.Hour), "ACME-2", 1, "human"),
+		"0d1e2f3a-4b5c-4d6e-8f7a-8b9c0d1e2f3a", liveAsker, "The replica is ready in both regions.", liveInboxAt.Add(-time.Hour))
+	askedZ := liveInboxAsk(askZ, "Does the roadmap keep the March date?", liveInboxAt.Add(-2*time.Hour), "", 0, "agent")
+	askedZ.IssueKey, askedZ.Issue, askedZ.Priority, askedZ.ResolvedPriority = nil, nil, nil, nil
+	askedZ.ArtifactID, askedZ.Document = new("8e9f0a1b-2c3d-4e5f-9a6b-7c8d9e0f1a2b"), &inboxDocument{Project: "ACME", Slug: "roadmap", Name: "Roadmap"}
+	askedZ = withLiveReply(askedZ, "2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d", liveAlice, "Only if the replica ships first.", liveInboxAt.Add(-90*time.Minute))
+	inboxHeld := mustEncodeLive(t, inboxLiveView, inboxLiveBody{Asks: []inboxAsk{askedX, askedY, askedZ}, Total: 3})
+	repliedY := withLiveReply(askedY, "4c5d6e7f-8a9b-4c0d-9e1f-2a3b4c5d6e7f", liveAsker, "The first region's replica is serving reads.", liveInboxAt.Add(12*time.Minute))
+	askedW := liveInboxAsk(askW, "May the deploy skip the staging soak?", liveInboxAt.Add(10*time.Minute), "ACME-3", 1, "human")
+	inboxNext := mustEncodeLive(t, inboxLiveView, inboxLiveBody{Asks: []inboxAsk{repliedY, askedW, askedZ}, Total: 3})
+	inboxDelta, ok := liveDiff(t, inboxHeld, inboxNext)
+	if !ok {
+		t.Fatal("the Inbox's change sent no delta")
+	}
+	inboxDelta.Sub, inboxDelta.Seq = "inbox-1", "2"
+
+	// Two minutes on: B ended, D started in a pane of its own and wrote an event, A sent a
+	// heartbeat and its ask was answered, and C, unresponsive, stands.
+	const (
+		sessionA = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
+		sessionB = "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e"
+		sessionC = "2c3d4e5f-6a7b-4c8d-ae9f-1a2b3c4d5e6f"
+		sessionD = "3d4e5f6a-7b8c-4d9e-bf0a-2b3c4d5e6f7a"
+	)
+	seenAt := liveInboxAt.UnixMilli()
+	stalledAt := seenAt - 10*60_000
+	agentsHeld := mustEncodeLive(t, agentsLiveView, agentsLiveBody{
+		Agents: []agentStateRow{
+			liveAgentRow(sessionA, "planner", envoy.StateLive, 0, "planner"),
+			liveAgentRow(sessionB, "reviewer", envoy.StateLive, 0),
+			liveAgentRow(sessionC, "builder", envoy.StateUnresponsive, stalledAt),
+		},
+		Total: 3, Complete: true, Listener: agentsListenerAnswered,
+		LastSeen:     map[string]int64{sessionA: seenAt - 40_000, sessionB: seenAt - 70_000, sessionC: stalledAt},
+		LastActivity: map[string]string{sessionA: timestampValue(liveInboxAt.Add(-3 * time.Minute))},
+		OpenAsks:     map[string]int{sessionA: 1, sessionB: 0, sessionC: 0},
+		TmuxPlace:    map[string]listenerwire.TmuxPlace{sessionA: liveAgentPane("editor", 1)},
+	})
+	agentsNext := mustEncodeLive(t, agentsLiveView, agentsLiveBody{
+		Agents: []agentStateRow{
+			liveAgentRow(sessionA, "planner", envoy.StateLive, 0, "planner"),
+			liveAgentRow(sessionC, "builder", envoy.StateUnresponsive, stalledAt),
+			liveAgentRow(sessionD, "tester", envoy.StateLive, 0),
+		},
+		Total: 3, Complete: true, Listener: agentsListenerAnswered,
+		LastSeen: map[string]int64{sessionA: seenAt + 50_000, sessionC: stalledAt, sessionD: seenAt + 30_000},
+		LastActivity: map[string]string{
+			sessionA: timestampValue(liveInboxAt.Add(-3 * time.Minute)), sessionD: timestampValue(liveInboxAt.Add(time.Minute)),
+		},
+		OpenAsks:  map[string]int{sessionA: 0, sessionC: 0, sessionD: 0},
+		TmuxPlace: map[string]listenerwire.TmuxPlace{sessionA: liveAgentPane("editor", 1), sessionD: liveAgentPane("shell", 2)},
+	})
+	agentsDelta, ok := liveDiff(t, agentsHeld, agentsNext)
+	if !ok {
+		t.Fatal("the roster's change sent no delta")
+	}
+	agentsDelta.Sub, agentsDelta.Seq = "agents-1", "2"
+
 	event := liveFixtureEventFrame(t)
 	frames := map[string]any{
-		"snapshot.json":        held.snapshot("timeline-1", 41, &snapshotAt),
-		"delta.json":           delta,
-		"after.json":           next.snapshot("timeline-1", 42, &deployedAt),
-		"legion_snapshot.json": legionHeld.snapshot("legion-1", 41, &legionSnapshotAt),
-		"legion_delta.json":    legionDelta,
-		"heartbeat.json":       liveHeartbeat,
+		"snapshot.json":                     held.snapshot("timeline-1", 41, &snapshotAt),
+		"delta.json":                        delta,
+		"after.json":                        next.snapshot("timeline-1", 42, &deployedAt),
+		"legion_snapshot.json":              legionHeld.snapshot("legion-1", 41, &legionSnapshotAt),
+		"legion_delta.json":                 legionDelta,
+		"credential_requests_snapshot.json": credentialsHeld.snapshot("credential-requests-1", 1, nil),
+		"credential_requests_delta.json":    credentialsDelta,
+		"credential_requests_after.json":    credentialsNext.snapshot("credential-requests-1", 1, nil),
+		"inbox_snapshot.json":               inboxHeld.snapshot("inbox-1", 1, nil),
+		"inbox_delta.json":                  inboxDelta,
+		"inbox_after.json":                  inboxNext.snapshot("inbox-1", 1, nil),
+		"agents_snapshot.json":              agentsHeld.snapshot("agents-1", 1, nil),
+		"agents_delta.json":                 agentsDelta,
+		"agents_after.json":                 agentsNext.snapshot("agents-1", 1, nil),
+		"heartbeat.json":                    liveHeartbeat,
 		// The reconcile last ran two hours before the snapshot, past deliveryStaleAfter, so the
 		// sources it reconciles are stale.
 		"freshness.json": DeliveryLiveFreshness{
@@ -1150,7 +1403,7 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 			t.Fatalf("encode %s: %v", name, err)
 		}
 		got = append(got, '\n')
-		path := filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "live", name)
+		path := liveFixturePath(name)
 		if *updateFixtures {
 			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 				t.Fatal(err)
@@ -1170,6 +1423,21 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 	}
 }
 
+// liveFixturePath is the path of the fixture name, of packages/contracts/fixtures/live.
+func liveFixturePath(name string) string {
+	return filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "live", name)
+}
+
+// readLiveFixture is the bytes of the fixture name, of packages/contracts/fixtures/live.
+func readLiveFixture(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(liveFixturePath(name))
+	if err != nil {
+		t.Fatalf("read %s: %v", name, err)
+	}
+	return data
+}
+
 // TestTheClientLiveFixturesAreFramesTheSocketReads holds the page's frames in
 // packages/contracts/fixtures/live, which the contracts' Bun tests hold to LiveSubscribe and
 // LiveUnsubscribe key for key, to what the socket reads: each decodes into the struct the socket
@@ -1177,23 +1445,16 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 // refuses a member the struct does not declare, where the socket ignores one
 // (decodeSocketClientFrame, so a newer build's page is served): a key the contract gains that the
 // server does not read fails here, rather than reaching every page as a member the server quietly
-// drops.
+// drops. It reads each list view's snapshot and delta back as the page holds them, and the
+// subscribe that resumes the view from them as the socket reads it.
 func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 	t.Parallel()
-	read := func(name string) []byte {
-		t.Helper()
-		data, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "live", name))
-		if err != nil {
-			t.Fatalf("read %s: %v", name, err)
-		}
-		return data
-	}
 	for name, kind := range map[string]string{
 		"subscribe_timeline.json": deliveryLiveTimeline,
 		"subscribe_events.json":   liveEventsView,
 		"subscribe_agent.json":    liveAgentView,
 	} {
-		frame := decodeSocketFrameAs[LiveSubscribe](t, read(name))
+		frame := decodeSocketFrameAs[LiveSubscribe](t, readLiveFixture(t, name))
 		if frame.Type != "subscribe" || frame.Sub == "" || frame.View.Kind != kind {
 			t.Errorf("%s = %+v, want a subscribe to a %s view", name, frame, kind)
 			continue
@@ -1218,8 +1479,34 @@ func TestTheClientLiveFixturesAreFramesTheSocketReads(t *testing.T) {
 			t.Errorf("%s = %+v with resume %s, want every member its view's kind takes, as that kind's (%v)", name, frame, frame.Resume, err)
 		}
 	}
-	unsubscribe := decodeSocketFrameAs[LiveUnsubscribe](t, read("unsubscribe.json"))
+	unsubscribe := decodeSocketFrameAs[LiveUnsubscribe](t, readLiveFixture(t, "unsubscribe.json"))
 	if unsubscribe.Type != "unsubscribe" || unsubscribe.Sub == "" {
 		t.Errorf("unsubscribe.json = %+v, want an unsubscribe the socket reads", unsubscribe)
+	}
+	// A page that applied a list view's snapshot and delta resumes the view with what it holds:
+	// the delta's seq, and the snapshot's revisions with the delta's applied, by the rows' own id
+	// field, which are the revisions a page subscribing afterwards is sent. The socket reads that
+	// subscribe, and its resume as a DeliveryLiveResume.
+	for kind, view := range map[string]LiveView{
+		agentsLiveView:             {DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, All: json.RawMessage(`true`), Seen: json.RawMessage(`true`)},
+		credentialRequestsLiveView: {DeliveryLiveView: DeliveryLiveView{Kind: credentialRequestsLiveView}},
+		inboxLiveView:              {DeliveryLiveView: DeliveryLiveView{Kind: inboxLiveView}},
+	} {
+		snapshot := decodeSocketFrameAs[DeliveryLiveSnapshot](t, readLiveFixture(t, kind+"_snapshot.json"))
+		delta := decodeSocketFrameAs[DeliveryLiveDelta](t, readLiveFixture(t, kind+"_delta.json"))
+		after := decodeSocketFrameAs[DeliveryLiveSnapshot](t, readLiveFixture(t, kind+"_after.json"))
+		resume, err := json.Marshal(DeliveryLiveResume{Seq: delta.Seq, Revs: liveApplyRevs(snapshot.Revs, delta.Revs)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		subscribe, err := json.Marshal(LiveSubscribe{Type: "subscribe", Sub: snapshot.Sub, View: view, Resume: resume})
+		if err != nil {
+			t.Fatal(err)
+		}
+		frame := decodeSocketFrameAs[LiveSubscribe](t, subscribe)
+		held, err := decodeLiveResume[DeliveryLiveResume](frame.Resume)
+		if err != nil || held == nil || frame.View.Kind != kind || held.Seq != delta.Seq || !reflect.DeepEqual(liveFlatRevs(held.Revs), liveFlatRevs(after.Revs)) {
+			t.Errorf("%s: the page resumes with %s (%v), want seq %s and the revisions of %s_after.json, %v", kind, frame.Resume, err, delta.Seq, kind, after.Revs)
+		}
 	}
 }

@@ -6,8 +6,9 @@
  *  also carry states - what the page draws once the reader has acted on it - each read at every
  *  width after the plain load.
  *
- *  `e2e/layout-rule.stub.e2e.ts` reads them all, against a recording of their HTTP answers and of
- *  the document and live sockets they draw from (`e2e/layout-sockets.ts`), on every pull request.
+ *  `e2e/layout-rule.stub.e2e.ts` reads them all, against a recording of their HTTP answers, their
+ *  live socket (`e2e/stub/live-frames.ts`) and the document sockets they draw from
+ *  (`e2e/layout-sockets.ts`), on every pull request.
  *
  *  Data and locators only, as `e2e/review-routes.ts` is, so `e2e/__tests__/layout-routes.test.ts`
  *  reads it without a browser or a harness: it imports Playwright, a key builder of the app's

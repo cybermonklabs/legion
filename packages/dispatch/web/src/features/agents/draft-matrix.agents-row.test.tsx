@@ -33,6 +33,7 @@
  * | The row first opened                           | no (4) | no (4)  | no (4)  |
  * | The row folded, filtered out or scrolled past  | no (5) | no (5)  | no (5)  |
  * | The session leaves the list, or none is listed | no (6) | no (6)  | no (6)  |
+ * | The reads that group the rows still out (2 s)  | no (14)| no (14) | no (14) |
  * | A list item drawn as a group's heading         | no (7) | no (7)  | no (7)  |
  * | The page reloaded, then back (off)             | cell   | cell    | cell    |
  * | The message replied to leaves the list         | cell   | cell    | cell    |
@@ -83,10 +84,13 @@ import {
   REFUSED_NOTE,
 } from "../../__tests__/draft-matrix-fixture";
 import { panelOf, pickNamed } from "../../__tests__/list-picks";
+import { serveListViews } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
+import { liveSocketFor } from "../../api/live-socket";
 import type { IssueSummary, Message } from "../../api/types";
 import { AuthGate } from "../../app";
 import type { ReplyTarget } from "../conversation/composer-model";
@@ -227,10 +231,12 @@ async function openAgents(): Promise<Page> {
     { message: messageB, replies: [] },
     { message: messageA, replies: [] },
   ]);
+  // Dispatch's list views on the page's live socket: the Inbox the reader passes through lists no
+  // ask, and the shell's credential requests none.
+  const views = serveListViews();
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "listAgents").mockResolvedValue([planner]),
+    answerRegistry([planner]).listAgents,
     messages,
     spyOn(api, "listIssues").mockResolvedValue([coreIssue]),
     spyOn(api, "listProjects").mockResolvedValue([]),
@@ -275,6 +281,8 @@ async function openAgents(): Promise<Page> {
     },
     restore: () => {
       unmount();
+      liveSocketFor(queryClient).close();
+      views.restore();
       createAgentMessage.mockRestore();
       createComment.mockRestore();
       for (const read of reads) read.mockRestore();

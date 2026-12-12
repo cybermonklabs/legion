@@ -1,13 +1,6 @@
 /** @stack real drives the fake Envoy listener's refusal states and asserts the page's reading of
  *  them */
-import {
-  agentRow,
-  type FakeSession,
-  pollAgentListEvery,
-  setInterests,
-  setListsState,
-  setLiveSessions,
-} from "./agents";
+import { agentRow, type FakeSession, setInterests, setListsState, setLiveSessions } from "./agents";
 import {
   baseUrl,
   createAsk,
@@ -20,6 +13,7 @@ import {
 } from "./api";
 import { openAskRecipients } from "./ask-card";
 import { openIssueDetails } from "./issue-details";
+import { byDeadline, listFrames } from "./list-views";
 import { frontLiveView } from "./live-views";
 import { openRefPicker } from "./ref-picker";
 import { expect, type Locator, type Page, test } from "./test";
@@ -27,39 +21,23 @@ import { asUser } from "./users";
 
 // The Envoy listener refuses its two list reads while its copy of a bucket cannot be served: 503,
 // `Retry-After` and code `refilling` (the fake's `refilling` state). Dispatch answers that as
-// ENVOY_REFILLING, and every view that reads the agent list or an owner's subscribers says the
-// list is refilling where it would otherwise say an agent is absent: no "No agents are connected",
-// no "may have ended", no "No reference matches" in the reference picker, no subscriber or
-// recipient count, no offline dot and no no_holder route marker. A listener that could not answer
-// at all (the fake's `down` state) is unreachable wording on the same views, never the refilling
-// notice.
+// ENVOY_REFILLING on both reads of the agent registry - the full list (`GET /api/v1/agents`) and
+// the states read of the sessions and roles a page draws (`GET /api/v1/agents/states`), which
+// both read the listener's list - and every view that reads either, or an owner's
+// subscribers, says the list is refilling where it would otherwise say an agent is absent: no
+// "No agents are connected", no "may have ended", no "No reference matches" in the reference
+// picker, no subscriber or recipient count, no offline dot and no no_holder route marker. A view
+// that reads every session (the Agents page, the reference picker while open) says it from the
+// full list, every other view from the states read. A listener that could not answer at all (the
+// fake's `down` state) is unreachable wording on the same views, never the refilling notice.
 //
-// The Agents page and an agent's conversation page poll the list (the shell's 15 s,
-// `AGENT_REGISTRY_POLL_MS`; these rows' pages every `ROW_POLL_MS`, `pollAgentListEvery`), so they
-// move from a complete read to a refilling one in place, keeping the rows they had; assertions on
-// those two pages wait for that poll with `POLL_TIMEOUT`. The other views read again on a reload
-// or a Retry. A refused read surfaces only once the shared retry policy's two retries are out
-// (`web/src/main.tsx`), and a refusal that names a wait is left alone for it: Dispatch passes the
-// listener's `Retry-After` on with ENVOY_REFILLING (`agentsAnswer` below pins it, the real
-// listener's 5 and the rows' own 1), and each retry waits that long plus a random share of it
-// again (`queryRetryDelay`, `web/src/api/query-client.ts`). At the listener's 5 s a view's first
-// refilling read says so up to 20 s after the page made it; the rows set `ROW_RETRY_AFTER_SECONDS`
-// so each view's wait is up to 4 s. Every assertion that waits for one gives it `REFILL_TIMEOUT`.
-// Running-state marks are found by their accessible names (`Running`, `Not running`, `Running
-// state unknown`: `AgentName`'s mark).
+// Open agents views retain their last rows and report the listener's next answer through the
+// body's listener field, so no page timer decides when a row sees that answer.
 
 const REFILLING = "The agent list is refilling. Try again in a moment.";
-// The agent list's cadence on these rows' pages.
-const ROW_POLL_MS = 1_000;
-// The `Retry-After` these rows' refilling list carries.
 const ROW_RETRY_AFTER_SECONDS = 1;
-// The two retries of a read Dispatch refused as refilling, each waiting out the answer's own
-// `Retry-After` and up to as much again, and a margin for a loaded runner. An upper bound only:
-// an assertion passes as soon as the view says so.
-const REFILL_TIMEOUT = 20_000;
-// A poll, the refilling read it makes (`REFILL_TIMEOUT`) and a margin, measured from whenever the
-// state flipped.
-const POLL_TIMEOUT = 30_000;
+const REFILL_TIMEOUT = 10_000;
+const VIEW_TIMEOUT = 10_000;
 const PLANNER_ROLE = "refill-planner";
 const DOCUMENT_SLUG = "refill-notes";
 
@@ -132,13 +110,18 @@ async function expectPlannerFacts(page: Page): Promise<void> {
   await expect(footer.getByTestId("agent-footer-dir")).toHaveText("/srv/refill-planner");
 }
 
-/** What the server answers `GET /api/v1/agents`: its status, its `Retry-After` and its code. */
-async function agentsAnswer(): Promise<{
+/** The states read of the planner and the watcher, as a page that draws them asks it. */
+const STATES_READ = `/api/v1/agents/states?id=${planner.session_id}&id=${watcher.session_id}`;
+
+/** What the server answers `path` - `GET /api/v1/agents`, or the states read (`STATES_READ`),
+ *  which reads the same listener list and so answers its refusals alike - with its status, its
+ *  `Retry-After` and its code. */
+async function agentsAnswer(path = "/api/v1/agents"): Promise<{
   code: unknown;
   retryAfter: string | null;
   status: number;
 }> {
-  const response = await fetch(new URL("/api/v1/agents", baseUrl), {
+  const response = await fetch(new URL(path, baseUrl), {
     headers: await userHeaders(),
   });
   const body = (await response.json()) as { code?: unknown };
@@ -253,21 +236,23 @@ async function expectFreshViewsRefilling(page: Page, fixture: RefillFixture): Pr
   await expect(page.getByTestId("issue-route-unreachable")).toHaveCount(0);
 }
 
+// SLOW(>=2s): several open pages follow a listener failure and recovery through their views.
 test("a list that starts refilling after a complete read claims no agent absent, and recovers", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
   const fixture = await seedRefillFixture([planner, watcher]);
   const alice = await asUser(browser, "alice");
-  await pollAgentListEvery(alice, ROW_POLL_MS);
   try {
     // A complete read: every view names the agents and counts what it reaches.
     const agentsPage = await alice.newPage();
+    const frames = listFrames(agentsPage);
     await agentsPage.goto("/agents");
     await expect(agentRow(agentsPage, planner.session_id)).toBeVisible();
     await expectNoRefillingWording(agentsPage);
 
     const livePage = await alice.newPage();
+    const liveFrames = listFrames(livePage);
     await livePage.goto(livePath);
     await expectPlannerFacts(livePage);
     await expectNoRefillingWording(livePage);
@@ -290,7 +275,17 @@ test("a list that starts refilling after a complete read claims no agent absent,
     const recipients = await askRecipients(page, fixture.askId);
     await expect(recipients).toContainText("Reaches 2");
 
+    const refillingAt = Date.now();
     await setListsState("refilling", { retryAfterSeconds: ROW_RETRY_AFTER_SECONDS });
+    for (const view of [frames, liveFrames]) {
+      await byDeadline(
+        "the view reports listener refilling",
+        refillingAt,
+        10_000,
+        () => view.body("agents"),
+        (body) => body !== undefined && "listener" in body && body.listener === "refilling"
+      );
+    }
 
     // The open composer reads the list again as its suggestions open: the rows it had stay, and
     // the refilling notice stands where the agent and role rows are read from.
@@ -301,14 +296,13 @@ test("a list that starts refilling after a complete read claims no agent absent,
 
     await expectFreshViewsRefilling(page, fixture);
 
-    // The two polling pages refreshed in place: rows and details from the complete read stay,
-    // under the refilling notice, and nothing reads as gone or unreachable.
-    await expect(refillingNotice(agentsPage)).toHaveText(REFILLING, { timeout: POLL_TIMEOUT });
+    // Both open pages retained the last complete rows under the listener notice.
+    await expect(refillingNotice(agentsPage)).toHaveText(REFILLING, { timeout: VIEW_TIMEOUT });
     await expect(agentRow(agentsPage, planner.session_id)).toBeVisible();
     await expect(agentsPage.getByRole("alert")).toHaveCount(0);
     await expectNoAbsenceClaim(agentsPage);
     await expectNoUnreachableWording(agentsPage);
-    await expect(refillingNotice(livePage)).toHaveText(REFILLING, { timeout: POLL_TIMEOUT });
+    await expect(refillingNotice(livePage)).toHaveText(REFILLING, { timeout: VIEW_TIMEOUT });
     await expectPlannerFacts(livePage);
     await expectNoAbsenceClaim(livePage);
     await expectNoUnreachableWording(livePage);
@@ -320,10 +314,10 @@ test("a list that starts refilling after a complete read claims no agent absent,
 
     await setListsState("ok");
 
-    // Recovery: the polls take the complete read back, and a Retry or a reload counts again.
-    await expect(refillingNotice(agentsPage)).toHaveCount(0, { timeout: POLL_TIMEOUT });
+    // Recovery: the views bring the complete answer back; Retry and reload count again too.
+    await expect(refillingNotice(agentsPage)).toHaveCount(0, { timeout: VIEW_TIMEOUT });
     await expect(agentRow(agentsPage, planner.session_id)).toBeVisible();
-    await expect(refillingNotice(livePage)).toHaveCount(0, { timeout: POLL_TIMEOUT });
+    await expect(refillingNotice(livePage)).toHaveCount(0, { timeout: VIEW_TIMEOUT });
     await expectPlannerFacts(livePage);
 
     await openIssueConversation(issuePage, fixture.issueKey);
@@ -351,11 +345,11 @@ test("a list that starts refilling after a complete read claims no agent absent,
   }
 });
 
+// SLOW(>=2s): the initially empty roster's listener becomes refilling on several page surfaces.
 test("an empty list that starts refilling never says nobody is connected", async ({ browser }) => {
   test.setTimeout(120_000);
   const fixture = await seedRefillFixture([]);
   const alice = await asUser(browser, "alice");
-  await pollAgentListEvery(alice, ROW_POLL_MS);
   try {
     // A complete, empty read is a true absence, and each view says so.
     const agentsPage = await alice.newPage();
@@ -408,11 +402,11 @@ test("an empty list that starts refilling never says nobody is connected", async
 
     await expectFreshViewsRefilling(page, fixture);
 
-    await expect(refillingNotice(agentsPage)).toHaveText(REFILLING, { timeout: POLL_TIMEOUT });
+    await expect(refillingNotice(agentsPage)).toHaveText(REFILLING, { timeout: VIEW_TIMEOUT });
     await expect(agentsPage.getByRole("alert")).toHaveCount(0);
     await expectNoAbsenceClaim(agentsPage);
     await expectNoUnreachableWording(agentsPage);
-    await expect(refillingNotice(livePage)).toHaveText(REFILLING, { timeout: POLL_TIMEOUT });
+    await expect(refillingNotice(livePage)).toHaveText(REFILLING, { timeout: VIEW_TIMEOUT });
     await expectNoAbsenceClaim(livePage);
     await expectNoUnreachableWording(livePage);
   } finally {
@@ -420,28 +414,34 @@ test("an empty list that starts refilling never says nobody is connected", async
   }
 });
 
+// SLOW(>=2s): the listener's HTTP refusal and each fresh browser surface are read independently.
 test("a listener refilling from the first read shows every view refilling", async ({ browser }) => {
   test.setTimeout(120_000);
   const fixture = await seedRefillFixture([planner, watcher]);
-  // What every view below reads: Dispatch's own refilling answer, not an unreachable listener,
-  // with the listener's `Retry-After` passed on as it is - the real listener's 5, and then the
-  // rows' own 1, which the views below wait out. Dispatch serves the listener's answer from a copy
-  // at most 5 s old (`routeRosterTTL`, `readRouteRoster` in internal/dispatch/api/agents.go), so
-  // the second figure shows once that copy is read again.
+  // What every view below reads, the agents list and the states read alike: Dispatch's own
+  // refilling answer, not an unreachable listener, with the listener's `Retry-After` passed on as
+  // it is - the real listener's 5, and then the rows' own 1, which the views below wait out. The
+  // server `e2e/run-server.sh` starts keeps no copy of the listener's list
+  // (`DISPATCH_TEST_ROSTER_UNCACHED=1`), so each read asks the fake listener and the second figure
+  // shows at the next read; a server that keeps one serves a copy at most 5 s old
+  // (`routeRosterTTL`, internal/dispatch/api/issue_route_status.go), which the poll waits out.
   await setListsState("refilling");
-  expect(await agentsAnswer()).toEqual({ code: "ENVOY_REFILLING", retryAfter: "5", status: 503 });
+  const refusedFirst = { code: "ENVOY_REFILLING", retryAfter: "5", status: 503 };
+  expect(await agentsAnswer()).toEqual(refusedFirst);
+  expect(await agentsAnswer(STATES_READ)).toEqual(refusedFirst);
   await setListsState("refilling", { retryAfterSeconds: ROW_RETRY_AFTER_SECONDS });
-  await expect.poll(agentsAnswer, { timeout: REFILL_TIMEOUT }).toEqual({
+  const refused = {
     code: "ENVOY_REFILLING",
     retryAfter: String(ROW_RETRY_AFTER_SECONDS),
     status: 503,
-  });
+  };
+  await expect.poll(() => agentsAnswer(), { timeout: REFILL_TIMEOUT }).toEqual(refused);
+  expect(await agentsAnswer(STATES_READ)).toEqual(refused);
   expect(await getIssue(fixture.issueKey)).toMatchObject({
     route_status: "unknown",
     route_status_reason: "refilling",
   });
   const alice = await asUser(browser, "alice");
-  await pollAgentListEvery(alice, ROW_POLL_MS);
   try {
     const page = await alice.newPage();
     await page.goto("/agents");
@@ -463,13 +463,13 @@ test("a listener refilling from the first read shows every view refilling", asyn
   }
 });
 
+// SLOW(>=2s): both existing and newly loaded pages distinguish an unreachable listener.
 test("a listener that cannot answer reads as unreachable on every view, never as refilling", async ({
   browser,
 }) => {
   test.setTimeout(150_000);
   const fixture = await seedRefillFixture([planner, watcher]);
   const alice = await asUser(browser, "alice");
-  await pollAgentListEvery(alice, ROW_POLL_MS);
   try {
     const agentsPage = await alice.newPage();
     await agentsPage.goto("/agents");
@@ -479,19 +479,35 @@ test("a listener that cannot answer reads as unreachable on every view, never as
     await expectPlannerFacts(livePage);
 
     await setListsState("down");
-    expect(await agentsAnswer()).toEqual({
-      code: "ENVOY_UNAVAILABLE",
-      retryAfter: null,
-      status: 503,
-    });
+    const unreachable = { code: "ENVOY_UNAVAILABLE", retryAfter: null, status: 503 };
+    expect(await agentsAnswer()).toEqual(unreachable);
+    expect(await agentsAnswer(STATES_READ)).toEqual(unreachable);
     expect(await getIssue(fixture.issueKey)).toMatchObject({
       route_status: "unknown",
       route_status_reason: "unreachable",
     });
 
     const page = await alice.newPage();
+    const frames = listFrames(page);
     await page.goto("/agents");
-    await expect(page.getByText(/^Could not load agents: /)).toBeVisible();
+    // Another tab of this reader joins the already-open shared view. Its snapshot carries the
+    // last good rows with an unreachable listener, so this is a refresh failure, not a cold load.
+    await byDeadline(
+      "the new tab receives retained rows and the listener failure",
+      Date.now(),
+      VIEW_TIMEOUT,
+      () => frames.body("agents"),
+      (body) =>
+        body !== undefined &&
+        "agents" in body &&
+        body.listener === "unreachable" &&
+        body.agents
+          .map((agent) => agent.session_id)
+          .sort()
+          .join() === [planner.session_id, watcher.session_id].sort().join()
+    );
+    await expect(page.getByRole("alert")).toHaveText(/^Could not refresh agents: /);
+    await expect(agentRow(page, planner.session_id)).toBeVisible();
     await expectNoRefillingWording(page);
     await expectNoAbsenceClaim(page);
 
@@ -546,16 +562,15 @@ test("a listener that cannot answer reads as unreachable on every view, never as
     await openProjectBoard(page, fixture.issueKey);
     await expect(page.getByTestId("issue-route-unreachable")).toHaveCount(0);
 
-    // The polling pages refreshed in place: they keep the rows they had and say the refresh
-    // failed, not that the list is refilling.
+    // The open pages updated in place: the last rows stay while the listener is unreachable.
     await expect(agentsPage.getByRole("alert")).toHaveText(/^Could not refresh agents: /, {
-      timeout: POLL_TIMEOUT,
+      timeout: VIEW_TIMEOUT,
     });
     await expect(agentRow(agentsPage, planner.session_id)).toBeVisible();
     await expectNoRefillingWording(agentsPage);
     await expectNoAbsenceClaim(agentsPage);
     await expect(livePage.getByTestId("agent-list-unreachable")).toBeVisible({
-      timeout: POLL_TIMEOUT,
+      timeout: VIEW_TIMEOUT,
     });
     await expectPlannerFacts(livePage);
     await expectNoRefillingWording(livePage);

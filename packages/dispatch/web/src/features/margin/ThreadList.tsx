@@ -138,11 +138,10 @@ export function ThreadList({
     anchorElementFor
   );
 
-  const card = (thread: Thread, composerClassName?: string) => (
+  const card = (thread: Thread) => (
     <ThreadCard
       actionFailure={actionFailure?.id === thread.key ? actionFailure : undefined}
       artifactSlug={artifactSlug}
-      composerClassName={composerClassName}
       expanded={expandedThreadKey === thread.key}
       editingCommentId={editingCommentId}
       savingCommentEditId={savingCommentEditId}

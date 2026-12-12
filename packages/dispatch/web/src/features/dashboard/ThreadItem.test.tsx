@@ -1,8 +1,10 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { answerRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type {
   AskRead,
@@ -18,10 +20,11 @@ import { composerNameOf } from "../conversation/composer-names";
 import type { SentDraft } from "../conversation/send-request";
 import { unsentDraftsOf } from "../conversation/unsent-drafts";
 import { NoTooltips } from "../issue-page/NoTooltips";
-import { DASHBOARD_WORDS } from "../issue-page/page-words";
+import { CONTROL_LABELS, DASHBOARD_WORDS } from "../issue-page/page-words";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
-import { AgentRegistryPoller, agentsQuery } from "../refs/agent-registry";
+import { AgentRegistryViews } from "../refs/agent-registry";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { NOTHING_PUBLISHED, PublishedReferenceNames } from "../refs/reference-names";
 import { replyRow } from "../threads/replies-fixture";
 import asksOpenBody from "./fixtures/asks-open.json";
 import changesBody from "./fixtures/changes.json";
@@ -86,18 +89,15 @@ function row(kind: MyReplyThreadRow["kind"], threadId: string): MyReplyThreadRow
  *  sent, which the box kept under the thread's send key. */
 function draw(thread: MyReplyRow, kept?: SentDraft) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The agents list as the shell's poll leaves it in the cache, read a while ago, and the shell's
-  // poller (`app.tsx`), which reads it again as soon as anything drawn asks for live agents: the
-  // names a thread draws come from the cache, and nothing on the item reads it again until the
-  // reader reaches the reply control (R8).
-  client.setQueryData(agentsQuery().queryKey, [], { updatedAt: 1 });
+  // The shell holds scoped views while a states reader is mounted. Text-only names read the
+  // cache; a draft naming a party or an open picker starts the view it needs.
   if (kept !== undefined) {
     unsentDraftsOf(client).write(composerNameOf(replySendKey(thread.thread_id)), kept);
   }
   return render(
     <MemoryRouter>
       <AppProviders client={client}>
-        <AgentRegistryPoller />
+        <AgentRegistryViews />
         <NoTooltips>
           <ThreadItem closed={false} issueKey={KEY} row={thread} viewer={READER} />
         </NoTooltips>
@@ -206,8 +206,8 @@ test("a thread whose root its author deleted draws no reply box, only a kept dra
 });
 
 // A reply the reader kept for a deleted root stands in the box's place, naming the root's author
-// from what the cache holds (`agentNames="cache"`): drawing it sends no agents read (R8), where
-// `AgentName`'s live form would read the cache's stale list again.
+// from what the client holds (`agentNames="cache"`): drawing it sends no agents read (R8), where
+// `AgentName`'s live form would read the author's state.
 test("a reply kept for a deleted root names its author from the cache and reads no agents", async () => {
   const author = {
     id: "dashboard-planner-titled",
@@ -220,8 +220,8 @@ test("a reply kept for a deleted root names its author from the cache and reads 
     deleted_by: author,
   } as CommentWithTrees;
   spies.push(spyOn(api, "getComment").mockResolvedValue({ comment: root, replies: [] }));
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  spies.push(listAgents);
+  const { listAgentStates, listAgents } = answerRegistry([]);
+  spies.push(listAgents, listAgentStates);
   const typed = "Raise it to five.";
   const view = draw(row("comment", "c-kept"), { body: typed, replacement: "" });
   try {
@@ -231,25 +231,115 @@ test("a reply kept for a deleted root names its author from the cache and reads 
     );
     expect(screen.getByRole("button", { name: "Discard my draft" })).toBeTruthy();
     expect(listAgents).not.toHaveBeenCalled();
+    expect(listAgentStates).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }
 });
 
-test("the reply control sends no agents read until the reader reaches it", async () => {
+// The reply control reads the full list only while its draft names a party or its picker is open:
+// drawn, and reached by focus, with a draft that names nobody, it sends no agents read; once
+// its draft names a party, it holds the view of every session without `seen`, whose rows give the
+// mode that party takes, and reads no route.
+test("the reply control sends no agents read while its draft names nobody, and holds the view of every session once its draft names a party", async () => {
+  const user = userEvent.setup();
   const read: CommentRead = {
     comment: comment("c-reach", "Root words.", BEFORE, PLANNER),
     replies: [comment("c-reach-1", "A write to answer.", AFTER, PLANNER)],
   };
   spies.push(spyOn(api, "getComment").mockResolvedValue(read));
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
-  spies.push(listAgents);
+  const { listAgentStates, listAgents, views } = answerRegistry([]);
+  spies.push(listAgents, listAgentStates);
   const view = draw(row("comment", "c-reach"));
   try {
     const box = await screen.findByRole("textbox", { name: "Reply" });
-    expect(listAgents).not.toHaveBeenCalled();
     act(() => box.focus());
-    await waitFor(() => expect(listAgents).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    expect(listAgents).not.toHaveBeenCalled();
+    expect(listAgentStates).not.toHaveBeenCalled();
+    await user.click(box);
+    await user.paste(`[@Planner](dispatch://agent/${PLANNER.id}) `);
+    await waitFor(() =>
+      expect(views.agents.subscribes().map(({ view }) => view)).toContainEqual({
+        kind: "agents",
+        all: true,
+      })
+    );
+    expect(listAgentStates).not.toHaveBeenCalled();
+    expect(listAgents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A Dashboard citation takes its words from the names the page publishes, and opens no `agents`
+// view for that citation alone. A citation a row reads on its own, one the page named no words
+// for, names its author as no registry answer does, the page's word for an agent, and opens no
+// `agents` view for the session, though the listener lists it under a title.
+test("a Dashboard row whose words cite a comment by a session opens no agents view for it", async () => {
+  const reviewer = { id: "dashboard-reviewer", kind: "session" } as const;
+  const cited = `dispatch://${KEY}/comment/c-cited`;
+  const read: CommentRead = {
+    comment: comment("c-cites", `Read ${cited} before you ship.`, BEFORE, {
+      id: READER,
+      kind: "user",
+    }),
+    replies: [],
+  };
+  const citedRead: CommentRead = {
+    comment: comment("c-cited", "Hold the deploy.", BEFORE, reviewer),
+    replies: [],
+  };
+  spies.push(
+    spyOn(api, "getComment").mockImplementation((id: string) =>
+      Promise.resolve(id === "c-cited" ? citedRead : read)
+    )
+  );
+  const { listAgentStates, listAgents, views } = answerRegistry([
+    {
+      capabilities: [],
+      dir: "/w",
+      host: "host",
+      last_activity: null,
+      last_seen: Date.parse(BEFORE),
+      machine_id: "host",
+      open_asks: 0,
+      roles: [],
+      session_id: reviewer.id,
+      state: "live",
+      title: "Review bot",
+    },
+  ]);
+  spies.push(listAgents, listAgentStates);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  // Drawn as Dashboard draws its rows: under the names it publishes, here none.
+  const view = render(
+    <MemoryRouter>
+      <AppProviders client={client}>
+        <AgentRegistryViews />
+        <NoTooltips>
+          <PublishedReferenceNames published={NOTHING_PUBLISHED}>
+            <ThreadItem
+              closed={false}
+              issueKey={KEY}
+              row={row("comment", "c-cites")}
+              viewer={READER}
+            />
+          </PublishedReferenceNames>
+        </NoTooltips>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  try {
+    await waitFor(() =>
+      expect(view.container.querySelector(`a[data-row-reference="${cited}"]`)?.textContent).toBe(
+        `${KEY} · comment by ${CONTROL_LABELS.unnamed_author}`
+      )
+    );
+    await act(async () => {});
+    expect(views.agents.subscribes()).toEqual([]);
+    expect(listAgents).not.toHaveBeenCalled();
+    expect(listAgentStates).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }

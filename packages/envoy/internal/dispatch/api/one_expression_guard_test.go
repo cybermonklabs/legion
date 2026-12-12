@@ -270,7 +270,7 @@ func TestOneExpressionDecidesWhoWaitsInOneSpelling(t *testing.T) {
 		}
 	}
 	for _, read := range []string{
-		"askReadColumns", "listInbox's query", "listOpenAsks's query", "myRepliesOwner",
+		"askReadColumns", "readInbox's query", "listOpenAsks's query", "myRepliesOwner",
 		"handAskOn's query", "askWaitingOnPerson's query",
 	} {
 		node, declared := declarations[read]

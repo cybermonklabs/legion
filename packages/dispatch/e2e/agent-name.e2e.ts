@@ -18,6 +18,7 @@ import {
 } from "./agent-name";
 import { setLiveSessions, setSessionLive } from "./agents";
 import { askCard } from "./inbox-pane";
+import { byDeadline, listFrames } from "./list-views";
 import { devices, expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -131,24 +132,25 @@ test("the live link opens that agent's conversation, running or not", async ({ b
   }
 });
 
-test("the page reads the agent list once, asks nothing per agent, and shows a rename and a stop without a reload", async ({
+// SLOW(>=2s): the seed's writes, the Conversation, and two listener changes delivered by views.
+test("the page reads its agents' states together, asks nothing per agent, and shows a rename and a stop without a reload", async ({
   browser,
 }) => {
-  // The open page learns of a rename and then of a stop only from the shell's 15 s registry
-  // poll, which this row's page clock fires: no row-level timeout is needed for it.
+  test.setTimeout(40_000);
   const seeded = await seed();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.clock.install();
-    const registryReads: string[] = [];
+    const frames = listFrames(page);
+    const listReads: string[] = [];
     const perAgentReads: string[] = [];
     page.on("request", (request) => {
-      const path = new URL(request.url()).pathname;
-      if (path === "/api/v1/agents") {
-        registryReads.push(path);
-      } else if (path.startsWith("/api/v1/agents/")) {
-        perAgentReads.push(path);
+      const url = new URL(request.url());
+      if (url.pathname === "/api/v1/agents/states" || url.pathname === "/api/v1/agents") {
+        listReads.push(url.pathname);
+      } else if (url.pathname.startsWith("/api/v1/agents/")) {
+        perAgentReads.push(url.pathname);
       }
     });
     await page.goto(`/issues/${seeded.runIssue}/conversation`);
@@ -159,26 +161,55 @@ test("the page reads the agent list once, asks nothing per agent, and shows a re
       "not-running"
     );
     await expect(agentIn(messageTurn(page, seeded.untitledMessage), untitledId)).toBeVisible();
-    expect(registryReads).toHaveLength(1);
+    // One scoped view names every agent the page draws, and sends no list HTTP read.
+    await expect
+      .poll(() => {
+        const latest = frames.sockets.sent
+          .filter(
+            (frame) =>
+              frame.type === "subscribe" && frame.view.kind === "agents" && "query" in frame.view
+          )
+          .at(-1);
+        return latest?.type === "subscribe" && "query" in latest.view
+          ? new URLSearchParams(latest.view.query).getAll("id").sort()
+          : [];
+      })
+      .toEqual([runId, stopId, untitledId].sort());
+    expect(listReads).toEqual([]);
     expect(perAgentReads).toEqual([]);
 
-    // The listener renames the running agent, then drops it: the open page follows both. The page
-    // learns of each only on the shell's 15 s registry poll, which the clock fires rather than
-    // the row waiting it out; each jump also trips the live socket's own 15 s silence check, so
-    // the tab reconnects, which changes neither count below (a reconnect reads no agent).
+    // Both changes arrive on the same page through a refreshed agents view.
+    const renamed = Date.now();
     await setLiveSessions([{ session_id: runId, title: "Running agent (renamed)" }]);
-    await page.clock.fastForward(15_000);
-    // TanStack's notifyManager batches its delivery on a zero-delay page timer.
-    await page.clock.runFor(1);
+    await byDeadline(
+      "the view names the renamed session",
+      renamed,
+      10_000,
+      () => frames.body("agents"),
+      (body) =>
+        body !== undefined &&
+        "agents" in body &&
+        body.agents.some((agent) => agent.title === "Running agent (renamed)")
+    );
     await expect(claim).toContainText("Running agent (renamed)");
     await expect(agentIn(messageTurn(page, seeded.runMessage), runId)).toContainText(
       "Running agent (renamed)"
     );
+    const stopped = Date.now();
     await setSessionLive(runId, false);
-    await page.clock.fastForward(15_000);
-    await page.clock.runFor(1);
+    await byDeadline(
+      "the view removes the session",
+      stopped,
+      10_000,
+      () => frames.body("agents"),
+      (body) =>
+        body !== undefined &&
+        "agents" in body &&
+        !body.agents.some((agent) => agent.session_id === runId)
+    );
     await expect(claim).toHaveAttribute("data-agent-state", "not-running");
     await expect(claim.getByRole("img", { exact: true, name: "Not running" })).toBeVisible();
+    expect(listReads).toEqual([]);
     expect(perAgentReads).toEqual([]);
   } finally {
     await alice.close();

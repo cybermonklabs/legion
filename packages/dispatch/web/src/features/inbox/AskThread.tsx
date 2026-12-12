@@ -388,9 +388,10 @@ export function AskReplyComposer({
   // The form shows a refused reply itself, with Retry, under the draft it kept. Each press
   // carries the ask it replies to, as an answer's does (`useAskAnswerForm`): where it posts, and
   // the draft and the thread its landing clears and reads again, are that ask's, whichever ask a
-  // host draws this composer for by then. A reply leaves the ask's row in the Inbox's read: an
-  // Inbox Send's landing reads the Inbox again (`readInboxAfterSend`), and the Inbox keeps the
-  // ask's rows until that read (`useInboxOwnSend`).
+  // host draws this composer for by then. A reply leaves the ask's row in the Inbox's read. Its
+  // landing waits for the Inbox's threads read and for its returned comment ID in the open ask's
+  // thread (`readInboxAfterSend`); an absent or closed ask has no outcome left to wait on. The
+  // Inbox keeps the ask's rows until then (`useInboxOwnSend`).
   const options: OutstandingAnswerWriteOptions<Comment, ReplyPress> = {
     drawnFor: replySubject(ask.id),
     // The question goes in as its plain-text projection, the words the card draws: the reading
@@ -418,13 +419,13 @@ export function AskReplyComposer({
     onError: (_error, press) => {
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
     },
-    onSuccess: (_comment, press, focus) => {
+    onSuccess: (comment, press, focus) => {
       landReply(press);
       if (!press.inboxSend) return;
       const readBack = holdReadThrough(
         queryClient,
         askSendReadKey("reply", press.ask.id),
-        readInboxAfterSend(queryClient),
+        readInboxAfterSend(queryClient, press, comment?.id),
         focus
       );
       inboxHost?.onAskSendLanded(press, readBack);

@@ -1,10 +1,11 @@
 /**
  * The snooze writes (`useAskSnoozeWrites`, `useAskSnoozeMany`) against the Inbox read they move
- * the rows in: a read asked while a snooze is out waits for Dispatch's answer.
+ * the rows in: a frame of the Inbox's view that comes while a snooze is out waits for Dispatch to
+ * take it.
  */
 
-import { expect, spyOn, test } from "bun:test";
-import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { expect, mock, spyOn, test } from "bun:test";
+import { hashKey, type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -13,6 +14,7 @@ import { MemoryRouter } from "react-router-dom";
 import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { serveListViews } from "../../__tests__/live-socket-harness";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -27,7 +29,8 @@ import {
   askUnsnoozeRequest,
   NetworkError,
 } from "../../api/client";
-import { inboxQuery, whoAmIQuery } from "../../api/queries";
+import { liveSocketFor } from "../../api/live-socket";
+import { asksWaitingCountQuery, whoAmIQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { AskSnooze, DispatchEvent, InboxRow } from "../../api/types";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
@@ -36,29 +39,70 @@ import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { writesOf } from "../writes/write-store";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { issueAsk } from "./inbox-fixture";
+import { inboxQuery, useInboxView } from "./inbox-query";
 import { SnoozeControl } from "./SnoozeControl";
 import { type AskSnoozeFailure, useAskSnooze, useAskSnoozeMany } from "./useAskSnooze";
 
 const UNTIL = "2026-11-20T09:00:00Z";
 
+/** `rows` in id order, the order each test's `served.rows` is written in. */
+function idOrder(rows: readonly InboxRow[] | undefined): InboxRow[] | undefined {
+  return rows === undefined ? undefined : [...rows].sort((a, b) => a.id.localeCompare(b.id));
+}
+
 /**
  * `use` beside the Inbox's read and under the Inbox's snooze writes, under Dispatch's own client
- * signed in as alice, with `GET /api/v1/inbox` answering what `served.rows` holds when it is
- * asked: what Dispatch holds, which the test moves as Dispatch takes each write.
+ * signed in as alice, holding the Inbox's view as the page does, which Dispatch answers with what
+ * `served.rows` holds: what Dispatch holds, which the test moves as Dispatch takes each write. The
+ * read's rows are drawn in id order. `landings` is called each time an answer of the view lands in
+ * the Inbox's read; `readInboxAgain` is Dispatch reading the view again for somebody else's write -
+ * a question asked and taken back - and sending its frames, which carry what `served.rows` holds
+ * then.
  */
 function renderBesideInbox<T>(served: { rows: InboxRow[] }, use: () => T) {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served.rows);
+  const views = serveListViews();
+  views.inbox.serve(() => served.rows);
+  const landings = mock(() => {});
+  const inboxHash = hashKey(inboxQuery().queryKey);
+  const unsubscribe = client.getQueryCache().subscribe((event) => {
+    if (
+      event.type === "updated" &&
+      event.action.type === "success" &&
+      event.action.manual !== true &&
+      event.query.queryHash === inboxHash
+    ) {
+      landings();
+    }
+  });
+  let asked = 0;
+  const readInboxAgain = async () => {
+    asked += 1;
+    const meanwhile = issueAsk({ id: `asked-meanwhile-${asked}` });
+    views.inbox.serve(() => [...served.rows, meanwhile]);
+    await views.inbox.send();
+    views.inbox.serve(() => served.rows);
+    await views.inbox.send();
+  };
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>
       <SnoozeWrites>{children}</SnoozeWrites>
     </QueryClientProvider>
   );
-  const hook = renderHook(() => ({ inbox: useQuery(inboxQuery()).data, write: use() }), {
-    wrapper,
-  });
-  return { client, getInbox, hook };
+  const hook = renderHook(
+    () => {
+      useInboxView();
+      return { inbox: idOrder(useQuery(inboxQuery()).data), write: use() };
+    },
+    { wrapper }
+  );
+  const stop = () => {
+    unsubscribe();
+    liveSocketFor(client).close();
+    views.restore();
+  };
+  return { client, hook, landings, readInboxAgain, stop, views };
 }
 
 /** When each row of an Inbox read is snoozed until. */
@@ -66,14 +110,16 @@ function snoozedUntil(rows: readonly InboxRow[] | undefined): (string | null)[] 
   return rows?.map((row) => row.snoozed_until);
 }
 
-// A read of the Inbox asked while a snooze is out - an event's refresh, another surface - can
-// reach Dispatch before the snooze does, and its answer would bring the row back out of Later
-// while the control still says it is saving.
-test("a read of the Inbox asked while a snooze is out waits for its answer, and never brings the row back out of Later", async () => {
+// A frame of the Inbox's view that comes while a snooze is out - Dispatch reading the view again
+// for somebody else's write - can be composed before Dispatch takes the snooze, so it waits for
+// the snooze's answer, and the row stays in Later while the control still says it is saving.
+test("a frame of the Inbox's view that comes while a snooze is out waits for its answer, and never brings the row back out of Later", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" })] };
   const snooze = Promise.withResolvers<AskSnooze>();
   const snoozeAsk = answerAskSnoozes().mockReturnValue(snooze.promise);
-  const { client, getInbox, hook } = renderBesideInbox(served, () => useAskSnooze("ask-1"));
+  const { hook, landings, readInboxAgain, stop } = renderBesideInbox(served, () =>
+    useAskSnooze("ask-1")
+  );
   try {
     await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null]));
     act(() => hook.result.current.write.submit(UNTIL));
@@ -82,33 +128,35 @@ test("a read of the Inbox asked while a snooze is out waits for its answer, and 
     );
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL]);
 
-    // Dispatch has not taken the snooze, so a read that reached it now would answer no moment.
+    // Dispatch has not taken the snooze: the frames it sends now wait.
+    await readInboxAgain();
     await act(async () => {
-      void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(landings).toHaveBeenCalledTimes(1);
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL]);
 
-    // Dispatch takes it, and somebody asks another question meanwhile: the read goes now, and
-    // draws both.
+    // Dispatch takes it, and somebody asks another question meanwhile: the held frames land once
+    // it answers, and its next frame draws both.
     served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
     await act(async () => {
       snooze.resolve({ snoozed_until: UNTIL });
       await settle();
     });
-    await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
+    await waitFor(() => expect(landings.mock.calls.length).toBeGreaterThan(1));
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL]);
+    await readInboxAgain();
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
   } finally {
     hook.unmount();
-    getInbox.mockRestore();
+    stop();
   }
 });
 
 // A bulk snooze moves every marked row into Later at once and is out until the last of its asks
-// is decided: a read answered before then would bring back out of Later the rows Dispatch has not
+// is decided: a frame landed before then would bring back out of Later the rows Dispatch has not
 // taken yet.
-test("a read of the Inbox asked while a bulk snooze is out waits until the last of its asks is decided", async () => {
+test("a frame of the Inbox's view that comes while a bulk snooze is out waits until the last of its asks is decided", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
   const answers = new Map<string, ReturnType<typeof Promise.withResolvers<AskSnooze>>>();
   answerAskSnoozes().mockImplementation((id) => {
@@ -116,7 +164,7 @@ test("a read of the Inbox asked while a bulk snooze is out waits until the last 
     answers.set(id, answer);
     return answer.promise;
   });
-  const { client, getInbox, hook } = renderBesideInbox(served, useAskSnoozeMany);
+  const { hook, landings, readInboxAgain, stop } = renderBesideInbox(served, useAskSnoozeMany);
   try {
     await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
     let submitted: Promise<{ failed: readonly AskSnoozeFailure[] }> | undefined;
@@ -126,24 +174,24 @@ test("a read of the Inbox asked while a bulk snooze is out waits until the last 
     await waitFor(() => expect([...answers.keys()]).toEqual(["ask-1", "ask-2"]));
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
 
-    // Dispatch has taken neither, so a read that reached it now would answer no moment for both.
+    // Dispatch has taken neither: the frames it sends now wait.
+    await readInboxAgain();
     await act(async () => {
-      void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(landings).toHaveBeenCalledTimes(1);
 
-    // It takes the first; the second is still out, so the read still waits.
+    // It takes the first; the second is still out, so the frames still wait.
     served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
     await act(async () => {
       answers.get("ask-1")?.resolve({ snoozed_until: UNTIL });
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(landings).toHaveBeenCalledTimes(1);
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
 
     // It refuses the second, and somebody asks another question meanwhile: that row is rolled
-    // back, and then the read goes and draws what Dispatch holds.
+    // back, the held frames land, and the next frame draws what Dispatch holds.
     served.rows = [...served.rows, issueAsk({ id: "ask-3" })];
     await act(async () => {
       answers
@@ -154,11 +202,12 @@ test("a read of the Inbox asked while a bulk snooze is out waits until the last 
     expect(await submitted).toEqual({
       failed: [{ askId: "ask-2", reason: "snoozed_until is too far", stopped: false }],
     });
-    await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
+    await waitFor(() => expect(landings.mock.calls.length).toBeGreaterThan(1));
+    await readInboxAgain();
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
   } finally {
     hook.unmount();
-    getInbox.mockRestore();
+    stop();
   }
 });
 
@@ -177,19 +226,18 @@ function userStateEvent(login: string, changed: readonly string[]): DispatchEven
   } as DispatchEvent;
 }
 
-// The Inbox lists the questions other people ask, so a read held until the snooze's answer,
+// The Inbox lists the questions other people ask, so a frame held until the snooze's answer,
 // however late, would keep back a question asked meanwhile that long. The snooze's own event -
-// alice's state, its snoozes moved - says Dispatch has taken it: the held read goes then, and draws
-// the row in Later beside the new question while the snooze's answer is still out. Bob's snooze,
-// or a change of alice's state that moves no snooze, leaves the read held.
-test("a read of the Inbox held behind a snooze goes on the snooze's own event, and shows a question asked meanwhile before its answer", async () => {
+// alice's state, its snoozes moved - says Dispatch has taken it: the held frames land then, and
+// the read draws the row in Later beside the new question while the snooze's answer is still out.
+// Bob's snooze, or a change of alice's state that moves no snooze, leaves the frames held.
+test("a frame of the Inbox's view held behind a snooze lands on the snooze's own event, and shows a question asked meanwhile before its answer", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" })] };
   const snooze = Promise.withResolvers<AskSnooze>();
   const snoozeAsk = answerAskSnoozes().mockReturnValue(snooze.promise);
-  const { client, getInbox, hook } = renderBesideInbox(served, () => useAskSnooze("ask-1"));
-  const readInboxAgain = () => {
-    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
-  };
+  const { client, hook, landings, readInboxAgain, stop } = renderBesideInbox(served, () =>
+    useAskSnooze("ask-1")
+  );
   try {
     await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null]));
     act(() => hook.result.current.write.submit(UNTIL));
@@ -198,32 +246,35 @@ test("a read of the Inbox held behind a snooze goes on the snooze's own event, a
     );
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL]);
 
-    // Dispatch has not taken the snooze, so a read that reached it now would answer no moment.
+    // Dispatch has not taken the snooze: the frames it sends now wait.
+    await readInboxAgain();
     await act(async () => {
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(landings).toHaveBeenCalledTimes(1);
 
     // Neither bob's snooze nor a change of alice's state that moves no snooze is this snooze.
     await act(async () => {
       hearLiveEvent(client, userStateEvent("bob", ["snoozed"]), "alice");
       hearLiveEvent(client, userStateEvent("alice", ["pinned"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    await readInboxAgain();
+    await act(async () => {
+      await settle();
+    });
+    expect(landings).toHaveBeenCalledTimes(1);
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL]);
 
     // Dispatch takes the snooze, and somebody asks another question meanwhile: the snooze's event
-    // comes, and the read it held goes, with the refresh the event asks for behind it.
+    // comes, the frames it held land, and the next frame draws both.
     served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
     await act(async () => {
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(landings.mock.calls.length).toBeGreaterThan(1));
+    await readInboxAgain();
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
     expect(hook.result.current.write.pending).toBe(true);
 
@@ -236,15 +287,15 @@ test("a read of the Inbox held behind a snooze goes on the snooze's own event, a
     expect(hook.result.current.inbox).toEqual(served.rows);
   } finally {
     hook.unmount();
-    getInbox.mockRestore();
+    stop();
   }
 });
 
 // A bulk snooze's asks each publish a snooze event that names no ask, so its hold ends once as
 // many of them have come as it has asks: one alone may be the first ask's, with the second not
-// yet taken. The held read goes then, and draws both rows in Later beside the question asked
-// meanwhile while the asks' answers are still out. A change that moves no snooze counts none.
-test("a read of the Inbox held behind a bulk snooze goes once as many snooze events as asks have come, and shows a question asked meanwhile before their answers", async () => {
+// yet taken. The held frames land then, and the read draws both rows in Later beside the question
+// asked meanwhile while the asks' answers are still out. A change that moves no snooze counts none.
+test("a frame of the Inbox's view held behind a bulk snooze lands once as many snooze events as asks have come, and shows a question asked meanwhile before their answers", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
   const answers = new Map<string, ReturnType<typeof Promise.withResolvers<AskSnooze>>>();
   answerAskSnoozes().mockImplementation((id) => {
@@ -252,10 +303,10 @@ test("a read of the Inbox held behind a bulk snooze goes once as many snooze eve
     answers.set(id, answer);
     return answer.promise;
   });
-  const { client, getInbox, hook } = renderBesideInbox(served, useAskSnoozeMany);
-  const readInboxAgain = () => {
-    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
-  };
+  const { client, hook, landings, readInboxAgain, stop } = renderBesideInbox(
+    served,
+    useAskSnoozeMany
+  );
   try {
     await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
     let submitted: Promise<{ failed: readonly AskSnoozeFailure[] }> | undefined;
@@ -265,27 +316,30 @@ test("a read of the Inbox held behind a bulk snooze goes once as many snooze eve
     await waitFor(() => expect([...answers.keys()]).toEqual(["ask-1", "ask-2"]));
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
 
-    // Dispatch has taken neither, so a read that reached it now would answer no moment for both.
+    // Dispatch has taken neither: the frames it sends now wait.
+    await readInboxAgain();
     await act(async () => {
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(landings).toHaveBeenCalledTimes(1);
 
     // It takes the first, whose event comes; bob's snooze and a change of alice's state that
-    // moves no snooze come too. The second may not be in yet, so the read still waits.
+    // moves no snooze come too. The second may not be in yet, so the frames still wait.
     await act(async () => {
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
       hearLiveEvent(client, userStateEvent("bob", ["snoozed"]), "alice");
       hearLiveEvent(client, userStateEvent("alice", ["pinned"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    await readInboxAgain();
+    await act(async () => {
+      await settle();
+    });
+    expect(landings).toHaveBeenCalledTimes(1);
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
 
     // It takes the second, and somebody asks another question meanwhile: the second event comes,
-    // and the read the set held goes, with the refresh the event asks for behind it.
+    // the frames the set held land, and the next frame draws what Dispatch holds.
     served.rows = [
       issueAsk({ id: "ask-1", snoozed_until: UNTIL }),
       issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
@@ -293,10 +347,10 @@ test("a read of the Inbox held behind a bulk snooze goes once as many snooze eve
     ];
     await act(async () => {
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(landings.mock.calls.length).toBeGreaterThan(1));
+    await readInboxAgain();
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
     expect(hook.result.current.write.pending).toBe(true);
 
@@ -310,7 +364,7 @@ test("a read of the Inbox held behind a bulk snooze goes once as many snooze eve
     expect(hook.result.current.inbox).toEqual(served.rows);
   } finally {
     hook.unmount();
-    getInbox.mockRestore();
+    stop();
   }
 });
 
@@ -327,18 +381,15 @@ function heldSnoozeAnswers(): Map<string, (answer: AskSnooze) => void> {
 
 // A snooze's event names no ask: Dispatch replays it to every signed-in feed. So with two snoozes
 // out, one such event is one of the two, and says nothing of the other, which Dispatch may not
-// have taken yet: it ends one hold, and a read of the Inbox asked then still waits, since its
-// answer could bring the other row back out of Later. The second event ends the other hold.
-test("one snooze event ends the hold of one of two snoozes out, and a read of the Inbox waits for the other's", async () => {
+// have taken yet: it ends one hold, and a frame of the Inbox's view that comes then still waits,
+// since it could bring the other row back out of Later. The second event ends the other hold.
+test("one snooze event ends the hold of one of two snoozes out, and a frame of the Inbox's view waits for the other's", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
   const answers = heldSnoozeAnswers();
-  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+  const { client, hook, landings, readInboxAgain, stop } = renderBesideInbox(served, () => ({
     first: useAskSnooze("ask-1"),
     second: useAskSnooze("ask-2"),
   }));
-  const readInboxAgain = () => {
-    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
-  };
   try {
     await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
     act(() => hook.result.current.write.first.submit(UNTIL));
@@ -346,19 +397,22 @@ test("one snooze event ends the hold of one of two snoozes out, and a read of th
     await waitFor(() => expect([...answers.keys()].sort()).toEqual(["ask-1", "ask-2"]));
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
 
-    // Dispatch takes one of the two, whose event comes. The other may not be in yet, so a read
-    // asked now waits.
+    // Dispatch takes one of the two, whose event comes. The other may not be in yet, so the
+    // frames Dispatch sends now wait.
     served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
     await act(async () => {
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    await readInboxAgain();
+    await act(async () => {
+      await settle();
+    });
+    expect(landings).toHaveBeenCalledTimes(1);
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
 
     // It takes the other, and somebody asks another question meanwhile: the second event comes,
-    // and the read goes.
+    // and the held frames land.
     served.rows = [
       issueAsk({ id: "ask-1", snoozed_until: UNTIL }),
       issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
@@ -366,10 +420,10 @@ test("one snooze event ends the hold of one of two snoozes out, and a read of th
     ];
     await act(async () => {
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(landings.mock.calls.length).toBeGreaterThan(1));
+    await readInboxAgain();
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
@@ -383,52 +437,56 @@ test("one snooze event ends the hold of one of two snoozes out, and a read of th
     expect(hook.result.current.inbox).toEqual(served.rows);
   } finally {
     hook.unmount();
-    getInbox.mockRestore();
+    stop();
   }
 });
 
 // Dispatch can take a later snooze first and answer it while an older one is still out. That
 // answer says the later snooze is in, so its event is due, where the older one may not be in yet:
-// the next snooze event goes to the snooze whose answer is in, and a read of the Inbox asked then
-// still waits for the older snooze's event.
-test("a snooze answered before the one pressed ahead of it takes the next snooze event, and a read of the Inbox waits for the older one's", async () => {
+// the next snooze event goes to the snooze whose answer is in, and a frame of the Inbox's view
+// that comes then still waits for the older snooze's event.
+test("a snooze answered before the one pressed ahead of it takes the next snooze event, and a frame of the Inbox's view waits for the older one's", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
   const answers = heldSnoozeAnswers();
-  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+  const { client, hook, landings, readInboxAgain, stop } = renderBesideInbox(served, () => ({
     first: useAskSnooze("ask-1"),
     second: useAskSnooze("ask-2"),
   }));
-  const readInboxAgain = () => {
-    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
-  };
   try {
     await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
     act(() => hook.result.current.write.first.submit(UNTIL));
     act(() => hook.result.current.write.second.submit(UNTIL));
     await waitFor(() => expect([...answers.keys()].sort()).toEqual(["ask-1", "ask-2"]));
 
-    // Dispatch takes the second and answers it. The first is still out, so the read the second
-    // asks as it settles waits.
+    // Dispatch takes the second and answers it. The first is still out, so the frame that
+    // carries the second waits.
     served.rows = [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2", snoozed_until: UNTIL })];
     await act(async () => {
       answers.get("ask-2")?.({ snoozed_until: UNTIL });
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
-    expect(getInbox).toHaveBeenCalledTimes(1);
-    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
-
-    // The second's event comes after its answer. The first is still out, and the read waits.
+    await readInboxAgain();
     await act(async () => {
-      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(landings).toHaveBeenCalledTimes(1);
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
+
+    // The second's event comes after its answer. The first is still out, and the frames wait.
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      await settle();
+    });
+    await readInboxAgain();
+    await act(async () => {
+      await settle();
+    });
+    expect(landings).toHaveBeenCalledTimes(1);
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
 
     // Dispatch takes the first, whose event comes, and somebody asks another question meanwhile:
-    // the read goes.
+    // the held frames land.
     served.rows = [
       issueAsk({ id: "ask-1", snoozed_until: UNTIL }),
       issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
@@ -436,10 +494,10 @@ test("a snooze answered before the one pressed ahead of it takes the next snooze
     ];
     await act(async () => {
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(landings.mock.calls.length).toBeGreaterThan(1));
+    await readInboxAgain();
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
@@ -451,26 +509,23 @@ test("a snooze answered before the one pressed ahead of it takes the next snooze
     expect(hook.result.current.inbox).toEqual(served.rows);
   } finally {
     hook.unmount();
-    getInbox.mockRestore();
+    stop();
   }
 });
 
 // A bulk snooze of two asks waits for two snooze events, and a snooze pressed after it for one.
 // Each event is one write's, so it counts toward one hold alone, the oldest still waiting for
-// one: the first two end the bulk snooze's hold, and a read of the Inbox asked then still waits
-// for the third, which ends the later snooze's.
-test("a bulk snooze of two asks and a snooze pressed after it hold the Inbox until three snooze events have come", async () => {
+// one: the first two end the bulk snooze's hold, and a frame of the Inbox's view that comes then
+// still waits for the third, which ends the later snooze's.
+test("a bulk snooze of two asks and a snooze pressed after it hold the Inbox's frames until three snooze events have come", async () => {
   const served = {
     rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" }), issueAsk({ id: "ask-3" })],
   };
   const answers = heldSnoozeAnswers();
-  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+  const { client, hook, landings, readInboxAgain, stop } = renderBesideInbox(served, () => ({
     many: useAskSnoozeMany(),
     one: useAskSnooze("ask-3"),
   }));
-  const readInboxAgain = () => {
-    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
-  };
   try {
     await waitFor(() =>
       expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null, null])
@@ -485,17 +540,20 @@ test("a bulk snooze of two asks and a snooze pressed after it hold the Inbox unt
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL, UNTIL]);
 
     // Two snooze events come: as many as the bulk snooze has asks, but one of them may be the
-    // later snooze's, and a read asked now waits.
+    // later snooze's, and the frames Dispatch sends now wait.
     await act(async () => {
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    await readInboxAgain();
+    await act(async () => {
+      await settle();
+    });
+    expect(landings).toHaveBeenCalledTimes(1);
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL, UNTIL]);
 
-    // The third comes, and the read goes.
+    // The third comes, and the held frames land.
     served.rows = [
       issueAsk({ id: "ask-1", snoozed_until: UNTIL }),
       issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
@@ -504,10 +562,10 @@ test("a bulk snooze of two asks and a snooze pressed after it hold the Inbox unt
     ];
     await act(async () => {
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(landings.mock.calls.length).toBeGreaterThan(1));
+    await readInboxAgain();
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
@@ -520,27 +578,24 @@ test("a bulk snooze of two asks and a snooze pressed after it hold the Inbox unt
     expect(hook.result.current.inbox).toEqual(served.rows);
   } finally {
     hook.unmount();
-    getInbox.mockRestore();
+    stop();
   }
 });
 
 /**
  * Has Dispatch take a snooze later than its deadline and then a snooze pressed after it: the first
- * snooze's hold lets the Inbox's reads go at its deadline, with the snooze still out, and the
+ * snooze's hold lets the Inbox's frames land at its deadline, with the snooze still out, and the
  * reader then snoozes the second ask. Dispatch answers the first, and its event comes
- * `eventAfterAnswer` ms after that answer. A read of the Inbox asked then waits through the first
- * snooze's event for the second's, and then shows what Dispatch holds.
+ * `eventAfterAnswer` ms after that answer. A frame of the Inbox's view that comes then waits
+ * through the first snooze's event for the second's, and then shows what Dispatch holds.
  */
 async function snoozePastDeadlineThenAnother(eventAfterAnswer: number): Promise<void> {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
   const answers = heldSnoozeAnswers();
-  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+  const { client, hook, landings, readInboxAgain, stop } = renderBesideInbox(served, () => ({
     first: useAskSnooze("ask-1"),
     second: useAskSnooze("ask-2"),
   }));
-  const readInboxAgain = () => {
-    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
-  };
   try {
     await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
     act(() => hook.result.current.write.first.submit(UNTIL));
@@ -553,28 +608,35 @@ async function snoozePastDeadlineThenAnother(eventAfterAnswer: number): Promise<
     await waitFor(() => expect([...answers.keys()]).toEqual(["ask-1", "ask-2"]));
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
 
-    // Dispatch takes the first and answers it. The second is still out, so the read the first
-    // asks as it settles waits.
+    // Dispatch takes the first and answers it. The second is still out, so the frame that
+    // carries the first waits.
     served.rows = [issueAsk({ id: "ask-1", snoozed_until: UNTIL }), issueAsk({ id: "ask-2" })];
     await act(async () => {
       answers.get("ask-1")?.({ snoozed_until: UNTIL });
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.first.pending).toBe(false));
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    await readInboxAgain();
+    await act(async () => {
+      await settle();
+    });
+    expect(landings).toHaveBeenCalledTimes(1);
 
-    // The first's event comes after its answer. It is the first's, and the read waits still.
+    // The first's event comes after its answer. It is the first's, and the frames wait still.
     if (eventAfterAnswer > 0) await jump(eventAfterAnswer);
     await act(async () => {
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    await readInboxAgain();
+    await act(async () => {
+      await settle();
+    });
+    expect(landings).toHaveBeenCalledTimes(1);
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, UNTIL]);
 
     // Dispatch takes the second, whose event comes, and somebody asks another question meanwhile:
-    // the read goes.
+    // the held frames land.
     served.rows = [
       issueAsk({ id: "ask-1", snoozed_until: UNTIL }),
       issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
@@ -582,10 +644,10 @@ async function snoozePastDeadlineThenAnother(eventAfterAnswer: number): Promise<
     ];
     await act(async () => {
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(landings.mock.calls.length).toBeGreaterThan(1));
+    await readInboxAgain();
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
@@ -597,15 +659,16 @@ async function snoozePastDeadlineThenAnother(eventAfterAnswer: number): Promise<
     expect(hook.result.current.inbox).toEqual(served.rows);
   } finally {
     hook.unmount();
-    getInbox.mockRestore();
+    stop();
   }
 }
 
-// Dispatch can take a snooze later than its deadline: its hold lets the Inbox's reads go then,
+// Dispatch can take a snooze later than its deadline: its hold lets the Inbox's frames land then,
 // and the snooze is still out. Its event still comes once Dispatch takes it, here after its
-// answer, and is still that snooze's. A snooze pressed after the deadline holds the Inbox until
-// its own event: the late snooze's event, though it names no ask, ends no hold of the later one.
-test("a snooze past its deadline takes its own event after its answer, and a read of the Inbox waits for the event of the snooze pressed after it", async () => {
+// answer, and is still that snooze's. A snooze pressed after the deadline holds the Inbox's frames
+// until its own event: the late snooze's event, though it names no ask, ends no hold of the later
+// one.
+test("a snooze past its deadline takes its own event after its answer, and a frame of the Inbox's view waits for the event of the snooze pressed after it", async () => {
   await onFakeClock(() => snoozePastDeadlineThenAnother(0));
 });
 
@@ -613,7 +676,7 @@ test("a snooze past its deadline takes its own event after its answer, and a rea
 // Postgres instance before it has ended (the safe horizon of the event stream relay), so with the
 // socket up all along a snooze's event can come seconds after its answer. It is still that
 // snooze's, and ends no hold of the snooze pressed after it.
-test("a snooze past its deadline takes its own event 5 s after its answer, and a read of the Inbox waits for the event of the snooze pressed after it", async () => {
+test("a snooze past its deadline takes its own event 5 s after its answer, and a frame of the Inbox's view waits for the event of the snooze pressed after it", async () => {
   await onFakeClock(() => snoozePastDeadlineThenAnother(5_000));
 });
 
@@ -641,33 +704,34 @@ const refusal = () =>
 
 // Dispatch commits nothing of a snooze it refuses, so it publishes no event for it. The refused
 // snooze's hold waits for none: the next snooze event is the one pressed after it, and ends that
-// one's hold, so a read of the Inbox asked then goes.
+// one's hold, so the frames of the Inbox's view held then land.
 test("a snooze Dispatch refuses waits for no event, and the next snooze event ends the hold of the snooze pressed after it", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
   const verdicts = heldSnoozeVerdicts();
-  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+  const { client, hook, landings, readInboxAgain, stop } = renderBesideInbox(served, () => ({
     first: useAskSnooze("ask-1"),
     second: useAskSnooze("ask-2"),
   }));
-  const readInboxAgain = () => {
-    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
-  };
   try {
     await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
     act(() => hook.result.current.write.first.submit(UNTIL));
     act(() => hook.result.current.write.second.submit(UNTIL));
     await waitFor(() => expect([...verdicts.keys()].sort()).toEqual(["ask-1", "ask-2"]));
 
-    // Dispatch refuses the first, and the read it asks as it settles waits for the second.
+    // Dispatch refuses the first, and the frames it sends then wait for the second.
     await act(async () => {
       verdicts.get("ask-1")?.reject(refusal());
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.first.failed).toBe(true));
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    await readInboxAgain();
+    await act(async () => {
+      await settle();
+    });
+    expect(landings).toHaveBeenCalledTimes(1);
 
     // Dispatch takes the second, whose event comes, and somebody asks another question meanwhile:
-    // the read goes.
+    // the held frames land.
     served.rows = [
       issueAsk({ id: "ask-1" }),
       issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
@@ -675,10 +739,10 @@ test("a snooze Dispatch refuses waits for no event, and the next snooze event en
     ];
     await act(async () => {
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(landings.mock.calls.length).toBeGreaterThan(1));
+    await readInboxAgain();
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
@@ -690,29 +754,26 @@ test("a snooze Dispatch refuses waits for no event, and the next snooze event en
     expect(hook.result.current.inbox).toEqual(served.rows);
   } finally {
     hook.unmount();
-    getInbox.mockRestore();
+    stop();
   }
 });
 
 // A refusal puts back the refused ask's own moment and nothing else. Another ask's snooze, pressed
-// after it and taken while it was out, keeps the moment Dispatch took, though the read of the
-// Inbox that would bring that moment is still to come: the cache as it stood at the refused press
-// would bring that ask back out of Later.
+// after it and taken while it was out, keeps the moment Dispatch took, though the frame of the
+// Inbox's view that would bring that moment is still to come: the cache as it stood at the
+// refused press would bring that ask back out of Later.
 test("a refused snooze puts back its own ask's moment alone, and keeps the moment of another ask Dispatch took while it was out", async () => {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
   const verdicts = heldSnoozeVerdicts();
-  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+  const { client, hook, stop, views } = renderBesideInbox(served, () => ({
     first: useAskSnooze("ask-1"),
     second: useAskSnooze("ask-2"),
   }));
-  const reads = Promise.withResolvers<void>();
   try {
     await waitFor(() => expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null]));
-    // Every read of the Inbox from here waits, so the cache holds what the writes made of it.
-    getInbox.mockImplementation(async () => {
-      await reads.promise;
-      return served.rows;
-    });
+    // Dispatch sends no frame of the Inbox's view from here, so the cache holds what the writes
+    // made of it.
+    views.inbox.hold();
     act(() => hook.result.current.write.second.submit(UNTIL));
     await waitFor(() => expect([...verdicts.keys()]).toEqual(["ask-2"]));
     act(() => hook.result.current.write.first.submit(UNTIL));
@@ -732,17 +793,14 @@ test("a refused snooze puts back its own ask's moment alone, and keeps the momen
     await waitFor(() => expect(hook.result.current.write.second.failed).toBe(true));
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, null]);
 
-    // The read then answers what Dispatch holds, which is the same.
-    await act(async () => {
-      reads.resolve();
-      await settle();
-    });
+    // The next frame then carries what Dispatch holds, which is the same.
+    await views.inbox.release();
+    await views.inbox.send();
     await waitFor(() => expect(client.isFetching()).toBe(0));
     expect(snoozedUntil(hook.result.current.inbox)).toEqual([UNTIL, null]);
   } finally {
-    reads.resolve();
     hook.unmount();
-    getInbox.mockRestore();
+    stop();
   }
 });
 
@@ -752,20 +810,17 @@ test("a refused snooze puts back its own ask's moment alone, and keeps the momen
  * retry runs Dispatch's handler again. `retry` is how the page comes to try it again. A second
  * snooze is pressed meanwhile and stays out. That refusal says nothing of the attempt the page had
  * no answer to, so the first snooze's hold still waits for its event, which comes and ends no
- * hold of the second: a read of the Inbox waits for the second's own event.
+ * hold of the second: a frame of the Inbox's view waits for the second's own event.
  */
 async function snoozeRefusedAfterLostAnswer(
   retry: (client: DispatchQueryClient) => Promise<void>
 ): Promise<void> {
   const served = { rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" })] };
   const verdicts = heldSnoozeVerdicts();
-  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+  const { client, hook, landings, readInboxAgain, stop } = renderBesideInbox(served, () => ({
     first: useAskSnooze("ask-1"),
     second: useAskSnooze("ask-2"),
   }));
-  const readInboxAgain = () => {
-    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
-  };
   try {
     // Signed in as the app's shell signs in on each load of the page.
     act(() => writesOf(client).signedIn("alice"));
@@ -786,8 +841,8 @@ async function snoozeRefusedAfterLostAnswer(
     act(() => hook.result.current.write.second.submit(UNTIL));
     await waitFor(() => expect(verdicts.has("ask-2")).toBe(true));
 
-    // The page tries the first again, and Dispatch refuses the retry. The read the first asks as
-    // it settles waits for the second.
+    // The page tries the first again, and Dispatch refuses the retry. The frames it sends then
+    // wait for the second.
     await retry(client);
     await waitFor(() => expect(verdicts.get("ask-1")).not.toBe(firstAttempt));
     await act(async () => {
@@ -795,18 +850,25 @@ async function snoozeRefusedAfterLostAnswer(
       await settle();
     });
     await waitFor(() => expect(hook.result.current.write.first.failed).toBe(true));
-    expect(getInbox).toHaveBeenCalledTimes(1);
-
-    // The first snooze's event comes. It is the first's, and the read waits still.
+    await readInboxAgain();
     await act(async () => {
-      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(landings).toHaveBeenCalledTimes(1);
+
+    // The first snooze's event comes. It is the first's, and the frames wait still.
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      await settle();
+    });
+    await readInboxAgain();
+    await act(async () => {
+      await settle();
+    });
+    expect(landings).toHaveBeenCalledTimes(1);
 
     // Dispatch takes the second, whose event comes, and somebody asks another question
-    // meanwhile: the read goes.
+    // meanwhile: the held frames land.
     served.rows = [
       issueAsk({ id: "ask-1", snoozed_until: UNTIL }),
       issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
@@ -814,10 +876,10 @@ async function snoozeRefusedAfterLostAnswer(
     ];
     await act(async () => {
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(landings.mock.calls.length).toBeGreaterThan(1));
+    await readInboxAgain();
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
@@ -829,12 +891,12 @@ async function snoozeRefusedAfterLostAnswer(
     expect(hook.result.current.inbox).toEqual(served.rows);
   } finally {
     hook.unmount();
-    getInbox.mockRestore();
+    stop();
   }
 }
 
 // The page's own backoff tries the snooze again, in the same try.
-test("a snooze refused after an attempt it had no answer to takes its own event, and a read of the Inbox waits for the event of the snooze pressed after it", async () => {
+test("a snooze refused after an attempt it had no answer to takes its own event, and a frame of the Inbox's view waits for the event of the snooze pressed after it", async () => {
   await onFakeClock(() => snoozeRefusedAfterLostAnswer(() => jump(FIRST_BACKOFF_MS)));
 });
 
@@ -842,7 +904,7 @@ test("a snooze refused after an attempt it had no answer to takes its own event,
 // same person signs in again: the page takes the snooze up in a try of its own, whose first attempt
 // is the one Dispatch refuses. The attempt it had no answer to was the earlier try's, and the
 // refusal still says nothing of it.
-test("a snooze refused after a lapse and a sign-in, its first attempt unanswered before the lapse, takes its own event, and a read of the Inbox waits for the event of the snooze pressed after it", async () => {
+test("a snooze refused after a lapse and a sign-in, its first attempt unanswered before the lapse, takes its own event, and a frame of the Inbox's view waits for the event of the snooze pressed after it", async () => {
   await onFakeClock(() =>
     snoozeRefusedAfterLostAnswer(async (client) => {
       act(() => writesOf(client).signedIn(undefined));
@@ -861,13 +923,10 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
     rows: [issueAsk({ id: "ask-1" }), issueAsk({ id: "ask-2" }), issueAsk({ id: "ask-3" })],
   };
   const verdicts = heldSnoozeVerdicts();
-  const { client, getInbox, hook } = renderBesideInbox(served, () => ({
+  const { client, hook, landings, readInboxAgain, stop } = renderBesideInbox(served, () => ({
     many: useAskSnoozeMany(),
     one: useAskSnooze("ask-3"),
   }));
-  const readInboxAgain = () => {
-    void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
-  };
   try {
     await waitFor(() =>
       expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, null, null])
@@ -880,8 +939,8 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
     act(() => hook.result.current.write.one.submit(UNTIL));
     await waitFor(() => expect([...verdicts.keys()].sort()).toEqual(["ask-1", "ask-2", "ask-3"]));
 
-    // Dispatch refuses the first ask and takes the second. The read the bulk snooze asks once it
-    // is decided waits for the later snooze.
+    // Dispatch refuses the first ask and takes the second. The frames it sends once the bulk
+    // snooze is decided wait for the later snooze.
     await act(async () => {
       verdicts.get("ask-1")?.reject(refusal());
       verdicts.get("ask-2")?.resolve({ snoozed_until: UNTIL });
@@ -890,19 +949,26 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
     expect(await submitted).toEqual({
       failed: [{ askId: "ask-1", reason: "snoozed_until is too far", stopped: false }],
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
-    expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, UNTIL, UNTIL]);
-
-    // The second ask's event comes. The later snooze is still out, and the read waits.
+    await readInboxAgain();
     await act(async () => {
-      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(landings).toHaveBeenCalledTimes(1);
+    expect(snoozedUntil(hook.result.current.inbox)).toEqual([null, UNTIL, UNTIL]);
+
+    // The second ask's event comes. The later snooze is still out, and the frames wait.
+    await act(async () => {
+      hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
+      await settle();
+    });
+    await readInboxAgain();
+    await act(async () => {
+      await settle();
+    });
+    expect(landings).toHaveBeenCalledTimes(1);
 
     // Dispatch takes the later snooze, whose event comes, and somebody asks another question
-    // meanwhile: the read goes.
+    // meanwhile: the held frames land.
     served.rows = [
       issueAsk({ id: "ask-1" }),
       issueAsk({ id: "ask-2", snoozed_until: UNTIL }),
@@ -911,10 +977,10 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
     ];
     await act(async () => {
       hearLiveEvent(client, userStateEvent("alice", ["snoozed"]), "alice");
-      readInboxAgain();
       await settle();
     });
-    expect(getInbox.mock.calls.length).toBeGreaterThan(1);
+    await waitFor(() => expect(landings.mock.calls.length).toBeGreaterThan(1));
+    await readInboxAgain();
     await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
 
     await act(async () => {
@@ -926,7 +992,63 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
     expect(hook.result.current.inbox).toEqual(served.rows);
   } finally {
     hook.unmount();
-    getInbox.mockRestore();
+    stop();
+  }
+});
+
+// The reader's ask counts hold no row a snooze could
+// patch on its press, so the Inbox number moves on the snooze's own answer as well as on its
+// event. Each snooze, a row's own and a bulk one, reads the counts again once it settles, taken or
+// refused, and not while it is out.
+test("a settled snooze reads the reader's ask counts again, taken or refused, and a bulk one too", async () => {
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
+  const taken = Promise.withResolvers<AskSnooze>();
+  const snoozeAsk = answerAskSnoozes()
+    .mockReturnValueOnce(taken.promise)
+    .mockRejectedValueOnce(refusal())
+    .mockResolvedValue({ snoozed_until: UNTIL });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <SnoozeWrites>{children}</SnoozeWrites>
+    </QueryClientProvider>
+  );
+  const hook = renderHook(
+    () => ({
+      count: useQuery(asksWaitingCountQuery()).data,
+      many: useAskSnoozeMany(),
+      one: useAskSnooze("ask-1"),
+    }),
+    { wrapper }
+  );
+  try {
+    await waitFor(() => expect(hook.result.current.count).toBe(1));
+    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+
+    act(() => hook.result.current.one.submit(UNTIL));
+    await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      await settle();
+    });
+    expect(getAsksWaitingCount).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      taken.resolve({ snoozed_until: UNTIL });
+      await settle();
+    });
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(2));
+
+    act(() => hook.result.current.one.submit(UNTIL));
+    await waitFor(() => expect(hook.result.current.one.failed).toBe(true));
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(3));
+
+    await act(async () => {
+      await hook.result.current.many.submit(["ask-1", "ask-2"], UNTIL);
+    });
+    await waitFor(() => expect(getAsksWaitingCount).toHaveBeenCalledTimes(4));
+  } finally {
+    hook.unmount();
+    getAsksWaitingCount.mockRestore();
   }
 });
 

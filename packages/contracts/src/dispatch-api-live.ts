@@ -1,10 +1,14 @@
 import type { AgentStreamResponder } from "./agent-stream";
 import type {
+  AgentStateRow,
+  CredentialPendingRow,
   DeliveryMeasuresResponse,
   DeliveryPipelineResponse,
   DeliveryTimelineWithMeasures,
+  InboxRow,
   LegionBoardResponse,
   LegionIssueResponse,
+  TmuxPlace,
 } from "./dispatch-api.generated";
 import type { DispatchEvent } from "./dispatch-api-events";
 
@@ -32,19 +36,104 @@ export type DeliveryLiveView =
   | { readonly kind: "pipeline"; readonly at?: string }
   | { readonly kind: "legion"; readonly project: string }
   | { readonly kind: "legion_issue"; readonly issue: string };
+/** The state rows of the sessions a page draws or of every session, as
+ *  `GET /api/v1/agents/states` answers them to the socket's reader; the agents reads need no person
+ *  scope, and neither does this view. A scoped view names the states read's query (`id` and `role`,
+ *  each repeated, 1 to 100 values in all), and a view of every session `all`; a view that names
+ *  both or neither, or any other member, is refused `INVALID_FRAME`, and a query the states read
+ *  refuses is refused as it refuses it, with its code and message (`INVALID_QUERY`,
+ *  `INVALID_LIMIT`, `INVALID_OFFSET` or `QUERY_KEY_UNKNOWN`, naming the parameter). Either may name
+ *  `seen`, the seen maps of its rows. It is answered in a delivery view's frames, whose body is an
+ *  `AgentsLiveBody`, and resumed with a `DeliveryLiveResume`; a page that moves a scoped view to a
+ *  new set subscribes a new `sub` with a resume of what it holds, and gets one delta. */
+export type AgentsLiveView =
+  | { readonly kind: "agents"; readonly query: string; readonly seen?: boolean }
+  | { readonly kind: "agents"; readonly all: true; readonly seen?: boolean };
+/** The reader's own credential requests, as `GET /api/v1/credential-requests` answers them. The
+ *  view names its kind and nothing else: the reader is the socket's. It is answered in a delivery
+ *  view's frames, whose body is a `CredentialRequestsLiveBody`, and resumed with a
+ *  `DeliveryLiveResume`. */
+export interface CredentialRequestsLiveView {
+  readonly kind: "credential_requests";
+}
+/** The Inbox, as `GET /api/v1/inbox` answers it to the socket's reader. The view names its kind and
+ *  nothing else. It is answered in a delivery view's frames, whose body is an `InboxLiveBody`, and
+ *  resumed with a `DeliveryLiveResume`. */
+export interface InboxLiveView {
+  readonly kind: "inbox";
+}
 
-/** The timeline's lists sent item by item, by id. */
-export type DeliveryLiveList = "prs" | "runs" | "session_groups";
-/** The body field each map is sent out of, by the map's name: the timeline's four maps, and a
- *  Legion board's `issues`, the stored facts of each issue it carries. */
+/** An `agents` view's body: the state row of each session of its scope that the reader may see
+ *  (`SessionClause`), ordered by `session_id` as the states read orders them, the page its query
+ *  names for a scoped view, and the first 5,000 for a view of every session; `total`, the count of
+ *  them all; `complete`, false when the access rule withheld a session of the view's scope, so a
+ *  page reads a session the view does not list as unknown, never as not running; and `listener`,
+ *  what the listener's last answer was: `answered`, or `refilling` or `unreachable`, when the rows
+ *  are the last answer's that held one. The four maps, by session id, hold for a view that names
+ *  `seen`, and for the sessions of its rows alone, what a full row of `GET /api/v1/agents` adds to
+ *  a state row: `last_seen` (epoch ms, every session), `last_activity` (a session that wrote an
+ *  event), `open_asks` (every session) and `tmux_place` (a session in a pane). A view without
+ *  `seen` holds each map empty. */
+export interface AgentsLiveBody {
+  readonly agents: AgentStateRow[];
+  readonly total: number;
+  readonly complete: boolean;
+  readonly listener: "answered" | "refilling" | "unreachable";
+  readonly last_seen: Readonly<Record<string, number>>;
+  readonly last_activity: Readonly<Record<string, string>>;
+  readonly open_asks: Readonly<Record<string, number>>;
+  readonly tmux_place: Readonly<Record<string, TmuxPlace>>;
+}
+/** A `credential_requests` view's body: the reader's own requests as
+ *  `GET /api/v1/credential-requests` answers them, pending rows (a row with no `state` is one)
+ *  before expired ones, each newest first, then by `record_id`; `total`, the count of every row,
+ *  those past the view's bound included; and `broker`, what the broker answered: `answered`,
+ *  `unavailable` when its last read failed and `pending` holds the rows of the read before, or
+ *  `none` for a Dispatch with no broker, whose `pending` is null. */
+export interface CredentialRequestsLiveBody {
+  readonly pending: CredentialPendingRow[] | null;
+  readonly total: number;
+  readonly broker: "answered" | "unavailable" | "none";
+}
+/** An `inbox` view's body: the Inbox's first rows, as `GET /api/v1/inbox` answers them and in its
+ *  order, up to the view's bound, and `total`, the count of every row, those past the bound
+ *  included. */
+export interface InboxLiveBody {
+  readonly asks: InboxRow[];
+  readonly total: number;
+}
+
+/** The body field each list is sent out of, by the list's name: the timeline's three lists, an
+ *  `agents` view's `agents`, a `credential_requests` view's `pending` and an `inbox` view's
+ *  `asks`. */
+interface DeliveryLiveListFields {
+  readonly prs: DeliveryTimelineWithMeasures["prs"];
+  readonly runs: DeliveryTimelineWithMeasures["runs"];
+  readonly session_groups: DeliveryTimelineWithMeasures["session_groups"];
+  readonly agents: AgentsLiveBody["agents"];
+  readonly pending: CredentialRequestsLiveBody["pending"];
+  readonly asks: InboxLiveBody["asks"];
+}
+/** The lists sent item by item, each item by its id field: `agents` by `session_id`, `pending` by
+ *  `record_id`, and every other list by `id`. */
+export type DeliveryLiveList = keyof DeliveryLiveListFields;
+/** The body field each map is sent out of, by the map's name: the timeline's four maps, a Legion
+ *  board's `issues`, the stored facts of each issue it carries, and an `agents` view's four seen
+ *  maps. */
 interface DeliveryLiveMapFields {
   readonly issue_titles: DeliveryTimelineWithMeasures["issue_titles"];
   readonly session_titles: DeliveryTimelineWithMeasures["session_titles"];
   readonly session_pr_counts: DeliveryTimelineWithMeasures["session_pr_counts"];
   readonly components: DeliveryTimelineWithMeasures["components"];
   readonly issues: LegionBoardResponse["issues"];
+  readonly last_seen: AgentsLiveBody["last_seen"];
+  readonly last_activity: AgentsLiveBody["last_activity"];
+  readonly open_asks: AgentsLiveBody["open_asks"];
+  readonly tmux_place: AgentsLiveBody["tmux_place"];
 }
-/** The maps sent entry by entry, by key: the timeline's, and a `legion` view's `issues`. */
+/** The maps sent entry by entry, by key: the timeline's, a `legion` view's `issues`, and an
+ *  `agents` view's `last_seen`, `last_activity`, `open_asks` and `tmux_place`, so a heartbeat sends
+ *  one `last_seen` entry and no row. */
 export type DeliveryLiveMap = keyof DeliveryLiveMapFields;
 /** The timeline's two-level count maps, sent count by count: `{facet: {value: count}}`. */
 export type DeliveryLiveCounts = "facet_counts" | "color_counts";
@@ -75,8 +164,8 @@ export interface DeliveryLiveRevChanges {
   readonly fields?: Readonly<Record<string, string>>;
 }
 
-/** A delivery view's resume: the page's last applied change and what it holds; Dispatch answers
- *  the delta. */
+/** A delivery or list view's resume: the page's last applied change and what it holds; Dispatch
+ *  answers the delta. */
 export interface DeliveryLiveResume {
   readonly seq: string;
   readonly revs: DeliveryLiveRevs;
@@ -92,7 +181,13 @@ export interface AgentLiveView {
   /** The session's id, a UUID. */
   readonly session_id: string;
 }
-export type LiveView = DeliveryLiveView | EventsLiveView | AgentLiveView;
+export type LiveView =
+  | DeliveryLiveView
+  | AgentsLiveView
+  | CredentialRequestsLiveView
+  | InboxLiveView
+  | EventsLiveView
+  | AgentLiveView;
 
 /** An events view's resume: the decimal id of the last event the page applied. */
 export interface EventsLiveResume {
@@ -108,11 +203,16 @@ interface LiveSubscribeTo<V extends LiveView, R> {
   readonly resume?: R;
 }
 /** Starts the subscription `sub` names. Its resume is its view's kind's: a `DeliveryLiveResume`
- *  for a delivery view, an `EventsLiveResume` for the events view, and none for an agent view,
- *  which starts from the session's replay. Dispatch refuses any other pairing with an
- *  `INVALID_FRAME` error frame, so the type admits none. */
+ *  for a delivery or list view, an `EventsLiveResume` for the events view, and none for an agent
+ *  view, which starts from the session's replay. A delivery or events view's resume of another
+ *  shape, or one carrying a member its resume does not declare, is refused with an `INVALID_FRAME`
+ *  error frame. A list view's resume is never refused: a member it does not declare is ignored,
+ *  and one Dispatch cannot use (a `seq` that is no decimal of at least 1, or revisions that are not
+ *  each 16 lowercase hex digits) is answered with a snapshot of that view. The type admits only
+ *  each kind's own resume. */
 export type LiveSubscribe =
   | LiveSubscribeTo<DeliveryLiveView, DeliveryLiveResume>
+  | LiveSubscribeTo<AgentsLiveView | CredentialRequestsLiveView | InboxLiveView, DeliveryLiveResume>
   | LiveSubscribeTo<EventsLiveView, EventsLiveResume>
   | LiveSubscribeTo<AgentLiveView, never>;
 export interface LiveUnsubscribe {
@@ -122,20 +222,25 @@ export interface LiveUnsubscribe {
 export type LiveClientFrame = LiveSubscribe | LiveUnsubscribe;
 
 /** The body a delivery-hub snapshot or delta carries, by the view's kind: the matching GET
- *  route's body, byte for byte. */
+ *  route's body, byte for byte; or a list view's body. */
 export type DeliveryLiveBody =
   | DeliveryTimelineWithMeasures
   | DeliveryMeasuresResponse
   | DeliveryPipelineResponse
   | LegionBoardResponse
-  | LegionIssueResponse;
+  | LegionIssueResponse
+  | AgentsLiveBody
+  | CredentialRequestsLiveBody
+  | InboxLiveBody;
 
 export interface DeliveryLiveSnapshot {
   readonly type: "snapshot";
   readonly sub: string;
-  /** The change log position this answer reflects; a decimal string, since it is a bigint. */
+  /** The change log position this answer reflects, a decimal string, since it is a bigint; for a
+   *  list view, the count of its subscription's frames, 1 at a snapshot. */
   readonly seq: string;
-  /** When the newest change it reflects was recorded; null when the log is empty. */
+  /** When the newest change it reflects was recorded; null when the log is empty, and for a list
+   *  view, which reads no change log. */
   readonly changed_at: string | null;
   /** Exactly the matching GET route's body for the resolved window. */
   readonly body: DeliveryLiveBody;
@@ -143,7 +248,7 @@ export interface DeliveryLiveSnapshot {
 }
 /** One list's changes: its items that are new or changed, whole, and the ids of those that left. */
 export interface DeliveryLiveItemChanges<L extends DeliveryLiveList> {
-  readonly upsert: NonNullable<DeliveryTimelineWithMeasures[L]>;
+  readonly upsert: NonNullable<DeliveryLiveListFields[L]>;
   readonly remove: readonly string[];
 }
 export interface DeliveryLiveDelta {
@@ -213,11 +318,13 @@ export type LiveAgentFrame =
   | LiveAgentEvent<"responder", AgentStreamResponder>
   | LiveAgentEvent<"replay", unknown>
   | LiveAgentEvent<"frame", unknown>;
-/** Dispatch ended this one subscription: it fell behind or lost frames (`behind`), as an agent
- *  view does when Dispatch's connection to the sessions is lost while it is open, or when its
- *  session stops answering while the view holds its frames for a replay; or the relay dropped the
- *  viewer (`dropped`). The page subscribes it again at once, and an agent view rebuilds from the
- *  session's replay, or hears that nobody answers. */
+/** Dispatch ended this subscription. `behind` means it fell behind or lost session frames.
+ *  An agent view loses frames when Dispatch's NATS connection drops while the view is open,
+ *  or its session stops answering while the view holds frames for replay.
+ *  `dropped` means the relay dropped the viewer, a relay call failed, or `moveViewers` could not
+ *  re-read a list viewer after an access or mark-feed change.
+ *  The page subscribes again at once. An agent view rebuilds from the session's replay or
+ *  reports that no responder is available. */
 export interface LiveEnded {
   readonly type: "ended";
   readonly sub: string;

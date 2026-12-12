@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, type Mock, test } from "bun:test";
 import type { MessageThreadPage } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
@@ -8,6 +8,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { nextFrame } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { MessageRead } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -108,7 +109,7 @@ function drawMessage(
   conversation: readonly MessageRead[] | Promise<readonly MessageRead[]> = CONVERSATION
 ): DrawnMessage {
   const window = stubWindow(1440);
-  const stubs = [...stubReads(), spyOn(api, "listAgents").mockResolvedValue([])];
+  const stubs = [...stubReads(), answerRegistry([]).listAgents];
   (api.listIssueMessages as Mock<typeof api.listIssueMessages>).mockImplementation(async () => [
     ...(await conversation),
   ]);

@@ -4,13 +4,13 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes } from "react-router-dom";
-
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { pickNamed } from "../../__tests__/list-picks";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -274,8 +274,8 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
       currentSubscribers = [];
     }
   );
-  // The subscriber's running state is the agent registry's, which lists it.
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
+  // The subscriber's running state is the agent registry's, whose states read lists it.
+  const listAgentStates = answerRegistry([
     {
       capabilities: [],
       dir: "/workspaces/legion",
@@ -289,7 +289,7 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
       state: "live",
       title: "Planner (live)",
     },
-  ]);
+  ]).listAgentStates;
   const { runtime, view } = renderDocumentPage();
 
   try {
@@ -328,7 +328,7 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
   } finally {
     view.unmount();
     unsubscribeArtifactSession.mockRestore();
-    listAgents.mockRestore();
+    listAgentStates.mockRestore();
     getArtifactSubscribers.mockRestore();
     getArtifactText.mockRestore();
     getArtifact.mockRestore();
@@ -361,7 +361,7 @@ async function unsubscribing(unsubscribe: (subscribers: Subscriber[]) => Promise
     }),
     spyOn(api, "getArtifactSubscribers").mockImplementation(async () => [...subscribers]),
     spyOn(api, "unsubscribeArtifactSession").mockImplementation(() => unsubscribe(subscribers)),
-    spyOn(api, "listAgents").mockResolvedValue([]),
+    answerRegistry([]).listAgents,
   ];
   const { queryClient, runtime, view } = renderDocumentPage();
   await screen.findByTestId("artifact-header");
@@ -477,7 +477,7 @@ test("after a refused unsubscribe, the next document's page shows no refusal and
         topics: [],
       },
     ]),
-    spyOn(api, "listAgents").mockResolvedValue([]),
+    answerRegistry([]).listAgents,
     unsubscribeArtifactSession,
   ];
   const user = userEvent.setup();

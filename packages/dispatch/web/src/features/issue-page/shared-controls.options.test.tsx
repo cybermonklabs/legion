@@ -13,13 +13,14 @@ import {
 } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
+import { serveListViews } from "../../__tests__/live-socket-harness";
 import { artifact as specDocument } from "../../__tests__/proof-document";
+import { answerRegistry } from "../../__tests__/registry-states";
 import {
   answerArtifactReviews,
   answerAskAnswers,
@@ -182,6 +183,7 @@ interface Stubs {
   readonly getIssueSubscribers: Mock<typeof api.getIssueSubscribers>;
   readonly getReferences: Mock<typeof api.getReferences>;
   readonly listAgents: Mock<typeof api.listAgents>;
+  readonly listAgentStates: Mock<typeof api.listAgentStates>;
   readonly listIssueAsks: Mock<typeof api.listIssueAsks>;
   readonly listPriorities: Mock<typeof api.listPriorities>;
   readonly listProjectArchitectureSources: Mock<typeof api.listProjectArchitectureSources>;
@@ -200,6 +202,13 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  const registry = [
+    listed(LIVE_SESSION, "Implementer"),
+    listed(STALLED_SESSION, "Reviewer", "unresponsive"),
+  ];
+  // The claim chip and `AgentName` read the state rows of the sessions they draw from the roster
+  // views this serves; the route spies answer nothing.
+  const roster = answerRegistry(registry);
   stubs = {
     getArchitecture: spyOn(api, "getArchitecture").mockResolvedValue(architecture),
     getArtifact: spyOn(api, "getArtifact").mockResolvedValue(specDocument),
@@ -244,10 +253,8 @@ beforeEach(() => {
       edges: [],
       node: graphNode({ id: "ask-1", kind: "ask" }),
     }),
-    listAgents: spyOn(api, "listAgents").mockResolvedValue([
-      listed(LIVE_SESSION, "Implementer"),
-      listed(STALLED_SESSION, "Reviewer", "unresponsive"),
-    ]),
+    listAgents: roster.listAgents,
+    listAgentStates: roster.listAgentStates,
     listIssueAsks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
     listPriorities: spyOn(api, "listPriorities").mockResolvedValue(priorities),
     listProjectArchitectureSources: spyOn(api, "listProjectArchitectureSources").mockResolvedValue([
@@ -1168,12 +1175,14 @@ async function readClaim<T>(
   inRow: boolean,
   read: (chip: HTMLElement) => T
 ): Promise<T> {
-  if (state === "unchecked") {
-    stubs.listAgents.mockRejectedValueOnce(new Error("Envoy listener unreachable"));
-  }
+  // `unchecked` is drawn while the listener is silent, every other state once it answers; the
+  // states of one case share the case's roster view.
+  const views = serveListViews();
+  views.agents.listener(state === "unchecked" ? "unreachable" : "answered");
+  const before = views.agents.frames();
   const view = draw(claimIn(state, inRow), surface);
   try {
-    await waitFor(() => expect(stubs.listAgents).toHaveBeenCalled());
+    await waitFor(() => expect(views.agents.frames()).toBeGreaterThan(before));
     await settleReads();
     return read(within(view.container).getByTestId("issue-claim"));
   } finally {

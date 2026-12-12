@@ -78,6 +78,7 @@ import {
   STOPPED_NOTES,
 } from "../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../__tests__/network";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import type { Comment, IssueDetails } from "../../api/types";
@@ -208,7 +209,6 @@ async function openIssuePage(
       key === otherIssue.key ? otherIssue : issue
     ),
     spyOn(api, "getMyState").mockResolvedValue({ "CORE-1": state, "CORE-2": state }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
@@ -230,7 +230,7 @@ async function openIssuePage(
     ),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
-    spyOn(api, "listAgents").mockResolvedValue([]),
+    answerRegistry([]).listAgents,
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
     spyOn(api, "listProjects").mockResolvedValue([]),
   ];

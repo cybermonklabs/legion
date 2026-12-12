@@ -10,6 +10,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -47,7 +48,7 @@ func TestARenewedLiveSocketReadDeadlineLiftsTheOneItsTimerApplied(t *testing.T) 
 	t.Parallel()
 	served, client := upgradedPair(t)
 	deadlines := clocktest.New(time.Now())
-	socket := newLiveSocket(t.Context(), served, nil, deadlines)
+	socket := newLiveSocket(t.Context(), served, model.Actor{}, deadlines)
 	testcleanup.Add(t, socket.stopReadDeadline)
 
 	const wait = time.Second

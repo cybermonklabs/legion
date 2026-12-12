@@ -2,10 +2,11 @@ import { expect, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 
 import { issueAsk } from "../features/inbox/inbox-fixture";
+import { inboxQuery } from "../features/inbox/inbox-query";
 import { issue as issueFixture } from "../features/margin/margin-fixture";
 import { replyRow } from "../features/threads/replies-fixture";
 import { eventRefreshTargets } from "./event-refresh";
-import { dismissedThreadsQuery, inboxQuery, inboxThreadsQuery, issueQuery } from "./queries";
+import { dismissedThreadsQuery, inboxThreadsQuery, issueQuery } from "./queries";
 import { refreshQueries } from "./query-refresh";
 import type { ApprovalGateLine, DispatchEvent, IssueDetails, MyRepliesResponse } from "./types";
 
@@ -172,7 +173,10 @@ function refreshed(
   }
 }
 
-const MOVED = { asks: true, dismissed: true, inbox: true };
+// The Inbox's ask rows are its view's (`features/inbox/inbox-query.ts`): no event refreshes them
+// here, and Dispatch reads the view again for each write that moves a row's approval gate
+// (`inboxMarkRules` in the server's live_list_inbox.go). The thread reads are refreshed here.
+const MOVED = { asks: false, dismissed: true, inbox: true };
 const UNCHANGED = { asks: false, dismissed: false, inbox: false };
 
 for (const type of ["artifact.approved", "artifact.changes_requested"] as const) {
@@ -206,16 +210,8 @@ test("a plan version only refreshes gate reads that cannot rule out its artifact
 
 test("renewing an approval to add Verification refreshes Inbox threads of that issue", () => {
   expect(refreshed(ask("ask.edited", ISSUE_KEY))).toMatchObject(MOVED);
-  expect(refreshed(ask("ask.edited", "CORE-2"))).toMatchObject({
-    asks: true,
-    dismissed: false,
-    inbox: false,
-  });
-  expect(refreshed(ask("ask.edited", ISSUE_KEY, { kind: "question" }))).toMatchObject({
-    asks: true,
-    dismissed: false,
-    inbox: false,
-  });
+  expect(refreshed(ask("ask.edited", "CORE-2"))).toMatchObject(UNCHANGED);
+  expect(refreshed(ask("ask.edited", ISSUE_KEY, { kind: "question" }))).toMatchObject(UNCHANGED);
 });
 
 test("ask.opened of an approval request refreshes both reads of rows of its issue whoever holds a reply, and the Dismissed read of no other issue", () => {
@@ -224,12 +220,8 @@ test("ask.opened of an approval request refreshes both reads of rows of its issu
       MOVED
     );
   }
-  // The unfiltered ask read can gain a new ask even when that issue has no row yet.
-  expect(refreshed(ask("ask.opened", "CORE-2"))).toMatchObject({
-    asks: true,
-    dismissed: false,
-    inbox: false,
-  });
+  // The ask read gains a new ask through its view, even where that issue has no row yet.
+  expect(refreshed(ask("ask.opened", "CORE-2"))).toMatchObject(UNCHANGED);
 });
 
 test("ask.resolved of a request no review decided refreshes both reads of rows of its issue whoever holds a reply, and neither for another issue", () => {
@@ -241,10 +233,10 @@ test("ask.resolved of a request no review decided refreshes both reads of rows o
   expect(refreshed(ask("ask.resolved", "CORE-2"))).toMatchObject(UNCHANGED);
 });
 
-test("ask.opened of a question still refreshes the Inbox read whatever it holds", () => {
+test("ask.opened of a question leaves the Inbox's ask read to its view whatever it holds", () => {
   const opened = ask("ask.opened", "CORE-2", { kind: "question" });
-  expect(refreshed(opened).asks).toBe(true);
-  expect(refreshed(opened, { empty: true }).asks).toBe(true);
+  expect(refreshed(opened).asks).toBe(false);
+  expect(refreshed(opened, { empty: true }).asks).toBe(false);
 });
 
 test("moving an issue under a parent refreshes approval on its cached Inbox rows", () => {

@@ -3,8 +3,8 @@ import type { LegionRole, LegionStepRole } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { answerRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Agent, IssueCollaboratorAgent, IssueCollaborators } from "../../api/types";
 import { CollaboratorsTab, collaboratorSections } from "./CollaboratorsTab";
@@ -66,7 +66,8 @@ function renderTab(
   { inMain = false }: { inMain?: boolean } = {}
 ) {
   const read = spyOn(api, "getIssueCollaborators").mockResolvedValue(collaborators);
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([...agents]);
+  // Each row names its session through `AgentName`, which reads its state row.
+  const states = answerRegistry([...agents]).listAgentStates;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const tab = <CollaboratorsTab issueKey="CORE-1" />;
   const view = render(
@@ -81,7 +82,7 @@ function renderTab(
     restore: () => {
       view.unmount();
       read.mockRestore();
-      listAgents.mockRestore();
+      states.mockRestore();
     },
   };
 }

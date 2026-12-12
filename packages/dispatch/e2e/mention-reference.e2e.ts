@@ -3,6 +3,7 @@
  *  refusals are the server's own */
 import { getSentMessages, plannerMention, plannerSession, setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject, listComments } from "./api";
+import { pauseClock } from "./page-clock";
 import { commentField, pickReference } from "./ref-picker";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -24,13 +25,18 @@ import { asUser } from "./users";
  *  not a session holds that role, which is what the cap counts. */
 const role = (token: string) => `[${token}](dispatch://role/${token})`;
 
-/** Sends the draft and answers the comment route's own answer. */
-async function send(page: Page, issueKey: string) {
-  const answer = page.waitForResponse(
+/** The comment route's answer to the next send of the draft. */
+function commentAnswer(page: Page, issueKey: string) {
+  return page.waitForResponse(
     (candidate) =>
       candidate.request().method() === "POST" &&
       new URL(candidate.url()).pathname === `/api/v1/issues/${issueKey}/comments`
   );
+}
+
+/** Sends the draft and answers the comment route's own answer. */
+async function send(page: Page, issueKey: string) {
+  const answer = commentAnswer(page, issueKey);
   await page
     .getByRole("form", { name: "Comment composer" })
     .getByRole("button", { exact: true, name: "Send" })
@@ -168,6 +174,7 @@ test("one party named twice delivers once, eleven are refused, and a person alon
 
   try {
     const page = await alice.newPage();
+    await page.clock.install();
     await page.goto(`/issues/${issue.key}/conversation`);
     const field = commentField(page);
 
@@ -191,12 +198,30 @@ test("one party named twice delivers once, eleven are refused, and a person alon
     });
     await expect(page.getByText("mentions allow at most 10 targets")).toBeVisible();
     // The refusal hands the draft back and keeps it, with Retry beside it; the next send is
-    // simply the next draft, as a reader writing on would make it.
+    // simply the next draft, as a reader writing on would make it. The draft kept draws its
+    // pills: its first role's is the pill in the composer's References region that draws that
+    // role's words, a link until the registry answers that nobody holds the role and words with
+    // no link after.
+    const composer = page.getByRole("form", { name: "Comment composer" });
+    const firstRolePill = composer
+      .getByRole("region", { name: "References" })
+      .getByText("cap-role-1", { exact: true });
+    await expect(firstRolePill).toHaveCount(1);
 
     // A person is a party nothing is delivered to, so a body naming one and a mode typed in
     // front of it is written and reaches nobody - never refused for naming no recipient.
+    await pauseClock(page);
     await field.fill("/btw [Dana](dispatch://person/dana@example.test) take a look.");
-    const person = await send(page, issue.key);
+    await expect(firstRolePill).toHaveCount(1);
+    const answer = commentAnswer(page, issue.key);
+    await composer.getByRole("button", { exact: true, name: "Send" }).hover();
+    await page.mouse.down();
+    await expect(firstRolePill).toHaveCount(1);
+    await page.clock.runFor(1_000);
+    await expect(firstRolePill).toHaveCount(0);
+    await page.mouse.up();
+    await page.clock.resume();
+    const person = await answer;
     expect(person.status()).toBe(201);
     expect(person.request().postDataJSON()).toEqual({
       body: "[Dana](dispatch://person/dana@example.test) take a look.",

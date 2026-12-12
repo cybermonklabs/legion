@@ -393,7 +393,7 @@ function renderPoint(root: TreeNode) {
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   for (const read of ["asks", "comments", "issue-messages"]) client.setQueryData([read, KEY], []);
-  client.setQueryData(["agents"], []);
+  client.setQueryData(["agents"], { complete: true, rows: [] });
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(
       QueryClientProvider,

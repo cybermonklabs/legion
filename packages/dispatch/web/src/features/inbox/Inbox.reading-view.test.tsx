@@ -19,6 +19,8 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { type FocusMove, watchMoves } from "../../__tests__/laid-out-rows";
+import { errorFrame } from "../../__tests__/live-socket-harness";
+import { serveRegistry } from "../../__tests__/registry-states";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAskAnswers,
@@ -27,7 +29,7 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
-import { inboxQuery, myRepliesKey } from "../../api/queries";
+import { myRepliesKey } from "../../api/queries";
 import type { Comment, InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";
 import type * as BrowserTimings from "../../lib/browser-timings";
@@ -60,6 +62,7 @@ import {
   shortRow,
   soon,
 } from "./inbox-page-fixture";
+import { inboxQuery } from "./inbox-query";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -83,7 +86,7 @@ test("below 1280 px the page lists short rows, and a row the reader opens is rea
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   // A page under the Inbox in the history, so an entry the Inbox control wrote of its own
@@ -130,7 +133,6 @@ test("below 1280 px the page lists short rows, and a row the reader opens is rea
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -141,7 +143,7 @@ test("below 1280 px the browser's Back and Escape leave the reading view for the
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -170,7 +172,6 @@ test("below 1280 px the browser's Back and Escape leave the reading view for the
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -184,7 +185,7 @@ test("below 1280 px an answer given in the reading view reads the next row, and 
     options: [{ label: "Markdown" }, { label: "PDF" }],
   });
   let served = [first, second];
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  mocks.views.inbox.serve(() => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
   const answerAsk = answerAskAnswers().mockImplementation(async (id, input) => {
@@ -211,7 +212,10 @@ test("below 1280 px an answer given in the reading view reads the next row, and 
     await user.click(await within(view).findByRole("radio", { name: "Ship" }));
     await user.click(within(view).getByRole("button", { name: "Answer" }));
 
-    // As the column does: the answered row leaves and the next one is read in its place.
+    // As the column does: the answered row leaves, with the view's frame for the answer, and the
+    // next one is read in its place.
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await mocks.views.inbox.send();
     await waitFor(() => expect(address()).toBe("/?item=ask-b"));
     expect(rowIds()).toEqual(["ask-b"]);
     const next = screen.getByTestId("inbox-reading-view");
@@ -221,6 +225,8 @@ test("below 1280 px an answer given in the reading view reads the next row, and 
     await user.click(within(next).getByRole("button", { name: "Answer" }));
 
     // With nothing left to read, the list, which says so.
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(2));
+    await mocks.views.inbox.send();
     await waitFor(() => expect(address()).toBe("/"));
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(await screen.findByText("Nothing needs you")).toBeTruthy();
@@ -229,7 +235,6 @@ test("below 1280 px an answer given in the reading view reads the next row, and 
     unmount();
     answerAsk.mockRestore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -241,7 +246,7 @@ test("below 1280 px a snooze from the reading view's head reads the next row, an
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
   let served: InboxRow[] = rows;
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  mocks.views.inbox.serve(() => served);
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
     served = served.map((row) => (row.id === id ? { ...row, snoozed_until: until } : row));
     return { snoozed_until: until };
@@ -277,7 +282,6 @@ test("below 1280 px a snooze from the reading view's head reads the next row, an
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
     snoozeAsk.mockRestore();
   }
@@ -289,7 +293,7 @@ test("below 1280 px a short row's checkbox marks the row without opening it, and
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -312,7 +316,6 @@ test("below 1280 px a short row's checkbox marks the row without opening it, and
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -328,7 +331,7 @@ test("below 1280 px with a row open and a row marked, Clear selection on the bar
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -365,7 +368,6 @@ test("below 1280 px with a row open and a row marked, Clear selection on the bar
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -411,7 +413,7 @@ function viewMark(): HTMLElement {
 function serveHeldSnoozes(rows: readonly InboxRow[]) {
   let served = [...rows];
   const landed = Promise.withResolvers<void>();
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  mocks.views.inbox.serve(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const snoozeAsk = answerAskSnoozes().mockImplementation(async (id, { snoozed_until: until }) => {
@@ -427,7 +429,6 @@ function serveHeldSnoozes(rows: readonly InboxRow[]) {
       }),
     restore: () => {
       getAsk.mockRestore();
-      getInbox.mockRestore();
       getIssue.mockRestore();
       snoozeAsk.mockRestore();
     },
@@ -503,7 +504,7 @@ function rootComment(id: string, issueKey: string): Comment {
  *  and the view draws no control after its scroller. */
 function serveThreads(roots = false): { restore: () => Promise<void> } {
   const threads = ["c1", "c2", "c3"].map((id) => replyRow(id));
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  mocks.views.inbox.serve([]);
   const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
     as_of: "2026-10-12T00:00:00Z",
     limit: 200,
@@ -525,7 +526,6 @@ function serveThreads(roots = false): { restore: () => Promise<void> } {
       listComments.mockRestore();
       getIssue.mockRestore();
       listMyReplies.mockRestore();
-      getInbox.mockRestore();
     },
   };
 }
@@ -652,7 +652,7 @@ test("at 390 px h focuses Snooze selected asks with More selection actions alrea
 test("at 390 px x on a control of the reading strip moves the focus to the same control in the selection bar, and x there moves it back to the strip", async () => {
   const user = userEvent.setup();
   const restoreViewport = phoneViewport();
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  mocks.views.inbox.serve(SNOOZED_ROWS);
   const getAsk = mockAskReads(SNOOZED_ROWS);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -692,7 +692,6 @@ test("at 390 px x on a control of the reading strip moves the focus to the same 
     disarm();
     restoreViewport();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -703,7 +702,7 @@ test("at 390 px x on a control of the reading strip moves the focus to the same 
 // bars, so the bar that hides Inbox options takes the focus on its first control.
 test("at 390 px a click on a row's mark that leaves the focus on Inbox options hands it to the selection bar's first control", async () => {
   const restoreViewport = phoneViewport();
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(SNOOZED_ROWS);
+  mocks.views.inbox.serve(SNOOZED_ROWS);
   const getAsk = mockAskReads(SNOOZED_ROWS);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox("/?group=none");
@@ -721,26 +720,25 @@ test("at 390 px a click on a row's mark that leaves the focus on Inbox options h
     disarm();
     restoreViewport();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
 
 // The same bar over the open item, with another row marked and the focus on the bar's Next item,
-// and no press or key of the reader's live. A refetch the reader did not cause takes the marked row
+// and no press or key of the reader's live. A frame the reader did not cause takes the marked row
 // off the list, so the selection empties and the bar goes with the Next item that held the focus,
 // and the strip comes back with its own. That going is no act of the reader's, so the focus stays
 // on the page's body and nothing scrolls, as `components/focus-place.ts` answers every such loss.
-test("at 390 px a refetch that takes the marked row off the list takes the bar from the focus on its Next item with no press of the reader's: the focus stays on the body and nothing scrolls", async () => {
+test("at 390 px a frame that takes the marked row off the list takes the bar from the focus on its Next item with no press of the reader's: the focus stays on the body and nothing scrolls", async () => {
   const user = userEvent.setup();
   const restoreViewport = phoneViewport();
   let served: readonly InboxRow[] = SNOOZED_ROWS;
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => [...served]);
+  mocks.views.inbox.serve(() => served);
   const getAsk = mockAskReads(SNOOZED_ROWS);
   const getIssue = mockIssueReads();
   const scrolls: WatchedScroll[] = [];
   const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
-  const { queryClient, unmount } = renderInbox();
+  const { unmount } = renderInbox();
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]));
     await user.click(within(shortRow("ask-a")).getByRole("checkbox"));
@@ -757,9 +755,7 @@ test("at 390 px a refetch that takes the marked row off the list takes the bar f
     scrolls.length = 0;
 
     served = SNOOZED_ROWS.filter((row) => row.id !== "ask-a");
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await mocks.views.inbox.send();
     await waitFor(() =>
       expect(screen.queryByRole("toolbar", { name: "Selected rows" })).toBeNull()
     );
@@ -780,7 +776,6 @@ test("at 390 px a refetch that takes the marked row off the list takes the bar f
     stopWatching();
     restoreViewport();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -881,7 +876,7 @@ function serveHeldDismiss() {
     rows: [...rows],
     total: rows.length,
   });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  mocks.views.inbox.serve([]);
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
     read(page.state === "inbox" ? inbox : [])
   );
@@ -909,7 +904,6 @@ function serveHeldDismiss() {
       listComments.mockRestore();
       getIssue.mockRestore();
       listMyReplies.mockRestore();
-      getInbox.mockRestore();
     },
     takeAway: (threadId: string) => {
       inbox = inbox.filter((row) => row.thread_id !== threadId);
@@ -1108,7 +1102,7 @@ test("below 1280 px Escape in the reading view's answer box is the box's, and le
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -1143,7 +1137,6 @@ test("below 1280 px Escape in the reading view's answer box is the box's, and le
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1162,7 +1155,7 @@ test("below 1280 px Assign to me in the reading view's head PATCHes the viewer's
     null
   );
   const rows = [orphan];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const save = Promise.withResolvers<Issue>();
@@ -1189,7 +1182,6 @@ test("below 1280 px Assign to me in the reading view's head PATCHes the viewer's
     unmount();
     patchIssue.mockRestore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1201,7 +1193,7 @@ test("below 1280 px a row the column chose by itself is no row the reader opened
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -1229,7 +1221,6 @@ test("below 1280 px a row the column chose by itself is no row the reader opened
     unmount();
     width.restore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1241,7 +1232,7 @@ test("below 1280 px the way back from an opened row stays on the Inbox after a B
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox(["/agents", "/"]);
@@ -1271,7 +1262,6 @@ test("below 1280 px the way back from an opened row stays on the Inbox after a B
     unmount();
     width.restore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1282,7 +1272,7 @@ test("below 1280 px a reload onto an opened row keeps its way back: the Inbox co
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   // The history a reload keeps: the entry the open pushed holds its mark, the Inbox remounts.
@@ -1301,7 +1291,6 @@ test("below 1280 px a reload onto an opened row keeps its way back: the Inbox co
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1313,7 +1302,7 @@ test("below 1280 px Escape on an answer option steps out to the view and keeps t
       options: [{ label: "Ship" }, { label: "Hold" }],
     }),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -1339,7 +1328,6 @@ test("below 1280 px Escape on an answer option steps out to the view and keeps t
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1350,7 +1338,7 @@ test("below 1280 px Enter that opens a row leaves the focus where the next Enter
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -1366,7 +1354,6 @@ test("below 1280 px Enter that opens a row leaves the focus where the next Enter
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1384,7 +1371,7 @@ test("below 1280 px the reading view's scroller answers x, j, k and Enter, and d
     inboxIssue("ask-b", "CORE-2", "Which format?"),
     inboxIssue("ask-c", "CORE-3", "Which name?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -1436,7 +1423,6 @@ test("below 1280 px the reading view's scroller answers x, j, k and Enter, and d
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1447,7 +1433,7 @@ test("below 1280 px `h` on a focused ask row opens its view at the head's Snooze
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -1471,7 +1457,6 @@ test("below 1280 px `h` on a focused ask row opens its view at the head's Snooze
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1483,19 +1468,17 @@ test("below 1280 px a row the column handed its own pick on to is no row the rea
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
   let served: InboxRow[] = rows;
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  mocks.views.inbox.serve(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const { queryClient, unmount } = renderInbox();
+  const { unmount } = renderInbox();
 
   try {
     await screen.findByTestId("inbox-pane");
     await waitFor(() => expect(address()).toBe("/?item=ask-a"));
     // The column's own pick leaves without the reader doing anything: the next row is shown.
     served = [rows[1] as InboxRow];
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await mocks.views.inbox.send();
     await waitFor(() => expect(address()).toBe("/?item=ask-b"));
 
     act(() => width.setWidth(1279));
@@ -1506,7 +1489,6 @@ test("below 1280 px a row the column handed its own pick on to is no row the rea
     unmount();
     width.restore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1515,10 +1497,10 @@ test("below 1280 px when the open row leaves an empty list, the list is back and
   const user = userEvent.setup();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
   let served: InboxRow[] = rows;
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  mocks.views.inbox.serve(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const { queryClient, unmount } = renderInbox(["/agents", "/"]);
+  const { unmount } = renderInbox(["/agents", "/"]);
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
@@ -1528,9 +1510,7 @@ test("below 1280 px when the open row leaves an empty list, the list is back and
 
     // The server takes the last row away while it is open.
     served = [];
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await mocks.views.inbox.send();
     await waitFor(() => expect(address()).toBe("/"));
     expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument();
     // `f` reaches the search box again, and the way back from the list is the page before it.
@@ -1542,7 +1522,6 @@ test("below 1280 px when the open row leaves an empty list, the list is back and
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1555,7 +1534,7 @@ test("below 1280 px `1`-`9` and `y` on a focused ask row open it and act in its 
     }),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -1583,7 +1562,6 @@ test("below 1280 px `1`-`9` and `y` on a focused ask row open it and act in its 
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1604,7 +1582,7 @@ test("below 1280 px a pick whose option draws after a live update took away the 
     snoozed_until: soon(),
   });
   let served: InboxRow[] = [open, decision];
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  mocks.views.inbox.serve(() => served);
   const getAsk = mockAskReads([open, decision]);
   const getIssue = mockIssueReads();
   const documentRead = Promise.withResolvers<never>();
@@ -1621,7 +1599,7 @@ test("below 1280 px a pick whose option draws after a live update took away the 
   const getArtifactTextWithBlocks = spyOn(api, "getArtifactTextWithBlocks").mockRejectedValue(
     new Error("DOCUMENT_UNLOADABLE")
   );
-  const { queryClient, unmount } = renderInbox();
+  const { unmount } = renderInbox();
 
   try {
     await waitFor(() => expect(rowIds()).toContain("ask-a"));
@@ -1637,9 +1615,7 @@ test("below 1280 px a pick whose option draws after a live update took away the 
     const unsnooze = within(view).getByRole("button", { name: /^Un-snooze / });
     act(() => unsnooze.focus());
     served = [open, { ...decision, snoozed_until: null }];
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await mocks.views.inbox.send();
     expect(within(view).queryByRole("button", { name: /^Un-snooze / })).toBeNull();
     expect(document.activeElement).toBe(document.body);
 
@@ -1656,7 +1632,6 @@ test("below 1280 px a pick whose option draws after a live update took away the 
     getArtifactText.mockRestore();
     getArtifact.mockRestore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1667,7 +1642,7 @@ test("below 1280 px the reader's own Assign to me under Unassigned moves the vie
     orphanAsk("ask-oa", "CORE-3", "First orphan?"),
     orphanAsk("ask-ob", "CORE-4", "Second orphan?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const save = Promise.withResolvers<Issue>();
@@ -1682,7 +1657,7 @@ test("below 1280 px the reader's own Assign to me under Unassigned moves the vie
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-3", { assignee: "alice" }, keyedAttempt)
     );
-    getInbox.mockResolvedValue([
+    mocks.views.inbox.serve([
       {
         ...(rows[0] as InboxRow),
         issue: { assignee: "alice", key: "CORE-3", title: "Nobody's issue" },
@@ -1694,6 +1669,7 @@ test("below 1280 px the reader's own Assign to me under Unassigned moves the vie
       save.resolve(narrowIssueOf(rows[0] as InboxRow, "alice"));
       await save.promise;
     });
+    await mocks.views.inbox.send();
 
     await waitFor(() => expect(address()).toBe("/?item=ask-ob&assignee=unassigned"));
     expect(screen.getByTestId("inbox-reading-view").getAttribute("data-inbox-reading-row")).toBe(
@@ -1704,7 +1680,6 @@ test("below 1280 px the reader's own Assign to me under Unassigned moves the vie
     unmount();
     patchIssue.mockRestore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1716,10 +1691,10 @@ test("below 1280 px an open row that only leaves the list's filter goes back to 
     inboxIssue("ask-b", "CORE-2", "Which format?", { priority: 1 }),
   ];
   let served: InboxRow[] = rows;
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  mocks.views.inbox.serve(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const { queryClient, unmount } = renderInbox("/?priority=P1");
+  const { unmount } = renderInbox("/?priority=P1");
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
@@ -1729,16 +1704,13 @@ test("below 1280 px an open row that only leaves the list's filter goes back to 
 
     // Somebody else moves the issue to P2: the question is still the reader's, out of P1.
     served = [{ ...(rows[0] as InboxRow), priority: 2 }, rows[1] as InboxRow];
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await mocks.views.inbox.send();
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/?priority=P1");
     expect(screen.queryByText("This item left your Inbox.")).toBeNull();
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1750,7 +1722,7 @@ test("a search typed beside the column keeps the column's own pick, so narrowing
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -1773,7 +1745,6 @@ test("a search typed beside the column keeps the column's own pick, so narrowing
     unmount();
     width.restore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1785,7 +1756,7 @@ test("a search typed over a row opened below 1280 px keeps its way back: the Inb
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox(["/agents", "/"]);
@@ -1809,7 +1780,6 @@ test("a search typed over a row opened below 1280 px keeps its way back: the Inb
     unmount();
     width.restore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1820,7 +1790,7 @@ test("below 1280 px Escape on the view head's Snooze goes back to the list, at t
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -1839,7 +1809,6 @@ test("below 1280 px Escape on the view head's Snooze goes back to the list, at t
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1854,12 +1823,12 @@ test("below 1280 px an open row that leaves on its own brings the list back at i
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
   let served: InboxRow[] = rows;
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  mocks.views.inbox.serve(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const scrolls: WatchedScroll[] = [];
   const stopWatching = watchScrolls((scroll) => scrolls.push(scroll));
-  const { queryClient, unmount } = renderInbox(["/agents", "/"]);
+  const { unmount } = renderInbox(["/agents", "/"]);
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
@@ -1871,9 +1840,7 @@ test("below 1280 px an open row that leaves on its own brings the list back at i
 
     // The server takes the open question away; the reader did nothing to it.
     served = [rows[1] as InboxRow];
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await mocks.views.inbox.send();
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/");
     expect(screen.getByText("This item left your Inbox.").getAttribute("role")).toBe("status");
@@ -1886,7 +1853,6 @@ test("below 1280 px an open row that leaves on its own brings the list back at i
     unmount();
     stopWatching();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -1900,10 +1866,10 @@ test.each(["another row stays", "no row stays"] as const)(
       inboxIssue("ask-b", "CORE-2", "Which format?"),
     ];
     let served: InboxRow[] = rows;
-    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+    mocks.views.inbox.serve(() => served);
     const getAsk = mockAskReads(rows);
     const getIssue = mockIssueReads();
-    const { queryClient, unmount } = renderInbox();
+    const { unmount } = renderInbox();
     const selection = window.getSelection();
 
     try {
@@ -1932,9 +1898,7 @@ test.each(["another row stays", "no row stays"] as const)(
       );
 
       served = remaining === "another row stays" ? [rows[1] as InboxRow] : [];
-      await act(async () => {
-        await queryClient.refetchQueries({ queryKey: ["inbox"] });
-      });
+      await mocks.views.inbox.send();
       await waitFor(() =>
         expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
       );
@@ -1945,7 +1909,6 @@ test.each(["another row stays", "no row stays"] as const)(
       unmount();
       selection?.removeAllRanges();
       getAsk.mockRestore();
-      getInbox.mockRestore();
       getIssue.mockRestore();
     }
   }
@@ -1958,10 +1921,10 @@ test("below 1280 px a remote withdrawal keeps the reader's highlight in the list
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
   let served: InboxRow[] = rows;
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  mocks.views.inbox.serve(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const { queryClient, unmount } = renderInbox();
+  const { unmount } = renderInbox();
   const selection = window.getSelection();
 
   try {
@@ -1979,9 +1942,7 @@ test("below 1280 px a remote withdrawal keeps the reader's highlight in the list
     expect(words).toContain("Which format?");
 
     served = [rows[1] as InboxRow];
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await mocks.views.inbox.send();
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     await afterFrameAndTasks();
     expect(document.activeElement).toBe(document.body);
@@ -1992,7 +1953,6 @@ test("below 1280 px a remote withdrawal keeps the reader's highlight in the list
     unmount();
     selection?.removeAllRanges();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -2006,10 +1966,10 @@ test.each(["a focused control", "an editable host"] as const)(
       inboxIssue("ask-b", "CORE-2", "Which format?"),
     ];
     let served: InboxRow[] = rows;
-    const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+    mocks.views.inbox.serve(() => served);
     const getAsk = mockAskReads(rows);
     const getIssue = mockIssueReads();
-    const { queryClient, unmount } = renderInbox();
+    const { unmount } = renderInbox();
     const selection = window.getSelection();
     const editor = document.createElement("div");
     editor.contentEditable = "true";
@@ -2037,9 +1997,7 @@ test.each(["a focused control", "an editable host"] as const)(
       const caret = selection?.getRangeAt(0);
 
       served = [rows[1] as InboxRow];
-      await act(async () => {
-        await queryClient.refetchQueries({ queryKey: ["inbox"] });
-      });
+      await mocks.views.inbox.send();
       await waitFor(() =>
         expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
       );
@@ -2052,7 +2010,6 @@ test.each(["a focused control", "an editable host"] as const)(
       editor.remove();
       selection?.removeAllRanges();
       getAsk.mockRestore();
-      getInbox.mockRestore();
       getIssue.mockRestore();
     }
   }
@@ -2066,7 +2023,7 @@ test.each(["Back", "Escape"] as const)(
       inboxIssue("ask-a", "CORE-1", "Which approach?"),
       inboxIssue("ask-b", "CORE-2", "Which format?"),
     ];
-    const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+    mocks.views.inbox.serve(rows);
     const getAsk = mockAskReads(rows);
     const getIssue = mockIssueReads();
     const { unmount } = renderInbox();
@@ -2102,7 +2059,6 @@ test.each(["Back", "Escape"] as const)(
       unmount();
       selection?.removeAllRanges();
       getAsk.mockRestore();
-      getInbox.mockRestore();
       getIssue.mockRestore();
     }
   }
@@ -2115,13 +2071,13 @@ test("below 1280 px an open row the reader's own Assign to me left in the list, 
     orphanAsk("ask-ob", "CORE-4", "Second orphan?"),
   ];
   let served: InboxRow[] = rows;
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  mocks.views.inbox.serve(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
   // Everyone: no assignee narrowing, so the question the reader takes stays listed.
-  const { queryClient, unmount } = renderInbox("/?assignee=everyone");
+  const { unmount } = renderInbox("/?assignee=everyone");
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-oa", "ask-ob"]));
@@ -2153,9 +2109,7 @@ test("below 1280 px an open row the reader's own Assign to me left in the list, 
     // The agent then withdraws it. The reader's write is over, so this is the server's move: the
     // list comes back and says so, rather than the view swapping in a question they never opened.
     served = [rows[1] as InboxRow];
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await mocks.views.inbox.send();
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/?assignee=everyone");
     expect(screen.getByText("This item left your Inbox.")).toBeTruthy();
@@ -2163,7 +2117,6 @@ test("below 1280 px an open row the reader's own Assign to me left in the list, 
     unmount();
     patchIssue.mockRestore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -2178,13 +2131,13 @@ test("below 1280 px an open row whose own Assign to me was refused, withdrawn la
     orphanAsk("ask-ob", "CORE-4", "Second orphan?"),
   ];
   let served: InboxRow[] = rows;
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  mocks.views.inbox.serve(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const save = Promise.withResolvers<Issue>();
   const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
   // Everyone: no assignee narrowing, so the question stays listed through the write.
-  const { queryClient, unmount } = renderInbox("/?assignee=everyone");
+  const { unmount } = renderInbox("/?assignee=everyone");
 
   try {
     await waitFor(() => expect(rowIds()).toEqual(["ask-oa", "ask-ob"]));
@@ -2210,9 +2163,7 @@ test("below 1280 px an open row whose own Assign to me was refused, withdrawn la
     // The agent then withdraws it. The refused write is still the reader's, so the view moves to
     // the next row and says nothing left.
     served = [rows[1] as InboxRow];
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await mocks.views.inbox.send();
     await waitFor(() => expect(address()).toBe("/?item=ask-ob&assignee=everyone"));
     expect(screen.getByTestId("inbox-reading-view").getAttribute("data-inbox-reading-row")).toBe(
       "ask-ob"
@@ -2222,7 +2173,6 @@ test("below 1280 px an open row whose own Assign to me was refused, withdrawn la
     unmount();
     patchIssue.mockRestore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -2236,19 +2186,17 @@ test("below 1280 px the line saying the open row left is a live region that is a
     inboxIssue("ask-c", "CORE-3", "Which owner?"),
   ];
   let served: InboxRow[] = rows;
-  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  mocks.views.inbox.serve(() => served);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
-  const { queryClient, unmount } = renderInbox();
+  const { unmount } = renderInbox();
   const line = () => document.querySelector("[data-inbox-row-left]");
   const withdraw = async (id: string) => {
     await user.click(shortRow(id));
     await screen.findByTestId("inbox-reading-view");
     await user.unhover(shortRow(id));
     served = served.filter((row) => row.id !== id);
-    await act(async () => {
-      await queryClient.refetchQueries({ queryKey: ["inbox"] });
-    });
+    await mocks.views.inbox.send();
     await waitFor(() => expect(line()?.textContent).toBe("This item left your Inbox."));
   };
 
@@ -2272,7 +2220,6 @@ test("below 1280 px the line saying the open row left is a live region that is a
     unmount();
     width.restore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -2282,7 +2229,7 @@ test("below 1280 px `h` on a snoozed row opens nothing, and leaves no Snooze for
   const open = inboxIssue("ask-a", "CORE-1", "Which approach?");
   const later = inboxIssue("ask-later", "CORE-2", "Which format?", { snoozed_until: soon() });
   const rows = [open, later];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox();
@@ -2304,7 +2251,6 @@ test("below 1280 px `h` on a snoozed row opens nothing, and leaves no Snooze for
   } finally {
     unmount();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -2316,7 +2262,7 @@ test("beside the column, Back over a row opened below 1280 px goes back past it"
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox(["/agents", "/"]);
@@ -2340,7 +2286,6 @@ test("beside the column, Back over a row opened below 1280 px goes back past it"
     unmount();
     width.restore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -2348,7 +2293,7 @@ test("beside the column, Back over a row opened below 1280 px goes back past it"
 test("below 1280 px a reload onto a thread row whose read lands after the asks' opens that row, with its way back", async () => {
   const user = userEvent.setup();
   const rows = [inboxIssue("ask-a", "CORE-1", "Which approach?")];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const listComments = spyOn(api, "listComments").mockResolvedValue([]);
@@ -2381,7 +2326,6 @@ test("below 1280 px a reload onto a thread row whose read lands after the asks' 
     threads.restore();
     listComments.mockRestore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -2393,7 +2337,7 @@ test("below 1280 px clearing the agent filter beside the column keeps a row's wa
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
     inboxIssue("ask-b", "CORE-2", "Which format?"),
   ];
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  mocks.views.inbox.serve(rows);
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const { unmount } = renderInbox(["/agents", "/?agent=session-1"]);
@@ -2432,7 +2376,6 @@ test("below 1280 px clearing the agent filter beside the column keeps a row's wa
     unmount();
     width.restore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
     getIssue.mockRestore();
   }
 });
@@ -3159,8 +3102,10 @@ function serveOpenedRows(): () => void {
       "alice"
     ),
   ];
+  mocks.views.inbox.serve(asks);
+  // An Agent row's pane reads the live sessions from the roster views.
+  serveRegistry([]);
   const spies: { mockRestore: () => void }[] = [
-    spyOn(api, "getInbox").mockResolvedValue(asks),
     mockAskReads(asks),
     mockIssueReads(),
     spyOn(api, "listMyReplies").mockResolvedValue({
@@ -3171,9 +3116,8 @@ function serveOpenedRows(): () => void {
       total: 2,
     }),
     spyOn(api, "listComments").mockResolvedValue([]),
-    // An Agent row's pane reads its session's messages and the live sessions.
+    // An Agent row's pane reads its session's messages.
     spyOn(api, "listAgentMessages").mockResolvedValue([]),
-    spyOn(api, "listAgents").mockResolvedValue([]),
   ];
   return () => {
     for (const spy of spies) spy.mockRestore();
@@ -3204,7 +3148,7 @@ interface FirstScreenLoad {
 async function onFirstScreenOfLoad<T>(
   key: string,
   route: string,
-  ready: (queryClient: QueryClient) => Promise<T>,
+  ready: () => Promise<T>,
   timed: (loaded: T, load: FirstScreenLoad) => Promise<void>
 ): Promise<void> {
   // A static import would share the page-lifetime observer across rows.
@@ -3218,7 +3162,7 @@ async function onFirstScreenOfLoad<T>(
   const originalURL = location.href;
   const { queryClient, unmount } = renderInbox(route, { main: true });
   try {
-    const loaded = await ready(queryClient);
+    const loaded = await ready();
     // The held clock starts at 0, so the watcher's bound counts no real time.
     await onFakeClock(async () => {
       try {
@@ -3315,7 +3259,7 @@ test.each([
   async ({ threads, width }) => {
     const restoreViewport =
       width === 390 ? phoneViewport() : movableReadingPaneWidth(width).restore;
-    const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+    mocks.views.inbox.serve([]);
     const listMyReplies = spyOn(api, "listMyReplies");
     if (threads === "refused") {
       listMyReplies.mockRejectedValue(new ApiError(503, { code: "TEST_REFUSED" }));
@@ -3332,7 +3276,7 @@ test.each([
       dispatch_sign_in: false,
       machine_code_page: false,
     });
-    mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
+    mocks.views.credentials.serve([secretRequest()]);
     try {
       await timesFirstScreenOfLoad(`credential-requests-${width}-${threads}`, "/", async () => {
         if (threads === "refused") await screen.findByText("Could not load your replies.");
@@ -3346,20 +3290,19 @@ test.each([
     } finally {
       getCredentialCapabilities.mockRestore();
       listMyReplies.mockRestore();
-      getInbox.mockRestore();
       restoreViewport();
     }
   }
 );
 
 test("a listed credential request waits for the thread skeleton to settle, then times a fresh heading paint", async () => {
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  mocks.views.inbox.serve([]);
   const threads = holdThreadsRead();
   const getCredentialCapabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
     machine_code_page: false,
   });
-  mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
+  mocks.views.credentials.serve([secretRequest()]);
   try {
     await onFirstScreenOfLoad(
       "credential-heading-after-skeleton",
@@ -3394,7 +3337,6 @@ test("a listed credential request waits for the thread skeleton to settle, then 
   } finally {
     threads.restore();
     getCredentialCapabilities.mockRestore();
-    getInbox.mockRestore();
   }
 });
 
@@ -3406,11 +3348,16 @@ test.each([
   "a settled failure-only load showing $text ends without a measured mark, a bound or a late mark",
   async ({ failure, text }) => {
     const row = inboxIssue("ask-a", "CORE-1", "Which approach?");
-    const getInbox = spyOn(api, "getInbox");
+    // The asks fail before they answer as a refused first load whose route read fails does: the
+    // view is refused, and its one read of `GET /api/v1/inbox` in place of it fails.
+    const getInbox =
+      failure === "asks"
+        ? spyOn(api, "getInbox").mockRejectedValue(new ApiError(503, { code: "TEST_REFUSED" }))
+        : undefined;
     if (failure === "asks") {
-      getInbox.mockRejectedValue(new ApiError(503, { code: "TEST_REFUSED" }));
+      mocks.views.inbox.hold();
     } else {
-      getInbox.mockResolvedValue([]);
+      mocks.views.inbox.serve([]);
     }
     const heldThreads = failure === "credentials" ? holdThreadsRead() : undefined;
     const listMyReplies =
@@ -3418,15 +3365,23 @@ test.each([
         ? spyOn(api, "listMyReplies").mockRejectedValue(new ApiError(503, { code: "TEST_REFUSED" }))
         : undefined;
     if (failure === "credentials") {
-      mocks.getCredentialPending.mockRejectedValue(
-        new ApiError(503, { code: "AGENT_SECRETS_UNAVAILABLE" })
-      );
+      // Dispatch could not read the broker for the view's first answer.
+      mocks.views.credentials.brokerUnavailable(true);
     }
     try {
       await onFirstScreenOfLoad(
         `failure-only-${failure}`,
         "/",
         async () => {
+          if (failure === "asks") {
+            await waitFor(() => expect(mocks.views.inbox.subscribes()).toHaveLength(1));
+            const socket = mocks.views.sockets.latest();
+            await act(async () => {
+              socket.receive(
+                errorFrame(socket.subscribed("inbox").sub, "INVALID_FRAME", "unknown view")
+              );
+            });
+          }
           await screen.findByText(text);
           if (heldThreads !== undefined) {
             await screen.findByRole("status", { name: "Loading your inbox" });
@@ -3458,17 +3413,16 @@ test.each([
     } finally {
       heldThreads?.restore();
       listMyReplies?.mockRestore();
-      getInbox.mockRestore();
+      getInbox?.mockRestore();
     }
   }
 );
 
 test("a credential failure beside a held thread read keeps watching and times the thread row when it arrives", async () => {
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  mocks.views.inbox.serve([]);
   const threads = holdThreadsRead();
-  mocks.getCredentialPending.mockRejectedValue(
-    new ApiError(503, { code: "AGENT_SECRETS_UNAVAILABLE" })
-  );
+  // Dispatch could not read the broker for the view's first answer.
+  mocks.views.credentials.brokerUnavailable(true);
   try {
     await onFirstScreenOfLoad(
       "credential-failure-before-thread-content",
@@ -3498,7 +3452,6 @@ test("a credential failure beside a held thread read keeps watching and times th
     );
   } finally {
     threads.restore();
-    getInbox.mockRestore();
   }
 });
 
@@ -3506,9 +3459,7 @@ test.each(["a list row", "an empty state", "an open reading pane"] as const)(
   "credential content supplies no target beside %s",
   async (content) => {
     const row = inboxIssue("ask-a", "CORE-1", "Which approach?");
-    const getInbox = spyOn(api, "getInbox").mockResolvedValue(
-      content === "an empty state" ? [] : [row]
-    );
+    mocks.views.inbox.serve(content === "an empty state" ? [] : [row]);
     const getAsk = mockAskReads([row]);
     const getIssue = mockIssueReads();
     const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
@@ -3522,15 +3473,13 @@ test.each(["a list row", "an empty state", "an open reading pane"] as const)(
       dispatch_sign_in: false,
       machine_code_page: false,
     });
-    mocks.getCredentialPending.mockResolvedValue({
-      pending: [
-        secretRequest(
-          content === "an empty state"
-            ? { expires_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(), state: "expired" }
-            : {}
-        ),
-      ],
-    });
+    mocks.views.credentials.serve([
+      secretRequest(
+        content === "an empty state"
+          ? { expires_at: new Date(Date.now() - 60 * 60 * 1000).toISOString(), state: "expired" }
+          : {}
+      ),
+    ]);
     try {
       await timesFirstScreenOfLoad(
         `credential-beside-${content}`,
@@ -3565,7 +3514,6 @@ test.each(["a list row", "an empty state", "an open reading pane"] as const)(
       listMyReplies.mockRestore();
       getIssue.mockRestore();
       getAsk.mockRestore();
-      getInbox.mockRestore();
     }
   }
 );
@@ -3574,7 +3522,7 @@ test("credential content supplies no target beside a held row", async () => {
   const user = userEvent.setup();
   // Only a row nobody holds draws Assign to me, whose write holds the row while it is out.
   const row = orphanAsk("ask-a", "CORE-1", "Which approach?");
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
+  mocks.views.inbox.serve([row]);
   const getAsk = mockAskReads([row]);
   const getIssue = mockIssueReads();
   const listMyReplies = spyOn(api, "listMyReplies").mockResolvedValue({
@@ -3590,12 +3538,12 @@ test("credential content supplies no target beside a held row", async () => {
     dispatch_sign_in: false,
     machine_code_page: false,
   });
-  mocks.getCredentialPending.mockResolvedValue({ pending: [secretRequest()] });
+  mocks.views.credentials.serve([secretRequest()]);
   try {
     await onFirstScreenOfLoad(
       "credential-beside-a held row",
       "/?assignee=everyone",
-      async (queryClient) => {
+      async () => {
         await screen.findByText("Credential requests");
         await waitFor(() => expect(rowIds()).toEqual(["ask-a"]));
         // Everyone: no assignee narrowing, so the row stays listed until the server drops
@@ -3611,10 +3559,8 @@ test("credential content supplies no target beside a held row", async () => {
         await waitFor(() =>
           expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument()
         );
-        getInbox.mockResolvedValue([]);
-        await act(async () => {
-          await queryClient.refetchQueries({ queryKey: inboxQuery().queryKey });
-        });
+        // Dispatch drops the row from its view while the write is out.
+        await mocks.views.inbox.send([]);
         await afterFrameAndTasks();
         expect(rowIds()).toEqual(["ask-a"]);
         const target = shortRow("ask-a").querySelector("time");
@@ -3644,6 +3590,5 @@ test("credential content supplies no target beside a held row", async () => {
     listMyReplies.mockRestore();
     getIssue.mockRestore();
     getAsk.mockRestore();
-    getInbox.mockRestore();
   }
 });

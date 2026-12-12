@@ -1,0 +1,85 @@
+{
+  "type": "delta",
+  "sub": "agents-1",
+  "seq": "2",
+  "changed_at": null,
+  "set": {},
+  "items": {
+    "agents": {
+      "upsert": [
+        {
+          "session_id": "3d4e5f6a-7b8c-4d9e-bf0a-2b3c4d5e6f7a",
+          "title": "The tester session",
+          "dir": "/work/tester",
+          "machine_id": "listener-a",
+          "host": "box-tester",
+          "roles": [],
+          "capabilities": [
+            "steer"
+          ],
+          "state": "live",
+          "last_seen": null
+        }
+      ],
+      "remove": [
+        "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e"
+      ]
+    }
+  },
+  "maps": {
+    "last_activity": {
+      "3d4e5f6a-7b8c-4d9e-bf0a-2b3c4d5e6f7a": "2026-10-04T00:01:00Z"
+    },
+    "last_seen": {
+      "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d": 1791072050000,
+      "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e": null,
+      "3d4e5f6a-7b8c-4d9e-bf0a-2b3c4d5e6f7a": 1791072030000
+    },
+    "open_asks": {
+      "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d": 0,
+      "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e": null,
+      "3d4e5f6a-7b8c-4d9e-bf0a-2b3c4d5e6f7a": 0
+    },
+    "tmux_place": {
+      "3d4e5f6a-7b8c-4d9e-bf0a-2b3c4d5e6f7a": {
+        "socket": "/tmp/tmux-1000/default",
+        "server_pid": "4242",
+        "session_name": "work",
+        "window_id": "@2",
+        "window_index": 2,
+        "window_name": "shell",
+        "pane_id": "%2",
+        "pane_index": 0,
+        "layout": "b25d,200x50,0,0,1",
+        "zoomed": false
+      }
+    }
+  },
+  "counts": {},
+  "revs": {
+    "items": {
+      "agents": {
+        "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e": null,
+        "3d4e5f6a-7b8c-4d9e-bf0a-2b3c4d5e6f7a": "a848c9be5119b1c7"
+      }
+    },
+    "maps": {
+      "last_activity": {
+        "3d4e5f6a-7b8c-4d9e-bf0a-2b3c4d5e6f7a": "2ad8a714cb8374df"
+      },
+      "last_seen": {
+        "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d": "484411273d849d1f",
+        "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e": null,
+        "3d4e5f6a-7b8c-4d9e-bf0a-2b3c4d5e6f7a": "f04028bade1a5219"
+      },
+      "open_asks": {
+        "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d": "af63ad4c86019caf",
+        "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e": null,
+        "3d4e5f6a-7b8c-4d9e-bf0a-2b3c4d5e6f7a": "af63ad4c86019caf"
+      },
+      "tmux_place": {
+        "3d4e5f6a-7b8c-4d9e-bf0a-2b3c4d5e6f7a": "98d5875f838fd7c4"
+      }
+    }
+  }
+}

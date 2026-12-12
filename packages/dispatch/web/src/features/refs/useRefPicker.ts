@@ -2,16 +2,16 @@ import { snippetSegments } from "@legion/contracts/dispatch-snippet";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { withoutComments } from "@legion/proof-editor/raw-html";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 
 import { api, apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
-import { useAgents } from "../conversation/useAgents";
 import { readRecents } from "../search/recents";
 import { searchResultKind, stepActive } from "../search/search-model";
 import { useTieredSearch } from "../search/useTieredSearch";
 import { useAgentText } from "./AgentName";
+import { useAgentRows } from "./agent-registry";
 import { withBlock } from "./block-reference";
 import { headRefs } from "./head-refs";
 import { partyOfAddress } from "./party-mention";
@@ -364,10 +364,10 @@ function partiesState(live: {
  * read only while a door is open, and only the search is read per keystroke - debounced, with
  * the door's kinds and a small limit, and never below two characters but for a single digit
  * after `#`, which names an issue by its number: the route refuses any other shorter query.
- * The parties come from the registry the shell already polls, and the people from the issue's
- * collaborators and everyone who has signed in; a project's components are read once and
- * filtered here; a node's blocks are read only when the reader opens that node's row, and an
- * agent's documents only when the reader opens its row.
+ * The parties come from the view of every session the picker holds while it is open, and the
+ * people from the issue's collaborators and everyone who has signed in; a project's components
+ * are read once and filtered here; a node's blocks are read only when the reader opens that
+ * node's row, and an agent's documents only when the reader opens its row.
  */
 export function useRefPicker({
   caret,
@@ -439,14 +439,9 @@ export function useRefPicker({
     words: wordsToFind,
   });
   const readsParties = open && (door === "parties" || (door === "all" && query !== ""));
-  const live = useAgents(readsParties, true);
-  const { refetch: refreshAgents } = live;
-  useEffect(() => {
-    // Refresh as the picker starts to read parties even if the cached list is fresh, but
-    // share a read already in flight. The shell's registry poller keeps the list fresh while
-    // the picker reads parties.
-    if (readsParties) void refreshAgents({ cancelRefetch: false });
-  }, [readsParties, refreshAgents]);
+  // The view of every session with its seen times, held while the picker reads parties: its
+  // snapshot answers the opening, and Dispatch keeps it current while it is held.
+  const live = useAgentRows(readsParties);
   const agentText = useAgentText();
   const readsCollaborators = readsParties && issueKey !== undefined;
   const collaborators = useQuery({

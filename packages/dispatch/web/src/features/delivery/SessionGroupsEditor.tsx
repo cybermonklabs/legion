@@ -236,11 +236,12 @@ function GroupCard({
                   if (answer === null) {
                     // Dispatch took the Rename and had no answer to give for it. The group stands
                     // as the reads this landing starts answer it - the editor's own `onSuccess`
-                    // asks the delivery reads again, the write store reads every query again for
-                    // a landing with no answer, and Dispatch sends its delta - so the draft stays
-                    // as typed until a version other than the one in effect now arrives, and
-                    // never takes that one back. A rename from another tab that arrived while
-                    // this one was out is that version, and no answer to this Rename.
+                    // asks the ordinary delivery reads again, the write store reads every ordinary
+                    // query again for a landing with no answer, and Dispatch sends each live view
+                    // its delta - so the draft stays as typed until a version other than the one
+                    // in effect now arrives, and never takes that one back. A rename from another
+                    // tab that arrived while this one was out is that version, and no answer to
+                    // this Rename.
                     const over = currentRef.current;
                     setRename((now) =>
                       now.sent?.press === press ? { ...now, sent: { over, press } } : now

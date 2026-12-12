@@ -73,6 +73,7 @@ import {
   resendable,
   withGuidance,
 } from "./delivery";
+import type { ComposerFrame } from "./MentionComposer";
 import { ReplyButton } from "./ReplyButton";
 import { ReplyTurn, ThreadReplies, TurnActions } from "./ReplyTurn";
 import type { SaveCommentEdit } from "./send-request";
@@ -621,7 +622,7 @@ function CommentDeliveryList({
 export function CommentTurn({
   actionFailure,
   issueArtifacts,
-  composerClassName,
+  composerFrame,
   current,
   currentReplyId,
   editingCommentId,
@@ -649,7 +650,7 @@ export function CommentTurn({
 }: {
   actionFailure: CommentActionFailure | undefined;
   issueArtifacts: ReadonlyMap<string, Artifact>;
-  composerClassName?: string;
+  composerFrame?: ComposerFrame;
   current: boolean;
   /** The reply a deep link named, marked inside the thread. */
   currentReplyId: string | undefined;
@@ -786,7 +787,7 @@ export function CommentTurn({
       <ThreadCard
         actionFailure={actionFailure}
         artifactSlug={artifactSlug}
-        composerClassName={composerClassName}
+        composerFrame={composerFrame}
         currentReplyId={currentReplyId}
         expanded={currentExpanded}
         hovered={false}
@@ -808,8 +809,8 @@ export function CommentTurn({
         reopenControl="Expand thread"
         replyMutationKey={replySendKey}
         showReference={false}
-        // A comment with no deliveries draws no list, so its card does not follow the agent list
-        // the list judges each delivery's capabilities by (`useTabAgents`).
+        // A comment with no deliveries draws no list, so its card does not follow the delivery
+        // targets' rows the list judges each delivery's capabilities by (`useTabAgents`).
         renderDeliveries={(comment) => {
           const deliveries = deliveriesFor(comment.id);
           return deliveries.length === 0 ? null : (
@@ -882,7 +883,7 @@ export function TargetedMessageTurn({
   replyDisabled: boolean;
 }): ReactNode {
   // The card judges its delivery's capabilities itself, so it is one of the few drawn again when
-  // the agent list's read settles (`useTabAgents`).
+  // the read of the delivery targets' rows settles (`useTabAgents`).
   const agents = useTabAgents();
   const queryClient = useQueryClient();
   const text = useAgentText();

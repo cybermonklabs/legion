@@ -87,19 +87,23 @@ const (
 const (
 	hookDisconnectSockets = "live.disconnect"
 	hookRotateSockets     = "live.rotate"
+	hookListSettings      = "live.list-settings"
+	hookListSettingsReset = "live.list-settings.reset"
 	hookQuiesceDocuments  = "artifacts.quiesce"
 	hookPublishFrame      = "agents.publish"
 )
 
 // testHookCall is one hook and its arguments. The publish hook carries a session, an `as`
-// form and the frame. History takes a `before` cursor. Responder takes a boolean.
+// form and the frame. History takes a `before` cursor. Responder takes a boolean. The list
+// view settings hook carries the settings it sets.
 type testHookCall struct {
-	Hook       string `json:"hook"`
-	Session    string `json:"session,omitempty"`
-	As         string `json:"as,omitempty"`
-	Before     string `json:"before,omitempty"`
-	Frame      string `json:"frame,omitempty"`
-	Responding bool   `json:"responding,omitempty"`
+	Hook       string             `json:"hook"`
+	Session    string             `json:"session,omitempty"`
+	As         string             `json:"as,omitempty"`
+	Before     string             `json:"before,omitempty"`
+	Frame      string             `json:"frame,omitempty"`
+	Responding bool               `json:"responding,omitempty"`
+	Settings   *listSettingsInput `json:"settings,omitempty"`
 }
 
 // testHookAck is one process's acknowledgement of a call: its lock key, and the status and body
@@ -453,7 +457,8 @@ func (f *testHookFanout) unanswered(ctx context.Context, err error, what string)
 }
 
 // testHookOK is the body the test hooks that only report success answer: the live-socket
-// disconnect and rotate, the document quiesce, the agent-stream publish and the slow-write arm.
+// disconnect and rotate, the list view settings' set and reset, the event hold's arm and the
+// release of every hold, the document quiesce, the agent-stream publish and the slow-write arm.
 type testHookOK struct {
 	OK bool `json:"ok"`
 }
@@ -485,6 +490,11 @@ func (s *server) runTestHook(ctx context.Context, call testHookCall) (int, []byt
 		s.shutAllLiveSockets(gws.CloseServiceRestart, "")
 	case hookRotateSockets:
 		s.shutAllLiveSockets(contracts.LiveSocketMaxAgeClose, liveSocketMaxAgeReason)
+	case hookListSettings:
+		s.listSettings.set(call.Settings)
+	case hookListSettingsReset:
+		s.listSettings.reset()
+		s.listMarkLog.reset()
 	case hookQuiesceDocuments:
 		if err := s.deps.Docs.Quiesce(ctx); err != nil {
 			answer := &errorAnswer{header: http.Header{}}

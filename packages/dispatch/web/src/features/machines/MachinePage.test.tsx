@@ -1,12 +1,15 @@
 import { expect, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
-import type { Agent, TmuxPlace, UserAgentStates } from "../../api/types";
+import { errorFrame } from "../../__tests__/live-socket-harness";
+import { serveRegistry } from "../../__tests__/registry-states";
+import { AGENT_LIST_REFILLING, api } from "../../api/client";
+import { liveSocketFor } from "../../api/live-socket";
+import type { Agent, SessionAskCount, TmuxPlace, UserAgentStates } from "../../api/types";
 import { MachinePage } from "./MachinePage";
 
 const HOST = "sand-devbox";
@@ -50,10 +53,22 @@ function id(letter: string): string {
   return letter.repeat(16);
 }
 
-function renderMachine(agents: readonly Agent[], host = HOST, agentState: UserAgentStates = {}) {
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([...agents]);
-  // The two reads the page takes its `Needs you` count from, which the shell already makes.
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+/** The machine page over `agents`, with `agentState` the viewer's per-agent state and `sessions`
+ *  what the by-session count read answers. The Inbox is not answered: a read of it reaches the
+ *  network, which fails the row. */
+function renderMachine(
+  agents: readonly Agent[],
+  host = HOST,
+  agentState: UserAgentStates = {},
+  sessions: readonly SessionAskCount[] = []
+) {
+  const views = serveRegistry([...agents]);
+  const listAgents = spyOn(api, "listAgents");
+  // The page's `Needs you` comes from each session's asks waiting on the viewer and its unread
+  // replies to them.
+  const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockResolvedValue({
+    sessions: [...sessions],
+  });
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
     kind: "user",
@@ -71,12 +86,22 @@ function renderMachine(agents: readonly Agent[], host = HOST, agentState: UserAg
   return {
     close: () => {
       view.unmount();
-      for (const spy of [listAgents, getInbox, whoAmI, getMyAgentState]) {
+      liveSocketFor(client).close();
+      client.clear();
+      views.restore();
+      for (const spy of [listAgents, getSessionAskCounts, whoAmI, getMyAgentState]) {
         spy.mockRestore();
       }
     },
+    getSessionAskCounts,
     listAgents,
+    views,
   };
+}
+
+/** The tmux window the page draws (`data-window`), or undefined while it draws none. */
+function drawnWindow(): string | null | undefined {
+  return screen.queryByTestId("window-drawing")?.getAttribute("data-window");
 }
 
 test("a machine draws one part per tmux server, each with its windows and one drawn", async () => {
@@ -316,6 +341,216 @@ test("a machine no session names says that, rather than drawing nothing", async 
   }
 });
 
+// A list whose view withheld a session (`complete` false) says nothing of a session it does not
+// hold: one of them may be on this machine, or in a pane. The page then speaks of the sessions the
+// reader can see alone, and of the machine's sessions again once the view withholds none.
+test("a list that withheld a session says only what the sessions the reader can see say of the machine", async () => {
+  const machine = renderMachine([session(id("a"), undefined)]);
+  const said = (testId: string) => screen.queryByTestId(testId)?.textContent;
+  try {
+    await screen.findByTestId("machine-none-in-tmux");
+    machine.views.agents.complete(false);
+    await machine.views.agents.send();
+    await waitFor(() =>
+      expect(said("machine-none-in-tmux")).toBe(
+        "No session you can see on this machine is in tmux, so there is no layout to draw."
+      )
+    );
+
+    await machine.views.agents.send([]);
+    await waitFor(() =>
+      expect(said("machine-unknown")).toBe(
+        "No live session you can see reports this machine, so there is nothing to draw."
+      )
+    );
+
+    machine.views.agents.complete(true);
+    await machine.views.agents.send();
+    await waitFor(() =>
+      expect(said("machine-unknown")).toBe(
+        "No live session reports this machine, so there is nothing to draw."
+      )
+    );
+    expect(machine.listAgents).not.toHaveBeenCalled();
+  } finally {
+    machine.close();
+  }
+});
+
+// Only a list whose latest answer succeeded says what the machine lacks. A refresh that failed, or
+// a listener that is refilling its list, brings no list: the page keeps the rows it had and says
+// why it has no answer now, but no absence those rows say, of the sessions the reader can see
+// either, until a list answers again.
+test("a refresh that failed or a refilling list says no absence from the rows it kept, and the next answer says it again", async () => {
+  const elsewhere = session(id("b"), undefined, { host: "other-box", machine_id: "other-box" });
+  const machine = renderMachine([session(id("a"), undefined)]);
+  const said = (testId: string) => screen.queryByTestId(testId)?.textContent;
+  try {
+    await screen.findByTestId("machine-none-in-tmux");
+
+    machine.views.agents.listener("unreachable");
+    await machine.views.agents.send();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Could not refresh agents: Envoy listener unreachable"
+    );
+    expect(said("machine-none-in-tmux")).toBeUndefined();
+    expect(said("machine-unknown")).toBeUndefined();
+
+    machine.views.agents.listener("answered");
+    await machine.views.agents.send();
+    await waitFor(() =>
+      expect(said("machine-none-in-tmux")).toBe(
+        "No session on this machine is in tmux, so there is no layout to draw."
+      )
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    machine.views.agents.complete(false);
+    await machine.views.agents.send([elsewhere]);
+    await waitFor(() =>
+      expect(said("machine-unknown")).toBe(
+        "No live session you can see reports this machine, so there is nothing to draw."
+      )
+    );
+
+    machine.views.agents.listener("refilling");
+    await machine.views.agents.send();
+    expect((await screen.findByTestId("agent-list-refilling")).textContent).toBe(
+      AGENT_LIST_REFILLING
+    );
+    expect(said("machine-unknown")).toBeUndefined();
+    expect(said("machine-none-in-tmux")).toBeUndefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    machine.views.agents.listener("answered");
+    machine.views.agents.complete(true);
+    await machine.views.agents.send();
+    await waitFor(() =>
+      expect(said("machine-unknown")).toBe(
+        "No live session reports this machine, so there is nothing to draw."
+      )
+    );
+    expect(screen.queryByTestId("agent-list-refilling")).toBeNull();
+    expect(machine.listAgents).not.toHaveBeenCalled();
+  } finally {
+    machine.close();
+  }
+});
+
+// An empty list from an earlier answer says nothing about now either: while the listener refills
+// its list, the page says only that, as status rather than as a failure.
+test("an empty list that goes to refilling says only that it is refilling, and the next answer says the machine's absence again", async () => {
+  const machine = renderMachine([]);
+  try {
+    expect((await screen.findByTestId("machine-unknown")).textContent).toBe(
+      "No live session reports this machine, so there is nothing to draw."
+    );
+
+    machine.views.agents.listener("refilling");
+    await machine.views.agents.send();
+    const refilling = await screen.findByTestId("agent-list-refilling");
+    expect(refilling.textContent).toBe(AGENT_LIST_REFILLING);
+    expect(refilling.getAttribute("role")).toBe("status");
+    expect(screen.queryByTestId("machine-unknown")).toBeNull();
+    expect(screen.queryByText(/^Could not/)).toBeNull();
+
+    machine.views.agents.listener("answered");
+    await machine.views.agents.send();
+    expect((await screen.findByTestId("machine-unknown")).textContent).toBe(
+      "No live session reports this machine, so there is nothing to draw."
+    );
+    expect(screen.queryByTestId("agent-list-refilling")).toBeNull();
+    expect(machine.listAgents).not.toHaveBeenCalled();
+  } finally {
+    machine.close();
+  }
+});
+
+// The servers the kept rows hold stay drawn through a refresh that failed and a list that is
+// refilling, under the line that says why the list has no answer now; that line goes once a list
+// answers.
+test("a drawn machine keeps its drawing through a refresh that failed or a refilling list", async () => {
+  const machine = renderMachine([session(id("a"), PLACE)]);
+  try {
+    await screen.findByTestId("window-drawing");
+
+    machine.views.agents.listener("refilling");
+    await machine.views.agents.send();
+    await screen.findByTestId("agent-list-refilling");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(drawnWindow()).toBe("@1");
+
+    machine.views.agents.listener("unreachable");
+    await machine.views.agents.send();
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Could not refresh agents: Envoy listener unreachable"
+    );
+    expect(screen.queryByTestId("agent-list-refilling")).toBeNull();
+    expect(drawnWindow()).toBe("@1");
+
+    machine.views.agents.listener("answered");
+    await machine.views.agents.send();
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(screen.queryByTestId("agent-list-refilling")).toBeNull();
+    expect(drawnWindow()).toBe("@1");
+    expect(machine.listAgents).not.toHaveBeenCalled();
+  } finally {
+    machine.close();
+  }
+});
+
+// A process of an older build refuses the view of every session after it answered, and the page
+// reads the route in its place (`GET /api/v1/agents`). While that read is out, the machine keeps
+// the drawing the view's rows gave it under the refusal, and draws no loading state in its place;
+// the route's rows are drawn into the same page once the read lands, under the same line.
+test("a refused agents view keeps the machine drawn while the route read is out", async () => {
+  const machine = renderMachine([session(id("a"), PLACE)]);
+  const route = Promise.withResolvers<Agent[]>();
+  machine.listAgents.mockReturnValue(route.promise);
+  try {
+    const server = await screen.findByTestId("machine-server");
+    expect(drawnWindow()).toBe("@1");
+    expect(screen.queryByRole("alert"), "the line over a current list").toBeNull();
+
+    const socket = machine.views.sockets.latest();
+    await act(async () => {
+      socket.receive(
+        errorFrame(socket.subscribed("agents").sub, "INVALID_FRAME", "view kind agents is unknown")
+      );
+    });
+    await waitFor(() => expect(machine.listAgents).toHaveBeenCalledTimes(1));
+    // The route read is out: the server the view's rows hold stays, in the page it was drawn in.
+    expect(screen.queryByRole("status", { name: "Loading machine" })).toBeNull();
+    expect(screen.getByTestId("machine-server")).toBe(server);
+    expect(drawnWindow()).toBe("@1");
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Could not refresh agents: view kind agents is unknown"
+    );
+
+    // The route lists the session in another window, which the page draws once the read lands.
+    await act(async () =>
+      route.resolve([
+        session(id("a"), {
+          ...PLACE,
+          layout: "b262,80x24,0,0,5",
+          pane_id: "%5",
+          window_id: "@2",
+          window_index: 1,
+          window_name: "builds",
+        }),
+      ])
+    );
+    await waitFor(() => expect(drawnWindow()).toBe("@2"));
+    expect(screen.getByTestId("machine-server")).toBe(server);
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Could not refresh agents: view kind agents is unknown"
+    );
+    expect(machine.listAgents).toHaveBeenCalledTimes(1);
+  } finally {
+    machine.close();
+  }
+});
+
 test("a drawn server says it holds only the windows that hold an agent", async () => {
   const machine = renderMachine([session(id("a"), PLACE)]);
   try {
@@ -377,6 +612,47 @@ test("a pane whose session the viewer has unread replies from reads Needs you", 
 
     await waitFor(() => expect(state.getAttribute("data-state")).toBe("needs-you"));
     expect(state.textContent).toBe("Needs you");
+  } finally {
+    machine.close();
+  }
+});
+
+// The asks part of a pane's Needs you is the by-session read's `waiting_on_you`, and the page
+// reads no Inbox.
+test("a pane whose session has an ask waiting on the viewer reads Needs you, from the by-session read", async () => {
+  const machine = renderMachine([session(id("a"), PLACE), session(id("b"), undefined)], HOST, {}, [
+    { issue_keys: ["CORE-1"], session_id: id("a"), waiting_on_agent: 0, waiting_on_you: 1 },
+  ]);
+  try {
+    const state = await screen.findByTestId("window-pane-state");
+
+    await waitFor(() => expect(state.getAttribute("data-state")).toBe("needs-you"));
+    expect(state.textContent).toBe("Needs you");
+    expect(machine.getSessionAskCounts).toHaveBeenCalledTimes(1);
+  } finally {
+    machine.close();
+  }
+});
+
+test("a tmux-place map delta updates the window and its oldest seen drawing", async () => {
+  const row = session(id("a"), PLACE);
+  const machine = renderMachine([row]);
+  try {
+    expect(await screen.findByTestId("window-pick")).toHaveTextContent("legion:0 agents");
+    await machine.views.agents.send([
+      {
+        ...row,
+        last_seen: Date.now() - 4 * 60_000,
+        tmux_place: { ...PLACE, window_name: "moved" },
+      },
+    ]);
+    await waitFor(() =>
+      expect(screen.getByTestId("window-pick")).toHaveTextContent("legion:0 moved")
+    );
+    expect(screen.getByTestId("machine-drawing-age")).toHaveTextContent(
+      "Oldest report drawn: 4 minutes ago."
+    );
+    expect(machine.listAgents).not.toHaveBeenCalled();
   } finally {
     machine.close();
   }

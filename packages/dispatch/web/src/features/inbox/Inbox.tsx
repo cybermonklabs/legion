@@ -16,7 +16,7 @@ import {
 import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
 
-import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
+import { askThreadQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { ANSWERS_PATH } from "../../app-route-paths";
 import type { BarActionProps } from "../../components/BarAction";
@@ -35,6 +35,7 @@ import {
   pressMadeIn,
 } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
+import { ListNotCurrent } from "../../components/ListNotCurrent";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
@@ -160,6 +161,7 @@ import {
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
 import { useInboxOpenTiming } from "./inbox-open-timing";
+import { type InboxOmitted, inboxQuery, useInboxView } from "./inbox-query";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
@@ -1009,11 +1011,12 @@ interface SnoozeName {
 
 /**
  * How many reads of the Inbox (`inboxQuery`) Dispatch has answered since the list mounted: each
- * fetch of it that succeeded, and none of the changes a write makes to its data itself - an
- * optimistic update, a rollback - which no answer of Dispatch's is. A read answered with what the
- * data already held counts as well, though it leaves that data as it was, the same array: the
- * read the Snooze names wait for (`snoozedHere`) is often that one, Dispatch confirming the
- * moment the optimistic update already drew.
+ * frame of the Inbox's view that landed in the read, and the route's read after a refusal - each
+ * a fetch of the read that succeeded (`api/live-list-projection.ts`) - and none of the changes a
+ * write makes to its data itself - an optimistic update, a rollback - which no answer of
+ * Dispatch's is. A frame that leaves the data as it held counts as well, the same array: the read
+ * the Snooze names wait for (`snoozedHere`) is often that one, Dispatch confirming the moment the
+ * optimistic update already drew.
  */
 function useInboxReads(): number {
   const queryClient = useQueryClient();
@@ -1268,6 +1271,14 @@ function InboxAskWrites({ children }: { children: ReactNode }): ReactNode {
   );
 }
 
+/** What the Inbox says of a list longer than its view's bound: how many of its first asks it
+ *  lists, and how many past them it does not. */
+function omittedLine({ listed, omitted }: InboxOmitted): string {
+  const asks = listed === 1 ? "ask" : "asks";
+  const are = omitted === 1 ? "is" : "are";
+  return `The Inbox lists its first ${listed} ${asks}. ${omitted} more ${are} not listed.`;
+}
+
 function InboxBody({
   composing,
   filter: filterOverride,
@@ -1329,8 +1340,11 @@ function InboxBody({
   }
   // The phone reading view's More, which a key that reaches one of the head's controls shows.
   const phoneMore = useRef<PhoneMore | null>(null);
-  // One inbox query, shared with the nav badge, the sidebar, the agents page and the margin; the
-  // list below is a client-side partition of it, so an answered row leaves every surface at once.
+  // The Inbox's view, held while this list is drawn - the page, or the drawer while it is open,
+  // the only readers of the Inbox's rows - and its rows, which each of its frames lands in; the
+  // list below is a client-side partition of them, so an answered row leaves every part of it at
+  // once. Past its bound the view holds the first rows of the list and the count of the rest.
+  const viewHolds = useInboxView();
   const inbox = useQuery(inboxQuery());
   const whoAmI = useQuery(whoAmIQuery());
   /** Which of the reader's two lists is showing: their Inbox, or what they have dismissed out of
@@ -1658,7 +1672,7 @@ function InboxBody({
   const agent = filter.agent;
   // The agent chip names the agent live, even when none of that agent's asks are in the
   // list while the narrowing is on.
-  useAgentRegistry(agent !== undefined);
+  useAgentRegistry({ sessions: [agent] });
   // An agent filter and `?section=needs-you` both narrow the list to asks, so neither lists a
   // thread: one is about what an agent asked, the other about what waits on the reader now. The
   // Dismissed view is the other way round - an ask is never dismissed, so it holds threads alone.
@@ -3032,7 +3046,8 @@ function InboxBody({
       },
       when: () =>
         (!phonePage || !bulkBarShown) &&
-        (searchRef.current !== null || (phonePage && inbox.isSuccess && viewer !== undefined)) &&
+        (searchRef.current !== null ||
+          (phonePage && inbox.data !== undefined && viewer !== undefined)) &&
         mode !== "reading",
     },
     {
@@ -3248,10 +3263,13 @@ function InboxBody({
   const bulkSnoozeHeld = useHeldThroughAnswer(bulkSnoozing.size !== 0);
 
   // The list waits for the asks and the sign-in reads, and says it could not load where a read
-  // failed, rather than drawing a list without the rows that read answers for. The header line
-  // stands over it in every state, first in one fragment, so the line is the same element from
-  // the first draw on: the drawer's close button keeps the focus the dialog gave it as the list
-  // lands, and a reader who pressed `f` while the list loaded keeps typing in the same box.
+  // failed before it answered, rather than drawing a list without the rows that read answers for.
+  // A read of the asks that fails holding rows - a refusal of the Inbox's view, whose route read
+  // holds them until the view's next frame - draws them, under the line that says they are not
+  // current (`ListNotCurrent`, in `aboveList`). The header line stands over it in every state,
+  // first in one fragment, so the line is the same element from the first draw on: the drawer's
+  // close button keeps the focus the dialog gave it as the list lands, and a reader who pressed
+  // `f` while the list loaded keeps typing in the same box.
   if (inbox.isPending || whoAmI.isPending) {
     return (
       <>
@@ -3260,7 +3278,7 @@ function InboxBody({
       </>
     );
   }
-  if (inbox.isError || viewer === undefined || place === undefined) {
+  if (inbox.isLoadingError || viewer === undefined || place === undefined) {
     return (
       <>
         {headerLineOf(false)}
@@ -3980,6 +3998,17 @@ function InboxBody({
         credentials={credentials}
         elementTiming={credentialElementTiming}
       />
+      {/* The asks' read failed and holds the rows of an earlier answer: the list draws them, and
+          this line says they are not current. The Dismissed view lists no ask, so draws no line. */}
+      {inbox.isError && !showDismissed ? <ListNotCurrent /> : null}
+      {/* The asks past the view's bound, which no narrowing here reaches: said under every filter
+          and search, in the page and the drawer alike, but not in the Dismissed view, which lists
+          no ask. */}
+      {viewHolds === undefined || showDismissed ? null : (
+        <p className={`text-sm ${textMutedOnCanvas}`} data-testid="inbox-omitted">
+          {omittedLine(viewHolds)}
+        </p>
+      )}
     </div>
   );
   // What the reader's own writes left to say: a dismiss the server refused - the rows are back

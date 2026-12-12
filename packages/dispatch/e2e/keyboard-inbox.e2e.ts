@@ -1,8 +1,4 @@
 /** @stack real snooze write; server refusal; server refusals */
-import { setTimeout as sleep } from "node:timers/promises";
-
-import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
-import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { setLiveSessions } from "./agents";
 import { createAsk, createComment, createIssue, createProject, getInbox, patchIssue } from "./api";
 import { recordClipboard } from "./clipboard";
@@ -34,6 +30,7 @@ import {
   runClockUntil,
   watchStoredPuts,
 } from "./keyed-writes";
+import { listFrames } from "./list-views";
 import { hasReadingPane } from "./reading-pane";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -298,9 +295,11 @@ test.describe("inbox selection", () => {
   // marked row off the list at once, so the bar's own selection empties while its write is still
   // in the air. The refusal that comes back has to survive that, and until it comes the list stays
   // empty: a read of the Inbox asked while the pick is out waits for it (`holdBackReads`).
+  // SLOW(>=2s): holds one snooze while the other commits and its Inbox frame arrives.
   test("a refusal reaches the reader even when the optimistic snooze empties the view", async ({
     browser,
   }) => {
+    test.setTimeout(60_000);
     await createProject({ key: "CORE", name: "Core" });
     const issue = await createIssue({ project: "CORE", title: "Needs you" });
     const refusedAsk = await createAsk(issue.key, { question: "First decision" }, session);
@@ -308,6 +307,7 @@ test.describe("inbox selection", () => {
     const context = await asUser(browser, "alice");
     try {
       const page = await context.newPage();
+      const lists = listFrames(page);
       // Every read of the Inbox the page sends, and every snooze event of alice's its live feed
       // carries: a snooze's event names no ask.
       const inboxReads: string[] = [];
@@ -363,6 +363,7 @@ test.describe("inbox selection", () => {
       const bar = page.getByRole("toolbar", { name: "Selected rows" });
       await expect(bar).toContainText("2 selected");
       inboxReads.length = 0;
+      const beforeSnooze = lists.of("inbox").length;
       await pickFromList(listTrigger(bar, "Snooze selected asks"), "Tomorrow");
 
       // Both rows go at once; the bar stays while its write is in the air, and counts the pick
@@ -374,16 +375,12 @@ test.describe("inbox selection", () => {
       await expect(bar).toContainText("Snoozing 2…");
       await expect(bar).not.toContainText("0 selected");
 
-      // Dispatch takes the other ask, and its event reaches the page, whose feed asks for a read
-      // of the Inbox for it.
+      // The successful snooze reaches the feed and then the Inbox view. The view's answer is
+      // held at the projection while the other snooze is out: it must not resurrect that row.
       await expect.poll(() => snoozeEvents.length).toBeGreaterThan(0);
-      // That read waits for the pick, since Dispatch has not decided the held ask and the read
-      // would put its row back with no moment, so no request is sent and none can be waited for.
-      // The window is where one would be sent: the feed asks an event's reads `BATCH_WINDOW_MS`
-      // after the event, the read of a query fetched in the second before then waits until a
-      // second after that fetch began (`MIN_REFETCH_INTERVAL_MS`), and 200 ms more lets a request
-      // the page sends reach Playwright's counter, in Node, where the page's clock cannot skip it.
-      await sleep(BATCH_WINDOW_MS + MIN_REFETCH_INTERVAL_MS + 200);
+      await expect
+        .poll(() => lists.of("inbox").length, { timeout: 5_000 })
+        .toBeGreaterThan(beforeSnooze);
       expect(inboxReads, "reads of the Inbox sent while the pick is out").toEqual([]);
       await expect(rows).toHaveCount(0);
 

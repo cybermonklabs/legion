@@ -5,6 +5,8 @@ name: CI job envoy-go-race-api
 # whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the legs'
 # own `if:` reads only their unit's presence in `bazel_units`, which lists it whenever the call
 # runs (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
+# The proof job `unit-marked-bound` runs once every leg passed, with no `if:` of its own
+# (.github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers).
 #
 # Keeping these steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
@@ -287,3 +289,30 @@ jobs:
           job: envoy-go-race-api
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
+
+  # The stable result of the read-ahead bound proof: one check, named for the proof, that passes
+  # only when every planned leg ran and passed and api_test reported both read-ahead bound tests,
+  # TestTheReadAheadMarksNoMorePastItsLimit and TestTheReadAheadCountsOpenGapsAgainstItsLimit, as
+  # passed.
+  # It posts no check, and its checkout and its downloads of this run's artifacts need only the
+  # read of the repository.
+  # why: .github/ci-notes/ci.md#the-stable-proof-names-and-what-each-one-covers
+  unit-marked-bound:
+    name: unit envoy-go-race-api/marked-bound
+    needs: envoy-go-race-api-legs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            bazel
+          persist-credentials: false
+      - uses: ./.github/actions/ci-unit-result
+        with:
+          proof: marked-bound
+          changes: ${{ inputs.ci-ok-changes }}
+          result: ${{ needs.envoy-go-race-api-legs.result }}

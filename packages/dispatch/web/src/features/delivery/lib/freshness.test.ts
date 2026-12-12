@@ -15,6 +15,7 @@ const CLOSED: LiveSocketState = {
   state: "closed",
   since: null,
   stuck: false,
+  resuming: false,
   changedAt: null,
   verdict: null,
 };
@@ -111,6 +112,7 @@ const open = (
   state: "open",
   since: null,
   stuck: false,
+  resuming: false,
   changedAt,
   verdict: stale.length === 0 && freshness === healthy ? null : { freshness, stale },
 });
@@ -161,6 +163,7 @@ test("live: while reconnecting each Live row reads Reconnecting and how long ago
     state: "reconnecting",
     since: NOW - 12_000,
     stuck: false,
+    resuming: false,
     changedAt: "2024-06-01T11:56:00Z",
     verdict: null,
   });

@@ -414,6 +414,10 @@ export function putProjectDefaultRepository(
   );
 }
 
+export function putProjectProvenSessions(project: string, options: ApiOptions = {}) {
+  return put("/api/v1/projects/{key}/proven-sessions", { params: { key: project } }, options);
+}
+
 /** Mints a personal agent token for `login`; the returned bearer acts for that human. */
 export async function mintAgentToken(name: string, login: string): Promise<string> {
   const minted = await post("/api/v1/me/agent-tokens", { body: { name } }, { login });
@@ -591,9 +595,22 @@ export function getPriorityHistory(id: string, options: ApiOptions = {}) {
   return get("/api/v1/priorities/{id}/history", { params: { id } }, options);
 }
 
-/** The viewer's Inbox rows, as the SPA's own `["inbox"]` query reads them. */
+/** A fresh `GET /api/v1/inbox` for the viewer: the route whose rows the Inbox's live view
+ * replaces. Browser rows use it to compare a view with what the server holds now. */
 export function getInbox(options: ApiOptions = {}) {
   return get("/api/v1/inbox", {}, options);
+}
+
+/** `GET /api/v1/credential-requests?approver=me`: the viewer's own credential requests, as the
+ *  broker lists them, relayed; null on a Dispatch with no broker. */
+export function getCredentialPending(options: ApiOptions = {}) {
+  return get("/api/v1/credential-requests", { query: { approver: "me" } }, options);
+}
+
+/** `POST /api/v1/credential-requests/{id}/dismiss`: the viewer dismisses an expired credential
+ *  request, which Dispatch relays to the broker, naming the viewer; it leaves every list. */
+export function dismissCredentialRequest(id: string, options: ApiOptions = {}) {
+  return post("/api/v1/credential-requests/{id}/dismiss", { params: { id } }, options);
 }
 
 /** `GET /api/v1/search`: the palette's own read, so a row's `href` here is the path a reader
@@ -1306,12 +1323,12 @@ export function replyToMessageDelivery(
   messageID: string,
   input: Body<"/api/v1/messages/{id}/reply", "post">,
   actor: Actor,
-  { followUp = false }: { followUp?: boolean } = {}
+  { followUp = false, process }: { followUp?: boolean; process?: DispatchProcess } = {}
 ) {
   return post(
     "/api/v1/messages/{id}/reply",
     { body: input, params: { id: messageID }, query: followUp ? { follow_up: true } : {} },
-    { actor, as: "agent" }
+    { actor, as: "agent", process }
   );
 }
 
@@ -1452,6 +1469,98 @@ export function disconnectLiveSockets(options: ApiOptions = {}) {
 /** Forces every open live socket closed with 4001, as its bounded age does. */
 export function rotateLiveSockets(options: ApiOptions = {}) {
   return post("/api/v1/live/_test/rotate", {}, { as: "agent", ...options });
+}
+
+/**
+ * `PUT /api/v1/live/_test/list-settings`: sets, on every process, each list view setting
+ * `settings` names (the Inbox view's bound, the read ahead's limit of open gaps, and whether a
+ * read of the listener's session list keeps the stored answer as production does, though the
+ * harness's server boots with `DISPATCH_TEST_ROSTER_UNCACHED`), and leaves the others as they
+ * are. Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh), called as a
+ * person: its body takes no `actor`. Each row's reset sets every one back (`resetListSettings`).
+ */
+export function setListSettings(
+  settings: Body<"/api/v1/live/_test/list-settings", "put">,
+  options: ApiOptions = {}
+) {
+  return put("/api/v1/live/_test/list-settings", { body: settings }, options);
+}
+
+/** Every event handed to the named reader's logical list views, in delivery order, test hooks only. */
+export function getListEventMarks(
+  query: Query<"/api/v1/live/_test/list-marks", "get">,
+  options: ApiOptions = {}
+) {
+  return get("/api/v1/live/_test/list-marks", { query }, { as: "agent", ...options });
+}
+
+/** `DELETE /api/v1/live/_test/list-settings`: sets every list view setting back to its default on
+ *  every process, which `resetDatabase` does before each row. Test-only endpoint (mounted when
+ *  DISPATCH_TEST_HOOKS=1, see run-server.sh). */
+export function resetListSettings(options: ApiOptions = {}) {
+  return del("/api/v1/live/_test/list-settings", {}, { as: "agent", ...options });
+}
+
+/**
+ * `PUT /api/v1/live/_test/event-holds/{name}`: arms the hold `name` on the process that serves the
+ * call: the first event write there whose appended event has `hold.type` and names the issue
+ * `hold.issue` parks in its transaction just after its event row is inserted, so it holds the
+ * event horizon back, until `releaseEventWrite(name)` or the reset (`releaseEventWrites`)
+ * releases it. It is not fanned out: a row that holds a write runs on the one-process stack.
+ * Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh), called as a person:
+ * its body takes no `actor`.
+ */
+export function holdEventWrite(
+  name: string,
+  hold: Body<"/api/v1/live/_test/event-holds/{name}", "put">,
+  options: ApiOptions = {}
+) {
+  return put("/api/v1/live/_test/event-holds/{name}", { body: hold, params: { name } }, options);
+}
+
+/** `GET /api/v1/live/_test/event-holds/{name}`: `{armed, parked}` of the hold `name`, answered at
+ *  once: a row polls it until a write has parked. Test-only endpoint (mounted when
+ *  DISPATCH_TEST_HOOKS=1, see run-server.sh). */
+export function eventHold(name: string, options: ApiOptions = {}) {
+  return get(
+    "/api/v1/live/_test/event-holds/{name}",
+    { params: { name } },
+    { as: "agent", ...options }
+  );
+}
+
+/** `DELETE /api/v1/live/_test/event-holds/{name}`: releases the hold `name`, so the write parked at
+ *  it commits, and answers `{armed, parked}` as the hold stood. Test-only endpoint (mounted when
+ *  DISPATCH_TEST_HOOKS=1, see run-server.sh). */
+export function releaseEventWrite(name: string, options: ApiOptions = {}) {
+  return del(
+    "/api/v1/live/_test/event-holds/{name}",
+    { params: { name } },
+    { as: "agent", ...options }
+  );
+}
+
+/** `DELETE /api/v1/live/_test/event-holds`: releases every hold, which `resetDatabase` does before
+ *  each row. Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see run-server.sh). */
+export function releaseEventWrites(options: ApiOptions = {}) {
+  return del("/api/v1/live/_test/event-holds", {}, { as: "agent", ...options });
+}
+
+/**
+ * `POST /api/v1/live/_test/access`: runs one write of who may see what, as the calling person, on
+ * the process that serves the call: `op` is `visibility` (a project's `visibility`), `add` and
+ * `remove` (a `kind` `person` or `group` `principal` on a project's access list),
+ * `session_project` (places `session` in `project`), `session_projects_filled`, `group_put` (a
+ * `group` with its `members`) or `group_delete`. It writes only where the store differs from what
+ * the op asks and answers `{written}`, so the proxy's copy of the call to the second process
+ * appends no second event. Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see
+ * run-server.sh), called as a person: its body takes no `actor`.
+ */
+export function accessHook(
+  change: Body<"/api/v1/live/_test/access", "post">,
+  options: ApiOptions = {}
+) {
+  return post("/api/v1/live/_test/access", { body: change }, options);
 }
 
 /**

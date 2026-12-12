@@ -1,6 +1,17 @@
-import type { Agent, CredentialSession } from "../../../api/types";
+import type { AgentStateRow, CredentialSession } from "../../../api/types";
 
-/** Where a running session runs, as the live agents list lists it. */
+/** A row of either registry read, by the fields a line reads. */
+export type CredentialSessionRow = Pick<AgentStateRow, "dir" | "host" | "session_id">;
+
+/** The one agents list a caller passes: its rows, and whether its answer says a session it does
+ *  not list is not running (`AgentList.absent`), which only an answer that withheld no session
+ *  says. */
+export interface CredentialRoster {
+  readonly agents: readonly CredentialSessionRow[];
+  absent(sessionId: string): boolean;
+}
+
+/** Where a running session runs, as the registry lists it. */
 export interface CredentialSessionPlace {
   dir: string;
   machineId: string;
@@ -13,8 +24,9 @@ export interface CredentialSessionPlace {
 export type CredentialSessionSource = "enrollment" | "request";
 
 /** Whether a line's session runs, by the same rule as `AgentName`'s state mark: `running` (with
- *  where) while the agents list answered and lists it; `not-running` when it answered without
- *  it; `unknown` while it hasn't answered or its latest read failed, which proves nothing. */
+ *  where) while the agents list answered and lists it; `not-running` when its answer says the
+ *  session is absent (`CredentialRoster.absent`); `unknown` while it hasn't answered, its latest
+ *  read failed, or it withheld a session and does not list this one, which proves nothing. */
 export type CredentialSessionStatus =
   | { kind: "running"; place: CredentialSessionPlace }
   | { kind: "not-running" }
@@ -35,28 +47,23 @@ export interface CredentialSessionLine {
 function resolveLine(
   id: string,
   source: CredentialSessionSource | null,
-  agents: readonly Agent[],
+  roster: CredentialRoster,
   unresolved: boolean
 ): CredentialSessionLine {
   if (unresolved) {
     return { id, source, status: { kind: "unknown" } };
   }
-  const agent = agents.find((candidate) => candidate.session_id === id);
+  const agent = roster.agents.find((candidate) => candidate.session_id === id);
   return {
     id,
     source,
     status:
-      agent === undefined
-        ? { kind: "not-running" }
-        : { kind: "running", place: { dir: agent.dir, machineId: agent.host } },
+      agent !== undefined
+        ? { kind: "running", place: { dir: agent.dir, machineId: agent.host } }
+        : roster.absent(id)
+          ? { kind: "not-running" }
+          : { kind: "unknown" },
   };
-}
-
-/** Whether `session` names any id at all. An older broker's response, with no `session` field,
- *  and a machine login's, with both null, both answer false - the caller can then skip asking the
- *  agents list at all. */
-export function credentialSessionNamesAnyone(session: CredentialSession | undefined): boolean {
-  return (session?.enrollment ?? null) !== null || (session?.request ?? null) !== null;
 }
 
 /** Resolves a credential request's `session` field into the lines to render: empty when neither
@@ -67,10 +74,12 @@ export function credentialSessionNamesAnyone(session: CredentialSession | undefi
  *  the enrollment's so a reader can tell which one the broker verified. `unresolved` is true
  *  while the agents list hasn't answered yet or answered with an error (Envoy unavailable or not
  *  configured): every line is then `unknown`, since a quiet agents list proves nothing when the
- *  list itself never loaded. */
+ *  list itself never loaded. An id the list does not carry is `not-running` only where the list's
+ *  answer says it is absent (`CredentialRoster.absent`), and else `unknown`, since a view that
+ *  withheld a session may have withheld that one. */
 export function credentialSessionLines(
   session: CredentialSession | undefined,
-  agents: readonly Agent[],
+  roster: CredentialRoster,
   unresolved: boolean
 ): readonly CredentialSessionLine[] {
   const enrollment = session?.enrollment ?? null;
@@ -81,9 +90,9 @@ export function credentialSessionLines(
   if (request !== null && request !== enrollment) {
     const lines: CredentialSessionLine[] = [];
     if (enrollment !== null) {
-      lines.push(resolveLine(enrollment, "enrollment", agents, unresolved));
+      lines.push(resolveLine(enrollment, "enrollment", roster, unresolved));
     }
-    lines.push(resolveLine(request, "request", agents, unresolved));
+    lines.push(resolveLine(request, "request", roster, unresolved));
     return lines;
   }
   // Either the enrollment's id alone, or both set and equal: one unlabeled line.
@@ -91,5 +100,5 @@ export function credentialSessionLines(
   if (id === null) {
     return [];
   }
-  return [resolveLine(id, null, agents, unresolved)];
+  return [resolveLine(id, null, roster, unresolved)];
 }

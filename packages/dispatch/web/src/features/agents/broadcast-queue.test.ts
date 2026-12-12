@@ -5,6 +5,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import {
@@ -202,6 +203,72 @@ test("a broadcast answered 201 with a recipient still delivering is made and del
       });
       await waitFor(() => expect(screen.getByRole("status").textContent).toContain("delivered"));
       expect(screen.getByRole("status").textContent).not.toContain("delivering");
+    } finally {
+      view.unmount();
+    }
+  } finally {
+    createBroadcast.mockRestore();
+    getBroadcast.mockRestore();
+  }
+});
+
+// A made broadcast's row can mount after every refresh that would read it again: the write's
+// landing and each recipient's delivery event refresh `["broadcast"]` while no query of it exists,
+// and no event comes after. The row reads the broadcast once as it mounts, under the page's own
+// query defaults - whose `staleTime` would keep an answer seeded into the query fresh, so the
+// mount would read nothing - and draws Dispatch's answer only until that read lands: here the copy
+// the listener holds for a recipient that is not running.
+test("a made broadcast's row mounted after its last delivery event reads the broadcast once, and shows a stopped recipient's copy queued", async () => {
+  const input = press("Report status.", "key-1").input;
+  const client = appQueryClient();
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const createBroadcast = spyOn(api, "createBroadcast").mockResolvedValueOnce(
+    created(input, "pending")
+  );
+  // Held until it is given below, so the strip draws Dispatch's answer first.
+  const read = Promise.withResolvers<BroadcastCreated>();
+  const getBroadcast = spyOn(api, "getBroadcast").mockImplementation(() => read.promise);
+  const writes = new Writes(client, keptTab().page(), memoryFiles());
+  try {
+    enqueueBroadcast(writes, press("Report status.", "key-1"));
+    await waitFor(() =>
+      expect(broadcastRows(writes.rows()).map((row) => row.status)).toEqual(["sent"])
+    );
+    // The recipient's delivery event, before anything draws the row.
+    await client.invalidateQueries({ queryKey: ["broadcast"] });
+    expect(getBroadcast).not.toHaveBeenCalled();
+    const view = render(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(
+          MemoryRouter,
+          null,
+          createElement(BroadcastSends, {
+            onDiscard: () => {},
+            onRestore: () => {},
+            onRetry: () => {},
+            onStop: () => {},
+            restoreRefusal: null,
+            rows: broadcastRows(writes.rows()),
+          })
+        )
+      )
+    );
+    try {
+      expect(screen.getByRole("status").textContent).toBe(
+        "Sent to 1 agent — delivering to 1 agent…"
+      );
+      await act(async () => {
+        read.resolve(created(input, "queued"));
+        await settle();
+      });
+      await waitFor(() =>
+        expect(screen.getByRole("status").textContent).toBe(
+          "Sent to 1 agent — queued for 1 agent not running"
+        )
+      );
+      expect(getBroadcast.mock.calls).toEqual([[`broadcast-${input.body}`]]);
     } finally {
       view.unmount();
     }

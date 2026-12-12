@@ -70,8 +70,8 @@ afterEach(() => {
 });
 
 /** A client holding everything the Inbox reads, with `asks` open and `rows` in the Inbox's own
- *  thread read (`seedInbox`). The refetch a landed press triggers is answered from the same
- *  rows. */
+ *  thread read (`seedInbox`). Dispatch's views hold the same asks and no credential request; a
+ *  refetch of the threads a landed press triggers is answered from the same rows. */
 function seeded(rows: readonly MyReplyRow[], asks: readonly InboxRow[] = []): QueryClient {
   const client = new QueryClient({
     defaultOptions: {
@@ -960,8 +960,6 @@ test("a bulk snooze the reader stopped says it may have been saved, not that it 
   );
   restores.push(snoozes);
   const ask = issueAsk({ id: "ask-1", question: "Which approach?" });
-  // The pick reads the Inbox again once its writes settle.
-  restores.push(spyOn(api, "getInbox").mockResolvedValue([ask]));
   const client = seeded([], [ask]);
   renderInbox(client);
   try {

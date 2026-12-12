@@ -1,23 +1,17 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import type { ReactNode } from "react";
+import { Fragment, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
-import { ApiError, api } from "../../api/client";
-import { queryRetry } from "../../api/query-client";
+import { serveListViews } from "../../__tests__/live-socket-harness";
+import { answerRegistry, seedChunk, serveRegistry } from "../../__tests__/registry-states";
+import { api } from "../../api/client";
+import { liveSocketFor } from "../../api/live-socket";
 import type { Actor, Agent } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
-import { useAgents } from "../conversation/useAgents";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
-import {
-  AGENT_REGISTRY_POLL_MS,
-  type AgentRegistry,
-  AgentRegistryPoller,
-  agentRegistryPollMs,
-  useAgentRegistry,
-} from "./agent-registry";
+import { AgentRegistryViews, namesValues, useAgentRegistry, useAgentRows } from "./agent-registry";
 
 /** One live session, as `GET /api/v1/agents` lists it. */
 function listed(sessionId: string, title: string, lastSeen = Date.now() - 3 * 60_000): Agent {
@@ -40,10 +34,21 @@ function newClient(): QueryClient {
   return new QueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
+/** The state of the page's one states read (a page of fewer than 101 names reads one chunk). */
+function statesState(client: QueryClient) {
+  return client
+    .getQueryCache()
+    .findAll({ queryKey: ["agent-states"] })
+    .find((query) => Array.isArray(query.queryKey[1]))?.state;
+}
+
 function renderWith(node: ReactNode, client = newClient()) {
   const view = render(
     <MemoryRouter>
-      <QueryClientProvider client={client}>{node}</QueryClientProvider>
+      <QueryClientProvider client={client}>
+        <AgentRegistryViews />
+        {node}
+      </QueryClientProvider>
     </MemoryRouter>
   );
   return { client, view };
@@ -60,7 +65,7 @@ function agentNode(container: HTMLElement, sessionId: string): HTMLElement {
 const LISTED_ID = "abcdef1234567890";
 
 test("a session is named by its live title, else its stored title, else its short id", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
+  const { listAgentStates: agents } = answerRegistry([listed(LISTED_ID, "Planner")]);
   const { view } = renderWith(
     <>
       <AgentName
@@ -83,8 +88,9 @@ test("a session is named by its live title, else its stored title, else its shor
     expect(agentNode(view.container, "0123456789abcdef").textContent).toBe("session:01234567…");
     expect(agentNode(view.container, "9999999999999999").textContent).toBe("Stored");
     expect(agentNode(view.container, "8888888888888888").textContent).toBe("session:88888888…");
-    // Many names on a page, one read of the registry.
-    expect(agents).toHaveBeenCalledTimes(1);
+    // Many names share one scoped view and send no route read.
+    expect(serveListViews().agents.subscribes()).toHaveLength(1);
+    expect(agents).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     agents.mockRestore();
@@ -92,7 +98,7 @@ test("a session is named by its live title, else its stored title, else its shor
 });
 
 test("a bare session id is named by its live title over the stored one", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
+  const { listAgentStates: agents } = answerRegistry([listed(LISTED_ID, "Planner")]);
   const { view } = renderWith(<AgentName sessionId={LISTED_ID} storedTitle="Stored" />);
   try {
     expect(await screen.findByRole("link", { name: "Planner" })).toBeDefined();
@@ -116,7 +122,7 @@ function spokenText(node: Node): string {
 }
 
 test("the owner and service attribution follow the name, outside its link, read once", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
+  const { listAgentStates: agents } = answerRegistry([listed(LISTED_ID, "Planner")]);
   const { view } = renderWith(
     <>
       <AgentName actor={{ id: LISTED_ID, kind: "session", owner: "alice" }} />
@@ -151,7 +157,7 @@ test("the owner and service attribution follow the name, outside its link, read 
 });
 
 test("a name in the short form carries the full session id as its tooltip", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
+  const { listAgentStates: agents } = answerRegistry([listed(LISTED_ID, "Planner")]);
   const { view } = renderWith(
     <>
       <AgentName actor={{ id: LISTED_ID, kind: "session" }} />
@@ -176,7 +182,7 @@ test("a name in the short form carries the full session id as its tooltip", asyn
 });
 
 test("a user or system actor is its id as plain text, with no link, state, or registry read", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const { listAgentStates: agents } = answerRegistry([]);
   const { client, view } = renderWith(
     <p>
       <AgentName actor={{ id: "alice", kind: "user" }} />
@@ -191,7 +197,7 @@ test("a user or system actor is its id as plain text, with no link, state, or re
     expect(screen.queryByRole("link")).toBeNull();
     expect(screen.queryByRole("img")).toBeNull();
     expect(agents).not.toHaveBeenCalled();
-    expect(client.getQueryCache().find({ queryKey: ["agents"] })).toBeUndefined();
+    expect(client.getQueryCache().findAll({ queryKey: ["agent-states"] })).toEqual([]);
   } finally {
     view.unmount();
     agents.mockRestore();
@@ -199,7 +205,7 @@ test("a user or system actor is its id as plain text, with no link, state, or re
 });
 
 test("the control variant keeps the host control around a user or system actor's id", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const { listAgentStates: agents } = answerRegistry([]);
   const control = (name: ReactNode) => (
     <button aria-expanded={false} type="button">
       {name}
@@ -235,13 +241,16 @@ function mark(container: HTMLElement, sessionId: string): HTMLElement {
 }
 
 test("before any registry read lands, the state is unknown, never not running", async () => {
-  const agents = spyOn(api, "listAgents").mockReturnValue(new Promise<Agent[]>(() => {}));
+  const views = serveRegistry([]);
+  views.agents.hold();
+  const agents = spyOn(api, "listAgentStates");
   const { view } = renderWith(
     <AgentName actor={{ id: LISTED_ID, kind: "session", origin: { session_title: "Stamped" } }} />
   );
   try {
     await act(async () => {});
-    expect(agents).toHaveBeenCalledTimes(1);
+    expect(views.agents.subscribes()).toHaveLength(1);
+    expect(agents).not.toHaveBeenCalled();
     const node = agentNode(view.container, LISTED_ID);
     expect(node.getAttribute("data-agent-state")).toBe("unknown");
     expect(
@@ -255,12 +264,12 @@ test("before any registry read lands, the state is unknown, never not running", 
 });
 
 test("a registry read that fails before any success leaves the state unknown", async () => {
-  const agents = spyOn(api, "listAgents").mockRejectedValue(new Error("down"));
+  const { listAgentStates: agents } = answerRegistry(new Error("down"));
   const { client, view } = renderWith(
     <AgentName actor={{ id: LISTED_ID, kind: "session", origin: { session_title: "Stamped" } }} />
   );
   try {
-    await waitFor(() => expect(client.getQueryState(["agents"])?.status).toBe("error"));
+    await waitFor(() => expect(statesState(client)?.status).toBe("error"));
     expect(agentNode(view.container, LISTED_ID).getAttribute("data-agent-state")).toBe("unknown");
     expect(mark(view.container, LISTED_ID).getAttribute("aria-label")).toBe(
       "Running state unknown"
@@ -271,34 +280,35 @@ test("a registry read that fails before any success leaves the state unknown", a
   }
 });
 
-// A page draws an agent's name in many places. With the registry's read failed, the first name
-// costs one run of the dashboard's tries, and the names that mount after it read the failure
-// that is there rather than ask again: the shell's poller asks it again on its own interval.
-test("names that mount on a failed registry read cost one run of tries, not one each", async () => {
-  const agents = spyOn(api, "listAgents").mockRejectedValue(
-    new ApiError(503, { code: "UNAVAILABLE", error: "listener down" })
-  );
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: queryRetry, retryDelay: 0 } },
-  });
-  // The tries of one read: the request and the two retries `queryRetry` allows a 503.
-  const oneRun = 3;
-  const name = (id: string) => <AgentName actor={{ id, kind: "session" }} key={id} />;
-  const { view } = renderWith(name("s-1"), client);
+// Late names read the failure already held for their chunk rather than subscribe or read again.
+test("names mounting on a failed registry view share its answer and send no route request", async () => {
+  const { listAgentStates: agents, views } = answerRegistry(new Error("listener down"));
+  const client = newClient();
+  const name = (key: string) => <AgentName actor={{ id: "s-1", kind: "session" }} key={key} />;
+  const { view } = renderWith(name("first"), client);
   try {
-    await waitFor(() => expect(client.getQueryState(["agents"])?.status).toBe("error"));
-    expect(agents).toHaveBeenCalledTimes(oneRun);
+    await waitFor(() => expect(statesState(client)?.status).toBe("error"));
+    expect(views.agents.subscribes()).toHaveLength(1);
+    expect(agents).not.toHaveBeenCalled();
 
     // A name that asks starts the read as it mounts, inside the render's own `act`, so the read
     // stands idle after names that ask nothing.
     view.rerender(
       <MemoryRouter>
-        <QueryClientProvider client={client}>{["s-1", "s-2", "s-3"].map(name)}</QueryClientProvider>
+        <QueryClientProvider client={client}>
+          <AgentRegistryViews />
+          {["first", "second", "third"].map(name)}
+        </QueryClientProvider>
       </MemoryRouter>
     );
-    expect(client.getQueryState(["agents"])?.fetchStatus).toBe("idle");
-    expect(agents).toHaveBeenCalledTimes(oneRun);
-    expect(agentNode(view.container, "s-3").getAttribute("data-agent-state")).toBe("unknown");
+    expect(statesState(client)?.fetchStatus).toBe("idle");
+    expect(views.agents.subscribes()).toHaveLength(1);
+    expect(agents).not.toHaveBeenCalled();
+    expect(
+      [...view.container.querySelectorAll("[data-agent-name]")].map((node) =>
+        node.getAttribute("data-agent-state")
+      )
+    ).toEqual(["unknown", "unknown", "unknown"]);
   } finally {
     view.unmount();
     agents.mockRestore();
@@ -306,8 +316,8 @@ test("names that mount on a failed registry read cost one run of tries, not one 
 });
 
 test("a listed session is running, an unlisted one not running, and a failed refresh unknown", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
-  const { client, view } = renderWith(
+  const { listAgentStates: agents, views } = answerRegistry([listed(LISTED_ID, "Planner")]);
+  const { view } = renderWith(
     <>
       <AgentName actor={{ id: LISTED_ID, kind: "session" }} />
       <AgentName actor={{ id: "gone-session-0000", kind: "session" }} />
@@ -319,7 +329,8 @@ test("a listed session is running, an unlisted one not running, and a failed ref
     );
     const running = mark(view.container, LISTED_ID);
     expect(running.getAttribute("aria-label")).toBe("Running");
-    expect(running.getAttribute("title")).toBe("Running · seen 3 minutes ago");
+    // The states read gives a live session no seen time (`state-mark` rows below).
+    expect(running.getAttribute("title")).toBe("Running");
     expect(running.className).toContain(liveDotBg);
     expect(running.className).not.toContain("border");
 
@@ -334,10 +345,8 @@ test("a listed session is running, an unlisted one not running, and a failed ref
 
     // The next read fails: what the registry said before no longer holds, so neither session
     // reads as running or not running, and the cached title still names the agent.
-    agents.mockRejectedValue(new Error("down"));
-    await act(async () => {
-      await client.refetchQueries({ queryKey: ["agents"] });
-    });
+    views.agents.listener("unreachable");
+    await views.agents.send();
     for (const id of [LISTED_ID, "gone-session-0000"]) {
       expect(agentNode(view.container, id).getAttribute("data-agent-state")).toBe("unknown");
       const unknown = mark(view.container, id);
@@ -354,7 +363,7 @@ test("a listed session is running, an unlisted one not running, and a failed ref
 
 test("the name links to the session's live conversation, its id encoded", async () => {
   const id = "team/a b#1?";
-  const agents = spyOn(api, "listAgents").mockResolvedValue([listed(id, "Odd one")]);
+  const { listAgentStates: agents } = answerRegistry([listed(id, "Odd one")]);
   const { view } = renderWith(
     <>
       <AgentName actor={{ id, kind: "session" }} />
@@ -376,7 +385,7 @@ test("the name links to the session's live conversation, its id encoded", async 
 });
 
 test("the control variant keeps the host control and puts the live link beside it", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
+  const { listAgentStates: agents } = answerRegistry([listed(LISTED_ID, "Planner")]);
   const { view } = renderWith(
     <AgentName
       actor={{ id: LISTED_ID, kind: "session", owner: "alice" }}
@@ -407,7 +416,7 @@ test("the control variant keeps the host control and puts the live link beside i
 });
 
 test("the static variant shows the name and state with no link", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
+  const { listAgentStates: agents } = answerRegistry([listed(LISTED_ID, "Planner")]);
   const { view } = renderWith(
     <AgentName actor={{ id: LISTED_ID, kind: "session" }} kind="static" />
   );
@@ -425,7 +434,7 @@ test("the static variant shows the name and state with no link", async () => {
 });
 
 test("a resolution names its actor through the component", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([listed(LISTED_ID, "Planner")]);
+  const { listAgentStates: agents } = answerRegistry([listed(LISTED_ID, "Planner")]);
   const { view } = renderWith(
     <p>
       <AskResolutionLine
@@ -449,7 +458,7 @@ test("a resolution names its actor through the component", async () => {
 });
 
 test("a withdrawal names the closer once, the Legion daemon by its whole id", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const { listAgentStates: agents } = answerRegistry([]);
   const withdrawn = (actor: Actor) =>
     ({
       actor,
@@ -508,21 +517,19 @@ test("a resolution's description parts name who resolved it and leave the reason
   ]);
 });
 
-test("the text API names agents by the cached registry titles and fetches nothing", async () => {
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+test("the text API names agents by the titles the client holds and fetches nothing", async () => {
+  const agents = spyOn(api, "listAgentStates");
   const client = newClient();
   const emojiId = "fedcba0987654321";
   const flagId = "3456789abcdef012";
   const skinToneId = "456789abcdef0123";
-  client.setQueryData(
-    ["agents"],
-    [
-      listed(LISTED_ID, "Planner Bot"),
-      listed(emojiId, "🚀 rocket planner"),
-      listed(flagId, "🇫🇷 Paris ops"),
-      listed(skinToneId, "👍🏽 Go team"),
-    ]
-  );
+  // What an earlier states read of the page answered for these sessions.
+  seedChunk(client, namesValues({ sessions: [LISTED_ID, emojiId, flagId, skinToneId] }), [
+    listed(LISTED_ID, "Planner Bot"),
+    listed(emojiId, "🚀 rocket planner"),
+    listed(flagId, "🇫🇷 Paris ops"),
+    listed(skinToneId, "👍🏽 Go team"),
+  ]);
   const owned: Actor = { id: LISTED_ID, kind: "session", owner: "alice" };
   function Texts(): ReactNode {
     const text = useAgentText();
@@ -557,337 +564,317 @@ test("the text API names agents by the cached registry titles and fetches nothin
   }
 });
 
-function PolledAgents(): ReactNode {
-  useAgents(true, true);
+// A session a page names only in text - a title, a dialog's sentence - is named in the page's
+// states read with the names the page draws, so its text says its current title.
+test("a session named only through useAgentText gets its current title from a states read that names it", async () => {
+  const textOnly = "0f0f0f0f0f0f0f0f";
+  const { listAgentStates: agents, views } = answerRegistry([
+    listed(LISTED_ID, "Planner"),
+    listed(textOnly, "Renamed since"),
+  ]);
+  function Sentence(): ReactNode {
+    return <p data-testid="sentence">{useAgentText().sessionText(textOnly, "Stamped")}</p>;
+  }
+  const { view } = renderWith(
+    <>
+      <Fragment />
+      <AgentName actor={{ id: LISTED_ID, kind: "session" }} />
+      <Sentence />
+    </>
+  );
+  try {
+    expect(screen.getByTestId("sentence").textContent).toBe("Stamped");
+    await waitFor(() => expect(screen.getByTestId("sentence").textContent).toBe("Renamed since"));
+    expect(
+      views.agents
+        .subscribes()
+        .some(
+          ({ view }) =>
+            "query" in view && new URLSearchParams(view.query).getAll("id").includes(textOnly)
+        )
+    ).toBe(true);
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
+/** A reader of every session, while mounted: the Agents page, a picker that is open. */
+function FullListReader(): ReactNode {
+  useAgentRows();
   return null;
 }
 
-// However many names mount, and whenever they mount (including long after the last read, past
-// the query's 10 s staleTime), the shell's one poller is the only thing that refreshes the
-// registry: one request per 15 s per tab.
-test("names mounted at staggered times plus a polled useAgents caller fetch at most once per 15 s", async () => {
-  // The test preload imports TanStack before it registers happy-dom, so TanStack takes the run
-  // for a server and schedules no refetch interval at all; this test is about that interval.
-  const wasServer = environmentManager.isServer();
-  environmentManager.setIsServer(() => false);
-  jest.useFakeTimers();
-  const start = Date.now();
-  jest.setSystemTime(start);
-  const fetchedAt: number[] = [];
-  const agents = spyOn(api, "listAgents").mockImplementation(async () => {
-    fetchedAt.push(Date.now() - start);
-    return [listed(LISTED_ID, "Planner")];
-  });
-  const client = newClient();
-  // Mount offsets (ms) of five names and the useAgents caller.
-  const mounts: Array<{ at: number; node: ReactNode }> = [
-    { at: 0, node: <AgentName actor={{ id: LISTED_ID, kind: "session" }} key="a" /> },
-    { at: 7_000, node: <AgentName actor={{ id: "s-2", kind: "session" }} key="b" /> },
-    { at: 12_000, node: <AgentName actor={{ id: "s-3", kind: "session" }} key="c" /> },
-    { at: 26_000, node: <AgentName actor={{ id: "s-4", kind: "session" }} key="d" /> },
-    { at: 38_000, node: <AgentName sessionId="s-5" storedTitle={undefined} key="e" /> },
-    { at: 41_000, node: <PolledAgents key="f" /> },
+// The state mark from either read (R6): a running session drawn from the states read shows no
+// seen time, since its row carries none; drawn while a reader of every session reads the full
+// list, it shows its seen time; an unresponsive one shows its seen time from either.
+test("the state mark: running shows no seen time from a states read and its seen time from the full list; unresponsive shows it from either", async () => {
+  const stalledId = "5a5a5a5a5a5a5a5a";
+  const rows: Agent[] = [
+    listed(LISTED_ID, "Planner"),
+    { ...listed(stalledId, "Stalled", Date.now() - 20 * 60_000), state: "unresponsive" },
   ];
+  const { listAgentStates: states, listAgents: full } = answerRegistry(rows);
+  const names = (
+    <>
+      <AgentName actor={{ id: LISTED_ID, kind: "session" }} />
+      <AgentName actor={{ id: stalledId, kind: "session" }} />
+    </>
+  );
+  const client = newClient();
+  const { view } = renderWith(names, client);
+  try {
+    await waitFor(() =>
+      expect(mark(view.container, LISTED_ID).getAttribute("title")).toBe("Running")
+    );
+    expect(mark(view.container, stalledId).getAttribute("title")).toStartWith(
+      "Unresponsive · seen 20 minutes ago"
+    );
+    expect(full).not.toHaveBeenCalled();
+
+    await act(async () =>
+      view.rerender(
+        <MemoryRouter>
+          <QueryClientProvider client={client}>
+            <AgentRegistryViews />
+            {names}
+            <FullListReader />
+          </QueryClientProvider>
+        </MemoryRouter>
+      )
+    );
+    await waitFor(() =>
+      expect(mark(view.container, LISTED_ID).getAttribute("title")).toBe(
+        "Running · seen 3 minutes ago"
+      )
+    );
+    expect(mark(view.container, stalledId).getAttribute("title")).toStartWith(
+      "Unresponsive · seen 20 minutes ago"
+    );
+  } finally {
+    view.unmount();
+    liveSocketFor(client).close();
+    client.clear();
+    states.mockRestore();
+    full.mockRestore();
+  }
+});
+
+test("staggered names reuse an open full-list view and quiet minutes send no roster route request", async () => {
+  const registry = answerRegistry([listed(LISTED_ID, "Planner")]);
+  jest.useFakeTimers();
+  const client = newClient();
   const tree = (count: number) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <AgentRegistryPoller />
-        {mounts.slice(0, count).map((mount) => mount.node)}
+        <AgentRegistryViews />
+        {Array.from({ length: count }, (_, index) => (
+          <AgentName key={index} sessionId={LISTED_ID} storedTitle="" />
+        ))}
+        <FullListReader />
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const view = render(tree(0));
+  const view = render(tree(1));
   try {
-    let elapsed = 0;
-    for (const [index, mount] of mounts.entries()) {
-      await act(async () => {
-        jest.advanceTimersByTime(mount.at - elapsed);
-      });
-      elapsed = mount.at;
-      view.rerender(tree(index + 1));
-      await act(async () => {});
+    await tick(0);
+    for (let minute = 0; minute < 5; minute += 1) {
+      for (let beat = 0; beat < 4; beat += 1) {
+        await tick(15_000);
+        await act(async () => registry.views.sockets.latest().receive({ type: "heartbeat" }));
+      }
+      await act(async () => view.rerender(tree(minute + 2)));
     }
-    await act(async () => {
-      jest.advanceTimersByTime(45_000 - elapsed);
-    });
-    await act(async () => {});
-
-    // The poller kept refreshing across the window (a first load, then its polls), and no two
-    // requests were closer than one poll apart, however many readers mounted in between.
-    expect(fetchedAt.length).toBeGreaterThanOrEqual(3);
-    for (let index = 1; index < fetchedAt.length; index += 1) {
-      expect((fetchedAt[index] ?? 0) - (fetchedAt[index - 1] ?? 0)).toBeGreaterThanOrEqual(
-        AGENT_REGISTRY_POLL_MS
-      );
-    }
-
-    // With nothing showing an agent, the poller stops.
-    view.rerender(tree(0));
-    const before = fetchedAt.length;
-    await act(async () => {
-      jest.advanceTimersByTime(60_000);
-    });
-    expect(fetchedAt.length).toBe(before);
+    expect(registry.views.agents.subscribes().map(({ view }) => view)).toEqual([
+      { kind: "agents", all: true, seen: true },
+    ]);
+    expect(registry.listAgents).not.toHaveBeenCalled();
+    expect(registry.listAgentStates).not.toHaveBeenCalled();
   } finally {
     view.unmount();
-    jest.useRealTimers();
-    environmentManager.setIsServer(() => wasServer);
-    agents.mockRestore();
+    liveSocketFor(client).close();
+    client.clear();
+    realClock();
+    registry.listAgents.mockRestore();
+    registry.listAgentStates.mockRestore();
   }
 });
 
-// The production cadence is 15 s, and the browser suite's seam (`__dispatchAgentRegistryPollMs`,
-// set before the page loads) is what moves it: unset, or set to nothing a timer can hold, the
-// poller keeps 15 s; set, it polls at that cadence, never closer.
-test("the poller keeps its 15 s cadence unless the browser suite set one of its own", async () => {
-  expect(AGENT_REGISTRY_POLL_MS).toBe(15_000);
-  window.__dispatchAgentRegistryPollMs = undefined;
-  expect(agentRegistryPollMs()).toBe(15_000);
-  for (const unusable of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
-    window.__dispatchAgentRegistryPollMs = unusable;
-    expect(agentRegistryPollMs()).toBe(15_000);
-  }
-
-  const wasServer = environmentManager.isServer();
-  environmentManager.setIsServer(() => false);
-  jest.useFakeTimers();
-  const start = Date.now();
-  jest.setSystemTime(start);
-  window.__dispatchAgentRegistryPollMs = 1_000;
-  const fetchedAt: number[] = [];
-  const agents = spyOn(api, "listAgents").mockImplementation(async () => {
-    fetchedAt.push(Date.now() - start);
-    return [listed(LISTED_ID, "Planner")];
-  });
-  const view = render(
-    <MemoryRouter>
-      <QueryClientProvider client={newClient()}>
-        <AgentRegistryPoller />
-        <AgentName actor={{ id: LISTED_ID, kind: "session" }} />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+test("an incomplete view never marks an unlisted session not running", async () => {
+  const views = serveRegistry([]);
+  views.agents.complete(false);
+  const { client, view } = renderWith(<AgentName sessionId={LISTED_ID} storedTitle="Stored" />);
   try {
-    await act(async () => {});
-    for (let second = 0; second < 10; second += 1) {
-      await act(async () => {
-        jest.advanceTimersByTime(1_000);
-      });
-    }
-    // A first load and a poll each second after it, none closer than the cadence set.
-    expect(fetchedAt.length).toBeGreaterThanOrEqual(10);
-    for (let index = 1; index < fetchedAt.length; index += 1) {
-      expect((fetchedAt[index] ?? 0) - (fetchedAt[index - 1] ?? 0)).toBeGreaterThanOrEqual(1_000);
-    }
+    await waitFor(() => expect(views.agents.frames()).toBeGreaterThan(0));
+    expect(agentNode(view.container, LISTED_ID).getAttribute("data-agent-state")).toBe("unknown");
+    expect(mark(view.container, LISTED_ID).getAttribute("aria-label")).toBe(
+      "Running state unknown"
+    );
+    views.agents.complete(true);
+    await views.agents.send();
+    await waitFor(() =>
+      expect(agentNode(view.container, LISTED_ID).getAttribute("data-agent-state")).toBe(
+        "not-running"
+      )
+    );
   } finally {
     view.unmount();
-    window.__dispatchAgentRegistryPollMs = undefined;
-    jest.useRealTimers();
-    environmentManager.setIsServer(() => wasServer);
-    agents.mockRestore();
+    liveSocketFor(client).close();
+    client.clear();
   }
 });
 
-/** The 503 Dispatch answers `/agents` with while the Envoy listener refills its agent list. */
-const REFILLING = new ApiError(503, {
-  code: "ENVOY_REFILLING",
-  error: "The agent list is refilling. Try again in a moment.",
-});
-
-/** The 503 Dispatch answers `/agents` with while the Envoy listener does not answer. */
-const UNREACHABLE = new ApiError(503, { error: "Envoy listener unreachable" });
-
-/** Plain label for one client's agent registry state. */
-function registryLabel(registry: AgentRegistry): string {
-  if (registry.refilling) return "refilling";
-  if (registry.isError) return "unreachable";
-  if (registry.known) return "listed";
-  return "no answer yet";
+function RegistryReading({ name, extra = false }: { name: string; extra?: boolean }): ReactNode {
+  const registry = useAgentRegistry({ sessions: extra ? [LISTED_ID, "another"] : [LISTED_ID] });
+  const label = registry.refilling
+    ? "refilling"
+    : registry.isError
+      ? "unreachable"
+      : registry.known
+        ? "listed"
+        : "no answer yet";
+  return <p data-testid={name}>{label}</p>;
 }
 
-/** What one client's registry says of its own list, for a reader of the cases below. */
-function RegistryReading({ name }: { name: string }): ReactNode {
-  const registry = useAgentRegistry(true);
-  return <p data-testid={name}>{registryLabel(registry)}</p>;
-}
-
-/** One `RegistryReading` per name, all on `client`. */
-function readings(client: QueryClient, names: readonly string[]): ReactNode {
+function readings(client: QueryClient, names: readonly string[], extra = false): ReactNode {
   return (
     <MemoryRouter>
       <QueryClientProvider client={client}>
+        <AgentRegistryViews />
         {names.map((name) => (
-          <RegistryReading key={name} name={name} />
+          <RegistryReading key={name} name={name} extra={extra} />
         ))}
       </QueryClientProvider>
     </MemoryRouter>
   );
 }
 
-// INFRA-3135, round 29 (the architect's ruling of 2026-11-26 04:2xZ): the reason a failed agent
-// list gave is kept with that list's own query, in its own client, never in one value the module
-// holds for every client. The query clears its own error while a later read is out, so a page that
-// redraws in that window reads the kept reason - and two pages of the app, each with its own
-// client, must never read each other's. Here the second client's list failed as unreachable and
-// the first's as refilling after it: with one value for both, the second would call its own
-// failure a refilling list.
 test("the reason a failed agent list gave is its own client's", async () => {
-  const listAgents = spyOn(api, "listAgents");
+  const views = serveRegistry(new Error("down"));
   const first = newClient();
   const second = newClient();
+  const view = render(
+    <>
+      {readings(first, ["first"])}
+      {readings(second, ["second"])}
+    </>
+  );
   try {
-    listAgents.mockRejectedValue(UNREACHABLE);
-    render(
-      <MemoryRouter>
-        <QueryClientProvider client={first}>
-          <RegistryReading name="first" />
-        </QueryClientProvider>
-        <QueryClientProvider client={second}>
-          <RegistryReading name="second" />
-        </QueryClientProvider>
-      </MemoryRouter>
+    await waitFor(() => expect(screen.getByTestId("second").textContent).toBe("unreachable"));
+    const socket = views.sockets.sockets[0];
+    const sub = socket.subscribed("agents").sub;
+    await act(async () =>
+      socket.receive({
+        type: "delta",
+        sub,
+        seq: "2",
+        changed_at: null,
+        items: {},
+        maps: {},
+        counts: {},
+        set: { listener: "refilling" },
+        revs: {},
+      })
     );
-    await waitFor(() => expect(screen.getByTestId("second").textContent).toBe("unreachable"));
-    // The first client's own list then fails as a refilling one.
-    listAgents.mockRejectedValue(REFILLING);
-    await act(async () => {
-      await first.refetchQueries({ exact: true, queryKey: ["agents"] });
-    });
     await waitFor(() => expect(screen.getByTestId("first").textContent).toBe("refilling"));
-    // The second client reads again, and while that read is out its query holds no error of its
-    // own: what it says is its own list's failure, which was never a refilling one.
-    listAgents.mockReturnValue(new Promise(() => undefined));
-    act(() => {
-      void second.refetchQueries({ exact: true, queryKey: ["agents"] });
-    });
-    await waitFor(() => expect(screen.getByTestId("second").textContent).toBe("unreachable"));
+    expect(screen.getByTestId("second").textContent).toBe("unreachable");
+    views.agents.hold();
+    await act(async () =>
+      view.rerender(
+        <>
+          {readings(first, ["first"], true)}
+          {readings(second, ["second"], true)}
+        </>
+      )
+    );
+    expect(screen.getByTestId("first").textContent).toBe("refilling");
+    expect(screen.getByTestId("second").textContent).toBe("unreachable");
   } finally {
-    listAgents.mockRestore();
+    view.unmount();
+    liveSocketFor(first).close();
+    liveSocketFor(second).close();
     first.clear();
     second.clear();
   }
 });
 
-// INFRA-3135, the tester's browser row at 6bc4f99c (`e2e/table-controls.e2e.ts`: the List "still
-// says the list is refilling while a poll is out five minutes on"), by the architect's rule that
-// the reason lives as long as the list's own query and stands, whatever time passes, until a read
-// of it succeeds. A list that has only ever failed clears its own error while each later read is
-// out; a reason kept where the query client collects it on its own clock - an entry no view
-// observes goes five minutes after it was made - left a view that drew in that window, five
-// minutes on, naming the listener unreachable. The test preload makes TanStack take the run for a
-// server, whose cache collects nothing, so this case runs as a browser does, on the fake clock.
-test("a list that has only failed as refilling still says so while a read is out five minutes on", async () => {
-  const wasServer = environmentManager.isServer();
-  environmentManager.setIsServer(() => false);
+test("a list that has only failed as refilling still says so while a new view waits five minutes on", async () => {
+  const views = serveRegistry([]);
+  views.agents.listener("refilling");
   jest.useFakeTimers();
-  const listAgents = spyOn(api, "listAgents").mockRejectedValue(REFILLING);
   const client = newClient();
   const view = render(readings(client, ["first"]));
   try {
-    await tick(1);
+    await tick(0);
     expect(screen.getByTestId("first").textContent).toBe("refilling");
-    // A later read goes out and is not answered: the list's query holds no error of its own now.
-    listAgents.mockReturnValue(new Promise<Agent[]>(() => undefined));
-    act(() => {
-      void client.refetchQueries({ exact: true, queryKey: ["agents"] });
-    });
-    await tick(1);
-    expect(client.getQueryState(["agents"])?.status).toBe("pending");
-    expect(client.getQueryState(["agents"])?.error).toBeNull();
-    expect(screen.getByTestId("first").textContent).toBe("refilling");
-    // Five minutes and more pass with that read still out. The first view draws again and a
-    // second mounts beside it: each names the list refilling, not the listener unreachable.
+    views.agents.hold();
+    await act(async () => view.rerender(readings(client, ["first"], true)));
     await jump(5 * 60_000 + 1_000);
-    view.rerender(readings(client, ["first", "second"]));
-    await tick(1);
-    expect(client.getQueryState(["agents"])?.fetchStatus).toBe("fetching");
+    await act(async () => view.rerender(readings(client, ["first", "second"], true)));
     expect(screen.getByTestId("first").textContent).toBe("refilling");
     expect(screen.getByTestId("second").textContent).toBe("refilling");
   } finally {
     view.unmount();
+    liveSocketFor(client).close();
     client.clear();
     realClock();
-    environmentManager.setIsServer(() => wasServer);
-    listAgents.mockRestore();
   }
 });
 
-// A read that succeeds ends the reason the failures before it gave: a later failure for another
-// reason is said as that reason, by a view that draws while it stands and by one that mounts while
-// a read after it is out.
-test("once a read of the list succeeds, a later failure names its own reason, not refilling", async () => {
-  const listAgents = spyOn(api, "listAgents").mockRejectedValue(REFILLING);
+test("once the listener answers, a later failure names its own reason, not refilling", async () => {
+  const views = serveRegistry([]);
+  views.agents.listener("refilling");
   const client = newClient();
   const view = render(readings(client, ["first"]));
   try {
     await waitFor(() => expect(screen.getByTestId("first").textContent).toBe("refilling"));
-    listAgents.mockResolvedValue([listed(LISTED_ID, "Planner")]);
-    await act(async () => {
-      await client.refetchQueries({ exact: true, queryKey: ["agents"] });
-    });
+    views.agents.listener("answered");
+    await views.agents.send([listed(LISTED_ID, "Planner")]);
     await waitFor(() => expect(screen.getByTestId("first").textContent).toBe("listed"));
-    listAgents.mockRejectedValue(UNREACHABLE);
-    await act(async () => {
-      await client.refetchQueries({ exact: true, queryKey: ["agents"] });
-    });
+    views.agents.listener("unreachable");
+    await views.agents.send();
     await waitFor(() => expect(screen.getByTestId("first").textContent).toBe("unreachable"));
-    // A read after that failure goes out and is not answered, and a second view mounts meanwhile.
-    listAgents.mockReturnValue(new Promise<Agent[]>(() => undefined));
-    act(() => {
-      void client.refetchQueries({ exact: true, queryKey: ["agents"] });
-    });
-    view.rerender(readings(client, ["first", "second"]));
-    await waitFor(() => expect(screen.getByTestId("second").textContent).toBe("unreachable"));
-    expect(client.getQueryState(["agents"])?.fetchStatus).toBe("fetching");
+    views.agents.hold();
+    await act(async () => view.rerender(readings(client, ["first", "second"], true)));
     expect(screen.getByTestId("first").textContent).toBe("unreachable");
+    expect(screen.getByTestId("second").textContent).toBe("unreachable");
   } finally {
     view.unmount();
+    liveSocketFor(client).close();
     client.clear();
-    listAgents.mockRestore();
   }
 });
 
-// The reason kept is the list's latest failure, whichever views were mounted when it came. The
-// shell's poller and a polled session list (`useAgents`) go on reading the list while no registry
-// view is mounted; a registry view that mounts while a later read is out names the failure that
-// read followed, never the one the last registry view saw.
-test("a registry view that mounts while a read is out names the latest failure, which no registry view saw", async () => {
-  const listAgents = spyOn(api, "listAgents").mockRejectedValue(UNREACHABLE);
+test("a registry reader mounting while a view waits names the latest failure even when nobody drew it", async () => {
+  const views = serveRegistry(new Error("down"));
   const client = newClient();
-  const page = (views: readonly string[]) => (
+  function Holder(): ReactNode {
+    useAgentRegistry({ sessions: [LISTED_ID] });
+    return null;
+  }
+  const tree = (names: readonly string[], extra = false) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <AgentRegistryPoller />
-        <PolledAgents />
-        {views.map((name) => (
-          <RegistryReading key={name} name={name} />
+        <AgentRegistryViews />
+        <Holder />
+        {names.map((name) => (
+          <RegistryReading key={name} name={name} extra={extra} />
         ))}
       </QueryClientProvider>
     </MemoryRouter>
   );
-  const view = render(page(["first"]));
+  const view = render(tree(["first"]));
   try {
     await waitFor(() => expect(screen.getByTestId("first").textContent).toBe("unreachable"));
-    // The registry view goes, the poller and the session list stay, and the list fails again, as
-    // refilling this time, with no registry view to see it.
-    view.rerender(page([]));
-    listAgents.mockRejectedValue(REFILLING);
-    await act(async () => {
-      await client.refetchQueries({ exact: true, queryKey: ["agents"] });
-    });
-    expect(client.getQueryState(["agents"])?.error).toBe(REFILLING);
-    // A later read goes out and is not answered, and a registry view mounts meanwhile.
-    listAgents.mockReturnValue(new Promise<Agent[]>(() => undefined));
-    act(() => {
-      void client.refetchQueries({ exact: true, queryKey: ["agents"] });
-    });
-    view.rerender(page(["second"]));
-    await waitFor(() => expect(client.getQueryState(["agents"])?.fetchStatus).toBe("fetching"));
-    expect(client.getQueryState(["agents"])?.error).toBeNull();
+    await act(async () => view.rerender(tree([])));
+    views.agents.listener("refilling");
+    await views.agents.send();
+    views.agents.hold();
+    await act(async () => view.rerender(tree(["second"], true)));
     expect(screen.getByTestId("second").textContent).toBe("refilling");
   } finally {
     view.unmount();
+    liveSocketFor(client).close();
     client.clear();
-    listAgents.mockRestore();
   }
 });

@@ -526,8 +526,9 @@ export function useAskAnswerForm({
     },
     subject: (press: AnswerPress) => answerSubject(press.ask.id),
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
-    // no open row there to take out. An Inbox Send leaves its row for the read of the Inbox after
-    // it, since Dispatch dismisses the thread for its writer as it records the answer.
+    // no open row there to take out. An Inbox Send leaves its row for the frame of the Inbox's
+    // view that takes it out (`readInboxAfterSend`), since Dispatch dismisses the thread for its
+    // writer as it records the answer, and closes the ask.
     removesRow: (press) => !changesAnswer(press) && !press.inboxSend,
     refreshesUnanswered: (press) => press.inboxSend,
     onPress: (press) => {
@@ -596,10 +597,12 @@ export function useAskAnswerForm({
         keys.push(["ask-thread", press.ask.id], ["me", "answers"]);
       }
       for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
+      // The form stays held until the Inbox's threads read again and the ask's row is absent or
+      // closed (`readInboxAfterSend`), bounded by `holdReadThrough`.
       const readBack = holdReadThrough(
         queryClient,
         askSendReadKey("answer", press.ask.id),
-        readInboxAfterSend(queryClient),
+        readInboxAfterSend(queryClient, press),
         focus
       );
       if (!changed) {

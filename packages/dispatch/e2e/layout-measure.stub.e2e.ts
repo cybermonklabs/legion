@@ -14,7 +14,9 @@ import { fileURLToPath } from "node:url";
 
 import { expect, type Page, type Route } from "@playwright/test";
 
+import { nextFrames } from "./frames";
 import {
+  checkLayout,
   expectDrawnInPinnedFaces,
   judgeReading,
   type LayoutFailure,
@@ -22,8 +24,13 @@ import {
   PINNED_FAMILIES,
   pinFontFaces,
 } from "./layout-check";
-import { type LayoutBreach, type LayoutReading, measureLayout } from "./layout-measure";
-import { openCappedGroups } from "./layout-routes";
+import {
+  LAYOUT_WIDTHS,
+  type LayoutBreach,
+  type LayoutReading,
+  measureLayout,
+} from "./layout-measure";
+import { type LayoutSeed, openCappedGroups } from "./layout-routes";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { trackDocumentRequests, waitForRouteSettled } from "./review-routes";
 import { stubbed } from "./stub/stub-test";
@@ -726,7 +733,7 @@ test("a pinned face that does not load fails pinFontFaces, one the page draws fa
   await expect(expectDrawnInPinnedFaces(page)).rejects.toThrow("Inter 400 (error)");
 });
 
-/** How long the settle row holds the shown document's own Inbox read, and then the Inbox mark,
+/** How long the settle row holds the shown document's own count read, and then the Inbox mark,
  *  before it lets each go. */
 const HOLD_MS = 1000;
 
@@ -734,10 +741,11 @@ const HOLD_MS = 1000;
 // number's mark (`data-inbox-count-pending`), and while a read of the number that the document the
 // page shows sent is in flight, and never for a read of a document the page replaced: such a read
 // stays in `page.requests()` answered by nothing and failed by nothing, and a wait that counted
-// it would never settle. The replaced document here leaves two such reads: one sent before its
-// successor's navigation request, and one sent after it and before the successor commits. The
-// shown document's own read is held first, with no mark on the page; then, with no read in
-// flight, the page's one element carries the mark. The wait must hold through each.
+// it would never settle. The read here is the number's count of the asks waiting on the reader
+// (`GET /api/v1/me/asks/waiting-count`). The replaced document here leaves two such reads: one
+// sent before its successor's navigation request, and one sent after it and before the successor
+// commits. The shown document's own read is held first, with no mark on the page; then, with no
+// read in flight, the page's one element carries the mark. The wait must hold through each.
 //
 // The bound. The wait has no window, so each half's bound is the moment the row lets the read or
 // the mark go: a wait that reads it returns after that moment, and one that ignored it would
@@ -745,14 +753,15 @@ const HOLD_MS = 1000;
 //
 // Tagged `@pr`, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`: a stubbed row
 // the pull-request lane does not schedule is a row whose cost was paid and whose feedback was
-// given away). That lane is at 329 of the 350 rows dispatch://INFRA-1407's R1 allows.
-// SLOW(>=2s): a page held mid-reload, then its read held 1 s and the Inbox mark held 1 s.
-test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox reads, and on no replaced one's @pr", async ({
+// given away), and the width-change regression below is this row's second phase.
+// SLOW(>=2s): a page held mid-reload, then its read held 1 s and the Inbox mark held 1 s, then
+// the layout loop loads and settles its control page at every original width.
+test("the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox count reads, and on no replaced one's, and a layout width change finishes a late child read before replacing its document @pr", async ({
   page,
 }) => {
   const origin = "http://layout-settle.test";
   const html = (read: string) =>
-    `<!doctype html><main>A page</main><script>fetch("/api/v1/inbox?${read}")</script>`;
+    `<!doctype html><main>A page</main><script>fetch("/api/v1/me/asks/waiting-count?${read}")</script>`;
   // The first load is answered; the reload's document request is held, so the replaced document
   // is still there to send a read after its successor's navigation request.
   const successor = Promise.withResolvers<Route>();
@@ -763,7 +772,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
     else successor.resolve(route);
   });
   const reads: Route[] = [];
-  await page.route(`${origin}/api/v1/inbox?*`, (route) => {
+  await page.route(`${origin}/api/v1/me/asks/waiting-count?*`, (route) => {
     reads.push(route);
   });
 
@@ -775,7 +784,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   // navigation is pending.
   await page.evaluate(() => {
     window.location.reload();
-    setTimeout(() => void fetch("/api/v1/inbox?after"), 50);
+    setTimeout(() => void fetch("/api/v1/me/asks/waiting-count?after"), 50);
   });
   const held = await successor.promise;
   await expect.poll(() => reads.length).toBe(2);
@@ -783,7 +792,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   await expect.poll(() => reads.length).toBe(3);
   const [before, after, shown] = reads;
   if (before === undefined || after === undefined || shown === undefined) {
-    throw new Error(`the page sent ${reads.length} Inbox reads, where the row reads three`);
+    throw new Error(`the page sent ${reads.length} count reads, where the row reads three`);
   }
   // The control's premise: both reads of the replaced document are still listed, answered by
   // nothing and failed by nothing, and the second was sent after the successor's own request.
@@ -801,7 +810,7 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
     // Held long enough that a wait which ignored the read would settle well before it is answered.
     await page.waitForTimeout(HOLD_MS);
     answeredAt = Date.now();
-    await shown.fulfill({ json: [] });
+    await shown.fulfill({ json: { count: 0 } });
   })();
   await waitForRouteSettled(page, drawn, requests);
   const settledOnRead = Date.now();
@@ -822,7 +831,99 @@ test("the settle wait of a page answered from routes waits on the Inbox mark and
   const settledOnMark = Date.now();
   await unmark;
   expect(settledOnMark).toBeGreaterThanOrEqual(unmarkedAt);
+
+  await widthChangeFinishesLateChildRead(page);
 });
+
+// The settle row's second phase, run on its page after the first: the control page below is on
+// an origin of its own, so none of the first phase's routes or held reads answer its requests.
+//
+// A resize can start a child's hover read after the previous layout reading. Its route-ready
+// locators and Inbox number are already settled, but replacing the document now would cancel
+// that read or leave the recorder with headers and no body. Drive the real layout loop and hold
+// that read until the next width is drawn; the next document must not be requested before its
+// requestfinished event, and the browser must have consumed the answer's actual body.
+async function widthChangeFinishesLateChildRead(page: Page): Promise<void> {
+  const origin = "http://layout-recording-transition.test";
+  const child = `${origin}/api/v1/issues/CORE-1`;
+  const pending = Promise.withResolvers<Route>();
+  const nextDocument = Promise.withResolvers<void>();
+  let held: Route | undefined;
+  let answered = false;
+  let documents = 0;
+  let finished = false;
+  let leftBeforeFinish = false;
+  page.on("requestfinished", (request) => {
+    if (request.url() === child) finished = true;
+  });
+  await page.route(child, (route) => {
+    held = route;
+    pending.resolve(route);
+  });
+  await page.route(`${origin}/`, async (route) => {
+    documents += 1;
+    if (documents === 2) {
+      leftBeforeFinish = !finished;
+      nextDocument.resolve();
+    }
+    await route.fulfill({
+      contentType: "text/html",
+      body:
+        '<!doctype html><header>Inbox</header><nav aria-label="Navigation"><a href="/">Inbox</a></nav>' +
+        `<main data-testid="main-content">${entries(120)}</main>` +
+        `<script>
+          addEventListener("resize", () => {
+            if (innerWidth !== ${LAYOUT_WIDTHS[1]} || sessionStorage.getItem("child-sent")) return;
+            sessionStorage.setItem("child-sent", "yes");
+            fetch(${JSON.stringify(child)}).then(answer => answer.json()).then(body => {
+              sessionStorage.setItem("child-title", body.title);
+            });
+          });
+        </script>`,
+    });
+  });
+  const layout = checkLayout(
+    page,
+    {
+      name: "recording-transition-control",
+      path: () => `${origin}/`,
+      pattern: "/",
+      ready: (current) => [current.getByRole("main")],
+    },
+    // This control route reads no seeded data; the loop only needs the page's pinned clock.
+    { seededAt: "2026-11-09T00:00:00Z" } as LayoutSeed
+  );
+  try {
+    const read = await Promise.race([
+      pending.promise,
+      nextDocument.promise.then(() => {
+        throw new Error("the next document was requested before the late child read");
+      }),
+      layout.then(() => {
+        throw new Error("the layout loop never sent the late child read");
+      }),
+    ]);
+    // Advance real browser frames, not a delay: the width's handlers have run, and the read is
+    // still held while the layout loop decides whether it can replace this document.
+    await nextFrames(page);
+    expect(documents).toBe(1);
+    const ended = page.waitForEvent("requestfinished", {
+      predicate: (request) => request.url() === child,
+    });
+    await read.fulfill({ json: { key: "CORE-1", title: "The child answer was read." } });
+    answered = true;
+    await ended;
+    await layout;
+    expect(documents).toBe(LAYOUT_WIDTHS.length);
+    expect(leftBeforeFinish).toBe(false);
+    expect(await page.evaluate(() => sessionStorage.getItem("child-title"))).toBe(
+      "The child answer was read."
+    );
+  } finally {
+    if (held !== undefined && !answered) await held.abort();
+    await layout;
+  }
+}
 
 test("a layout reading fails on a blank page, and on any breach of a drawn one @pr", async ({
   page,

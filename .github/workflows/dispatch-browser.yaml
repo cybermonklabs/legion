@@ -476,7 +476,7 @@ jobs:
     if: inputs.lane == 'full' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['multiprocess'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#multiprocess-budget
-    timeout-minutes: 33 # 2 + 2 + 2 + 3 + 4 + 2 + 10 min plus 280 + 120 + 2 + 43 s = 32 min 25 s.
+    timeout-minutes: 33 # Component-derived budget sum: (2 + 2 + 2 + 3 + 4 + 2 + 12) min + 280 + 120 + 2 + 43 s = 2065 s. Ceiling 1980 s, 85 s short.
     env:
       CONFIGURED_GROUP: dispatch-browser/multiprocess
     steps:
@@ -594,7 +594,8 @@ jobs:
       # why: .github/ci-notes/dispatch-browser.md#multiprocess-rows
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes
         if: inputs.ci-ok-changes != ''
-        timeout-minutes: 10
+        # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
+        timeout-minutes: 12 # Component arithmetic: (216 + 202 + 144 + 13) s × 1.15 = 661.25 s -> 12 min.
         uses: ./.github/actions/bazel-test
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
@@ -608,7 +609,7 @@ jobs:
           unit: multiprocess
       - name: Browser-test the two-builds rows, dispatch dashboard and a sign-in against two server processes, the target by name
         if: inputs.ci-ok-changes == ''
-        timeout-minutes: 10
+        timeout-minutes: 12
         env:
           DISPATCH_E2E_PG_IMAGE: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
           DISPATCH_E2E_PG_CONNECTIONS: ${{ steps.connections.outputs.connections }}

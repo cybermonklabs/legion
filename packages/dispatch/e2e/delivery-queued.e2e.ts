@@ -3,7 +3,6 @@
  *  store holds is queued by the server's own publish */
 import { NO_LIVE_SESSION, shortSessionId } from "@legion/contracts";
 
-import { AGENT_REGISTRY_POLL_MS } from "../web/src/features/refs/agent-registry";
 import {
   BROADCAST_REFUSED,
   type FakeSession,
@@ -17,6 +16,7 @@ import {
 } from "./agents";
 import { createIssue, createMessage, createProject, queuedEnvelopesOf } from "./api";
 import { listTrigger, pickFromList } from "./filters";
+import { byDeadline, listFrames } from "./list-views";
 import { pickReference } from "./ref-picker";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -118,9 +118,11 @@ test("a message whose registry read found the session live and whose send answer
   }
 });
 
+// SLOW(>=2s): opens the reference picker, stops its recipient, then sends and reads the queued copy.
 test("a mention of a stopped but known session is queued for it, and the listener takes it", async ({
   browser,
 }) => {
+  test.setTimeout(60_000);
   await setLiveSessions([planner]);
   const issue = await issueFor("Mention of a stopped session");
 
@@ -141,7 +143,9 @@ test("a mention of a stopped but known session is queued for it, and the listene
       .getByRole("button", { name: "Send" })
       .click();
     const deliveries = page.getByRole("list", { name: "Mention deliveries" });
-    await expect(deliveries).toContainText(QUEUED("Planner"));
+    // Closing the picker ends its full-roster read. The scoped read does not list the stopped
+    // session, so the delivery names it by id, as the stopped-session message above does.
+    await expect(deliveries).toContainText(QUEUED(shortSessionId(planner.session_id)));
     await expect(deliveries).not.toContainText(NO_LIVE_SESSION);
     await expect(deliveries.getByRole("button", { name: "Retry" })).toHaveCount(0);
     await expect.poll(sentTo).toEqual([planner.session_id]);
@@ -150,17 +154,20 @@ test("a mention of a stopped but known session is queued for it, and the listene
   }
 });
 
+// SLOW(>=2s): the agents view delivers a stopped session before the queued broadcast is sent.
 test("a broadcast keeps a session that stopped after it was ticked, and queues for it", async ({
   browser,
 }) => {
+  test.setTimeout(40_000);
   test.skip(test.info().project.name !== "chromium", "one browser proves the broadcast flow");
-  // The composer learns of a departure on its 15 s agent poll, which the page's own clock spends.
+  // The composer learns of a departure from its agents view.
   await setLiveSessions([planner, observer]);
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.clock.install();
+    const frames = listFrames(page);
     await page.goto("/agents");
     for (const title of ["Planner", "Observer"]) {
       await page.getByRole("checkbox", { name: `Select ${title} for broadcast` }).check();
@@ -172,8 +179,18 @@ test("a broadcast keeps a session that stopped after it was ticked, and queues f
     // The Observer stops. The composer does not leave a session out for having left the live
     // list: Envoy may still know it, and only the server can say. The chip reads the short form
     // of its id, since the registry no longer holds its title.
+    const stopped = Date.now();
     await setSessionStopped(observer.session_id, true);
-    await page.clock.fastForward(AGENT_REGISTRY_POLL_MS);
+    await byDeadline(
+      "the agents view removes the stopped Observer",
+      stopped,
+      10_000,
+      () => frames.body("agents"),
+      (body) =>
+        body !== undefined &&
+        "agents" in body &&
+        !body.agents.some((agent) => agent.session_id === observer.session_id)
+    );
     await expect(
       composer.getByRole("button", {
         exact: true,
@@ -206,17 +223,20 @@ test("a broadcast keeps a session that stopped after it was ticked, and queues f
 // copy the listener is holding for a stopped session is not a copy delivered. The strip counts
 // those on their own, so it does not read "Sent to 2 agents — delivered" while one of the two is
 // still waiting for its session to run.
+// SLOW(>=2s): two broadcasts and a listener refresh that removes the stopped recipient.
 test("the broadcast strip counts a queued copy rather than calling the broadcast delivered", async ({
   browser,
 }) => {
+  test.setTimeout(40_000);
   test.skip(test.info().project.name !== "chromium", "one browser proves the strip");
-  // The composer learns of a departure on its 15 s agent poll, which the page's own clock spends.
+  // The composer learns of a departure from its agents view.
   await setLiveSessions([planner, observer]);
 
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.clock.install();
+    const frames = listFrames(page);
     await page.goto("/agents");
     const composer = page.getByRole("region", { name: "Broadcast" });
     const sends = page.getByRole("region", { name: "Sends" });
@@ -243,8 +263,18 @@ test("the broadcast strip counts a queued copy rather than calling the broadcast
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
     // The Observer stops before the press: Envoy still knows it, so it stays a recipient and its
     // copy is queued for it.
+    const stopped = Date.now();
     await setSessionStopped(observer.session_id, true);
-    await page.clock.fastForward(AGENT_REGISTRY_POLL_MS);
+    await byDeadline(
+      "the agents view removes the stopped Observer",
+      stopped,
+      10_000,
+      () => frames.body("agents"),
+      (body) =>
+        body !== undefined &&
+        "agents" in body &&
+        !body.agents.some((agent) => agent.session_id === observer.session_id)
+    );
     await expect(
       composer.getByRole("button", {
         exact: true,

@@ -13,17 +13,13 @@ import { relativeTimeLabel } from "../refs/relative-time";
 import { AskCompletionCard } from "./AskCompletionCard";
 import { AskHeader, askStateLabel } from "./AskHeader";
 
-/** Every header here names a session, which reads the registry; no test turns on a live one. */
-const listAgents = spyOn(api, "listAgents");
 const getAsk = spyOn(api, "getAsk");
 
 afterEach(() => {
-  listAgents.mockReset();
   getAsk.mockReset();
 });
 
 afterAll(() => {
-  listAgents.mockRestore();
   getAsk.mockRestore();
 });
 
@@ -79,7 +75,6 @@ const resolvedAsk: Ask = {
 };
 
 function renderCard(node: ReactNode) {
-  listAgents.mockResolvedValue([]);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>

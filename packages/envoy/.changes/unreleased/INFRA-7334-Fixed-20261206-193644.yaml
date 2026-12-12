@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  Dispatch refreshes a missing or expired stored listener roster even when the process has already
+  built an answer from a newer row. Previously, deleting the `route_roster` row or replacing it with
+  an older answer could make agents lists, live roster views and route status reuse a cached answer
+  indefinitely. Concurrent reads still share one listener fetch.
+time: 2026-12-06T19:36:44Z
+custom:
+  Issue: INFRA-7334

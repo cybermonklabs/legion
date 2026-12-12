@@ -108,7 +108,7 @@ export function claimIsTakeable(
  * name's own not-running mark, because that claim is free for the taking and a chip that looked
  * held would hide pickable work — the same judgement the Unclaimed filter makes through
  * `claimIsTakeable`. A holder that has only missed its heartbeats reads "· unresponsive since
- * <heartbeat>", the state and the moment R5 asks the chip for, and keeps the held tone while
+ * <heartbeat>", the state and the moment, and keeps the held tone while
  * the server would still refuse a take: the chip also names the moment the issue comes free
  * (`liveness`, the issue read's own `takeable_at`), so a reader waiting on it knows how long.
  * Past that moment the chip reads "· takeable now" and wears the free tone, because the server
@@ -116,7 +116,7 @@ export function claimIsTakeable(
  * drawn as unresponsive, since it has not ended and may yet come back. Without a `liveness` - a
  * List row, a Board card, whose rows carry no such read - the state and the heartbeat are the
  * registry's and the takeable moment is that heartbeat plus the shared grace, the same sum the
- * server uses. The judgement is remade on each render, so it follows the registry poll and the
+ * server uses. The judgement is remade on each render, so it follows the registry's view and the
  * issue read rather than a timer of the chip's own.
  *
  * Its groups, in this order: Holder ("Claimed by" and the holder) and Since (the age, then what
@@ -162,7 +162,10 @@ export function ClaimChip({
   liveness?: ClaimHolderLiveness;
   wraps?: boolean;
 }): ReactNode {
-  const registry = useAgentRegistry(claim?.actor.kind === "session");
+  // The holder's own state, from the read the page's states come from.
+  const registry = useAgentRegistry({
+    sessions: claim?.actor.kind === "session" ? [claim.actor.id] : [],
+  });
   const tooltips = useTooltips();
   const page = usePageWords();
   const text = useAgentText();

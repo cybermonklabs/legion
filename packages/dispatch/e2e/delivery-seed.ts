@@ -152,6 +152,24 @@ export async function seedDeliveryFixture(): Promise<void> {
  *  baseline silently becomes an empty chart. */
 export const TIMELINE_FIXTURE_QUERY = "from=2024-06-01T00%3A00%3A00Z&to=2024-06-02T00%3A00%3A00Z";
 
+/** Writes a population pull request of acme/widgets merged now, numbered `number`, as intake
+ *  would: a change the open Delivery timeline takes live. */
+export function insertMergedPR(
+  number: number,
+  title: string,
+  issue: string | null = null
+): Promise<string> {
+  const issueValue = issue === null ? "null" : `'${issue}'`;
+  return sql(
+    `INSERT INTO delivery_pull_requests (
+       repo, number, title, url, author, created_at, merged_at, additions, deletions, rework, issue_key, sessions, partial
+     ) VALUES (
+       'acme/widgets', ${number}, '${title}', 'https://github.com/acme/widgets/pull/${number}', 'octocat',
+       now() - interval '1 minute', now(), 3, 1, false, ${issueValue}, ARRAY[]::text[], false
+     )`
+  );
+}
+
 /** The session-groups fixture, relative to now so the window control's presets see it: two
  *  population pull requests merged in the last seven days, first written by sessions
  *  `e2e-planner-1` and `e2e-planner-2`, and one merged 20 days ago, first written by

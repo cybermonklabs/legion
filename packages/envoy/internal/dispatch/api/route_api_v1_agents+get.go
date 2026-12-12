@@ -23,5 +23,10 @@ var _ = declareRoute(routeDecl{
 	Handler:   (*server).listAgents,
 	Successor: successorIs(http.MethodGet, "/agents"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},
-	Shape:     routeShape{Status: http.StatusOK, Response: []agentResponse{}},
+	Shape: routeShape{
+		Status: http.StatusOK, Response: []agentResponse{},
+		TaggedAtV1: "A page reads this list in place of a refused agents view of every session, and a page of an " +
+			"earlier build polls it. A read that names the tag of the list it holds is answered 304 with no body " +
+			"only while no session joined, left, or moved its row, whose last_seen every heartbeat moves.",
+	},
 })

@@ -14,6 +14,7 @@ import { issue as pickedIssue, pickIn, shownBy } from "../../__tests__/issue-pic
 import { keptWrites } from "../../__tests__/kept-sends-harness";
 import { pickNamed } from "../../__tests__/list-picks";
 import { recordedEditors, selectText, writeAtEnd } from "../../__tests__/recorded-editors";
+import { answerRegistry } from "../../__tests__/registry-states";
 import {
   answerIssuePatches,
   answerPriorityPatches,
@@ -190,7 +191,7 @@ function page(
     issuePageOf(listed(options.advances), options)
   );
   const state = spyOn(api, "getMyState").mockResolvedValue({});
-  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const agents = answerRegistry([]).listAgents;
   // A reader who may not write a priority is any principal that is not a person
   // (`useIsHuman`): the contract types only the person's answer, so the other is cast.
   const whoami = writer

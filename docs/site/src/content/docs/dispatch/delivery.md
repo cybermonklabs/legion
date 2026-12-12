@@ -148,20 +148,23 @@ A signed-in person's upgrade must carry a nonempty `web_build` query parameter; 
 The browser supplies its build; a signed-in probe may use `web_build=dev`.
 The shared agent bearer, personal `dsp_` tokens, broker-issued DPoP session tokens and Kubernetes service tokens do not need that parameter.
 Browser cookies are not exempt.
-Only a person may subscribe to an agent conversation.
+Only a person may subscribe to an agent conversation, a `credential_requests` view or an `inbox` view, and any caller that may open the socket may subscribe to an `agents` view.
 Every client message is one JSON object:
 
 ```json
 {"type":"subscribe","sub":"<client id>","view":{"kind":"timeline","window":{"preset":28},"query":""}}
 ```
 
-`sub` identifies that subscription in every response. `unsubscribe` with the same `sub` ends it.
-A delivery view is `timeline` or `measures` with its window and GET-route query, or `pipeline`
-with optional `at`; it may resume with `{"seq":"…","revs":{…}}`. An event-feed view is
-`{"kind":"events"}` and resumes with `{"since":"<event id>"}`. An agent view is
-`{"kind":"agent","session_id":"<uuid>"}` and never has a resume. A resume of the wrong shape, or
-a resume that carries a member its view does not take, is an `INVALID_FRAME` error. Any other
-member a frame does not declare is ignored, so a page of a newer build can reach this build.
+`sub` identifies that subscription in every response.
+`unsubscribe` with the same `sub` ends it.
+A delivery view is `timeline` or `measures` with its window and GET-route query, or `pipeline` with optional `at`; it may resume with `{"seq":"…","revs":{…}}`.
+A list view is `{"kind":"agents","query":"id=…&role=…"}` or `{"kind":"agents","all":true}`, either with `"seen":true` or without, `{"kind":"credential_requests"}` or `{"kind":"inbox"}`, and resumes as a delivery view does.
+An event-feed view is `{"kind":"events"}` and resumes with `{"since":"<event id>"}`.
+An agent view is `{"kind":"agent","session_id":"<uuid>"}` and never has a resume.
+A delivery or event-feed view's resume of the wrong shape, or one that carries a member its view does not take, is an `INVALID_FRAME` error.
+A list view's resume is never refused: a member it does not declare is ignored, and one Dispatch cannot use (a `seq` that is no decimal of at least 1, or revisions that are not each 16 lowercase hex digits) is answered with a new snapshot of that view alone.
+Any other member a frame does not declare is ignored, so a page of a newer build can reach this build.
+A list view is the exception: one that names a member its kind does not read, whatever the member's value, is an `INVALID_FRAME` error naming it.
 
 Dispatch answers a delivery view with:
 
@@ -200,6 +203,23 @@ A client that reconnects subscribes a delivery view again with `"resume": {"seq"
 last change it applied and the revisions it holds, and is sent a delta of what changed since; a
 resume from before the day of changes Dispatch keeps is answered with a snapshot.
 
+A list view is one reader's own list, kept current for that reader alone: `agents`, the states of the sessions and roles a page draws as `GET /api/v1/agents/states` answers them, or of every session; `credential_requests`, the reader's credential requests as `GET /api/v1/credential-requests?approver=me` answers them; and `inbox`, the Inbox as `GET /api/v1/inbox` answers it to the browser, display trees included.
+A `credential_requests` or `inbox` view names its kind and nothing else, and a credential without the `person` scope is refused with `OAUTH_SCOPE_REQUIRED`.
+An `agents` view needs no person scope and names its scope: `query`, the states read's own query string (`id` and `role`, each repeated, 1 to 100 values in all), which is refused as that read refuses it, with its code and message (`INVALID_QUERY`, `INVALID_LIMIT`, `INVALID_OFFSET` or `QUERY_KEY_UNKNOWN`, naming the parameter), or `all`, every session; it may add `seen`.
+One that names both or neither, or any other member, is refused with `INVALID_FRAME`.
+Dispatch answers it with the same `snapshot` and `delta` frames, whose `changed_at` is null.
+An `agents` body is `agents`, the state rows keyed by `session_id` in session id order (at most 5,000 for a view of every session), `total`, `complete`, false when the access rule withheld a session of the view's scope, and `listener`: `answered`, or `refilling` or `unreachable`, when the rows are those of the listener's last answer that held a list.
+With `seen` it also holds four maps by session id, for the sessions of its rows alone: `last_seen` (epoch milliseconds), `last_activity`, `open_asks` and `tmux_place`, which with the rows build the full rows of `GET /api/v1/agents`; a heartbeat sends one `last_seen` entry and no row, and a view without `seen` nothing.
+A `credential_requests` body is `pending`, at most 200 rows keyed by `record_id`, `total`, and `broker`: `answered`, `unavailable` when the broker's last read failed and the rows are those of the read before, or `none` for a Dispatch with no broker, whose `pending` is null.
+An `inbox` body is `asks`, at most 500 rows keyed by `id`, and `total`.
+`total` counts every row, those past the bound included, and a snapshot holds a revision for each row by its key.
+A delta carries the rows that changed, whole, under the list's name, the keys of the rows that left, and each map entry that moved, null for one that left.
+A list view's `seq` counts its subscription's frames: 1 at the snapshot, then one more at each delta, so each delta follows the frame before it.
+A client that reconnects resumes it with `"resume": {"seq", "revs"}` on any server and is sent exactly one delta, at its `seq` plus one, even when nothing changed; a resume Dispatch cannot read is answered with a new snapshot of that view alone.
+A list view whose reader's access Dispatch cannot read again receives `ended` with `dropped`; subscribe it again at once with its resume.
+A page that moves an `agents` view to another set of sessions subscribes a new `sub` with the resume of what it holds, and is sent one delta: the rows that came or changed and the keys of the rows that left.
+A join, a leave, a state's move or a new role holder reaches an `agents` view within 10 seconds, and an ask, an issue's close or reopen, or a session's event moves a `seen` view's `open_asks` or `last_activity` entry within 5; a request's arrival, its expiry or a decision on the broker's own page reaches a `credential_requests` view within 20 seconds, and a decision or a dismissal through Dispatch within 3; a write that moves an Inbox row reaches an `inbox` view within 5 seconds.
+
 Reconnect every subscription when the socket closes. A 4001 `max age` close is routine: Dispatch
 chooses an age in [30, 60) minutes, and the page reconnects at once without refreshing. Dispatch
 closes every socket with code 1012 when it restarts, and the page reconnects after a random wait of
@@ -209,8 +229,7 @@ moment, and resumes; the `events_start` that follows decides what the page refre
 close, 1009 oversized frame, 1011 internal error, or an ordinary connection loss backs off and
 resumes. The page may close a silent socket with 4000 before it opens its replacement.
 
-`packages/dispatch/e2e/delivery-live-probe.ts` is the way to watch one delivery subscription from
-a checkout:
+`packages/dispatch/e2e/delivery-live-probe.ts` is the way to watch one delivery or list subscription from a checkout:
 
 ```sh
 cd packages/dispatch
@@ -259,6 +278,24 @@ socket; that an `open` line comes only for a connection the probe still holds; t
 held when the watch ends writes no close line when it had not yet opened; that a negative value
 and one that is not a number are refused; and the usage error's text after
 `--reconnect-spread-ms`.
+
+The probe watches a list view as well:
+
+```sh
+bun e2e/delivery-live-probe.ts --url <dispatch> --token-file <file> \
+  --view '{"kind":"inbox"}' --minutes 10 --compare
+```
+
+Each frame's line carries its `seq`, and a list view's line carries its list, `agents`, `pending` or `asks`: a snapshot's count of rows, or a delta's `upsert` and `remove`, each row by its key (`session_id` for a session, `record_id` for a credential request, `id` for an ask).
+The probe fails with exit 1 at a list view's delta whose `seq` is not one more than the frame before it, and at a refusal of the view that waiting cannot change: `INVALID_FRAME`, `INVALID_QUERY`, `INVALID_LIMIT`, `INVALID_OFFSET`, `QUERY_KEY_UNKNOWN` or `OAUTH_SCOPE_REQUIRED`.
+For a `credential_requests` or `inbox` view, `--compare` reads `GET /api/v1/credential-requests?approver=me`, or `GET /api/v1/inbox` with `Dispatch-Trees: 1` as the browser sends it, and writes `rows`: the keys only the route holds (`missing`) and only the body holds (`extra`), and in `differ`, `total` where the counts differ, the list's name where the rows both hold stand in another order, and the path of each value that differs in a row both hold, such as `asks[<id>].question`.
+It compares the route's first rows up to the kind's bound, 200 credential requests or 500 asks, whatever the body holds, so a body that holds fewer misses the rest.
+The credential requests are compared in the view's order, pending before expired and each newest first, since the route answers them in the broker's.
+An `agents` view is compared while its socket stays open: once `--minutes` is up, the probe reads `GET /api/v1/agents` for a view of every session, or the states read of a scoped view's query, every 2 s for up to 60 s, and writes `agents`: how many reads it made, how many items passed, and each item that failed or is UNKNOWN.
+An item is a session id's presence or a field of a session both hold; it passes once body and route agree on it, and fails once the route's answer for it has stood 15 s while the body differs.
+An item still without a verdict at the end, and an id the route holds that a body whose `complete` is false lacks, is UNKNOWN: stderr names it, and it fails nothing.
+A view of every session is compared with the route's first 5,000 sessions by session id, the rows it can hold; where its body is not complete and holds all 5,000, with the route's sessions up to the body's last session id.
+Of these, the `extra` keys and the `total` and order entries of `differ` when they report a difference rest on a reading of the probe's code alone, because no row of its test drives them.
 
 A session group's Parent agent value is `group:<id>`, so a rename keeps every filter and link that
 names it; the timeline's `session_groups` lists every group with its name and sessions, beside

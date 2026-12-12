@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
+import { liveSocketFor } from "../api/live-socket";
 import type {
   AnswerAskInput,
   Artifact,
@@ -34,6 +35,8 @@ import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
 import { pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
+import { serveListViews } from "./live-socket-harness";
+import { answerRegistry } from "./registry-states";
 import { architectureTree, issueCollaborators } from "./search-fixture";
 import {
   answerArtifactComments,
@@ -3267,7 +3270,8 @@ test("a document ask links its project and document page", async () => {
     document: { name: "Design notes", project: "CORE", slug: "design-notes" },
     issue_key: null,
   });
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([
+  const views = serveListViews();
+  views.inbox.serve([
     {
       ...input,
       last_reply: null,
@@ -3314,7 +3318,8 @@ test("a document ask links its project and document page", async () => {
     );
   } finally {
     view.unmount();
-    getInbox.mockRestore();
+    liveSocketFor(queryClient).close();
+    views.restore();
     whoAmI.mockRestore();
     getArtifactSubscribers.mockRestore();
   }
@@ -3357,7 +3362,7 @@ test("an answered project-document ask keeps its copy-link control", async () =>
 // (`REF_PICKER_ASK_ANSWER_WORDS`).
 test("the ask's @ picker says an answer waits for a Not running role and Ask back does not tell it", async () => {
   const user = userEvent.setup();
-  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const listAgents = answerRegistry([]).listAgents;
   const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
   const architecture = spyOn(api, "getArchitecture").mockResolvedValue(architectureTree());
   const collaborators = spyOn(api, "getIssueCollaborators").mockResolvedValue(

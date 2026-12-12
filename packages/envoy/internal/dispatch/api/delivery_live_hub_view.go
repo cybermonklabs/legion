@@ -122,7 +122,7 @@ func parseLegionLiveView(spec *deliveryLiveSpec, view DeliveryLiveView) *LiveErr
 // GET /api/v1/issues/{key}/legion reads. It is the one kind that reads an `issue` member, which
 // the decode holds raw whatever its JSON type (DeliveryLiveView.Issue): it reads it as a string,
 // and refuses one that is absent, null, empty or of another type INVALID_FRAME in this kind's own
-// words, where every other kind ignores the member (parseDeliveryLiveView). It refuses a project
+// words, where the other delivery kinds ignore it (parseDeliveryLiveView). It refuses a project
 // itself too: the shared gate lets a project through to every kind that reads a project's daemon,
 // this one included, and this view's project is its key's, never one the frame names.
 //

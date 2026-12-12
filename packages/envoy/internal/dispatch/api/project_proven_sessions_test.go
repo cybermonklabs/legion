@@ -133,6 +133,7 @@ func TestSpecWriteProvenSessionsSettingStartsOffAndOnlyAPersonTurnsItOff(t *test
 	requireWriter := func(t *testing.T, what string, recorded model.Actor, want bool) {
 		t.Helper()
 		update := latestProjectUpdate(t, rig.database, project)
+		requireProjectChanged(t, lastProjectUpdate(t, rig.database, project), "proven_sessions")
 		if update.actor.Kind != recorded.Kind || update.actor.ID != recorded.ID || update.actor.Proven != recorded.Proven {
 			t.Errorf("%s: the project.updated event records %s:%s proven=%t, want %s:%s proven=%t", what,
 				update.actor.Kind, update.actor.ID, update.actor.Proven, recorded.Kind, recorded.ID, recorded.Proven)

@@ -19,6 +19,7 @@ import { getIssueEvents } from "./api";
 import { listTrigger } from "./filters";
 import { drawer, peekTrigger } from "./inbox-drawer";
 import { keptWrites, pendingWrites } from "./keyed-writes";
+import { listFrames } from "./list-views";
 import { settledState } from "./settled";
 
 /** At least how long `holdIssuePatches` holds each save: long enough for a row to make its next
@@ -212,8 +213,19 @@ export function listRead(param: string, value: string): (url: URL) => boolean {
   return (url) => url.pathname === "/api/v1/issues" && url.searchParams.get(param) === value;
 }
 
-/** The Inbox's read, `GET /api/v1/inbox`. */
-export const inboxRead = (url: URL): boolean => url.pathname === "/api/v1/inbox";
+/** Logs answers of the Inbox's live view. No HTTP request carries those rows: a frame arrival is
+ * the answer's time, used for both stamps when a row checks that it arrived while a pick's save
+ * was held. It proves the old server value reached the page, not that a new HTTP read was sent.
+ * The sidebar's number comes from the count reads. */
+export function logInboxReads(page: Page): LoggedRead[] {
+  const reads: LoggedRead[] = [];
+  listFrames(page, ({ at, frame, kind }) => {
+    if (kind === "inbox" && frame.type !== "error") {
+      reads.push({ sentAt: at, answeredAt: at, url: "/ws/live#inbox" });
+    }
+  });
+  return reads;
+}
 
 /** Whether one of `reads` was sent at or after `since` and has been answered. */
 export function readAnsweredSince(reads: readonly LoggedRead[], since: number): boolean {

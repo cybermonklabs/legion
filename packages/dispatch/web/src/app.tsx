@@ -42,6 +42,7 @@ import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/wo
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "./features/agents/unread";
 import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
+import { useCredentialRequestsView } from "./features/credentials/pending";
 import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
@@ -62,7 +63,7 @@ import { continuesExpiredFollowing } from "./features/issue-page/slots/following
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
-import { AgentRegistryPoller } from "./features/refs/agent-registry";
+import { AgentRegistryViews } from "./features/refs/agent-registry";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import {
   buildPersonPath,
@@ -713,8 +714,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   }, [user.login, writePin]);
   const connection = useLiveSocketPill();
   // This call holds the reads that the three elements drawing the Inbox number only read
-  // (`useDrawnInboxCount`, `READER_ONLY`), so it fetches them and polls the credential list on
-  // every page: it stays in the shell, whatever else reads the number.
+  // (`useDrawnInboxCount`, `READER_ONLY`), so it fetches them on every page, the credential
+  // requests' read among them, whose view `AuthenticatedApp` holds (`useCredentialRequestsView`):
+  // it stays in the shell, whatever else reads the number.
   const inboxCount = useInboxCount();
   const unreadReplies = totalUnreadReplies(useQuery(userAgentStateQuery()).data);
 
@@ -1045,9 +1047,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             stands 1rem above the banner layer's property, which the hook chooses so the corner
             lies over nothing else fixed or stuck at the foot of the screen, and never lower than
             its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
-            takes the pointer. A socket Dispatch refuses carries no status the page can read, so
-            nothing in the pill is terminal: once reconnecting has gone on for two minutes it
-            offers a reload, and the page keeps trying underneath. */}
+            takes the pointer. The connection pill shows while the live socket is lost, and after
+            the next one opens until each list view that held rows before the loss has a frame or a
+            refusal of its resume, or is let go (`useLiveSocketPill`). A socket Dispatch refuses
+            carries no status the page can read, so nothing in the pill is terminal: once
+            reconnecting has gone on for two minutes it offers a reload, and the page keeps trying
+            underneath. */}
         <div
           className="pointer-events-none fixed right-4 bottom-[max(var(--foot-floor),calc(var(--foot-banner-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100vw-2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
@@ -1294,11 +1299,14 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
     writesOf(queryClient).resume(login);
   }, [login, queryClient]);
   useEventFeed();
+  // The reader's credential requests come from their live view, held here on every signed-in
+  // page, so the Inbox number, the Inbox's section and Settings draw what the broker holds now.
+  useCredentialRequestsView();
   // Every Markdown body the shell renders - routes, the margin, the inbox drawer, previews and
   // dialogs - draws a decision block in its text as the read-only card (`TextAskCard`).
   return (
     <KeymapProvider>
-      <AgentRegistryPoller />
+      <AgentRegistryViews />
       <TextAskCard.Provider value={TextAskBlockCard}>
         <AppShell user={user} />
       </TextAskCard.Provider>

@@ -30,8 +30,8 @@ export function IconRail({
   project,
   user,
 }: {
-  /** The one number the sidebar's Inbox carries, which is part of the entry's name: none until
-   *  every read it adds up has answered (`useInboxCount`), and none at zero, as the sidebar's. */
+  /** The one number the sidebar's Inbox carries, which is part of the entry's name, as the
+   *  sidebar's: no number at 0, and none while `inboxCountOf` (`useInboxCount.ts`) answers none. */
   inboxCount: number | undefined;
   navigationOpen: boolean;
   onOpenNavigation: () => void;

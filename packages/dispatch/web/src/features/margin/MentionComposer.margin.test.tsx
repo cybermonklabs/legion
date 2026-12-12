@@ -551,16 +551,14 @@ function renderMarginCompose(
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], []);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
-  // Each send re-reads the issue, its comments and the inbox; the answers are the ones the
-  // cache above was seeded with, so a refetch leaves the margin showing what the test set up.
+  // Each send re-reads the issue and its comments; the answers are the ones the cache above was
+  // seeded with, so a refetch leaves the margin showing what the test set up.
   const reads = [
     spyOn(api, "getIssue").mockResolvedValue(issue),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "getInbox").mockResolvedValue([]),
   ];
   const view = render(
     <MemoryRouter initialEntries={[buildIssuePath({ key: issue.key, kind: "issue" })]}>

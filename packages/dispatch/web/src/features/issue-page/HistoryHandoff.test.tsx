@@ -490,7 +490,7 @@ function drawHistoryWithHandoff(
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  queryClient.setQueryData(["agents"], []);
+  queryClient.setQueryData(["agents"], { complete: true, rows: [] });
   const { unmount } = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>

@@ -240,9 +240,58 @@ export function MentionField({
    *  front because nothing has been typed yet: a draft the host seeded is not a trigger the
    *  reader is standing on. */
   const [caret, setCaret] = useState(0);
-  /** The reader is in this box. A picker over a box nobody is writing in has nothing to pick
-   *  for, and would read the seeded text of every other box on the page as a trigger. */
+  /** The reader is in this box, or left it during a press not yet over (`leftByPress`). A picker
+   *  over a box nobody is writing in has nothing to pick for, and would read the seeded text of
+   *  every other box on the page as a trigger. */
   const [focused, setFocused] = useState(false);
+  /** A press of the primary button began while the box held the focus, and is not over yet. */
+  const pressUnderWay = useRef(false);
+  /** The box lost the focus while `pressUnderWay`: its list closes as that press ends. */
+  const leftByPress = useRef(false);
+  // The list is drawn in the flow above what follows the box, as a foot composer's Send. A press
+  // on such a control takes the focus - a mouse's as its button goes down, a tap's from the
+  // mousedown the browser sends once the finger is up - and a list closed with that blur would
+  // move the control out from under the pointer before the press's click. So while the box holds
+  // the focus the window's presses are heard, from their `pointerdown` to the `click` they make
+  // (a mouse press let go off its control clicks the parent the two share), and a blur during one
+  // closes the list at that end; a blur with no press under way, as a key's or a host's, closes
+  // it at once (`onBlur` below). A press that makes no click ends where `hearPresses`
+  // (`features/issue-page/focus-keeper.ts`) ends one, so it leaves no press under way to hold a
+  // later blur: at its `pointercancel`, which a touch the browser turns into a scroll sends; its
+  // `dragend`, where a drag ends that no pointercancel ended; its `contextmenu`, whose menu takes
+  // the release; or the blur of the window itself, since the reader may let go outside the page.
+  // That blur is heard outside the capture phase: there a listener on the window hears every
+  // element's blur, the box's own among them, which the press may cause and must outlast. Unlike
+  // `hearPresses`, no press ends here at its pointerup, since a tap's blur comes after it. A press
+  // of any other button makes no click, so it is not heard.
+  useEffect(() => {
+    if (!focused) return;
+    const pressed = (event: PointerEvent) => {
+      if (event.button === 0) pressUnderWay.current = true;
+    };
+    const over = () => {
+      pressUnderWay.current = false;
+      if (!leftByPress.current) return;
+      leftByPress.current = false;
+      setFocused(false);
+    };
+    window.addEventListener("pointerdown", pressed, true);
+    window.addEventListener("click", over, true);
+    window.addEventListener("pointercancel", over, true);
+    window.addEventListener("dragend", over, true);
+    window.addEventListener("contextmenu", over, true);
+    window.addEventListener("blur", over);
+    return () => {
+      window.removeEventListener("pointerdown", pressed, true);
+      window.removeEventListener("click", over, true);
+      window.removeEventListener("pointercancel", over, true);
+      window.removeEventListener("dragend", over, true);
+      window.removeEventListener("contextmenu", over, true);
+      window.removeEventListener("blur", over);
+      pressUnderWay.current = false;
+      leftByPress.current = false;
+    };
+  }, [focused]);
   // The inline fit already reads its height on input. Give that fit to the list below it so a
   // wrap re-places the active row, while typing at the same height does no placement work.
   const [inlineHeight, setInlineHeight] = useState(0);
@@ -430,13 +479,16 @@ export function MentionField({
                 }
               : undefined
           }
-          // The list closes with the box the reader leaves. A row of it keeps the focus here
-          // while it is clicked (`RefPickerList` stops the mouse down), so a pick is no blur.
+          // The list closes with the box the reader leaves, or, where a press on another control
+          // took the focus, as that press ends (above). A row of it keeps the focus here while it
+          // is clicked (`RefPickerList` stops the mouse down), so a pick is no blur.
           onBlur={() => {
-            setFocused(false);
+            if (pressUnderWay.current) leftByPress.current = true;
+            else setFocused(false);
             onBlur?.();
           }}
           onFocus={(event: SyntheticEvent<HTMLTextAreaElement>) => {
+            leftByPress.current = false;
             setCaret(event.currentTarget.selectionStart);
             setFocused(true);
             onFocus?.();

@@ -5,6 +5,8 @@
  * phone's whole screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`); the
  * last is a `@firefox` row that sets a short phone's screen itself.
  */
+import type { LiveClientFrame } from "@legion/contracts";
+
 import { CONTROL } from "../web/src/components/control-names";
 import {
   createAsk,
@@ -28,6 +30,7 @@ import {
 import { replyRowId, seedCommentThread, THREAD_SESSION } from "./inbox-threads";
 import { drawnIds } from "./inbox-view";
 import { modKey } from "./keyboard-palette";
+import { isLiveSocketUrl } from "./live-socket-watch";
 import { keyboardFollowsFocus, PHONE_KEYBOARD } from "./phone-keyboard";
 import { expectNoUnnamedScrollStop, expectRunsPast, walkTabStops } from "./scroll-box-stops";
 import { type BrowserContext, expect, type Locator, type Page, type TestInfo, test } from "./test";
@@ -54,7 +57,8 @@ const CONTENT_STARTS_BY = 56;
 const FROZEN_AT_MOST = 44;
 /** The opened item's one scroller, which moves its words and its box (`PANE_SCROLLER_SELECTOR`). */
 const ITEM_SCROLLER = '[data-testid="inbox-pane-scroller"]';
-/** The Inbox's one read, which the shell's count and the page share. */
+/** The Inbox's route read, which the page sends once Dispatch refuses the Inbox's live view: the
+ *  read the shell's count and the page then share. */
 const INBOX_READ = /\/api\/v1\/inbox(\?|$)/;
 
 /** Where an element's edges are on the screen. */
@@ -429,6 +433,10 @@ test("on a phone with the keyboard up an opened item holds at most 44 px still a
 // The shell draws no bar of its own over the phone's Inbox, whose own bar holds the control that
 // opens the navigation. While the Inbox's read is out, and once it has failed, that bar is not
 // drawn, so the shell keeps its own: the navigation is one tap away whatever the Inbox's state.
+// The Inbox's first load is its live view's snapshot, so the routed socket keeps the page's
+// subscribe of that view from Dispatch, which leaves the read out, and then refuses it as a
+// process of an older build does; the one route read that refusal makes answers 500, so the read
+// fails with no rows to draw.
 test("on a phone the navigation is one tap away while the Inbox loads and after its read fails @phone @phone-only", async ({
   browser,
 }) => {
@@ -436,14 +444,39 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
   try {
     const page = await phonePage(alice);
     const failing = Promise.withResolvers<void>();
-    await page.route(INBOX_READ, async (route) => {
-      await failing.promise;
-      await route.fulfill({
+    await page.routeWebSocket(isLiveSocketUrl, (route) => {
+      const server = route.connectToServer();
+      server.onClose((code, reason) =>
+        route.close({
+          ...(code === undefined ? {} : { code }),
+          ...(reason === undefined ? {} : { reason }),
+        })
+      );
+      route.onMessage((message) => {
+        const frame = JSON.parse(String(message)) as LiveClientFrame;
+        if (frame.type !== "subscribe" || frame.view.kind !== "inbox") {
+          server.send(message);
+          return;
+        }
+        void failing.promise.then(() =>
+          route.send(
+            JSON.stringify({
+              code: "INVALID_FRAME",
+              message: "This build serves no inbox view",
+              sub: frame.sub,
+              type: "error",
+            })
+          )
+        );
+      });
+    });
+    await page.route(INBOX_READ, (route) =>
+      route.fulfill({
         body: JSON.stringify({ code: "INTERNAL", error: "The Inbox is down." }),
         contentType: "application/json",
         status: 500,
-      });
-    });
+      })
+    );
     await page.goto("/");
     const navigation = page.getByRole("button", { name: /^(Menu|Open navigation)$/ });
     await expect(page.getByLabel("Loading your inbox")).toBeVisible();

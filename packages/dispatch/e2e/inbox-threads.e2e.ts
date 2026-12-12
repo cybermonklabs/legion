@@ -1,5 +1,5 @@
-/** @stack real the drawer's own bar is read after a navigation cancels the first agents read, which
- *  a recording answers with the cancelled entry */
+/** @stack real the drawer's own bar and a long reply on a phone, each against the real server;
+ *  each row's comment says why it is not a stubbed row */
 import { openAgents, setLiveSessions } from "./agents";
 import { createIssue, createProject } from "./api";
 import { openFilterPanel } from "./filters";
@@ -9,18 +9,17 @@ import { expect, type Locator, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * The two rows of the Inbox's thread family that need the real stack, each with the reason it
- * is not a stubbed row above it. The rest - the old Replies address and the Type filter over
- * the one list - is in `inbox-threads.stub.e2e.ts`.
+ * The two rows of the Inbox's thread family that run on the real stack, each with the reason it
+ * is not a stubbed row above it. The rest - the old Replies address, the Type filter over the
+ * one list and a thread whose root its author deleted - is in `inbox-threads.stub.e2e.ts`.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
  */
 
-// It is no stubbed row: it opens the Inbox and then navigates to another page while the shell's
-// `GET /api/v1/agents` is still in flight, so a recording of it holds that read cancelled, with
-// no body. `routeFromHAR` serves the first entry that matches a URL, so every replay is given
-// the empty one and the Agents page draws "Could not load agents" instead of its heading.
+// Nothing this row asserts needs the real server. It is no stubbed row because every stubbed row
+// carries `@pr`, so runs in the pull-request lane, and that lane's budget is full
+// (`e2e/__tests__/pull-request-lane.test.ts`); with no `@pr`, this row runs on the full lane.
 test("the drawer's own bar filters the drawer alone, and the Inbox page keeps its list", async ({
   browser,
 }) => {

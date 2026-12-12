@@ -1429,9 +1429,7 @@ test("New thread sends a message to an agent, and the agent's reply comes back i
         reads.requests
           .filter((sent) => sent.method === "GET")
           .map((sent) => new URL(sent.path, "http://dispatch").pathname)
-          .filter(
-            (path) => path !== "/api/v1/agents" && path !== `/api/v1/issues/${key}/collaborators`
-          ),
+          .filter((path) => path !== `/api/v1/issues/${key}/collaborators`),
         "New thread's chooser reads what the @ picker does not"
       ).toEqual([]);
 

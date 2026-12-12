@@ -200,7 +200,6 @@ type shotCorpus struct {
 func shotReadPaths(c shotCorpus) map[string]string {
 	// The person page of the signed-in person, as the visual seed's person row opens it.
 	return map[string]string{
-		"/api/v1/agents":                              "/api/v1/agents",
 		"/api/v1/agents/{session_id}/messages":        "/api/v1/agents/planner/messages",
 		"/api/v1/artifacts/{id}":                      "/api/v1/artifacts/" + c.spec,
 		"/api/v1/artifacts/{id}/asks":                 "/api/v1/artifacts/" + c.runbook + "/asks",
@@ -212,9 +211,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/broadcasts":                          "/api/v1/broadcasts",
 		"/api/v1/broadcasts/{id}":                     "/api/v1/broadcasts/" + c.broadcast,
 		"/api/v1/credential-grants":                   "/api/v1/credential-grants?approver=me",
-		"/api/v1/credential-requests":                 "/api/v1/credential-requests?approver=me",
 		"/api/v1/credentials/capabilities":            "/api/v1/credentials/capabilities",
-		"/api/v1/inbox":                               "/api/v1/inbox",
 		"/api/v1/issues":                              "/api/v1/issues",
 		"/api/v1/issues/{key}":                        "/api/v1/issues/" + c.issue,
 		"/api/v1/issues/{key}/artifacts":              "/api/v1/issues/" + c.issue + "/artifacts",
@@ -232,6 +229,8 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/me/agent-tokens":                     "/api/v1/me/agent-tokens",
 		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
 		"/api/v1/me/answers":                          "/api/v1/me/answers",
+		"/api/v1/me/asks/by-session":                  "/api/v1/me/asks/by-session",
+		"/api/v1/me/asks/waiting-count":               "/api/v1/me/asks/waiting-count",
 		"/api/v1/me/documents/{id}/read":              "/api/v1/me/documents/" + c.spec + "/read",
 		"/api/v1/me/replies":                          "/api/v1/me/replies",
 		"/api/v1/me/state":                            "/api/v1/me/state",
@@ -242,6 +241,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
 		"/api/v1/projects/{key}/artifacts":            "/api/v1/projects/" + c.project + "/artifacts",
 		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
+		"/api/v1/projects/{key}/asks/waiting-count":   "/api/v1/projects/" + c.project + "/asks/waiting-count",
 		"/api/v1/projects/{key}/legion/daemon":        "/api/v1/projects/" + c.project + "/legion/daemon",
 		"/api/v1/reference-targets":                   referenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
@@ -404,11 +404,14 @@ func shotLiveViews(issue string) map[string]LiveView {
 	from, to := pipelineFixtureTime(26, 0, 0), pipelineFixtureTime(33, 0, 0)
 	at := pipelineFixtureTime(32, 12, 0)
 	return map[string]LiveView{
-		deliveryLiveTimeline: {DeliveryLiveView: timelineRange(from, to, "")},
-		deliveryLiveMeasures: {DeliveryLiveView: measuresRange(from, to, "")},
-		deliveryLivePipeline: {DeliveryLiveView: livePipelineView(&at)},
-		legionIssueView:      {DeliveryLiveView: DeliveryLiveView{Kind: legionIssueView, Issue: issueMember(issue)}},
-		liveEventsView:       eventsView(),
+		agentsLiveView:             {DeliveryLiveView: DeliveryLiveView{Kind: agentsLiveView}, All: json.RawMessage(`true`), Seen: json.RawMessage(`true`)},
+		credentialRequestsLiveView: {DeliveryLiveView: DeliveryLiveView{Kind: credentialRequestsLiveView}},
+		inboxLiveView:              {DeliveryLiveView: DeliveryLiveView{Kind: inboxLiveView}},
+		deliveryLiveTimeline:       {DeliveryLiveView: timelineRange(from, to, "")},
+		deliveryLiveMeasures:       {DeliveryLiveView: measuresRange(from, to, "")},
+		deliveryLivePipeline:       {DeliveryLiveView: livePipelineView(&at)},
+		legionIssueView:            {DeliveryLiveView: DeliveryLiveView{Kind: legionIssueView, Issue: issueMember(issue)}},
+		liveEventsView:             eventsView(),
 	}
 }
 
@@ -455,6 +458,33 @@ func liveAnswer(t *testing.T, client *socketClient, sub string) {
 	}
 }
 
+// relaySettled reports whether the event stream relay has run every start the live views now held
+// asked of it: no generation start is in flight, and a generation runs while a consumer of its feed
+// stands - an events view, the list hub's mark intake (a view of a kind that takes marks) or the
+// delivery hub's event seed (a delivery view). A generation's start observes the safe horizon
+// (firstRelayCursor), and that observation persists event_horizon on the goroutine that runs it
+// (events.Horizon.writePersisted), before the generation runs; here the start's own read runs that
+// observation, since nothing else awaits the horizon while a window is open. An events view starts
+// the relay on its subscribe's own path, before its first answer; the two hubs start it on
+// goroutines of their own, which no view's answer waits for, so their views answer before the
+// write. The horizon persists at most once a second and only above what it wrote, so a write that
+// lands after its window is in no later one: each window holds until this answers true.
+func relaySettled(served *server) bool {
+	served.listHub.mu.Lock()
+	marking := served.listHub.marking > 0
+	served.listHub.mu.Unlock()
+	served.deliveryHub.mu.Lock()
+	seeding := served.deliveryHub.generation != nil
+	served.deliveryHub.mu.Unlock()
+	relay := served.eventRelay
+	relay.mu.Lock()
+	defer relay.mu.Unlock()
+	if relay.starting != nil {
+		return false
+	}
+	return relay.generation != nil || !marking && !seeding
+}
+
 // TestTheVisualShotReadsWriteOnlyTheirCaches holds what the server writes while it answers the
 // visual review's pages, on each way they reach it, to the tables shotWriteChannels allows that
 // way. It sends every route the list names (testdata/visual-shot-reads.json) at a corpus of the
@@ -462,8 +492,9 @@ func liveAnswer(t *testing.T, client *socketClient, sub string) {
 // server whose listener roster is read uncached as the suite's is - and reads every statement each
 // read runs and every statement the work it detaches runs. It subscribes each live view kind the
 // list names on GET /ws/live, one at a time over the pipeline fixture, and reads every statement
-// the pool runs from the subscribe to the view's first answer. It opens the spec's room as a page
-// does and closes it, once the service owes no settlement, and reads every statement the pool runs
+// the pool runs from the subscribe to the view's first answer and the end of the event stream
+// relay's start the view asked for (relaySettled). It opens the spec's room as a page does and
+// closes it, once the service owes no settlement, and reads every statement the pool runs
 // meanwhile.
 //
 // Its positive controls: every read answers 200 and the reads store a display tree between them;
@@ -628,6 +659,9 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		statements.watch()
 		client.send(t, LiveSubscribe{Type: "subscribe", Sub: kind, View: view})
 		liveAnswer(t, client, kind)
+		testwait.Eventually(t, "the event stream relay runs every start the live view "+kind+" asked of it", func() bool {
+			return relaySettled(served)
+		})
 		served.detached.Wait()
 		ran := statements.stop()
 		violations, seen := shotWriteViolations(shotLiveChannel, "the live view "+kind, ran)

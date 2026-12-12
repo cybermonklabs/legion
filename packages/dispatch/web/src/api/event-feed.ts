@@ -2,17 +2,16 @@ import { isEventType } from "@legion/contracts/dispatch-api-constants";
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 
-import { reaskHeldCredentialList } from "../features/credentials/pending";
 import {
   markPendingAskThreadInvalidation,
   markPendingAskThreadsOnIssue,
 } from "../features/inbox/ask-thread-freshness";
+import { inboxQuery } from "../features/inbox/inbox-query";
 
 import { markCorrectedPost } from "./corrected-post";
 import { requireEventReload } from "./event-compatibility";
 import { askThreadsIssue, eventRefreshTargets, unknownEventTargets } from "./event-refresh";
 import { liveSocketFor } from "./live-socket";
-import { inboxQuery } from "./queries";
 import { hearLiveEvent } from "./query-client";
 import { type RefreshTarget, refreshQueries, trackQueryFetches } from "./query-refresh";
 import type { AuthenticatedUser, DispatchEvent } from "./types";
@@ -79,14 +78,16 @@ export const BATCH_WINDOW_MS = 100;
 export const WHOLE_CACHE_REFRESH_MS = 5_000;
 
 /**
- * An ask event that arrives while the Inbox is fetching, for a thread the cache does not hold
- * yet, is invisible to the flush: its `["ask-thread", id]` key matches nothing, and a card that
- * mounts from the landing rows seeds that thread from a body composed before the event. The
- * Inbox's own refetch once its load settles does not reach this - a card can mount from the
- * landing rows first - so the marker makes the card read the ask endpoint instead of trusting
- * the row it mounted from. An event that moves every thread on an issue (`askThreadsIssue`: a
- * claim, a release, a route change) marks the issue the same way, since its refresh reaches only
- * the threads already cached. Exported for the tests, which hold an Inbox fetch open around it.
+ * An ask event that arrives while a read of the Inbox is landing - a frame of its view held back
+ * by a write's read hold, its first snapshot still out, or the route read after a refusal - for a
+ * thread the cache does not hold yet, is invisible to the flush: its `["ask-thread", id]` key
+ * matches nothing, and a card that mounts from the landing rows seeds that thread from a body
+ * composed before the event. The next landing does not reach this - a card can mount from the
+ * landing rows first - so the marker makes the card read the ask endpoint instead of trusting the
+ * row it mounted from, until a later read of the Inbox lands (`inboxQuery`'s `beginInboxFetch`).
+ * An event that moves every thread on an issue (`askThreadsIssue`: a claim, a release, a route
+ * change) marks the issue the same way, since its refresh reaches only the threads already
+ * cached. Exported for the tests, which hold an Inbox landing open around it.
  */
 export function markAskThreadsSeededByAnInFlightInbox(
   queryClient: QueryClient,
@@ -241,10 +242,6 @@ export function useEventFeed({
         if (!replayComplete) {
           refreshEverything();
         }
-        // The one query a refresh skips: a credential list held at `null` (no broker), which a
-        // server restarted since with a broker configured would now answer with a list. A
-        // restart replays nothing that says so.
-        reaskHeldCredentialList(queryClient);
       },
       onEvent: (id, raw) => {
         // The cursor advances before the event is read on purpose: an event this page cannot

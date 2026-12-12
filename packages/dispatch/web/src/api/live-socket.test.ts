@@ -1,28 +1,53 @@
 import * as bunTest from "bun:test";
 import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
-import type { AgentStreamFrame } from "@legion/contracts";
+import type {
+  AgentStreamFrame,
+  CredentialRequestsLiveBody,
+  InboxLiveBody,
+} from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
+import credentialRequestsAfter from "../../../../contracts/fixtures/live/credential_requests_after.json";
+import credentialRequestsDelta from "../../../../contracts/fixtures/live/credential_requests_delta.json";
+import credentialRequestsSnapshot from "../../../../contracts/fixtures/live/credential_requests_snapshot.json";
+import inboxDelta from "../../../../contracts/fixtures/live/inbox_delta.json";
+import inboxSnapshot from "../../../../contracts/fixtures/live/inbox_snapshot.json";
 import { realClock } from "../__tests__/fake-clock";
 import {
+  credentialTestList,
+  errorFrame,
   type FakeLiveSocket,
   type FakeLiveSockets,
+  inboxTestList,
   installFakeLiveSockets,
+  listDeltaFrame,
+  listSnapshotFrame,
+  serveListViews,
 } from "../__tests__/live-socket-harness";
 import { runningPage } from "../__tests__/running-page";
 import type { SocketRoundTrip } from "../lib/timing-contract";
-import { ApiError, isDeliveryNotConfigured } from "./client";
+import { ApiError, isDeliveryNotConfigured, isRetryableQueryError } from "./client";
 import { type ReloadReason, subscribeReload } from "./event-compatibility";
+import {
+  type LiveList,
+  type LiveListName,
+  listViewQuery,
+  projectedReadQuery,
+  useLiveAnswered,
+} from "./live-list-projection";
 import {
   type AgentHandlers,
   createLiveSocket,
   type EventsHandlers,
   LIVE_SOCKET_STUCK_MS,
+  type LiveListBody,
+  type LiveListViewReport,
   type LiveSocket,
+  type LiveSocketPill,
   type LiveSocketState,
   liveFeedUp,
   liveSocketFor,
@@ -33,6 +58,7 @@ import {
 } from "./live-socket";
 import { refreshQueries } from "./query-refresh";
 import type {
+  CredentialPendingResponse,
   DeliveryLiveBody,
   DeliveryLiveDelta,
   DeliveryLiveRevs,
@@ -40,7 +66,9 @@ import type {
   DeliveryLiveView,
   DeliveryPR,
   DeliveryTimelineWithMeasures,
+  InboxRow,
   LiveEventFrame,
+  LiveServerFrame,
 } from "./types";
 
 const view: DeliveryLiveView = { kind: "timeline", window: { preset: 28 }, query: "" };
@@ -149,7 +177,8 @@ let queryClient: QueryClient;
 let live: LiveSocket;
 
 beforeEach(() => {
-  sockets = installFakeLiveSockets();
+  // These rows answer every frame themselves, a credential view's snapshot too.
+  sockets = installFakeLiveSockets({ answerCredentialRequests: false });
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   live = createLiveSocket(queryClient);
 });
@@ -418,9 +447,10 @@ test("an error frame rejects the query with an ApiError carrying the code", asyn
 });
 
 // While a release rolls out, the socket can reach a process of an older build that refuses a frame
-// this page sends. The page closes that socket and reconnects with the lost socket's backoff, as
-// each reconnect may reach another process, and the new socket subscribes again.
-test("an INVALID_FRAME for a subscription the page holds opens a new socket", async () => {
+// this page sends. For any subscription but a list view - here a delivery view - the page closes
+// that socket and reconnects with the lost socket's backoff, as each reconnect may reach another
+// process, and the new socket subscribes again.
+test("an INVALID_FRAME for a delivery view the page holds opens a new socket", async () => {
   jest.useFakeTimers();
   // Each reconnect waits a draw of its delay (`reconnectDelayMs`); pinned at 0.625, the first
   // waits 1,250 ms of the 2 s spread and the second 1,625 ms of its 1 to 2 s.
@@ -563,6 +593,7 @@ test("state is open with the last change time, reconnecting since <t>, or closed
     state: "closed",
     since: null,
     stuck: false,
+    resuming: false,
     changedAt: null,
     verdict: null,
   });
@@ -574,6 +605,7 @@ test("state is open with the last change time, reconnecting since <t>, or closed
     state: "open",
     since: null,
     stuck: false,
+    resuming: false,
     changedAt: "2026-10-12T09:58:00Z",
     verdict: null,
   });
@@ -2209,5 +2241,1068 @@ test("the connection pill holds its value through a delta with a new change time
     stopObserver();
     shared.close();
     client.clear();
+  }
+});
+
+// A list view's subscription, its state table. Each row holds a test kind of the
+// `credential_requests` or the `inbox` view on the client's one socket, as a page's holder holds it
+// (`listViewQuery`), and reads the read it is projected into (`projectedReadQuery`), as a page's
+// reader does. Their frames are Dispatch's own (`packages/contracts/fixtures/live`).
+
+const credentialSnapshotFrame = credentialRequestsSnapshot as unknown as DeliveryLiveSnapshot;
+const credentialDeltaFrame = credentialRequestsDelta as unknown as DeliveryLiveDelta;
+const credentialAfterFrame = credentialRequestsAfter as unknown as DeliveryLiveSnapshot;
+const credentialBody = credentialSnapshotFrame.body as CredentialRequestsLiveBody;
+const credentialAfter = credentialAfterFrame.body as CredentialRequestsLiveBody;
+const inboxSnapshotFrame = inboxSnapshot as unknown as DeliveryLiveSnapshot;
+const inboxDeltaFrame = inboxDelta as unknown as DeliveryLiveDelta;
+const inboxBody = inboxSnapshotFrame.body as InboxLiveBody;
+
+/** The read a credential test kind's view is projected into (`credentialTestList`). */
+type CredentialRead = CredentialPendingResponse | null;
+
+/** The page holding `list`'s view on `queryClient`'s one socket and reading the read it is
+ *  projected into; answers the call that lets both go. */
+function holdList<L extends LiveListName, R>(list: LiveList<L, R>): () => void {
+  const stopView = new QueryObserver(queryClient, listViewQuery(list)).subscribe(() => {});
+  const stopRead = new QueryObserver(queryClient, projectedReadQuery(list)).subscribe(() => {});
+  return () => {
+    stopRead();
+    stopView();
+  };
+}
+
+/** The socket the held views opened, open now. */
+async function openedLists(): Promise<FakeLiveSocket> {
+  await settle();
+  const socket = sockets.latest();
+  socket.open();
+  return socket;
+}
+
+/** Lets each held view go, closes the socket they rode and takes its report off the window. */
+function letListsGo(...stops: (() => void)[]): void {
+  for (const stop of stops) stop();
+  liveSocketFor(queryClient).close();
+  window.__dispatchLiveViews = undefined;
+}
+
+/** What the socket reports of each list subscription for the browser checks, by kind. */
+function listViews(): Record<string, LiveListViewReport> | undefined {
+  return window.__dispatchLiveViews?.listViews as Record<string, LiveListViewReport> | undefined;
+}
+
+/** Hides or shows the tab, as a browser does: `document.visibilityState`, then
+ *  `visibilitychange` on the document. A row that hides it deletes the property in its `finally`. */
+function setHidden(hidden: boolean): void {
+  if (hidden) {
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+  } else {
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+/** Dispatch's `frames` reaching `socket`, each as a browser hands one over: in a task of its own,
+ *  once the promises the one before settled have run, the read's landing among them. */
+async function deliver(socket: FakeLiveSocket, ...frames: LiveServerFrame[]): Promise<void> {
+  for (const frame of frames) {
+    socket.receive(frame);
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+  }
+}
+
+/** The shell's connection pill over `queryClient`'s one socket, drawn. */
+function renderPill() {
+  return renderHook(() => useLiveSocketPill(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children),
+  });
+}
+
+/** Opens the socket the held credential and inbox views ride, lands a snapshot of each, and has
+ *  Dispatch restart under it, with `pill` drawn throughout. Answers the next socket, made but not
+ *  yet open, and each view's sub, which the next socket resumes it under. */
+async function snapshotsThenLoss(pill: { readonly result: { readonly current: LiveSocketPill } }) {
+  await act(async () => settle());
+  const first = sockets.latest();
+  act(() => first.open());
+  const credentialSub = first.subscribed("credential_requests").sub;
+  const inboxSub = first.subscribed("inbox").sub;
+  await act(async () =>
+    deliver(
+      first,
+      { ...credentialSnapshotFrame, sub: credentialSub },
+      { ...inboxSnapshotFrame, sub: inboxSub }
+    )
+  );
+  expect(pill.result.current, "the pill while the first socket carries both views").toBe("none");
+  act(() => restart(first));
+  expect(pill.result.current, "the pill once the first socket is lost").toBe("reconnecting");
+  return { next: sockets.latest(), credentialSub, inboxSub };
+}
+
+test("a list snapshot is written to its body key and projected into the read it replaces", async () => {
+  const { list } = credentialTestList();
+  const stop = holdList(list);
+  try {
+    const socket = await openedLists();
+    const { sub } = socket.subscribed("credential_requests");
+    expect(socket.subscribed("credential_requests")).toEqual({
+      type: "subscribe",
+      sub,
+      view: { kind: "credential_requests" },
+    });
+
+    await deliver(socket, { ...credentialSnapshotFrame, sub });
+    expect(queryClient.getQueryData<LiveListBody>(list.bodyQuery.queryKey)).toEqual(credentialBody);
+    expect(queryClient.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+      pending: credentialBody.pending,
+    });
+    expect(listViews()).toEqual({ credential_requests: { seq: 1, rows: 3, projected: 3 } });
+  } finally {
+    letListsGo(stop);
+  }
+});
+
+test("a list delta is applied to its body and projected into the read it replaces", async () => {
+  const { list } = credentialTestList();
+  const stop = holdList(list);
+  try {
+    const socket = await openedLists();
+    const { sub } = socket.subscribed("credential_requests");
+    await deliver(socket, { ...credentialSnapshotFrame, sub }, { ...credentialDeltaFrame, sub });
+    expect(queryClient.getQueryData<LiveListBody>(list.bodyQuery.queryKey)).toEqual(
+      credentialAfter
+    );
+    expect(queryClient.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+      pending: credentialAfter.pending,
+    });
+    expect(listViews()).toEqual({ credential_requests: { seq: 2, rows: 4, projected: 4 } });
+    expect(socket.subscribes()).toHaveLength(1);
+  } finally {
+    letListsGo(stop);
+  }
+});
+
+test("two list subscriptions keep their own seq", async () => {
+  jest.useFakeTimers();
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stops = [holdList(credentials.list), holdList(inbox.list)];
+  try {
+    const socket = await openedLists();
+    const credentialSub = socket.subscribed("credential_requests").sub;
+    const inboxSub = socket.subscribed("inbox").sub;
+    await deliver(
+      socket,
+      { ...credentialSnapshotFrame, sub: credentialSub },
+      { ...inboxSnapshotFrame, sub: inboxSub },
+      { ...inboxDeltaFrame, sub: inboxSub },
+      listDeltaFrame(inboxSub, "3", "asks", { remove: ["7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d"] }),
+      { ...credentialDeltaFrame, sub: credentialSub }
+    );
+    expect(listViews()).toEqual({
+      credential_requests: { seq: 2, rows: 4, projected: 4 },
+      inbox: { seq: 3, rows: 2, projected: 2 },
+    });
+
+    restart(socket);
+    const again = sockets.latest();
+    again.open();
+    expect(again.subscribed("credential_requests")).toMatchObject({
+      sub: credentialSub,
+      resume: { seq: "2" },
+    });
+    expect(again.subscribed("inbox")).toMatchObject({ sub: inboxSub, resume: { seq: "3" } });
+  } finally {
+    letListsGo(...stops);
+  }
+});
+
+test("a dropped socket resumes each list view with its seq and revs, and reads no route", async () => {
+  jest.useFakeTimers();
+  const random = spyOn(Math, "random").mockReturnValue(0.25);
+  const { list, routeReads } = credentialTestList();
+  const stop = holdList(list);
+  try {
+    const socket = await openedLists();
+    const { sub } = socket.subscribed("credential_requests");
+    await deliver(socket, { ...credentialSnapshotFrame, sub }, { ...credentialDeltaFrame, sub });
+
+    socket.drop(1006);
+    // The first reconnect waits its draw of the 2 s spread, 0.25 of it.
+    jest.advanceTimersByTime(500);
+    const again = sockets.latest();
+    again.open();
+    await settle();
+    expect(again.subscribed("credential_requests")).toEqual({
+      type: "subscribe",
+      sub,
+      view: { kind: "credential_requests" },
+      resume: { seq: "2", revs: credentialAfterFrame.revs },
+    });
+    // The gap costs no read of the route: the resume's one delta brings what moved.
+    expect(routeReads()).toBe(0);
+    expect(queryClient.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+      pending: credentialAfter.pending,
+    });
+  } finally {
+    random.mockRestore();
+    letListsGo(stop);
+  }
+});
+
+// A handshake answers no read. After a lost socket, the rows a list view holds are not known to be
+// current until its resume is answered on the next socket, so the pill stays through the open: a
+// frame of another subscription - the event feed's start, another list's delta - answers none of
+// it, and the list's own frame does.
+test("after a lost socket the pill stays through the next open until each list view that held rows has a frame there", async () => {
+  jest.useFakeTimers();
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stops = [
+    holdList(credentials.list),
+    holdList(inbox.list),
+    liveSocketFor(queryClient).subscribeEvents(eventFeed().handlers),
+  ];
+  const pill = renderPill();
+  try {
+    const { next, credentialSub, inboxSub } = await snapshotsThenLoss(pill);
+    act(() => next.open());
+    expect(liveSocketFor(queryClient).state().state).toBe("open");
+    expect(pill.result.current, "the pill once the next socket opens").toBe("reconnecting");
+
+    await act(async () => {
+      startFeed(next);
+      await deliver(next, { ...inboxDeltaFrame, sub: inboxSub });
+    });
+    expect(pill.result.current, "the pill after the feed's start and the inbox's delta").toBe(
+      "reconnecting"
+    );
+
+    await act(async () => deliver(next, { ...credentialDeltaFrame, sub: credentialSub }));
+    expect(pill.result.current, "the pill once both views have a frame").toBe("none");
+    expect(queryClient.getQueryData<CredentialRead>(credentials.list.readQuery.queryKey)).toEqual({
+      pending: credentialAfter.pending,
+    });
+  } finally {
+    pill.unmount();
+    letListsGo(...stops);
+  }
+});
+
+// A refusal answers a resumed view too: its read fails, which marks its rows not current, so the
+// pill has nothing left to mark.
+test("after a lost socket a refusal of a list view that held rows ends the pill's wait for it", async () => {
+  jest.useFakeTimers();
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stops = [
+    holdList(credentials.list),
+    holdList(inbox.list),
+    liveSocketFor(queryClient).subscribeEvents(eventFeed().handlers),
+  ];
+  const pill = renderPill();
+  try {
+    const { next, credentialSub, inboxSub } = await snapshotsThenLoss(pill);
+    act(() => next.open());
+    await act(async () => deliver(next, { ...inboxDeltaFrame, sub: inboxSub }));
+    expect(pill.result.current, "the pill while the credential view waits").toBe("reconnecting");
+
+    await act(async () =>
+      deliver(
+        next,
+        errorFrame(
+          credentialSub,
+          "INTERNAL_ERROR",
+          "the viewer of the socket's credential could not be read"
+        )
+      )
+    );
+    expect(pill.result.current, "the pill once the credential view is refused").toBe("none");
+    expect(queryClient.getQueryState(credentials.list.readQuery.queryKey)?.status).toBe("error");
+  } finally {
+    pill.unmount();
+    letListsGo(...stops);
+  }
+});
+
+// A view first subscribed while the socket is lost holds no rows of an earlier socket, so it waits
+// for no resume: once the view that held rows has its frame, the pill goes, before the new view's
+// snapshot comes.
+test("a list view first subscribed while the socket is lost does not hold the pill once the next socket opens", async () => {
+  jest.useFakeTimers();
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stops = [
+    holdList(credentials.list),
+    liveSocketFor(queryClient).subscribeEvents(eventFeed().handlers),
+  ];
+  const pill = renderPill();
+  try {
+    await act(async () => settle());
+    const first = sockets.latest();
+    act(() => first.open());
+    const credentialSub = first.subscribed("credential_requests").sub;
+    await act(async () => deliver(first, { ...credentialSnapshotFrame, sub: credentialSub }));
+    act(() => restart(first));
+    expect(pill.result.current).toBe("reconnecting");
+
+    stops.push(holdList(inbox.list));
+    await act(async () => settle());
+    const next = sockets.latest();
+    act(() => next.open());
+    const inboxSubscribe = next.subscribed("inbox");
+    expect(inboxSubscribe).not.toHaveProperty("resume");
+    expect(pill.result.current, "the pill while the credential view waits").toBe("reconnecting");
+
+    await act(async () => deliver(next, { ...credentialDeltaFrame, sub: credentialSub }));
+    expect(pill.result.current, "the pill before the new inbox view's snapshot").toBe("none");
+    await act(async () => deliver(next, { ...inboxSnapshotFrame, sub: inboxSubscribe.sub }));
+    expect(pill.result.current).toBe("none");
+  } finally {
+    pill.unmount();
+    letListsGo(...stops);
+  }
+});
+
+// A view whose last reader leaves while its resume waits holds no rows anyone reads: the pill goes,
+// with the socket still open for the event feed and the other view.
+test("after a lost socket a list view that held rows and is let go ends the pill's wait for it", async () => {
+  jest.useFakeTimers();
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stopCredentials = holdList(credentials.list);
+  const stops = [
+    holdList(inbox.list),
+    liveSocketFor(queryClient).subscribeEvents(eventFeed().handlers),
+  ];
+  const pill = renderPill();
+  try {
+    const { next, inboxSub } = await snapshotsThenLoss(pill);
+    act(() => next.open());
+    await act(async () => deliver(next, { ...inboxDeltaFrame, sub: inboxSub }));
+    expect(pill.result.current, "the pill while the credential view waits").toBe("reconnecting");
+
+    await act(async () => {
+      stopCredentials();
+      await settle();
+    });
+    expect(next.unsubscribes()).toHaveLength(1);
+    expect(pill.result.current, "the pill once the credential view is let go").toBe("none");
+    expect(liveSocketFor(queryClient).state().state).toBe("open");
+  } finally {
+    pill.unmount();
+    letListsGo(stopCredentials, ...stops);
+  }
+});
+
+// A socket lost again before the views' resumes are answered answers none of them: the next open
+// waits for each view again, the one whose delta landed on the socket since lost among them.
+test("a socket lost again before the list views answer starts the pill's wait again at the next open", async () => {
+  jest.useFakeTimers();
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stops = [
+    holdList(credentials.list),
+    holdList(inbox.list),
+    liveSocketFor(queryClient).subscribeEvents(eventFeed().handlers),
+  ];
+  const pill = renderPill();
+  try {
+    const { next, credentialSub, inboxSub } = await snapshotsThenLoss(pill);
+    act(() => next.open());
+    await act(async () => deliver(next, { ...inboxDeltaFrame, sub: inboxSub }));
+    act(() => restart(next));
+    const third = sockets.latest();
+    act(() => third.open());
+    expect(third.subscribed("inbox")).toMatchObject({ sub: inboxSub, resume: { seq: "2" } });
+    expect(pill.result.current, "the pill once the third socket opens").toBe("reconnecting");
+
+    await act(async () => deliver(third, { ...credentialDeltaFrame, sub: credentialSub }));
+    expect(pill.result.current, "the pill while the inbox view waits again").toBe("reconnecting");
+    await act(async () =>
+      deliver(
+        third,
+        listDeltaFrame(inboxSub, "3", "asks", { remove: ["7a8b9c0d-1e2f-4a3b-8c4d-5e6f7a8b9c0d"] })
+      )
+    );
+    expect(pill.result.current, "the pill once both views have a frame there").toBe("none");
+  } finally {
+    pill.unmount();
+    letListsGo(...stops);
+  }
+});
+
+test("a tab hidden 10 s and shown again sends nothing", async () => {
+  jest.useFakeTimers();
+  const { list } = credentialTestList();
+  const stop = holdList(list);
+  try {
+    const socket = await openedLists();
+    await deliver(socket, {
+      ...credentialSnapshotFrame,
+      sub: socket.subscribed("credential_requests").sub,
+    });
+    const sent = socket.sent.length;
+
+    setHidden(true);
+    jest.advanceTimersByTime(10_000);
+    setHidden(false);
+    // Past the 15 s a hidden tab waits before it lets its views go.
+    jest.advanceTimersByTime(10_000);
+    expect(socket.sent.slice(sent)).toEqual([]);
+    expect(sockets.sockets).toHaveLength(1);
+  } finally {
+    letListsGo(stop);
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+});
+
+test("a tab hidden 15 s unsubscribes each list view and keeps its rows", async () => {
+  jest.useFakeTimers();
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stops = [holdList(credentials.list), holdList(inbox.list)];
+  const shared = liveSocketFor(queryClient);
+  stops.push(
+    shared.subscribeEvents(eventFeed().handlers),
+    shared.subscribeAgent(SESSION_A, agentView().handlers)
+  );
+  try {
+    const socket = await openedLists();
+    const credentialSub = socket.subscribed("credential_requests").sub;
+    const inboxSub = socket.subscribed("inbox").sub;
+    await deliver(
+      socket,
+      { ...credentialSnapshotFrame, sub: credentialSub },
+      { ...inboxSnapshotFrame, sub: inboxSub }
+    );
+
+    setHidden(true);
+    jest.advanceTimersByTime(14_999);
+    expect(socket.unsubscribes()).toEqual([]);
+    jest.advanceTimersByTime(1);
+    // The list views go; the event feed and the agent view keep today's rule and stay.
+    expect(
+      socket
+        .unsubscribes()
+        .map((frame) => frame.sub)
+        .sort()
+    ).toEqual([credentialSub, inboxSub].sort());
+    // Each keeps its body, the read it projects and what the socket reports of it.
+    expect(queryClient.getQueryData<LiveListBody>(credentials.list.bodyQuery.queryKey)).toEqual(
+      credentialBody
+    );
+    expect(queryClient.getQueryData<CredentialRead>(credentials.list.readQuery.queryKey)).toEqual({
+      pending: credentialBody.pending,
+    });
+    expect(queryClient.getQueryData<InboxRow[]>(inbox.list.readQuery.queryKey)).toEqual(
+      inboxBody.asks
+    );
+    expect(listViews()).toEqual({
+      credential_requests: { seq: 1, rows: 3, projected: 3 },
+      inbox: { seq: 1, rows: 3, projected: 3 },
+    });
+  } finally {
+    letListsGo(...stops);
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+});
+
+test("a tab shown after its list views went subscribes each again with its resume", async () => {
+  jest.useFakeTimers();
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stops = [holdList(credentials.list), holdList(inbox.list)];
+  stops.push(liveSocketFor(queryClient).subscribeEvents(eventFeed().handlers));
+  try {
+    const socket = await openedLists();
+    const credentialSub = socket.subscribed("credential_requests").sub;
+    const inboxSub = socket.subscribed("inbox").sub;
+    await deliver(
+      socket,
+      { ...credentialSnapshotFrame, sub: credentialSub },
+      { ...credentialDeltaFrame, sub: credentialSub },
+      { ...inboxSnapshotFrame, sub: inboxSub }
+    );
+    setHidden(true);
+    jest.advanceTimersByTime(15_000);
+
+    setHidden(false);
+    const credentialsAgain = socket.subscribed("credential_requests");
+    const inboxAgain = socket.subscribed("inbox");
+    expect(credentialsAgain).toEqual({
+      type: "subscribe",
+      sub: credentialsAgain.sub,
+      view: { kind: "credential_requests" },
+      resume: { seq: "2", revs: credentialAfterFrame.revs },
+    });
+    expect(inboxAgain).toEqual({
+      type: "subscribe",
+      sub: inboxAgain.sub,
+      view: { kind: "inbox" },
+      resume: { seq: "1", revs: inboxSnapshotFrame.revs },
+    });
+    // Each under a subscription of its own, so a late frame of the one let go is told apart.
+    expect([credentialsAgain.sub, inboxAgain.sub]).not.toContain(credentialSub);
+    expect([credentialsAgain.sub, inboxAgain.sub]).not.toContain(inboxSub);
+    // The event feed was never let go, so it is not sent again.
+    expect(socket.subscribes().filter((frame) => frame.view.kind === "events")).toHaveLength(1);
+  } finally {
+    letListsGo(...stops);
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+});
+
+test("a frame of a list view the tab let go is dropped", async () => {
+  jest.useFakeTimers();
+  const { list } = credentialTestList();
+  const stop = holdList(list);
+  try {
+    const socket = await openedLists();
+    const { sub } = socket.subscribed("credential_requests");
+    await deliver(socket, { ...credentialSnapshotFrame, sub });
+    setHidden(true);
+    jest.advanceTimersByTime(15_000);
+
+    // A delta Dispatch sent before it read the unsubscribe.
+    await deliver(socket, { ...credentialDeltaFrame, sub });
+    expect(queryClient.getQueryData<LiveListBody>(list.bodyQuery.queryKey)).toEqual(credentialBody);
+    expect(queryClient.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+      pending: credentialBody.pending,
+    });
+
+    // Shown again, the view is subscribed under a new sub, and the old one's frame is still not
+    // the view's.
+    setHidden(false);
+    const again = socket.subscribed("credential_requests").sub;
+    await deliver(socket, { ...credentialDeltaFrame, sub });
+    expect(queryClient.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+      pending: credentialBody.pending,
+    });
+    // The resume's answer is.
+    await deliver(socket, { ...credentialDeltaFrame, sub: again });
+    expect(queryClient.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+      pending: credentialAfter.pending,
+    });
+  } finally {
+    letListsGo(stop);
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+});
+
+// A process of an older build refuses a list view it does not serve with INVALID_FRAME. The socket
+// stays open for the rest; the page reads the route the view replaces once in its place for each
+// run of such refusals in a row, and the next socket, however it comes, sends the view again.
+test("INVALID_FRAME reads the route once for a run of refusals in a row", async () => {
+  jest.useFakeTimers();
+  // Each reconnect waits its draw of its delay: 1,250 ms of the first's 2 s spread.
+  const random = spyOn(Math, "random").mockReturnValue(0.625);
+  const route = { pending: credentialAfter.pending };
+  const { list, routeReads } = credentialTestList(route);
+  const stop = holdList(list);
+  try {
+    const socket = await openedLists();
+    const { sub } = socket.subscribed("credential_requests");
+    await deliver(socket, { ...credentialSnapshotFrame, sub });
+
+    await deliver(
+      socket,
+      errorFrame(sub, "INVALID_FRAME", "view kind credential_requests is unknown")
+    );
+    expect(socket.closedWith).toBeUndefined();
+    expect(routeReads()).toBe(1);
+    expect(
+      queryClient.getQueryState<CredentialRead>(list.readQuery.queryKey),
+      "the read after the refusal"
+    ).toMatchObject({ data: route, status: "error" });
+
+    // The socket is lost, and the next one reaches another process of the older build.
+    socket.drop(1006);
+    jest.advanceTimersByTime(1_250);
+    const second = sockets.latest();
+    second.open();
+    expect(second.subscribed("credential_requests")).toMatchObject({ sub, resume: { seq: "1" } });
+    await deliver(
+      second,
+      errorFrame(sub, "INVALID_FRAME", "view kind credential_requests is unknown")
+    );
+    expect(second.closedWith).toBeUndefined();
+    expect(routeReads(), "route reads in one run of refusals").toBe(1);
+  } finally {
+    random.mockRestore();
+    letListsGo(stop);
+  }
+});
+
+/** A page an older build serves only in part: the credential requests' and the Inbox's views held
+ *  on the client's one socket beside a delivery view and the event feed. `refused` opens the
+ *  socket, where Dispatch answers the delivery view and starts the feed, and the process refuses
+ *  both list views (`INVALID_FRAME`), as one of an older build that serves no list view does. */
+function olderBuildPage() {
+  const route = { pending: credentialAfter.pending };
+  const credentials = credentialTestList(route);
+  const inbox = inboxTestList([...inboxBody.asks]);
+  const shared = liveSocketFor(queryClient);
+  const feed = eventFeed();
+  const delivery = new QueryObserver(queryClient, {
+    queryKey: key,
+    queryFn: ({ queryKey: k }) => shared.subscribe(k, view),
+    meta: { live: true },
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: 0,
+    retry: false,
+  });
+  const stops = [
+    holdList(credentials.list),
+    holdList(inbox.list),
+    delivery.subscribe(() => {}),
+    shared.subscribeEvents(feed.handlers),
+  ];
+  /** The read each list view is projected into, as its query holds it now. */
+  const reads = () => ({
+    credentials: queryClient.getQueryState<CredentialRead>(credentials.list.readQuery.queryKey),
+    inbox: queryClient.getQueryState<InboxRow[]>(inbox.list.readQuery.queryKey),
+  });
+  /** The process refuses each list view `socket` carries now. */
+  const refuse = (socket: FakeLiveSocket) =>
+    deliver(
+      socket,
+      errorFrame(
+        socket.subscribed("credential_requests").sub,
+        "INVALID_FRAME",
+        "view kind credential_requests is unknown"
+      ),
+      errorFrame(socket.subscribed("inbox").sub, "INVALID_FRAME", "view kind inbox is unknown")
+    );
+  return {
+    route,
+    feed,
+    delivery,
+    shared,
+    stops,
+    reads,
+    refuse,
+    routeReads: () => [credentials.routeReads(), inbox.routeReads()],
+    /** How many subscribes of a list view `socket` carried. */
+    listSubscribes(socket: FakeLiveSocket): number {
+      const kinds = socket.subscribes().map((frame) => frame.view.kind);
+      return kinds.filter((kind) => kind === "credential_requests" || kind === "inbox").length;
+    },
+    async refused(): Promise<FakeLiveSocket> {
+      const socket = await openedLists();
+      await deliver(socket, snapshot(socket.subscribed("timeline").sub));
+      startFeed(socket, "10");
+      await refuse(socket);
+      return socket;
+    },
+  };
+}
+
+// An older build serves no list view, so it refuses each one the page sent. The socket stays open,
+// and the views Dispatch takes on it stay current: the delivery view and the event feed. Each
+// refused view reads its route once, and its rows are the read's failure, not current.
+test("INVALID_FRAME of two list views keeps the socket, whose event feed and delivery view stay current, and reads each view's route once", async () => {
+  jest.useFakeTimers();
+  const page = olderBuildPage();
+  try {
+    const socket = await page.refused();
+    expect(socket.closedWith, "the close code of the refusing socket").toBeUndefined();
+    expect(sockets.sockets).toHaveLength(1);
+    expect(page.shared.state().state).toBe("open");
+    expect(page.routeReads(), "route reads of the two views").toEqual([1, 1]);
+    const { credentials, inbox } = page.reads();
+    expect(credentials?.data, "the credential requests' rows").toEqual(page.route);
+    expect(credentials?.status).toBe("error");
+    expect(credentials?.error).toMatchObject({ status: 400, code: "INVALID_FRAME" });
+    expect(inbox?.data, "the Inbox's rows").toEqual(inboxBody.asks);
+    expect(inbox?.status).toBe("error");
+    expect(inbox?.error).toMatchObject({ status: 400, code: "INVALID_FRAME" });
+
+    // The event feed and the delivery view take their frames on the same socket.
+    const event = { id: 11, type: "issue.updated" } as unknown as LiveEventFrame["event"];
+    await deliver(
+      socket,
+      { type: "event", sub: socket.subscribed("events").sub, id: "11", event },
+      merged(socket.subscribed("timeline").sub)
+    );
+    expect(page.feed.events).toEqual([{ id: "11", event }]);
+    expect(queryClient.getQueryData<DeliveryTimelineWithMeasures>(key)?.prs).toEqual([pr]);
+    expect(page.delivery.getCurrentResult().status).toBe("success");
+    expect(page.shared.state().changedAt).toBe("2026-10-01T00:01:00Z");
+    expect(page.listSubscribes(socket), "list views sent on the refusing socket").toBe(2);
+    expect(page.routeReads()).toEqual([1, 1]);
+  } finally {
+    letListsGo(...page.stops);
+  }
+});
+
+// A refused list view rides that socket no more: no timer sends it, and neither does the tab's
+// resume when it shows after letting its views go. The next socket sends it; a refusal there is
+// the same run and reads nothing, and the snapshot of a socket that serves it restores it.
+test("a list view refused with INVALID_FRAME is not sent again on its socket, even when a hidden tab shows, and the next socket sends it", async () => {
+  jest.useFakeTimers();
+  const page = olderBuildPage();
+  try {
+    const socket = await page.refused();
+    const sent = socket.subscribes().length;
+
+    // The tab is hidden long enough to let its list views go, and shows again.
+    setHidden(true);
+    jest.advanceTimersByTime(15_000);
+    expect(socket.unsubscribes(), "list views the hidden tab let go").toHaveLength(2);
+    setHidden(false);
+    // A minute passes, the server's heartbeat keeping the socket open.
+    for (let at = 15_000; at <= 60_000; at += 15_000) {
+      jest.advanceTimersByTime(15_000);
+      socket.receive({ type: "heartbeat" });
+      await settle();
+    }
+    expect(socket.subscribes().slice(sent), "subscribes after the refusals").toEqual([]);
+    expect(sockets.sockets).toHaveLength(1);
+    expect(socket.closedWith).toBeUndefined();
+    expect(page.routeReads()).toEqual([1, 1]);
+
+    // The next socket sends both views, and reaches another process of the older build: the same
+    // run of refusals, which reads no route and closes nothing.
+    restart(socket);
+    const second = sockets.latest();
+    second.open();
+    expect(page.listSubscribes(second)).toBe(2);
+    await page.refuse(second);
+    expect(second.closedWith).toBeUndefined();
+    expect(page.routeReads(), "route reads in one run of refusals").toEqual([1, 1]);
+    expect(page.reads().credentials?.status).toBe("error");
+    expect(page.reads().inbox?.status).toBe("error");
+
+    // The socket after it reaches a process that serves the views: their snapshots restore them.
+    restart(second);
+    const served = sockets.latest();
+    served.open();
+    expect(
+      page.listSubscribes(second),
+      "list views sent on the refusing socket, none sent again"
+    ).toBe(2);
+    await deliver(
+      served,
+      { ...credentialSnapshotFrame, sub: served.subscribed("credential_requests").sub },
+      { ...inboxSnapshotFrame, sub: served.subscribed("inbox").sub }
+    );
+    const { credentials, inbox } = page.reads();
+    expect(credentials?.status).toBe("success");
+    expect(credentials?.data).toEqual({ pending: credentialBody.pending });
+    expect(inbox?.status).toBe("success");
+    expect(inbox?.data).toEqual(inboxBody.asks);
+    expect(page.routeReads()).toEqual([1, 1]);
+  } finally {
+    letListsGo(...page.stops);
+    Reflect.deleteProperty(document, "visibilityState");
+  }
+});
+
+test("a list view Dispatch takes after its refusals ends their run", async () => {
+  jest.useFakeTimers();
+  const random = spyOn(Math, "random").mockReturnValue(0.625);
+  const { list, routeReads } = credentialTestList();
+  const stop = holdList(list);
+  try {
+    const socket = await openedLists();
+    const { sub } = socket.subscribed("credential_requests");
+    await deliver(
+      socket,
+      { ...credentialSnapshotFrame, sub },
+      errorFrame(sub, "INVALID_FRAME", "view kind credential_requests is unknown")
+    );
+    expect(routeReads()).toBe(1);
+
+    // The socket is lost, and the next one reaches a process that serves the view: its resume's
+    // answer lands, over the route's.
+    socket.drop(1006);
+    jest.advanceTimersByTime(1_250);
+    const served = sockets.latest();
+    served.open();
+    await deliver(served, { ...credentialDeltaFrame, sub });
+    expect(queryClient.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+      pending: credentialAfter.pending,
+    });
+    expect(routeReads()).toBe(1);
+
+    // A refusal after that is the first of another run.
+    served.drop(1006);
+    jest.advanceTimersByTime(1_250);
+    const refusing = sockets.latest();
+    refusing.open();
+    await deliver(
+      refusing,
+      errorFrame(sub, "INVALID_FRAME", "view kind credential_requests is unknown")
+    );
+    expect(routeReads(), "route reads in two runs of refusals").toBe(2);
+  } finally {
+    random.mockRestore();
+    letListsGo(stop);
+  }
+});
+
+test("OAUTH_SCOPE_REQUIRED fails a list view with a 403 and never subscribes it again", async () => {
+  jest.useFakeTimers();
+  const { list } = credentialTestList();
+  const stop = holdList(list);
+  // The event feed keeps the socket open once the refused view is let go.
+  const stopFeed = liveSocketFor(queryClient).subscribeEvents(eventFeed().handlers);
+  try {
+    const socket = await openedLists();
+    const { sub } = socket.subscribed("credential_requests");
+    await deliver(
+      socket,
+      errorFrame(sub, "OAUTH_SCOPE_REQUIRED", "this view needs a credential with the person scope")
+    );
+    const failure = queryClient.getQueryState(list.bodyQuery.queryKey)?.error;
+    expect(failure).toBeInstanceOf(ApiError);
+    expect(failure).toMatchObject({ status: 403, code: "OAUTH_SCOPE_REQUIRED" });
+    expect(isRetryableQueryError(failure)).toBe(false);
+    expect(queryClient.getQueryState(list.readQuery.queryKey)?.error).toMatchObject({
+      status: 403,
+      code: "OAUTH_SCOPE_REQUIRED",
+    });
+    expect(socket.closedWith).toBeUndefined();
+
+    // The next socket subscribes the event feed alone.
+    restart(socket);
+    const again = sockets.latest();
+    again.open();
+    const kinds = () => again.subscribes().map((frame) => frame.view.kind);
+    expect(kinds()).toEqual(["events"]);
+    // A page that asks for the view again is refused at once, and nothing is sent.
+    await expect(queryClient.fetchQuery(listViewQuery(list))).rejects.toMatchObject({
+      status: 403,
+      code: "OAUTH_SCOPE_REQUIRED",
+    });
+    await settle();
+    expect(kinds()).toEqual(["events"]);
+  } finally {
+    letListsGo(stop, stopFeed);
+  }
+});
+
+test("a list frame leaves the change time as it was", async () => {
+  const shared = liveSocketFor(queryClient);
+  const delivery = new QueryObserver(queryClient, {
+    queryKey: key,
+    queryFn: ({ queryKey: k }) => shared.subscribe(k, view),
+    meta: { live: true },
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: 0,
+    retry: false,
+  });
+  const stopDelivery = delivery.subscribe(() => {});
+  const { list } = credentialTestList();
+  const stop = holdList(list);
+  try {
+    const socket = await openedLists();
+    const { sub } = socket.subscribed("credential_requests");
+    // A list view's seq counts its own frames, and its `changed_at` is null: it reads no change
+    // log.
+    await deliver(
+      socket,
+      snapshot(socket.subscribed("timeline").sub, "1", "2026-10-01T00:00:00Z"),
+      listSnapshotFrame(sub, credentialBody),
+      { ...credentialDeltaFrame, sub }
+    );
+    expect(shared.state().changedAt).toBe("2026-10-01T00:00:00Z");
+    expect(shared.state().verdict).toBeNull();
+  } finally {
+    letListsGo(stop, stopDelivery);
+  }
+});
+
+// Dispatch that cannot answer a list view it serves - the reader's viewer not read - refuses it
+// with another code and holds nothing of it. The page reads the route once and repeats no request
+// on a timer: the next socket subscribes the view again, and that snapshot restores it.
+test("a list subscribe refused with INTERNAL_ERROR reads its route once and waits, not current, for the next socket", async () => {
+  jest.useFakeTimers();
+  const route = { pending: credentialAfter.pending };
+  const { list, routeReads } = credentialTestList(route);
+  const stop = holdList(list);
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client: queryClient }, children);
+  const answered = renderHook(() => useLiveAnswered(list.readQuery.queryKey), { wrapper });
+  const read = () => queryClient.getQueryState<CredentialRead>(list.readQuery.queryKey);
+  try {
+    const socket = await openedLists();
+    const { sub } = socket.subscribed("credential_requests");
+    const sent = socket.subscribes().length;
+    await act(async () => {
+      await deliver(
+        socket,
+        errorFrame(sub, "INTERNAL_ERROR", "the viewer of the socket's credential could not be read")
+      );
+    });
+    // A minute passes, the server's heartbeat keeping the socket open: nothing sends the view or
+    // reads its route again.
+    for (let at = 15_000; at <= 60_000; at += 15_000) {
+      jest.advanceTimersByTime(15_000);
+      socket.receive({ type: "heartbeat" });
+      await act(async () => settle());
+      expect(socket.subscribes(), `subscribes ${at / 1_000} s after the refusal`).toHaveLength(
+        sent
+      );
+    }
+    expect(routeReads(), "route reads in the minute after the refusal").toBe(1);
+    // The route read answers the view's hold, in a read that fails, keeping its rows: not current.
+    expect(read()?.data, "the read's rows").toEqual(route);
+    expect(read()?.status, "the read's state").toBe("error");
+    expect(read()?.error).toMatchObject({ status: 500, code: "INTERNAL_ERROR" });
+    expect(answered.result.current, "the hold has its answer").toBe(true);
+    expect(sockets.sockets).toHaveLength(1);
+    expect(socket.closedWith).toBeUndefined();
+
+    // The next socket subscribes the view again, and its snapshot restores it.
+    restart(socket);
+    const again = sockets.latest();
+    again.open();
+    expect(again.subscribed("credential_requests")).toEqual({
+      type: "subscribe",
+      sub,
+      view: { kind: "credential_requests" },
+    });
+    await act(async () => {
+      await deliver(again, { ...credentialSnapshotFrame, sub });
+    });
+    expect(read()?.data).toEqual({ pending: credentialBody.pending });
+    expect(read()?.status).toBe("success");
+    expect(answered.result.current, "the hold has its answer").toBe(true);
+    expect(routeReads()).toBe(1);
+  } finally {
+    answered.unmount();
+    letListsGo(stop);
+  }
+});
+
+// A refusal on the next socket, before any frame of the view, is the same run of refusals, whatever
+// its code: it reads no route. A frame ends the run, and a refusal after it reads the route again.
+test("a list view refused with INTERNAL_ERROR again on the next socket reads no route until a frame ends the run", async () => {
+  jest.useFakeTimers();
+  const route = { pending: credentialAfter.pending };
+  const { list, routeReads } = credentialTestList(route);
+  const stop = holdList(list);
+  /** Dispatch refuses the view `socket` carries: it could not read the reader's viewer. */
+  const refuse = (socket: FakeLiveSocket) =>
+    deliver(
+      socket,
+      errorFrame(
+        socket.subscribed("credential_requests").sub,
+        "INTERNAL_ERROR",
+        "the viewer of the socket's credential could not be read"
+      )
+    );
+  const read = () => queryClient.getQueryState<CredentialRead>(list.readQuery.queryKey);
+  try {
+    const socket = await openedLists();
+    await refuse(socket);
+    expect(routeReads()).toBe(1);
+
+    restart(socket);
+    const second = sockets.latest();
+    second.open();
+    await refuse(second);
+    expect(routeReads(), "route reads in one run of refusals").toBe(1);
+    expect(read(), "the read after the second refusal").toMatchObject({
+      data: route,
+      error: { status: 500, code: "INTERNAL_ERROR" },
+      status: "error",
+    });
+
+    // The socket after it serves the view: its snapshot ends the run.
+    restart(second);
+    const served = sockets.latest();
+    served.open();
+    await deliver(served, {
+      ...credentialSnapshotFrame,
+      sub: served.subscribed("credential_requests").sub,
+    });
+    expect(read()).toMatchObject({ data: { pending: credentialBody.pending }, status: "success" });
+
+    restart(served);
+    const refusing = sockets.latest();
+    refusing.open();
+    await refuse(refusing);
+    expect(routeReads(), "route reads in two runs of refusals").toBe(2);
+  } finally {
+    letListsGo(stop);
+  }
+});
+
+// Dispatch that cannot judge a reader's access again after it changed drops that reader's view.
+test("an ended list view is subscribed again at once with its resume", async () => {
+  const { list, routeReads } = credentialTestList();
+  const stop = holdList(list);
+  try {
+    const socket = await openedLists();
+    const { sub } = socket.subscribed("credential_requests");
+    await deliver(socket, { ...credentialSnapshotFrame, sub });
+    const before = socket.subscribes().length;
+
+    await deliver(socket, { type: "ended", sub, reason: "dropped" });
+    expect(socket.subscribes().slice(before)).toEqual([
+      {
+        type: "subscribe",
+        sub,
+        view: { kind: "credential_requests" },
+        resume: { seq: "1", revs: credentialSnapshotFrame.revs },
+      },
+    ]);
+    expect(socket.closedWith).toBeUndefined();
+    await deliver(socket, { ...credentialDeltaFrame, sub });
+    expect(queryClient.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
+      pending: credentialAfter.pending,
+    });
+    expect(routeReads()).toBe(0);
+  } finally {
+    letListsGo(stop);
+  }
+});
+
+// The harness's Dispatch (`serveListViews`) answers a resume as Dispatch's list hub does, for
+// every kind: one delta of the rows whose revision differs from those the page holds.
+test("a served list view answers a resume with only the rows that differ", async () => {
+  jest.useFakeTimers();
+  const views = serveListViews();
+  const asks = [...inboxBody.asks];
+  const requests = [...(credentialBody.pending ?? [])];
+  views.inbox.serve(asks);
+  views.credentials.serve(requests);
+  const credentials = credentialTestList();
+  const inbox = inboxTestList();
+  const stops = [holdList(credentials.list), holdList(inbox.list)];
+  try {
+    const socket = await openedLists();
+    await settle();
+    const changedAsk = { ...asks[1], question: "Which region takes the replica second?" };
+    const changedRequest = { ...requests[1], reason: "push the release branch" };
+    views.inbox.serve(asks.map((ask) => (ask.id === changedAsk.id ? changedAsk : ask)));
+    views.credentials.serve(
+      requests.map((request) =>
+        request.record_id === changedRequest.record_id ? changedRequest : request
+      )
+    );
+
+    restart(socket);
+    const again = sockets.latest();
+    const received = spyOn(again, "receive");
+    again.open();
+    const answer = (kind: "inbox" | "credential_requests") =>
+      received.mock.calls
+        .map(([frame]) => frame)
+        .find((frame) => frame.type === "delta" && frame.sub === again.subscribed(kind).sub);
+    expect(answer("inbox")).toMatchObject({
+      items: { asks: { upsert: [changedAsk], remove: [] } },
+    });
+    expect(answer("credential_requests")).toMatchObject({
+      items: { pending: { upsert: [changedRequest], remove: [] } },
+    });
+  } finally {
+    letListsGo(...stops);
   }
 });

@@ -394,6 +394,7 @@ var postCalls = map[string]postCall{
 	"POST /api/v1/credential-grants/{id}/revoke":                           noObject,
 	"POST /api/v1/machine-logins/{id}/revoke":                              noObject,
 	"POST /api/v1/signins/{id}/revoke":                                     noObject,
+	"POST /api/v1/live/_test/access":                                       noObject, // The empty body names no op; an op writes access rows, no kind the census reads.
 	"POST /api/v1/live/_test/disconnect":                                   noObject,
 	"POST /api/v1/live/_test/rotate":                                       noObject,
 	"POST /api/v1/artifacts/_test/quiesce":                                 noObject,

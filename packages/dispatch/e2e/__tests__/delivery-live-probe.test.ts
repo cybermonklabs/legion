@@ -3,29 +3,48 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { AgentsLiveBody } from "@legion/contracts";
 import {
+  type FakeDispatchCall,
   type FakeDispatchServer,
   startFakeDispatch,
 } from "@legion/envoy-client/test/fake-dispatch";
 import type { ServerWebSocket } from "bun";
 
 import after from "../../../contracts/fixtures/live/after.json";
+import agentsAfter from "../../../contracts/fixtures/live/agents_after.json";
+import agentsDelta from "../../../contracts/fixtures/live/agents_delta.json";
+import agentsSnapshot from "../../../contracts/fixtures/live/agents_snapshot.json";
+import credentialAfter from "../../../contracts/fixtures/live/credential_requests_after.json";
+import credentialDelta from "../../../contracts/fixtures/live/credential_requests_delta.json";
+import credentialSnapshot from "../../../contracts/fixtures/live/credential_requests_snapshot.json";
 import delta from "../../../contracts/fixtures/live/delta.json";
 import error from "../../../contracts/fixtures/live/error.json";
 import heartbeat from "../../../contracts/fixtures/live/heartbeat.json";
+import inboxAfter from "../../../contracts/fixtures/live/inbox_after.json";
+import inboxDelta from "../../../contracts/fixtures/live/inbox_delta.json";
+import inboxSnapshot from "../../../contracts/fixtures/live/inbox_snapshot.json";
 import legionDelta from "../../../contracts/fixtures/live/legion_delta.json";
 import legionSnapshot from "../../../contracts/fixtures/live/legion_snapshot.json";
 import snapshot from "../../../contracts/fixtures/live/snapshot.json";
 import { REQUEST_DEADLINE_MS } from "../../web/src/api/client";
 import { RECONNECT_SPREAD_MS, reconnectDelayMs } from "../../web/src/api/live-socket";
 import type {
+  AgentStateRow,
+  CredentialPendingRow,
   DeliveryLiveDelta,
   DeliveryLiveSnapshot,
   DeliveryLiveView,
   DeliveryTimelineWithMeasures,
   LiveClientFrame,
 } from "../../web/src/api/types";
+import { ORDERS } from "../../web/src/features/delivery/lib/applyDelta";
 import {
+  AGENTS_ROUTE_STOOD_MS,
+  AgentsComparison,
+  type AgentsRow,
+  agentsInView,
+  agentsRowsOf,
   MAX_TIMER_DELAY_MS,
   type ProbeCloseLine,
   type ProbeCompareLine,
@@ -50,7 +69,8 @@ import {
 // The probe runs as an agent runs it, a process of its own, against a stand-in for Dispatch that
 // replays the frames Dispatch's own diff writes (packages/contracts/fixtures/live): a
 // timeline snapshot, the delta of a deploy, a merge and two pull requests leaving the window, a
-// heartbeat, an error, and the snapshot a page subscribing after the delta gets.
+// heartbeat, an error, and the snapshot a page subscribing after the delta gets; and each list
+// view's snapshot, its delta, and the snapshot a page subscribing after that delta gets.
 
 const held = snapshot as unknown as DeliveryLiveSnapshot;
 const change = delta as unknown as DeliveryLiveDelta;
@@ -72,6 +92,8 @@ interface Script {
   readonly onSubscribe: (socket: ServerWebSocket<undefined>, sub: string, count: number) => void;
   /** Each GET route's body, by path. */
   readonly routes?: Readonly<Record<string, unknown>>;
+  /** Answers every GET in place of `routes`, for a route whose answer reads the request. */
+  readonly handler?: (call: FakeDispatchCall) => Response;
 }
 
 interface Run {
@@ -108,9 +130,11 @@ function scratch(): string {
 const forSub = (fixture: object, sub: string) => JSON.stringify({ ...fixture, sub });
 
 /** A Dispatch the probe watches, on a loopback port of its own: the probe's bearer, the routes
- *  `--compare` reads, and `onSubscribe` answering the `count`th subscribe (from 1). */
+ *  `--compare` reads (or the handler that answers them), and `onSubscribe` answering the `count`th
+ *  subscribe (from 1). */
 function probeDispatch(script: Script): FakeDispatchServer<LiveClientFrame> {
   const dispatch = startFakeDispatch<LiveClientFrame>({
+    handler: script.handler,
     live: (socket, frame, nth) => {
       if (frame.type === "subscribe") script.onSubscribe(socket, frame.sub, nth);
     },
@@ -205,10 +229,10 @@ async function exitAfter(run: Run, signal: NodeJS.Signals): Promise<number> {
   return run.exited();
 }
 
-/** The probe as the eleven rows that wait for its exit alone start it, eight written out and three
- *  from the loop over the flags that set a timer: a bounded child, read whole once it has ended.
- *  They read the exit status and the stderr, which is what the run itself answers with, so this
- *  adds nothing to it. No row drives this one, so its bound stops nothing a row is still using. */
+/** The probe as the rows that wait for its exit alone start it: a bounded child, read whole once
+ *  it has ended. They read the exit status and the stderr, which is what the run itself answers
+ *  with, so this adds nothing to it. No row drives this one, so its bound stops nothing a row is
+ *  still using. */
 function runProbeToEnd(args: readonly string[]) {
   return runBounded({
     argv: [process.execPath, probe, ...args],
@@ -274,9 +298,12 @@ const comparisons = (lines: readonly ProbeLine[]) =>
 const closes = (lines: readonly ProbeLine[]) =>
   lines.filter((line): line is ProbeCloseLine => line.type === "close");
 const nothing = {
+  agents: null,
+  asks: null,
   changed_at: null,
   counts: null,
   maps: null,
+  pending: null,
   prs: null,
   runs: null,
   seq: null,
@@ -351,8 +378,9 @@ test(
           facet_counts: names(change.counts.facet_counts ?? {}),
         },
         maps: names(change.maps),
-        prs: { remove: prsChange.remove, upsert: ids(prsChange.upsert) },
-        runs: { remove: runsChange.remove, upsert: ids(runsChange.upsert) },
+        prs: { remove: prsChange.remove, upsert: prsChange.upsert.map((pr) => pr.id) },
+        // Each list's rows by their key, as a remove names them: a run by its id in decimal.
+        runs: { remove: runsChange.remove, upsert: runsChange.upsert.map((run) => String(run.id)) },
         seq: change.seq,
         set: Object.keys(change.set),
         type: "delta",
@@ -401,19 +429,23 @@ test(
       }))
     ).toEqual([
       {
+        agents: null,
         equal: true,
         measures: allEqual,
         prs: same,
         route: "/api/v1/delivery/timeline",
+        rows: null,
         runs: same,
         status: 200,
         type: "compare",
       },
       {
+        agents: null,
         equal: true,
         measures: allEqual,
         prs: null,
         route: "/api/v1/delivery/measures",
+        rows: null,
         runs: null,
         status: 200,
         type: "compare",
@@ -478,9 +510,12 @@ test(
 const legionView: DeliveryLiveView = { kind: "legion", project: "ACME" };
 const legionTarget = "/api/v1/projects/ACME/legion/board";
 
+/** `args` watching `other` in place of the timeline. */
+const viewArgs = (dispatch: { readonly url: string }, other: object) =>
+  args(dispatch).map((arg) => (arg === JSON.stringify(view) ? JSON.stringify(other) : arg));
+
 /** `args` with the Legion board in place of the timeline. */
-const legionArgs = (dispatch: { readonly url: string }) =>
-  args(dispatch).map((arg) => (arg === JSON.stringify(view) ? JSON.stringify(legionView) : arg));
+const legionArgs = (dispatch: { readonly url: string }) => viewArgs(dispatch, legionView);
 
 /** Replay the Go diff's own frames, including the removed issue's null entry. */
 function sendLegionFrames(socket: ServerWebSocket<undefined>, sub: string) {
@@ -570,6 +605,650 @@ test(
   },
   // The wait for the delta line, then the wait for the exit after SIGINT.
   rowLimit("short", "short")
+);
+
+// A list view is one reader's list in the delivery views' frames: each row by its key
+// (`record_id` for a credential request, `id` for an ask), and a `seq` that counts its
+// subscription's frames, so each delta's is one more than the frame's before it.
+const credentialView = { kind: "credential_requests" } as const;
+const credentialRead = "/api/v1/credential-requests?approver=me";
+const inboxView = { kind: "inbox" } as const;
+const inboxTarget = "/api/v1/inbox";
+const rowsEqual = { differ: [], equal: true, extra: [], missing: [] };
+
+test(
+  "the probe writes one line per frame of a credential_requests view",
+  async () => {
+    const sent: string[] = [];
+    const dispatch = probeDispatch({
+      onSubscribe(socket, sub) {
+        for (const text of [forSub(credentialSnapshot, sub), forSub(credentialDelta, sub)]) {
+          sent.push(text);
+          socket.send(text);
+        }
+      },
+      // The route answers the rows in the broker's order, and the view in its own (pending
+      // before expired, each newest first, then by record id): here the two are reversed.
+      routes: {
+        "/api/v1/credential-requests": { pending: [...credentialAfter.body.pending].reverse() },
+      },
+    });
+    const bodyFile = join(scratch(), "body.json");
+    const run = runProbe([
+      ...viewArgs(dispatch, credentialView),
+      "--compare",
+      "--body-file",
+      bodyFile,
+    ]);
+    await lineBy(run, "delta line", () => run.lines.some((line) => line.type === "delta"));
+    expect(await exitAfter(run, "SIGINT"), run.stderr.join("\n")).toBe(0);
+
+    expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view: credentialView }]);
+    const bytes = sent.map((text) => Buffer.byteLength(text));
+    const pendingChange = credentialDelta.items.pending;
+    expect(
+      run.lines.filter((line) => line.type !== "compare").map(({ at: _at, ...line }) => line)
+    ).toEqual([
+      { resume: null, type: "open" },
+      {
+        ...nothing,
+        bytes: bytes[0],
+        pending: credentialSnapshot.body.pending.length,
+        seq: credentialSnapshot.seq,
+        type: "snapshot",
+      },
+      {
+        ...nothing,
+        bytes: bytes[1],
+        counts: {},
+        maps: {},
+        // Each request by its record_id, the key its remove and its revision name it by.
+        pending: {
+          remove: pendingChange.remove,
+          upsert: pendingChange.upsert.map((request) => request.record_id),
+        },
+        seq: credentialDelta.seq,
+        set: ["total"],
+        type: "delta",
+      },
+    ]);
+
+    // What the probe holds is the snapshot a page subscribing afterwards gets.
+    const applied = (await Bun.file(bodyFile).json()) as ProbeHeld;
+    const expected = credentialAfter as unknown as DeliveryLiveSnapshot;
+    expect(applied.body).toEqual(expected.body);
+    expect(applied.revs).toEqual(expected.revs);
+    expect(applied.seq).toBe(credentialDelta.seq);
+
+    // --compare reads the reader's own requests, as the page reads them.
+    expect(dispatch.reads.map((url) => url.pathname + url.search)).toEqual([credentialRead]);
+    expect(comparisons(run.lines).map(({ at: _at, ...line }) => line)).toEqual([
+      {
+        agents: null,
+        equal: true,
+        measures: null,
+        prs: null,
+        route: credentialRead,
+        rows: rowsEqual,
+        runs: null,
+        status: 200,
+        type: "compare",
+      },
+    ]);
+  },
+  // The wait for the delta line, then the wait for the exit after SIGINT.
+  rowLimit("short", "short")
+);
+
+/** `value` with every display tree left out, as Dispatch answers a request without
+ *  `Dispatch-Trees: 1`: each tree field's name ends in `_tree`, and the field is left out unless
+ *  the request asks for it. */
+function withoutTrees(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(withoutTrees);
+  if (typeof value !== "object" || value === null) return value;
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !key.endsWith("_tree"))
+      .map(([key, item]) => [key, withoutTrees(item)])
+  );
+}
+
+/** A Dispatch that answers the Inbox route with `rows`, their display trees only to a request
+ *  that asks for them, as the browser does, and replays the inbox view's frames. */
+function inboxDispatch(rows: readonly object[]): FakeDispatchServer<LiveClientFrame> {
+  return probeDispatch({
+    handler: (call) =>
+      call.url.pathname === inboxTarget
+        ? Response.json(call.headers.get("Dispatch-Trees") === "1" ? rows : withoutTrees(rows))
+        : Response.json({ code: "NOT_FOUND", error: call.url.pathname }, { status: 404 }),
+    onSubscribe(socket, sub) {
+      socket.send(forSub(inboxSnapshot, sub));
+      socket.send(forSub(inboxDelta, sub));
+    },
+  });
+}
+
+test(
+  "an inbox view's --compare passes when the body equals the route and fails when one row differs",
+  async () => {
+    const rows = inboxAfter.body.asks;
+    const same = inboxDispatch(rows);
+    const passing = runProbe([...viewArgs(same, inboxView), "--compare"]);
+    await lineBy(passing, "delta line", () => passing.lines.some((line) => line.type === "delta"));
+    expect(await exitAfter(passing, "SIGINT"), passing.stderr.join("\n")).toBe(0);
+    expect(same.reads.map((url) => url.pathname + url.search)).toEqual([inboxTarget]);
+    expect(
+      comparisons(passing.lines).map(({ equal, route, rows }) => ({ equal, route, rows }))
+    ).toEqual([{ equal: true, route: inboxTarget, rows: rowsEqual }]);
+
+    const [first, ...rest] = rows;
+    if (first === undefined) throw new Error("inbox_after.json holds an ask");
+    const differing = inboxDispatch([{ ...first, question: "Ship the fix on Monday?" }, ...rest]);
+    const failing = runProbe([...viewArgs(differing, inboxView), "--compare"]);
+    await lineBy(failing, "delta line", () => failing.lines.some((line) => line.type === "delta"));
+    expect(await exitAfter(failing, "SIGINT")).toBe(1);
+    expect(
+      comparisons(failing.lines).map(({ equal, route, rows }) => ({ equal, route, rows }))
+    ).toEqual([
+      {
+        equal: false,
+        route: inboxTarget,
+        rows: { differ: [`asks[${first.id}].question`], equal: false, extra: [], missing: [] },
+      },
+    ]);
+  },
+  // For each of the two probes, the wait for the delta line, then the wait for its exit.
+  rowLimit("short", "short", "short", "short")
+);
+
+/** A Dispatch that answers the GET of `path` with `answer`, and each subscribe with one snapshot of
+ *  `body` whose list `list` holds `rows`, each row with a revision under its `key`. */
+function snapshotDispatch(
+  path: string,
+  answer: unknown,
+  list: "agents" | "asks" | "pending",
+  key: string,
+  rows: readonly object[],
+  body: Readonly<Record<string, unknown>>
+): FakeDispatchServer<LiveClientFrame> {
+  return probeDispatch({
+    handler: (call) =>
+      call.url.pathname === path
+        ? Response.json(answer)
+        : Response.json({ code: "NOT_FOUND", error: call.url.pathname }, { status: 404 }),
+    onSubscribe(socket, sub) {
+      const revs = Object.fromEntries(
+        rows.map((row) => [
+          String((row as Readonly<Record<string, unknown>>)[key]),
+          "0123456789abcdef",
+        ])
+      );
+      socket.send(
+        forSub(
+          {
+            body: { ...body, [list]: rows },
+            changed_at: null,
+            revs: { counts: {}, fields: {}, items: { [list]: revs }, maps: {} },
+            seq: "1",
+            type: "snapshot",
+          },
+          sub
+        )
+      );
+    },
+  });
+}
+
+// A list view holds the route's first rows up to its kind's bound, 500 asks or 200 credential
+// requests, and `total` counts the rest, so --compare reads that many of the route's rows whatever
+// the body holds: a body cut at the bound equals a longer route, and a body that holds no row is
+// not equal to a route of five.
+test(
+  "a list view's --compare reads the route's rows up to the kind's bound: a body cut at it passes, and an empty body against five rows fails",
+  async () => {
+    const compared = async (dispatch: FakeDispatchServer<LiveClientFrame>, watched: object) => {
+      const run = runProbe([...viewArgs(dispatch, watched), "--compare"]);
+      await lineBy(run, "snapshot line", () => run.lines.some((line) => line.type === "snapshot"));
+      const code = await exitAfter(run, "SIGINT");
+      return {
+        code,
+        lines: comparisons(run.lines).map(({ equal, route, rows }) => ({ equal, route, rows })),
+      };
+    };
+    const [ask] = inboxAfter.body.asks;
+    if (ask === undefined) throw new Error("inbox_after.json holds an ask");
+    const asks = Array.from({ length: 501 }, (_, n) => ({
+      ...ask,
+      id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+    }));
+    const [request] = credentialAfter.body.pending;
+    if (request === undefined) throw new Error("credential_requests_after.json holds a request");
+    const requests = Array.from(
+      { length: 201 },
+      (_, n) =>
+        ({
+          ...request,
+          record_id: `record-${String(n).padStart(3, "0")}`,
+        }) as unknown as CredentialPendingRow
+    ).sort(ORDERS.pending);
+
+    // The 501st ask is past the bound, and the route's count is the body's total.
+    expect(
+      await compared(
+        snapshotDispatch(inboxTarget, asks, "asks", "id", asks.slice(0, 500), { total: 501 }),
+        inboxView
+      )
+    ).toEqual({ code: 0, lines: [{ equal: true, route: inboxTarget, rows: rowsEqual }] });
+    // The 201st request is past the bound; the route answers in the broker's order, reversed here.
+    expect(
+      await compared(
+        snapshotDispatch(
+          "/api/v1/credential-requests",
+          { pending: [...requests].reverse() },
+          "pending",
+          "record_id",
+          requests.slice(0, 200),
+          { broker: "answered", total: 201 }
+        ),
+        credentialView
+      )
+    ).toEqual({ code: 0, lines: [{ equal: true, route: credentialRead, rows: rowsEqual }] });
+    // A body that holds no row, under its total of five, misses every row of the route.
+    const five = asks.slice(0, 5);
+    expect(
+      await compared(snapshotDispatch(inboxTarget, five, "asks", "id", [], { total: 5 }), inboxView)
+    ).toEqual({
+      code: 1,
+      lines: [
+        {
+          equal: false,
+          route: inboxTarget,
+          rows: { differ: [], equal: false, extra: [], missing: five.map((row) => row.id) },
+        },
+      ],
+    });
+  },
+  // For each of the three probes, the wait for the snapshot line, then the wait for its exit.
+  rowLimit("short", "short", "short", "short", "short", "short")
+);
+
+// A view of every session holds the first 5,000 sessions by session id, and `GET /api/v1/agents`
+// answers every session, newest heartbeat first. A complete body of those 5,000 equals a route of
+// 5,001 at the first read: the 5,001st is no item, and the route's first 5,000 in its own order,
+// which leave out the first session id, are not what the body is compared with. A complete body
+// that lacks the 5,000th session is not cut short at its own last row: that session stays an item
+// the route holds and the body lacks, with no verdict before its answer has stood 15 s, and the
+// 5,001st stays out.
+test(
+  "an agents view of every session is compared with the route's first 5,000 sessions by session id",
+  async () => {
+    const agentsView = { all: true, kind: "agents" } as const;
+    const sessions = Array.from({ length: 5_001 }, (_, n) => ({
+      capabilities: [],
+      dir: "/work",
+      host: "box",
+      last_seen: null,
+      machine_id: "box",
+      roles: [],
+      session_id: `session-${String(n).padStart(4, "0")}`,
+      state: "live",
+      title: `Session ${n}`,
+    }));
+    const body = {
+      complete: true,
+      last_activity: {},
+      last_seen: {},
+      listener: "answered",
+      open_asks: {},
+      tmux_place: {},
+      total: 5_001,
+    };
+    const route = [...sessions].reverse();
+    const watching = (dispatch: FakeDispatchServer<LiveClientFrame>) => [
+      ...args(dispatch, TOKEN, "0.01").map((arg) =>
+        arg === JSON.stringify(view) ? JSON.stringify(agentsView) : arg
+      ),
+      "--compare",
+    ];
+
+    // Every item has its verdict at the first read, so the probe ends on its own.
+    const whole = snapshotDispatch(
+      "/api/v1/agents",
+      route,
+      "agents",
+      "session_id",
+      sessions.slice(0, 5_000),
+      body
+    );
+    const ended = await runProbeToEnd(watching(whole));
+    expect(ended.code, ended.stderr).toBe(0);
+    const [line, ...more] = comparisons(linesOf(ended.stdout));
+    expect(more).toEqual([]);
+    expect(line?.agents?.failed).toEqual([]);
+    expect(line?.agents?.unknown).toEqual([]);
+    expect(line?.agents?.passed).toBeGreaterThan(0);
+
+    // The 5,000th session, inside the bound, waits on its 15 s; a Ctrl-C ends the comparison.
+    const short = snapshotDispatch(
+      "/api/v1/agents",
+      route,
+      "agents",
+      "session_id",
+      sessions.slice(0, 4_999),
+      body
+    );
+    const run = runProbe(watching(short));
+    await lineBy(run, "end line", () => run.lines.some((each) => each.type === "end"));
+    await lineBy(run, "first read of the route", () => short.reads.length > 0);
+    expect(await exitAfter(run, "SIGINT"), run.stderr.join("\n")).toBe(0);
+    const [shortLine, ...shortMore] = comparisons(run.lines);
+    expect(shortMore).toEqual([]);
+    expect(shortLine?.agents?.failed).toEqual([]);
+    expect(shortLine?.agents?.unknown).toEqual(["session-4999"]);
+  },
+  // The bounded probe that ends on its own, then for the second the wait for the end line, for
+  // the first read of the route, and for the exit after SIGINT.
+  rowLimit("short", "short", "short", "short")
+);
+
+// A comparison that judged no item, passed or failed, compared nothing. A view of every session
+// whose body and route hold no session has no item, so every item has its verdict at the first
+// read and the comparison ends there; the probe names it UNKNOWN on stderr and fails.
+test(
+  "an agents view's --compare that judges no item prints UNKNOWN and exits 1",
+  async () => {
+    const agentsView = { all: true, kind: "agents" } as const;
+    const empty = snapshotDispatch("/api/v1/agents", [], "agents", "session_id", [], {
+      complete: true,
+      last_activity: {},
+      last_seen: {},
+      listener: "answered",
+      open_asks: {},
+      tmux_place: {},
+      total: 0,
+    });
+    const ended = await runProbeToEnd([
+      ...args(empty, TOKEN, "0.01").map((arg) =>
+        arg === JSON.stringify(view) ? JSON.stringify(agentsView) : arg
+      ),
+      "--compare",
+    ]);
+    expect(ended.code, ended.stderr).toBe(1);
+    expect(empty.reads.map((url) => url.pathname)).toEqual(["/api/v1/agents"]);
+    const [line, ...more] = comparisons(linesOf(ended.stdout));
+    expect(more).toEqual([]);
+    expect(line?.agents).toEqual({ failed: [], passed: 0, reads: 1, unknown: [] });
+    expect(line?.equal).toBe(false);
+    expect(ended.stderr).toContain("UNKNOWN: the agents comparison judged no item");
+  },
+  // The bounded probe that ends on its own.
+  rowLimit("short")
+);
+
+// An agents view is compared while it goes on: each item, a session id's presence or a field of a
+// session both hold, passes once body and route agree on it, fails once the route's answer for it
+// stood 15 s while the body differs, and is UNKNOWN where the route never stood 15 s or an
+// incomplete body lacks an id the route holds. The comparison runs on the caller's clock, so this
+// row moves it as a fake: one read every 2 s, as the probe reads the route.
+test("an agents view's --compare passes once body and route agree, fails an item the route held 15 s, and prints UNKNOWN for an id an incomplete body lacks", () => {
+  const row = (id: string, overrides: Readonly<Record<string, unknown>> = {}): AgentsRow => ({
+    last_seen: null,
+    roles: [],
+    session_id: id,
+    state: "live",
+    title: `The ${id} session`,
+    ...overrides,
+  });
+  const byID = (rows: readonly AgentsRow[]) =>
+    new Map(rows.map((each) => [String(each.session_id), each]));
+  const judge = (
+    complete: boolean,
+    at: number,
+    body: readonly AgentsRow[],
+    route: readonly AgentsRow[]
+  ) => {
+    const comparison = new AgentsComparison(["title", "roles", "state", "last_seen"]);
+    for (let moment = 0; moment <= at; moment += 2_000) {
+      // a agrees from the first read; b, a join, reaches the body 4 s after the route; c stays
+      // live in the body while the route reads it unresponsive; f's title moves on the route at
+      // every read, so its answer never stands.
+      comparison.observe(
+        moment,
+        { complete, rows: byID(moment >= 4_000 ? [...body, row("b")] : body) },
+        byID([...route, row("f", { title: `f at ${moment}` })])
+      );
+    }
+    return comparison;
+  };
+  const body = [row("a"), row("c"), row("f")];
+  const route = [row("a"), row("b"), row("c", { last_seen: 1, state: "unresponsive" }), row("d")];
+  const fields = (id: string) =>
+    ["title", "roles", "state", "last_seen"].map((field) => `${id}.${field}`);
+
+  // Before the route has stood 15 s, c differs and has no verdict yet.
+  const early = judge(false, AGENTS_ROUTE_STOOD_MS - 2_000, body, route);
+  expect(early.decided()).toBe(false);
+  expect(early.result(7).failed).toEqual([]);
+
+  // Once it has, c's two fields fail; b passed once the body caught up; d, which the body lacks
+  // while it is not complete, and f's title, whose route never stood 15 s, are UNKNOWN.
+  const incomplete = judge(false, AGENTS_ROUTE_STOOD_MS + 2_000, body, route).result(9);
+  expect(incomplete.failed).toEqual(["c.last_seen", "c.state"]);
+  expect(incomplete.unknown).toEqual(["d", "f.title"]);
+  const passed = [
+    "a",
+    ...fields("a"),
+    "b",
+    ...fields("b"),
+    "c",
+    "c.roles",
+    "c.title",
+    "f",
+    "f.last_seen",
+    "f.roles",
+    "f.state",
+  ];
+  expect(incomplete.passed).toBe(passed.length);
+
+  // Where the body is complete, the id it lacks fails as any other item does.
+  const complete = judge(true, AGENTS_ROUTE_STOOD_MS + 2_000, body, route).result(9);
+  expect(complete.failed).toEqual(["c.last_seen", "c.state", "d"]);
+  expect(complete.unknown).toEqual(["f.title"]);
+});
+
+// A view of every session holds, of the sessions its reader may see, the first 5,000 by session
+// id; `GET /api/v1/agents` answers every session, newest heartbeat first, and withholds none. The
+// comparison runs on the caller's clock, as the row above moves it: one read every 2 s, until the
+// route's answers have stood past 15 s.
+test("an agents view of every session at its 5,000-row bound compares the rows it can hold: a withheld session inside the bound stays UNKNOWN, a session past it is no item, and a complete body short of its bound fails", () => {
+  const id = (n: number) => `session-${String(n).padStart(4, "0")}`;
+  const session = (n: number, title = `Session ${n}`): AgentStateRow => ({
+    capabilities: [],
+    dir: "/work",
+    host: "box",
+    last_seen: null,
+    machine_id: "box",
+    roles: [],
+    session_id: id(n),
+    state: "live",
+    title,
+  });
+  const bodyOf = (agents: AgentStateRow[], complete: boolean, total: number): AgentsLiveBody => ({
+    agents,
+    complete,
+    last_activity: {},
+    last_seen: {},
+    listener: "answered",
+    open_asks: {},
+    tmux_place: {},
+    total,
+  });
+  const judge = (body: AgentsLiveBody, route: readonly AgentsRow[]) => {
+    const comparison = new AgentsComparison(["title", "roles", "state"]);
+    const rows = agentsRowsOf(body, false);
+    const answered = agentsInView(route, body, false);
+    for (let moment = 0; moment <= AGENTS_ROUTE_STOOD_MS + 2_000; moment += 2_000) {
+      comparison.observe(moment, { complete: body.complete, rows }, answered);
+    }
+    return comparison.result(AGENTS_ROUTE_STOOD_MS / 2_000 + 2);
+  };
+
+  // Not complete: the access rule withheld sessions 10, 20 and 30, so the body's 5,000 rows run to
+  // session 5002, and the route's 5003 to 5009 lie past them. Session 5002, the body's last, moved
+  // its title on the route and the body still holds the old one.
+  const withheld = new Set([10, 20, 30]);
+  const visible = Array.from({ length: 5_003 }, (_, n) => n).filter((n) => !withheld.has(n));
+  const incomplete = bodyOf(
+    visible.map((n) => session(n)),
+    false,
+    5_007
+  );
+  const everySession = Array.from({ length: 5_010 }, (_, n) =>
+    n === 5_002 ? session(n, "Session 5002, renamed") : session(n)
+  ).reverse();
+  const cut = judge(incomplete, everySession);
+  // Every row through the body's last session id is compared: its 5,000 presences and three
+  // fields each, the moved title of the last among them, which fails once its answer has stood.
+  expect(cut.failed).toEqual(["session-5002.title"]);
+  expect(cut.passed).toBe(5_000 * 4 - 1);
+  // The withheld sessions inside the bound stay UNKNOWN, and those past it are no item at all.
+  expect(cut.unknown).toEqual([id(10), id(20), id(30)]);
+
+  // Complete: the access rule withheld nothing, so the view holds the route's first 5,000 by
+  // session id, 0 to 4999, and session 5000 lies past them. A body that lacks session 4999 is
+  // short of its bound, and that session fails once its answer has stood.
+  const route = Array.from({ length: 5_001 }, (_, n) => session(n)).reverse();
+  const short = judge(
+    bodyOf(
+      Array.from({ length: 4_999 }, (_, n) => session(n)),
+      true,
+      5_001
+    ),
+    route
+  );
+  expect(short.failed).toEqual([id(4_999)]);
+  expect(short.unknown).toEqual([]);
+  expect(short.passed).toBe(4_999 * 4);
+});
+
+test(
+  "an agents view's --compare reads the route while its frames go on applying, and names each UNKNOWN item on stderr",
+  async () => {
+    const agentsView = { all: true, kind: "agents", seen: true } as const;
+    const held = agentsAfter.body;
+    const changed = { ...held.agents[0], title: `${held.agents[0].title} during comparison` };
+    const subscribed = Promise.withResolvers<{ socket: ServerWebSocket<undefined>; sub: string }>();
+    const releaseRead = Promise.withResolvers<void>();
+    // The route lists each session of the body as GET /api/v1/agents answers it, its seen entries
+    // in place of its last_seen, and one more the body, which is not complete, lacks.
+    const lacked = "9f8e7d6c-5b4a-4392-8170-6f5e4d3c2b1a";
+    const rows = [
+      ...held.agents.map((row) => ({
+        ...row,
+        last_activity:
+          (held.last_activity as Readonly<Record<string, string>>)[row.session_id] ?? null,
+        last_seen: (held.last_seen as Readonly<Record<string, number>>)[row.session_id],
+        open_asks: (held.open_asks as Readonly<Record<string, number>>)[row.session_id],
+        title: row.session_id === changed.session_id ? changed.title : row.title,
+      })),
+      { ...held.agents[0], last_activity: null, last_seen: 1, open_asks: 0, session_id: lacked },
+    ];
+    const dispatch = probeDispatch({
+      handler(call) {
+        if (call.url.pathname !== "/api/v1/agents") {
+          return new Response("not found", { status: 404 });
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              await releaseRead.promise;
+              controller.enqueue(new TextEncoder().encode(JSON.stringify(rows)));
+              controller.close();
+            },
+          }),
+          { headers: { "content-type": "application/json" } }
+        );
+      },
+      onSubscribe(socket, sub) {
+        socket.send(
+          forSub({ ...agentsSnapshot, body: { ...agentsSnapshot.body, complete: false } }, sub)
+        );
+        socket.send(forSub({ ...agentsDelta, set: { complete: false } }, sub));
+        subscribed.resolve({ socket, sub });
+      },
+    });
+    const run = runProbe([
+      ...args(dispatch, TOKEN, "0.01").map((arg) =>
+        arg === JSON.stringify(view) ? JSON.stringify(agentsView) : arg
+      ),
+      "--compare",
+    ]);
+    await lineBy(
+      run,
+      "end line and first held read of the route",
+      () => run.lines.some((line) => line.type === "end") && dispatch.reads.length > 0
+    );
+    // The route has begun its comparison read but cannot answer until the probe sees seq 3.
+    // Its changed title never agrees with a body frozen at the start of the comparison.
+    const { socket, sub } = await subscribed.promise;
+    socket.send(
+      forSub(
+        {
+          ...agentsDelta,
+          items: { agents: { remove: [], upsert: [changed] } },
+          maps: {},
+          revs: { items: { agents: { [changed.session_id]: "0123456789abcdef" } } },
+          seq: "3",
+        },
+        sub
+      )
+    );
+    await lineBy(run, "seq-3 delta during the held route read", () =>
+      run.lines.some((line) => line.type === "delta" && line.seq === "3")
+    );
+    releaseRead.resolve();
+    // The withheld id keeps the comparison open; a Ctrl-C ends it after the held read answers.
+    expect(await exitAfter(run, "SIGINT"), run.stderr.join("\n")).toBe(0);
+    expect(dispatch.received).toEqual([{ sub: "probe", type: "subscribe", view: agentsView }]);
+    expect(new Set(dispatch.reads.map((url) => url.pathname))).toEqual(new Set(["/api/v1/agents"]));
+    const [line, ...more] = comparisons(run.lines);
+    expect(more).toEqual([]);
+    expect(line?.agents?.failed).toEqual([]);
+    expect(line?.agents?.unknown).toEqual([lacked]);
+    // Each known session's presence and six compared fields, including the new title, passed.
+    expect(line?.agents?.passed).toBe(held.agents.length * 7);
+    expect(line?.equal).toBe(true);
+    expect(run.stderr.some((text) => text.includes(`UNKNOWN ${lacked}`))).toBe(true);
+  },
+  // The wait for the end line and first held route read, for the seq-3 delta line, then for the
+  // exit after SIGINT.
+  rowLimit("short", "short", "short")
+);
+
+test(
+  "a delta whose seq skips one fails",
+  async () => {
+    const dispatch = probeDispatch({
+      onSubscribe(socket, sub) {
+        socket.send(forSub(inboxSnapshot, sub));
+        socket.send(forSub({ ...inboxDelta, seq: "3" }, sub));
+      },
+    });
+    const run = await runProbeToEnd(viewArgs(dispatch, inboxView));
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain("a delta at seq 3 after the frame at seq 1");
+    // Each frame's line names its seq, the delta that skipped one included.
+    expect(
+      linesOf(run.stdout)
+        .filter((line): line is ProbeFrameLine => line.type === "snapshot" || line.type === "delta")
+        .map((line) => [line.type, line.seq])
+    ).toEqual([
+      ["snapshot", "1"],
+      ["delta", "3"],
+    ]);
+    expect(endsOf(run.stdout), "the probe wrote an end line when a delta skipped one").toEqual([]);
+  },
+  rowLimit("short")
 );
 
 /** The probe's `MAX_TIMER_DELAY_MS`, the longest wait a timer keeps, 2^31-1 ms or about 24.8
@@ -727,32 +1406,38 @@ test(
   rowLimit("short")
 );
 
+// Each code that refuses the view for good ends the watch at once, where waiting would hold it
+// for its hour: a delivery view's refused query; a scoped agents view's query, refused with the
+// states read's own code; and a list view the credential lacks the person scope for.
+const REFUSED_VIEWS = [
+  [view, "INVALID_QUERY", "window is wider than 84 days"],
+  [{ kind: "agents", query: "id=a&limit=0" }, "INVALID_LIMIT", "limit is 1 to 100"],
+  [{ kind: "agents", query: "id=a&offset=-1" }, "INVALID_OFFSET", "offset is 0 or more"],
+  [{ kind: "agents", query: "id=a&color=red" }, "QUERY_KEY_UNKNOWN", "color is no parameter"],
+  [inboxView, "OAUTH_SCOPE_REQUIRED", "the inbox view needs the person scope"],
+  [credentialView, "OAUTH_SCOPE_REQUIRED", "the credential_requests view needs the person scope"],
+] as const;
+
 test(
   "a refused view ends the watch with exit 1, naming the code",
   async () => {
-    const dispatch = probeDispatch({
-      onSubscribe(socket, sub) {
-        socket.send(
-          JSON.stringify({
-            code: "INVALID_QUERY",
-            message: "window is wider than 84 days",
-            sub,
-            type: "error",
-          })
-        );
-      },
-    });
-    const run = await runProbeToEnd(args(dispatch));
-    expect(run.code).toBe(1);
-    expect(run.stderr).toContain(
-      "Dispatch refused the view: INVALID_QUERY: window is wider than 84 days"
-    );
-    expect(
-      endsOf(run.stdout),
-      "the probe wrote an end line when Dispatch refused its view"
-    ).toEqual([]);
+    for (const [refused, code, message] of REFUSED_VIEWS) {
+      const dispatch = probeDispatch({
+        onSubscribe(socket, sub) {
+          socket.send(JSON.stringify({ code, message, sub, type: "error" }));
+        },
+      });
+      const run = await runProbeToEnd(viewArgs(dispatch, refused));
+      expect(run.code, `${code}: ${run.stderr}`).toBe(1);
+      expect(run.stderr).toContain(`Dispatch refused the view: ${code}: ${message}`);
+      expect(
+        endsOf(run.stdout),
+        `the probe wrote an end line when Dispatch refused its view with ${code}`
+      ).toEqual([]);
+    }
   },
-  rowLimit("short")
+  // One bounded probe for each refusal.
+  rowLimit(...REFUSED_VIEWS.map(() => "short" as const))
 );
 
 // `--minutes` counts from the first open, and the row reads the probe's own `open` and `end` lines.

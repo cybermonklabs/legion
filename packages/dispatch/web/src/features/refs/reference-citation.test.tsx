@@ -5,9 +5,12 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
+import { serveListViews } from "../../__tests__/live-socket-harness";
 import { ApiError, api } from "../../api/client";
+import { liveSocketFor } from "../../api/live-socket";
 import type {
   Actor,
+  Agent,
   AskRead,
   CommentRead,
   GraphReferences,
@@ -20,6 +23,7 @@ import { NoTooltips } from "../issue-page/NoTooltips";
 import { namesOf, Publisher } from "../issue-page/projection-fixture";
 import { RowText } from "../issue-page/RowText";
 import { targetNaming } from "../issue-page/target-naming";
+import { AgentRegistryViews } from "./agent-registry";
 import { MarkdownBody } from "./MarkdownBody";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceNamesProvider } from "./reference-names";
@@ -53,6 +57,8 @@ const PLANNER: Actor = {
   kind: "session",
   origin: { session_title: "Release planner" },
 };
+/** A session whose writes carry no title, so only the registry names it by one. */
+const REVIEWER: Actor = { id: "019a1c03-5d2e-4f6a-8b7c-9d0e1f2a3b4c", kind: "session" };
 
 const COMMENT_ID = "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f";
 const MESSAGE_ID = "4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a";
@@ -66,6 +72,7 @@ const MISSING_ID = "1d2e3f4a-5b6c-4d7e-8f8a-9b0c1d2e3f4a";
 const HIDDEN_ID = "2e3f4a5b-6c7d-4e8f-9a0b-1c2d3e4f5a6b";
 const INVALID_ID = "3f4a5b6c-7d8e-4f9a-8b0c-1d2e3f4a5b6c";
 const FAILED_ASK_ID = "4a5b6c7d-8e9f-4a0b-9c1d-2e3f4a5b6c7d";
+const REVIEWED_ID = "5b6c7d8e-9f0a-4b1c-8d2e-3f4a5b6c7d8e";
 
 const COMMENT = `dispatch://CORE-1/comment/${COMMENT_ID}`;
 const MESSAGE = `dispatch://CORE-1/message/${MESSAGE_ID}`;
@@ -275,6 +282,8 @@ beforeEach(() => {
           return Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no comment" }));
         case DOCUMENT_COMMENT_ID:
           return Promise.resolve(commentRead(id, { issue_key: null }));
+        case REVIEWED_ID:
+          return Promise.resolve(commentRead(id, { author: REVIEWER }));
         default:
           return Promise.resolve(commentRead(id));
       }
@@ -687,7 +696,7 @@ test("the issue page's row draws a post reference by its citation, whole, and an
   };
   const text = `See ${COMMENT}, ${ASK} and ${edited}.`;
   const client = freshClient();
-  client.setQueryData(["agents"], []);
+  client.setQueryData(["agents"], { complete: true, rows: [] });
   const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter>
@@ -708,5 +717,66 @@ test("the issue page's row draws a post reference by its citation, whole, and an
     expect(row(edited)).toBe("CORE-1 · comment by alice · edited");
   } finally {
     view.unmount();
+  }
+});
+
+/** `REVIEWER` as the listener lists it: under the title its writes do not carry. */
+const REVIEWER_LISTED: Agent = {
+  capabilities: [],
+  dir: "/w",
+  host: "host",
+  last_activity: null,
+  last_seen: Date.parse("2026-11-01T00:00:00Z"),
+  machine_id: "host",
+  open_asks: 0,
+  roles: [],
+  session_id: REVIEWER.id,
+  state: "live",
+  title: "Review bot",
+};
+
+// A comment by a session the page names nowhere but in a citation of it - no byline, no other
+// name - is cited by the session's title once the scoped view of the page's set answers: the
+// citation names the session in that set while it is drawn, as the session's `AgentName` would.
+// Until then it reads by the session's short id, as it does with no registry, and the registry is
+// read through that one view alone, never through a route.
+test("a comment by a session the page names only in its citation reads by the title its scoped view answers", async () => {
+  const views = serveListViews();
+  views.agents.serve([REVIEWER_LISTED]);
+  views.agents.hold();
+  const routes = [
+    spyOn(api, "listAgents").mockResolvedValue([]),
+    spyOn(api, "listAgentStates").mockResolvedValue([]),
+  ];
+  const address = `dispatch://CORE-1/comment/${REVIEWED_ID}`;
+  const client = freshClient();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <AgentRegistryViews />
+        <MarkdownBody markdown={`Read ${address} before you ship.`} />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  try {
+    await waitFor(() =>
+      expect(linkTo(view.container, address)?.textContent).toBe(
+        "CORE-1 · comment by session:019a1c03…"
+      )
+    );
+    await views.agents.release();
+    await waitFor(() =>
+      expect(linkTo(view.container, address)?.textContent).toBe("CORE-1 · comment by Review bot")
+    );
+    expect(views.agents.subscribes().map((frame) => frame.view)).toEqual([
+      { kind: "agents", query: `id=${REVIEWER.id}` },
+    ]);
+    for (const route of routes) expect(route).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    liveSocketFor(client).close();
+    client.clear();
+    views.restore();
+    for (const route of routes) route.mockRestore();
   }
 });
