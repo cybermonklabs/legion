@@ -1,8 +1,8 @@
 .proof-outline-controls {
-  --proof-outline-size: 24px;
-  --proof-outline-height: 24px;
+  --proof-outline-size: var(--space-6);
+  --proof-outline-height: var(--space-6);
   position: fixed;
-  z-index: 190;
+  z-index: var(--z-popup);
   display: flex;
   width: var(--proof-outline-size);
   transform: translate(-100%, -50%);
@@ -21,16 +21,17 @@
   min-height: var(--proof-outline-height);
   padding: 0;
   border: 0;
-  border-radius: 4px;
+  border-radius: var(--radius-control);
   background: transparent;
-  color: var(--blockquote-color, #666);
+  color: var(--blockquote-color, var(--color-text-muted));
+  font: inherit;
   line-height: var(--proof-outline-height);
   cursor: pointer;
 }
 
 .proof-outline-controls button:hover,
 .proof-outline-controls button:focus-visible {
-  background: var(--code-bg, #f5f5f5);
+  background: var(--code-bg, var(--color-surface-hover));
   outline: 2px solid currentColor;
   outline-offset: -2px;
 }
@@ -66,9 +67,9 @@
 
 .proof-outline-drop-line {
   position: fixed;
-  z-index: 1000;
+  z-index: var(--z-notice);
   height: 2px;
-  background: #2563eb;
+  background: var(--color-accent);
   pointer-events: none;
 }
 
@@ -76,6 +77,6 @@
    Coarse pointers increase only its height; its center stays on the first rendered line. */
 @media (any-pointer: coarse) {
   .proof-outline-controls {
-    --proof-outline-height: 44px;
+    --proof-outline-height: var(--size-touch-target);
   }
 }

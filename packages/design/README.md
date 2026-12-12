@@ -94,6 +94,18 @@ Shared colour tokens use `@theme static` so scripts and aliases can read them be
 Only the fourteen changing sheet roles declare dark overrides; legacy aliases inherit those changes through `var()`.
 Dispatch's feature, chart, presence and issue-page swatches stay in its own palette module.
 
+Standalone DOM styles read the same four typography styles through public CSS variables:
+
+| Style | Size variable | Line-height variable | Weight variable | Existing values |
+| --- | --- | --- | --- | --- |
+| `type-title` | `--type-title-size` | `--type-title-line-height` | `--type-title-weight` | 20px / 28px / 600 |
+| `type-body` | `--type-body-size` | `--type-body-line-height` | `--type-body-weight` | 14px / 20px / 400 |
+| `type-prose` | `--type-prose-size` | `--type-prose-line-height` | `--type-prose-weight` | 14px / 22px / 400 |
+| `type-meta` | `--type-meta-size` | `--type-meta-line-height` | `--type-meta-weight` | 12px / 16px / 400 |
+
+`tokens.css` defines each value once in its static theme, and each `type-*` utility reads those same variables.
+Importing the shared stylesheet makes the variables available to both factory classes and handwritten DOM styles; an app declares no second typography table.
+
 ## Source registration
 
 `css/tokens.css` starts with `@source "../src";`.
