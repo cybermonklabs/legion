@@ -6147,17 +6147,26 @@ var outboxClaimable builtSQL = outboxUnleasedDue + ` and ` + outboxInOrder + ` a
 // statement embedding the predicates takes: the lane rule is the lifecycle lane's alone.
 var lifecycleKindNames = kindNames(laneKinds[LaneLifecycle])
 
+// lifecycleIndexKinds is the lifecycle lane's kinds, the list outbox_project_kind_due's predicate
+// names (20261211232919). It is laneKinds[LaneLifecycle] written out again because the claims
+// matcher (textcheck/claimwalk) reads no slice a map holds, and lifecycleKindInList is built from
+// it; TestLifecycleIndexKindsAreTheLifecycleLanesKinds holds the two lists equal.
+var lifecycleIndexKinds = []OutboxKind{OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease,
+	OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed,
+	OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound}
+
 // lifecycleKindInList is the lifecycle lane's kinds as an SQL IN-list of literals, identical to the
-// partial index predicate of outbox_project_kind_due (20261211232919), so the generic plan can
-// prove the predicate and use that index. HeldRows embeds it in place of `kind = any($5::text[])`,
-// prefixed with the table alias.
-var lifecycleKindInList = func() string {
-	names := make([]string, len(laneKinds[LaneLifecycle]))
-	for i, kind := range laneKinds[LaneLifecycle] {
+// partial index predicate of outbox_project_kind_due, so the generic plan can prove the predicate
+// and use that index. HeldRows embeds it in place of `kind = any($5::text[])`, prefixed with the
+// table alias. It is a builtSQL, a defined string type, set once at package initialization: the
+// claims matcher reads a package-level variable only of such a type.
+var lifecycleKindInList = builtSQL(func() string {
+	names := make([]string, len(lifecycleIndexKinds))
+	for i, kind := range lifecycleIndexKinds {
 		names[i] = sqlText(string(kind))
 	}
 	return `(` + strings.Join(names, ", ") + `)`
-}()
+}())
 
 // stateKindNames is the state lane's kinds as the outbox stores them, the $7 every statement
 // embedding the predicates takes: the sequence rule is the state lane's alone.
@@ -6586,9 +6595,9 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 // outbox_due. The embedded predicates (outboxClaimable, outboxLaneFree) still reference $5 as a
 // parameter: the outboxDueArgs position is unchanged.
 var heldRowsSQL builtSQL = `select ` + outboxColumns + `, (select min(running.id) from outbox running
-			where running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + builtSQL(lifecycleKindInList) + ` and running.lease_until > $1) as waits_on
+			where running.issue = outbox.issue and running.id <> outbox.id and running.kind in ` + lifecycleKindInList + ` and running.lease_until > $1) as waits_on
 		from outbox where outbox.project = $8 and ($9::text = '' or outbox.issue = $9::text)
-		and outbox.kind in ` + builtSQL(lifecycleKindInList) + `
+		and outbox.kind in ` + lifecycleKindInList + `
 		and ` + outboxUnleasedDue + ` and not (` + outboxClaimable + `) and not ` + outboxLaneFree + `
 		order by next_at, id`
 

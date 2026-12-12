@@ -264,11 +264,17 @@ func measureProjectOutboxPauseWrites(t *testing.T, growth int) map[string]map[pg
 	return measurements
 }
 
+// TestExpediteDueIndexReadsStayFlatAsProjectGrows holds ExpeditePauseStopRowsTx's custom plan,
+// one of Verification v10's excepted forms, to that form's rule: it reads outbox by an index scan
+// bounded by the rows' due time, with no Seq Scan and no bitmap heap scan, and its reads stay flat
+// (pgplan.RequireOutboxGrowth) when the project's outbox grows tenfold. The bounded scan may be
+// outbox_due's (next_at > $4) or outbox_project_kind_due's: pause_stop rows name the supervise kind
+// as a literal, so that partial index's (project, kind, next_at) holds the whole filter.
 func TestExpediteDueIndexReadsStayFlatAsProjectGrows(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	now := time.Now().UTC()
-	var reads []int64
+	var growth []pgplan.OutboxGrowth
 	for _, count := range []int{5000, 50000} {
 		template := migratedStoreTemplate.Clone(t, "outbox_due_flat")
 		seed, err := pgxpool.New(ctx, template)
@@ -325,21 +331,28 @@ func TestExpediteDueIndexReadsStayFlatAsProjectGrows(t *testing.T) {
 				if node.Type == "Seq Scan" || node.Type == "Parallel Seq Scan" || node.Type == "Bitmap Heap Scan" {
 					t.Errorf("custom plan scans outbox with %s", node.Type)
 				}
-				if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == "outbox_due" && strings.Contains(node.IndexCond, "next_at >") {
+				if node.Type != "Index Scan" && node.Type != "Index Only Scan" {
+					continue
+				}
+				dueBound := strings.Contains(node.IndexCond, "next_at >")
+				if dueBound && (node.Index == "outbox_due" || (node.Index == "outbox_project_kind_due" && strings.Contains(node.IndexCond, "project ="))) {
 					dueIndex = true
 				}
 			}
 			if !dueIndex || measured.RowsRead == 0 {
-				t.Fatalf("custom plan did not read the due-time index: rows=%d\n%s", measured.RowsRead, pgplan.Outline(t, measured.Plan))
+				t.Fatalf("custom plan read no due-time-bounded index: rows=%d\n%s", measured.RowsRead, pgplan.Outline(t, measured.Plan))
 			}
-			reads = append(reads, measured.RowsRead)
-			t.Logf("project_outbox_rows=%d custom_outbox_rows_read=%d", actual, measured.RowsRead)
+			nodes := pgplan.Nodes(t, measured.Plan)
+			blocks := pgplan.SharedBlocks(t, measured.Plan)
+			growth = append(growth, pgplan.OutboxGrowth{Read: measured.RowsRead, Returned: int64(nodes[0].Rows * nodes[0].Loops), Blocks: blocks.Hit + blocks.Read})
+			t.Logf("project_outbox_rows=%d custom_outbox_rows_read=%d returned=%d blocks=%d\n%s", actual, measured.RowsRead, int64(nodes[0].Rows*nodes[0].Loops), blocks.Hit+blocks.Read, pgplan.Outline(t, measured.Plan))
 		}
 		if !found {
 			t.Fatal("custom plan missing")
 		}
 	}
-	if len(reads) != 2 || reads[0] != reads[1] {
-		t.Fatalf("custom outbox rows read at 5,000 and 50,000 rows = %v, want the same positive count", reads)
+	if len(growth) != 2 {
+		t.Fatalf("measured %d sizes, want two", len(growth))
 	}
+	pgplan.RequireOutboxGrowth(t, "ExpeditePauseStopRowsTx custom", growth[0], growth[1])
 }
