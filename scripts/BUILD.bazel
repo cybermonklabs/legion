@@ -139,9 +139,8 @@ harness_test(
 # Not a target: daemon-contract-convert.test.sh, which no job runs (bazel/test-inventory.sh's
 # EXCLUDED).
 
-# Job test (unit test/test): the third-party notices' test (`bun test
-# scripts/third-party-notices.test.ts` from the root). It lists the typeface the Dispatch web app
-# ships and reads its package.json and license.
+# Job test (unit test/test): bundled-dependency discovery and third-party notices.
+# The notices test also lists the Dispatch web app's typeface and reads its manifest and license.
 bun_test(
     name = "bun_test_third_party_notices",
     srcs = [

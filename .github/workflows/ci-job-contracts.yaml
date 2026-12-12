@@ -5,7 +5,7 @@ name: CI job contracts
 # workers, and only then runs the independent GOWORK=off Go decoder in a second ordered unit.
 # .github/ci/configurations.json owns each unit's targets and flags.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# Keeping ci.yaml's contracts steps in a file of their own keeps ci.yaml within its size cap.
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.

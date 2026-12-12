@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
-  For contract changes, the reviewer checks four canonical sections of `docs/contracts.md` and reports violations as findings.
-  These cover export-map imports, conditional reads, one shape per operation and agreement with each reader's owner.
+  For contract changes, the reviewer enforces the export-map, conditional-read, one-shape-per-operation and reader-owner agreement rules in `docs/contracts.md`.
+  The reviewer also requires the template's contract change census when applicable, reruns its search commands at the head and reports a missing census, unlisted hits, hits without dispositions or a rollout outside the template's three choices as findings.
   Worker plugin packing runs contract generation with the pinned Go toolchain, root workspace,
   register, preload and generator sources in its build stage. Shared case tables and replay
   recordings remain declared inputs of the Go and TypeScript harnesses under Bazel.
