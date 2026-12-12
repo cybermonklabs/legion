@@ -133,7 +133,7 @@ func controllerNoticesOn(t *testing.T, pool *pgxpool.Pool, issue string) []strin
 
 // reconcileAwaiting runs one admission pass of engine over the project's records as they stand,
 // and answers the roots that entered the wait, whose slots admission releases
-// (Admission.promoteHolds).
+// (admit.operation.promoteHolds).
 func reconcileAwaiting(t *testing.T, pool *pgxpool.Pool, engine *Engine) []string {
 	t.Helper()
 	entered := []string{}
