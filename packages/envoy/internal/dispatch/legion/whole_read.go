@@ -64,9 +64,14 @@ const (
 	// where it is still past the cursor (Intake.readWhole, Intake.awaitLate, recordLate), so it
 	// never turns into a catch-up read that records its snapshot over those messages.
 	ReadReasonSchema = "schema"
-	// ReadReasonGap is a message whose first sequence is past the next one: events the stream no
-	// longer holds. A message that does not continue the parts of a split transaction the intake
-	// holds (part) is one too, since the transaction cannot be completed.
+	// ReadReasonGap is a message whose first sequence is past the next one, and a message past
+	// stateMaxWaiting that judgeCrowded acknowledged unapplied. Before a read made for it alone, and
+	// before a message past the next sequence goes to the read rule, the intake takes the messages
+	// the notification stream still holds past the cursor, in their order (Intake.fill); a fill that
+	// takes them all takes the gap read out of what is owed, so the read is made only for events the
+	// stream no longer holds (aged past its 72 hours, or never published). A message that does not
+	// continue the parts of a split transaction the intake holds (part) is one too, since the
+	// transaction cannot be completed.
 	ReadReasonGap = "gap"
 	// ReadReasonRetry is a read owed since the last one failed. A failed read made for
 	// ReadReasonAddress or ReadReasonSchema and no other reason is owed again for its own reasons
@@ -92,8 +97,10 @@ const (
 	// (cursor.afterRead), and one cut short for the messages behind it is owed again, its answer
 	// recorded once it comes (Intake.awaitLate); where no daemon answers the cut read's request
 	// within the accept bound, the address read is owed no more until the next boot or take-over
-	// (Intake.unanswered). So the address never retires through a read that records its snapshot
-	// over moves the stream holds past the cursor.
+	// (Intake.unanswered). The address retires at the daemon's first good snapshot read, whatever
+	// reason the read was made for: no whole read records its snapshot over moves the stream holds
+	// past the cursor, since a gap read is made only where the stream does not hold them
+	// (ReadReasonGap, Intake.fill).
 	ReadReasonAddress = "address"
 )
 
@@ -124,6 +131,17 @@ var (
 // intake cut short for the messages behind it logs cutReadLine and records nothing, and a read that
 // a stop of the intake cuts short logs none of them (readWhole).
 const wholeReadLine = "legion intake: whole read"
+
+// fillLine is the log line of each fill of a project's cursor from the state messages the
+// notification stream holds past it that took or skipped any message (Intake.fill), at INFO,
+// naming the project, the subject read, the first stream sequence read (from) and the last one
+// (through), how many of the project's state messages it took and how many messages it skipped
+// (another project's, a snapshot answer's part, one that does not decode, one of a store the cursor
+// drops or another store), and its result: filled, where it took every message the stream holds
+// and so took the gap read out of what is owed; gap, where it stopped at a message past a gap the
+// stream does not hold, whose whole read is then made as before; or unavailable, where the cursor
+// moved under it or the stream could not be read.
+const fillLine = "legion intake: the cursor took the state messages the stream holds past it"
 
 // sourceMovedLine is the log line of a whole read, or of the late answer of one the intake cut
 // short, whose project's source names another daemon than the one read when it lands, after a write
@@ -221,6 +239,11 @@ type wholeRead struct {
 	started time.Time
 	at      time.Time
 	took    time.Duration
+	// floor is the notification stream's last sequence on the state lanes, read before the read
+	// began (Intake.streamFloor), and nil where it was not read: a good read that moves the cursor
+	// to its snapshot sets the cursor's stream position to it (cursor.afterRead), since every state
+	// message past the snapshot was committed after the daemon took it, and so stored after floor.
+	floor *int64
 	// failure is why the read is a failed one, nil for a good read.
 	failure error
 	// transport is how the read took its state (transportSnapshot, transportAddress), request the
@@ -313,10 +336,11 @@ func (read *wholeRead) judge(state State, err error, project string) {
 // api/legion_issue_capture_test.go) and this package's own tests drive the intake's own read
 // through it, and the intake itself calls readWhole. Its intake is built as NewIntake builds one,
 // with every map, but for the durable and the bus client (newIntake), so its read reads setting's
-// address alone (fetchWhole), as the project's read source, typed or retired as setting says. Its
-// record clears every reason the project's cursor owes as it begins, as the record of a read the
-// read rule makes does (owedRead.clears). It answers readWhole's error, or the error of the cursor
-// it could not read (position).
+// address alone (fetchWhole), as the project's read source, typed or retired as setting says, and
+// reads no stream sequence: a good read it records leaves the cursor no stream position
+// (wholeRead.floor). Its record clears every reason the project's cursor owes as it begins, as the
+// record of a read the read rule makes does (owedRead.clears). It answers readWhole's error, or
+// the error of the cursor it could not read (position).
 func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason string) error {
 	in := newIntake(pool, nil)
 	_, current, _, err := in.position(ctx, setting.Project)
@@ -343,24 +367,26 @@ func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason s
 // Each read it records is announced on StateChannel and logged at INFO with its reasons
 // (finishWhole, wholeReadLine).
 //
-// Before it calls the daemon, it writes the read's start on the project's cursor and empties the
-// sequences the cursor skipped past stateMaxWaiting (writeReadStart, read-rule-cases row 7.6), so
-// a read that a stop of the intake cuts short keeps its start. From the read's start until
-// readWhole returns, the intake knows that start as the start of the read in flight on the
-// project's runner (reading).
+// Before it calls the daemon, it reads the notification stream's last sequence on the state lanes
+// (streamFloor), which a good read that moves the cursor sets as the cursor's stream position, and
+// writes the read's start on the project's cursor and empties the sequences the cursor skipped past
+// stateMaxWaiting (writeReadStart, read-rule-cases row 7.6), so a read that a stop of the intake
+// cuts short keeps its start. From the read's start until readWhole returns, the intake knows that
+// start as the start of the read in flight on the project's runner (reading).
 //
 // A read whose every reason is one made where no sequence gap stands (owedRead.noGap) is fetched
 // under a context of its own, which the intake cuts once stateKeepWaiting of the project's messages
 // are keyed to its runner and unfinished, the message that made the read among them: as the read
 // registers, where they are there already, and as each later message is keyed (readInFlight.cut,
 // Intake.cutCrowded). Such a read holds the runner as every read does, and a message past
-// stateMaxWaiting would be judged beside it, acknowledged unapplied, and leave a gap read owed that
-// records its snapshot over the moves the read keeps the cursor for (judgeCrowded,
-// cursor.afterRead). A read cut as it registers makes no fetch, so it publishes no request. A read
-// so cut whose fetch failed is neither recorded nor kept in pending: the cursor owes every reason it
-// was made for again (cutShort), and readWhole answers nil. The read is then owed and not due,
-// since its start was written: the message behind it that the read rule names holds it until it is
-// due, and a take-over's or a wake's call defers one call for it (cursor.readFor, startingPoint).
+// stateMaxWaiting is judged beside it and acknowledged unapplied, its events taken from the stream
+// afterwards by the fill it queues (judgeCrowded, Intake.fill); the cut keeps the messages behind
+// the read running in their order meanwhile. A read cut as it registers makes no fetch, so it
+// publishes no request. A read so cut whose fetch failed is neither recorded nor kept in pending:
+// the cursor owes every reason it was made for again (cutShort), and readWhole answers nil. The
+// read is then owed and not due, since its start was written: the message behind it that the read
+// rule names holds it until it is due, and a take-over's or a wake's call defers one call for it
+// (cursor.readFor, startingPoint).
 // A read cut after its request may have reached the stream keeps its answer: the daemon serves it,
 // charged to the project's stream budget, whatever Dispatch does, so the intake still takes it and
 // records it as a late read (awaitLate). A read whose fetch ended good before the cut reached it is
@@ -376,6 +402,7 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeR
 	read := *pending
 	project := owed.source.Project
 	if read == nil || read.source != owed.source.Identity() {
+		floor := in.streamFloor(ctx)
 		started := in.clock.Now().UTC()
 		if err := writeReadStart(ctx, in.pool, project, started); err != nil {
 			return nil, err
@@ -394,6 +421,7 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeR
 			// Cut as it registered, or stopped: no fetch, so no request goes out.
 			read = &wholeRead{source: owed.source.Identity(), started: started, failure: context.Cause(fetch)}
 		}
+		read.floor = floor
 		if err := ctx.Err(); err != nil {
 			// The read was cut short by the stop, not by the daemon: nothing is recorded but its
 			// start, written above, which the next read waits ReadRetryAfter after (row 7.6).
