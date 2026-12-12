@@ -30,6 +30,7 @@ go_test(
     ],
     data = [
         "//packages/contracts:fixtures/dispatch-events/check-state-changed.json",  # keep
+        "//packages/contracts:src/dispatch-api-issues.ts",  # keep
     ],
     embed = [":model"],
     deps = ["//packages/envoy/internal/contracts"],
