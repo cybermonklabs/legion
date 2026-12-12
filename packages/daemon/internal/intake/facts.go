@@ -1115,7 +1115,7 @@ func (ControllerTick) namedIssue() (string, bool) { return "", false }
 // EntrySweep is the daemon's periodic convergence of the phase entries, applied as a synthetic
 // fact every entrySweepInterval by the workflow runtime's own ticker (internal/daemon's
 // tickEntrySweep) and never decoded from an event. Admission sends each role that is behind
-// the entry its phases row names that entry's work (admit.Admission.convergeEntries).
+// the entry its phases row names that entry's work (admit.operation.convergeEntries).
 // Workflow also ends a deferred technical review's wait after its deadline.
 //
 // It carries nothing, because the difference it closes is one the record already holds and the
@@ -1164,7 +1164,7 @@ func (OwedPass) namedIssue() (string, bool) { return "", false }
 // rule of admit.Admission.Apply runs, which names this fact among those that run it whatever they
 // wrote; the workflow engine and the blockers mirror do nothing for it. Unlike the controller's
 // tick, which queues a tick notice, it queues none: a slot its pass's own release leaves free
-// wakes the controller as any fact's pass does (admit.Admission.wakeForFreeSlot), and nothing
+// wakes the controller as any fact's pass does (admit.operation.wakeForFreeSlot), and nothing
 // else. The rows a re-admission freed while the pause held (admit's releaseTreeSlots) wake
 // nothing; the resume's notice tells the controller of that capacity. Where the pass fails, the
 // next pass the rule runs promotes the line, and any other fact that writes nothing runs none.

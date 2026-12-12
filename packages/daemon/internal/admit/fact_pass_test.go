@@ -303,8 +303,9 @@ func assertFreshPass(t *testing.T, ctx context.Context, tx pgx.Tx, a *Admission,
 // tickToTheFinalJudgement applies a controller tick through a's handlers (Handlers, over reads) in
 // one serialized transaction that keeps its writes (record.WithIssueWrites) and settles them, as
 // the daemon applies a fact, with before, where not nil, run in that transaction ahead of the tick.
-// It answers the final judgement after settlement (finalJudgement), which it holds to a fresh read
-// of the transaction (assertFreshPass).
+// It answers the final judgement after settlement (finalJudgement), taken by an operation that
+// starts from the last read and judgement the fact attempt's operations handed on (factAttempt),
+// which it holds to a fresh read of the transaction (assertFreshPass).
 func tickToTheFinalJudgement(t *testing.T, pool *pgxpool.Pool, a *Admission, reads *passReads, before func(context.Context, pgx.Tx)) *passJudgement {
 	t.Helper()
 	var final *passJudgement
@@ -324,8 +325,9 @@ func tickToTheFinalJudgement(t *testing.T, pool *pgxpool.Pool, a *Admission, rea
 		if err := settle(ctx, tx); err != nil {
 			return err
 		}
+		op := &operation{Admission: a, last: ctx.Value(factAttemptKey{a}).(*factAttempt).last}
 		var err error
-		if final, err = a.finalJudgement(ctx, tx); err != nil {
+		if final, err = op.finalJudgement(ctx, tx); err != nil {
 			return err
 		}
 		assertFreshPass(t, ctx, tx, a, final)
@@ -505,7 +507,8 @@ func TestAdmissionOutputsKeepOnlyAStandingJudgement(t *testing.T) {
 					return err
 				}
 				ctx = record.WithIssueWrites(ctx)
-				if _, err := a.finalJudgement(ctx, tx); err != nil {
+				op := &operation{Admission: a}
+				if _, err := op.finalJudgement(ctx, tx); err != nil {
 					return err
 				}
 				start := func() error {
@@ -517,7 +520,7 @@ func TestAdmissionOutputsKeepOnlyAStandingJudgement(t *testing.T) {
 						return err
 					}
 				}
-				if queued, err := a.wakePassController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice}, a.project, fixedNow); err != nil || !queued {
+				if queued, err := op.wakePassController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice}, a.project, fixedNow); err != nil || !queued {
 					t.Fatalf("queue the controller notice = %t, %v", queued, err)
 				}
 				if startAt == "after the notice" {
@@ -525,7 +528,7 @@ func TestAdmissionOutputsKeepOnlyAStandingJudgement(t *testing.T) {
 						return err
 					}
 				}
-				final, err := a.finalJudgement(ctx, tx)
+				final, err := op.finalJudgement(ctx, tx)
 				if err != nil {
 					return err
 				}
@@ -533,10 +536,10 @@ func TestAdmissionOutputsKeepOnlyAStandingJudgement(t *testing.T) {
 				if startAt == "none" && len(returned) != 0 || startAt != "none" && !slices.Equal(returned, []string{root}) {
 					t.Fatalf("the rank ask's returned issues = %v after a start %s", returned, startAt)
 				}
-				if err := a.queueAdmissionBlock(ctx, tx, func() (*passJudgement, error) { return final, nil }); err != nil {
+				if err := op.queueAdmissionBlock(ctx, tx, func() (*passJudgement, error) { return final, nil }); err != nil {
 					return err
 				}
-				final, err = a.finalJudgement(ctx, tx)
+				final, err = op.finalJudgement(ctx, tx)
 				if err != nil {
 					return err
 				}
@@ -738,7 +741,8 @@ func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 					return err
 				}
 				ctx = record.WithIssueWrites(ctx)
-				before, err := a.finalJudgement(ctx, tx)
+				op := &operation{Admission: a}
+				before, err := op.finalJudgement(ctx, tx)
 				if err != nil {
 					return err
 				}
@@ -773,11 +777,11 @@ func TestPromotionRefreshRejectsAnIncompleteSnapshot(t *testing.T) {
 				case "unknown key":
 					keys = append(keys, "LEGION-199")
 				}
-				refreshed, err := a.refreshWritten(ctx, tx, read, keys, stood)
+				refreshed, err := op.refreshWritten(ctx, tx, read, keys, stood)
 				if err != nil {
 					return err
 				}
-				final, err := a.judge(ctx, tx, refreshed)
+				final, err := op.judge(ctx, tx, refreshed)
 				if err != nil {
 					return err
 				}

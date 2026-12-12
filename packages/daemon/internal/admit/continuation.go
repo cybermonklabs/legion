@@ -8,10 +8,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// holdRelease belongs to one fact attempt, not Admission: a rollback must leave later facts
-// respecting the pending summaries until a release commits. The independent catch-up hold remains.
-type holdReleaseKey struct{ admission *Admission }
-type holdRelease struct{ caughtUp bool }
+// factAttempt is the state of one fact attempt, not Admission's, which OpenFact opens on its
+// context for the fact's operation to hand to its settlement (SettleFact). caughtUp says the
+// attempt's release caught up: a rollback must leave later facts respecting the pending summaries
+// until a release commits, while the independent catch-up hold remains. operated says an admission
+// operation ran in the attempt, its Apply's or Reconcile's, and last is the last read and judgement
+// of the attempt's latest operation, then its settlement's (operation.handOnLast); other operations
+// run beside it in their own transactions, so neither is Admission's. An attempt in which no
+// operation ran, such as the outbox's settlement of a dropped fence, has judged nothing of its own.
+type factAttemptKey struct{ admission *Admission }
+type factAttempt struct {
+	caughtUp bool
+	operated bool
+	last     *passJudgement
+}
+
+// handOnLast hands the operation's last read and judgement to the fact attempt ctx carries
+// (factAttempt), where OpenFact opened one.
+func (a *operation) handOnLast(ctx context.Context) {
+	if attempt, ok := ctx.Value(factAttemptKey{a.Admission}).(*factAttempt); ok {
+		attempt.operated, attempt.last = true, a.last
+	}
+}
 
 func (a *Admission) heldForPass(respectHolds bool) func(string) bool {
 	if !respectHolds {

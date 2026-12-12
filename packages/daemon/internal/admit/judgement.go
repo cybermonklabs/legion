@@ -48,7 +48,7 @@ type passJudgement struct {
 // Otherwise it reads the project afresh with the count first (readLive), so a later write
 // invalidates the snapshot.
 // A rank-only write may retain the read without retaining its judgement (putRankState).
-func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
+func (a *operation) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	writes, counted, err := a.store.JudgedWrites(ctx, tx)
 	if err != nil {
 		return passRead{}, err
@@ -92,14 +92,14 @@ func (a *Admission) passReadOf(ctx context.Context, tx pgx.Tx, writes int64, cou
 
 // judged records, as this pass's last judgement, the judgement of the line JudgeLine answered over
 // read (rows, facts, line and dropped), and answers it.
-func (a *Admission) judged(read passRead, rows map[string]blockers.Row, facts record.LineFacts, line []record.LineEntry, dropped []record.HeldIssue) *passJudgement {
+func (a *operation) judged(read passRead, rows map[string]blockers.Row, facts record.LineFacts, line []record.LineEntry, dropped []record.HeldIssue) *passJudgement {
 	a.last = &passJudgement{passRead: read, judged: true, rows: rows, judgedFacts: facts, line: line, dropped: dropped}
 	return a.last
 }
 
 // judge judges the line over read (blockers.JudgeLine, under this pass's clock) and records the
 // judgement as this pass's last (judged).
-func (a *Admission) judge(ctx context.Context, tx pgx.Tx, read passRead) (*passJudgement, error) {
+func (a *operation) judge(ctx context.Context, tx pgx.Tx, read passRead) (*passJudgement, error) {
 	rows, facts, line, dropped, err := blockers.JudgeLine(ctx, tx, a.store, a.project, read.issues, record.OwnSlots(read.issues, read.slots), read.facts, nil, a.now())
 	if err != nil {
 		return nil, err
@@ -126,7 +126,7 @@ func (a *Admission) judge(ctx context.Context, tx pgx.Tx, read passRead) (*passJ
 // (record.Store.OwedStarts), which no such write is. That is why the pass's end judges once and
 // hands the one judgement to each of its readers (endPass) rather than asking this again after
 // each write.
-func (a *Admission) finalJudgement(ctx context.Context, tx pgx.Tx) (*passJudgement, error) {
+func (a *operation) finalJudgement(ctx context.Context, tx pgx.Tx) (*passJudgement, error) {
 	stands, err := a.lastStands(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -147,7 +147,7 @@ func (a *Admission) finalJudgement(ctx context.Context, tx pgx.Tx) (*passJudgeme
 // lastStands says whether the pass's last read (last) still stands in tx: it was taken in tx,
 // and tx has written no row a judgement reads since, so both counts are ok and equal
 // (record.Store.JudgedWrites answers the count that read was taken at).
-func (a *Admission) lastStands(ctx context.Context, tx pgx.Tx) (bool, error) {
+func (a *operation) lastStands(ctx context.Context, tx pgx.Tx) (bool, error) {
 	last := a.last
 	if last == nil || last.tx != tx || !last.counted {
 		return false, nil
@@ -160,7 +160,7 @@ func (a *Admission) lastStands(ctx context.Context, tx pgx.Tx) (bool, error) {
 // of the project (readPass) otherwise: a pass that follows a judgement of the same records in its
 // own transaction, with nothing a judgement reads written between — a rank read's pass after the
 // check of its answer (applyRankRead) — reads them no second time.
-func (a *Admission) standingRead(ctx context.Context, tx pgx.Tx) (passRead, error) {
+func (a *operation) standingRead(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	stands, err := a.lastStands(ctx, tx)
 	if err != nil {
 		return passRead{}, err
@@ -178,10 +178,9 @@ func (a *Admission) standingRead(ctx context.Context, tx pgx.Tx) (passRead, erro
 // do: output alone (the admission block, a controller notice), which is no input of the read's
 // judgement either, so the judgement is kept with the read; and the rank alone (putRankState),
 // which the judgement reads but the read does not, so its caller drops the judgement and keeps the
-// read. A start, and any other write of a judgement's input, never runs through it. Only
-// serialized admission passes call it, never TellController's independent transaction, which
-// must not read or change last.
-func (a *Admission) keepLastAcross(ctx context.Context, tx pgx.Tx, write func() error) (bool, error) {
+// read. A start, and any other write of a judgement's input, never runs through it. Only an
+// admission operation calls it; TellController, whose transaction is no operation's, has no last.
+func (a *operation) keepLastAcross(ctx context.Context, tx pgx.Tx, write func() error) (bool, error) {
 	stood, err := a.lastStands(ctx, tx)
 	if err != nil {
 		return false, err
@@ -211,7 +210,7 @@ func (a *Admission) keepLastAcross(ctx context.Context, tx pgx.Tx, write func() 
 // were about: a round's promotions, or the restored rows' issues, a slice the caller reads no more,
 // which the issues the writes named are appended to. Otherwise, or where that read by key cannot
 // stand, it is the project's full read (readPass).
-func (a *Admission) refreshWritten(ctx context.Context, tx pgx.Tx, read passRead, keys []string, stood bool) (passRead, error) {
+func (a *operation) refreshWritten(ctx context.Context, tx pgx.Tx, read passRead, keys []string, stood bool) (passRead, error) {
 	named, ok := record.IssueRecordsSince(ctx, read.named)
 	if !stood || !ok {
 		return a.readPass(ctx, tx)
