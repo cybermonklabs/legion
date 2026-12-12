@@ -73,6 +73,12 @@
       ],
       "faults": [
         {
+          "name": "legacy-only-restore",
+          "patch": "tests/models/ci-fold/faults/legacy-only-restore.patch",
+          "violates": "settlementGroupsSafe",
+          "stage": "exhaustive"
+        },
+        {
           "name": "lower-id-replaces-completed",
           "patch": "tests/models/ci-fold/faults/lower-id-replaces-completed.patch",
           "violates": "neverBackward",
@@ -93,12 +99,6 @@
         {
           "name": "live-legacy-restore-removed",
           "patch": "tests/models/ci-fold/faults/live-legacy-restore-removed.patch",
-          "violates": "settlementGroupsSafe",
-          "stage": "exhaustive"
-        },
-        {
-          "name": "legacy-only-restore",
-          "patch": "tests/models/ci-fold/faults/legacy-only-restore.patch",
           "violates": "settlementGroupsSafe",
           "stage": "exhaustive"
         },

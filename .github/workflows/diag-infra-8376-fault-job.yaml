@@ -1,0 +1,18 @@
+# DIAGNOSTIC (INFRA-8376, never merged): runs the formal-models job for ci-fold at the ci depth
+# with --enforce-limit, on the runner CI uses, at each push of the three diagnostic branches that
+# measure the fault job: legacy-only-restore first, four TLC workers, and both.
+name: diag INFRA-8376 ci-fold fault job
+on:
+  push:
+    branches:
+      - "legion/INFRA-8376.diag-fault-first"
+      - "legion/INFRA-8376.diag-fault-4w"
+      - "legion/INFRA-8376.diag-fault-both"
+jobs:
+  formal-models:
+    uses: ./.github/workflows/ci-job-formal-models.yaml
+    with:
+      # ci-ok-report reads a changes result on every event and posts nothing outside a merge group.
+      ci-ok-changes: '{"result":"success","outputs":{}}'
+      depth: ci
+      models: ci-fold
