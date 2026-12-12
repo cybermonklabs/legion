@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -63,7 +64,10 @@ type PullRequestReview struct {
 // or, in a row an event created, that no event or read has given yet, until a read or an event
 // carries it, and holds mergewindow.UnreadReviews while the snapshot ReadWindow read the pull
 // request's reviews in holds an approval no writers-only read has returned (readWindowPullRequests);
-// it is sorted, each name once. Conflicting is whether the newest read of GitHub that answered
+// it is sorted, each name once. UnreadCauses is, by the name of a fact of Unread, the answer of the
+// read that left it unread (unread_causes): for the checks, the error of the last read of the head's
+// CI record, where that read failed; nil where none is. Conflicting is whether the newest read of
+// GitHub that answered
 // the pull request's mergeable CONFLICTING or MERGEABLE answered CONFLICTING, at the head row's
 // head and base_ref (conflicting_head and conflicting_base_ref, WindowReconcile.writePull): an
 // UNKNOWN answer changes nothing, and a conflict at another head or on another base is none.
@@ -86,10 +90,25 @@ type WindowFacts struct {
 	StackNumber           *int
 	StackBaseRef          *string
 	Unread                []string
+	UnreadCauses          map[string]string
 	Conflicting           bool
 	approvalCheck         *windowApprovalCheckRead
 	approvalCheckAnswered int64
 	checkRuns             []cistore.CheckRunRef
+}
+
+// addCause records cause as the answer of the read that left fact unread.
+func (f *WindowFacts) addCause(fact, cause string) {
+	if f.UnreadCauses == nil {
+		f.UnreadCauses = map[string]string{}
+	}
+	f.UnreadCauses[fact] = cause
+}
+
+// windowChecksCauseKey is the key of unread_causes that holds the error of the last read of
+// head's CI record that failed (WindowReconcile.keepChecksFailure).
+func windowChecksCauseKey(head string) string {
+	return mergewindow.UnreadChecks + "@" + head
 }
 
 // windowApprovalCheckRead is a read of the approval check the reconcile stored: the head it was
@@ -156,23 +175,54 @@ type WindowRead struct {
 	ApprovalCheck mergewindow.ApprovalCheck
 }
 
-// unreadEdit is the SQL of a facts row's unread array with the names of the text[] parameter add
-// added and those of clear taken out, each name once, sorted: the one form every writer of the
-// array uses. Both parameters are windowNames, never null.
-func unreadEdit(add, clear string) string {
-	return unreadEditOf("unread", add, clear)
+// unreadSet is the assignments of one edit of a facts row's unread array and of its
+// unread_causes, the one form every writer of the array uses: the array with the names of the
+// text[] parameter add added and those of clear taken out, each name once, sorted; and the causes
+// with the cause of each fact of add and of clear taken out, then the jsonb parameter causes put
+// in, a cause by the name of each fact of add that a read gave one for (windowCauses). So a fact a
+// statement marks unread keeps only the cause that mark gives it, one it clears keeps none, and no
+// cause is kept against another fact. add and clear are windowNames, never null.
+func unreadSet(add, clear, causes string) string {
+	return unreadSetOf("", add, clear, causes)
 }
 
-// unreadEditOf is unreadEdit of the array column names, for a statement where unread alone is
-// ambiguous: an upsert's do update, which also sees excluded.unread.
-func unreadEditOf(column, add, clear string) string {
-	return "array(select distinct u from unnest(" + column + " || " + add + "::text[]) u where not (u = any(" + clear + "::text[])) order by u)"
+// unreadSetOf is unreadSet reading the columns of table, as "f." or "pull_request_window_facts.",
+// for a statement where the bare names are ambiguous: an upsert's do update, which also sees
+// excluded.unread.
+func unreadSetOf(table, add, clear, causes string) string {
+	return "unread = array(select distinct u from unnest(" + table + "unread || " + add + "::text[]) u where not (u = any(" + clear + "::text[])) order by u), " +
+		"unread_causes = (coalesce(" + table + "unread_causes, '{}'::jsonb) - (" + add + "::text[] || " + clear + "::text[])) || coalesce(" + causes + "::jsonb, '{}'::jsonb)"
 }
 
 // windowNames is names as a text[] parameter: never nil, since a null array would empty the
-// unread array unreadEdit builds.
+// unread array unreadSet builds.
 func windowNames(names ...string) []string {
 	return append([]string{}, names...)
+}
+
+// windowCauses is the causes parameter of unreadSet that gives cause, as a facts row keeps it
+// (windowStoredCause), to each of facts, and none where cause is "": never nil.
+func windowCauses(cause string, facts ...string) map[string]string {
+	causes := make(map[string]string, len(facts))
+	if cause == "" {
+		return causes
+	}
+	for _, fact := range facts {
+		causes[fact] = windowStoredCause(cause)
+	}
+	return causes
+}
+
+// windowVolatile matches the parts of an answer that change from one read to the next for one
+// failure: the request id GitHub's GraphQL asks to be quoted when reporting an error, and the wait
+// and the recorded time of a rate limit (githubapp.RateLimitError).
+var windowVolatile = regexp.MustCompile("\\s*Please include `[^`]*` when reporting this issue\\.?|, next request in [^:;]+| recorded at \\S+")
+
+// windowStoredCause is cause as a facts row keeps it and a status names it: without its
+// windowVolatile parts, so one failure at each read is one text, and a check run that names it is
+// not patched for it again. The reconcile's log line keeps cause whole.
+func windowStoredCause(cause string) string {
+	return windowVolatile.ReplaceAllString(cause, "")
 }
 
 // RecordWindowEnvelope records one envelope payload's window facts for a repository in repos:
@@ -371,7 +421,7 @@ func recordWindowPullRequestEvent(ctx context.Context, pool *store.Pool, e windo
 				closed_head = case when $12 and $10::timestamptz is not null and (f.event_at is null or $10 > f.event_at)
 					then null else f.closed_head end,
 				updated_at = stamp.written_at,
-				unread = `+unreadEditOf("f.unread", "'{}'", "$11")+`
+				`+unreadSetOf("f.", "'{}'", "$11", "null")+`
 			from stamp
 			where f.repo = $1 and f.number = $2 and ($10::timestamptz is null or f.event_at is null or $10 >= f.event_at)`,
 			e.repo, number, head, draft, cross, stackRead, base, stack, trunk, eventAt, clear, e.p["state"] == "open")
@@ -876,6 +926,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		var factsHead, checksHead *string
 		var queueWaits, checksUnread bool
 		var settlement []byte
+		var causes map[string]string
 		var checkHead, checkName, checkConclusion *string
 		var checkRun, checkApp *int64
 		var checkCompleted *time.Time
@@ -883,7 +934,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&p.Head.IssueKey, &p.Head.AttributionSource, &p.Head.Title, &p.Head.URL,
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
-			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &p.cross, &p.closedRead, &f.Conflicting,
+			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Conflicting,
 			&checksHead, &settlement, &checksUnread, &p.linkedFrom,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered); err != nil {
 			return p, err
@@ -892,6 +943,13 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			return p, nil
 		}
 		f.HeadSHA = *factsHead
+		// A cause counts only beside its fact's own mark: a release before unread_causes leaves
+		// the causes as they were when it clears a fact.
+		for _, fact := range f.Unread {
+			if cause := causes[fact]; cause != "" {
+				f.addCause(fact, cause)
+			}
+		}
 		if checkHead != nil && checkName != nil {
 			f.approvalCheck = &windowApprovalCheckRead{head: *checkHead, name: *checkName}
 			if checkRun != nil && checkApp != nil {
@@ -913,6 +971,9 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 		}
 		if checksUnread {
 			f.Unread = append(f.Unread, mergewindow.UnreadChecks)
+			if cause := causes[windowChecksCauseKey(p.Head.HeadSHA)]; cause != "" {
+				f.addCause(mergewindow.UnreadChecks, cause)
+			}
 		}
 		if queueWaits {
 			f.Unread = append(f.Unread, mergewindow.UnreadQueue)
@@ -983,7 +1044,7 @@ func windowPullRequestsQuery(linkedFrom string) string {
 				and (h.base_ref = w.default_branch or
 					(f.stack_head = h.head_sha and f.stack_base = h.base_ref
 						and f.stack_number is not null and f.stack_base_ref = w.default_branch)), false),
-			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.cross_repository,
+			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.unread_causes, f.cross_repository,
 			coalesce(f.closed_head = f.head_sha, false),
 			coalesce(f.conflicting_head = h.head_sha and f.conflicting_base_ref = h.base_ref, false),
 			c.head_sha, c.settlement, coalesce(c.unread, true),

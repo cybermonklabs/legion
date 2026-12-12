@@ -728,8 +728,10 @@ A review GitHub answers with no author, commit or time is no opinion and is left
 A pull request's opinionated reviews are read at most ten pages deep; one with more, or whose further review page answers null, fails or does not advance, is still recorded, with its head and facts from the read and its reviews marked unread, so it stays in the window as Not judged on its reviews, unless it is outside the merge queue and GitHub answers it `CONFLICTING` at its head and base, which refuses it before its reviews are read.
 That write has a one-second bound of its own, so a review page that the pass's deadline or a cancellation cut short still records the pull request.
 After a rate limit, the pass's deadline or a cancellation, its head row waits for the next pass, since only a GitHub read of the pull request writes a missing head row.
-Of the reads that leave reviews unread, only a review query that fails fails the pass: more pages than the bound, a null page or a page cursor that does not advance leave that one pull request's reviews unread and fail nothing.
-A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then fails; a rate limit, the pass's deadline or a cancellation stops the list at once.
+Of the reads that leave reviews unread, only a review query that fails fails the pass: more pages than the bound, a null page or a page cursor that does not advance leave that one pull request's reviews unread and fail nothing, though each keeps its cause beside the mark and writes the pass's WARN line for the pull request, as a failed one does.
+A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then the retained pull requests (`readRetained`), then fails, and `read_at` stays at the last complete read.
+A direct read of a retained pull request that fails does not stop the direct reads either: the pass reads the pull requests after it, then fails.
+A rate limit, the pass's deadline or a cancellation stops the list or the direct reads at once.
 One repository's failed read, a rate limit's included, does not stop the next one's: GitHub budgets each installation of the App apart, its GraphQL points as well as its REST calls, so a limit met on one repository's installation leaves another installation's repository to be read, and a repository on the limited installation has its reads held by the shared ledger before any is sent (`github_rate_limits`, below).
 The pass's error names each repository whose read failed, and only the pass's deadline or a cancellation ends it.
 
@@ -741,6 +743,7 @@ The same day it priced the approval check's selection alone on a list page of 10
 An installation has 5,000 primary points an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
 Each pass logs its queries, points, open pull request list pages (`open_pages`), GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
 It counts head lookups that returned or stamped a row separately: missing heads (`heads_written`), mismatched heads or branches (`heads_repaired`), and completed owed attribution reads (`heads_read`).
+Each pass and each refresh also logs one WARN line for each pull request a read left a fact of unread (`dispatch: merge window reconcile: a pull request's facts are left unread`): the repository, the number, and under `unread` each fact with the whole answer that left it so, GitHub's own or the read's failure.
 The `requests` field in each pass and refresh log counts HTTP attempts by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It includes retries, attribution reads, installation lookups, and token mints.
 An empty installation ID means the client did not know it, and status `0` means the attempt received no HTTP response.
@@ -886,7 +889,9 @@ Every verdict is `completed`:
 | Waiting for the queue cap | failure | `Waiting for the queue cap: #<n> waits for a place in a queue capped at <cap>` |
 | Waiting for a layer below it | failure | `Waiting for #<lower>, a layer below it, to enter first` |
 
-A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a pull request's reviews, an approval no writers-only read has returned among them (`the reviews of #<n>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`) or a merge queue not read (`the merge queue of <repo>`), and none of them justifies a new success.
+A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a fact of a pull request's readiness that a read did not answer, its head state (`the state of #<n> at <sha7>`), its reviews, an approval no writers-only read has returned among them (`the reviews of #<n>`), its checks (`the checks of #<n> at <sha7>`), its approval check (`the approval check of #<n> at <sha7>`) or its queue place (`the queue of #<n>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`) or a merge queue not read (`the merge queue of <repo>`), and none of them justifies a new success.
+A pull request of any rank that may land on the default branch holds another by the fact of it that was not read, named the same way, and by `the state of #<q>` where it has no head.
+Each line that names a fact names after it, in parentheses and cut at 200 characters, the answer of the read that left it unread, GitHub's own or the read's failure (`pull_request_window_facts.unread_causes`), where one is recorded; unread checks with no failed read name `the window holds no CI record of its head`; the title names the fact alone.
 A stale stack says `the stack of #<n>, not up to date`.
 The window gives way when the stored `merge_window_repositories.read_at` is more than 15 minutes old (`mergewindow.GitHubReadBound`).
 It then gives way on every head that is not queued, before any rule that holds a head or leaves it Not judged, unread reviews included.
@@ -5035,6 +5040,14 @@ A `CONFLICTING` answer records the head and base branch together, and a `MERGEAB
 The columns have no defaults or checks, so the migration reads and rewrites no rows.
 The runner bounds acquisition of the table lock, which lasts through commit.
 Older builds ignore the columns and leave existing observations unchanged.
+
+Migration `20261212195151_pull_request_window_unread_causes` adds the nullable `pull_request_window_facts.unread_causes` (jsonb) column.
+Each statement that edits a facts row's `unread` edits its causes too: a mark puts in the answer it was given for each fact it adds, and an edit that clears a fact takes that fact's answer out, so no answer stands against another fact.
+The loader takes an answer only beside its fact's own mark.
+Under `checks@<head>` the column keeps the error of the last read of that head's CI record that failed; a read that answers, or finds no record, takes it out.
+The column has no default or check, so the migration reads and rewrites no rows.
+The runner bounds acquisition of the table lock, which lasts through commit.
+Older builds ignore the column: a fact one of them marks unread can show the answer a newer build recorded for that same fact earlier, until a newer build's read writes the fact again.
 
 Migration `20261206131500_pull_request_window_approval_history` adds nullable `approval_history` and `approval_history_at` columns.
 The columns remain for a rolling release: the preceding release still writes them while both releases serve.

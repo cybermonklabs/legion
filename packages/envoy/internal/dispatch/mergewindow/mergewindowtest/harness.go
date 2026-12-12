@@ -62,7 +62,8 @@ type PullStack struct {
 
 // Pull is one pull request as the fake GitHub answers the reconcile's reads of it. Cross is whether
 // its head branch is a fork's, Stack its GitHub stack (nil for none), and Approvals its reviewers'
-// latest opinions, one per reviewer.
+// latest opinions, one per reviewer. MoreReviewPages answers its reviews with a further page, for
+// which GitHub answers no pull request, so a read of it leaves its reviews unread.
 type Pull struct {
 	Number                        int
 	Head, HeadRef, BaseRef, Title string
@@ -70,6 +71,7 @@ type Pull struct {
 	Cross, Queued                 bool
 	Stack                         *PullStack
 	Approvals                     []Review
+	MoreReviewPages               bool
 }
 
 // PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
@@ -1146,7 +1148,7 @@ func (p Pull) node(query string) map[string]any {
 		"isCrossRepository": p.Cross, "isDraft": false, "isInMergeQueue": p.Queued, "stack": stack,
 		"title": p.Title, "labels": map[string]any{"nodes": labelNodes(p.Labels)}}
 	if strings.Contains(query, "latestOpinionatedReviews(") {
-		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": false},
+		node["latestOpinionatedReviews"] = map[string]any{"pageInfo": map[string]any{"hasNextPage": p.MoreReviewPages, "endCursor": "page-1"},
 			"nodes": project(p.Approvals, strings.Contains(query, "writersOnly:true"))}
 	}
 	return node

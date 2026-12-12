@@ -1,0 +1,25 @@
+-- 20261212195151_pull_request_window_unread_causes.up.sql — why the merge window's last read of a
+-- pull request's fact left it unread.
+--
+-- The window reconcile marks a fact of a pull request unread (pull_request_window_facts.unread)
+-- when its read of GitHub could not give it, and a head's checks unread
+-- (pull_request_window_checks.unread) when its read of the listener's CI record could not. The
+-- column keeps the answer that left a fact so, which each status that waits on the fact names
+-- (mergewindow.Readiness.Cause), beside the fact:
+--   unread_causes  a jsonb object: for each fact of unread that a read left unread with an answer,
+--                  the fact's name and that answer, and under checks@<head> the error of the last
+--                  read of that head's CI record that failed. Each statement that edits unread edits
+--                  it too (delivery.unreadSet): a mark puts in the answer it was given for each fact
+--                  it adds, and an edit that clears a fact takes that fact's answer out. A read of
+--                  the CI record that answers, or finds no record, takes its head's error out.
+-- A null is no answer recorded.
+--
+-- The column is nullable with no default and no check, so the ALTER writes only the catalog.
+-- It reads and rewrites no rows. The migration holds the table lock through commit.
+-- The runner's lock_timeout (pgmigrate.LockTimeout, 5 s) bounds the wait for the lock.
+-- The release before this one names its own columns of the table in every write, so it serves on
+-- this schema and leaves the column as it is. A fact it marks unread can then show the answer a
+-- read of this release recorded for the same fact earlier, until a read of this release writes the
+-- fact again; it never shows an answer against another fact.
+alter table pull_request_window_facts
+    add column unread_causes jsonb;

@@ -227,10 +227,12 @@ go_test(
         "window_queue_reconcile_test.go",
         "window_reconcile_test.go",
         "window_refresh_test.go",
+        "window_reread_test.go",
         "window_reviews_test.go",
         "window_rows_test.go",
         "window_snapshot_test.go",
         "window_subjects_test.go",
+        "window_unread_test.go",
         "xid_window_test.go",
     ],
     data = glob(["testdata/**"]) + [

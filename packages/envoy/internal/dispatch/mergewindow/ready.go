@@ -54,9 +54,15 @@ func Ready(pr PullRequest, required []string, approval ApprovalCheck) Readiness 
 		readiness = approvalReadiness(pr, required, approval)
 	}
 	if !readiness.Ready && readiness.Unread == "" && queuePlaceUnread(pr) {
-		return Readiness{Unread: fmt.Sprintf("the queue of #%d", pr.Number)}
+		return pr.unreadAs(UnreadQueue, fmt.Sprintf("the queue of #%d", pr.Number))
 	}
 	return readiness
+}
+
+// unreadAs is Ready's answer that fact of pr, named text, was not read, with the answer of the
+// read that left it unread where pr records one.
+func (pr PullRequest) unreadAs(fact, text string) Readiness {
+	return Readiness{Unread: text, Cause: pr.UnreadCauses[fact]}
 }
 
 // approvalReadiness is Ready's rule for a pull request that is not ready by its queue place: the
@@ -65,7 +71,7 @@ func Ready(pr PullRequest, required []string, approval ApprovalCheck) Readiness 
 func approvalReadiness(pr PullRequest, required []string, approval ApprovalCheck) Readiness {
 	short := pr.Head[:min(7, len(pr.Head))]
 	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
-		return Readiness{Unread: fmt.Sprintf("the state of #%d at %s", pr.Number, short)}
+		return pr.unreadAs(UnreadState, fmt.Sprintf("the state of #%d at %s", pr.Number, short))
 	}
 	if pr.Conflicting {
 		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
@@ -81,7 +87,7 @@ func approvalReadiness(pr PullRequest, required []string, approval ApprovalCheck
 		return approved
 	}
 	if pr.ChecksHead == "" || pr.ChecksHead != pr.Head || slices.Contains(pr.Unread, UnreadChecks) {
-		return Readiness{Unread: fmt.Sprintf("the checks of #%d at %s", pr.Number, short)}
+		return pr.unreadAs(UnreadChecks, fmt.Sprintf("the checks of #%d at %s", pr.Number, short))
 	}
 	if refusal := requiredChecksRefusal(pr, required, approvalCheck); refusal != "" {
 		return Readiness{Reason: refusal + " at " + short}
@@ -95,7 +101,7 @@ func approvalReadiness(pr PullRequest, required []string, approval ApprovalCheck
 // why an approval of an earlier head counts.
 func reviewApproval(pr PullRequest) Readiness {
 	if slices.Contains(pr.Unread, UnreadReviews) {
-		return Readiness{Unread: fmt.Sprintf("the reviews of #%d", pr.Number)}
+		return pr.unreadAs(UnreadReviews, fmt.Sprintf("the reviews of #%d", pr.Number))
 	}
 	var approved, reason, unread string
 	var since time.Time
@@ -137,7 +143,7 @@ func reviewApproval(pr PullRequest) Readiness {
 // for any other.
 func checkApproval(pr PullRequest, approval ApprovalCheck, short string) Readiness {
 	if slices.Contains(pr.Unread, UnreadApprovalCheck) {
-		return Readiness{Unread: fmt.Sprintf("the approval check of #%d at %s", pr.Number, short)}
+		return pr.unreadAs(UnreadApprovalCheck, fmt.Sprintf("the approval check of #%d at %s", pr.Number, short))
 	}
 	run := pr.ApprovalCheck
 	if run == nil || run.Head != pr.Head || run.AppID != approval.AppID {

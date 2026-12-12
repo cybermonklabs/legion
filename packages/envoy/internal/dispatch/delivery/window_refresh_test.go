@@ -733,7 +733,7 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := r.markReviewsUnread(t.Context(), repo, 7); err != nil {
+			if err := r.markReviewsUnread(t.Context(), repo, &windowPassCost{}, "the read of page 2 of its reviews failed", 7); err != nil {
 				t.Fatal(err)
 			}
 		}, true, true, 0, true, true},
@@ -771,7 +771,7 @@ func TestAMarkAnEventFencesWhileItWaitsOnTheRowAsksForOneRefresh(t *testing.T) {
 			r.pool = storetest.Traced(t, events, backend, nil)
 			marked := make(chan error, 1)
 			mark := func() {
-				marked <- r.markUnread(t.Context(), repo, 7, started, mergewindow.UnreadState, mergewindow.UnreadReviews)
+				marked <- r.markUnread(t.Context(), repo, 7, started, "GitHub answered NOT_FOUND: Could not resolve to a PullRequest with the number of 7.", mergewindow.UnreadState, mergewindow.UnreadReviews)
 			}
 			if !row.held {
 				mark()

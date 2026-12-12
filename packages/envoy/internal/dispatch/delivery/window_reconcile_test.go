@@ -140,10 +140,23 @@ type windowTestGitHub struct {
 	reviewsPastBound bool
 	// reviewsRefused answers every further page of a pull request's reviews with GitHub's refusal.
 	reviewsRefused bool
-	reviewPages    int
+	// reviewsGone answers every further page of a pull request's reviews with no pull request.
+	reviewsGone bool
+	reviewPages int
 	// holdReviews, when set, is called as a further page of a pull request's reviews arrives, outside
 	// the fake's lock, and the page then answers nothing until its request ends.
 	holdReviews func()
+	// requestID, when set, is the request id each INTERNAL refusal asks to be quoted, as GitHub's
+	// does.
+	requestID string
+}
+
+// internal is the message of the fake's INTERNAL refusal of a query. The caller holds mu.
+func (g *windowTestGitHub) internal() string {
+	if g.requestID == "" {
+		return "Something went wrong while executing your query."
+	}
+	return "Something went wrong while executing your query. Please include `" + g.requestID + "` when reporting this issue."
 }
 
 // restReadCount sums the requests recorded by the fake. The caller holds mu.
@@ -254,7 +267,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			return
 		case strings.Contains(body.Query, "mergeQueue") && state.queueRefused:
 			state.queueReads++
-			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "Something went wrong while executing your query."}}})
+			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": state.internal()}}})
 			return
 		case strings.Contains(body.Query, "mergeQueue"):
 			state.queueReads++
@@ -265,6 +278,9 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 			state.reviewPages++
 			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "FORBIDDEN", "message": "Resource not accessible by integration"}}})
 			return
+		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsGone:
+			state.reviewPages++
+			data["repository"] = map[string]any{"pullRequest": nil}
 		case strings.Contains(body.Query, "pullRequest(number:$number)") && state.reviewsPastBound:
 			state.reviewPages++
 			data["repository"] = map[string]any{"pullRequest": map[string]any{"latestOpinionatedReviews": map[string]any{
@@ -279,7 +295,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 				t.Error("the list does not ask for the pull request's stack")
 			}
 			if fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"]) == state.failListOf {
-				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "Something went wrong while executing your query."}}})
+				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": state.internal()}}})
 				return
 			}
 			cursor, _ := body.Variables["cursor"].(string)
@@ -299,7 +315,7 @@ func newWindowTestReconcile(t *testing.T, ci CIRecords, repos ...string) (*Windo
 				"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(state.pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
 		case state.directRefused:
 			state.directReads++
-			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": "Something went wrong while executing your query."}}})
+			mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": state.internal()}}})
 			return
 		default:
 			state.directReads++
