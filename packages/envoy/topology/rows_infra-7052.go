@@ -190,19 +190,21 @@ func rowsINFRA7052() []Store {
 				Duplicates:   notificationRetention,
 			},
 			// The catch-up service's durable: a pull consumer of the retirement requests, each message
-			// acknowledged by itself, on three copies. Its ack wait is nats-server's default, 30
-			// seconds, stated because the table states every declared consumer's wait; every other
-			// setting is the server's default.
+			// acknowledged by itself, on three copies, with the settings the catch-up service's spec
+			// states: one request in flight at a time, a 30-second ack wait and no delivery limit, so a
+			// request is handled in order and redelivered until the service acknowledges it.
 			Consumers: []Consumer{{
 				Config: nats.ConsumerConfig{
 					Durable:       CatchupRetirementsDurable,
 					AckPolicy:     nats.AckExplicitPolicy,
 					FilterSubject: retirementRequests,
 					AckWait:       30 * time.Second,
+					MaxDeliver:    -1,
+					MaxAckPending: 1,
 					Replicas:      3,
 				},
 				Owner:  "INFRA-7053",
-				Source: `dispatch://INFRA-7053/spec@v51, "Retirement by the partition owner"`,
+				Source: `dispatch://INFRA-7053/spec@v56, "Retirement by the partition owner"`,
 			}},
 			Owner:     "INFRA-7052",
 			Writer:    "Envoy's publishers through internal/bus: the listener's publish route, Dispatch's outbox and the Legion daemon",

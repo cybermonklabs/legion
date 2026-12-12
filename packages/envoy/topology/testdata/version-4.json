@@ -57,8 +57,10 @@
           "deliver_policy": "all",
           "ack_policy": "explicit",
           "ack_wait": 30000000000,
+          "max_deliver": -1,
           "filter_subject": "notifications.envoy.retire.*",
           "replay_policy": "instant",
+          "max_ack_pending": 1,
           "num_replicas": 3
         }
       ]
