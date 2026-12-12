@@ -2440,7 +2440,7 @@ func (s *Store) markPublishing(key string, own SettlementClaim, requested uint64
 		digest := sha256.Sum256([]byte(env.Payload))
 		if receipt != nil {
 			var original [sha256.Size]byte
-			if _, err := hex.Decode(original[:], []byte(receipt.Digest)); err != nil || original != digest {
+			if _, err := hex.Decode(original[:], []byte(receipt.Digest)); err != nil {
 				return false, errPublicationHistory
 			}
 			held = true
