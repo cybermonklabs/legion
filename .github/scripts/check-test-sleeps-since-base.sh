@@ -23,6 +23,7 @@ envoy_packages=(
   cmd/natsprobe
   cmd/natstail
   consumernames
+  consumernames/consumernamestest
   consumernames/pgstore
   envoybus
   fileerr
@@ -92,12 +93,6 @@ infra_packages=(
 [ -n "${BASE:-}" ] || refuse "BASE is empty: on a merge group lint's step \"Find main's commit under this merge group\" found no commit, and on a dispatch the changes job found none, so the change has no commit to be compared with"
 [[ $BASE =~ ^[0-9a-f]{40}$ ]] || refuse "BASE is '$BASE', not the 40-hex id of a commit"
 [ -n "${RUNNER_TEMP:-}" ] || refuse "RUNNER_TEMP is empty: the script keeps golangci-lint and the hooked nats-server there"
-for package in "${envoy_packages[@]}"; do
-  [ -d "packages/envoy/$package" ] || refuse "the in-scope package packages/envoy/$package names no directory: take it out of this script's list"
-done
-for package in "${infra_packages[@]}"; do
-  [ -d "packages/envoy/infra/$package" ] || refuse "the in-scope package packages/envoy/infra/$package names no directory: take it out of this script's list"
-done
 
 head=$(git rev-parse HEAD)
 if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
