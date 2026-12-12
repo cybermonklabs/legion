@@ -37,6 +37,18 @@
  *  sidebar's column moved 2 px, the priority's margin 2 px shorter, the sidebar's sticky panel
  *  2 px shorter, and that panel scrolling with the page (`nudgeChrome`).
  *
+ *  The ask row stores four documents as versions, each the corpus's open ask (`ask`): at the top
+ *  level, in the deepest item of the first 8 and of all 33 levels of `list-nested-33-deep`, and
+ *  inside 60 nested quotes. Each must pass step 0, and its question paragraph must have twenty
+ *  zeros of room. The review margin draws the open ask's card on the base's page too, so step 1
+ *  holds the head to no breach the base's page does not also show, by its kind and its locator.
+ *  At the top level and in the 8-deep list, where the box that holds the ask's frame has room for
+ *  the frame's borders, its padding and twenty characters, the frame keeps the base's geometry: its
+ *  content starts where the base's does and its question is as wide. In the 33-deep list and the
+ *  60 quotes, a gate that steps the frame back over its left border and padding alone and keeps
+ *  its right padding and border (`LEFT_ONLY_ASK_GATE`), put over the page's own rules, must leave
+ *  the question short of twenty zeros, so the row can see such a gate.
+ *
  *  Each row attaches what steps 0 to 4 read with its steps' outcomes, and a screenshot of the page,
  *  and on the editable page another after typing.
  *
@@ -45,6 +57,7 @@
  */
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 
+import { nextFrames } from "./frames";
 import { type LayoutReading, measureLayout } from "./layout-measure";
 import {
   attachRecord,
@@ -92,7 +105,7 @@ import {
   WINDOW,
 } from "./nesting-layout";
 import { engineDocument } from "./read-back";
-import { type Browser, expect, type Page, type TestInfo, test } from "./test";
+import { type Browser, expect, type Locator, type Page, type TestInfo, test } from "./test";
 
 /** What step 5 types at the end of the deepest block. */
 const TYPED = "zz";
@@ -194,6 +207,30 @@ async function readBase(
   }
 }
 
+/** Step 0: opens `seeded`'s page, waits for its drawing to hold still, and answers how what the
+ *  page draws, the editor's own document and the server's stored tree each part from `expected`. */
+async function drawnDifferences(
+  page: Page,
+  seeded: SeededView,
+  expected: DocumentShape
+): Promise<string[]> {
+  await visit(page, seeded.path);
+  await awaitDrawn(page, seeded.view, DEADLINES.draw);
+  const editor = editorOf(page, seeded.view);
+  const drawn = await drawnShape(editor);
+  const tree = await editorTree(editor);
+  const stored = await seeded.stored();
+  return [
+    ...shapeDifferences("the drawn page", expected, drawn),
+    ...shapeDifferences("the editor's document", expected, shapeOf(tree)),
+    ...shapeDifferences(
+      "the server's stored tree",
+      expected,
+      stored === undefined ? undefined : shapeOf(stored)
+    ),
+  ];
+}
+
 /** Stores `markdown` for `view` beside a one-paragraph document, draws both on their page at the
  *  head and runs the steps of this file's head comment, and answers the record, which it also
  *  attaches with a screenshot of the page. */
@@ -236,22 +273,9 @@ async function checkDeepView(
     );
     if (!referenceChrome.ok) fail(REFERENCE_STEP, [referenceChrome.error]);
 
-    const step0 = await deadlineStep(record.steps, STEP_0, DEADLINES.draw, async () => {
-      await visit(page, seeded.path);
-      await awaitDrawn(page, view, DEADLINES.draw);
-      const drawn = await drawnShape(editor);
-      const tree = await editorTree(editor);
-      const stored = await seeded.stored();
-      return [
-        ...shapeDifferences("the drawn page", expected, drawn),
-        ...shapeDifferences("the editor's document", expected, shapeOf(tree)),
-        ...shapeDifferences(
-          "the server's stored tree",
-          expected,
-          stored === undefined ? undefined : shapeOf(stored)
-        ),
-      ];
-    });
+    const step0 = await deadlineStep(record.steps, STEP_0, DEADLINES.draw, () =>
+      drawnDifferences(page, seeded, expected)
+    );
     const differences = step0.ok ? step0.value : [step0.error];
     record.readings.step0 = {
       differences,
@@ -390,16 +414,24 @@ async function checkDeepView(
       DEADLINES.type,
       async () => {
         const before = await typeAtDeepestEnd(page, editor, TYPED);
-        let drawn: string[] = [];
+        // Each read sets `drawn` to how the drawn page parts from the typed shape, or to why the
+        // page could not be read, so where no read matches in time the step fails on the last.
+        let drawn = ["the drawn page: no read of its shape ran"];
         await expect
           .poll(
             async () => {
-              drawn = shapeDifferences("the drawn page", typedShape, await drawnShape(editor));
-              return drawn.length;
+              drawn = await drawnShape(editor).then(
+                (shape) => shapeDifferences("the drawn page", typedShape, shape),
+                (error: unknown) => [
+                  "the drawn page: a read of its shape failed: " +
+                    (error instanceof Error ? error.message : String(error)),
+                ]
+              );
+              return drawn;
             },
             { message: "the typed text never reached the drawn page", timeout: 15_000 }
           )
-          .toBe(0)
+          .toEqual([])
           .catch(() => undefined);
         const state = await editorState(editor);
         const caret = await caretPlace(editor);
@@ -600,4 +632,332 @@ test(CHROME_CONTROL_TITLE, async ({ browser }, testInfo) => {
     await attachRecord(testInfo, CHROME_CONTROL_TITLE, record);
     await context.close();
   }
+});
+
+const ASK_TITLE =
+  "an open ask's question keeps twenty zeros of room at the top level, in an 8-deep list, in a " +
+  "33-deep list and in 60 nested quotes";
+
+/** How far two readings of one box may part and still be the same box. */
+const SAME_PX = 1;
+
+/** The corpus's open ask stored as a version: its name in the record, its markdown, the level its
+ *  question stands at, and whether the box that holds its frame has room for the frame's borders,
+ *  its padding and twenty characters (`wide`) or not (`narrow`). */
+interface AskDocument {
+  readonly markdown: string;
+  readonly name: string;
+  readonly questionLevel: number;
+  readonly room: "narrow" | "wide";
+}
+
+/** `ask` in the deepest item of the first `depth` levels of `list-nested-33-deep`: its lines after
+ *  a blank line, indented to where that item's text starts. */
+function askInList(ask: string, depth: number): string {
+  const items = fixture("list-nested-33-deep").markdown.trimEnd().split("\n").slice(0, depth);
+  const indent = " ".repeat((items.at(-1) ?? "").indexOf("- ") + 2);
+  const lines = ask.trimEnd().split("\n");
+  const indented = lines.map((line) => (line === "" ? "" : `${indent}${line}`));
+  return `${[...items, "", ...indented].join("\n")}\n`;
+}
+
+/** `ask` inside `depth` nested quotes. */
+function askInQuotes(ask: string, depth: number): string {
+  const prefix = "> ".repeat(depth);
+  const lines = ask.trimEnd().split("\n");
+  return `${lines.map((line) => `${prefix}${line}`.trimEnd()).join("\n")}\n`;
+}
+
+function askDocuments(): AskDocument[] {
+  const ask = fixture("ask").markdown;
+  return [
+    { markdown: ask, name: "an open ask at the top level", questionLevel: 1, room: "wide" },
+    {
+      markdown: askInList(ask, 8),
+      name: "an open ask in an 8-deep list",
+      questionLevel: 9,
+      room: "wide",
+    },
+    {
+      markdown: askInList(ask, 33),
+      name: "an open ask in a 33-deep list",
+      questionLevel: 34,
+      room: "narrow",
+    },
+    {
+      markdown: askInQuotes(ask, 60),
+      name: "an open ask in 60 nested quotes",
+      questionLevel: 61,
+      room: "narrow",
+    },
+  ];
+}
+
+/** A gate for the ask's frame that steps it back over its 4 px left border and 1 rem left padding
+ *  alone, where the box that holds it leaves less than those and twenty characters, and keeps its
+ *  1 rem right padding and 1 px right border: its question then has 37 px less than the holder
+ *  where the gate stays open, and 17 px less where it steps back. */
+const LEFT_ONLY_ASK_GATE =
+  ".dispatch-doc .milkdown .editor .proof-typed-block-ask:not(:where(.not-prose, .not-prose *)) {" +
+  " margin-left: clamp(calc(-4px - 1rem), calc((100% - 4px - 1rem - 20ch) * 1000), 0px)" +
+  " !important; margin-right: 0px !important; padding-right: 1rem !important; }";
+
+const LEFT_ONLY_ASK_GATE_ID = "deep-layout-left-only-ask-gate";
+
+/** `editor`'s levels under `LEFT_ONLY_ASK_GATE`, which a style sheet of the row's own puts over
+ *  the page's rules and takes off after. Putting it on waits for the frames that lay the page out
+ *  again; a read after it is off lays the page out itself (`readLevels`). */
+async function readWithLeftOnlyGate(page: Page, editor: Locator): Promise<Geometry> {
+  await page.evaluate(
+    ({ css, id }) => {
+      const style = document.createElement("style");
+      style.id = id;
+      style.textContent = css;
+      document.head.append(style);
+    },
+    { css: LEFT_ONLY_ASK_GATE, id: LEFT_ONLY_ASK_GATE_ID }
+  );
+  try {
+    await nextFrames(page);
+    return await readLevels(editor);
+  } finally {
+    await page.evaluate((id) => document.getElementById(id)?.remove(), LEFT_ONLY_ASK_GATE_ID);
+  }
+}
+
+/** The ask in one reading of the levels: the text blocks at its question's level that hold the
+ *  question, those of them narrower than twenty zeros of their font (`narrowTexts`), and its
+ *  content hole's level at that depth. */
+interface AskReading {
+  readonly content: readonly Geometry["levels"][number][];
+  readonly narrow: readonly TextBox[];
+  readonly question: readonly TextBox[];
+}
+
+function askReading(geometry: Geometry, question: string, level: number): AskReading {
+  const boxes = geometry.texts.filter(
+    (text) => text.depth === level && question.startsWith(text.text)
+  );
+  return {
+    content: geometry.levels.filter((one) => one.kind === "typed" && one.depth === level),
+    narrow: narrowTexts(geometry).filter((text) => boxes.includes(text)),
+    question: boxes,
+  };
+}
+
+/** What is wrong with the room `reading` gives the question: no one text block holds it, or that
+ *  block is narrower than twenty zeros of its font. */
+function questionProblems(reading: AskReading): string[] {
+  if (reading.question.length !== 1) {
+    return [`${reading.question.length} text blocks hold the question, where one should`];
+  }
+  return reading.narrow.map(
+    (text) =>
+      `the question ${JSON.stringify(text.text)} has ${text.width.toFixed(2)} px of room, under ` +
+      `the ${text.twenty.toFixed(2)} px of twenty zeros`
+  );
+}
+
+/** How the head's frame parts from the base's where the box that holds it has room for it: where
+ *  its content starts in that box, and how wide its question is. */
+function frameChanges(head: AskReading, base: AskReading): string[] {
+  const [content] = head.content;
+  const [baseContent] = base.content;
+  const [question] = head.question;
+  const [baseQuestion] = base.question;
+  if (content === undefined || baseContent === undefined || baseQuestion === undefined) {
+    return [
+      `the head draws ${head.content.length} content holes of the ask, and the base ` +
+        `${base.content.length} with ${base.question.length} text blocks that hold the question`,
+    ];
+  }
+  const changes: string[] = [];
+  if (Math.abs(content.offset - baseContent.offset) > SAME_PX) {
+    changes.push(
+      `its content starts ${content.offset.toFixed(2)} px into the box that holds it, where the ` +
+        `base's starts ${baseContent.offset.toFixed(2)} px in`
+    );
+  }
+  if (question !== undefined && Math.abs(question.width - baseQuestion.width) > SAME_PX) {
+    changes.push(
+      `its question is ${question.width.toFixed(2)} px wide, where the base's is ` +
+        `${baseQuestion.width.toFixed(2)} px`
+    );
+  }
+  return changes;
+}
+
+/** What is wrong with `gated`, the ask in a narrow holder read under `LEFT_ONLY_ASK_GATE`: its
+ *  question must be one text block, short of twenty zeros. */
+function leftOnlyGateProblems(gated: AskReading): string[] {
+  const [question, ...more] = gated.question;
+  if (question === undefined || more.length > 0) {
+    return [`${gated.question.length} text blocks hold the question under it, where one should`];
+  }
+  if (gated.narrow.length > 0) return [];
+  return [
+    `it leaves the question ${question.width.toFixed(2)} px of room, no less than the ` +
+      `${question.twenty.toFixed(2)} px of twenty zeros, so the row could not see a frame that ` +
+      "keeps its right padding and border",
+  ];
+}
+
+/** `head` with only the breaches whose kind and locator no breach of `base` shares. */
+function breachesBeyond(head: LayoutReading, base: LayoutReading): LayoutReading {
+  const known = new Set(base.breaches.map(({ kind, locator }) => `${kind} ${locator}`));
+  return {
+    ...head,
+    breaches: head.breaches.filter(({ kind, locator }) => !known.has(`${kind} ${locator}`)),
+  };
+}
+
+/** An ask of the ask row with the shape the browser's own engine reads of it, its question's
+ *  text, and where it is stored. */
+interface SeededAsk extends AskDocument {
+  readonly expected: DocumentShape;
+  readonly question: string;
+  readonly seeded: SeededView;
+}
+
+interface AskRecord {
+  readonly failures: string[];
+  readonly name: string;
+  readonly readings: Record<string, unknown>;
+  readonly steps: StepRecord[];
+}
+
+/** Draws `ask` on `page` and reads it as this file's head comment says of the ask row, each step
+ *  under its own deadline, and answers the record. */
+async function checkAsk(
+  browser: Browser,
+  base: BaseSource,
+  page: Page,
+  testInfo: TestInfo,
+  ask: SeededAsk
+): Promise<AskRecord> {
+  const record: AskRecord = { failures: [], name: ask.name, readings: {}, steps: [] };
+  const fail = (step: string, problems: readonly string[]): void => {
+    for (const problem of problems) record.failures.push(`${ask.name}: ${step}: ${problem}`);
+  };
+  const editor = editorOf(page, ask.seeded.view);
+  const readingOf = (geometry: Geometry): AskReading =>
+    askReading(geometry, ask.question, ask.questionLevel);
+  try {
+    const step0 = await deadlineStep(record.steps, STEP_0, DEADLINES.draw, () =>
+      drawnDifferences(page, ask.seeded, ask.expected)
+    );
+    const differences = step0.ok ? step0.value : [step0.error];
+    record.readings.step0 = differences;
+    if (differences.length > 0) {
+      fail("step 0", differences);
+      return record;
+    }
+
+    const layout = await deadlineStep(
+      record.steps,
+      "step 1: the layout rule",
+      DEADLINES.layout,
+      () => page.evaluate(measureLayout)
+    );
+    if (!layout.ok) fail("step 1", [layout.error]);
+
+    const room = await deadlineStep(record.steps, "the question's room", DEADLINES.levels, () =>
+      readLevels(editor)
+    );
+    let head: AskReading | undefined;
+    if (room.ok) {
+      head = readingOf(room.value);
+      record.readings.question = head;
+      fail("the question's room", questionProblems(head));
+    } else {
+      fail("the question's room", [room.error]);
+    }
+
+    const baseReading = await deadlineStep(
+      record.steps,
+      `the base (${baseName(base)})`,
+      DEADLINES.base,
+      () => readBase(browser, base, page, ask.seeded, ask.expected)
+    );
+    if (baseReading.ok) {
+      const { geometry, layout: baseLayout, problems } = baseReading.value;
+      const baseAsk = readingOf(geometry);
+      record.readings.base = baseAsk;
+      fail("the base", problems);
+      if (layout.ok) {
+        record.readings.step1 = { base: breachLines(baseLayout), head: breachLines(layout.value) };
+        fail("step 1", breachLines(breachesBeyond(layout.value, baseLayout)));
+      }
+      if (ask.room === "wide") {
+        fail(
+          "the frame's geometry",
+          head === undefined ? ["no reading of the head's ask"] : frameChanges(head, baseAsk)
+        );
+      }
+    } else {
+      fail("the base", [baseReading.error]);
+    }
+
+    if (ask.room === "narrow") {
+      const control = await deadlineStep(
+        record.steps,
+        "the left-only gate",
+        DEADLINES.levels,
+        async () => ({
+          gated: await readWithLeftOnlyGate(page, editor),
+          restored: await readLevels(editor),
+        })
+      );
+      if (control.ok) {
+        const gated = readingOf(control.value.gated);
+        const restored = readingOf(control.value.restored);
+        record.readings.leftOnlyGate = { gated, restored };
+        fail("the left-only gate", leftOnlyGateProblems(gated));
+        fail("the left-only gate taken off", questionProblems(restored));
+      } else {
+        fail("the left-only gate", [control.error]);
+      }
+    }
+    return record;
+  } finally {
+    await attachScreenshot(page, testInfo, ask.name).catch((error: unknown) => {
+      fail("the screenshot", [String(error)]);
+    });
+  }
+}
+
+// SLOW(>=2s): four documents stored through the API, each drawn on its page at the head and read
+// again at the base, and two of them read once more under a gate the row puts on the page.
+test(ASK_TITLE, async ({ browser }, testInfo) => {
+  const asks = askDocuments();
+  // Each step ends at its own deadline (`DEADLINES`, `ENGINE_MS`); this budget is their sum for
+  // each document, with room for the seeds and the page.
+  const reads = DEADLINES.layout + 2 * DEADLINES.levels;
+  test.setTimeout(asks.length * (ENGINE_MS + DEADLINES.draw + reads + DEADLINES.base) + 60_000);
+  const [corpusQuestion] = shapeOf(fixture("ask").pm_json).blocks;
+  const base = baseSource();
+  await seedProject();
+  const { context, page } = await openLayoutPage(browser, WINDOW);
+  const records: AskRecord[] = [];
+  try {
+    for (const ask of asks) {
+      const expected = shapeOf(await engineDocumentWithin(ask.markdown, ENGINE_MS));
+      const question = expected.blocks.find(({ level }) => level === ask.questionLevel);
+      // What decides the row's scope: the browser's own engine reads the corpus ask's question at
+      // the level the document puts it, inside the ask.
+      const found = { kinds: question?.path.split(">").slice(-2), text: question?.text };
+      expect(found, `${ask.name}: the first text block at level ${ask.questionLevel}`).toEqual({
+        kinds: ["ask", "paragraph"],
+        text: corpusQuestion?.text,
+      });
+      const seeded = await seedView("version", ask.markdown, ask.name);
+      const seededAsk = { ...ask, expected, question: question?.text ?? "", seeded };
+      records.push(await checkAsk(browser, base, page, testInfo, seededAsk));
+    }
+  } finally {
+    await attachRecord(testInfo, ASK_TITLE, { base: baseName(base), records });
+    await context.close();
+  }
+  const failures = records.flatMap((record) => record.failures);
+  expect(failures, `the asks against ${baseName(base)}`).toEqual([]);
 });

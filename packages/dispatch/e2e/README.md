@@ -554,6 +554,8 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
 Both run in `chromium-layout` alone, which the full lane's layout job runs beside the regular shards (.github/ci-notes/dispatch-browser.md#layout-job), each step or document under a deadline the row holds.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
+`e2e/deep-layout.e2e.ts` also holds the corpus's open ask, at the top level, in an 8-deep and a 33-deep list and in 60 nested quotes, to its question's room, with a control that puts back a frame gate that counts its left side alone.
+`e2e/shallow-layout.e2e.ts` also holds one row that reads the corpus documents that hold a list or a quote until its 2 px control has parted a kept one from the base at each window.
 Each compares against a base, and its record names it.
 By default the base is the head's own page with the nesting gates taken out of its stylesheets (`nestingGates` in `e2e/nesting-layout.ts`).
 With `DISPATCH_E2E_LAYOUT_BASE_WEB_DIST` set, the base is another build's web dist: each row opens a second page whose document, scripts and stylesheets come from that dist, against this run's server, and refuses a base page that holds a nesting gate.
