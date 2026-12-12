@@ -1,3 +1,4 @@
+import { hasControlCharacter } from "./dispatch-href";
 import { utf8Bytes } from "./dispatch-text-rules";
 import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
 import {
@@ -52,7 +53,6 @@ import {
 import {
   BASE64_ALPHABET,
   base64,
-  CONTROL_CHARACTER,
   isDigestHex,
   isRandomId,
   isWellFormedText,
@@ -366,7 +366,7 @@ function isTopic(subject: string): boolean {
   if (!subject.startsWith("notifications.") || utf8Bytes(subject) > CATCHUP_LIMITS.topic_bytes) {
     return false;
   }
-  if (!isWellFormedText(subject) || CONTROL_CHARACTER.test(subject)) return false;
+  if (!isWellFormedText(subject) || hasControlCharacter(subject)) return false;
   if (Array.from(subject).some((character) => goBlankPattern.test(character))) return false;
   const tokens = subject.split(".");
   return tokens.every(
@@ -498,7 +498,7 @@ function decodeValue(what: string, type: CatchupFieldType, value: unknown): unkn
     case "text": {
       const max = type.maxBytes ?? Number.POSITIVE_INFINITY;
       return text(
-        (t) => t !== "" && isWellFormedText(t) && !CONTROL_CHARACTER.test(t) && utf8Bytes(t) <= max,
+        (t) => t !== "" && isWellFormedText(t) && !hasControlCharacter(t) && utf8Bytes(t) <= max,
         `non-empty text of at most ${max} bytes with no control character`
       );
     }
