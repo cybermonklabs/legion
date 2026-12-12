@@ -26,8 +26,9 @@
 # stub Oh My Pi the shim launched under it. Each condition is printed as it was observed, and the
 # first one that does not hold ends the run non-zero, naming it.
 #
-# Run it from a checkout on a Linux host with go, python3, jq, tmux, psql, curl, jj and git (the
-# daemon's boot refuses to start without jj and git), as
+# Run it from a checkout on a Linux host with go, python3, jq, tmux, psql, curl and git, and jj in
+# a jj checkout, whose revision lib/built-from.sh reads with jj (the run's legion.yaml names no
+# project, so the daemon's boot resolves no git, jj or gh of the host's), as
 #   LEGION_E2E_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database> \
 #     bash scripts/e2e/pane-environment-tmux.sh
 # LEGION_E2E_PG_DSN is required and names a loopback PostgreSQL server the run creates its own

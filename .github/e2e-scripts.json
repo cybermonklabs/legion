@@ -427,7 +427,7 @@
       "omp": false,
       "evidence_variable": "PANE_ENVIRONMENT_TMUX_EVIDENCE_DIR",
       "timeout_minutes": 20,
-      "why_hosted": "Run it from a checkout on a Linux host with go, tmux, psql, python3 and curl, as LEGION_E2E_PG_DSN=... bash scripts/e2e/pane-environment-tmux.sh; CI's service is the server it creates its own database on, and the run starts no container: its nats-server is the box's own or the pinned one go run builds, and the Oh My Pi its daemon names is a stub of the run's own that answers the plugin gate and launches no agent, so the job needs no omp. It opens one real pane and reads that pane's environment from /proc; a run takes about half a minute",
+      "why_hosted": "Run it from a checkout on a Linux host with go, tmux, psql, python3, jq and curl, as LEGION_E2E_PG_DSN=... bash scripts/e2e/pane-environment-tmux.sh; CI's service is the server it creates its own database on, and the run starts no container: its nats-server is the box's own or the pinned one go run builds, and the Oh My Pi its daemon names is a stub of the run's own that answers the plugin gate and launches no agent, so the job needs no omp. It opens one real pane and reads that pane's environment from /proc; a run takes about half a minute",
       "jj": false
     },
     {
