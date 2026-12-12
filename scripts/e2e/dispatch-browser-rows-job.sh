@@ -139,7 +139,6 @@ pod_wait=1800            # for the Job to start: a queue can hold it, and a comp
 poll=${DISPATCH_BROWSER_ROWS_POLL_SECONDS:-30} # how often the wait reads the Job and its results
 
 namespace_file=/var/run/secrets/kubernetes.io/serviceaccount/namespace
-run_label_key=dispatch-browser-rows-run
 
 commit=""
 merge_with=""
@@ -347,7 +346,7 @@ DBR_IN_ROWS=$rows DBR_IN_LABELS=$labels_text DBR_IN_ANNOTATIONS=$annotations_tex
   DBR_IN_NODE_SELECTOR=$node_selector DBR_IN_REPO=$repo DBR_IN_COMMIT=$commit DBR_IN_MERGE_WITH=$merge_with \
   DBR_IN_CONTROL_COMMIT=$control_commit DBR_IN_BUCKET=$bucket DBR_IN_OBJECT_PREFIX=$object_prefix \
   DBR_IN_IMAGE=$image DBR_IN_CPU=$cpu DBR_IN_MEMORY=$memory DBR_IN_DISK=$disk DBR_IN_DEADLINE=$deadline \
-  DBR_IN_JOB_TTL=$job_ttl DBR_IN_PREFIX=$prefix DBR_IN_NAMESPACE=$namespace DBR_IN_RUN_LABEL=$run_label_key=$run_label \
+  DBR_IN_JOB_TTL=$job_ttl DBR_IN_PREFIX=$prefix DBR_IN_NAMESPACE=$namespace DBR_IN_RUN_LABEL=dispatch-browser-rows-run=$run_label \
   python3 - "$program" "$manifest" << 'PYTHON' || refuse "the inputs above did not render a manifest"
 import json, os, re, sys
 
@@ -527,7 +526,7 @@ cleanup() {
       echo "cleanup: the Job's delete failed"
     setsid -w kubectl -n "$namespace" get job "$workload" --ignore-not-found
   else
-    echo "== cleanup: no Job name was read; deleting by label $run_label_key=$run_label"
+    echo "== cleanup: no Job name was read; deleting by label dispatch-browser-rows-run=$run_label"
     setsid -w kubectl -n "$namespace" delete job -l "dispatch-browser-rows-run=$run_label" --cascade=foreground --ignore-not-found ||
       echo "cleanup: the Job's delete failed"
     # An empty listing is no proof that none is left: a create the API server stored after this
@@ -544,7 +543,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-echo "== creating the Job ($run_label_key=$run_label)"
+echo "== creating the Job (dispatch-browser-rows-run=$run_label)"
 created=$(kubectl -n "$namespace" create -o jsonpath='{.metadata.name}' -f "$manifest") || refuse "kubectl did not create the Job"
 workload=$created
 echo "== created Job $namespace/$workload"

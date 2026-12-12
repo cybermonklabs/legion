@@ -52,6 +52,7 @@ for (const [before, after, outdent] of [
     "- Parent\n  - Before\n- Target\n  more\n- Tail",
     true,
   ],
+  ["- Parent\n- Target\n  - > -\tb", "- Parent\n  - Target\n    - > - b", false],
 ] as const) {
   test(`moves only the item subtree: ${JSON.stringify(before)}`, () => {
     const caret = before.indexOf("Target") + 3;
@@ -77,8 +78,14 @@ for (const [before, after, outdent] of [
 // a last line that looks like a fence but stands four or more columns in is code of an unclosed
 // fence and keeps its bytes.
 // An empty line, and a line of only spaces or tabs outside code, is a blank line and stays as it
-// is. A caret at the end of the item's words and a selection of them move it alike, one level in
-// for Tab and one level out for Shift+Tab.
+// is. On a moved line, the columns after each marker and each quote's `>`, up to the next of them
+// or to where the content of the line's block starts, are written as spaces of their old width:
+// at a new column a tab there would reach another tab stop, move the content against its marker
+// or quote, and change the code under it or make Tab refuse. In code and HTML that content starts
+// at the block's column, so a tab that column cuts through keeps its columns past it as spaces
+// and a whole tab past it stays a tab; elsewhere it starts at the line's words. A line that only
+// looks like a marker inside code keeps its bytes. A caret at the end of the item's words and a
+// selection of them move it alike, one level in for Tab and one level out for Shift+Tab.
 for (const [key, before, after, words, code] of [
   [
     "Shift+Tab",
@@ -240,6 +247,71 @@ for (const [key, before, after, words, code] of [
     "Bravo",
     "\tx",
   ],
+  [
+    "Tab",
+    "- z\n- a\n  - -\tb\n\n\t\t    code",
+    "- z\n  - a\n    - -   b\n\n              code",
+    "a",
+    "code",
+  ],
+  [
+    "Tab",
+    "- z\n- a\n  - -\tb\n\t\t   ```\n\t\t   x\n\t\t   ```",
+    "- z\n  - a\n    - -   b\n             ```\n             x\n             ```",
+    "a",
+    "x",
+  ],
+  ["Tab", "- z\n-\ta\n\n\t\tcode", "- z\n  -   a\n\n          code", "a", "code"],
+  [
+    "Shift+Tab",
+    "- z\n  - a\n    - -\tb\n\n\t\t    code",
+    "- z\n- a\n  - - b\n\n          code",
+    "a",
+    "code",
+  ],
+  [
+    "Tab",
+    "> - z\n> - a\n>   - -\tb\n>\n> \t\t    code",
+    "> - z\n>   - a\n>     - - b\n>\n>             code",
+    "a",
+    "code",
+  ],
+  ["Tab", "-   z\n- a\n  - -\t\tcode", "-   z\n    - a\n      - -       code", "a", "  code"],
+  [
+    "Tab",
+    "- z\n- a\n  ```\n  -\tliteral\n  ```",
+    "- z\n  - a\n    ```\n    -\tliteral\n    ```",
+    "a",
+    "-\tliteral",
+  ],
+  ["Tab", "- z\n- a\n  -\t    code", "- z\n  - a\n    -     code", "a", "code"],
+  ["Tab", "- z\n- a\n  -\t    ```", "- z\n  - a\n    -     ```", "a", "```"],
+  [
+    "Tab",
+    "9. z\n10. a\n    - -\tb\n\n\t\t    code",
+    "9. z\n   1. a\n      - - b\n\n              code",
+    "a",
+    "code",
+  ],
+  ["Tab", "- z\n- a\n  -\t\tcode", "- z\n  - a\n    -     code", "a", "code"],
+  ["Tab", "- z\n- a\n  -\t\t\tcode", "- z\n  - a\n    -     \tcode", "a", "\tcode"],
+  ["Tab", "- z\n- a\n  - \t  code", "- z\n  - a\n    -       code", "a", "  code"],
+  ["Tab", "- z\n- a\n  -\t    \tcode", "- z\n  - a\n    -     \tcode", "a", "\tcode"],
+  ["Tab", "- z\n- a\n  >\t    code", "- z\n  - a\n    >     code", "a", "code"],
+  [
+    "Tab",
+    "- z\n- a\n  > ```\n  > x\n  >\t\n  > y\n  > ```",
+    "- z\n  - a\n    > ```\n    > x\n    > \n    > y\n    > ```",
+    "a",
+    "x\n\ny",
+  ],
+  [
+    "Tab",
+    "- z\n- a\n  > -\tb\n  >\n  >         code",
+    "- z\n  - a\n    > -   b\n    >\n    >         code",
+    "a",
+    "code",
+  ],
 ] as const) {
   for (const mode of ["caret", "selection"] as const) {
     test(`${mode} ${key} moves each line of code with the code that holds it: ${JSON.stringify(before)}`, () => {
@@ -256,6 +328,37 @@ for (const [key, before, after, words, code] of [
       expect(codeValues(before)).toEqual([code]);
       expect(codeValues(moved)).toEqual([code]);
       expect(moved.slice(edit.map(from), edit.map(to))).toBe(words);
+    });
+  }
+}
+
+// A tab between a marker and its task's box is padding: Tab writes it as spaces of its width, so
+// the task's content column, and the code under it, keep their place. The tab after the box is
+// GFM's one separator before the task's words, past the padding, so it stays a tab and the task
+// keeps its state and words. A caret at the start of `a` and a selection of it move it alike.
+for (const [box, checked] of [
+  ["[ ]", false],
+  ["[x]", true],
+] as const) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} Tab keeps ${box}'s tab separator when moving its marker's padding`, () => {
+      const before = `- z\n- a\n  -\t${box}\tb\n\n\t\t    code`;
+      const after = `- z\n  - a\n    - ${box}\tb\n\n              code`;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, 6, false)
+          : listSelectionTabEdit(before, 6, 7, false);
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(gfmItems(moved)).toEqual([
+        ["z", null, 1, null],
+        ["a", "z", 2, null],
+        ["b", "a", 3, checked],
+      ]);
+      expect(codeValues(before)).toEqual(["    code"]);
+      expect(codeValues(moved)).toEqual(["    code"]);
+      expect(moved.slice(edit.map(6), edit.map(7))).toBe("a");
     });
   }
 }
@@ -295,8 +398,10 @@ test("selection Shift+Tab reads a fence's column past the markers before its lin
 // it and in the later items Shift+Tab puts in the lifted item, in a quote too, so the block keeps
 // it. HTML strips nothing past the content column of the item that holds it, so each line after
 // the block's first keeps every byte past that column, a tab there included. Such a line ends any
-// other HTML block, as a `<div>`: there it is a blank line and stays as it is. A caret at the end
-// of the item's words and a selection of them move it alike.
+// other HTML block, as a `<div>`: there it is a blank line and stays as it is. A tab after the
+// marker of an item that holds the block is written as spaces of its width, so the block keeps
+// its column in that item, and a line that only looks like a marker inside the block keeps its
+// bytes. A caret at the end of the item's words and a selection of them move it alike.
 for (const [key, before, after, words, html] of [
   [
     "Tab",
@@ -381,6 +486,27 @@ for (const [key, before, after, words, html] of [
     "- a\n  - b\n\n    <div>\n    x\n      \n    y",
     "b",
     "<div>\nx",
+  ],
+  [
+    "Tab",
+    "- z\n- a\n  - -\tb\n\n\t\t<pre>\n\t\t\tx\n\t\t</pre>",
+    "- z\n  - a\n    - -   b\n\n          <pre>\n          \tx\n          </pre>",
+    "a",
+    "<pre>\n\tx\n</pre>",
+  ],
+  [
+    "Tab",
+    "- z\n- a\n  - -\tb\n\n\t\t<div>\n\t\tx\n\t\t</div>",
+    "- z\n  - a\n    - -   b\n\n          <div>\n          x\n          </div>",
+    "a",
+    "<div>\nx\n</div>",
+  ],
+  [
+    "Tab",
+    "- z\n- a\n  <pre>\n  -\tliteral\n  </pre>",
+    "- z\n  - a\n    <pre>\n    -\tliteral\n    </pre>",
+    "a",
+    "<pre>\n-\tliteral\n</pre>",
   ],
 ] as const) {
   for (const mode of ["caret", "selection"] as const) {
@@ -784,10 +910,11 @@ for (const [key, before, after] of [
 
 // Tab nests an item under an empty item whose marker only spaces or tabs follow at that item's
 // content column (`contentIndent`), one column past the marker: two columns under `-`, three under
-// `1.`, however many spaces or tabs follow the marker. It does not nest it at the end of the
-// padding, which puts Charlie further in, where GFM can read it as code or as more of Alpha's
-// words. The box reads the empty item under Alpha's words as the first item of Alpha's sublist
-// (`emptyItemChain`), which stays where it is. A caret in Charlie's words and a selection from
+// `1.`, however many spaces or tabs follow the marker. After four spaces, a tab and a space, or a
+// tab after `1.`, the end of the padding is further in, where GFM can read Charlie as code or as
+// more of Alpha's words; after `  -\t` that end is the content column itself. The box reads the
+// empty item under Alpha's words as the first item of Alpha's sublist (`emptyItemChain`), which
+// stays where it is. A caret in Charlie's words and a selection from
 // Alpha's words to Charlie's move Charlie alike, and GFM reads the result as `parent`'s words with
 // Charlie in it: none, where Alpha's words read as a heading over the `-` line, or Alpha's words
 // and the `1.` line, which read as more of them.

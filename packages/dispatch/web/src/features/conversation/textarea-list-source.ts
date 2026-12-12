@@ -164,7 +164,7 @@ function codeBlock(
   const fence = opening.exec(text)?.[0];
   if (fence === undefined) return { column: content + 4, from, to };
   const before = text.slice(lineStart(text, from), from);
-  const column = columns(before) - containerPrefix(before, quotes).baseColumn;
+  const { indent: column } = containerPrefix(before, quotes);
   const last = lineStart(text, to);
   const line = text.slice(last, lineEndAt(text, last));
   const indent = indentation(line, quotes);
@@ -419,19 +419,18 @@ export function selectionMarker(text: string, item: Item, quotes: number): ListM
   if (head === undefined || head.at !== offset) return undefined;
   const start = lineStart(text, offset);
   const line = text.slice(start, offset);
-  const { baseColumn, containers, prefixEnd } = containerPrefix(line, quotes);
-  const column = columns(line);
+  const { baseColumn, containers, indent, prefixEnd } = containerPrefix(line, quotes);
   let split = offset;
   while (split > start && (text[split - 1] === " " || text[split - 1] === "\t")) split--;
   return {
     ...head,
     baseColumn,
-    indent: column - baseColumn,
+    indent,
     indentEnd: offset - start,
     needsQuoteSpace: false,
     prefixEnd,
     split: { prefix: containers.slice(0, prefixEnd), start: split },
-    width: markerWidth(head.token, head.padding, column),
+    width: markerWidth(head.token, head.padding, baseColumn + indent),
   };
 }
 
@@ -1027,8 +1026,7 @@ export function innerMarker(
   const own = markerLine(text, at, 0);
   if (own?.at !== at) return undefined;
   const line = text.slice(start, at);
-  const { baseColumn, prefixEnd } = containerPrefix(line, quotes);
-  const indent = columns(line.slice(prefixEnd), baseColumn) - baseColumn;
+  const { baseColumn, indent, prefixEnd } = containerPrefix(line, quotes);
   return {
     ...own,
     baseColumn,
@@ -1047,13 +1045,20 @@ function containerColumns(prefix: string): string {
 }
 
 /** Where the first `quotes` quotes of `line`, the part of a line before an item's marker, end,
- *  where other markers may stand before them or after them (`containerColumns`), and the column
- *  there. A marker's character right after a `>` is no space the quote takes. */
+ *  where other markers may stand before them or after them (`containerColumns`), the column
+ *  there and the columns past it. A marker's character right after a `>` is no space the quote
+ *  takes. */
 function containerPrefix(line: string, quotes: number) {
   const containers = containerColumns(line);
   let prefixEnd = quotePrefixLength(containers, quotes);
   if (containers[prefixEnd - 1] !== line[prefixEnd - 1]) prefixEnd--;
-  return { baseColumn: columns(containers.slice(0, prefixEnd)), containers, prefixEnd };
+  const baseColumn = columns(containers.slice(0, prefixEnd));
+  return {
+    baseColumn,
+    containers,
+    indent: columns(line) - baseColumn,
+    prefixEnd,
+  };
 }
 
 /** The item whose words the caret at `caret` stands in, on the line that starts at `start`,

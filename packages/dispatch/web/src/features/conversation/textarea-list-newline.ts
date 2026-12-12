@@ -3,8 +3,10 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { afterOpeners, splitMarks, stripsSpace, unitEdge } from "./textarea-list-inline";
 import {
   changesNothing,
+  containerEdit,
   itemTabEdit,
   joinEdits,
+  movedPadding,
   moveItem,
   shiftLine,
   shiftLines,
@@ -122,6 +124,11 @@ function shiftLaterLines(
         const boundary = verbatim(at, indent.indentEnd);
         if (boundary !== undefined || !blank) {
           shiftLine(line, indent, at, shift, boundary ?? indent.indent, edits);
+          const containers =
+            boundary === undefined
+              ? containerEdit(text, at, at + indent.indentEnd, blocks, quotes, content)
+              : undefined;
+          if (containers !== undefined) edits.push(containers);
         }
       }
     }
@@ -1081,7 +1088,17 @@ export function listNewlineEdit(text: string, caret: number): NewlineEdit | unde
         if (index === 0) {
           // The first item's marker follows the new marker on its line; its later lines move as
           // far as its content does.
-          const moved = content + markerWidth(itemHead.token, itemHead.padding, content);
+          const firstPadding = containerEdit(
+            text,
+            lineStart(text, itemHead.at),
+            itemHead.at + itemHead.token.length,
+            [item],
+            found.quotes,
+            itemHead.indent
+          );
+          const padded = movedPadding(text, itemHead, firstPadding);
+          const moved = content + markerWidth(itemHead.token, padded, content);
+          if (firstPadding !== undefined) edits.push(firstPadding);
           const shift = moved - itemHead.baseColumn - itemHead.indent - itemHead.width;
           shiftLines(
             text,

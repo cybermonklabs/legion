@@ -1,7 +1,9 @@
 import { type MovedBlock, readsBack } from "./textarea-list-readback";
 import {
   type Block,
+  blankStart,
   blockEnd,
+  columns,
   contentIndent,
   endingParagraph,
   fits,
@@ -19,6 +21,7 @@ import {
   lineParagraph,
   lineStart,
   marker,
+  markerLine,
   markerWidth,
   openingWords,
   quotedBlankLine,
@@ -89,6 +92,150 @@ export function shiftLine(
   }
 }
 
+type Holder = (start: number) => { readonly at: number; readonly column: number };
+
+/** Parsed containers distinguish prefixes from marker-like code, HTML and paragraph text. */
+function linePath(text: string, blocks: readonly Block[], start: number, end: number) {
+  const containers: Block[] = [];
+  let nodes = blocks;
+  for (;;) {
+    const node = nodes.find((block) => {
+      const from = block.position?.start.offset;
+      const to = blockEnd(text, block);
+      return from !== undefined && to !== undefined && from <= end && to >= start;
+    });
+    if (node === undefined) return { containers, leaf: undefined };
+    if (node.type === "list") {
+      nodes = node.children;
+    } else if (node.type === "listItem" || node.type === "blockquote") {
+      containers.push(node);
+      nodes = node.children;
+    } else {
+      return { containers, leaf: node };
+    }
+  }
+}
+
+/** A tab after `>` gives one column to the quote and the rest to its content.
+ *  An item's continuation lines retain its marker line's offset inside its enclosing container,
+ *  even where that container is a quote whose prefix has another width on this line. */
+function lineContainers(
+  text: string,
+  start: number,
+  containers: readonly Block[],
+  holder: Holder
+): { readonly contents: readonly number[]; readonly at: number } | undefined {
+  const contents: number[] = [];
+  let { at, column } = holder(start);
+  for (const [index, node] of containers.entries()) {
+    const from = node.position?.start.offset;
+    if (from === undefined) return undefined;
+    if (node.type === "blockquote") {
+      while (text[at] === " " || text[at] === "\t") at++;
+      if (text[at] !== ">") return undefined;
+      at++;
+      column = columns(text.slice(start, at)) + (text[at] === " " || text[at] === "\t" ? 1 : 0);
+    } else if (from >= start) {
+      const own = markerLine(text, from, 0);
+      if (own === undefined) return undefined;
+      const after = columns(text.slice(start, from)) + own.token.length;
+      const padding = columns(own.padding, after) - after;
+      at = from + own.token.length;
+      column = after + (blankStart(own) || padding > 4 ? 1 : padding);
+    } else {
+      const markerLineStart = lineStart(text, from);
+      const opened = lineContainers(text, markerLineStart, containers.slice(0, index + 1), holder);
+      if (opened === undefined) return undefined;
+      const outer = index === 0 ? holder(markerLineStart).column : opened.contents[index - 1];
+      column += opened.contents[index] - outer;
+    }
+    contents.push(column);
+  }
+  return { at, contents };
+}
+
+/** Tabs in a moved container prefix must keep their old columns, or its block content can move
+ *  against its markers. Code and HTML own every byte past their structural content boundary,
+ *  including on later and blank lines. Only a tab cut by that boundary loses its byte spelling:
+ *  its remaining columns become spaces too. Empty containers outside code and HTML keep their
+ *  trailing whitespace; task-box separators are beyond the prefix and stay literal. */
+export function containerEdit(
+  text: string,
+  start: number,
+  from: number,
+  blocks: readonly Block[],
+  quotes: number,
+  column: number
+): SourceEdit | undefined {
+  const end = lineEndAt(text, start);
+  let first = from;
+  while (first < end && text[first] !== "\t") first++;
+  if (first === end) return undefined;
+  const { containers, leaf } = linePath(text, blocks, start, end);
+  const opens = containers.some(
+    (node) => node.type === "blockquote" || (node.position?.start.offset ?? -1) >= start
+  );
+  if (!opens) return undefined;
+  const holder: Holder = (line) => {
+    const indent = indentation(text.slice(line, lineEndAt(text, line)), quotes);
+    return { at: line + indent.prefixEnd, column: indent.baseColumn + column };
+  };
+  const read = lineContainers(text, start, containers, holder);
+  if (read === undefined) return undefined;
+  let words = read.at;
+  while (text[words] === " " || text[words] === "\t") words++;
+  let boundary = leaf === undefined ? undefined : columns(text.slice(start, words));
+  const content = read.contents[read.contents.length - 1];
+  const leafStart = leaf?.position?.start.offset;
+  if (boundary !== undefined && leaf?.type === "code" && leafStart !== undefined) {
+    const opening = /`{3,}|~{3,}/y;
+    opening.lastIndex = leafStart;
+    const fence = opening.exec(text)?.[0];
+    const closing = text.slice(words, end).replace(/[ \t]+$/, "");
+    const closes =
+      fence !== undefined &&
+      start === lineStart(text, blockEnd(text, leaf) ?? end) &&
+      boundary < content + 4 &&
+      closing.length >= fence.length &&
+      closing === fence[0].repeat(closing.length);
+    if (fence === undefined) {
+      boundary = Math.min(boundary, content + 4);
+    } else if (leafStart < start && !closes) {
+      const fenceLine = lineStart(text, leafStart);
+      const opened = lineContainers(text, fenceLine, containers, holder);
+      if (opened === undefined) return undefined;
+      const indent =
+        columns(text.slice(fenceLine, leafStart)) - opened.contents[opened.contents.length - 1];
+      boundary = Math.min(boundary, content + indent);
+    }
+  } else if (boundary !== undefined && leaf?.type === "html" && (leafStart ?? end) < start) {
+    boundary = Math.min(boundary, content);
+  }
+  let at = from;
+  let width = columns(text.slice(start, from));
+  let written = "";
+  let tab = false;
+  while (boundary === undefined ? at < read.at : width < boundary) {
+    if (text[at] === "\t") {
+      written += " ".repeat(4 - (width % 4));
+      width += 4 - (width % 4);
+      tab = true;
+    } else {
+      written += text[at];
+      width++;
+    }
+    at++;
+  }
+  return tab ? { end: at, start: from, text: written } : undefined;
+}
+
+/** The padding after the marker `head` reads once `edit`, its `containerEdit` from the marker's
+ *  end, is made. */
+export function movedPadding(text: string, head: ListMarker, edit: SourceEdit | undefined): string {
+  if (edit === undefined) return head.padding;
+  return /^[ \t]*/.exec(`${edit.text}${text.slice(edit.end, head.end)}`)?.[0] ?? "";
+}
+
 /** Moves each line of `text` from `start` to `end`, inside `quotes` quotes, by `shift` columns,
  *  adding the changes to `edits` (`shiftLine`): each line with words, and each line of only spaces
  *  or tabs inside code or an HTML block that CommonMark keeps as written. A line whose leading
@@ -119,6 +266,11 @@ export function shiftLines(
     const boundary = verbatim(at, indent.indentEnd);
     if (blank && boundary === undefined) continue;
     shiftLine(source, indent, at, shift, boundary ?? indent.indent, edits);
+    const containers =
+      boundary === undefined
+        ? containerEdit(text, at, at + indent.indentEnd, blocks, quotes, column)
+        : undefined;
+    if (containers !== undefined) edits.push(containers);
   }
 }
 
@@ -224,7 +376,15 @@ export function moveItem(
   if (end === undefined) return undefined;
   const nextIndent = head.indent + by;
   const nextBase = head.baseColumn + (head.needsQuoteSpace && nextIndent > 0 ? 1 : 0);
-  const nextWidth = markerWidth(token, head.padding, nextBase + nextIndent);
+  const moves =
+    nextBase + nextIndent + token.length !== head.baseColumn + head.indent + head.token.length;
+  const markerLineStart = lineStart(text, head.at);
+  const markerEnd = head.at + head.token.length;
+  // A moved marker's padding keeps its width (`containerEdit`), so its content moves as far.
+  const padding = moves
+    ? containerEdit(text, markerLineStart, markerEnd, [item], quotes, head.indent)
+    : undefined;
+  const nextWidth = markerWidth(token, movedPadding(text, head, padding), nextBase + nextIndent);
   const content = contentIndent(head, nextIndent, token, nextWidth);
   const oldContent = contentIndent(head);
   if (head.split !== undefined) {
@@ -234,7 +394,6 @@ export function moveItem(
       text: `\n${head.split.prefix}${" ".repeat(nextIndent)}`,
     });
   } else {
-    const markerLineStart = head.at - head.indentEnd;
     if (opening?.kind === "blank") {
       const blank = quotedBlankLine(text, markerLineStart, head);
       edits.push({ end: markerLineStart, start: markerLineStart, text: blank });
@@ -246,14 +405,25 @@ export function moveItem(
     }
   }
   if (token !== head.token) {
-    edits.push({ end: head.at + head.token.length, start: head.at, text: token });
+    edits.push({ end: markerEnd, start: head.at, text: token });
   }
+  if (padding !== undefined) edits.push(padding);
   // The lines the opening puts on the marker line take no indent of their own: its last edit ends
   // right before the words or the inner marker it puts there.
   let rest = head.end;
   if (opening?.kind === "join") {
     edits.push(...opening.edits);
-    rest = lineEndAt(text, opening.edits[opening.edits.length - 1].end);
+    const inner = opening.edits[opening.edits.length - 1].end;
+    rest = lineEndAt(text, inner);
+    const joined = containerEdit(
+      text,
+      lineStart(text, inner),
+      inner,
+      item.children,
+      quotes,
+      oldContent
+    );
+    if (joined !== undefined) edits.push(joined);
   }
   shiftLines(text, rest, end, content - oldContent, oldContent, quotes, edits, item.children);
   return { column: nextBase + content, content, end };

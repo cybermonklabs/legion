@@ -21,8 +21,9 @@ import { listTypingEdit } from "./textarea-list-typing";
 // as they do when the editor's Enter splits the item there. Outside code and HTML such a line's
 // whole indent is written as spaces at its old column plus that width, as CommonMark reads only
 // its columns: a tab kept there would reach the next tab stop and put `Child` four columns in,
-// as code. A line the item reads lazily, less indented, and a blank line stay where they are. The
-// caret ends after the new item's marker.
+// as code. A line the item reads lazily, less indented, and a blank line stay where they are. An
+// empty item's tab stays a tab: its content starts one column past its marker, not past its
+// padding. The caret ends after the new item's marker.
 for (const [before, after, caret, items] of [
   [
     "9. Nine\n   1. Child",
@@ -94,6 +95,16 @@ for (const [before, after, caret, items] of [
       ["B", "", 2, null],
     ],
   ],
+  [
+    "9. Nine\n   -\t",
+    "9. Nine\n10. \n    -\t",
+    12,
+    [
+      ["Nine", null, 1, null],
+      ["", null, 1, null],
+      ["", "", 2, null],
+    ],
+  ],
 ] as const) {
   test(`the newline key keeps a wider number's later lines in its item: ${JSON.stringify(before)}`, () => {
     expect(pressNewline(before, before.indexOf("\n"))).toEqual({ caret, text: after });
@@ -112,7 +123,13 @@ for (const [before, after, caret, items] of [
 // block keeps its code or HTML. The opening and the closing fence, and an HTML block's first line,
 // hold none of the block's content in their indent: each gets its whole indent written as spaces.
 // A line of only spaces or tabs anywhere else, one that ends a `<div>` block included, is a blank
-// line and stays as it is. A split inside the words, before `at`, and one at their end move the
+// line and stays as it is. On each later line, the columns after each marker and each quote's
+// `>`, up to the next of them or to where the content of the line's block starts, are written as
+// spaces of their old width, so the content keeps its place against them and a wider number moves
+// it as far as the marker: in code and HTML that content starts at the block's column, so a tab
+// that column cuts through keeps its columns past it as spaces, a whole tab past it stays a tab,
+// and a quote's blank line inside a fence keeps the code's columns. A tab after a task's box is
+// past them and stays. A split inside the words, before `at`, and one at their end move the
 // later lines alike; the caret ends after the new item's marker.
 for (const [before, at, after, caret, values, blocks] of [
   [
@@ -218,6 +235,129 @@ for (const [before, at, after, caret, values, blocks] of [
     10,
     ["<div>\nx"],
     [["Al"], ["pha", "html", "more"]],
+  ],
+  [
+    "9. a\n   -\tb\n\n\t\t    code",
+    "\n",
+    "9. a\n10. \n    -    b\n\n             code",
+    9,
+    ["code"],
+    [["a"], ["list"]],
+  ],
+  [
+    "9. a\n   -\tb\n\n\t\t<pre>\n\t\t\tx\n\t\t</pre>",
+    "\n",
+    "9. a\n10. \n    -    b\n\n         <pre>\n         \tx\n         </pre>",
+    9,
+    ["<pre>\n\tx\n</pre>"],
+    [["a"], ["list"]],
+  ],
+  [
+    "9. a\n   -\tb\n\n\t\t<div>\n\t\tx\n\t\t</div>",
+    "\n",
+    "9. a\n10. \n    -    b\n\n         <div>\n         x\n         </div>",
+    9,
+    ["<div>\nx\n</div>"],
+    [["a"], ["list"]],
+  ],
+  [
+    "9. a\n   -\tb\n\n\t\t   ```\n\t\t   x\n\t\t   ```",
+    "\n",
+    "9. a\n10. \n    -    b\n\n            ```\n            x\n            ```",
+    9,
+    ["x"],
+    [["a"], ["list"]],
+  ],
+  [
+    "9. a\n   -\tb\n\t\t```\n\t\tx\n\t\t```",
+    "\n",
+    "9. a\n10. \n    -    b\n         ```\n         x\n         ```",
+    9,
+    ["x"],
+    [["a"], ["list"]],
+  ],
+  [
+    "9. a\n   - -\tb\n\n\t\t    code",
+    "\n",
+    "9. a\n10. \n    - -  b\n\n             code",
+    9,
+    ["code"],
+    [["a"], ["list"]],
+  ],
+  [
+    "9. a\n   - [x]\tb\n\n\t\t    code",
+    "\n",
+    "9. a\n10. \n    - [x]\tb\n\n             code",
+    9,
+    ["   code"],
+    [["a"], ["list"]],
+  ],
+  [
+    "9. a\n   -\t    code",
+    "\n",
+    "9. a\n10. \n    -        code",
+    9,
+    ["   code"],
+    [["a"], ["list"]],
+  ],
+  ["9. a\n   -\t    ```", "\n", "9. a\n10. \n    -        ```", 9, ["   ```"], [["a"], ["list"]]],
+  ["9. a\n   -\t\tcode", "\n", "9. a\n10. \n    -        code", 9, ["   code"], [["a"], ["list"]]],
+  [
+    "9. a\n   -\t\t\tcode",
+    "\n",
+    "9. a\n10. \n    -        \tcode",
+    9,
+    ["   \tcode"],
+    [["a"], ["list"]],
+  ],
+  [
+    "9. a\n   - \tb\n\n\t\t    code",
+    "\n",
+    "9. a\n10. \n    -    b\n\n             code",
+    9,
+    ["code"],
+    [["a"], ["list"]],
+  ],
+  [
+    "9. a\n   -\t    \tcode",
+    "\n",
+    "9. a\n10. \n    -        \tcode",
+    9,
+    ["   \tcode"],
+    [["a"], ["list"]],
+  ],
+  [
+    "9. a\n   -\t```\n\t\t\tx\n\t\t```",
+    "\n",
+    "9. a\n10. \n    -    ```\n         \tx\n         ```",
+    9,
+    ["\tx"],
+    [["a"], ["list"]],
+  ],
+  [
+    "9. a\n   -\t<pre>\n\t\t\tx\n\t\t</pre>",
+    "\n",
+    "9. a\n10. \n    -    <pre>\n         \tx\n         </pre>",
+    9,
+    ["<pre>\n\tx\n</pre>"],
+    [["a"], ["list"]],
+  ],
+  [
+    "9. a\n   >\t    code",
+    "\n",
+    "9. a\n10. \n    >        code",
+    9,
+    ["   code"],
+    [["a"], ["blockquote"]],
+  ],
+  ["9. a\n   > -\tb", "\n", "9. a\n10. \n    > -  b", 9, [], [["a"], ["blockquote"]]],
+  [
+    "9. a\n   > ```\n   > x\n   >\t\n   > y\n   > ```",
+    "\n",
+    "9. a\n10. \n    > ```\n    > x\n    >    \n    > y\n    > ```",
+    9,
+    ["x\n   \ny"],
+    [["a"], ["blockquote"]],
   ],
 ] as const) {
   test(`the newline key keeps the code and HTML of the later lines a wider number moves: ${JSON.stringify(before)} split before ${JSON.stringify(at)}`, () => {
@@ -747,7 +887,8 @@ for (const [before, after, caret, items, typed] of [
 
 // Putting the first sublist marker on the new item's line moves that item's later lines with its
 // content column (`shiftLines`), so its fenced code keeps a spaces-only line, and a tab past that
-// column stays a tab.
+// column stays a tab. A tab after that marker is written as spaces of its width, so the item's
+// content column moves as far as the marker and its code keeps its value.
 for (const [before, after, code] of [
   [
     "-  Zed\n\n      2. Kid\n\n         ```\n         x\n             \n         ```\n- Charlie",
@@ -759,6 +900,7 @@ for (const [before, after, code] of [
     "-  Zed\n-  2. Kid\n\n      ```\n      \tx\n      ```\n- Charlie",
     "\tx",
   ],
+  ["-  Zed\n\n      2.\tKid\n\n\t\t\t\tcode", "-  Zed\n-  2.    Kid\n\n             code", "code"],
 ] as const) {
   test(`the newline key keeps the code of a sublist's first item when moving its marker: ${JSON.stringify(before)}`, () => {
     const made = pressNewline(before, before.indexOf("Zed") + 3);
@@ -768,6 +910,30 @@ for (const [before, after, code] of [
       const kid = firstItem(gfmTree(text), (item) => itemWords(item) === "Kid");
       expect(kid?.children?.find((block) => block.type === "code")?.value).toBe(code);
     }
+  });
+}
+
+// A tab between a later item's marker and its task's box is padding: a wider number moves that
+// line and writes the tab as spaces of its width, so the task's content column, and the code under
+// it, move as far. The tab after the box is GFM's one separator before the task's words, past the
+// padding, so it stays a tab and the task keeps its state and words.
+for (const [box, checked] of [
+  ["[ ]", false],
+  ["[x]", true],
+] as const) {
+  test(`the newline key keeps ${box}'s tab separator when moving its marker's padding`, () => {
+    const before = `9. a\n   -\t${box}\tb\n\n\t\t    code`;
+    const after = `9. a\n10. \n    -    ${box}\tb\n\n             code`;
+    const made = pressNewline(before, 4);
+    expect(made).toEqual({ caret: 9, text: after });
+    if (made === undefined) throw new Error("The newline key was not taken");
+    expect(gfmItems(made.text)).toEqual([
+      ["a", null, 1, null],
+      ["", null, 1, null],
+      ["b", "", 2, checked],
+    ]);
+    expect(blockValues(before)).toEqual(["code"]);
+    expect(blockValues(made.text)).toEqual(["code"]);
   });
 }
 

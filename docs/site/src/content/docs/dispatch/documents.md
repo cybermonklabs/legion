@@ -86,6 +86,10 @@ Without a task box, an empty item's content column is one column past its marker
 Three kinds of moved line keep every character past the column where their block's content starts, a tab included: every line of indented code, past four columns beyond the content column of the item that holds it; each line of fenced code after its opening fence, up to but not including its closing fence, past the column of the opening fence; and each line of an HTML block after its first, past the content column of the item that holds it.
 Only the columns up to that column change, written as spaces at their new place, and a tab that the column cuts through keeps its columns past it as spaces.
 Every other moved line, an opening or closing fence, an HTML block's first line, a paragraph line and an item's marker line among them, gets its whole indent written as spaces at its old column plus the move, as Markdown reads only the columns of those spaces and tabs.
+On each moved line, the columns after each list marker and quote `>` up to the next marker or quote, or to where the block's content starts on that line, become spaces of their old width.
+This includes code and HTML that began on an earlier line.
+A tab cut by a boundary keeps its remaining columns as spaces too; every byte past the last boundary, including a tab after a task box, stays as written.
+An empty item's tab outside code and HTML stays as written.
 When the moved item is empty, Markdown would end it at a blank line, so Dispatch removes the blank lines between it and the first later sibling it takes in, or, where no later siblings follow it, the parent item's later blocks: they start on the line under its marker, and a paragraph there reads as the item's words.
 A task box alone on the moved item's marker line keeps those blank lines, because Markdown reads the box as words and does not end the item there; a sibling or a paragraph after them stays in the task.
 The newline key, `Tab` and `Shift+Tab` add a space after a task box where none follows it and they leave the caret there.

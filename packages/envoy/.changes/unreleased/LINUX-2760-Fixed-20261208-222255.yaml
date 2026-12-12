@@ -80,9 +80,14 @@ body: |-
   line of fenced code between its opening and its closing fence every character past the opening
   fence's column, and each line of an HTML block after its first every character past its item's
   content column, a tab included; every other moved line, the fences and an HTML block's first
-  line among them, gets its whole indent written as spaces at its old column plus the move. An
-  item that ends in an unclosed fence or HTML block right before a later item moves with only its
-  own lines, and the later item stays where it is. Where the moved item is empty, the blank lines
+  line among them, gets its whole indent written as spaces at its old column plus the move.
+  On each moved line, the columns after each list marker and quote `>` up to the next marker or
+  quote, or to where the block's content starts on that line, become spaces of their old width.
+  This includes code and HTML that began on an earlier line. A tab cut by a boundary keeps its
+  remaining columns as spaces too; every byte past the last boundary, a tab after a task box
+  included, stays as written. An empty item's tab outside code and HTML stays as written.
+  An item that ends in an unclosed fence or HTML block right before a later item moves with only
+  its own lines, and the later item stays where it is. Where the moved item is empty, the blank lines
   between it and the first later sibling it takes in, or, where none follows it, the parent's
   later blocks, go, as a blank line would end it. An empty task keeps those blank lines, so words
   typed after its box stay in a paragraph of their own.

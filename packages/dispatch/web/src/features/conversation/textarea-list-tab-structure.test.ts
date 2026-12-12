@@ -24,12 +24,12 @@ for (const [before, after, outdent] of [
   ],
   [
     "-\tParent\n-\tTarget\n    - Descendant\n- Tail",
-    "-\tParent\n    -\tTarget\n        - Descendant\n- Tail",
+    "-\tParent\n    -   Target\n        - Descendant\n- Tail",
     false,
   ],
   [
     "-  Parent\n-\tTarget\n    - Descendant\n- Tail",
-    "-  Parent\n   -\tTarget\n        - Descendant\n- Tail",
+    "-  Parent\n   -   Target\n       - Descendant\n- Tail",
     false,
   ],
   [">- Parent\n>- Target", ">- Parent\n>   - Target", false],
