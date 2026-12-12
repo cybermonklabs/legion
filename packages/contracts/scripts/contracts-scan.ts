@@ -1579,13 +1579,14 @@ class Evaluator {
     let supplied: Map<string, Input> | undefined;
     if (
       this.typed !== undefined &&
+      fn.ir.parameters !== undefined &&
       !call.spread &&
       returned.k === "call" &&
       returned.callee.k === "get" &&
       OBJECT_ROOTS[returned.callee.name] === true &&
       this.ir(returned.callee.base, fn.file).t === "zod"
     ) {
-      for (const [index, id] of (fn.ir.parameters ?? []).entries()) {
+      for (const [index, id] of fn.ir.parameters.entries()) {
         const argument = call.args[index];
         if (id === undefined || argument === undefined) continue;
         const members = this.shapeOf(argument, file);
@@ -1594,12 +1595,14 @@ class Evaluator {
         supplied.set(`${fn.file}\0${id}`, { value: { t: "shape", members, schema: false }, depth });
       }
     }
-    // A value that reads the supplied parameters may neither escape this call nor be reused by
-    // another call of the same builder, so the call evaluates with a memo of its own.
+    // Parameter-dependent memo entries cannot be reused by another call. An unmodeled body
+    // can also change captured inputs, so it reads neither them nor their memoized values.
     const memo = this.memo;
     const inputs = this.inputs;
     const used = this.usedInput;
-    if (supplied !== undefined) {
+    const isolated =
+      supplied !== undefined || (fn.ir.parameters === undefined && inputs !== undefined);
+    if (isolated) {
       this.memo = new Map();
       this.inputs = supplied;
       this.depth = depth;
@@ -1608,7 +1611,7 @@ class Evaluator {
     this.busy.add(fn.key);
     const value = this.ir(returned, fn.file);
     this.busy.delete(fn.key);
-    if (supplied !== undefined) {
+    if (isolated) {
       // The call's own parameters are its arguments, which the caller read in its own scope; a
       // parameter of an enclosing call is read by the caller as well.
       const read = this.usedInput < depth ? this.usedInput : Number.POSITIVE_INFINITY;
@@ -2486,16 +2489,15 @@ function runtimeInput(
     };
   if (selection !== undefined)
     return selectedOrigin(checker, selection.from, [selection.step], seen);
+  if (ts.isElementAccessExpression(node))
+    return selectedOrigin(checker, node.expression, [undefined], seen);
   if (ts.isCallExpression(node)) {
     const returned = returnedOrigin(checker, node, [], seen);
     if (returned !== undefined) return returned.origin;
+    // Only the callable's provenance can explain an opaque call, never its arguments.
+    return runtimeInput(checker, node.expression, seen);
   }
-  // A call can be made from a parameter or from a value selected from one.
-  let origin: RuntimeInput | undefined;
-  ts.forEachChild(node, (child) => {
-    if (origin === undefined && ts.isExpression(child)) origin = runtimeInput(checker, child, seen);
-  });
-  return origin;
+  return undefined;
 }
 
 /** The origin of what `path` selects from the value a name is bound to. A parameter answers
@@ -2808,7 +2810,9 @@ function calledFunctions(checker: ts.TypeChecker, call: ts.CallExpression): ts.N
 
 /** A known function contributes only the value it returns, with its parameters bound to the
  * supplied arguments. One return is the same boundary the syntax evaluator uses; an opaque
- * return, multiple returns, or a cycle cannot borrow provenance from the call's other inputs. */
+ * return, multiple returns, or a cycle cannot borrow provenance from the call's other inputs.
+ * As in FileReader.functionIr, the arguments bind only where that return is the whole body.
+ * Other bodies can change their own or captured parameters, so neither proves an origin. */
 function returnedOrigin(
   checker: ts.TypeChecker,
   call: ts.CallExpression,
@@ -2841,24 +2845,29 @@ function returnedOrigin(
     call.arguments.some(ts.isSpreadElement)
   )
     return { origin: undefined };
-  const returned: (ts.Expression | undefined)[] = [];
-  if (!ts.isBlock(fn.body)) returned.push(fn.body);
+  let value: ts.Expression;
+  let bound = true;
+  if (!ts.isBlock(fn.body)) value = fn.body;
   else {
+    const returned: ts.ReturnStatement[] = [];
     const visit = (node: ts.Node) => {
-      if (ts.isReturnStatement(node)) returned.push(node.expression);
+      if (ts.isReturnStatement(node)) returned.push(node);
       if (!ts.isFunctionLike(node) && !ts.isClassLike(node)) ts.forEachChild(node, visit);
     };
     ts.forEachChild(fn.body, visit);
+    const [only] = returned;
+    if (returned.length !== 1 || only?.expression === undefined) return { origin: undefined };
+    value = only.expression;
+    bound = fn.body.statements.length === 1 && fn.body.statements[0] === only;
   }
-  const [value] = returned;
-  if (returned.length !== 1 || value === undefined) return { origin: undefined };
-  const arguments_ = new Map(seen.arguments);
+  const arguments_ = new Map(bound ? seen.arguments : undefined);
   for (const [index, parameter] of fn.parameters.entries()) {
     const supplied = call.arguments[index];
-    // Rest and default parameters need call evaluation the scan does not perform.
+    // Rest and default parameters need call evaluation the scan does not perform, and an
+    // unbound parameter answers no selection rather than becoming a free one.
     arguments_.set(
       parameter,
-      parameter.dotDotDotToken === undefined && parameter.initializer === undefined
+      bound && parameter.dotDotDotToken === undefined && parameter.initializer === undefined
         ? supplied
         : undefined
     );
@@ -2868,7 +2877,8 @@ function returnedOrigin(
     at: value,
     arguments: arguments_,
   });
-  if (origin === undefined) return { origin: undefined };
+  if (origin === undefined || (!bound && origin.parameters.length > 0))
+    return { origin: undefined };
   const callee = strip(call.expression);
   const name = fn.name?.getText() ?? (ts.isIdentifier(callee) ? callee.text : "called function");
   return { origin: { ...origin, reason: `shape returned by ${name}: ${origin.reason}` } };

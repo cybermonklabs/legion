@@ -689,8 +689,8 @@ describe("runtime builders and schema literals", () => {
         path: "specs.ts",
         members: ["wa", "wb", "wc"],
         optionalMembers: ["wc"],
-        builder: true,
-        unresolved: false,
+        builder: false,
+        unresolved: true,
       },
     ]);
   });
@@ -854,7 +854,12 @@ describe("runtime builders and schema literals", () => {
             "};"
           ),
       },
-      { requirements: [["op", "wa", "wb"], ["op", "ga", "gb"]] },
+      {
+        requirements: [
+          ["op", "wa", "wb"],
+          ["op", "ga", "gb"],
+        ],
+      },
       true
     );
     expect(found.failures).toEqual([]);
@@ -957,6 +962,121 @@ describe("runtime builders and schema literals", () => {
       expect(by("Changed")?.unresolved).toEqual(expect.any(String));
     });
   }
+
+  // A function whose return is a builder's shape binds the call's arguments by the same rule:
+  // only where that return is its whole body. After a statement that reassigns or mutates its
+  // parameter, or an alias of it, the caller's parameter proves no builder through that return.
+  for (const [change, body, builder] of [
+    [
+      "returns its parameter",
+      "return shape;",
+      "shape returned by selected: shape depends on parameter shape",
+    ],
+    [
+      "reassigns its parameter",
+      "shape = { wa: z.string(), wb: z.string(), wc: z.string() }; return shape;",
+      undefined,
+    ],
+    ["mutates its parameter", "shape.wc = z.string(); return shape;", undefined],
+    [
+      "mutates an alias of its parameter",
+      "const alias = shape; alias.wc = z.string(); return alias;",
+      undefined,
+    ],
+  ] as const) {
+    test(`reads the shape returned by a function that ${change}`, () => {
+      const found = scan(
+        {
+          "a.ts":
+            header +
+            lines(
+              "type Shape = Record<string, z.ZodType>;",
+              `function selected(shape: Shape) { ${body} }`,
+              "export function Bad(shape: Shape) { return z.looseObject(selected(shape)); }"
+            ),
+        },
+        { names: ["Bad"], requirements: [["wa", "wb", "wc"]] },
+        true
+      );
+      expect(found.failures).toEqual([]);
+      const bad = found.declarations.find((one) => one.symbol === "Bad/object");
+      expect(bad?.builder).toBe(builder);
+      expect(bad?.unresolved).toEqual(builder === undefined ? expect.any(String) : undefined);
+    });
+  }
+
+  for (const [effect, expression] of [
+    [
+      "sequence reassignment",
+      "(shape = { wa: z.string(), wb: z.string(), wc: z.string() }, shape)",
+    ],
+    ["Object.assign", "Object.assign(shape, { wc: z.string() })"],
+    [
+      "captured reassignment",
+      "(() => { shape = { wa: z.string(), wb: z.string(), wc: z.string() }; return shape; })()",
+    ],
+    ["captured mutation", "(() => { shape.wc = z.string(); return shape; })()"],
+  ] as const) {
+    test(`refuses shape provenance through ${effect} in returned and direct shapes`, () => {
+      const found = scan(
+        {
+          "a.ts":
+            header +
+            lines(
+              "type Shape = Record<string, z.ZodType>;",
+              `function selected(shape: Shape) { return ${expression}; }`,
+              "export function Bad(shape: Shape) { return z.looseObject(selected(shape)); }",
+              `export function inline(shape: Shape) { return z.looseObject(${expression}); }`,
+              "export const Changed = inline({ wa: z.string(), wb: z.string() }).extend({ extra: z.string() });"
+            ),
+        },
+        { names: ["Bad", "Changed"], requirements: [["wa", "wb", "wc"]] },
+        true
+      );
+      expect(found.failures).toEqual([]);
+      for (const symbol of ["Bad/object", "inline/object", "Changed"]) {
+        const declaration = found.declarations.find((one) => one.symbol === symbol);
+        expect(declaration).toBeDefined();
+        expect(declaration?.builder).toBeUndefined();
+        expect(declaration?.members).toBeUndefined();
+        expect(declaration?.unresolved).toEqual(expect.any(String));
+      }
+    });
+  }
+
+  test("preserves captured inputs through a sole return without sharing caller members", () => {
+    const found = scan(
+      {
+        "a.ts":
+          header +
+          lines(
+            "type Shape = Record<string, z.ZodType>;",
+            "function direct(shape: Shape) { return z.looseObject((() => shape)()); }",
+            "export const First = direct({ wa: z.string() }).extend({ extra: z.string() });",
+            "export const Second = direct({ wb: z.string() }).extend({ extra: z.string() });"
+          ),
+      },
+      ANY,
+      true
+    );
+    expect(found.failures).toEqual([]);
+    expect(found.declarations.filter((one) => one.builder)).toEqual([
+      expect.objectContaining({
+        symbol: "direct/object",
+        builder: "shape returned by called function: shape depends on parameter shape",
+        unresolved: undefined,
+      }),
+    ]);
+    for (const [symbol, own] of [
+      ["First", "wa"],
+      ["Second", "wb"],
+    ] as const) {
+      const declaration = found.declarations.find((one) => one.symbol === symbol);
+      expect(declaration?.members).toEqual([own, "extra"]);
+      expect(declaration?.builder).toBeUndefined();
+      expect(declaration?.unresolved).toBeUndefined();
+    }
+  });
 
   // Each level reads the level below through a binding no parameter reaches, in two calls, so a
   // scan that evaluated that binding again inside every call would make about 2^20 calls.
