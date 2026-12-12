@@ -95,16 +95,7 @@ type fixtureMessageReceipt struct {
 // 400 ARTIFACT_INPUT naming it; a body or a parent an ordinary message is refused is refused as
 // that message is.
 func (s *server) importMessageFixture(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireDocumentTestHooks(w, r); !ok {
-		return
-	}
-	hooks, ok := s.deps.Docs.(fixtureImportHooks)
-	if !ok {
-		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
-		return
-	}
-	if err := hooks.RequireTestHooks(); err != nil {
-		writeDocumentTestHookError(w, r, err)
+	if !s.requireFixtureHooks(w, r) {
 		return
 	}
 	var input fixtureMessageInput
@@ -205,6 +196,16 @@ type preassignedMap struct {
 	identities []docs.ImportedIdentity
 	targets    map[string]string
 	allocated  []string
+}
+
+func allocatedNotCreated(allocated []string, id string) []string {
+	notCreated := make([]string, 0, len(allocated))
+	for _, candidate := range allocated {
+		if candidate != id {
+			notCreated = append(notCreated, candidate)
+		}
+	}
+	return notCreated
 }
 
 // readPreassignedMap reads entries as a preassignedMap, each id a uuid in the form the store writes
@@ -357,15 +358,9 @@ func (fixture fixtureMessageWrite) validate(ctx context.Context, tx pgx.Tx) erro
 
 // receipt is the import's answer once message is stored.
 func (fixture fixtureMessageWrite) receipt(message model.Message) fixtureMessageReceipt {
-	notCreated := make([]string, 0, len(fixture.Allocated))
-	for _, id := range fixture.Allocated {
-		if id != message.ID {
-			notCreated = append(notCreated, id)
-		}
-	}
 	return fixtureMessageReceipt{
 		SourceID: fixture.SourceID, ID: message.ID, Message: message,
-		Allocated: fixture.Allocated, Created: []string{message.ID}, AllocatedNotCreated: notCreated,
+		Allocated: fixture.Allocated, Created: []string{message.ID}, AllocatedNotCreated: allocatedNotCreated(fixture.Allocated, message.ID),
 		SourceSHA256: fixture.SourceSHA256, StoredSHA256: itemblocks.BodySHA256(message.Body),
 		Unresolved: fixtureList(fixture.Unresolved), Protected: []docs.ImportedReference{},
 	}

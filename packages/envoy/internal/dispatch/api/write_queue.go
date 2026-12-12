@@ -103,11 +103,12 @@ func (s *server) queueLoggedEventOn(
 // readers between them read it once, for the first of the two texts that names a question block
 // and not at all for an ask whose texts name none. Both resolve the short ids for the ask's
 // author (refs.NewReader).
-func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.ReferenceChanges, error) {
+// insertedAt is nil for ordinary writes; a fixture passes its source creation time.
+func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, insertedAt *time.Time) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
 	document := refs.PendingAskDocument(ask)
 	located := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document).Mentions(ask.Question)
-	replacement, changes, err := planFoundReferences(ctx, tx, "ask", ask.ID, text.Refs(located), nil)
+	replacement, changes, err := planFoundReferences(ctx, tx, "ask", ask.ID, text.Refs(located), nil, insertedAt)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -130,7 +131,7 @@ func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *d
 func (s *server) queueEditedReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, fromKind, fromID, previous, body string) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
 	found := text.Refs(refs.NewReader(ctx, tx, writer, fromKind, fromID, s.deps.Origins).Mentions(body))
-	replacement, changes, err := planFoundReferences(ctx, tx, fromKind, fromID, found, refs.EditedTargets(previous, body, s.deps.Origins, found))
+	replacement, changes, err := planFoundReferences(ctx, tx, fromKind, fromID, found, refs.EditedTargets(previous, body, s.deps.Origins, found), nil)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -321,8 +322,8 @@ func queueReplacement(ledger *docs.Ledger, replacement refs.Replacement) error {
 // artifacts, which the reconciliation does not write, so it reads what it read after the write.
 // No document operation reconciles a comment's, an ask's or a message's references, so the
 // source's held edges are the stored ones.
-func planFoundReferences(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, moved []refs.Target) (refs.Replacement, model.ReferenceChanges, error) {
-	replacement, err := refs.PlanReplace(ctx, tx, fromKind, fromID, found, nil)
+func planFoundReferences(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, moved []refs.Target, insertedAt *time.Time) (refs.Replacement, model.ReferenceChanges, error) {
+	replacement, err := refs.PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt)
 	if err != nil {
 		return refs.Replacement{}, model.ReferenceChanges{}, err
 	}

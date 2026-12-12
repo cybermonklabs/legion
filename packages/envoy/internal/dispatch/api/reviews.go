@@ -1103,7 +1103,7 @@ func (s *server) openApprovalAsk(
 	// both named by the ask.opened below. They are planned against the ask this route writes,
 	// since the row holding it is queued above, and their statements are queued after that
 	// insert, which the rows of a part reference.
-	askChanges, err := s.queueNewAskReferences(ctx, tx, ledger, ask)
+	askChanges, err := s.queueNewAskReferences(ctx, tx, ledger, ask, nil)
 	if err != nil {
 		return nil, nil, err
 	}

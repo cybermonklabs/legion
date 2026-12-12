@@ -67,16 +67,7 @@ type fixtureCommentReceipt struct {
 }
 
 func (s *server) importCommentFixture(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireDocumentTestHooks(w, r); !ok {
-		return
-	}
-	hooks, ok := s.deps.Docs.(fixtureImportHooks)
-	if !ok {
-		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
-		return
-	}
-	if err := hooks.RequireTestHooks(); err != nil {
-		writeDocumentTestHookError(w, r, err)
+	if !s.requireFixtureHooks(w, r) {
 		return
 	}
 	var input fixtureCommentInput
@@ -89,26 +80,9 @@ func (s *server) importCommentFixture(w http.ResponseWriter, r *http.Request) {
 		s.writeFixtureImportError(w, r, err)
 		return
 	}
-	var target owner
-	switch {
-	case input.Issue != nil && input.Artifact == nil && strings.TrimSpace(*input.Issue) != "":
-		target = issueOwner(*input.Issue)
-	case input.Artifact != nil && input.Issue == nil:
-		id, err := importedUUID("artifact", *input.Artifact)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		// Use the ordinary document-owner boundary: an issue-linked document's comments
-		// belong to its issue; an agent conversation holds no comments.
-		r.SetPathValue("id", id)
-		_, target, err = s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	default:
-		writeError(w, r, apicode.ArtifactInput, "a comment import names exactly one owner: issue or artifact")
+	target, err := s.fixtureItemOwner(r, input.Issue, input.Artifact, "a comment")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	s.writeComment(w, r, target, comment, fixture)
@@ -230,15 +204,9 @@ func (fixture *fixtureCommentWrite) validate(ctx context.Context, tx pgx.Tx) err
 }
 
 func (fixture *fixtureCommentWrite) receipt(comment model.Comment) fixtureCommentReceipt {
-	notCreated := make([]string, 0, len(fixture.Allocated)-1)
-	for _, id := range fixture.Allocated {
-		if id != comment.ID {
-			notCreated = append(notCreated, id)
-		}
-	}
 	return fixtureCommentReceipt{
 		SourceID: fixture.SourceID, ID: comment.ID, Comment: comment,
-		Allocated: fixture.Allocated, Created: []string{comment.ID}, AllocatedNotCreated: notCreated,
+		Allocated: fixture.Allocated, Created: []string{comment.ID}, AllocatedNotCreated: allocatedNotCreated(fixture.Allocated, comment.ID),
 		SourceSHA256: fixture.SourceSHA256, StoredSHA256: itemblocks.BodySHA256(comment.Body),
 		Unresolved: fixtureList(fixture.Unresolved), Protected: []docs.ImportedReference{},
 	}

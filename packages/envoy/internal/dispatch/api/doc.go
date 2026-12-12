@@ -462,7 +462,8 @@
 // the same transaction before settling the source lifecycle state through asks.Recorded,
 // Ledger.PlanSettle and asks.Settled.Queue, appending supplied answer history as ask.answered
 // events and recording real artifact_reviews through QueueReview for answered approval requests.
-// Nothing is published to the outbox or live subscribers and no artifact version is added. Both
+// Every imported event, including reviews, is inserted with published_at set so the outbox never
+// delivers it. Nothing is published to live subscribers and no artifact version is added. Both
 // test-hook switches and authentication are required before body decoding.
 //
 // POST /api/v1/results/_test/import imports one historical check_results row after its document
@@ -473,13 +474,14 @@
 // session. Optional source_negative_control has its own source_negative_control_sha256. An optional
 // retraction names reason or source_reason, its source_sha256, actor, session and created_at.
 //
-// Every source text digest is verified before deriving mapped references. Under both issue owner
-// locks the import refuses an occupied result id, an unknown check and a check proved by CI
-// (409 CHECK_PROVED_BY_CI), and validates verdict, commit and counts. Subject and program come from
+// Every source text digest is verified over raw bytes before mapping references or normalizing
+// result text to line feeds. Retraction reasons are also trimmed. Under both issue owner locks the
+// import refuses an occupied result id, an unknown check and a check proved by CI
+// (409 CHECK_PROVED_BY_CI), and validates verdict, role, commit and counts. Subject and program come from
 // the target check, not the request. It inserts the historical result and optional retraction with
-// their explicit source timestamps, appending result.recorded and result.retracted without
-// publishing them. It never writes artifact_versions. Its 201 receipt reports source and target
-// ids, the result, allocation/create lists, source and stored digests and unresolved references.
+// their explicit source timestamps, appending result.recorded and result.retracted with published_at
+// set so the outbox never delivers them. It never writes artifact_versions. Its 201 receipt reports
+// source and target ids, the result, allocation/create lists, source and stored digests and unresolved references.
 // Ordinary result recording and retraction keep their existing rules and clocks.
 //
 // POST /api/v1/fixtures/_test/complete accepts the whole ids map, with unique sources and unique
@@ -487,7 +489,7 @@
 // one snapshot. Any unconsumed identity is 409 FIXTURE_INCOMPLETE naming every missing kind,
 // source and target; otherwise it returns 200 {complete: true, checked: len(ids), missing: []}.
 // Both hooks require authentication and both test-hook switches before decoding. Artifact imports
-// also refuse duplicate map targets and block-ask ids that collide with the artifact or map targets.
+// also refuse duplicate map targets and block-ask ids that collide with the artifact id or a non-ask mapped target.
 //
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //

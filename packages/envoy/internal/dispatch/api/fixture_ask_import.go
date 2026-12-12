@@ -163,16 +163,7 @@ type fixtureAskReceipt struct {
 }
 
 func (s *server) importAskFixture(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireDocumentTestHooks(w, r); !ok {
-		return
-	}
-	hooks, ok := s.deps.Docs.(fixtureImportHooks)
-	if !ok {
-		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
-		return
-	}
-	if err := hooks.RequireTestHooks(); err != nil {
-		writeDocumentTestHookError(w, r, err)
+	if !s.requireFixtureHooks(w, r) {
 		return
 	}
 	var input fixtureAskInput
@@ -185,26 +176,9 @@ func (s *server) importAskFixture(w http.ResponseWriter, r *http.Request) {
 		s.writeFixtureImportError(w, r, err)
 		return
 	}
-	var target owner
-	switch {
-	case input.Issue != nil && input.Artifact == nil && strings.TrimSpace(*input.Issue) != "":
-		target = issueOwner(*input.Issue)
-	case input.Artifact != nil && input.Issue == nil:
-		id, err := importedUUID("artifact", *input.Artifact)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		// Use the ordinary document-owner boundary: an issue-linked document's asks belong to its
-		// issue; an agent conversation holds no asks.
-		r.SetPathValue("id", id)
-		_, target, err = s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	default:
-		writeError(w, r, apicode.ArtifactInput, "an ask import names exactly one owner: issue or artifact")
+	target, err := s.fixtureItemOwner(r, input.Issue, input.Artifact, "an ask")
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	stored, err := s.writeFixtureAsk(r.Context(), target, fixture)
@@ -1027,13 +1001,13 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 	scope := refs.AskScopeOf(ask, deref(issueSpec))
 
 	// Index the ask's question references and parts dated explicitly at source created_at.
-	askChanges, err := s.queueFixtureNewAskReferences(ctx, tx, ledger, ask)
+	askChanges, err := s.queueNewAskReferences(ctx, tx, ledger, ask, &ask.CreatedAt)
 	if err != nil {
 		return model.Ask{}, err
 	}
-	if _, err := s.queueLoggedEvent(ledger, target.event(
+	if _, err := s.queueLoggedEvent(ledger, fixtureEvent(target.event(
 		"ask.opened", fixture.Author, model.NewAskEventPayload(ask, askChanges, scope),
-	), events.ThreadLoginsOf(ask.ID), "ask", ask.ID); err != nil {
+	)), events.ThreadLoginsOf(ask.ID), "ask", ask.ID); err != nil {
 		return model.Ask{}, err
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
@@ -1059,9 +1033,9 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 			copied := prior
 			histAsk.Answer = &copied
 			histActor := model.Actor{Kind: "user", ID: prior.User, Act: prior.Act}
-			if _, err := s.queueLoggedEvent(ledger, target.event(
+			if _, err := s.queueLoggedEvent(ledger, fixtureEvent(target.event(
 				"ask.answered", histActor, model.NewAskEventPayload(histAsk, model.ReferenceChanges{}, scope),
-			), events.ThreadLoginsOf(ask.ID), "ask", ask.ID); err != nil {
+			)), events.ThreadLoginsOf(ask.ID), "ask", ask.ID); err != nil {
 				return model.Ask{}, err
 			}
 		}
@@ -1089,9 +1063,9 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 		if fixture.State == asks.StateResolved {
 			eventType = "ask.resolved"
 		}
-		if _, err := s.queueLoggedEvent(ledger, target.event(
+		if _, err := s.queueLoggedEvent(ledger, fixtureEvent(target.event(
 			eventType, change.Who, model.NewAskEventPayload(ask, decisionChanges, scope),
-		), events.ThreadLoginsOf(ask.ID), "ask", ask.ID); err != nil {
+		)), events.ThreadLoginsOf(ask.ID), "ask", ask.ID); err != nil {
 			return model.Ask{}, err
 		}
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
@@ -1150,27 +1124,6 @@ func (s *server) writeFixtureAsk(ctx context.Context, target owner, fixture fixt
 		return model.Ask{}, err
 	}
 	return stored, nil
-}
-
-// queueFixtureNewAskReferences reconciles an imported ask's question references and parts with
-// explicit historical reference insertion time (ask.CreatedAt) rather than Postgres now().
-func (s *server) queueFixtureNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.ReferenceChanges, error) {
-	ctx = ledger.ReadContext(ctx)
-	document := refs.PendingAskDocument(ask)
-	located := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document).Mentions(ask.Question)
-	insertedAt := ask.CreatedAt
-	replacement, err := refs.PlanReplace(ctx, tx, "ask", ask.ID, text.Refs(located), &insertedAt)
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	changes, err := refs.CountedChanges(ctx, tx, replacement.Changed())
-	if err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	if err := queueReplacement(ledger, replacement); err != nil {
-		return model.ReferenceChanges{}, err
-	}
-	return s.queueAskParts(ctx, ledger, ask, document, ask.CreatedAt, true, changes)
 }
 
 // validate holds, under the owner lock, the copy's id to one no ask row and no retained ask graph
@@ -1239,15 +1192,9 @@ func requireFixtureHandedBackReply(ctx context.Context, tx pgx.Tx, target owner,
 }
 
 func (fixture fixtureAskWrite) receipt(ask model.Ask) fixtureAskReceipt {
-	notCreated := make([]string, 0, len(fixture.Allocated))
-	for _, id := range fixture.Allocated {
-		if id != ask.ID {
-			notCreated = append(notCreated, id)
-		}
-	}
 	return fixtureAskReceipt{
 		SourceID: fixture.SourceID, ID: ask.ID, Ask: newShapedAsk(ask, false),
-		Allocated: fixture.Allocated, Created: []string{ask.ID}, AllocatedNotCreated: notCreated,
+		Allocated: fixture.Allocated, Created: []string{ask.ID}, AllocatedNotCreated: allocatedNotCreated(fixture.Allocated, ask.ID),
 		SourceSHA256: fixture.SourceSHA256, StoredSHA256: itemblocks.BodySHA256(ask.Question),
 		Unresolved: fixtureList(fixture.Unresolved), Protected: []docs.ImportedReference{},
 	}

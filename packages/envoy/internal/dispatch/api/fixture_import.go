@@ -54,6 +54,45 @@ type fixtureImportHooks interface {
 	SettleImported(ctx context.Context, artifactID string, blockAskIDs map[string]string) ([]docs.ImportedBlockAskState, error)
 }
 
+func (s *server) requireFixtureHooks(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := s.requireDocumentTestHooks(w, r); !ok {
+		return false
+	}
+	hooks, ok := s.deps.Docs.(fixtureImportHooks)
+	if !ok {
+		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
+		return false
+	}
+	if err := hooks.RequireTestHooks(); err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return false
+	}
+	return true
+}
+
+func (s *server) fixtureItemOwner(r *http.Request, issue, artifact *string, noun string) (owner, error) {
+	switch {
+	case issue != nil && artifact == nil && strings.TrimSpace(*issue) != "":
+		return issueOwner(*issue), nil
+	case artifact != nil && issue == nil:
+		id, err := importedUUID("artifact", *artifact)
+		if err != nil {
+			return owner{}, err
+		}
+		// An issue-linked document's items belong to its issue; an agent conversation holds none.
+		r.SetPathValue("id", id)
+		_, target, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
+		return target, err
+	default:
+		return owner{}, errorf(apicode.ArtifactInput, "%s import names exactly one owner: issue or artifact", noun)
+	}
+}
+
+func fixtureEvent(event model.Event) model.Event {
+	event.SkipPublication = true
+	return event
+}
+
 // fixtureImportInput is the body of POST /api/v1/artifacts/_test/import: the owner, an issue's key
 // or a project's, and the one artifact the import copies, with every version the copy needs, the
 // complete source-to-copy map of what its selected texts cite, and the ask each ask block of its
@@ -100,8 +139,8 @@ type fixtureImportVersion struct {
 	SourceSHA256   *string       `json:"source_sha256"`
 }
 
-// fixtureImportIdentity is one entry of the source-to-copy map: a comment, an ask or a message by
-// its source id, and the id its copy takes, which a later step allocates the record under.
+// fixtureImportIdentity is one entry of the source-to-copy map: comments, asks, messages and results
+// by their source ids, and the ids their copies take, which a later step allocates the records under.
 type fixtureImportIdentity struct {
 	Kind   string `json:"kind" required:"true"`
 	Source string `json:"source" required:"true"`
@@ -159,18 +198,10 @@ type fixtureImportedArtifact struct {
 // and a settlement that opened another ask than the one the request chose, after the commit, is
 // 500 TEST_HOOK_FAILED.
 func (s *server) importArtifactFixture(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireDocumentTestHooks(w, r); !ok {
+	if !s.requireFixtureHooks(w, r) {
 		return
 	}
-	hooks, ok := s.deps.Docs.(fixtureImportHooks)
-	if !ok {
-		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
-		return
-	}
-	if err := hooks.RequireTestHooks(); err != nil {
-		writeDocumentTestHookError(w, r, err)
-		return
-	}
+	hooks := s.deps.Docs.(fixtureImportHooks)
 	// The import keeps every body it copies in its version's row, and an unselected version's row
 	// holds none, which a server with no file store refuses to read; a server with one reads a row
 	// without its bytes from the store by its hash, and would serve an unselected version wherever
@@ -328,7 +359,7 @@ func refuseTakenFixtureArtifact(ctx context.Context, tx pgx.Tx, target artifactT
 // takes it (docs.FixtureImport), each of its fields held to its shape: uuids where an id is named,
 // a slug the server would write, one of the three kinds, a primary that is an issue's document, a
 // creation time on the artifact and on every version, a selected body naming its fixed digest, a
-// map of comments, asks and messages, and each block ask's state with what decided it. What the
+// map of comments, asks, messages and results, and each block ask's state with what decided it. What the
 // fields hold together - the digests, the text, the asks' blocks - is the document service's to
 // hold (docs.Service.ImportFixture).
 func (input fixtureImportInput) request(target artifactTarget, project string) (docs.FixtureImport, error) {

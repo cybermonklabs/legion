@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 var fixtureResultPaths = []string{"/api/v1/results/_test/import", "/api/v2/_test/results/import"}
@@ -115,13 +117,14 @@ func TestFixtureResultImportPreservesHistoricalRowsWithoutVersions(t *testing.T)
 				// Exercise owner resolution, as well as the explicit owner exercised by refusals.
 				input.CheckIssueKey = ""
 				mapped, copied, outside := uuid.NewString(), uuid.NewString(), uuid.NewString()
-				observed := "See dispatch://result/" + mapped + " and dispatch://" + issue.Key + "/comment/" + outside + "."
-				negative := "Break dispatch://result/" + mapped + "."
+				observed := "See dispatch://result/" + mapped + " and dispatch://" + issue.Key + "/comment/" + outside + ".\r\nTwo failures.\rRun complete."
+				negative := "Break dispatch://result/" + mapped + ".\r\nThe run failed.\rAs expected."
 				input.SourceObserved, input.SourceSHA256 = &observed, fixtureDigest([]byte(observed))
 				input.SourceNegativeControl, input.SourceNegativeControlSHA256 = &negative, fixtureDigest([]byte(negative))
 				input.IDs = append(input.IDs, fixtureImportIdentity{Kind: "result", Source: mapped, Target: copied})
+				input.Surface, input.Run = "historical\r\npod\rreport", "go test\r\n./internal/check\r-v"
 				if retract {
-					reason := "Wrong environment; see dispatch://result/" + mapped + "."
+					reason := " \r\nWrong environment; see dispatch://result/" + mapped + ".\r\nRepeat required.\rUse the right pod. \r\n"
 					input.Retraction = &fixtureResultRetraction{
 						SourceReason: &reason, SourceSHA256: fixtureDigest([]byte(reason)), Actor: fixtureBob,
 						Session: "historical-review", CreatedAt: importTime(5, 0),
@@ -134,7 +137,7 @@ func TestFixtureResultImportPreservesHistoricalRowsWithoutVersions(t *testing.T)
 				defer unsubscribe()
 				receipt := requireFixtureResult(t, handler, path, input)
 				got := receipt.Result
-				wantObserved := strings.ReplaceAll(observed, mapped, copied)
+				wantObserved := "See dispatch://result/" + copied + " and dispatch://" + issue.Key + "/comment/" + outside + ".\nTwo failures.\nRun complete."
 				if receipt.SourceID != input.SourceID || receipt.ID != input.ID || got.ID != input.ID ||
 					!slices.Equal(receipt.Created, []string{input.ID}) || !slices.Equal(receipt.AllocatedNotCreated, []string{copied}) ||
 					receipt.SourceSHA256 != input.SourceSHA256 || receipt.StoredSHA256 != fixtureDigest([]byte(wantObserved)) ||
@@ -144,8 +147,8 @@ func TestFixtureResultImportPreservesHistoricalRowsWithoutVersions(t *testing.T)
 				}
 				if got.IssueKey != issue.Key || got.CheckIssueKey != issue.Key || got.CheckArtifactID != document.Artifact.ID || got.CheckBlockID != "c2" ||
 					got.CheckVersion != input.CheckVersion || got.CheckSHA256 != input.CheckSHA256 || got.Role != input.Role ||
-					got.Surface != input.Surface || got.Run != input.Run || got.Observed != wantObserved || got.CommitSHA != input.CommitSHA ||
-					got.NegativeControl != strings.ReplaceAll(negative, mapped, copied) || got.Verdict != input.Verdict ||
+					got.Surface != "historical\npod\nreport" || got.Run != "go test\n./internal/check\n-v" || got.Observed != wantObserved || got.CommitSHA != input.CommitSHA ||
+					got.NegativeControl != "Break dispatch://result/"+copied+".\nThe run failed.\nAs expected." || got.Verdict != input.Verdict ||
 					got.Failed != input.Failed || got.Skipped != input.Skipped || got.Excluded != input.Excluded ||
 					!slices.Equal(got.Screenshots, input.Screenshots) || got.Session != input.Session || !got.Actor.SameAs(input.Actor) ||
 					!got.CreatedAt.Equal(input.CreatedAt) || got.EventSeq == nil {
@@ -174,7 +177,7 @@ func TestFixtureResultImportPreservesHistoricalRowsWithoutVersions(t *testing.T)
 					if err := json.Unmarshal(actor, &by); err != nil {
 						t.Fatal(err)
 					}
-					if got.Retracted == nil || reason != strings.ReplaceAll(*input.Retraction.SourceReason, mapped, copied) || got.Retracted.Reason != reason ||
+					if got.Retracted == nil || reason != "Wrong environment; see dispatch://result/"+copied+".\nRepeat required.\nUse the right pod." || got.Retracted.Reason != reason ||
 						session != input.Retraction.Session || !at.Equal(input.Retraction.CreatedAt) || !got.Retracted.CreatedAt.Equal(at) || !by.SameAs(input.Retraction.Actor) {
 						t.Fatalf("retraction = %+v, row %q %q %s %+v, want source metadata and rewritten reason", got.Retracted, reason, session, at, by)
 					}
@@ -188,6 +191,16 @@ func TestFixtureResultImportPreservesHistoricalRowsWithoutVersions(t *testing.T)
 				}
 				if importIssueEvents(t, database, issue.Key, "result.recorded") != 1 || importIssueEvents(t, database, issue.Key, "result.retracted") != int(wantRetractions) || len(published) != 0 {
 					t.Fatalf("wrong result events or %d published events; want recorded history without publication", len(published))
+				}
+				var total, alreadyPublished int64
+				if err := database.Pool.QueryRow(t.Context(), `
+					select count(*), count(*) filter (where published_at is not null)
+					from events where payload->>'result_id' = $1
+				`, input.ID).Scan(&total, &alreadyPublished); err != nil {
+					t.Fatalf("read imported result event publication: %v", err)
+				}
+				if total != wantEvents || alreadyPublished != total {
+					t.Fatalf("imported result has %d events, %d already published; want all %d excluded from the outbox", total, alreadyPublished, wantEvents)
 				}
 				if current := documentVersions(t, handler, document.Artifact.ID); !reflect.DeepEqual(current, before) {
 					t.Fatalf("result import changed versions from %+v to %+v", before, current)
@@ -206,6 +219,95 @@ func TestFixtureResultImportPreservesHistoricalRowsWithoutVersions(t *testing.T)
 				}
 			})
 		}
+	}
+}
+
+// Control: normalize before digest verification, so the normalized digest is accepted in place
+// of the raw source digest, or leave any result or retraction text with carriage returns.
+func TestFixtureResultImportVerifiesRawTextBeforeNormalizingLineFeeds(t *testing.T) {
+	t.Parallel()
+	source, target := uuid.NewString(), uuid.NewString()
+	raw := "First line.\r\nSecond line.\rThird line."
+	normalized := "First line.\nSecond line.\nThird line."
+	reason := " \r\nWrong environment.\rRepeat required. \r\n"
+	input := fixtureResultInput{
+		IssueKey: "COPY-1", CheckArtifactID: uuid.NewString(), CheckBlockID: "c2",
+		ID: target, SourceID: source, SourceObserved: &raw, SourceSHA256: fixtureDigest([]byte(raw)),
+		SourceNegativeControl: &raw, SourceNegativeControlSHA256: fixtureDigest([]byte(raw)),
+		Surface: raw, Run: raw, Actor: fixtureAlice, CreatedAt: importTime(4, 0),
+		CheckVersion: 1, CheckSHA256: strings.Repeat("a", 64),
+		Retraction: &fixtureResultRetraction{
+			SourceReason: &reason, SourceSHA256: fixtureDigest([]byte(reason)),
+			Actor: fixtureBob, CreatedAt: importTime(5, 0),
+		},
+		IDs: []fixtureImportIdentity{{Kind: "result", Source: source, Target: target}},
+	}
+	written, err := input.request(text.Origins{})
+	if err != nil {
+		t.Fatalf("import verified raw text: %v", err)
+	}
+	if written.Result.Observed != normalized || written.Result.NegativeControl != normalized ||
+		written.Result.Surface != normalized || written.Result.Run != normalized ||
+		written.Retraction == nil || written.Retraction.Reason != "Wrong environment.\nRepeat required." {
+		t.Fatalf("normalized fixture = %+v, retraction = %+v", written.Result, written.Retraction)
+	}
+	for _, field := range []string{"observed", "negative_control", "retraction"} {
+		t.Run(field, func(t *testing.T) {
+			invalid := input
+			switch field {
+			case "observed":
+				invalid.SourceSHA256 = fixtureDigest([]byte(normalized))
+			case "negative_control":
+				invalid.SourceNegativeControlSHA256 = fixtureDigest([]byte(normalized))
+			case "retraction":
+				row := *input.Retraction
+				row.SourceSHA256 = fixtureDigest([]byte(" \nWrong environment.\nRepeat required. \n"))
+				invalid.Retraction = &row
+			}
+			if _, err := invalid.request(text.Origins{}); err == nil {
+				t.Fatalf("accepted a %s digest over normalized bytes instead of the raw source", field)
+			}
+		})
+	}
+}
+
+type fixtureResultUnlockedRead struct {
+	docs.API
+	t        *testing.T
+	database *store.Store
+	issue    string
+	read     bool
+}
+
+func (d *fixtureResultUnlockedRead) Text(ctx context.Context, artifactID string) (string, error) {
+	d.read = true
+	if holder := readIssueOwnerLockHolder(d.t, d.database, d.issue); holder != nil {
+		d.t.Fatalf("fixture result reads the live check while its issue owner lock is held by %s", holder)
+	}
+	return d.API.Text(ctx, artifactID)
+}
+
+// Control: move checkBlockAttributes back under lockIssueOwners in writeFixtureResult.
+func TestFixtureResultImportReadsLiveCheckBeforeTakingOwnerLocks(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{
+		testHooks: true, documentTestHooks: true, settle: time.Hour,
+	})
+	issue := createArtifactIssue(t, handler)
+	document := fixtureVerification(t, handler, issue.Key)
+	input := fixtureResultBody(t, database, issue.Key, document.Artifact.ID, "c2")
+	fixture, err := input.request(deps.Origins)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reads := &fixtureResultUnlockedRead{API: deps.Docs, t: t, database: database, issue: issue.Key}
+	deps.Docs = reads
+	s := &server{deps: deps}
+	if err := s.writeFixtureResult(t.Context(), &fixture); err != nil {
+		t.Fatalf("import a result while observing its live check read: %v", err)
+	}
+	if !reads.read {
+		t.Fatal("fixture result import did not read the live check")
 	}
 }
 
@@ -258,6 +360,8 @@ func TestFixtureResultImportRefusalsWriteNothing(t *testing.T) {
 			{"commit", func(b *fixtureResultInput) { b.CommitSHA = "bad" }, apicode.ResultInput},
 			{"role", func(b *fixtureResultInput) { b.Role = "bad role" }, apicode.ResultInput},
 			{"controller", func(b *fixtureResultInput) { b.Role = "controller" }, apicode.ResultInput},
+			{"role starts with digit", func(b *fixtureResultInput) { b.Role = "9x" }, apicode.ResultInput},
+			{"role is hyphen", func(b *fixtureResultInput) { b.Role = "-" }, apicode.ResultInput},
 			{"id", func(b *fixtureResultInput) { b.ID = "bad" }, apicode.ArtifactInput},
 			{"source id", func(b *fixtureResultInput) { b.SourceID = "bad" }, apicode.ArtifactInput},
 			{"actor", func(b *fixtureResultInput) { b.Actor.ID = "" }, apicode.ArtifactInput},

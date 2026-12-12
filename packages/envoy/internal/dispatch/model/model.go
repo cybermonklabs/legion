@@ -4749,6 +4749,10 @@ type Event struct {
 	// filled only for a caller that sent `Dispatch-Trees: 1` and on every /ws/live event frame,
 	// where a browser can set no header.
 	Trees map[string]json.RawMessage `json:"trees,omitempty"`
+
+	// SkipPublication is write-only: historical imports settle the outbox in the event's
+	// insert without sending it. It is never accepted from or exposed to an API caller.
+	SkipPublication bool `json:"-"`
 }
 
 // EditPrecondition asks Dispatch to apply document operations only against the

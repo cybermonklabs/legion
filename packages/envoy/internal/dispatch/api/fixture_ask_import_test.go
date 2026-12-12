@@ -47,6 +47,20 @@ func requireFixtureAsk(t *testing.T, handler http.Handler, path string, input fi
 	return decodeBody[fixtureAskReceipt](t, response)
 }
 
+func requireFixtureAskEventsPublished(t *testing.T, database *store.Store, id string, want int) {
+	t.Helper()
+	var total, published int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*), count(*) filter (where published_at is not null)
+		from events where payload->>'id' = $1 or payload->>'ask_id' = $1
+	`, id).Scan(&total, &published); err != nil {
+		t.Fatalf("read imported ask %s's event publication: %v", id, err)
+	}
+	if total != want || published != total {
+		t.Fatalf("imported ask %s has %d events, %d already published; want all %d excluded from the outbox", id, total, published, want)
+	}
+}
+
 // fixtureAskState counts every table an ask's creation, settlement, parts/references index,
 // approval review and keyed request can change, beside nodes, tuples and events.
 func fixtureAskState(t *testing.T, database *store.Store) map[string]int64 {
@@ -170,6 +184,7 @@ func TestFixtureAskImportUsesChosenIdentityAuthorAndTimeBeforeItsFirstWrites(t *
 				`)
 
 				receipt := requireFixtureAsk(t, handler, path, input)
+				requireFixtureAskEventsPublished(t, database, receipt.ID, 1)
 				if receipt.SourceID != input.Ask.SourceID || receipt.ID != input.Ask.ID || receipt.Ask.ID != input.Ask.ID ||
 					!slices.Equal(receipt.Created, []string{input.Ask.ID}) || len(receipt.AllocatedNotCreated) != 0 ||
 					receipt.SourceSHA256 != input.Ask.SourceSHA256 || receipt.StoredSHA256 != input.Ask.SourceSHA256 ||
@@ -366,6 +381,7 @@ func TestFixtureAskImportImportsAnsweredAndResolvedStateAtomicallyWithAnswerHist
 	}
 
 	answeredReceipt := requireFixtureAsk(t, handler, fixtureAskPaths[0], answeredInput)
+	requireFixtureAskEventsPublished(t, database, answeredReceipt.ID, 3)
 	requireTheAnswerOnTheNode(t, database, "imported answered ask with history", answeredReceipt.ID, "ask.answered")
 	if answeredReceipt.Ask.State != asks.StateAnswered || answeredReceipt.Ask.Answer == nil ||
 		!slices.Equal(answeredReceipt.Ask.Answer.Selected, []string{"Ship"}) ||
@@ -407,6 +423,7 @@ func TestFixtureAskImportImportsAnsweredAndResolvedStateAtomicallyWithAnswerHist
 			DispatchWords: tc.words, Actor: fixtureAlice, At: importTime(5, index),
 		}
 		receipt := requireFixtureAsk(t, handler, fixtureAskPaths[0], input)
+		requireFixtureAskEventsPublished(t, database, receipt.ID, 2)
 		requireTheAnswerOnTheNode(t, database, "imported "+tc.kind+" ask", receipt.ID, "ask.resolved")
 		res := receipt.Ask.Resolution
 		if receipt.Ask.State != asks.StateResolved || res == nil || res.Kind != tc.kind ||
@@ -440,6 +457,7 @@ func TestFixtureAskImportImportsAnsweredAndResolvedStateAtomicallyWithAnswerHist
 	}
 	seedExec(t, database, "drop phase-2 failure trigger", `drop trigger test_fixture_ask_phase2_fail on asks`)
 	requireFixtureAsk(t, handler, fixtureAskPaths[0], atomicInput)
+	requireFixtureAskEventsPublished(t, database, atomicInput.Ask.ID, 2)
 }
 
 // Approval requests preserve mapped multi-document version/requested_version, prior approved
@@ -476,6 +494,7 @@ func TestFixtureAskImportImportsApprovalRequestsAndStanding(t *testing.T) {
 		HandedBackReplyID: &replyInput.Comment.SourceID,
 	}
 	openReceipt := requireFixtureAsk(t, handler, fixtureAskPaths[0], openApproval)
+	requireFixtureAskEventsPublished(t, database, openReceipt.ID, 1)
 	if openReceipt.Ask.Kind != "approval" || openReceipt.Ask.WaitingOn != "agent" ||
 		openReceipt.Ask.Approval == nil || len(openReceipt.Ask.Approval.Documents) != 2 ||
 		openReceipt.Ask.Approval.Documents[0].Version != 2 || openReceipt.Ask.Approval.Documents[0].RequestedVersion != 1 ||
@@ -504,6 +523,7 @@ func TestFixtureAskImportImportsApprovalRequestsAndStanding(t *testing.T) {
 		User: "alice", Selected: []string{docs.ApprovalOptionApprove}, At: importTime(4, 2),
 	}
 	ansReceipt := requireFixtureAsk(t, handler, fixtureAskPaths[0], answeredApproval)
+	requireFixtureAskEventsPublished(t, database, ansReceipt.ID, 4)
 	requireTheAnswerOnTheNode(t, database, "imported answered approval ask", ansReceipt.ID, "ask.answered")
 
 	// Verification stands approved at v1; spec has stale approval at v1 (with open request overlaying awaiting).
@@ -552,6 +572,7 @@ func TestFixtureAskImportImportsApprovalRequestsAndStanding(t *testing.T) {
 		SourceText: &changesReason, SourceSHA256: &changesDigest, At: importTime(4, 5),
 	}
 	requireFixtureAsk(t, handler, fixtureAskPaths[1], projChanges)
+	requireFixtureAskEventsPublished(t, database, projChanges.Ask.ID, 4)
 	if standing := readArtifactApproval(t, handler, projectDoc.ID); standing == nil || standing.State != "changes_requested" || standing.Version == nil || *standing.Version != 2 || deref(standing.Reason) != changesReason {
 		t.Fatalf("project doc standing after changes_requested = %+v", standing)
 	}
@@ -573,6 +594,7 @@ func TestFixtureAskImportImportsApprovalRequestsAndStanding(t *testing.T) {
 		User: "alice", Selected: []string{docs.ApprovalOptionApprove}, At: importTime(4, 6),
 	}
 	requireFixtureAsk(t, handler, fixtureAskPaths[0], staleApproval)
+	requireFixtureAskEventsPublished(t, database, staleApproval.Ask.ID, 3)
 	if standing := readArtifactApproval(t, handler, staleDoc.ID); standing == nil || standing.State != "stale" || standing.Version == nil || *standing.Version != 1 {
 		t.Fatalf("stale doc standing = %+v, want stale v1", standing)
 	}
@@ -772,8 +794,9 @@ func TestFixtureAskImportKeepsItsReceiptOnAKeyedRepeat(t *testing.T) {
 
 func TestFixtureAskImportLeavesOrdinaryAsksAndApprovalsUnchanged(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := fixtureImportServer(t)
+	handler, database, _ := fixtureImportServer(t)
 	issue := createInteractionIssue(t, handler, "COPY", "Ordinary asks stay ordinary", "A spec.\n")
+	var ordinaryIDs []string
 	for _, prefix := range []string{"/api/v1", "/api/v2"} {
 		fixture := fixtureAskBody(issue.Key, "Ordinary input cannot choose fixture provenance.")
 		before := time.Now().UTC()
@@ -787,6 +810,7 @@ func TestFixtureAskImportLeavesOrdinaryAsksAndApprovalsUnchanged(t *testing.T) {
 			t.Fatalf("ordinary ask at %s = %d %s", prefix, response.Code, response.Body.String())
 		}
 		written := decodeBody[model.Ask](t, response)
+		ordinaryIDs = append(ordinaryIDs, written.ID)
 		if _, err := uuid.Parse(written.ID); err != nil || written.ID == fixture.Ask.ID ||
 			!written.Author.SameAs(fixtureAlice) || written.CreatedAt.Before(before) ||
 			written.State != asks.StateOpen || written.Question != "Ordinary question?" {
@@ -807,5 +831,16 @@ func TestFixtureAskImportLeavesOrdinaryAsksAndApprovalsUnchanged(t *testing.T) {
 	approvalResp := decodeBody[approvalRequestResponse](t, resp)
 	if approvalResp.Ask == nil || approvalResp.Ask.ID == fixtureID || approvalResp.Ask.CreatedAt.Before(before) || approvalResp.Ask.State != asks.StateOpen {
 		t.Fatalf("ordinary approval request = %+v, want minted id, current clock and open state", approvalResp.Ask)
+	}
+	ordinaryIDs = append(ordinaryIDs, approvalResp.Ask.ID)
+	var total, unpublished int
+	if err := database.Pool.QueryRow(t.Context(), `
+		select count(*), count(*) filter (where published_at is null)
+		from events where payload->>'id' = any($1::text[]) or payload->>'ask_id' = any($1::text[])
+	`, ordinaryIDs).Scan(&total, &unpublished); err != nil {
+		t.Fatalf("read ordinary ask event publication: %v", err)
+	}
+	if total != len(ordinaryIDs) || unpublished != total {
+		t.Fatalf("ordinary asks have %d events, %d unpublished; want all %d pending for the outbox", total, unpublished, len(ordinaryIDs))
 	}
 }

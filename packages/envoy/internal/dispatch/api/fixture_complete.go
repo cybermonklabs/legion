@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
 type fixtureCompleteInput struct {
@@ -22,16 +21,7 @@ type fixtureCompleteReceipt struct {
 // Completion reads all mapped identities in one database snapshot. References to allocated
 // targets and rows of another kind do not consume an identity.
 func (s *server) completeFixtureImport(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireDocumentTestHooks(w, r); !ok {
-		return
-	}
-	hooks, ok := s.deps.Docs.(fixtureImportHooks)
-	if !ok {
-		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
-		return
-	}
-	if err := hooks.RequireTestHooks(); err != nil {
-		writeDocumentTestHookError(w, r, err)
+	if !s.requireFixtureHooks(w, r) {
 		return
 	}
 	var input fixtureCompleteInput

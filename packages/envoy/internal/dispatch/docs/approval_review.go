@@ -144,7 +144,7 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 		}
 		return nil
 	})
-	if err := broker.QueueAppend(b, documentAskEvent(
+	reviewEvent := documentAskEvent(
 		artifactOwner{IssueKey: artifact.IssueKey}, artifact.ID, eventType, actor,
 		model.ArtifactReviewEventPayload{
 			ArtifactID:     artifact.ID,
@@ -158,7 +158,11 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 			// content_sha256 and content_sha256_source are not set here: the insert's trigger
 			// derives them, and the statement after this append writes them into this payload.
 		},
-	), func(appended model.Event) { event = appended }); err != nil {
+	)
+	// Only fixture reviews carry an explicit creation time; their events record history,
+	// not a new approval for the outbox to deliver.
+	reviewEvent.SkipPublication = createdAt != nil
+	if err := broker.QueueAppend(b, reviewEvent, func(appended model.Event) { event = appended }); err != nil {
 		return fmt.Errorf("append %s: %w", eventType, err)
 	}
 	// The digest of the bytes the review approves is the row's, which the insert's trigger wrote

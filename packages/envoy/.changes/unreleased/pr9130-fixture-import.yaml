@@ -23,12 +23,14 @@ body: |-
   lifecycle state (open, answered, or resolved/retracted/withdrawn/declined), supplied answer
   history, and real artifact_reviews standing through QueueReview in one transaction, verifying
   source digests before deriving references, using historical reference timestamps, adding no
-  document version and publishing no deliveries.
+  document version and marking every imported event, including reviews, already published so the
+  outbox never delivers it.
   A fixture result-import hook stores chosen result UUIDs and historical result/retraction clocks
   after checking source text digests and deriving mapped references. It refuses CI-proved checks,
-  appends result events without publishing deliveries and adds no document version. A completion
-  hook refuses every unconsumed mapped comment, ask, message or result identity. Artifact imports
-  reject duplicate mapped targets and block-ask ids colliding with the artifact or map targets.
+  appends result events already marked published so the outbox never delivers them and adds no
+  document version. A completion hook refuses every unconsumed mapped comment, ask, message or
+  result identity. Artifact imports reject duplicate mapped targets and block-ask ids colliding
+  with the artifact id or a non-ask mapped target.
   Ordinary issue, comment, message, ask and approval creation accept no fixture provenance overrides.
   All fixture hooks require both test-hook switches.
 time: 2026-12-12T04:13:43Z

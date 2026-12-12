@@ -15,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
 // fixtureResultInput is a historical row, not an ordinary result recording request. Its check
@@ -86,16 +88,7 @@ type fixtureResultWrite struct {
 }
 
 func (s *server) importResultFixture(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireDocumentTestHooks(w, r); !ok {
-		return
-	}
-	hooks, ok := s.deps.Docs.(fixtureImportHooks)
-	if !ok {
-		writeDocumentTestHookError(w, r, docs.ErrTestHooksOff)
-		return
-	}
-	if err := hooks.RequireTestHooks(); err != nil {
-		writeDocumentTestHookError(w, r, err)
+	if !s.requireFixtureHooks(w, r) {
 		return
 	}
 	var input fixtureResultInput
@@ -204,13 +197,14 @@ func (input fixtureResultInput) request(origins text.Origins) (fixtureResultWrit
 		if err != nil {
 			return fixture, err
 		}
+		fixture.Retraction.Reason = strings.TrimSpace(pmdoc.LineFeeds(fixture.Retraction.Reason))
 	}
 	fixture.Result = displaymodel.CheckResult{
 		ID: id, IssueKey: input.IssueKey, CheckIssueKey: input.CheckIssueKey,
 		CheckArtifactID: artifact, CheckBlockID: input.CheckBlockID,
 		CheckVersion: input.CheckVersion, CheckSHA256: input.CheckSHA256,
-		Role: input.Role, Surface: input.Surface, Run: input.Run, Observed: observed,
-		CommitSHA: input.CommitSHA, NegativeControl: negativeControl, Failed: input.Failed,
+		Role: input.Role, Surface: pmdoc.LineFeeds(input.Surface), Run: pmdoc.LineFeeds(input.Run), Observed: pmdoc.LineFeeds(observed),
+		CommitSHA: input.CommitSHA, NegativeControl: pmdoc.LineFeeds(negativeControl), Failed: input.Failed,
 		Skipped: input.Skipped, Excluded: input.Excluded, Verdict: input.Verdict,
 		Screenshots: nonNilStrings(input.Screenshots), Session: input.Session, Actor: actor,
 		CreatedAt: input.CreatedAt.UTC(),
@@ -235,12 +229,15 @@ func verifyFixtureResultText(field string, source *string, digest string) error 
 // issue status and screenshot availability cannot replace facts of a historical source row.
 // A CI-proved check is still refused: accepting it would make settlement repair the document.
 func (s *server) writeFixtureResult(ctx context.Context, fixture *fixtureResultWrite) error {
+	result := &fixture.Result
+	// A live document read can wait on a cold room; keep it outside the transaction and
+	// owner locks, while preserving the indexed identity checks' error precedence below.
+	attributes, attributesErr := s.checkBlockAttributes(ctx, result.CheckArtifactID, result.CheckBlockID)
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	result := &fixture.Result
 	var checkIssue string
 	if err := tx.QueryRow(ctx, `select issue_key from artifacts where id = $1::uuid and issue_key is not null`, result.CheckArtifactID).Scan(&checkIssue); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -277,33 +274,32 @@ func (s *server) writeFixtureResult(ctx context.Context, fixture *fixtureResultW
 	if err != nil {
 		return err
 	}
-	attributes, err := s.checkBlockAttributes(ctx, check.ArtifactID, check.BlockID)
-	if err != nil {
-		return err
+	if attributesErr != nil {
+		return attributesErr
 	}
 	if err := refuseCheckProvedByCI(ctx, tx, resolvedCheck{checkBlockRef: check, checkResolution: checkResolution{indexedCheck: indexed, Attributes: attributes}}); err != nil {
 		return err
 	}
 	input := checkResultInput{
-		Check: result.CheckBlockID, Role: result.Role, Verdict: result.Verdict, Commit: result.CommitSHA,
+		Check: result.CheckBlockID, Verdict: result.Verdict, Commit: result.CommitSHA,
 		Failed: result.Failed, Skipped: result.Skipped, Excluded: result.Excluded,
 	}
 	if err := input.refusal(); err != nil {
 		return err
 	}
-	if result.Role == "controller" {
-		return errorf(apicode.ResultInput, "controller is not a result role")
+	if result.Role != "" && !legionclaim.IsRole(result.Role) {
+		return errorf(apicode.ResultInput, "role %q is not a result role", result.Role)
 	}
 	result.CheckSubject, result.CheckProgram = attributes.Subject, attributes.Program
 	actorJSON, err := encodeJSON(result.Actor)
 	if err != nil {
 		return err
 	}
-	event, err := s.appendEvent(ctx, tx, issueOwner(check.IssueKey).event("result.recorded", result.Actor, model.CheckResultEventPayload{
+	event, err := s.appendEvent(ctx, tx, fixtureEvent(issueOwner(check.IssueKey).event("result.recorded", result.Actor, model.CheckResultEventPayload{
 		ResultID: result.ID, Issue: result.IssueKey, CheckIssue: check.IssueKey,
 		CheckArtifactID: check.ArtifactID, CheckBlockID: check.BlockID, CheckVersion: result.CheckVersion,
 		When: attributes.When, Verdict: result.Verdict, Role: result.Role, CommitSHA: result.CommitSHA,
-	}))
+	})))
 	if err != nil {
 		return err
 	}
@@ -330,10 +326,10 @@ func (s *server) writeFixtureResult(ctx context.Context, fixture *fixtureResultW
 		return err
 	}
 	if retraction := fixture.Retraction; retraction != nil {
-		event, err := s.appendEvent(ctx, tx, issueOwner(check.IssueKey).event("result.retracted", retraction.Actor, model.CheckResultRetractedEventPayload{
+		event, err := s.appendEvent(ctx, tx, fixtureEvent(issueOwner(check.IssueKey).event("result.retracted", retraction.Actor, model.CheckResultRetractedEventPayload{
 			ResultID: result.ID, Issue: result.IssueKey, CheckIssue: check.IssueKey,
 			CheckBlockID: check.BlockID, CommitSHA: result.CommitSHA, Reason: retraction.Reason,
-		}))
+		})))
 		if err != nil {
 			return err
 		}
@@ -355,15 +351,9 @@ func (s *server) writeFixtureResult(ctx context.Context, fixture *fixtureResultW
 }
 
 func (fixture *fixtureResultWrite) receipt() fixtureResultReceipt {
-	notCreated := make([]string, 0, len(fixture.Allocated)-1)
-	for _, id := range fixture.Allocated {
-		if id != fixture.Result.ID {
-			notCreated = append(notCreated, id)
-		}
-	}
 	return fixtureResultReceipt{
 		SourceID: fixture.SourceID, ID: fixture.Result.ID, Result: fixtureResultSummary(fixture.Result),
-		Allocated: fixture.Allocated, Created: []string{fixture.Result.ID}, AllocatedNotCreated: notCreated,
+		Allocated: fixture.Allocated, Created: []string{fixture.Result.ID}, AllocatedNotCreated: allocatedNotCreated(fixture.Allocated, fixture.Result.ID),
 		SourceSHA256: fixture.SourceSHA256, StoredSHA256: itemblocks.BodySHA256(fixture.Result.Observed),
 		Unresolved: fixtureList(fixture.Unresolved), Protected: []docs.ImportedReference{},
 	}

@@ -248,6 +248,31 @@ func TestAppendSequencesArtifactOwnedEvents(t *testing.T) {
 	}
 }
 
+// Control: leave a historical append unpublished or settle every event regardless of its flag.
+func TestImportedEventsStartPublishedAndOrdinaryEventsStayPending(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedEventOwners(t, database)
+	broker := NewBroker()
+	for _, historical := range []bool{true, false, true, false} {
+		event := appendEvent(t, database, broker, model.Event{
+			IssueKey: new("PP-1"), Type: "result.recorded",
+			Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{},
+			SkipPublication: historical,
+		})
+		var published bool
+		var destinations []string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select published_at is not null, published_destinations from events where id = $1
+		`, event.ID).Scan(&published, &destinations); err != nil {
+			t.Fatalf("read appended event %d: %v", event.ID, err)
+		}
+		if published != historical || len(destinations) != 0 {
+			t.Fatalf("historical=%t: published=%t destinations=%v, want published=%t without a destination", historical, published, destinations, historical)
+		}
+	}
+}
+
 func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
