@@ -594,12 +594,25 @@ export class ReplayWrites {
     });
   }
 
+  /** A claim of issue `key`, or its release, answered as Dispatch's claim route answers it
+   *  (issue_claim.go claimAnswer): the claim that stood when it took the issue (previous_claim),
+   *  and whether it changed it (claim_changed), which a claim of an issue its caller already held
+   *  does not, keeping the time work started, and nor does a release of an issue nobody held. */
   #claim(key: string, actor: Json, release: boolean): Answer {
     this.memory.known(key, release ? "claim's release" : "claim");
-    this.memory.patchIssue(key, { claim: release ? null : { actor, at: this.memory.now() } });
+    const previous = this.memory.issueAnswer(key).claim;
+    const held = isJson(previous) ? previous : null;
+    const holder = held !== null && isJson(held.actor) ? held.actor : undefined;
+    const changed = release
+      ? held !== null
+      : holder === undefined || holder.kind !== actor.kind || holder.id !== actor.id;
+    if (changed)
+      this.memory.patchIssue(key, { claim: release ? null : { actor, at: this.memory.now() } });
     return new Answer(200, {
       ...this.memory.issueAnswer(key),
       legion_managed_status: this.memory.legionManaged(key),
+      claim_changed: changed,
+      previous_claim: held,
     });
   }
 

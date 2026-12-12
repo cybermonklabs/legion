@@ -145,10 +145,12 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
   // stores each document it names whether or not it changes it, as an answered edit does.
   for (const { doc: each } of named) memory.store(each);
   if (settled) {
+    // A request over documents that stand approved opens no ask (approvalRequestResponse.Opened).
     return new Answer(200, {
       approval: memory.answeredApproval(before, latest),
       artifact_id: id,
       ask: null,
+      opened: false,
       coverage: null,
       coverage_unread: true,
       version: latest,
@@ -214,7 +216,8 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
     memory.countWrite(doc.issueKey);
   }
   // The answer's approval is the document's as it stood before the request, as the request
-  // leaves it (approvalAfterRequest): awaiting the request, which waits on the human.
+  // leaves it (approvalAfterRequest): awaiting the request, which waits on the human. It opened
+  // the ask only where none was open (approvalRequestResponse.Opened); a renewal opens none.
   return new Answer(stood ? 200 : 201, {
     approval: memory.answeredApproval(
       { ...before, state: "awaiting", requested_by: actor, ask_id: ask.id, waiting_on: "human" },
@@ -222,6 +225,7 @@ export function requestApproval(memory: RunMemory, id: string, input: Json, met:
     ),
     artifact_id: id,
     ask,
+    opened: open === undefined,
     coverage: null,
     coverage_unread: true,
     version: latest,
