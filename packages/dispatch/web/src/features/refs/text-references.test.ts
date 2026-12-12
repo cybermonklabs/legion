@@ -1,10 +1,15 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { DISPATCH_TEXT_REFERENCES } from "@legion/contracts/dispatch-text-references";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 
+import { warmMarkdownRenderer } from "./markdown-engine";
 import { referenceReads, referenceReadsSince } from "./reference-reads";
 import { referenceHref } from "./routes";
 import { readTextReferences } from "./text-references";
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 const origin = "https://dispatch.test";
 const origins = [origin];

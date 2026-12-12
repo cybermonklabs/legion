@@ -48,6 +48,7 @@ import {
 } from "../decision-card/useChangeSend";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
+import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
 import { usePlainHeadline } from "../refs/plain-text";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { type TextSource, textSourceOf } from "../refs/text-references";
@@ -224,9 +225,13 @@ function DecisionControls({
   // words the reader typed before the body last closed, if it did.
   const field = useChangeField(drafts?.get(decision.ref) ?? "");
   // Read once per answer of the decisions read, which is when the decision is a new object: the
-  // block a Change is anchored to, and its words, which the write anchors to.
-  const block = useMemo(() => anchorBlock(decision), [decision]);
-  const quote = useMemo(() => anchorQuote(decision), [decision]);
+  // block a Change is anchored to, and its words, which the write anchors to. A decision with no
+  // stored tree is read by the engine its fallback starts, so both are read again once it loads.
+  const engine = useLoadedMarkdownEngine();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `anchorBlock` reads the loaded engine itself
+  const block = useMemo(() => anchorBlock(decision), [decision, engine]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `anchorQuote` reads the loaded engine itself
+  const quote = useMemo(() => anchorQuote(decision), [decision, engine]);
   const source = useMemo(
     () => textSourceOf("artifact", documentId, issueKey),
     [documentId, issueKey]

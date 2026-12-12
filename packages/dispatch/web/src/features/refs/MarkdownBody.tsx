@@ -4,7 +4,7 @@ import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { useNamedScrollers } from "../../components/scroll-box-names";
-import { type MarkdownEngine, markdownClassName, type SoftBreaks } from "./markdown-engine";
+import { type MarkdownDisplay, markdownClassName, type SoftBreaks } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { nodeCount, type SliceYield } from "./reconcile-markdown";
 import { hostDrawsMarkup, hostLinksReferences, useReferenceHost } from "./reference-host";
@@ -58,7 +58,7 @@ const paintBlock: PaintMarkdown = (element, parsed, serializer) => {
 function* appendNode(
   parent: Node,
   node: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownDisplay
 ): Generator<undefined> {
   const { renderSpec, serializer } = engine;
   const toDOM = serializer.nodes[node.type.name];
@@ -92,7 +92,7 @@ function* appendNode(
 /** Builds the same body as `paintBlock` off-page, yielding between serialized pieces. */
 function* buildBlockInSlices(
   parsed: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownDisplay
 ): Generator<undefined, HTMLElement> {
   const element = document.createElement("div");
   for (let block = 0; block < parsed.childCount; block += 1) {
@@ -134,7 +134,7 @@ function* attachNode(parent: Node, node: Node, batch: { left: number }): Generat
 function* replaceBlockInSlices(
   element: HTMLElement,
   parsed: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownDisplay
 ): Generator<SliceYield> {
   const built = yield* buildBlockInSlices(parsed, engine);
   markFirstTextBlock(built, element.getAttribute("elementtiming"));

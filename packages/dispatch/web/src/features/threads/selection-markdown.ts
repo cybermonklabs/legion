@@ -1,12 +1,14 @@
-// Quote reply's Markdown: the words a reader selected,
-// read from the elements the page draws them with back into the Markdown that draws them again,
-// as GitHub's Quote reply does (`@github/quote-selection` converts the selected HTML to
-// Markdown). That library is not used: its latest release (2.2.0) ships no code, and 2.1.0 leaves
-// text unescaped, so `__tests__` would post as a bold "tests". Inside a text the page drew from
+// Quote reply's Markdown: the words a reader selected, read from the elements the page draws them
+// with into the document tree that draws them again, and written by the one serializer, as
+// GitHub's Quote reply turns the selected HTML into Markdown. Inside a text the page drew from
 // Markdown (`MarkdownBody`, `.dispatch-markdown`), bold, italics, strikethrough, code spans, code
-// blocks, links, pictures, headings, quotes, list items and table rows keep their Markdown;
-// outside one - an author's name, a list the page lays its replies out in - the same elements
-// are the page's own and post as their words. Every other character posts as it reads.
+// blocks, links, pictures, headings, quotes, list items and table rows stay those nodes and marks;
+// outside one - an author's name, a list the page lays its replies out in - the same elements are
+// the page's own and are their words. No escape and no delimiter is written here: the serializer
+// writes the tree (`selectionMarkdown`).
+import { type DocumentJSON, documentFromJSON } from "@legion/proof-editor/document-json";
+
+import type { MarkdownEngine } from "../refs/markdown-engine";
 
 /** The class every text the page draws from Markdown carries (`markdownClassName`). */
 const MARKDOWN_CLASS = "dispatch-markdown";
@@ -70,175 +72,152 @@ const SKIPPED_TAGS: Record<string, true> = {
 };
 
 const CODE_TAGS: Record<string, true> = { CODE: true, KBD: true, SAMP: true };
-const INLINE_WRAPPERS: Record<string, string> = {
-  B: "**",
-  DEL: "~~",
-  EM: "*",
-  I: "*",
-  S: "~~",
-  STRIKE: "~~",
-  STRONG: "**",
+
+/** The mark each inline element of a rendered body draws. */
+const INLINE_MARKS: Record<string, string> = {
+  B: "strong",
+  DEL: "strike_through",
+  EM: "emphasis",
+  I: "emphasis",
+  S: "strike_through",
+  STRIKE: "strike_through",
+  STRONG: "strong",
 };
 
-/**
- * `text` with every character Markdown would read as formatting escaped, so it posts as it reads:
- * backslashes, backticks, asterisks, brackets and tildes always; an underscore unless a letter or
- * digit stands on both sides of it, where it opens no emphasis (`snake_case` stays as typed); a
- * `<` that would open a tag or an autolink, and a `&` that would open an entity.
- */
-export function escapeMarkdownText(text: string): string {
-  const word = /[\p{L}\p{N}]/u;
-  let out = "";
-  for (let index = 0; index < text.length; index += 1) {
-    const char = text.charAt(index);
-    if (char === "_") {
-      const intraword = word.test(text.charAt(index - 1)) && word.test(text.charAt(index + 1));
-      out += intraword ? "_" : "\\_";
-    } else if ("\\`*[]~".includes(char)) {
-      out += `\\${char}`;
-    } else if (char === "<" && /[A-Za-z/!?]/.test(text.charAt(index + 1))) {
-      out += "\\<";
-    } else if (char === "&" && /^#?[A-Za-z0-9]+;/.test(text.slice(index + 1))) {
-      out += "\\&";
-    } else {
-      out += char;
-    }
-  }
-  return out;
-}
-
-/** `text`, already escaped, where it opens a line: what Markdown reads as a block's mark there -
- *  a heading's `#`, a quote's `>`, a list item's `-`, `+` or `1.`, a thematic break or a setext
- *  underline, a directive's `:::` - posts as the characters it is. */
-export function escapeLineStart(text: string): string {
-  if (/^(-{3,}|=+)\s*$/.test(text)) return `\\${text}`;
-  return text
-    .replace(/^(#{1,6}(?=\s|$)|>|[-+](?=\s|$)|:::)/, "\\$1")
-    .replace(/^(\d{1,9})([.)])(?=\s|$)/, "$1\\$2");
-}
-
-/** A code span holding `text`: fenced by one backtick more than the longest run inside it, and
- *  padded where it starts or ends with one, so it holds any text as it reads. */
-function codeSpan(text: string): string {
-  const longest = Math.max(0, ...[...text.matchAll(/`+/g)].map((run) => run[0].length));
-  const fence = "`".repeat(longest + 1);
-  const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
-  return `${fence}${pad}${text}${pad}${fence}`;
-}
-
-/** A link's destination, in angle brackets where a space or a parenthesis would end it early. */
-function destination(href: string): string {
-  return /[\s()<>]/.test(href) ? `<${href.replace(/[<>]/g, encodeURIComponent)}>` : href;
-}
+/** One node of a selection's tree: a node of the engine's schema as `toJSON` writes one. */
+type SelectedNode = DocumentJSON;
+type SelectedMark = NonNullable<DocumentJSON["marks"]>[number];
 
 interface Context {
-  /** What opens each line of a block written here: `> ` for each quote it stands in, then the
-   *  indent that keeps a list item's later blocks in that item. */
-  readonly prefix: string;
   /** Inside an element that keeps its text's own line breaks (`white-space: pre*`). */
   readonly keepsLines: boolean;
-  /** Inside a text the page drew from Markdown, whose elements are that Markdown's marks. */
+  /** Inside a text the page drew from Markdown, whose elements are that Markdown's nodes. */
   readonly markdown: boolean;
 }
 
-/** The Markdown blocks being written: the current block's inline text, and where it opens. */
-class Writer {
-  readonly blocks: string[] = [];
-  private text = "";
-  private prefix = "";
-  private first = "";
-  /** The mark the next block opens with - a list item's bullet, a heading's `#` - and the prefix
-   *  of the lines it stands on, which the item's own later blocks indent past. */
-  private pending: { prefix: string; first: string } | undefined;
+/** Where the inline content of the block being built stood when an element opened, and how many
+ *  blocks had ended by then: a mark is the content's only where no block ended inside it. */
+interface InlineMark {
+  readonly index: number;
+  readonly blocks: number;
+}
 
-  open(prefix: string, first: string): void {
-    this.flush();
-    this.pending = { first, prefix };
-  }
-
-  /** Ends the element `open` was for: its block, and its mark where no words took it. */
-  close(): void {
-    this.flush();
-    this.pending = undefined;
-  }
+/** The tree being built: the container blocks land in (the document, a quote or a list item), the
+ *  inline content of the block being built, and that block's type. */
+class Builder {
+  private container: SelectedNode[] = [];
+  private inline: SelectedNode[] = [];
+  private block: SelectedNode = { type: "paragraph" };
+  private ended = 0;
 
   get atLineStart(): boolean {
-    return this.text === "" || this.text.endsWith("\n");
+    return this.inline.length === 0 || this.inline.at(-1)?.type === "hardbreak";
   }
 
-  /** Appends inline Markdown; the first of a block takes the block's prefix and mark. */
-  append(markdown: string, ctx: Context): void {
-    let next = markdown;
-    if (this.atLineStart) next = next.trimStart();
-    if (next === "") return;
-    if (this.text === "") {
-      this.prefix = this.pending?.prefix ?? ctx.prefix;
-      this.first = this.pending?.first ?? "";
-      this.pending = undefined;
+  /** Appends words; at the start of a line their leading spaces go, and a space after a space
+   *  is one space, as the page draws them. */
+  text(value: string): void {
+    let text = this.atLineStart ? value.trimStart() : value;
+    if (this.inline.at(-1)?.text?.endsWith(" ") && text.startsWith(" ")) text = text.slice(1);
+    if (text !== "") this.inline.push({ text, type: "text" });
+  }
+
+  /** Appends an inline node: a code span's text, a picture, a hard break. */
+  leaf(node: SelectedNode): void {
+    this.inline.push(node);
+  }
+
+  mark(): InlineMark {
+    return { blocks: this.ended, index: this.inline.length };
+  }
+
+  /** Puts `mark` on the words appended since `start`, outside the spaces at their edges and the
+   *  hard breaks that end them, where they hold words and no block ended inside them. */
+  markSince(start: InlineMark, mark: SelectedMark): void {
+    if (start.blocks !== this.ended) return;
+    const added = this.inline.slice(start.index);
+    const worded = (node: SelectedNode | undefined) =>
+      node !== undefined && node.type !== "hardbreak" && (node.text ?? " ").trim() !== "";
+    const first = added.findIndex(worded);
+    let last = added.length - 1;
+    while (last >= 0 && !worded(added[last])) last -= 1;
+    if (first < 0) return;
+    const marked: SelectedNode[] = [];
+    for (const [at, node] of added.entries()) {
+      if (at < first || at > last) {
+        marked.push(node);
+        continue;
+      }
+      const text = node.text;
+      const lead = at === first && text !== undefined ? text.length - text.trimStart().length : 0;
+      const end = at === last && text !== undefined ? text.trimEnd().length : (text?.length ?? 0);
+      if (text !== undefined && lead > 0) marked.push({ ...node, text: text.slice(0, lead) });
+      const core = text === undefined ? node : { ...node, text: text.slice(lead, end) };
+      const marks = (node.marks ?? []).filter((held) => held.type !== mark.type);
+      marked.push({ ...core, marks: [...marks, mark] });
+      if (text !== undefined && end < text.length) marked.push({ ...node, text: text.slice(end) });
     }
-    if (this.text.endsWith(" ") && next.startsWith(" ")) next = next.slice(1);
-    this.text += next;
+    this.inline.splice(start.index, added.length, ...marked);
   }
 
-  /** Wraps what was appended since `start` in `open` and `close`, outside its edge spaces and the
-   *  hard breaks that end it, while it holds words and no block ended inside it. */
-  wrapSince(start: { length: number; blocks: number }, open: string, close = open): void {
-    if (this.blocks.length !== start.blocks || this.text.length <= start.length) return;
-    const inner = this.text.slice(start.length);
-    const lead = /^\s*/.exec(inner)?.[0] ?? "";
-    const trail = /(\\\n|\s)*$/.exec(inner.slice(lead.length))?.[0] ?? "";
-    const core = inner.slice(lead.length, inner.length - trail.length);
-    if (core === "") return;
-    this.text = `${this.text.slice(0, start.length)}${lead}${open}${core}${close}${trail}`;
-  }
-
-  /** Replaces what was appended since `start` with `markdown`, as one inline piece. */
-  replaceSince(start: { length: number; blocks: number }, markdown: string): void {
-    if (this.blocks.length !== start.blocks) return;
-    this.text = this.text.slice(0, start.length) + markdown;
-  }
-
-  mark(): { length: number; blocks: number } {
-    return { blocks: this.blocks.length, length: this.text.length };
-  }
-
-  /** A whole block of its own, each line after the block's prefix: a code block, a rule. */
-  block(lines: string, ctx: Context): void {
-    this.flush();
-    const prefix = this.pending?.prefix ?? ctx.prefix;
-    const first = this.pending?.first ?? "";
-    this.pending = undefined;
-    this.blocks.push(
-      lines
-        .split("\n")
-        .map((line, index) => `${prefix}${index === 0 ? first : " ".repeat(first.length)}${line}`)
-        .join("\n")
-    );
-  }
-
-  /** Ends the current block; one that holds no words is dropped. */
+  /** Ends the block being built; one that holds no words is dropped. */
   flush(): void {
-    const body = this.text.replace(/(\\\n|\s)+$/, "");
-    this.text = "";
-    if (body === "") return;
-    const indent = " ".repeat(this.first.length);
-    this.blocks.push(
-      body
-        .split("\n")
-        .map((line, index) => `${this.prefix}${index === 0 ? this.first : indent}${line}`)
-        .join("\n")
-    );
+    let last = this.inline.at(-1);
+    while (last !== undefined && (last.type === "hardbreak" || last.text?.trimEnd() === "")) {
+      this.inline.pop();
+      last = this.inline.at(-1);
+    }
+    if (last?.text !== undefined) {
+      this.inline[this.inline.length - 1] = { ...last, text: last.text.trimEnd() };
+    }
+    if (this.inline.length > 0) this.container.push({ ...this.block, content: this.inline });
+    this.inline = [];
+    this.block = { type: "paragraph" };
+    this.ended += 1;
+  }
+
+  /** A whole block of its own: a code block, a rule, a list. */
+  push(node: SelectedNode): void {
+    this.flush();
+    this.container.push(node);
+  }
+
+  /** Builds `children` as a heading of `level`. */
+  heading(level: number, children: () => void): void {
+    this.flush();
+    this.block = { attrs: { level }, type: "heading" };
+    children();
+    this.flush();
+  }
+
+  /** The blocks `children` builds, in a container of their own. */
+  within(children: () => void): SelectedNode[] {
+    this.flush();
+    const outer = this.container;
+    this.container = [];
+    children();
+    this.flush();
+    const inner = this.container;
+    this.container = outer;
+    return inner;
+  }
+
+  /** The blocks built at the top. */
+  blocks(): SelectedNode[] {
+    this.flush();
+    return this.container;
   }
 }
 
 /**
- * The Markdown of the words `range` selects under `root`, one string per block the page draws -
- * a paragraph, a list item, an option's label, a code block - in the order they read. A block
- * starts with its own mark (a list item's `- ` or `2. `, a heading's `## `); text the page does
- * not show as words (controls, icons, text only a screen reader hears) is left out.
+ * The tree of the words `range` selects under `root`, as blocks of a document of the engine's
+ * schema - a paragraph, a list, a quote, a code block - in the order they read. Text the page does
+ * not show as words (controls, icons, text only a screen reader hears, a host's chrome marked
+ * `data-quote-skip`) is left out. Nothing here needs the engine: its serializer writes the tree
+ * once it has loaded (`selectionMarkdown`).
  */
-export function selectionMarkdown(range: Range, root: Node): string[] {
-  const writer = new Writer();
+export function selectionTree(range: Range, root: Node): SelectedNode[] {
+  const builder = new Builder();
 
   /** The selected part of every text under `node`, as the characters it holds. */
   const selectedText = (node: Node): string => {
@@ -263,9 +242,6 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     }
   };
 
-  // A host's own chrome inside a quotable text, which a reader's drag crosses and a screen reader
-  // still reads, marks itself with `data-quote-skip`: an ask body's kind word, asker and time,
-  // which stand beside its question (`AskBody.tsx`).
   const unseen = (element: Element, computed: CSSStyleDeclaration | undefined): boolean =>
     SKIPPED_TAGS[element.tagName.toUpperCase()] === true ||
     element.hasAttribute("hidden") ||
@@ -287,148 +263,138 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     for (const child of node.childNodes) walk(child, ctx);
   };
 
-  const text = (node: Text, ctx: Context): void => {
-    const raw = selectedText(node);
-    if (raw === "") return;
-    if (ctx.keepsLines) {
-      // Text that keeps its own line breaks reads one block a line.
-      raw.split("\n").forEach((line, index) => {
-        if (index > 0) writer.flush();
-        appendText(line.replace(/[\t ]+/g, " "), ctx);
+  /** A list the selection reaches: each item it crosses, numbered from the place the page numbers
+   *  its first one, with its task box where it has one. */
+  const list = (element: Element, ctx: Context): void => {
+    const ordered = element.tagName.toUpperCase() === "OL";
+    const start = Number(element.getAttribute("start") ?? "1");
+    const items: SelectedNode[] = [];
+    let order: number | undefined;
+    for (const [place, item] of [...element.children].entries()) {
+      if (item.tagName.toUpperCase() !== "LI" || !range.intersectsNode(item)) continue;
+      const content = builder.within(() => children(item, ctx));
+      if (content.length === 0) continue;
+      order ??= (Number.isFinite(start) ? start : 1) + place;
+      const checkbox = item.querySelector(
+        ":scope > input[type=checkbox], :scope > * > input[type=checkbox]"
+      );
+      const checked =
+        checkbox instanceof HTMLInputElement
+          ? checkbox.checked
+          : item.getAttribute("data-checked") === "true"
+            ? true
+            : item.getAttribute("data-checked") === "false"
+              ? false
+              : null;
+      items.push({
+        attrs: { checked, listType: ordered ? "ordered" : "bullet", spread: false },
+        content,
+        type: "list_item",
       });
-      return;
     }
-    appendText(raw.replace(/[\t\n\r\f ]+/g, " ").replace(/\u00a0/g, " "), ctx);
-  };
-
-  const appendText = (value: string, ctx: Context): void => {
-    const escaped = escapeMarkdownText(value);
-    writer.append(writer.atLineStart ? escapeLineStart(escaped.trimStart()) : escaped, ctx);
-  };
-
-  const listItem = (item: Element, ctx: Context): void => {
-    const list = item.parentElement;
-    const tag = list?.tagName.toUpperCase();
-    let bullet = "- ";
-    if (tag === "OL" && list !== null) {
-      const start = Number(list.getAttribute("start") ?? "1");
-      const place = [...list.children].filter((one) => one.tagName === item.tagName).indexOf(item);
-      bullet = `${(Number.isFinite(start) ? start : 1) + Math.max(0, place)}. `;
-    }
-    const checkbox = item.querySelector(
-      ":scope > input[type=checkbox], :scope > * > input[type=checkbox]"
-    );
-    const checked = item.getAttribute("data-checked");
-    if (checkbox instanceof HTMLInputElement) {
-      bullet += checkbox.checked ? "[x] " : "[ ] ";
-    } else if (checked === "true" || checked === "false") {
-      bullet += checked === "true" ? "[x] " : "[ ] ";
-    }
-    writer.open(ctx.prefix, bullet);
-    children(item, { ...ctx, prefix: ctx.prefix + " ".repeat(bullet.length) });
-    writer.close();
-  };
-
-  const codeBlock = (pre: Element, ctx: Context): void => {
-    const code = selectedText(pre).replace(/\n+$/, "");
-    if (code.trim() === "") return;
-    const language =
-      pre.getAttribute("data-language") ??
-      /(?:^|\s)language-(\S+)/.exec(pre.querySelector("code")?.className ?? "")?.[1] ??
-      "";
-    const longest = Math.max(0, ...[...code.matchAll(/`{3,}/g)].map((run) => run[0].length));
-    const fence = "`".repeat(Math.max(3, longest + 1));
-    writer.block(`${fence}${language}\n${code}\n${fence}`, ctx);
+    if (items.length === 0) return;
+    builder.push({
+      attrs: ordered ? { order, spread: false } : { spread: false },
+      content: items,
+      type: ordered ? "ordered_list" : "bullet_list",
+    });
   };
 
   const link = (anchor: Element, ctx: Context): void => {
-    // A Dispatch reference the page draws as a chip posts as the reference it is.
+    // A Dispatch reference the page draws as a chip is the reference it is.
     const reference = anchor.getAttribute("data-dispatch-ref");
     if (reference !== null) {
-      writer.append(reference, ctx);
+      builder.text(reference);
       return;
     }
     const href = anchor.getAttribute("data-dispatch-href") ?? anchor.getAttribute("href") ?? "";
     const picture = anchor.querySelector("img");
     if (picture !== null && href !== "") {
-      writer.append(
-        `![${escapeMarkdownText(picture.getAttribute("alt") ?? "")}](${destination(href)})`,
-        ctx
-      );
+      builder.leaf({ attrs: { alt: picture.getAttribute("alt") ?? "", src: href }, type: "image" });
       return;
     }
-    const start = writer.mark();
+    const start = builder.mark();
     children(anchor, ctx);
-    if (href === "") return;
-    const plain = selectedText(anchor).trim();
-    if (plain === href && /^(https?:|mailto:|dispatch:)/.test(href)) {
-      writer.replaceSince(start, href);
-      return;
-    }
-    writer.wrapSince(start, "[", `](${destination(href)})`);
+    if (href !== "") builder.markSince(start, { attrs: { href }, type: "link" });
   };
 
-  /** Writes `node` as the Markdown mark it is, and says whether it is one. */
-  const marked = (node: Element, tag: string, ctx: Context, inner: Context): boolean => {
+  /** Builds `node` as the node or mark of a rendered body it is, and says whether it is one. */
+  const marked = (node: Element, tag: string, inner: Context): boolean => {
     if (tag === "PRE") {
-      codeBlock(node, ctx);
+      const code = selectedText(node).replace(/\n+$/, "");
+      if (code.trim() === "") return true;
+      const language =
+        node.getAttribute("data-language") ??
+        /(?:^|\s)language-(\S+)/.exec(node.querySelector("code")?.className ?? "")?.[1] ??
+        "";
+      builder.push({
+        attrs: { language },
+        content: [{ text: code, type: "text" }],
+        type: "code_block",
+      });
       return true;
     }
     if (CODE_TAGS[tag] === true) {
       const code = selectedText(node).replace(/\s*\n\s*/g, " ");
-      if (code !== "") writer.append(codeSpan(code), ctx);
+      if (code !== "") builder.leaf({ marks: [{ type: "inlineCode" }], text: code, type: "text" });
       return true;
     }
     if (tag === "IMG") {
       const src = node.getAttribute("src") ?? "";
       if (src !== "") {
-        const alt = escapeMarkdownText(node.getAttribute("alt") ?? "");
-        writer.append(`![${alt}](${destination(src)})`, ctx);
+        builder.leaf({ attrs: { alt: node.getAttribute("alt") ?? "", src }, type: "image" });
       }
       return true;
     }
     if (tag === "A") {
-      link(node, ctx);
+      link(node, inner);
       return true;
     }
-    if (tag === "LI") {
-      listItem(node, inner);
+    if (tag === "UL" || tag === "OL") {
+      list(node, inner);
       return true;
     }
     if (tag === "HR") {
-      writer.block("---", ctx);
+      builder.push({ type: "hr" });
       return true;
     }
     if (tag === "BLOCKQUOTE") {
-      writer.flush();
-      children(node, { ...inner, prefix: `${ctx.prefix}> ` });
-      writer.flush();
+      const content = builder.within(() => children(node, inner));
+      if (content.length > 0) builder.push({ content, type: "blockquote" });
       return true;
     }
     const heading = /^H([1-6])$/.exec(tag);
     if (heading !== null) {
-      writer.open(ctx.prefix, `${"#".repeat(Number(heading[1]))} `);
-      children(node, inner);
-      writer.close();
+      builder.heading(Number(heading[1]), () => children(node, inner));
       return true;
     }
     if (tag === "TD" || tag === "TH") {
-      if (!writer.atLineStart) writer.append(" | ", ctx);
+      if (!builder.atLineStart) builder.text(" | ");
       children(node, inner);
       return true;
     }
-    const wrapper = INLINE_WRAPPERS[tag];
-    if (wrapper === undefined) return false;
-    const start = writer.mark();
+    const mark = INLINE_MARKS[tag];
+    if (mark === undefined) return false;
+    const start = builder.mark();
     children(node, inner);
-    writer.wrapSince(start, wrapper);
+    builder.markSince(start, { type: mark });
     return true;
   };
 
   function walk(node: Node, ctx: Context): void {
     if (!range.intersectsNode(node)) return;
     if (node.nodeType === Node.TEXT_NODE) {
-      text(node as Text, ctx);
+      const raw = selectedText(node);
+      if (raw === "") return;
+      if (ctx.keepsLines) {
+        // Text that keeps its own line breaks reads one block a line.
+        raw.split("\n").forEach((line, index) => {
+          if (index > 0) builder.flush();
+          builder.text(line.replace(/[\t ]+/g, " "));
+        });
+        return;
+      }
+      builder.text(raw.replace(/[\t\n\r\f ]+/g, " ").replace(/\u00a0/g, " "));
       return;
     }
     if (!(node instanceof Element)) return;
@@ -438,30 +404,30 @@ export function selectionMarkdown(range: Range, root: Node): string[] {
     const keepsLines = ctx.keepsLines || (computed?.whiteSpace ?? "").startsWith("pre");
     const markdown = ctx.markdown || node.classList.contains(MARKDOWN_CLASS);
     const inner: Context =
-      keepsLines === ctx.keepsLines && markdown === ctx.markdown
-        ? ctx
-        : { ...ctx, keepsLines, markdown };
+      keepsLines === ctx.keepsLines && markdown === ctx.markdown ? ctx : { keepsLines, markdown };
     if (tag === "BR") {
-      if (ctx.keepsLines) writer.flush();
-      else if (!writer.atLineStart) writer.append("\\\n", ctx);
+      if (ctx.keepsLines) builder.flush();
+      else if (!builder.atLineStart) builder.leaf({ type: "hardbreak" });
       return;
     }
-    if (ctx.markdown && marked(node, tag, ctx, inner)) return;
+    if (ctx.markdown && marked(node, tag, inner)) return;
     if (isBlock(node, computed)) {
-      writer.flush();
+      builder.flush();
       children(node, inner);
-      writer.flush();
+      builder.flush();
       return;
     }
     children(node, inner);
   }
 
   const within = root instanceof Element ? root : root.parentElement;
-  walk(root, {
-    keepsLines: false,
-    markdown: within?.closest(`.${MARKDOWN_CLASS}`) != null,
-    prefix: "",
-  });
-  writer.flush();
-  return writer.blocks;
+  walk(root, { keepsLines: false, markdown: within?.closest(`.${MARKDOWN_CLASS}`) != null });
+  return builder.blocks();
+}
+
+/** What the one serializer writes for a document of `blocks` (`selectionTree`); `""` for none. */
+export function selectionMarkdown(engine: MarkdownEngine, blocks: readonly SelectedNode[]): string {
+  if (blocks.length === 0) return "";
+  const doc = documentFromJSON(engine.schema, { content: [...blocks], type: "doc" });
+  return engine.serialize(doc).replace(/\n+$/, "");
 }

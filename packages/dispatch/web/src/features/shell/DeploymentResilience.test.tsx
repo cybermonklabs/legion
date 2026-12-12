@@ -80,12 +80,26 @@ function storedChunkReloads(): unknown {
 
 const minute = 60_000;
 
-test("warms the headless Markdown renderer once after the first paint", async () => {
+test("a server-tree page starts no parser warm until the first edit focus, then warms once", async () => {
   const warm = spyOn(markdownEngine, "warmMarkdownRenderer").mockResolvedValue(undefined);
-  const view = render(<DeploymentResilience />);
+  const user = userEvent.setup();
+  const view = render(
+    <>
+      <DeploymentResilience />
+      <button type="button">Read words</button>
+      <textarea aria-label="First edit" />
+      <textarea aria-label="Next edit" />
+    </>
+  );
 
   try {
-    await waitFor(() => expect(warm).toHaveBeenCalledTimes(1));
+    expect(warm).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Read words" }));
+    expect(warm).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("textbox", { name: "First edit" }));
+    expect(warm).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("textbox", { name: "Next edit" }));
+    expect(warm).toHaveBeenCalledTimes(1);
   } finally {
     warm.mockRestore();
     view.unmount();

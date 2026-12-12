@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib-headless.ts
 +++ b/src/lib-headless.ts
-@@ -13,131 +13,304 @@
+@@ -13,131 +13,312 @@
   * `createProofEditor`'s own shape.
   */
  
@@ -34,7 +34,6 @@
 +import type { Options as RemarkStringifyOptions } from "remark-stringify";
  import remarkStringify from "remark-stringify";
  import { unified } from "unified";
-+import { autolinkHandlers } from "./autolink-address.js";
 +import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 +import { dispatchMarkHandler } from "./dispatch-marks.js";
 +import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
@@ -50,6 +49,13 @@
 +import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
 +
 +export type { RawHtml, SoftBreaks } from "./markdown-policies.js";
++export type {
++  FenceFacts,
++  ListMarkerFacts,
++  QuotePrefixFacts,
++  ResourceFacts,
++  SyntaxFacts,
++} from "./syntax-facts.js";
  
 -import { codeBlockExtPlugins } from "./editor/schema/code-block-ext.js";
 -import { frontmatterSchema } from "./editor/schema/frontmatter.js";
@@ -68,10 +74,11 @@
 -  parseMarkdown(markdown: string): ProseMirrorNode;
 +  /**
 +   * Parses markdown into a document whose every block carries a `blockId` (none is minted with
-+   * `blockId: null`), reading a soft break as `softBreaks` says (`'space'` by default) and raw
-+   * HTML as `rawHtml` says (`'refuse'` by default). `'inline'` is the live editor's reading of a
-+   * paste and of a suggestion's accept: a soft break is the commonmark preset's hard break drawn
-+   * as a space (./remark-plugins.ts).
++   * `blockId: null`, nor by a parse whose `mintIds` is false, which keeps only the ids the
++   * markdown names, as the server's reading of a text for display does), reading a soft break as
++   * `softBreaks` says (`'space'` by default) and raw HTML as `rawHtml` says (`'refuse'` by
++   * default). `'inline'` is the live editor's reading of a paste and of a suggestion's accept: a
++   * soft break is the commonmark preset's hard break drawn as a space (./remark-plugins.ts).
 +   *
 +   * Throws for a source the schema has no node for: a mark span of a kind this schema does not
 +   * carry. Outside read-only mode, with a `blockSchema`, it also
@@ -87,15 +94,17 @@
 +  parseMarkdown(
 +    markdown: string,
 +    softBreaks?: SoftBreaks | "inline",
-+    rawHtml?: RawHtml
++    rawHtml?: RawHtml,
++    mintIds?: boolean
 +  ): ProseMirrorNode;
 +  /**
 +   * The syntax tree `parseMarkdown` reads `markdown` into under the same policies: mdast's root
 +   * once every remark plugin of the parse has run, each node with its source position, and built
 +   * into no document. Code that needs a fact of the syntax (a source range, a block's start, a
-+   * code, link or picture range, a list item's span) reads it here. It throws for the directive
-+   * refusals `parseMarkdown` throws for, and not for a mark span the schema has no node for,
-+   * which only the build of a document refuses.
++   * code, link or picture range, a list item's span) reads it here, with the facts the parse
++   * records in a node's `data` beside mdast's own (`SyntaxFacts`, ./syntax-facts.ts). It throws
++   * for the directive refusals `parseMarkdown` throws for, and not for a mark span the schema has
++   * no node for, which only the build of a document refuses.
 +   */
 +  parseSyntax(markdown: string, softBreaks?: SoftBreaks | "inline", rawHtml?: RawHtml): SyntaxTree;
    serializeMarkdown(doc: ProseMirrorNode): string;
@@ -292,6 +301,34 @@
 +    if (processor === undefined) {
 +      processor = buildProcessor(softBreaks, rawHtml, typedBlockStep);
 +      processors.set(policy, processor);
++    }
++    return processor;
++  };
++
++  /** The syntax tree `processor` reads `markdown` into: what `ParserState` runs before it builds
++   *  a document, the source's file being its text, which the steps that read the source take
++   *  from it. */
++  const syntaxOf = (processor: ReturnType<typeof buildProcessor>, markdown: string): SyntaxTree =>
++    processor.runSync(processor.parse(markdown), markdown) as SyntaxTree;
++
++  /** The parsers built so far, one per pair of policies, each over that pair's processor with the
++   *  typed-block step. */
++  const parsers = new Map<ReadPolicy, (markdown: string) => ProseMirrorNode>();
++  const mint = options.blockId === undefined ? mintBlockId : options.blockId;
++  const parseMarkdown = (
++    markdown: string,
++    softBreaks: SoftBreaks | "inline" = "space",
++    rawHtml: RawHtml = "refuse",
++    mintIds = true
++  ): ProseMirrorNode => {
++    const policy: ReadPolicy = `${softBreaks} ${rawHtml} typed`;
++    let parse = parsers.get(policy);
++    if (parse === undefined) {
++      parse = ParserState.create(
++        schema as never,
++        processorOf(softBreaks, rawHtml) as never
++      ) as unknown as (markdown: string) => ProseMirrorNode;
++      parsers.set(policy, parse);
      }
 -  }
 -
@@ -321,38 +358,11 @@
 -    .use(remarkGfm)
 -    .use(remarkFrontmatter, ["yaml"])
 -    .use(remarkContainerDirectives)
-+    return processor;
-+  };
-+
-+  /** The syntax tree `processor` reads `markdown` into: what `ParserState` runs before it builds
-+   *  a document, the source's file being its text, which the steps that read the source take
-+   *  from it. */
-+  const syntaxOf = (processor: ReturnType<typeof buildProcessor>, markdown: string): SyntaxTree =>
-+    processor.runSync(processor.parse(markdown), markdown) as SyntaxTree;
-+
-+  /** The parsers built so far, one per pair of policies, each over that pair's processor with the
-+   *  typed-block step. */
-+  const parsers = new Map<ReadPolicy, (markdown: string) => ProseMirrorNode>();
-+  const mint = options.blockId === undefined ? mintBlockId : options.blockId;
-+  const parseMarkdown = (
-+    markdown: string,
-+    softBreaks: SoftBreaks | "inline" = "space",
-+    rawHtml: RawHtml = "refuse"
-+  ): ProseMirrorNode => {
-+    const policy: ReadPolicy = `${softBreaks} ${rawHtml} typed`;
-+    let parse = parsers.get(policy);
-+    if (parse === undefined) {
-+      parse = ParserState.create(
-+        schema as never,
-+        processorOf(softBreaks, rawHtml) as never
-+      ) as unknown as (markdown: string) => ProseMirrorNode;
-+      parsers.set(policy, parse);
-+    }
 +    try {
 +      // Beside `withBlockIds`, never inside it: that walk returns its input unchanged when no
 +      // id was missing (see ./editor/schema/leaf-marks.ts).
 +      return withoutLeafMarks(
-+        mint === null ? parse(markdown) : withBlockIds(parse(markdown), mint)
++        mint === null || !mintIds ? parse(markdown) : withBlockIds(parse(markdown), mint)
 +      );
 +    } catch (error) {
 +      // A throw leaves this ParserState's stack open, so its next parses would throw too. Drop
@@ -386,8 +396,6 @@
 +        // change its paragraph is read off this engine's own syntax tree, without the typed-block
 +        // step (./hard-break-before-html.ts).
 +        ...hardBreakHandlers((source) => syntaxOf(processorOf("space", "refuse", false), source)),
-+        // An autolink's address is written without escapes (./autolink-address.ts).
-+        ...autolinkHandlers,
 +        // Text and the delimiter-run marks, as the live editor writes them: a character beside a
 +        // run that would keep it from opening or closing is a character reference, and a line
 +        // ending beside it is as it is (./inline-attention.ts).
@@ -407,7 +415,7 @@
    const serializer = SerializerState.create(
      schema as never,
      serializeProcessor as never
-@@ -147,21 +320,22 @@ export async function createHeadlessProof(
+@@ -147,21 +328,22 @@ export async function createHeadlessProof(
      return serializer(doc);
    };
  

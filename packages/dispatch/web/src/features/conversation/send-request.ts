@@ -19,6 +19,7 @@ import type {
   DeliveryCapability,
 } from "../../api/types";
 import { newSendKey } from "../../lib/send-key";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
 import { ownWords } from "../threads/quote-reply";
 import {
@@ -486,7 +487,7 @@ export function requestFor(
 
 /** One attempt of `sent`, an edit or a send to an issue or a document, under `bounds`: built from
  *  that value alone, so no later render's props or state can reach the request it makes. */
-function attempt(
+async function attempt(
   sent: SentRequest & { readonly owner: Exclude<ComposerOwner, { kind: "session" }> },
   bounds: WriteBounds
 ): Promise<unknown> {
@@ -532,7 +533,10 @@ function attempt(
   }
   // Who this comment addresses is in its own words (`draftParties`), so nothing names them
   // beside the body: the request carries the mode they are told in and no `mentions` array. A
-  // draft that names nobody leaves a typed `/btw` the reader's own first word.
+  // draft that names nobody leaves a typed `/btw` the reader's own first word. A party written in
+  // code names nobody, which the engine's syntax tree says, so a send the reader makes before the
+  // engine has loaded waits for it.
+  if (loadedEngine() === undefined) await warmMarkdownRenderer().catch(() => undefined);
   const parties = draftParties(body);
   const baseBody = kind === "suggestion" && body.trim() === "" ? "Suggested replacement." : body;
   const plan =

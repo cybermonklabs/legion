@@ -67,6 +67,7 @@ import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";
 import { type AgentText, useAgentText } from "../refs/AgentName";
+import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
 import { type MentionOption, mentionOptions } from "../refs/party-options";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { postDeletion } from "../refs/post-marks";
@@ -1001,8 +1002,8 @@ export function MentionComposer({
    *  the empty line under them once the field holds them (`useQuotePlacement`). */
   const placeQuote = useQuotePlacement(useFieldTextarea(field), body);
   const insertQuote = useCallback(
-    (blocks: readonly string[]) => {
-      const quoted = withQuote(previousBody.current, blocks);
+    (quote: string) => {
+      const quoted = withQuote(previousBody.current, quote);
       if (quoted === null) return;
       previousBody.current = quoted.text;
       followedBlocks.current = followEdit(
@@ -1357,7 +1358,12 @@ export function MentionComposer({
    *  parties, whose advertised modes the notices below are drawn from, and whether it names a
    *  party at all, which is what decides that a typed `/btw` is a command. */
   const preparedParties = preparedComment?.parties;
-  const sendParties = useMemo(() => preparedParties ?? draftParties(body), [body, preparedParties]);
+  const engine = useLoadedMarkdownEngine();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `draftParties` reads the loaded engine itself
+  const sendParties = useMemo(
+    () => preparedParties ?? draftParties(body),
+    [body, engine, preparedParties]
+  );
   const preparedBody = preparedComment?.body ?? body;
   const { targetOptions, plainMode } = resolvePlainDelivery(owner, replyTo, sendParties, options);
   /** The send as the composer's own state addresses and shapes it (`composeRequest`). */

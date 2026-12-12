@@ -77,6 +77,10 @@ import { textareaListKey } from "../conversation/textarea-list-tab";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { placeInView } from "../doc/readers-place";
 import { AgentName } from "../refs/AgentName";
+import {
+  useWarmMarkdownEngineAfterPaint,
+  warmMarkdownRenderer,
+} from "../refs/markdown-engine";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
 import type { PostDeletion } from "../refs/post-marks";
@@ -869,6 +873,7 @@ export function AgentThread({
   /** A live send's original click or Enter, handed to the runtime's onNew callback at submit. */
   submittedAt?: RefObject<Event | undefined>;
 }): ReactNode {
+  useWarmMarkdownEngineAfterPaint();
   // The element itself, not a ref held once: this viewport is inside the boundary below, which
   // renders a fresh node once a reset clears the error it was holding, and the hook binds its
   // listener and its observers to whichever node it is given.
@@ -1138,7 +1143,10 @@ export function AgentThread({
               // the placeholder, which says what the session is doing (`DISPATCH_WRITING_BOXES`).
               data-agent-message=""
               onBlur={() => setTyping(false)}
-              onFocus={() => setTyping(true)}
+              onFocus={() => {
+                setTyping(true);
+                void warmMarkdownRenderer().catch(() => undefined);
+              }}
               onKeyDownCapture={(event) => {
                 referenceKeys.current?.(event);
                 if (event.key !== "Tab" && !armsListTabExit(event)) return;

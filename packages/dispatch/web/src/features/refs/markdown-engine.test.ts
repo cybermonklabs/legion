@@ -4,6 +4,7 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fixture, type PmdocFixture } from "../../__tests__/pmdoc-fixtures";
 import {
+  loadedEngine,
   type MarkdownRendering,
   parsesInTheWorker,
   type RawHtml,
@@ -21,9 +22,10 @@ function parsedThroughSharedEngine(
   rawHtml: RawHtml = "refuse"
 ): Promise<ProseMirrorNode | undefined> {
   const { promise, resolve } = Promise.withResolvers<ProseMirrorNode | undefined>();
-  // A text Dispatch does not store carries no tree, so this is the parsing path.
+  // A text Dispatch does not store carries no tree, so this is the parsing path; the render
+  // answers once the one parser has loaded.
   renderWithEngine(markdown, undefined, "space", rawHtml, ({ engine }) => {
-    resolve(engine?.parse(markdown, "space", rawHtml));
+    resolve(engine === undefined ? undefined : loadedEngine()?.parse(markdown, "space", rawHtml));
   });
   return promise;
 }
@@ -37,6 +39,32 @@ async function parseThroughSharedEngine(
   const doc = await parsedThroughSharedEngine(markdown, rawHtml);
   return doc === undefined ? undefined : doc.textBetween(0, doc.content.size, " ", " ");
 }
+
+test("a server tree draws with display-only operations, while a missing tree loads the parser", async () => {
+  const { promise, resolve } = Promise.withResolvers<MarkdownRendering>();
+  renderWithEngine(
+    "**not the server's words**",
+    {
+      type: "doc",
+      content: [{
+        type: "paragraph",
+        content: [{ type: "text", text: "Server words", marks: [{ type: "strong" }] }],
+      }],
+    },
+    "space",
+    "refuse",
+    resolve
+  );
+  const rendered = await promise;
+  expect(rendered.parsed?.textContent).toBe("Server words");
+  expect(rendered.parsed?.firstChild?.firstChild?.marks[0]?.type.name).toBe("strong");
+  expect(rendered.pending).toBe(false);
+  expect(rendered.openMermaidFence).toBe(false);
+  expect(rendered.engine).toBeDefined();
+  expect("parse" in (rendered.engine ?? {})).toBe(false);
+  expect(await parseThroughSharedEngine("**Parsed words**")).toBe("Parsed words");
+  expect(loadedEngine()).toBeDefined();
+});
 
 // During a release the process that answers the page can be of the other build, and its schema
 // route names that build's manifest. The engine parses with the manifest this page was built

@@ -17,6 +17,11 @@ import { textareaListKey } from "../../conversation/textarea-list-tab";
 import { useUnsentDrafts } from "../../conversation/unsent-drafts";
 import { useAgents } from "../../conversation/useAgents";
 import { registeredAgent } from "../../refs/agent-registry";
+import {
+  useLoadedMarkdownEngine,
+  useWarmMarkdownEngineAfterPaint,
+  warmMarkdownRenderer,
+} from "../../refs/markdown-engine";
 import { partyOfAddress } from "../../refs/party-mention";
 import { roleHolders } from "../../refs/role-holders";
 import { ownWords, useQuoteIntake, useQuotePlacement, withQuote } from "../../threads/quote-reply";
@@ -111,6 +116,7 @@ export function MessageBox({
   /** The box's send name: its words and its send are kept under it. */
   readonly sendKey: MutationKey;
 }): ReactNode {
+  useWarmMarkdownEngineAfterPaint();
   const unsent = useUnsentDrafts();
   const name = composerNameOf(sendKey);
   const body = unsent.useUnsent(name)?.body ?? "";
@@ -157,7 +163,9 @@ export function MessageBox({
     placeQuote(quoted);
   });
   const words = body.trim();
-  // A quote alone (`> ` lines) is the words a reply answers, not the reader's own.
+  // A quote (`> ` lines) is the words a reply answers, not the reader's own, which the engine
+  // reads, so the box draws again once the engine its focus warms has loaded.
+  useLoadedMarkdownEngine();
   const empty = ownWords(body).trim() === "";
   const send = () => {
     if (empty || sending || address === undefined) return;
@@ -182,6 +190,9 @@ export function MessageBox({
           onChange={(event) => {
             const next = event.target.value;
             unsent.write(name, next === "" ? undefined : { body: next, replacement: "" });
+          }}
+          onFocus={() => {
+            void warmMarkdownRenderer().catch(() => undefined);
           }}
           onKeyDown={(event) => {
             if (textareaListKey(event, event.currentTarget)) return;

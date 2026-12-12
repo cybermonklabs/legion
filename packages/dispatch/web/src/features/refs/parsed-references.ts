@@ -8,8 +8,8 @@ import { useEffect, useState } from "react";
 import {
   linkMarkOf,
   linkWordsAt,
-  loadedEngine,
   type MarkdownEngine,
+  useLoadedMarkdownEngine,
   warmMarkdownRenderer,
 } from "./markdown-engine";
 import { isPartyRoute, linkOf } from "./party-references";
@@ -26,35 +26,22 @@ export interface LoadedEngine {
   readonly failed: boolean;
 }
 
-/**
- * The shared Markdown engine, once it has loaded, and whether its load failed. A component that
- * reads a text's words through the parse, rather than draws the text, asks for the load when it
- * mounts and draws again when the load lands or fails; while it loads the engine is undefined,
- * which is the load state the component shows (`markdown-engine.ts` reports a failure's cause).
- */
-export function useLoadedEngine(): LoadedEngine {
-  const [loaded, setLoaded] = useState<LoadedEngine>(() => ({
-    engine: loadedEngine(),
-    failed: false,
-  }));
+/** Loads the parser only when the caller has text to parse. A server tree or an empty draft
+ * needs no parser; a missing tree or a nonempty draft starts the shared load. */
+export function useLoadedEngine(needed: boolean): LoadedEngine {
+  const engine = useLoadedMarkdownEngine();
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (loaded.engine !== undefined || loaded.failed) {
-      return;
-    }
+    if (!needed || engine !== undefined || failed) return;
     let live = true;
-    warmMarkdownRenderer().then(
-      () => {
-        if (live) setLoaded({ engine: loadedEngine(), failed: false });
-      },
-      () => {
-        if (live) setLoaded({ engine: undefined, failed: true });
-      }
-    );
+    void warmMarkdownRenderer().catch(() => {
+      if (live) setFailed(true);
+    });
     return () => {
       live = false;
     };
-  }, [loaded]);
-  return loaded;
+  }, [engine, failed, needed]);
+  return { engine, failed };
 }
 
 /**

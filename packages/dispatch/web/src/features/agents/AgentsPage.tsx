@@ -131,7 +131,7 @@ function rowTarget(agent: Agent): AgentPart {
 /** Quote reply on a message of a row's conversation (`threads/quote-reply.ts`): the row's composer
  *  answers that message, and the selected words' Markdown goes at the end of what it holds.
  *  Absent while the row takes no message: its session advertises no mode, or a send is out. */
-type AgentQuoteReply = (reply: AgentReply, blocks: readonly string[]) => void;
+type AgentQuoteReply = (reply: AgentReply, quote: string) => void;
 
 /** The shared reply, retry and quote inputs for a message and its exchange replies. */
 interface AgentExchangeProps {

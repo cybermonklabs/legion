@@ -1,14 +1,16 @@
 import {
-  DISPLAY_HIGHLIGHT_MARK,
+  createDisplaySchema,
   DOMSerializer,
   documentFromJSON,
   type RenderSpecWithAttrs,
-  Schema,
+  type Schema,
 } from "@legion/proof-editor/display";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { HeadlessProofEditor } from "@legion/proof-editor/headless";
 
-import type { MarkdownEngine } from "./markdown-engine";
+import { compiledBlockSchema } from "../doc/schema";
+import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
+import type { MarkdownDisplay, MarkdownEngine } from "./markdown-engine";
 import {
   buildDispatchReference,
   pendingPictureSpec,
@@ -17,18 +19,8 @@ import {
 } from "./routes";
 import { SEARCH_HIGHLIGHT_ATTRIBUTE } from "./search-highlight";
 
-/**
- * The half of the Markdown engine written against ProseMirror's own classes, behind the same
- * `import()` as the headless editor it serializes for (`markdown-engine.ts`, `loadEngine`): a
- * `DOMSerializer` cannot be built before that editor's schema exists, so parsing `prosemirror-
- * model` on the first route - a quarter of a megabyte, for a page that may render no Markdown at
- * all before the reader asks for some - buys nothing. `MarkdownBody`'s `appendNode`, called by
- * `buildBlockInSlices`, opens a node with `renderSpec`. That static method comes from the engine
- * so a surface can call it without importing the library on the first route. The display
- * schema a tree the server sent is drawn into (`displaySchemaOf`) and the drawing itself
- * (`buildEngine`'s `draw`) are built here for the same reason again: both name `Schema`, and
- * neither can run before the editor's own schema exists.
- */
+/** Lazy-loaded ProseMirror drawing operations. Building the display schema needs neither
+ * `createHeadlessProof` nor a Markdown parse; editing adds the one headless assembly later. */
 
 /**
  * Proof's DOM serializer, except for a pending picture (`pendingPictureSpec`) and a picture
@@ -81,27 +73,16 @@ function pictureSerializer(schema: Schema): DOMSerializer {
   );
 }
 
-/** Proof's schema with the search highlight beside its own marks, which is what a tree the
- *  server sent is drawn into: a snippet's tree carries that mark over every run the search
- *  matched, and `Node.fromJSON` refuses a mark its schema does not know. It draws as a `<mark>`
- *  the surface styles itself (`MarkdownPreview`'s `highlightClassName`), so one serializer
- *  serves every surface. Every other node and mark is Proof's own, so a document of either
- *  schema serializes identically. */
-function displaySchemaOf(schema: Schema): Schema {
-  return new Schema({
-    marks: schema.spec.marks.addToEnd(DISPLAY_HIGHLIGHT_MARK, {
-      toDOM: () => ["mark", { [SEARCH_HIGHLIGHT_ATTRIBUTE]: "" }],
-    }),
-    nodes: schema.spec.nodes,
-    topNode: schema.spec.topNode,
+/** Builds Proof's display-only schema, including the mark a server search snippet carries. */
+export async function buildDisplay(): Promise<MarkdownDisplay> {
+  const displaySchema = await createDisplaySchema({
+    blockSchema: compiledBlockSchema,
+    renderBlock: (node, type) =>
+      type.name === "ask" ? renderAskBlockShell(node) : renderTypedBlock(node, type),
+    searchHighlightToDOM: () => ["mark", { [SEARCH_HIGHLIGHT_ATTRIBUTE]: "" }],
   });
-}
-
-export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
-  const displaySchema = displaySchemaOf(proof.schema);
   return {
     displaySchema,
-    schema: proof.schema,
     renderSpec: DOMSerializer.renderSpec as RenderSpecWithAttrs,
     serializer: pictureSerializer(displaySchema),
     draw(tree) {
@@ -121,9 +102,36 @@ export function buildEngine(proof: HeadlessProofEditor): MarkdownEngine {
         return undefined;
       }
     },
+  };
+}
+
+export function buildEngine(
+  proof: HeadlessProofEditor,
+  display: MarkdownDisplay
+): MarkdownEngine {
+  return {
+    ...display,
+    schema: proof.schema,
     parse(markdown, softBreaks = "space", rawHtml = "refuse") {
       try {
         return proof.parseMarkdown(markdown, softBreaks, rawHtml);
+      } catch {
+        return undefined;
+      }
+    },
+    read(markdown) {
+      try {
+        return proof.parseMarkdown(markdown, "space", "refuse", false);
+      } catch {
+        return undefined;
+      }
+    },
+    serialize(doc) {
+      return proof.serializeMarkdown(doc);
+    },
+    syntax(markdown, softBreaks = "space", rawHtml = "refuse") {
+      try {
+        return proof.parseSyntax(markdown, softBreaks, rawHtml);
       } catch {
         return undefined;
       }

@@ -19,7 +19,7 @@ function QuoteBox({ takeFocus }: { takeFocus?: () => boolean }) {
       />
       <button
         onClick={() => {
-          const quoted = withQuote(text, ["The ledger recovers."]);
+          const quoted = withQuote(text, "> The ledger recovers.");
           if (quoted === null) throw new Error("the quote is empty");
           place(quoted);
           setText(quoted.text);

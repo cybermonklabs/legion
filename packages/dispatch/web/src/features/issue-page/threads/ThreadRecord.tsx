@@ -184,10 +184,10 @@ export function OpenedRecord({
     [quoteInstance, record.root.id]
   );
   const quoteEntry = askOpen
-    ? (blocks: readonly string[]) => quoteInto(answerQuoteKey, blocks)
+    ? (quote: string) => quoteInto(answerQuoteKey, quote)
     : footSending
       ? undefined
-      : (blocks: readonly string[]) => quoteInto(footKey, blocks);
+      : (quote: string) => quoteInto(footKey, quote);
   const recordQuoteRef = useQuoteTargetRef(
     record.kind === "ask" && !askOpen && !footSending
       ? { quote: (blocks) => quoteInto(footKey, blocks) }

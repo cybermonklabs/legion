@@ -331,6 +331,10 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped.
     Upstream's handler writes every link and decides which are autolinks; the writer's own `text` handler writes the text of every other link.
 
+88. The facts of the syntax a parse records, and a parse that mints no id.
+    `src/lib-headless.ts` re-exports the types of legion's own `./syntax-facts` (`SyntaxFacts` and the fact of each node), which the parse list registers (59), and `parseSyntax`'s comment names them.
+    Its `parseMarkdown` takes `mintIds`, true by default, and skips `withBlockIds` for a parse that passes false, so a reading of a text for display keeps only the ids its Markdown names, as `blockId: null` does for every parse of an engine.
+
 ## The two micromark copies
 
 `src/directive-factories.ts` and `src/html-flow.ts` have no counterpart in the fork.

@@ -5,6 +5,7 @@ import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import type { DecisionEntry, IssueDecisions } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import {
   anchorQuote,
@@ -56,8 +57,12 @@ export function useDecisionWrites({
 }): { change: CardChangeAct | undefined; keep: CardKeepAct | undefined } {
   const queryClient = useQueryClient();
   const decisionsKey = issueDecisionsQuery(issueKey, true).queryKey;
-  // Read once per answer of the decisions read, which is when the decision is a new object.
-  const quote = useMemo(() => anchorQuote(decision), [decision]);
+  // Read once per answer of the decisions read, which is when the decision is a new object. A
+  // decision with no stored tree is read by the engine its fallback starts, so the quote is read
+  // again once that engine has loaded.
+  const engine = useLoadedMarkdownEngine();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `anchorQuote` reads the loaded engine itself
+  const quote = useMemo(() => anchorQuote(decision), [decision, engine]);
   const blockId = decisionBlockId(decision);
   const keep = useKeyedWrite({
     inline: true,

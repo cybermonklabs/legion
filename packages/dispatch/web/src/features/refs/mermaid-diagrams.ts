@@ -35,10 +35,9 @@
  * fence runs to the end of the document), so it stays code: the live view re-parses a turn on
  * every frame while a model streams it, and drawing each frame would run the renderer and flash a
  * refusal (`Dangling Mermaid edge`) until the fence closes. Every other block of the same body
- * still draws. Open is the parser's answer, never a reading of the source text: the body is parsed
- * again with a probe line after it, and the fence is open exactly when the probe lands inside the
- * block (`endsInOpenMermaidFence`). A body parsed in the parse worker is checked there, with the
- * parse, and the answer arrives as `drawMermaidDiagrams`'s `openFence`.
+ * still draws. Open is the parser's answer, recorded from its fence tokens on the syntax tree
+ * (`SyntaxFacts.fence`), never a reading of the source characters. A body parsed in the parse
+ * worker is checked there, and the answer arrives as `drawMermaidDiagrams`'s `openFence`.
  *
  * The renderer (beautiful-mermaid and ELK) runs in one shared worker (`mermaid-render.worker.ts`),
  * created only once a body or a document holds a mermaid block not drawn before: ELK's layout time
@@ -64,6 +63,7 @@
  * shows as code until the worker answers, unless the paint is replaced or unmounted first.
  */
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
+import type { SyntaxTree } from "@legion/proof-editor/headless";
 import {
   type MermaidDrawing,
   mermaidSvgElement,
@@ -72,15 +72,15 @@ import {
 
 import { dangerText } from "../../theme/shell-classes";
 import { drawnSources } from "./drawn-sources";
+import type { SyntaxNode } from "./markdown-engine";
 import type { DrawnSource, MermaidRequest } from "./mermaid-render.worker";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
 /** Draws one body block, or one editor block, once its source's answer arrives, under the key
  *  the source is drawn, cached and remembered by; the editor's drawer reads the drawing alone. */
 type LateDraw = (drawn: MermaidDrawing, key: string) => void;
-/** Parses a source with the engine and soft-break policy that parsed the body; `undefined` for a
- *  source the engine refuses. */
-type Reparse = (source: string) => ProseMirrorNode | undefined;
+/** The syntax tree of a source with the engine and policies that parsed the body. */
+type Reparse = (source: string) => SyntaxTree | undefined;
 
 /** How long the worker may draw one source before it is refused and the worker terminated. On a
  *  2-CPU issue pod, in Chromium's worker a flowchart of 50 edges draws in under 0.4 s and one of
@@ -90,12 +90,6 @@ type Reparse = (source: string) => ProseMirrorNode | undefined;
 const RENDER_TIME_LIMIT_MS = 5000;
 /** How many drawn sources the cache keeps; the oldest insertion goes first. */
 const CACHE_LIMIT = 32;
-/** The line the open-fence check parses after a body. No author writes it: the words are wrapped
- *  in invisible separators (U+2063), so a code block that ends in it took in the probe, never an
- *  author's own text that happens to read the same. */
-const OPEN_FENCE_PROBE = "\u2063dispatch-open-fence-probe\u2063";
-/** The containers a line opens: any block quote markers and list markers, then its indent. */
-const CONTAINER_LEAD = /^(?:[ \t]*(?:>|(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)))*[ \t]*/;
 /** The one rule the diagram needs beside its own sheet: its natural width, up to the body's. */
 const PREVIEW_STYLE = "svg{max-width:100%;height:auto;display:block}";
 
@@ -134,28 +128,10 @@ function lastLeafBlock(parsed: ProseMirrorNode): ProseMirrorNode | null {
   return node;
 }
 
-/**
- * Whether the document ends in a mermaid block whose fence is still open. Only the parser can
- * say, so the source text is never read for a closing fence: a link reference definition after a
- * closed fence is no block, so the diagram is the document's last block while the source's last
- * line is the definition; and CommonMark closes a fence only with a line of the opener's
- * character at least as long as the opener (three backticks under four, or tildes under
- * backticks, leave it open). So the body is parsed again with `OPEN_FENCE_PROBE` on a line after
- * it: an open fence runs to the end of the document and takes the probe in as code, a closed one
- * leaves it outside.
- *
- * The probe line sits in the containers the source's last non-blank line is in: that line's block
- * quote markers kept and its list markers turned into spaces (a list item's content indent), with
- * no blank line before it. A bare line, or a blank one, would end an open fence's quote or list
- * item, and the fence with it, so a quoted diagram still being written would read as closed.
- * Only a body whose last leaf block is a mermaid block is parsed again; a re-parse the engine
- * refuses counts as closed, so the diagram draws.
- *
- * A body long enough to be parsed in the parse worker (`markdown-engine.ts`) is checked there,
- * by the worker that parsed it (`markdown-parse.worker.ts`), and its answer reaches
- * `drawMermaidDiagrams` as `openFence`: the second parse then costs the page nothing, and a
- * streaming turn ending in an open fence costs one round trip per frame rather than two.
- */
+/** Whether the last leaf block is a mermaid fence the parser never saw closed. Definitions
+ *  after a closed fence draw no block, so the ProseMirror document alone cannot decide: the
+ *  syntax tree records the fence's state from the actual tokens. Only a body ending in mermaid
+ *  needs that syntax read; the worker makes it off the page when it parsed the body there. */
 export function endsInOpenMermaidFence(
   parsed: ProseMirrorNode,
   markdown: string,
@@ -163,18 +139,14 @@ export function endsInOpenMermaidFence(
 ): boolean {
   const last = lastLeafBlock(parsed);
   if (last?.type.name !== "code_block" || !isMermaidLanguage(last.attrs.language)) return false;
-  const source = markdown.trimEnd();
-  // A line ends at LF, CR or CRLF, as micromark reads it; a CRLF's last LF follows its CR.
-  const lastLine = source.slice(Math.max(source.lastIndexOf("\n"), source.lastIndexOf("\r")) + 1);
-  const lead = (CONTAINER_LEAD.exec(lastLine)?.[0] ?? "").replace(/[^\s>]/g, " ");
-  const newline = markdown.endsWith("\n") ? "" : "\n";
-  const probed = reparse(`${markdown}${newline}${lead}${OPEN_FENCE_PROBE}`);
-  const end = probed === undefined ? null : lastLeafBlock(probed);
-  return (
-    end?.type.name === "code_block" &&
-    isMermaidLanguage(end.attrs.language) &&
-    end.textContent.endsWith(OPEN_FENCE_PROBE)
-  );
+  const tree = reparse(markdown) as unknown as SyntaxNode | undefined;
+  let code: SyntaxNode | undefined;
+  const walk = (node: SyntaxNode): void => {
+    if (node.type === "code") code = node;
+    for (const child of node.children ?? []) walk(child);
+  };
+  if (tree !== undefined) walk(tree);
+  return isMermaidLanguage(code?.lang) && code?.data?.fence?.closed === false;
 }
 
 function refusal(reason: string | null): CachedDrawing {

@@ -1,7 +1,13 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import { DISPATCH_CODE_RANGES } from "@legion/contracts";
 
 import { codeRanges } from "./code-ranges";
+import { warmMarkdownRenderer } from "./markdown-engine";
+
+// The ranges are read off the engine's syntax tree, and the engine loads lazily.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** The code a text writes, each range's characters in order, as the server's `codeTexts`
  *  reads it. */

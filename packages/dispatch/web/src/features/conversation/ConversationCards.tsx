@@ -168,7 +168,7 @@ function replyTargetFor(
 
 /** Quote reply on a message's words (`threads/quote-reply.ts`): the docked composer answers
  *  `target`, and the words' Markdown blocks go at the end of what it holds. */
-export type QuoteReply = (target: ReplyTarget, blocks: readonly string[]) => void;
+export type QuoteReply = (target: ReplyTarget, quote: string) => void;
 
 /** A reply in a thread as the Conversation renders it: the quoted parent links to that turn,
  *  a delivered reply (a human's follow-up on a targeted thread) shows its attempt and keeps the
@@ -761,19 +761,19 @@ export function CommentTurn({
   // answering it (the docked one), on a phone the thread's own composer, which its Reply opens,
   // and otherwise the card's reply box, opened. None while a send of the tab's is out, the
   // card's own reply among them (`replyDisabled`).
-  const quoteReply = (blocks: readonly string[]) => {
+  const quoteReply = (quote: string) => {
     if (isPhone) {
       if (onReply(commentReplyTarget(item.root, agentText, issueKey))) {
-        quoteInto(phoneThreadComposerKey(sendKey), blocks);
+        quoteInto(phoneThreadComposerKey(sendKey), quote);
       }
       return;
     }
     if (hideReplyComposer) {
-      quoteInto(sendKey, blocks);
+      quoteInto(sendKey, quote);
       return;
     }
     if (!currentExpanded) setExpanded(true);
-    quoteInto(replySendKey, blocks);
+    quoteInto(replySendKey, quote);
   };
   return (
     <li

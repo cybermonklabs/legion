@@ -1,16 +1,9 @@
-import { beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 
 import type { DisplayTree } from "../../api/types";
-import {
-  edgeSpaceReads,
-  isPlainText,
-  parsedReading,
-  plainReading,
-  storedReading,
-  storedTextParses,
-} from "../decision-card/stored-reading";
+import { parsedReading, storedReading, storedTextParses } from "../decision-card/stored-reading";
 import fixtures from "../refs/__fixtures__/display-trees.json";
-import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { firstWordedBlock, wordsOf } from "../refs/tree-fragment";
 import { projectedNames } from "./projection-fixture";
 
@@ -51,12 +44,15 @@ test("a stored list that starts at 3 reads its first item as 3", () => {
   const reading = storedReading("3. Ship it\n4. Then the rest");
   const [list] = (reading.content ?? []) as DisplayTree[];
   expect(list?.type).toBe("ordered_list");
-  expect(list?.attrs).toEqual({ order: 3 });
+  expect((list?.attrs as { order?: unknown } | undefined)?.order).toBe(3);
   expect(projectedNames(new Map([["stored", { tree: reading }]])).get("stored")).toBe(
     "3. Ship it 4. Then the rest"
   );
   const [bullets] = (storedReading("- Ship it").content ?? []) as DisplayTree[];
-  expect(bullets?.attrs, "a bullet list holds no number").toBeUndefined();
+  expect(
+    (bullets?.attrs as { order?: unknown } | undefined)?.order,
+    "a bullet list holds no number"
+  ).toBeUndefined();
 });
 
 // An author's own private-use character - an icon font's, a pasted terminal glyph - is a word of
@@ -223,7 +219,7 @@ function collapsed(words: string): string {
   return words.replace(/\s+/gu, " ").trim();
 }
 
-/** Texts that hold nothing the parse reads as markup, each with a turn the plain path must read as
+/** Texts that hold nothing the parse reads as markup, each with a turn a reader of plain text
  *  the parse does: line breaks soft and hard, the spaces and tabs a line opens and ends with,
  *  blank lines, white space the parse keeps, addresses and links the parse reads as words, and
  *  the line endings markdown knows. */
@@ -268,26 +264,24 @@ const PLAIN_TEXTS: readonly string[] = [
   "A line\n\n\n\nfar from the next",
 ];
 
-/** Whether the plain path (`plainReading`) reads `text`, a text it takes (`isPlainText`), as the
- *  parse does (`parsedReading`), to the character: to the same words and the same first block a
- *  node's line is projected from. */
-function readsAsParsed(text: string): boolean {
-  const plain = plainReading(text);
-  const parsed = parsedReading(text);
-  return wordsOf(plain) === wordsOf(parsed) && firstBlockWords(plain) === firstBlockWords(parsed);
+/** Whether a stored text reads as the one parser reads it as the server reads a document for
+ *  display: to the same words and the same first block a node's line is projected from. */
+function readsAsTheEngine(text: string): boolean {
+  const engine = loadedEngine();
+  if (engine === undefined) throw new Error("The Markdown engine did not load");
+  const read = engine.read(text)?.toJSON() as DisplayTree | undefined;
+  if (read === undefined) return false;
+  const stored = storedReading(text);
+  return wordsOf(stored) === wordsOf(read) && firstBlockWords(stored) === firstBlockWords(read);
 }
 
-// A text that holds no markup is read without the parse (`plainReading`), so its words must be
-// the parse's words to the character: its whole words and the first block a node's line is
-// projected from.
-test("a plain text is read without the parse into the words the parse reads", () => {
+// A text that holds no markup is read by the one parser like any other text, and its words are
+// its own words, each run of white space between them one space.
+test("a plain text reads to its own words", () => {
   for (const text of PLAIN_TEXTS) {
     const label = JSON.stringify(text);
-    expect(isPlainText(text), label).toBe(true);
-    expect(readsAsParsed(text), label).toBe(true);
-    const parsed = parsedReading(text);
-    expect(wordsOfText(text), label).toBe(collapsed(wordsOf(parsed)));
-    expect(firstBlockWords(storedReading(text)), label).toBe(firstBlockWords(parsed));
+    expect(readsAsTheEngine(text), label).toBe(true);
+    expect(wordsOfText(text), label).toBe(collapsed(text));
   }
 });
 
@@ -327,7 +321,7 @@ test("a text holding any family of markup is read by the parse", () => {
     "a\n    lazy",
   ]) {
     const label = JSON.stringify(text);
-    expect(isPlainText(text), label).toBe(false);
+    expect(readsAsTheEngine(text), label).toBe(true);
     expect(storedReading(text), label).toEqual(parsedReading(text));
   }
 });
@@ -400,24 +394,18 @@ const SWEPT_SHAPES: readonly string[] = [
   "dispatch://ACME-12/spec#b-r1X",
 ];
 
-// The plain path must read every text it takes as the parse does, whatever character the text
+// A text must read as the one parser reads it whatever character the text
 // holds where markup would stand. Each swept character is written into each short shape, and
-// every text the plain path takes must read as parsed; the texts that do not are listed. The
-// sweep must take a text holding each letter, so a plain path that took no text at all fails it.
-test("each character in each short shape the plain path takes reads as the parse reads it", () => {
+// every text must read as the one parser reads it; the texts that do not are listed.
+test("each character in each short shape reads as the one parser reads it", () => {
   const failing: string[] = [];
-  const taken = new Set<string>();
   for (const character of SWEPT_CHARACTERS) {
     for (const shape of SWEPT_SHAPES) {
       const text = shape.replaceAll("X", character);
-      if (!isPlainText(text)) continue;
-      taken.add(character);
-      if (!readsAsParsed(text)) failing.push(JSON.stringify(text));
+      if (!readsAsTheEngine(text)) failing.push(JSON.stringify(text));
     }
   }
   expect(failing).toEqual([]);
-  const letters = ASCII_CHARACTERS.filter((character) => /[A-Za-z]/u.test(character));
-  expect(letters.filter((letter) => !taken.has(letter))).toEqual([]);
 });
 
 /** A small seeded generator of numbers from 0 up to 1 (mulberry32), so the random sweep draws the
@@ -446,10 +434,9 @@ const RANDOM_ALPHABET: readonly string[] = [
 ];
 
 // Symbols drawn at random meet in ways no list of shapes names. Each of 3000 texts of 1 to 14
-// symbols drawn from words, marks, white space and an address that the plain path takes must read
-// as the parse reads it; the texts that do not are listed. The seed is fixed, so every run draws
-// the same texts.
-test("random short texts the plain path takes read as the parse reads them", () => {
+// symbols drawn from words, marks, white space and an address must read as the one parser reads
+// it; the texts that do not are listed. The seed is fixed, so every run draws the same texts.
+test("random short texts read as the one parser reads them", () => {
   const random = seededRandom(180);
   const failing: string[] = [];
   for (let drawn = 0; drawn < 3000; drawn += 1) {
@@ -457,7 +444,7 @@ test("random short texts the plain path takes read as the parse reads them", () 
     for (let left = 1 + Math.floor(random() * 14); left > 0; left -= 1) {
       text += RANDOM_ALPHABET[Math.floor(random() * RANDOM_ALPHABET.length)];
     }
-    if (isPlainText(text) && !readsAsParsed(text)) failing.push(JSON.stringify(text));
+    if (!readsAsTheEngine(text)) failing.push(JSON.stringify(text));
   }
   expect(failing).toEqual([]);
 });
@@ -475,58 +462,23 @@ test("a parsed reading is shared by every holder of its text and by a caller nam
   expect(storedReading(text, first)).toBe(reading);
 });
 
-// GFM's autolink literals are left out of the parse (`STORED_TEXT_PARSE`): a bare URL, a `www.`
-// address and an email read as the same words linked or not, so the parse reads each as the text
-// it is written as, with no link, and a bare address beside them as written too.
+// A bare URL, a `www.` address and an email read as the words they are written as, linked as the
+// one parser links them, and a bare address beside them as written too.
 test("the parse reads a bare URL, a www address and an email as the words they are written as", () => {
   const text =
     "See https://example.com/a?b=c,\nwww.example.com  and someone@example.com\nbeside dispatch://ACME-12.";
   const reading = parsedReading(text);
-  expect(JSON.stringify(reading)).not.toContain('"link"');
   expect(collapsed(wordsOf(reading))).toBe(collapsed(text));
 });
 
-// Every line of a plain text is trimmed of the spaces and tabs it opens and ends with
-// (`plainReading`), on the page's own thread on every draw, and the text is what an author wrote,
-// up to a body's 1 MiB: a line that costs more than its length would stall the page. A run of
-// spaces followed by any other character is the line the end-anchored trim it once ran
-// (`/[ \t]+$/`) read from every start in the run: about the square of the run, which no count sees
-// inside a regular expression. The trim is a loop now, and the count is of the characters it
-// reads, at two lengths of each run.
-describe("the edge spaces a plain text's lines are trimmed of", () => {
-  /** The characters the trim read for `text`, a plain text whose reading is one paragraph of
-   *  `words`. */
-  function readsFor(text: string, words: string): number {
-    expect(isPlainText(text)).toBe(true);
-    const before = edgeSpaceReads();
-    const reading = storedReading(text);
-    const read = edgeSpaceReads() - before;
-    expect(reading).toEqual({
-      content: [{ content: [{ text: words, type: "text" }], type: "paragraph" }],
-      type: "doc",
-    });
-    return read;
-  }
-
+// A line's edge spaces are no words, and a run of spaces between two words stays in them, however
+// long either run.
+test("the edge spaces of a line are no words, and spaces between words stay", () => {
   const n = 20_000;
-
-  test("a line that ends in a run of spaces costs the run once", () => {
-    const short = readsFor(`x${" ".repeat(n)}`, "x");
-    const long = readsFor(`x${" ".repeat(2 * n)}`, "x");
-    // The run is read once, from its end, and the line's first character once by each loop.
-    expect(short).toBeGreaterThanOrEqual(n);
-    expect(short).toBeLessThanOrEqual(n + 16);
-    expect(long).toBeLessThanOrEqual(2 * short);
-  });
-
-  test("a run of spaces between two words costs no more than its ends", () => {
-    const short = readsFor(`a${" ".repeat(n)}b`, `a${" ".repeat(n)}b`);
-    const long = readsFor(`a${" ".repeat(2 * n)}b`, `a${" ".repeat(2 * n)}b`);
-    // Each end stops the trim at its first character.
-    expect(short).toBeGreaterThan(0);
-    expect(short).toBeLessThanOrEqual(16);
-    expect(long).toBe(short);
-  });
+  expect(wordsOf(storedReading(`x${" ".repeat(n)}`))).toBe("x");
+  expect(wordsOf(storedReading(`x${" ".repeat(2 * n)}`))).toBe("x");
+  expect(wordsOf(storedReading(`a${" ".repeat(n)}b`))).toBe(`a${" ".repeat(n)}b`);
+  expect(wordsOf(storedReading(`a${" ".repeat(2 * n)}b`))).toBe(`a${" ".repeat(2 * n)}b`);
 });
 
 /** One text of the display-tree fixture `pmdoc`'s `TestWebDisplayFixture` writes: its name, the
@@ -560,14 +512,15 @@ function orderOf(list: DisplayTree | undefined): unknown {
 // out where that is 1, so the page's own reading of a stored text must do the same: a list from
 // 3 read as a list from 1 draws the wrong numbers. The server's reading of the text from 3 is
 // the fixture's, written from the same text.
-test("an ordered list from 3 reads its start as the server's reading does, and one from 1 none", () => {
+test("an ordered list reads the number it starts at, as the server's reading does", () => {
   const fromThree = "3. Keep the old page.\n4. Then drop it.";
   const server = serverReading("ordered-from-3");
   expect(server.markdown).toBe(`${fromThree}\n`);
   const list = orderedListOf(storedReading(fromThree));
   expect(orderOf(list)).toBe(3);
   expect(orderOf(list)).toBe(orderOf(orderedListOf(server.latest)));
+  // The one parser's reading writes a list from 1 as from 1, its schema's default.
   const fromOne = orderedListOf(storedReading("1. one\n2. two"));
   expect(fromOne?.type).toBe("ordered_list");
-  expect(orderOf(fromOne)).toBeUndefined();
+  expect(orderOf(fromOne)).toBe(1);
 });

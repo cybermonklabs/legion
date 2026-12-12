@@ -1,8 +1,8 @@
 import { referenceSpans } from "@legion/contracts/reference-spans";
-import { stepCharacters } from "@legion/contracts/text-cut";
+import type { ProseMirrorNode } from "@legion/proof-editor/display";
 
 import { dispatchOrigins } from "../../api/origins";
-import { type CodeRange, codeRanges } from "./code-ranges";
+import { loadedEngine, type MarkdownEngine, syntaxRoot, walkSyntax } from "./markdown-engine";
 import { type InlineLink, inlineLinks } from "./party-references";
 import { buildDispatchReference, referenceRouteFromHref } from "./routes";
 import { readTextReferences } from "./text-references";
@@ -19,16 +19,17 @@ interface Extent {
   readonly names: string;
 }
 
+/** One code span of a text as the one parser read it (`SyntaxFacts.codeSpan`): `[start, end)`
+ *  with its backticks, and where its opening run of them ends. */
+interface CodeSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly openerEnd: number;
+  readonly source: string;
+}
+
 /** The whitespace a cut that moved back drops from the end of its head, line breaks included. */
 const TRAILING_SPACE = /[ \t\r\n]+$/u;
-
-/** What a closed code span's content drops from its end before the backticks that close it: a
- *  backtick, which would join them into a longer run that closes nothing, and whitespace, which
- *  would leave them on a line of their own. */
-const CLOSING_TRIM = /[` \t\r\n]+$/u;
-
-/** A run of backticks, which opens or closes a code span of its width. */
-const BACKTICK_RUN = /`+/gu;
 
 /** The most characters past the bound a cut reads to keep a reference whole: the server's
  *  `longestWholeReferenceRunes` (`packages/envoy/internal/dispatch/text/mentions/runes.go`), so the two
@@ -49,14 +50,16 @@ const LONGEST_WHOLE_REFERENCE = 1024;
  * A reference is what the server's cut reads as one: a `dispatch://` address and a page of the
  * dashboard at one of `origins` as the shared span reader finds them, a URL elsewhere left out,
  * and a bare issue key and a `#id` as the shared reader finds them (`readTextReferences`), each
- * widened over the inline link that holds it, a picture's `!` included (`inlineLinks`). A span
+ * widened over the inline link that holds it, a picture's `!` included (`inlineLinks`, from the
+ * one parser's syntax tree). A span
  * that is a link's address is read as that reader reads any span, not as the link's own address
  * as written: it ends at the link's `)`, so `[CORE-1](dispatch://CORE-1)s` names CORE-1, and drops
  * the punctuation a sentence leaves on it, so `[w](dispatch://CORE-1.)` names CORE-1 too, as the
  * server's `text.Extract` reads both. Where one starts before the cut and ends after it, the cut
  * moves back to its start: the link's `[` where a link wraps it. A code span the cut opens and
  * does not close moves it back to its opening backticks the same way, since the head would leave
- * them as text and read what the span holds - an address included - as prose. The cut moves back
+ * them as text and read what the span holds - an address included - as prose; where a code span
+ * stands is the one parser's answer for the whole text (`codeSpans`). The cut moves back
  * to a reference's start too where the head, with the ellipsis after it, does not read the
  * references of the text it holds as the text does: one it reads that the text does not write
  * (`CORE-12` of `CORE-12x4`, which is no
@@ -69,21 +72,25 @@ const LONGEST_WHOLE_REFERENCE = 1024;
  * ellipsis - a text that opens with a reference, a link or a code span longer than the bound - the
  * cut by length stands, since a head of nothing tells a reader less than half a reference does,
  * and it closes what it leaves open (`closeCut`). Inside an inline link or picture around a
- * reference, the head is the link's opening, its words cut by this same rule to leave room for
- * the rest of the link, and that rest as the text writes it, from the `]` its words end at to its
- * `)`, so the head reads that link. Inside a code span, the head is as much of the span's content
- * as fits with the span's opening backticks written after it, which close it, so what the span
- * holds reads as code; where no character of the content fits, the head is the opening backticks
- * alone. Where the rest of a link does not fit the bound, or the closed link would not read as
- * that link, the cut by length stands as it is. A bare reference has nothing to close, so the cut
+ * reference, the head is the one serializer's writing of that link's parsed tree, its words (a
+ * picture's caption) shortened until it fits the bound, its target and title kept. Inside a code
+ * span, the head is the one serializer's writing of that span's parsed tree, its content shortened
+ * to fit the bound, so what the span holds reads as code; where no character of the content fits,
+ * the head is the source's opening backticks alone. Where the rest of a link does not fit the
+ * bound, or the closed link would not read as that link, the cut by length stands as it is. A
+ * bare reference has nothing to close, so the cut
  * by length can leave half of one: an excerpt's head of an address whose slug runs past the bound
  * names an artifact of a shorter slug.
  *
- * It reads the text's first `limit` and `LONGEST_WHOLE_REFERENCE` characters, no more, as the
- * server does: a reference or a link that runs to the edge of that window, where the text runs on
- * past it, may run further, so it is none the cut keeps whole, and is cut by length. A code span
- * that runs to that edge, or that the window opens and does not close in the paragraph it ends in,
- * may close past it, so it counts as crossing the cut (`windowSpans`).
+ * It reads the text's first `limit` and `LONGEST_WHOLE_REFERENCE` characters for references, no
+ * more, as the server does: a reference or a link that runs to the edge of that window, where the
+ * text runs on past it, may run further, so it is none the cut keeps whole, and is cut by length.
+ * A code span is the parser's reading of the whole text, so one that closes past that window
+ * crosses every cut after its start.
+ *
+ * Every link and code span is the engine's answer, so the engine is loaded where a head is cut
+ * (`useRefPicker`'s composer warms it at focus); until it has loaded, a head reads no link and
+ * no span, and moves back over the references alone.
  */
 export function headRefs(
   text: string,
@@ -108,30 +115,47 @@ export function headRefs(
     at += character.length;
   }
   if (!over) return text;
-  return `${headOf(text.slice(0, windowEnd), windowEnd < text.length, cut, 0, ellipsis, origins)}${ellipsis}`;
+  const windowed = text.slice(0, windowEnd);
+  const spans = codeSpans(text);
+  return `${headOf(windowed, windowEnd < text.length, cut, ellipsis, origins, spans)}${ellipsis}`;
+}
+
+/** Every code span of `text`, from the loaded engine's syntax tree: none where no engine has
+ *  loaded or the parser refuses the text. */
+function codeSpans(text: string): CodeSpan[] {
+  const tree = loadedEngine()?.syntax(text);
+  if (tree === undefined) return [];
+  const spans: CodeSpan[] = [];
+  walkSyntax(syntaxRoot(tree), (node) => {
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    const facts = node.data?.codeSpan;
+    if (node.type === "inlineCode" && start !== undefined && end !== undefined && facts) {
+      spans.push({ end, openerEnd: facts.openerEnd, source: text.slice(start, end), start });
+    }
+    return node.type !== "code" && node.type !== "inlineCode";
+  });
+  return spans;
 }
 
 /** The head of `windowed`, the text's first characters, cut at `cut` (`headRefs`), without its
- *  ellipsis: `windowed` up to where the walk back ends (`headEnd`), or, where that leaves nothing
- *  past `floor`, the cut by length with what it leaves open closed (`closeCut`). `floor` is 0 for
- *  a whole head, and the first character of a link's words where those words are cut to leave
- *  room for the rest of the link. */
+ *  ellipsis: `windowed` up to where the walk back ends (`headEnd`), or, where that leaves nothing,
+ *  the cut by length with what it leaves open closed (`closeCut`). `textSpans` are the code spans
+ *  of the whole text. */
 function headOf(
   windowed: string,
   truncated: boolean,
   cut: number,
-  floor: number,
   ellipsis: string,
-  origins: readonly string[]
+  origins: readonly string[],
+  textSpans: readonly CodeSpan[]
 ): string {
   const written = referenceExtents(windowed, origins).filter(
     (reference) => !truncated || reference.end < windowed.length
   );
-  const spans = windowSpans(windowed, truncated);
+  const spans = textSpans.filter((span) => span.start < windowed.length);
   const end = headEnd(windowed, written, spans, cut, ellipsis, origins);
-  return end > floor
-    ? windowed.slice(0, end)
-    : closeCut(windowed, written, spans, cut, floor, origins);
+  return end > 0 ? windowed.slice(0, end) : closeCut(windowed, written, spans, cut);
 }
 
 /** Where the head of `windowed` cut at `cut` ends (`headRefs`): `cut` moved back past every
@@ -141,7 +165,7 @@ function headOf(
 function headEnd(
   windowed: string,
   written: readonly Extent[],
-  spans: readonly CodeRange[],
+  spans: readonly CodeSpan[],
   cut: number,
   ellipsis: string,
   origins: readonly string[]
@@ -173,113 +197,118 @@ function headEnd(
 }
 
 /** The cut by length of `windowed` at `cut`, which a head falls back to where moving the cut back
- *  leaves nothing past `floor` (`headRefs`), with what it leaves open closed so the head reads what
- *  it holds as the text does: the inline link or picture around a reference the cut is in
- *  (`closeLink`), or else the code span it is in (`closeSpan`). Where it is in neither, or in a
- *  link it cannot close and in no span, it is `windowed` up to `cut`. */
+ *  leaves nothing (`headRefs`), with what it leaves open closed so the head reads what it holds as
+ *  the text does: the inline link or picture around a reference the cut is in (`closeLink`), or
+ *  else the code span it is in (`closeSpan`). Where it is in neither, or in a link it cannot
+ *  close and in no span, it is `windowed` up to `cut`. */
 function closeCut(
   windowed: string,
   written: readonly Extent[],
-  spans: readonly CodeRange[],
-  cut: number,
-  floor: number,
-  origins: readonly string[]
+  spans: readonly CodeSpan[],
+  cut: number
 ): string {
-  const link = closeLink(windowed, written, cut, floor, origins);
+  const link = closeLink(windowed, written, cut);
   if (link !== undefined) return link;
-  const span = spans.find((one) => floor <= one.start && one.start < cut && cut < one.end);
+  const span = spans.find((one) => one.start < cut && cut < one.end);
   return span === undefined ? windowed.slice(0, cut) : closeSpan(windowed, span, cut);
 }
 
 /** The head of `windowed` cut at `cut` inside the inline link or picture around a reference
- *  `written` there, closed: `windowed` up to the link's words, those words cut by `headRefs`' own
- *  rule with the link's `[` as the floor no cut moves back past, so it splits no reference or code
- *  span in them, and the rest of the link as the text writes it, from the `]` its words end at
- *  through its `)`, all of it within the characters of `windowed` up to `cut`. Nothing where no
- *  such link holds the cut, where the rest of the link leaves no room for a word, or where the
- *  head would not read as that link - a bracket the cut words leave open, or a backslash they end
- *  in, reads otherwise. */
+ *  `written` there, closed: `windowed` up to the link, then the link the one serializer writes for
+ *  the longest start of its parsed words (a picture: of its caption) that fits within the
+ *  characters of `windowed` up to `cut`, its target and title kept. Nothing where no such link
+ *  holds the cut, where no word of it fits, or where the head would not read as that link. */
 function closeLink(
   windowed: string,
   written: readonly Extent[],
-  cut: number,
-  floor: number,
-  origins: readonly string[]
+  cut: number
 ): string | undefined {
   const link = [...inlineLinks(windowed)]
     .sort((one, other) => linkStart(one) - linkStart(other))
-    .find((one) => floor <= linkStart(one) && linkStart(one) < cut && cut < one.close);
+    .find((one) => linkStart(one) < cut && cut < one.close);
   if (link === undefined) return undefined;
   const start = linkStart(link);
   if (!written.some((reference) => reference.start === start && reference.end === link.close)) {
     return undefined;
   }
-  const words = link.open + 1;
-  const rest = windowed.slice(link.wordsEnd, link.close);
-  const room =
-    Array.from(windowed.slice(0, cut)).length -
-    Array.from(windowed.slice(0, words)).length -
-    Array.from(rest).length;
-  if (room <= 0) return undefined;
-  const wordsCut = stepCharacters(windowed, words, room);
-  const head = `${headOf(windowed.slice(0, link.wordsEnd), false, wordsCut, words, "", origins)}${rest}`;
+  const closed = serializedHead(windowed, start, link.close, cut);
+  if (closed === undefined) return undefined;
+  const head = `${windowed.slice(0, start)}${closed}`;
   return inlineLinks(head).some((one) => linkStart(one) === start && one.close === head.length)
     ? head
     : undefined;
 }
 
-/** The head of `windowed` cut at `cut` inside `span`, closed: the span's content up to its opening
- *  backticks' width in characters before `cut`, less the backticks and whitespace it ends in, then
- *  a run of that width. The run follows a character of the content on the content's own line, so
- *  it joins no backtick run of the content and opens no fence, and closes the span where the head
- *  ends it. Where no character of the content fits with that run, the head is the span's opening
- *  backticks alone, so what the span holds reads nowhere: cut by length, even a `#q` of `#q12`
- *  would read as a live reference. */
-function closeSpan(windowed: string, span: CodeRange, cut: number): string {
-  let content = span.start;
-  while (windowed[content] === "`") content += 1;
-  const opener = windowed.slice(span.start, content);
-  const end = stepCharacters(windowed, cut, -opener.length);
-  const held = end > content ? windowed.slice(content, end).replace(CLOSING_TRIM, "") : "";
-  return held === ""
-    ? windowed.slice(0, Math.min(cut, content))
-    : `${windowed.slice(0, content + held.length)}${opener}`;
+/** The head of `windowed` cut at `cut` inside `span`, closed: the code span the one serializer
+ *  writes for the longest start of the span's content that fits within the characters of
+ *  `windowed` up to `cut`. Where no character of the content fits, the head is the span's opening
+ *  backticks alone (`CodeSpan.openerEnd`), so what the span holds reads nowhere: cut by length,
+ *  even a `#q` of `#q12` would read as a live reference. */
+function closeSpan(windowed: string, span: CodeSpan, cut: number): string {
+  const written = serializedHead(span.source, 0, span.source.length, cut - span.start);
+  return written === undefined
+    ? windowed.slice(0, Math.min(cut, span.openerEnd))
+    : `${windowed.slice(0, span.start)}${written}`;
 }
 
-/** Every code span `windowed` writes, its blocks left out: a cut inside a span the head does not
- *  close leaves its opening backticks as text, and what the span held - an address in it included
- *  - read as prose, where a cut inside a fenced block leaves the rest of the head in the block as
- *  the text has it. A window with no backtick has no span, and is not walked for one.
- *
- *  A window that stops short of the text (`truncated`) is read with a line after it that closes a
- *  span of any width it could open (`closingLine`): the first span the window leaves open in the
- *  paragraph it ends in may close past the window, so the line closes it and it runs past the
- *  window's end, as a span whose closing run ends at that end does, whose run the text may carry
- *  on. Either crosses every cut after its start. A span the window opens in an earlier paragraph
- *  is closed by none, and one the window opens after such a span is inside it, so the line closes
- *  neither. */
-function windowSpans(windowed: string, truncated: boolean): CodeRange[] {
-  if (!windowed.includes("`")) return [];
-  const read = truncated ? `${windowed}${closingLine(windowed)}` : windowed;
-  return codeRanges(read).filter((range) => !range.block && range.start < windowed.length);
-}
-
-/** A line to read after `windowed` that continues the paragraph it ends in, if one is open there,
- *  and closes the first span it leaves open: an `x`, so the line opens no block of its own and
- *  reads as that paragraph's text, then a run of each width a span of `windowed` could open with,
- *  widest last and each after a space, so no two join. A span opens with a run of backticks or,
- *  after a backslash that takes the first of them, the rest of that run. */
-function closingLine(windowed: string): string {
-  const widths = new Set<number>();
-  for (const run of windowed.matchAll(BACKTICK_RUN)) {
-    widths.add(run[0].length);
-    widths.add(run[0].length - 1);
+/**
+ * The one serializer's writing of the longest start of the inline content `source` writes from
+ * `start` to `end` - a link, a picture or a code span - whose writing holds no more characters
+ * than `source` does from `start` to `cut`: the content parsed, cut at a place between two
+ * characters (a picture's caption cut as its text), and written, its marks and its target kept.
+ * Undefined where nothing of it fits, or where no engine has loaded.
+ */
+function serializedHead(
+  source: string,
+  start: number,
+  end: number,
+  cut: number
+): string | undefined {
+  const engine = loadedEngine();
+  const paragraph = engine?.read(source.slice(start, end))?.firstChild;
+  if (engine === undefined || paragraph === null || paragraph === undefined) return undefined;
+  if (!paragraph.isTextblock) return undefined;
+  const room = Array.from(source.slice(start, cut)).length;
+  const picture =
+    paragraph.childCount === 1 && paragraph.firstChild?.type.name === "image"
+      ? paragraph.firstChild
+      : undefined;
+  if (picture !== undefined) {
+    const caption = Array.from(String(picture.attrs.alt ?? ""));
+    for (let size = Math.min(caption.length - 1, room); size > 0; size -= 1) {
+      const alt = caption.slice(0, size).join("");
+      const shortened = paragraph.type.create(
+        paragraph.attrs,
+        picture.type.create({ ...picture.attrs, alt }, null, picture.marks),
+        paragraph.marks
+      );
+      const written = writtenParagraph(engine, shortened);
+      if (Array.from(written).length <= room) return written;
+    }
+    return undefined;
   }
-  const runs = [...widths]
-    .filter((width) => width > 0)
-    .sort((one, other) => one - other)
-    .map((width) => ` ${"`".repeat(width)}`);
-  return `${windowed.endsWith("\n") ? "" : "\n"}x${runs.join("")}`;
+  const linked = paragraph.firstChild?.marks.some((mark) => mark.type.name === "link") === true;
+  const references = linked ? readTextReferences(paragraph.textContent).references : [];
+  // A size counts UTF-16 units and the room characters, so no size past twice the room fits.
+  for (let size = Math.min(paragraph.content.size - 1, 2 * room); size > 0; size -= 1) {
+    const shortened = paragraph.cut(0, size);
+    const text = shortened.textContent;
+    const last = text.charCodeAt(text.length - 1);
+    // A cut between the two halves of a character outside the Basic Multilingual Plane.
+    if (last >= 0xd800 && last <= 0xdbff) continue;
+    if (text.trimEnd() !== text) continue;
+    const at = text.length;
+    if (references.some((reference) => reference.start < at && at < reference.end)) continue;
+    const written = writtenParagraph(engine, shortened);
+    if (Array.from(written).length <= room) return written;
+  }
+  return undefined;
+}
+
+/** What the one serializer writes for a document of `paragraph` alone, less the line ending it
+ *  ends with. */
+function writtenParagraph(engine: MarkdownEngine, paragraph: ProseMirrorNode): string {
+  return engine.serialize(engine.schema.topNodeType.create(null, paragraph)).replace(/\n+$/u, "");
 }
 
 /** Whether `extents` holds `reference`: a reference at the same place naming the same thing. */

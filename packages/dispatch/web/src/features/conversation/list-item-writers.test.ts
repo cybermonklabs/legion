@@ -1,12 +1,15 @@
-import { expect, test } from "bun:test";
+import { beforeAll, expect, test } from "bun:test";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import { createHeadlessProof } from "@legion/proof-editor/headless";
-import { fromMarkdown } from "mdast-util-from-markdown";
-import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
-import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
 import { itemWords, type MarkdownNode } from "../../__tests__/markdown-list-items";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { listTabEdit } from "./textarea-list-tab";
+
+// The edit and the reading of its result both take the engine's syntax tree.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 /** List items in order, each with its own words (its first paragraph's text, "" when it opens with
  *  none) and its sub-items. */
@@ -21,19 +24,16 @@ interface Json {
 
 const engine = createHeadlessProof();
 
-/** The item tree CommonMark reads in `markdown`; a task's box is no words. */
+/** The item tree the one parser reads in `markdown`; a task's box is no words. */
 function markdownTree(markdown: string): Tree {
   const items = (node: MarkdownNode): Tree =>
     (node.children ?? []).flatMap(
       (child): Tree =>
         child.type === "listItem" ? [[itemWords(child), items(child)]] : items(child)
     );
-  return items(
-    fromMarkdown(markdown, {
-      extensions: [gfmTaskListItem()],
-      mdastExtensions: [gfmTaskListItemFromMarkdown()],
-    })
-  );
+  const tree = loadedEngine()?.syntax(markdown);
+  if (tree === undefined) throw new Error(`the engine read no tree of ${markdown}`);
+  return items(tree as unknown as MarkdownNode);
 }
 
 /** The item tree of a Proof document; a task's box is an attribute, so no words either. */

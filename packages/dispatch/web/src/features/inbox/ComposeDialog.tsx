@@ -76,6 +76,7 @@ import {
 } from "../conversation/send-request";
 import { useAgents } from "../conversation/useAgents";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
+import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
 import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
@@ -395,6 +396,9 @@ const STATE_WORDS: Record<RecipientState, string> = {
  */
 export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const dialog = useDialog<HTMLDivElement>({ onClose: () => closeOrAsk(), open: true });
+  // Who a draft addresses is read with the engine's syntax tree, so the dialog draws again once
+  // the engine its box's focus warms has loaded.
+  useLoadedMarkdownEngine();
   const writes = useWrites();
   const heldSends = useHeldSends();
   const { agents, current, refilling } = useAgents(true, true);

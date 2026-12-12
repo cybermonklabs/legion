@@ -1,9 +1,9 @@
-// Quote reply: the reader selects words of an ask, a
-// comment, a reply or a message and presses Quote reply on the selection bar
-// (`SelectionBar.tsx`), or `q`. The reply box of that same thread opens, or is used where it is
-// open, and takes the words as a Markdown quote of the Markdown that draws them
-// (`selection-markdown.ts`), at the end of what it holds, with the cursor on the empty line under
-// it.
+// Quote reply: the reader selects words of an ask, a comment, a reply or a message and presses
+// Quote reply on the selection bar (`SelectionBar.tsx`), or `q`. The reply box of that same
+// thread opens, or is used where it is open, and takes the words as a quote the one serializer
+// writes of the tree that draws them (`selection-markdown.ts`), at the end of what it holds, with
+// the cursor on the empty line under it.
+import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import {
   type RefObject,
@@ -16,25 +16,21 @@ import {
 } from "react";
 
 import { placeInView } from "../doc/readers-place";
+import {
+  loadedEngine,
+  type MarkdownEngine,
+  syntaxRoot,
+  warmMarkdownRenderer,
+} from "../refs/markdown-engine";
 import { type KeyBinding, type KeymapScope, takesText, useKeymap } from "../shell/keymap";
-import { selectionMarkdown } from "./selection-markdown";
+import { selectionMarkdown, selectionTree } from "./selection-markdown";
 
-/**
- * The Markdown blocks of a selection (`selectionMarkdown`) as one Markdown quote: each line of a
- * block after `> ` (a bare `>` for a line a code block leaves empty), and a bare `>` line between
- * two blocks, so each block the page draws apart stays its own where the quote is drawn. No block
- * quotes nothing (`""`).
- */
-export function quoteBlocks(blocks: readonly string[]): string {
-  return blocks
-    .filter((block) => block.trim() !== "")
-    .map((block) =>
-      block
-        .split("\n")
-        .map((line) => (line === "" ? ">" : `> ${line}`))
-        .join("\n")
-    )
-    .join("\n>\n");
+/** The quote of a selection's blocks (`selectionTree`): what the one serializer writes for a
+ *  block quote holding them. No block quotes nothing (`""`). */
+export function quoteMarkdown(engine: MarkdownEngine, blocks: readonly DocumentJSON[]): string {
+  return blocks.length === 0
+    ? ""
+    : selectionMarkdown(engine, [{ content: [...blocks], type: "blockquote" }]);
 }
 
 /** A box's text with a quote at its end, and where the cursor goes: the empty line under it. */
@@ -44,26 +40,42 @@ export interface Quoted {
 }
 
 /**
- * What a reply box holds once `blocks` are quoted into it: `current`, then a blank line where it
- * holds any text, then the quote and a blank line, and where the cursor goes, the empty line
- * under that. Null where the selection quotes nothing.
+ * What a reply box holds once `quote` (`quoteMarkdown`) lands in it: `current`, then a blank line
+ * where it holds any text, then the quote and a blank line, and where the cursor goes, the empty
+ * line under that. The box's own text is kept as typed, less the white space it ends in. Null
+ * where the selection quotes nothing.
  */
-export function withQuote(current: string, blocks: readonly string[]): Quoted | null {
-  const quote = quoteBlocks(blocks);
-  if (quote === "") return null;
+export function withQuote(current: string, quote: string): Quoted | null {
+  if (quote.trim() === "") return null;
   const kept = current.trimEnd();
   const text = `${kept === "" ? "" : `${kept}\n\n`}${quote}\n\n`;
   return { caret: text.length, text };
 }
 
-/** The lines of a box's text that are the reader's own words: every line but a quote's (`>`,
- *  after at most three spaces, as Markdown reads one). What a check of what the reader wrote
- *  reads - an empty answer, an answer shaped as a question - so a quote is never taken for it. */
+/** The text `ownWords` read last and its answer: a box asks for its own words more than once on
+ *  every draw, and the parse is read once per text. Only an engine's answer is kept. */
+let lastOwnWords: { readonly text: string; readonly words: string } | undefined;
+
+/** A box's text without the block quotes the one parser reads at its top level: the reader's own
+ *  words. What a check of what the reader wrote reads - an empty answer, an answer shaped as a
+ *  question - so a quote is never taken for it. The box warms the engine when it takes the
+ *  focus; until it has loaded the whole text is the reader's. */
 export function ownWords(text: string): string {
-  return text
-    .split("\n")
-    .filter((line) => !/^ {0,3}>/.test(line))
-    .join("\n");
+  if (lastOwnWords?.text === text) return lastOwnWords.words;
+  const tree = loadedEngine()?.syntax(text);
+  if (tree === undefined) return text;
+  let words = "";
+  let at = 0;
+  for (const block of syntaxRoot(tree).children ?? []) {
+    const start = block.position?.start.offset;
+    const end = block.position?.end.offset;
+    if (block.type !== "blockquote" || start === undefined || end === undefined) continue;
+    words += text.slice(at, start);
+    at = end;
+  }
+  words += text.slice(at);
+  lastOwnWords = { text, words };
+  return words;
 }
 
 /**
@@ -138,9 +150,9 @@ export function useFieldTextarea(
 
 /** What one text a reader may quote does with a selection of its words. */
 export interface QuoteTarget {
-  /** Quotes the selection's Markdown blocks into the reply box of the text's own thread: opens
-   *  it, or takes the one open, and gives it the focus. */
-  readonly quote: (blocks: readonly string[]) => void;
+  /** Puts the selection's quote (`quoteMarkdown`) into the reply box of the text's own thread:
+   *  opens it, or takes the one open, and gives it the focus. */
+  readonly quote: (quote: string) => void;
   /** Present where the text offers Define (an ask's words): returns the runner that opens it on
    *  the selection, or undefined when Define does not take that selection (for example an anchored
    *  ask's quote). */
@@ -192,13 +204,13 @@ export function useQuoteTargetRef(target: QuoteTarget | null): QuoteRef {
   }, []);
 }
 
-/** A selection of words the reader may quote: the text that holds them, their Markdown blocks,
- *  Define on them where their text offers it and takes them (`QuoteTarget.define`),
- *  and where they and that text stand on screen: the whole selection's box, its first line's,
- *  and the text's own column. */
+/** A selection of words the reader may quote: the text that holds them, their tree
+ *  (`selectionTree`), Define on them where their text offers it and takes them
+ *  (`QuoteTarget.define`), and where they and that text stand on screen: the whole selection's
+ *  box, its first line's, and the text's own column. */
 export interface QuotableSelection {
   readonly target: QuoteTarget;
-  readonly blocks: readonly string[];
+  readonly blocks: readonly DocumentJSON[];
   readonly define: (() => void) | undefined;
   readonly rect: DOMRect;
   readonly firstLine: DOMRect;
@@ -227,8 +239,11 @@ export function quotableSelection(): QuotableSelection | null {
     if (node instanceof Element && targets.has(node)) {
       const target = targets.get(node);
       if (target == null) return null;
-      const blocks = selectionMarkdown(range, node);
-      if (quoteBlocks(blocks) === "") return null;
+      const blocks = selectionTree(range, node);
+      if (blocks.length === 0) return null;
+      // The quote is written by the engine; a selection a reader may quote warms it, so a press
+      // after the load finds it, and one before it waits for it (`quoteSelection`).
+      void warmMarkdownRenderer().catch(() => undefined);
       // A text drawn without a box of its own (`QuotableText`) stands in its parent's column.
       const box = node.getBoundingClientRect();
       const column = box.width > 0 ? box : (node.parentElement?.getBoundingClientRect() ?? box);
@@ -242,11 +257,23 @@ export function quotableSelection(): QuotableSelection | null {
   return null;
 }
 
-/** Quotes the selection into its thread's reply box, and says whether there was one to quote. */
+/** Quotes the selection into its thread's reply box, and says whether there was one to quote:
+ *  at once where the engine has loaded, and once it has otherwise. */
 export function quoteSelection(): boolean {
   const selected = quotableSelection();
   if (selected === null) return false;
-  selected.target.quote(selected.blocks);
+  const engine = loadedEngine();
+  if (engine !== undefined) {
+    selected.target.quote(quoteMarkdown(engine, selected.blocks));
+    return true;
+  }
+  void warmMarkdownRenderer().then(
+    () => {
+      const loaded = loadedEngine();
+      if (loaded !== undefined) selected.target.quote(quoteMarkdown(loaded, selected.blocks));
+    },
+    () => undefined
+  );
   return true;
 }
 
@@ -311,22 +338,22 @@ export function defineSelectionKey(
 
 /** The selection each composer is to quote, by its send's name, until the composer takes it: one
  *  that is mounted at once, one the press opens as it mounts. */
-const waiting = new Map<string, readonly string[]>();
+const waiting = new Map<string, string>();
 const wakers = new Map<string, Set<() => void>>();
 
-/** Hands `blocks` to the composer whose send is named `mutationKey`, mounted or about to be. */
-export function quoteInto(mutationKey: MutationKey, blocks: readonly string[]): void {
+/** Hands `quote` to the composer whose send is named `mutationKey`, mounted or about to be. */
+export function quoteInto(mutationKey: MutationKey, quote: string): void {
   const name = hashKey(mutationKey);
-  waiting.set(name, blocks);
+  waiting.set(name, quote);
   for (const wake of wakers.get(name) ?? []) wake();
 }
 
-/** The selection waiting for the composer named `name`, taken; undefined where none waits. */
-export function takeQuote(name: string | undefined): readonly string[] | undefined {
+/** The quote waiting for the composer named `name`, taken; undefined where none waits. */
+export function takeQuote(name: string | undefined): string | undefined {
   if (name === undefined) return undefined;
-  const blocks = waiting.get(name);
+  const quote = waiting.get(name);
   waiting.delete(name);
-  return blocks;
+  return quote;
 }
 
 /** Whether a selection waits for the composer named `name`, left where it is. */
@@ -362,7 +389,7 @@ export function onQuote(name: string, wake: () => void): () => void {
  */
 export function useQuoteIntake(
   name: string | undefined,
-  receive: (blocks: readonly string[]) => void
+  receive: (quote: string) => void
 ): void {
   const intake = useRef(receive);
   intake.current = receive;
@@ -373,7 +400,7 @@ export function useQuoteIntake(
   }, [name]);
   useEffect(() => {
     if (name === undefined) return;
-    const blocks = takeQuote(name);
-    if (blocks !== undefined) intake.current(blocks);
+    const quote = takeQuote(name);
+    if (quote !== undefined) intake.current(quote);
   });
 }

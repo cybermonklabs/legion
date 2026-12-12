@@ -1,6 +1,6 @@
 import { trimReference } from "@legion/contracts/reference-spans";
 
-import { codeRanges } from "./code-ranges";
+import { loadedEngine, type MarkdownEngine, syntaxRoot, walkSyntax } from "./markdown-engine";
 import { deliveryAddressOf } from "./party-mention";
 import type { DispatchReferenceRoute, PartyRoute } from "./routes";
 import { readTextReferences, type TextReference } from "./text-references";
@@ -72,223 +72,34 @@ export interface InlineLink {
   readonly picture: boolean;
 }
 
-/** What follows a line break where the next line is blank, which ends the paragraph and every
- *  bracket open in it. */
-const BLANK_LINE_AFTER = /[ \t]*\n/y;
-
-/** The characters a backslash escapes: ASCII punctuation, as CommonMark and goldmark read an
- *  escape. Before any other character - a space, a letter, a line break - a backslash is a
- *  backslash, and the character after it is read as itself. */
-const ESCAPABLE = /^[!-/:-@[-`{-~]$/u;
-
 /**
- * Where each step of reading a link's tail - its address and title, after the `(` - stops, from
- * every offset of one text: built once, the first time the text is read for a link's tail
- * (`readInlineLinks`), so a tail is a few lookups whatever its length. Read to its end instead,
- * every `](` of a draft holding thousands that open no link - parentheses that never balance, a
- * title that never closes - is read across the rest of its paragraph, in time that grows with the
- * square of the draft's length; and a bound on each tail read a real link whose address runs
- * past it - a dashboard URL with a long query - as no link, where both CommonMark parsers read
- * it as one. A backslash escapes the character after it where that is punctuation (`ESCAPABLE`),
- * as the tail's reader takes it, so an escaped character stops nothing, while a space or a line
- * break after a backslash stops what it would stop anywhere. A stop past every character is the
- * text's length.
+ * Every inline link `body` writes, in the order their words close, from the one parser's syntax
+ * tree. The parse records where each link's words end and where its destination stands from its
+ * own tokens (`SyntaxFacts.resource`), so a link's bracket pairing, escapes, containers, code and
+ * title are read once, by the parser that draws it.
  */
-interface TailStops {
-  /** The first offset at or after each that holds neither a space nor a tab (`pastSpace`). */
-  readonly filled: Int32Array;
-  /** Where an address not in angle brackets that starts at each offset ends, or -1 where it
-   *  reads none: at the first space, tab, line break or control character, or at the first `)`
-   *  that closes more parentheses than open after the offset, which is the link's own, whichever
-   *  comes first. A `(` the address leaves open before a space ends nothing, as goldmark's link
-   *  parser reads it, and so the display tree the page draws (`pmdoc`): `[x](a(b "T")` is a link
-   *  to `a(b`, where CommonMark's own rule would read no link there. */
-  readonly bare: Int32Array;
-  /** The first `<`, `>` or line break at or after each: an address in angle brackets ends at a
-   *  `>` and reads as none at the other two. */
-  readonly angled: Int32Array;
-  /** The first `"`, `'` and `)` at or after each, by that character: where a title ends. */
-  readonly closers: Readonly<Record<string, Int32Array>>;
-  /** The first `(` at or after each: a title in parentheses holds none, so one standing before
-   *  its `)` makes it no title, and the tail no link, as CommonMark and goldmark read it. */
-  readonly opens: Int32Array;
-  /** The line break that ends the first blank line starting at or after each: a title that has
-   *  not closed before it ends with its paragraph, and so does the link. */
-  readonly blank: Int32Array;
-}
-
-/** Every stop of `body` (`TailStops`), in one walk of it from its end. The parentheses an address
- *  closes are counted from the end too - only the count between two offsets matters - and an
- *  address that starts at an offset ends at the nearest later one where fewer stand open than at
- *  its start, which a stack of the offsets standing lower than all those before them answers. */
-function tailStops(body: string): TailStops {
-  const length = body.length;
-  const escaped = new Uint8Array(length + 1);
-  for (let at = 0; at < length; at += 1) {
-    if (body.charAt(at) === "\\" && ESCAPABLE.test(body.charAt(at + 1))) {
-      escaped[at + 1] = 1;
-      at += 1;
-    }
-  }
-  const table = () => new Int32Array(length + 1).fill(length);
-  const quote = table();
-  const apostrophe = table();
-  const parenthesis = table();
-  const stops = {
-    angled: table(),
-    bare: table(),
-    blank: table(),
-    closers: { '"': quote, "'": apostrophe, ")": parenthesis },
-    filled: table(),
-    opens: table(),
-  };
-  stops.bare[length] = -1;
-  const lower = new Int32Array(length + 1);
-  const lowerOpen = new Int32Array(length + 1);
-  let lowers = 1;
-  lower[0] = length;
-  let open = 0;
-  let space = length;
-  let lineBreak = length;
-  let blankAfter = false;
-  for (let at = length - 1; at >= 0; at -= 1) {
-    const character = body.charAt(at);
-    const plain = escaped[at] === 0;
-    const after = at + 1;
-    if (plain && character === "(") open -= 1;
-    else if (plain && character === ")") open += 1;
-    stops.filled[at] = character === " " || character === "\t" ? stops.filled[after] : at;
-    stops.angled[at] = plain && "<>\n".includes(character) ? at : stops.angled[after];
-    quote[at] = plain && character === '"' ? at : quote[after];
-    apostrophe[at] = plain && character === "'" ? at : apostrophe[after];
-    parenthesis[at] = plain && character === ")" ? at : parenthesis[after];
-    stops.opens[at] = plain && character === "(" ? at : stops.opens[after];
-    if (plain && character === "\n") {
-      stops.blank[at] = blankAfter ? lineBreak : stops.blank[after];
-      lineBreak = at;
-      blankAfter = true;
-    } else {
-      stops.blank[at] = stops.blank[after];
-      if (character !== " " && character !== "\t") blankAfter = false;
-    }
-    if (plain && character <= " ") space = at;
-    while (lowers > 0 && lowerOpen[lowers - 1] >= open) lowers -= 1;
-    const closes = lowers > 0 ? lower[lowers - 1] - 1 : length;
-    stops.bare[at] = closes < space ? closes : space < length ? space : -1;
-    lower[lowers] = at;
-    lowerOpen[lowers] = open;
-    lowers += 1;
-  }
-  return stops;
-}
-
-/** `at` moved past the spaces, tabs and one line break that stand there; undefined at a second
- *  line break, since a link's parts are never more than a line apart and a blank line ends the
- *  paragraph, and so the link. */
-function pastSpace(body: string, stops: TailStops, at: number): number | undefined {
-  const filled = stops.filled[at];
-  if (body.charAt(filled) !== "\n") return filled;
-  const next = stops.filled[filled + 1];
-  return body.charAt(next) === "\n" ? undefined : next;
-}
-
-/** What closes a link's title, by what opens it. */
-const TITLE_CLOSERS: Readonly<Record<string, string>> = { '"': '"', "'": "'", "(": ")" };
-
-/** The address and the end of an inline link whose `(` stands just before `from`, read as the
- *  display tree the page draws reads a link's destination and title (goldmark's link parser, under
- *  `pmdoc`), however long: an address in angle brackets, or one with no space whose parentheses
- *  close none it did not open (`TailStops.bare`), then, after a space, a title in double quotes,
- *  single quotes or parentheses, then the `)`, all within the paragraph. Undefined where no link
- *  ends there. */
-function linkTail(
-  body: string,
-  stops: TailStops,
-  from: number
-): Pick<InlineLink, "addressEnd" | "addressStart" | "close"> | undefined {
-  const start = pastSpace(body, stops, from);
-  if (start === undefined) return undefined;
-  const angled = body.charAt(start) === "<";
-  const addressStart = angled ? start + 1 : start;
-  const addressEnd = angled ? stops.angled[addressStart] : stops.bare[addressStart];
-  if (addressEnd < 0 || (angled && body.charAt(addressEnd) !== ">")) return undefined;
-  const past = angled ? addressEnd + 1 : addressEnd;
-  const spaced = pastSpace(body, stops, past);
-  if (spaced === undefined) return undefined;
-  const closer = spaced > past ? TITLE_CLOSERS[body.charAt(spaced)] : undefined;
-  let at = spaced;
-  if (closer !== undefined) {
-    const closed = stops.closers[closer][spaced + 1];
-    // A title may run over a line break, never over a blank line, and one in parentheses holds
-    // no `(` of its own.
-    if (closed >= body.length || stops.blank[spaced + 1] < closed) return undefined;
-    if (closer === ")" && stops.opens[spaced + 1] < closed) return undefined;
-    const after = pastSpace(body, stops, closed + 1);
-    if (after === undefined) return undefined;
-    at = after;
-  }
-  return body.charAt(at) === ")" ? { addressEnd, addressStart, close: at + 1 } : undefined;
-}
-
-/**
- * Every inline link `body` writes, in the order their words close, read as CommonMark and the
- * display tree the page draws read them, a link's address read as that tree reads it
- * (`linkTail`): a backslash takes the punctuation character after it as a literal one
- * (`ESCAPABLE`), and before anything else - a line break among them - is a backslash, brackets
- * that balance stand inside a link's words (`[@Planner [2]](…)`), a link holds no link - once one
- * closes, no `[` before it opens one, a picture's caption aside - and a blank line ends every
- * bracket open before it. Code holds no link syntax, so what the text's code contexts hold
- * (`codeRanges`) is passed over. Every tail is read through the one set of stops the text has
- * (`tailStops`), built at its first `](`, so a text that writes none builds none.
- */
-function readInlineLinks(body: string): readonly InlineLink[] {
-  const code = codeRanges(body);
+function readInlineLinks(body: string, engine: MarkdownEngine): readonly InlineLink[] {
+  const tree = engine.syntax(body);
+  if (tree === undefined) return [];
   const links: InlineLink[] = [];
-  const openers: { at: number; picture: boolean }[] = [];
-  // Every opener below this index that is not a picture's was open when a link closed, and so
-  // opens no link: one mark for all of them, rather than a walk over them at every link.
-  let closedBelow = 0;
-  let nextCode = 0;
-  let stops: TailStops | undefined;
-  // The character the last backslash escaped: a `!` there opens no picture, where `\\![` is an
-  // escaped backslash and a picture.
-  let escaped = -1;
-  for (let at = 0; at < body.length; at += 1) {
-    while (nextCode < code.length && (code[nextCode]?.end ?? 0) <= at) nextCode += 1;
-    const range = code[nextCode];
-    if (range !== undefined && range.start <= at) {
-      at = range.end - 1;
-      continue;
+  walkSyntax(syntaxRoot(tree), (node) => {
+    const resource = node.data?.resource;
+    const start = node.position?.start.offset;
+    const close = node.position?.end.offset;
+    if (resource !== undefined && start !== undefined && close !== undefined) {
+      const picture = node.type === "image";
+      links.push({
+        addressEnd: resource.destination.end,
+        addressStart: resource.destination.start,
+        close,
+        open: start + (picture ? 1 : 0),
+        picture,
+        wordsEnd: resource.labelEnd,
+      });
     }
-    const character = body.charAt(at);
-    if (character === "\\" && ESCAPABLE.test(body.charAt(at + 1))) {
-      at += 1;
-      escaped = at;
-    } else if (character === "\n") {
-      BLANK_LINE_AFTER.lastIndex = at + 1;
-      if (BLANK_LINE_AFTER.test(body)) {
-        openers.length = 0;
-        closedBelow = 0;
-      }
-    } else if (character === "[") {
-      const picture = body.charAt(at - 1) === "!" && escaped !== at - 1;
-      closedBelow = Math.min(closedBelow, openers.length);
-      openers.push({ at, picture });
-    } else if (character === "]") {
-      const opener = openers.pop();
-      const opens = opener !== undefined && (opener.picture || openers.length >= closedBelow);
-      let tail: Pick<InlineLink, "addressEnd" | "addressStart" | "close"> | undefined;
-      if (opens && body.charAt(at + 1) === "(") {
-        stops ??= tailStops(body);
-        tail = linkTail(body, stops, at + 2);
-      }
-      if (opener === undefined || tail === undefined) continue;
-      links.push({ ...tail, open: opener.at, picture: opener.picture, wordsEnd: at });
-      if (!opener.picture) closedBelow = openers.length;
-      at = tail.close - 1;
-    }
-  }
-  return links;
+    return true;
+  });
+  return links.sort((one, other) => one.wordsEnd - other.wordsEnd);
 }
 
 /** The last text `inlineLinks` read, and the links it found there. */
@@ -298,8 +109,10 @@ let lastRead: { readonly body: string; readonly links: readonly InlineLink[] } |
  *  of one text in turn (`linkOf`, `inLinkWords`), so the text last read is read once, not once
  *  for every reference it holds. */
 export function inlineLinks(body: string): readonly InlineLink[] {
+  const engine = loadedEngine();
+  if (engine === undefined) return [];
   if (lastRead === undefined || lastRead.body !== body) {
-    lastRead = { body, links: readInlineLinks(body) };
+    lastRead = { body, links: readInlineLinks(body, engine) };
   }
   return lastRead.links;
 }
@@ -364,11 +177,13 @@ export function inLinkWords(
  *  address - or undefined where it never does. A reference a code context holds mentions
  *  nobody, so none is found there: the one caller takes the mention it finds out of the draft
  *  (`seededDraft`), and the text inside a fence is the reader's own, not an address this
- *  channel owes. */
+ *  channel owes. Where the link is and where code is are the engine's answers, so before it has
+ *  loaded no mention is found, and the draft keeps its words rather than losing half a link. */
 export function partyMentionSpan(
   body: string,
   target: string
 ): { end: number; start: number } | undefined {
+  if (loadedEngine() === undefined) return undefined;
   for (const found of readTextReferences(body).references) {
     const route = found.route;
     if (

@@ -58,7 +58,7 @@ export function useNodeLine(
   // projection's parse of a first line does, and the text goes beside it, so the line names only
   // what the text cites. Until the engine loads, and for a text it refuses, the line is
   // `undefined`, as the projection answers for either.
-  const { engine } = useLoadedEngine();
+  const { engine } = useLoadedEngine(markdown !== undefined);
   const parsed = useMemo(
     () =>
       markdown === undefined || engine === undefined

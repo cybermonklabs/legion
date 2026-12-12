@@ -51,6 +51,7 @@ import {
   typedNestingBoundRefusal,
   unclosedTypedBlock,
 } from "./strict-typed-refusals.js";
+import { remarkSyntaxFacts } from "./syntax-facts.js";
 import { type MdastNode, remarkUnfitTypedBlocks } from "./typed-block-drawing.js";
 import { remarkKeepAddressesWhole } from "./whole-addresses.js";
 
@@ -256,6 +257,9 @@ const STEPS: readonly RemarkStep[] = [
   // directive. It reads nothing (./directive-like-lines.ts).
   { plugin: remarkEscapeDirectiveLikeLines, writesSyntax: true },
   { plugin: remarkStrictHtmlFlow },
+  // The facts of the syntax a caller of `parseSyntax` reads that mdast does not keep. It adds
+  // handlers of tokens no other step handles, so its place changes nothing (./syntax-facts.ts).
+  { plugin: remarkSyntaxFacts },
   { plugin: remarkProofMarks },
   { plugin: remarkDispatchMarks },
   { plugin: remarkRawHtmlPolicy, fromPolicy: ({ rawHtml }) => ({ rawHtml }) },

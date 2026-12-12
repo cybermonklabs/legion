@@ -1,8 +1,13 @@
-import { expect, test } from "bun:test";
-import { fromMarkdown } from "mdast-util-from-markdown";
+import { beforeAll, expect, test } from "bun:test";
 
 import { itemWords, type MarkdownNode } from "../../__tests__/markdown-list-items";
+import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { listTabEdit, textareaListKey } from "./textarea-list-tab";
+
+// The edit and the reading of its result both take the engine's syntax tree.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 for (const [before, after, outdent] of [
   ["- Parent\n  - Child\n- Target", "- Parent\n  - Child\n  - Target", false],
@@ -126,8 +131,9 @@ for (const state of ["readOnly", "disabled", "held", "composing", "keyCode229"] 
   });
 }
 
-/** How many list items CommonMark puts around the item whose own first line reads `text`, the item
- *  itself counted; 0 when no list item reads it, as when its line is another item's paragraph. */
+/** How many list items the one parser puts around the item whose own first line reads `text`,
+ *  the item itself counted; 0 when no list item reads it, as when its line is another item's
+ *  paragraph. */
 function itemDepth(markdown: string, text: string): number {
   let found = 0;
   const walk = (node: MarkdownNode, depth: number) => {
@@ -135,7 +141,9 @@ function itemDepth(markdown: string, text: string): number {
     if (node.type === "listItem" && found === 0 && itemWords(node) === text) found = inner;
     for (const child of node.children ?? []) walk(child, inner);
   };
-  walk(fromMarkdown(markdown), 0);
+  const tree = loadedEngine()?.syntax(markdown);
+  if (tree === undefined) throw new Error(`the engine read no tree of ${markdown}`);
+  walk(tree as unknown as MarkdownNode, 0);
   return found;
 }
 

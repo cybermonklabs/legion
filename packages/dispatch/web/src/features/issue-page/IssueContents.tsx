@@ -22,6 +22,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
+import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { isContentsEntry } from "./contents-entries";
 import { drawnLine, firstLineOf } from "./first-line";
@@ -251,7 +252,11 @@ export function ContentsList({
   const box = useOneLineBox(list);
   // What each row draws of its entry - its words, their cut and its marks - read again only
   // when what they are read from changes: the list is drawn again on every move of the focus in
-  // the outline (`useFocusedNode`), and a cut measures its words on a canvas.
+  // the outline (`useFocusedNode`), and a cut measures its words on a canvas. A node whose text
+  // came with no tree is read by the engine (`lineWordsRaw`), so the rows are read again once it
+  // loads.
+  const engine = useLoadedMarkdownEngine();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `lineWordsRaw` reads the loaded engine itself
   const drawn = useMemo(
     () =>
       rows.map(({ depth, entry }) => {
@@ -301,7 +306,7 @@ export function ContentsList({
         const drawnWords = references.named(drawnLine(line));
         return { drawnWords, indent, isCurrent, line, marks, unnamed };
       }),
-    [box, current, lineNames, rows]
+    [box, current, engine, lineNames, rows]
   );
   // The list's one tab stop, always on a drawn row, so Tab never skips the list: the row the
   // reader last moved to, else the nearest drawn entry at or above the entry they are in - a

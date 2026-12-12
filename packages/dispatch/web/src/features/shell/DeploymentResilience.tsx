@@ -340,10 +340,20 @@ export function DeploymentResilience(): ReactNode {
   useFootInset(bannerRef, updateAvailable, "banner");
 
   useEffect(() => {
-    const timer = window.setTimeout(() => {
+    // A server-tree page draws without the parser. Warm it when the reader first turns to an
+    // edit; the focused box and its first send share this load.
+    const warmForEdit = (event: FocusEvent): void => {
+      if (
+        !(event.target instanceof HTMLElement) ||
+        !event.target.matches("textarea, [contenteditable='true']")
+      ) {
+        return;
+      }
+      document.removeEventListener("focusin", warmForEdit);
       void markdownEngine.warmMarkdownRenderer().catch(() => undefined);
-    }, 0);
-    return () => window.clearTimeout(timer);
+    };
+    document.addEventListener("focusin", warmForEdit);
+    return () => document.removeEventListener("focusin", warmForEdit);
   }, []);
 
   useEffect(

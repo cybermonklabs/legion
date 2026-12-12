@@ -121,7 +121,7 @@ export function RowText({
    *  text, markup, and links than the `markdown` fallback. */
   tree?: DisplayTree;
 }): ReactNode {
-  const { engine, failed } = useLoadedEngine();
+  const { engine, failed } = useLoadedEngine(tree === undefined);
   const parsed = useMemo(() => {
     if (tree !== undefined) return undefined;
     if (engine === undefined) return failed ? titleReading(markdown) : undefined;

@@ -145,7 +145,7 @@ export interface ThreadCardProps {
    *  composer than the card's own answers it (the Conversation's), and `null` while that host
    *  takes no reply (a send of its own is out). By default the card opens its reply composer,
    *  where it has one, and quotes the words there. */
-  onQuoteReply?: ((blocks: readonly string[]) => void) | null;
+  onQuoteReply?: ((quote: string) => void) | null;
   owner: MarginOwner;
   /** This thread's action is saving, or waiting its turn behind another thread's save. The
    *  buttons stay enabled meanwhile - a disabled button drops the focus it holds and turns a

@@ -37,7 +37,7 @@ export function QuotableText({
   onQuote,
 }: {
   children: ReactNode;
-  onQuote: ((blocks: readonly string[]) => void) | undefined;
+  onQuote: ((quote: string) => void) | undefined;
 }): ReactNode {
   const ref = useRef<HTMLDivElement>(null);
   useQuoteTarget(ref, onQuote === undefined ? null : { quote: onQuote });

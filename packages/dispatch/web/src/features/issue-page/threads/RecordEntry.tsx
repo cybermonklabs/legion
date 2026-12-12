@@ -84,7 +84,7 @@ export function RecordEntry({
   /** Opens the reader's own comment to edit; none where the entry takes no edit. */
   readonly onEdit?: () => void;
   /** Quote reply on the entry's words; none while the box a quote goes to takes none. */
-  readonly onQuote?: (blocks: readonly string[]) => void;
+  readonly onQuote?: (quote: string) => void;
   readonly onReply: () => void;
   readonly post: CommentWithTrees | MessageWithTrees;
 }): ReactNode {

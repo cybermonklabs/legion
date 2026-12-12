@@ -4,7 +4,8 @@ import { stepCharacters } from "@legion/contracts/text-cut";
 
 import { dispatchOrigins } from "../../api/origins";
 import { routeItem } from "./block-reference";
-import { codeRanges, isInCode } from "./code-ranges";
+import { type CodeRange, codeRanges, isInCode } from "./code-ranges";
+import { loadedEngine } from "./markdown-engine";
 import { countReferenceRead } from "./reference-reads";
 import {
   buildDispatchReference,
@@ -54,10 +55,10 @@ export interface TextReference {
    *  character it was written with. */
   readonly named?: number;
   /** Whether a code context holds the reference - a fenced code block, an indented code block
-   *  or a code span, read from the text itself (`code-ranges.ts`), as the server reads it
-   *  (`text.Located.InCode`). It is read and cited as every other reference is, and a renderer
-   *  links none of them there; what the fact decides is who a write is delivered to, and
-   *  nothing else: a party written in code names nobody (`draftParties`). */
+   *  or a code span, from the engine's syntax tree (`code-ranges.ts`), as the server reads it.
+   *  It is read and cited as every other reference is, and a renderer links none of them there;
+   *  what the fact decides is who a write is delivered to. A caller reading this fact loads the
+   *  engine first; a caller naming already drawn words never needs it. */
   readonly inCode: boolean;
   /** Whether what it names is still open: an unknown key, an unknown question, or a prefix no
    *  item has been resolved for. A caller that has asked the server nothing sees every candidate
@@ -547,9 +548,10 @@ function readAddress(
  * in the gaps between them, so a key inside an address is part of that address and never a
  * mention of its own.
  *
- * The text's code contexts are read once here, by that same pass (`codeRanges`), and every
- * reference - an address and a bare candidate alike, as the server marks both - carries whether
- * one holds it. No consumer reads them a second time.
+ * Every reference - an address and a bare candidate alike, as the server marks both - carries
+ * whether a code context holds it (`TextReference.inCode`). The text's code contexts are read from
+ * the engine's syntax tree (`codeRanges`) the first time a reference of the text is asked that, and
+ * once for all of them: no reading that asks no reference that fact parses the text.
  */
 export function readTextReferences(text: string, facts: TextReferenceFacts = {}): TextReading {
   const origins = facts.origins ?? dispatchOrigins();
@@ -565,9 +567,18 @@ export function readTextReferences(text: string, facts: TextReferenceFacts = {})
   // The kind of every item a prefix resolved to, read on the first address that writes a short
   // id and kept for the rest of the text.
   const items = () => (kinds ??= itemKinds(facts.items ?? {}, origins));
-  // Where this text writes code, read once for the whole of it: a reference is marked by where
-  // its first character stands, which is how the server marks one.
-  const code = codeRanges(text);
+  // Read only when a consumer asks: the many callers naming already drawn words need no code
+  // context, and must start no engine load or parse for a tree the server sent. A read made before
+  // the engine has loaded finds no code and is not kept, so a later ask reads the text.
+  let code: CodeRange[] | undefined;
+  const inCode = (offset: number): boolean => {
+    if (code === undefined) {
+      const engine = loadedEngine();
+      if (engine === undefined) return false;
+      code = codeRanges(text, engine);
+    }
+    return isInCode(code, offset);
+  };
 
   const spans = referenceSpans(text);
   let from = 0;
@@ -595,7 +606,9 @@ export function readTextReferences(text: string, facts: TextReferenceFacts = {})
     references.push({
       end: span.start + span.value.length,
       form: "address",
-      inCode: isInCode(code, span.start),
+      get inCode() {
+        return inCode(span.start);
+      },
       named,
       reference: address.reference,
       route: address.route,
@@ -618,7 +631,9 @@ export function readTextReferences(text: string, facts: TextReferenceFacts = {})
       references.push({
         end: candidate.end,
         form: "key",
-        inCode: isInCode(code, candidate.start),
+        get inCode() {
+          return inCode(candidate.start);
+        },
         reference: exists ? `dispatch://${key}` : undefined,
         route: exists ? { key, kind: "issue" } : undefined,
         start: candidate.start,
@@ -642,7 +657,9 @@ export function readTextReferences(text: string, facts: TextReferenceFacts = {})
     references.push({
       end: candidate.end,
       form: "question",
-      inCode: isInCode(code, candidate.start),
+      get inCode() {
+        return inCode(candidate.start);
+      },
       named,
       reference,
       route: reference === undefined ? undefined : referenceRouteFromHref(reference, origins),

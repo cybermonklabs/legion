@@ -29,7 +29,8 @@ import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./Di
 import { useHeldMarkdown } from "./held-markdown";
 import { TextAskCard } from "./markdown-cards";
 import {
-  type MarkdownEngine,
+  loadedEngine,
+  type MarkdownDisplay,
   type MarkdownRendering,
   type RawHtml,
   renderWithEngine,
@@ -147,13 +148,13 @@ export type DecorateMarkdown = (element: HTMLElement) => void;
 export type PaintMarkdownInSlices = (
   element: HTMLElement,
   parsed: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownDisplay
 ) => Generator<SliceYield>;
 
 /** Builds a detached body in slices without touching the live element. */
 type BuildMarkdownInSlices = (
   parsed: ProseMirrorNode,
-  engine: MarkdownEngine
+  engine: MarkdownDisplay
 ) => Generator<undefined, HTMLElement>;
 
 /** How long one slice of off-page work may hold the page's thread before it hands it back. */
@@ -786,7 +787,7 @@ export function useRenderedMarkdown(
           element,
           parsed,
           markdown,
-          (source) => engine.parse(source, softBreaks, rawHtml),
+          (source) => loadedEngine()?.syntax(source, softBreaks, rawHtml),
           openFence
         );
         if (cellLines.current === undefined && element.querySelector("table") !== null) {
@@ -852,7 +853,7 @@ export function useRenderedMarkdown(
         const openFence =
           openMermaidFence ??
           endsInOpenMermaidFence(parsed, markdown, (source) =>
-            engine.parse(source, softBreaks, rawHtml)
+            loadedEngine()?.syntax(source, softBreaks, rawHtml)
           );
         const draft = inSlices
           ? yield* retained.build(parsed, engine)

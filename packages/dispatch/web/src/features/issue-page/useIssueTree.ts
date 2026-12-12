@@ -13,6 +13,7 @@ import {
 } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
+import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import {
@@ -395,7 +396,11 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     }),
     queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH })),
   });
-  // One value, so the model is given the reads and nothing else.
+  // One value, so the model is given the reads and nothing else. A text that came with no tree is
+  // read by the engine (`storedReading`), which that read starts loading, so the reads are given
+  // anew once it has loaded and the tree is built again from them.
+  const engine = useLoadedMarkdownEngine();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `storedReading` reads the loaded engine itself
   const reads = useMemo<IssueTreeReads>(
     () => ({
       ...own.data,
@@ -403,7 +408,7 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
       issue,
       viewer,
     }),
-    [documents.blocks, issue, own.data, viewer]
+    [documents.blocks, engine, issue, own.data, viewer]
   );
   const unnamed = useMemo(() => buildIssueTree(reads), [reads]);
   const refs = useMemo(() => treeReferences(unnamed, own.data.asks), [unnamed, own.data.asks]);

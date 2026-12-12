@@ -26,6 +26,7 @@ import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
+import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
@@ -457,7 +458,9 @@ export function AskReplyComposer({
   const writing = ownSending || inboxHold?.writing === true || submit.keptPending;
   const held = useHeldThroughAnswer(sending);
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
-  /** Why Reply refuses the draft as it stands: it posts what the box holds. */
+  /** Why Reply refuses the draft as it stands: it posts what the box holds, less the quotes the
+   *  engine reads in it, read again once the engine loads. */
+  useLoadedMarkdownEngine();
   const refusal = emptyDraftRefusal(draft.text);
 
   // The field's own Ctrl/Cmd+Enter stands down while a picture is still uploading and while the

@@ -392,9 +392,11 @@ test("a reference in a link's words is told from the link's address", () => {
 });
 
 // A link holds no link: once one closes, no bracket open before it opens one, while a bracket
-// opened after it may, and a picture's caption may hold a link. A draft's pills ask about every
-// reference of one text in turn, and the text is read for its links once (`inlineLinks`).
-test("a link holds no link, a picture's caption may, and one text is read for its links once", () => {
+// opened after it may. A picture's caption is its words alone, drawn as the picture's text, so a
+// link written in it is no link a reader can follow, and the one parser keeps none there. A
+// draft's pills ask about every reference of one text in turn, and the text is read for its links
+// once (`inlineLinks`).
+test("a link holds no link, a picture's caption holds none either, and one text is read for its links once", () => {
   const body = [
     `[a [b](${AGENT}) c](dispatch://CORE-2)`,
     "[ [d](dispatch://CORE-4) [e](dispatch://CORE-5) ](dispatch://CORE-6)",
@@ -406,7 +408,6 @@ test("a link holds no link, a picture's caption may, and one text is read for it
     [AGENT, false],
     ["dispatch://CORE-4", false],
     ["dispatch://CORE-5", false],
-    ["dispatch://CORE-3", false],
     ["dispatch://CORE-1/artifact/p-png@v1", true],
   ]);
   expect(inlineLinks(body)).toBe(inlineLinks(body));

@@ -5,6 +5,7 @@ import { referenceTargetsQuery } from "../../api/queries";
 import type { IssueDetails } from "../../api/types";
 import { addAskedReference, citedReferences } from "../issue-page/row-references";
 import { chipNaming, NO_TARGET_NAMING, treeContext } from "../issue-page/target-naming";
+import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
 
@@ -73,11 +74,15 @@ export function useDashboardNames(
   }).data?.targets;
   // Each answered target named by its chip, as the page names it (`targetNaming`), with the
   // status the read answered for each issue, from the one context the excerpts are read from too.
+  // A target whose text came with no tree is read by the engine (`storedReading`), so the names
+  // are made again once it has loaded.
+  const engine = useLoadedMarkdownEngine();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `storedReading` reads the loaded engine itself
   const naming = useMemo(() => {
     if (issue === undefined || targets === undefined) return undefined;
     const context = treeContext({ issue, targets });
     return { context, names: chipNaming(targets.map((target) => context.chipOf(target.ref))) };
-  }, [issue, targets]);
+  }, [engine, issue, targets]);
   const published = useMemo(
     (): PublishedReferences => ({ ...(naming?.names ?? NO_TARGET_NAMING), asked: new Set(cited) }),
     [cited, naming]

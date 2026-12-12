@@ -54,8 +54,8 @@ export function useAnswerQuote({
   const placeQuote = useQuotePlacement(useFieldTextarea(answerFieldRef), answerText, () =>
     actionsRef.current === null ? undefined : placeInView(actionsRef.current, { block: "nearest" })
   );
-  const quoteIntoAnswer = (blocks: readonly string[]) => {
-    const quoted = withQuote(answerText, blocks);
+  const quoteIntoAnswer = (quote: string) => {
+    const quoted = withQuote(answerText, quote);
     if (quoted === null) return;
     setQuestionChoice(false);
     setAnswerText(quoted.text);

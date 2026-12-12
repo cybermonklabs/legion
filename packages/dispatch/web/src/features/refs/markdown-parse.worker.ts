@@ -89,7 +89,7 @@ function answerParseRequest(
     id,
     openMermaidFence: endsInOpenMermaidFence(parsed, markdown, (source) => {
       try {
-        return proof.parseMarkdown(source, softBreaks, rawHtml);
+        return proof.parseSyntax(source, softBreaks, rawHtml);
       } catch {
         return undefined;
       }

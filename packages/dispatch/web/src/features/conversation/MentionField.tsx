@@ -31,6 +31,11 @@ import {
   pageMutedText,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import {
+  useLoadedMarkdownEngine,
+  useWarmMarkdownEngineAfterPaint,
+  warmMarkdownRenderer,
+} from "../refs/markdown-engine";
 import { draftParties } from "../refs/party-references";
 import { RefPickerList } from "../refs/RefPickerList";
 import { applyInsertion, type RefPickerInsertion, type RefPickerWords } from "../refs/ref-picker";
@@ -264,8 +269,15 @@ export function MentionField({
     words: pickerWords,
   });
   /** Who this box's write is delivered to, read from the text the reader can see
-   *  (`draftParties`): a box whose write delivers nothing names nobody, whatever it cites. */
-  const parties = useMemo(() => (delivered ? draftParties(body).targets : []), [body, delivered]);
+   *  (`draftParties`): a box whose write delivers nothing names nobody, whatever it cites. Read
+   *  again once the engine loads, which says where the text writes code. */
+  const engine = useLoadedMarkdownEngine();
+  useWarmMarkdownEngineAfterPaint();
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the engine's load is a trigger; `draftParties` reads the loaded engine itself
+  const parties = useMemo(
+    () => (delivered ? draftParties(body).targets : []),
+    [body, delivered, engine]
+  );
   const { open } = picker;
   // The key handler and the handle below read the picker as it stands rather than as the render
   // that bound them saw it, so neither is bound again on a keystroke.
@@ -439,6 +451,7 @@ export function MentionField({
           onFocus={(event: SyntheticEvent<HTMLTextAreaElement>) => {
             setCaret(event.currentTarget.selectionStart);
             setFocused(true);
+            void warmMarkdownRenderer().catch(() => undefined);
             onFocus?.();
           }}
           onKeyDown={onKeyDown}

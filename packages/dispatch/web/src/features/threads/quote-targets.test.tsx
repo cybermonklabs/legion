@@ -51,7 +51,7 @@ function Text({
   /** Where the text offers Define, as an ask's words do. */
   define?: () => (() => void) | undefined;
   id: string;
-  quote: ((blocks: readonly string[]) => void) | null;
+  quote: ((quote: string) => void) | null;
 }): ReactNode {
   const ref = useRef<HTMLDivElement>(null);
   const target: QuoteTarget | null =
@@ -75,10 +75,10 @@ function selectIn(container: HTMLElement, id: string): void {
   selection?.addRange(range);
 }
 
-test("a selection inside a text a reader may quote hands that text its Markdown blocks", () => {
-  const quoted: (readonly string[])[] = [];
+test("a selection inside a text a reader may quote hands that text its quote", () => {
+  const quoted: string[] = [];
   const { container } = render(
-    <Text id="comment" quote={(blocks) => quoted.push(blocks)}>
+    <Text id="comment" quote={(quote) => quoted.push(quote)}>
       <p>
         Ship <strong>now</strong>.
       </p>
@@ -88,9 +88,27 @@ test("a selection inside a text a reader may quote hands that text its Markdown 
     </Text>
   );
   selectIn(container, "comment");
-  expect(quotableSelection()?.blocks).toEqual(["Ship **now**.", "Run `__tests__` first."]);
+  expect(quotableSelection()?.blocks).toEqual([
+    {
+      content: [
+        { text: "Ship ", type: "text" },
+        { marks: [{ type: "strong" }], text: "now", type: "text" },
+        { text: ".", type: "text" },
+      ],
+      type: "paragraph",
+    },
+    {
+      content: [
+        { text: "Run ", type: "text" },
+        { marks: [{ type: "inlineCode" }], text: "__tests__", type: "text" },
+        { text: " first.", type: "text" },
+      ],
+      type: "paragraph",
+    },
+  ]);
   expect(quoteSelection()).toBe(true);
-  expect(quoted).toEqual([["Ship **now**.", "Run `__tests__` first."]]);
+  // The quote is the one serializer's writing of those blocks in a block quote.
+  expect(quoted).toEqual(["> Ship **now**.\n>\n> Run `__tests__` first."]);
 });
 
 test("no selection, and a selection outside every such text, quotes nothing", () => {
@@ -110,9 +128,9 @@ test("no selection, and a selection outside every such text, quotes nothing", ()
 
 test("a thread that takes no reply now offers none, whatever text stands around it", () => {
   // A decided suggestion's thread, or one whose send is out, inside a page that quotes.
-  const outer: (readonly string[])[] = [];
+  const outer: string[] = [];
   const { container } = render(
-    <Text id="page" quote={(blocks) => outer.push(blocks)}>
+    <Text id="page" quote={(quote) => outer.push(quote)}>
       <p>The page's own words.</p>
       <Text id="decided" quote={null}>
         <p>A decided suggestion.</p>
@@ -153,7 +171,9 @@ test("a thread drawn in a document's own column still quotes its words", () => {
     </div>
   );
   selectIn(container, "thread");
-  expect(quotableSelection()?.blocks).toEqual(["A comment on it."]);
+  expect(quotableSelection()?.blocks).toEqual([
+    { content: [{ text: "A comment on it.", type: "text" }], type: "paragraph" },
+  ]);
 });
 
 test("while a field has the focus, the words selected are the reader's own", () => {
@@ -301,14 +321,14 @@ test("a session's live view offers no Quote reply", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { gcTime: 0, retry: false, staleTime: 0 } },
   });
-  const quoted: (readonly string[])[] = [];
+  const quoted: string[] = [];
   try {
     render(
       <MemoryRouter initialEntries={[`/agents/${SESSION}/live`]}>
         <QueryClientProvider client={client}>
           <KeymapProvider>
             <Page>
-              <Text id="comment" quote={(blocks) => quoted.push(blocks)}>
+              <Text id="comment" quote={(quote) => quoted.push(quote)}>
                 <p>A comment.</p>
               </Text>
               <textarea aria-label="The comment's reply" data-testid="reply" />
@@ -370,14 +390,14 @@ test("useQuoteIntake takes a waiting quote on mount, takes later quotes through 
     useEffect(() => {
       if (turn > 0) log.push(`before:${quoteWaiting(name)}`);
     }, [turn]);
-    useQuoteIntake(name, (blocks) => {
-      log.push(`${label}:${blocks.join("/")}`);
+    useQuoteIntake(name, (quote) => {
+      log.push(`${label}:${quote}`);
     });
     return (
       <button
         onClick={() => {
           setTurn((n) => n + 1);
-          quoteInto(key, ["second quote"]);
+          quoteInto(key, "second quote");
         }}
         type="button"
       >
@@ -386,7 +406,7 @@ test("useQuoteIntake takes a waiting quote on mount, takes later quotes through 
     );
   }
 
-  quoteInto(key, ["first quote"]);
+  quoteInto(key, "first quote");
   const view = render(<Box label="v1" />);
   expect(log).toEqual(["v1:first quote"]);
 

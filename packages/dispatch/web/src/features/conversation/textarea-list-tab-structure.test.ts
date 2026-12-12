@@ -1,7 +1,12 @@
-import { expect, test } from "bun:test";
-import { fromMarkdown } from "mdast-util-from-markdown";
+import { beforeAll, expect, test } from "bun:test";
 
+import { loadedEngine, syntaxRoot, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { listTabEdit } from "./textarea-list-tab";
+
+// The edit takes its positions from the engine's syntax tree, and so does this reading of it.
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
 
 for (const [before, after, outdent] of [
   ["1. Before\n2. Target\n3. After", "1. Before\n   1. Target\n3. After", false],
@@ -49,15 +54,20 @@ for (const [before, after, outdent] of [
   });
 }
 
-test("a fresh ordered sublist is a CommonMark list starting at one", () => {
+test("a fresh ordered sublist is a list the one parser reads starting at one", () => {
   const before = "9. Before\n10. Target\n11. After";
   const edit = listTabEdit(before, before.indexOf("Target") + 3, false);
   if (edit === undefined) throw new Error("No list edit");
   const after = before.slice(0, edit.start) + edit.replacement + before.slice(edit.end);
-  const list = fromMarkdown(after).children[0];
-  expect(list.type).toBe("list");
-  if (list.type !== "list") throw new Error("Not a list");
-  expect(list.children[0].children[1]).toMatchObject({ ordered: true, start: 1, type: "list" });
+  const tree = loadedEngine()?.syntax(after);
+  if (tree === undefined) throw new Error("No syntax tree");
+  const list = syntaxRoot(tree).children?.[0];
+  expect(list?.type).toBe("list");
+  expect(list?.children?.[0]?.children?.[1]).toMatchObject({
+    ordered: true,
+    start: 1,
+    type: "list",
+  });
 });
 
 for (const [before, nested, after] of [

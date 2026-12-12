@@ -48,6 +48,7 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { isViewer } from "../refs/actor";
+import { useLoadedMarkdownEngine } from "../refs/markdown-engine";
 import { ReferenceReadsHeld } from "../refs/reference-reads-held";
 import { ownWords } from "../threads/quote-reply";
 import { answerAskInput, keptAnswerPick, keptAnswerText } from "./answer-ask";
@@ -680,6 +681,9 @@ export function useAskAnswerForm({
   // box holds the reader's words, the action holds, as after a refused edit (`held`).
   const offeredOptions = displayedAsk.options;
   const takesSeveral = displayedAsk.multiple;
+  // The reader's own words are the engine's reading of the box, so the form reads them again once
+  // the engine the box's focus warms has loaded.
+  useLoadedMarkdownEngine();
   const boxHoldsWords = ownWords(answerText).trim() !== "";
   useLayoutEffect(() => {
     // A read of the ask that carries no options at all says nothing about what it offers - a

@@ -15,8 +15,8 @@ import type {
   Schema,
 } from "@legion/proof-editor/display";
 import { documentFromJSON } from "@legion/proof-editor/document-json";
-import type { RawHtml, SoftBreaks } from "@legion/proof-editor/headless";
-import { useLayoutEffect, useState } from "react";
+import type { RawHtml, SoftBreaks, SyntaxFacts, SyntaxTree } from "@legion/proof-editor/headless";
+import { useEffect, useLayoutEffect, useState, useSyncExternalStore } from "react";
 
 import type { DisplayTree } from "../../api/types";
 import { compiledBlockSchema } from "../doc/schema";
@@ -52,26 +52,16 @@ import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
  */
 export type { RawHtml, SoftBreaks };
 
-/**
- * The one headless Proof engine every Markdown-bearing surface parses with - `MarkdownBody` for a
- * whole body, `MarkdownPreview` for the clamped line of one - so a question, a comment, a hover
- * card and a search hit all read their source the way the document editor does. Its
- * `DOMSerializer` (`pictureSerializer`) is built once with it: the schema is fixed for the
- * engine's life, and every render on the page would otherwise rebuild the same serializer.
- */
-export interface MarkdownEngine {
+/** Draws documents with Proof's schema and DOM serializer, without a Markdown parser or writer.
+ * A server tree needs only this display module; parsing and editing load `MarkdownEngine`. */
+export interface MarkdownDisplay {
   readonly serializer: DOMSerializer;
   /** `DOMSerializer.renderSpec` opens a node in `MarkdownBody`'s `appendNode`, called by
    *  `buildBlockInSlices`, where the serializer would write it whole. The static method comes
-   *  from the engine chunk so the first route does not parse prosemirror-model's classes
+   *  from the lazy display chunk so the first route does not parse prosemirror-model's classes
    *  (`markdown-serializer.ts`). */
   readonly renderSpec: RenderSpecWithAttrs;
-  /** The schema this engine parses with, which the parse worker is built from too: what turns
-   *  the worker's answer, a document as `ProseMirrorNode.toJSON()` gives it, back into a document
-   *  of this page's own schema, the one carrying its `renderBlock`. */
-  readonly schema: Schema;
-  /** `schema` with the search highlight beside its own marks: what a tree the server sent is
-   *  drawn into (`draw`). */
+  /** Proof's schema with the search highlight beside its own marks, for server display trees. */
   readonly displaySchema: Schema;
   /**
    * The document a tree Go read a stored text into describes (`pmdoc.ReadForDisplay`), drawn
@@ -80,6 +70,13 @@ export interface MarkdownEngine {
    * once here and drawn by every surface that shows that text.
    */
   draw(tree: DisplayTree): ProseMirrorNode | undefined;
+}
+
+/** The one headless Proof assembly every browser Markdown reader and writer calls. Its display
+ * operations are also available without constructing the parser (`MarkdownDisplay`). */
+export interface MarkdownEngine extends MarkdownDisplay {
+  /** The parser's schema, also used to decode the parse worker's document. */
+  readonly schema: Schema;
   /**
    * The parsed document, or `undefined` for a source the parser refuses, which the caller shows
    * as one plain-text node. The engine parses read-only: a container directive the block schema
@@ -112,6 +109,61 @@ export interface MarkdownEngine {
    * reads as the open decision its author wrote, never as an answer nobody recorded.
    */
   parse(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): ProseMirrorNode | undefined;
+  /**
+   * A stored text read as the server reads a document's text for display (`pmdoc`'s
+   * `DisplayLatest`): `parse` under the document's policies, soft breaks as spaces and raw HTML
+   * as written, minting no block id, so the document holds only the ids its Markdown names, as
+   * the server's tree does. `undefined` for a source the parser refuses.
+   */
+  read(markdown: string): ProseMirrorNode | undefined;
+  /**
+   * The syntax tree `parse` reads `markdown` into under the same policies: every node with its
+   * source position, and the facts the parse records beside mdast's own (`SyntaxFacts` of
+   * @legion/proof-editor). A caller that needs a fact of the syntax - where code, a link or a
+   * list item stands - reads it here and never from the characters. `undefined` for a source
+   * the parser refuses.
+   */
+  syntax(markdown: string, softBreaks?: SoftBreaks, rawHtml?: RawHtml): SyntaxTree | undefined;
+  /** The Markdown the one serializer writes for `doc`, a document of `schema`. */
+  serialize(doc: ProseMirrorNode): string;
+}
+
+/** A place in a text a syntax tree names: its line and column, from 1, and its UTF-16 offset. */
+export interface SyntaxPoint {
+  readonly line: number;
+  readonly column: number;
+  readonly offset?: number;
+}
+
+/** One node of a syntax tree the engine read (`MarkdownEngine.syntax`), as far as a reader of a
+ *  fact of the syntax walks it: its mdast type, where it stands in the text, the facts the parse
+ *  recorded beside it (`SyntaxFacts`), what it holds, and the fields of mdast's own that a
+ *  reader asks: a code block's language, a list's order and an item's task box. A node the
+ *  parse's plugins made carries no position. */
+export interface SyntaxNode {
+  readonly type: string;
+  readonly position?: { readonly start: SyntaxPoint; readonly end: SyntaxPoint };
+  readonly data?: SyntaxFacts;
+  readonly children?: readonly SyntaxNode[];
+  readonly lang?: string | null;
+  readonly ordered?: boolean | null;
+  readonly checked?: boolean | null;
+}
+
+/** The root of `tree` as `SyntaxNode` reads it. */
+export function syntaxRoot(tree: SyntaxTree): SyntaxNode {
+  return tree as unknown as SyntaxNode;
+}
+
+/** Calls `visit` on every node under `node`, in document order, each before what it holds;
+ *  `visit` answering false skips what the node holds. */
+export function walkSyntax(
+  node: SyntaxNode,
+  visit: (node: SyntaxNode) => boolean | undefined
+): void {
+  for (const child of node.children ?? []) {
+    if (visit(child) !== false) walkSyntax(child, visit);
+  }
 }
 
 type HeadlessModule = typeof import("@legion/proof-editor/headless");
@@ -126,31 +178,54 @@ let loadingEngine: Promise<MarkdownEngine> | undefined;
  *  throws no longer evicts it - the headless editor drops only its own refused parser. */
 let readyEngine: MarkdownEngine | undefined;
 
+let loadingDisplay: Promise<MarkdownDisplay> | undefined;
+let readyDisplay: MarkdownDisplay | undefined;
+
+/** Loads only Proof's display schema and DOM serializer. No headless import runs on this path. */
+function loadDisplay(): Promise<MarkdownDisplay> {
+  loadingDisplay ??= import("./markdown-serializer")
+    .then(({ buildDisplay }) => buildDisplay())
+    .then((display) => {
+      readyDisplay = display;
+      return display;
+    });
+  return loadingDisplay;
+}
+
 function loadEngine(): Promise<MarkdownEngine> {
   if (loadingEngine !== undefined) {
     return loadingEngine;
   }
   headlessModule ??= import("@legion/proof-editor/headless");
-  // The serializer travels with the headless editor rather than with this module: it is written
-  // against prosemirror-model's own classes, and nothing can build one before that editor's
-  // schema exists (`markdown-serializer.ts`).
-  const created = Promise.all([headlessModule, import("./markdown-serializer")])
-    .then(async ([{ createHeadlessProof }, { buildEngine }]) =>
+  const created = Promise.all([headlessModule, import("./markdown-serializer"), loadDisplay()])
+    .then(async ([{ createHeadlessProof }, { buildEngine }, display]) =>
       buildEngine(
         await createHeadlessProof({
           blockSchema: compiledBlockSchema,
           readOnly: true,
           renderBlock: (node, type) =>
             type.name === "ask" ? renderAskBlockShell(node) : renderTypedBlock(node, type),
-        })
+        }),
+        display
       )
     )
     .then((engine) => {
       readyEngine = engine;
+      for (const listener of engineListeners) listener();
       return engine;
     });
   loadingEngine = created;
   return created;
+}
+
+/** The components that draw again once the engine loads (`useLoadedMarkdownEngine`). */
+const engineListeners = new Set<() => void>();
+
+function subscribeToEngine(listener: () => void): () => void {
+  engineListeners.add(listener);
+  return () => {
+    engineListeners.delete(listener);
+  };
 }
 
 /** Loads the headless Proof chunk before Markdown-bearing UI needs to render; it reads no schema
@@ -158,6 +233,56 @@ function loadEngine(): Promise<MarkdownEngine> {
  *  page that draws no long body downloads none of it. */
 export async function warmMarkdownRenderer(): Promise<void> {
   await loadEngine();
+}
+
+/** Warms a mounted textarea's parser after its first paint, and after any server tree already
+ * waiting on the display module has drawn. Focus can start the same load sooner; before it is
+ * ready, Tab keeps native focus movement rather than guessing at list grammar. */
+export function useWarmMarkdownEngineAfterPaint(): void {
+  useEffect(() => {
+    if (loadedEngine() !== undefined) return;
+    let cancelled = false;
+    let frame = 0;
+    let idle: number | undefined;
+    let timer: number | undefined;
+    const warm = (): void => {
+      void warmMarkdownRenderer().catch(() => undefined);
+    };
+    const afterPaint = (): void => {
+      if (cancelled) return;
+      frame = window.requestAnimationFrame(() => {
+        frame = window.requestAnimationFrame(() => {
+          if (typeof window.requestIdleCallback === "function") {
+            idle = window.requestIdleCallback(warm);
+          } else {
+            timer = window.setTimeout(warm, 0);
+          }
+        });
+      });
+    };
+    if (loadingDisplay !== undefined && readyDisplay === undefined) {
+      void loadingDisplay.then(afterPaint, afterPaint);
+    } else {
+      afterPaint();
+    }
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+      if (idle !== undefined) window.cancelIdleCallback(idle);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, []);
+}
+
+/**
+ * The shared engine once it has loaded, and `undefined` before: a component that reads a fact of
+ * the syntax while it draws (a draft's parties, the reader's own words, a stored text with no
+ * server tree) draws again when the load lands. It starts no load: a surface warms the engine
+ * when the reader turns to it (`warmMarkdownRenderer` at a box's focus), so a page whose text
+ * arrives with a server tree fetches none of it before its first screen.
+ */
+export function useLoadedMarkdownEngine(): MarkdownEngine | undefined {
+  return useSyncExternalStore(subscribeToEngine, loadedEngine, loadedEngine);
 }
 
 /** How long the worker may hold one body before the page parses it itself. It runs from the
@@ -182,7 +307,7 @@ const ANSWER_LIMIT = 4;
 export interface MarkdownRendering {
   /** `undefined` where neither the schema nor the engine could load, and while the parse is
    *  pending on a page where they are still loading. */
-  readonly engine: MarkdownEngine | undefined;
+  readonly engine: MarkdownDisplay | undefined;
   /** The document to draw: the server's tree for a stored text, the engine's parse for one
    *  Dispatch does not store. `undefined` while `pending`, and, once not pending, for a tree the
    *  schema refused, a body the parser refused or an engine that could not load: the body's one
@@ -357,26 +482,16 @@ export interface RenderWithEngineOptions {
   readonly keepAPostedParse?: boolean;
 }
 
-/** Renders a body with a loaded engine: the server's tree drawn for a stored text; otherwise
- *  parsed here for a body up to the threshold, and for a longer one the answer already cached
- *  for it, or a pending rendering now and the parsed document once the worker answers. */
+/** Parses a body with the one loaded assembly: synchronously up to the worker threshold,
+ * otherwise from the answer cache or the parse worker. */
 function renderLoaded(
   engine: MarkdownEngine,
   markdown: string,
-  tree: DisplayTree | undefined,
   softBreaks: SoftBreaks,
   rawHtml: RawHtml,
   render: (rendering: MarkdownRendering) => void,
   { keepAPostedParse = false }: RenderWithEngineOptions
 ): () => void {
-  if (tree !== undefined) {
-    // A stored text is drawn from the tree the server read it into, however long it is: there
-    // is nothing to parse, so neither the page's own thread nor the worker reads it. Its
-    // mermaid fences are closed - the server stored the whole text - so every mermaid block of
-    // it draws, and `drawMermaidDiagrams` asks for no second parse to find out.
-    render({ engine, openMermaidFence: false, parsed: engine.draw(tree), pending: false });
-    return () => undefined;
-  }
   if (!parsesInTheWorker(markdown)) {
     render({
       engine,
@@ -456,20 +571,34 @@ function withEngine(use: (engine: MarkdownEngine | undefined) => void): () => vo
   };
 }
 
-/**
- * Draws the stored text `tree` was read from, through the shared engine, and hands the document
- * to `drawn`: in this task where the engine has loaded, and once it does otherwise.
- * `undefined` for a tree the schema refuses and for an engine that cannot load. Returns the
- * cancel. It is what a caller that wants the words of a stored text rather than its nodes uses
- * (`useMarkdownHeadline`); a surface that paints one uses `renderWithEngine`.
- */
+/** Draws a server tree without loading the Markdown parser. A loaded display answers in the
+ * caller's task; otherwise it answers once the display-only schema arrives. */
 export function drawWithEngine(
   tree: DisplayTree,
   drawn: (document: ProseMirrorNode | undefined) => void
 ): () => void {
-  return withEngine((engine) => {
-    drawn(engine?.draw(tree));
-  });
+  return withDisplay((display) => drawn(display?.draw(tree)));
+}
+
+/** Hands a caller the display-only schema, unless its load failed or the caller cancelled. */
+function withDisplay(use: (display: MarkdownDisplay | undefined) => void): () => void {
+  if (readyDisplay !== undefined) {
+    use(readyDisplay);
+    return () => undefined;
+  }
+  let cancelled = false;
+  void loadDisplay().then(
+    (display) => {
+      if (!cancelled) use(display);
+    },
+    (error) => {
+      console.error("Drawing literal text, the display schema is unavailable", error);
+      if (!cancelled) use(undefined);
+    }
+  );
+  return () => {
+    cancelled = true;
+  };
 }
 
 /**
@@ -477,18 +606,13 @@ export function drawWithEngine(
  * as it stands; or, for a text Dispatch does not store and so sent no tree for, `markdown`
  * parsed here under the soft-break policy `softBreaks` and the raw-HTML policy `rawHtml`.
  *
- * A stored text is drawn in the layout phase of the commit that mounts it where a load has
- * already resolved, whatever its length: drawing reads no markdown, so neither the page's own
- * thread nor the parse worker parses it, and the engine's answer cache holds nothing for it.
+ * A stored text is drawn with the display-only schema, without importing or starting the
+ * headless assembly. The first draw waits only for the display module; later ones are
+ * synchronous. Stored trees never reach the parser, worker or parse-answer cache.
  *
- * A text with no tree of its own is parsed. One of at most `markdownWorkerThreshold` characters
- * is parsed on the page's own thread and rendered synchronously, where a load has already
- * resolved, so it renders in the layout phase of the commit that mounts it (a list that inserts
- * a turn sees the turn's full height in that same commit, and `ViewportAnchor` compensates in
- * one measurement); otherwise once the schema and the engine chunk arrive. Only the very first
- * render on a page, or a schema that failed to load, takes that asynchronous path. Without the
- * server schema (or Proof's headless engine) `render` gets no engine and no document, and the
- * surface shows the literal text instead: readable, never lost.
+ * A text with no tree loads the one headless assembly. One of at most
+ * `markdownWorkerThreshold` characters is parsed on the page's thread; once loaded, it renders
+ * in the layout phase of the commit that mounts it. A failed load leaves the literal text.
  *
  * A longer one is parsed in the parse worker (`markdown-parse.worker.ts`), created on the first
  * one a page draws. `render` is called at once with a pending rendering, so the reader has the
@@ -511,8 +635,18 @@ export function renderWithEngine(
   render: (rendering: MarkdownRendering) => void,
   options: RenderWithEngineOptions = {}
 ): () => void {
+  if (tree !== undefined) {
+    return withDisplay((display) => {
+      render({
+        engine: display,
+        openMermaidFence: false,
+        parsed: display?.draw(tree),
+        pending: false,
+      });
+    });
+  }
   if (readyEngine !== undefined) {
-    return renderLoaded(readyEngine, markdown, tree, softBreaks, rawHtml, render, options);
+    return renderLoaded(readyEngine, markdown, softBreaks, rawHtml, render, options);
   }
   let cancelAnswer: (() => void) | undefined;
   if (tree === undefined && parsesInTheWorker(markdown)) {
@@ -525,7 +659,7 @@ export function renderWithEngine(
       render({ engine: undefined, openMermaidFence: undefined, parsed: undefined, pending: false });
       return;
     }
-    cancelAnswer = renderLoaded(engine, markdown, tree, softBreaks, rawHtml, render, options);
+    cancelAnswer = renderLoaded(engine, markdown, softBreaks, rawHtml, render, options);
   });
   return () => {
     cancelLoad();

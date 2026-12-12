@@ -36,6 +36,14 @@ import { remarkWholeCharacterReferences } from "./whole-character-references.js"
 import { remarkWithoutEmptyTexts } from "./without-empty-texts.js";
 
 export type { RawHtml, SoftBreaks } from "./markdown-policies.js";
+export type {
+  CodeSpanFacts,
+  FenceFacts,
+  ListMarkerFacts,
+  QuotePrefixFacts,
+  ResourceFacts,
+  SyntaxFacts,
+} from "./syntax-facts.js";
 
 /** The syntax tree a parse reads: mdast's `Root`, named from the writer's own `root` handler, since
  *  this package does not depend on @types/mdast. */
@@ -45,10 +53,11 @@ export interface HeadlessProofEditor {
   schema: Schema;
   /**
    * Parses markdown into a document whose every block carries a `blockId` (none is minted with
-   * `blockId: null`), reading a soft break as `softBreaks` says (`'space'` by default) and raw
-   * HTML as `rawHtml` says (`'refuse'` by default). `'inline'` is the live editor's reading of a
-   * paste and of a suggestion's accept: a soft break is the commonmark preset's hard break drawn
-   * as a space (./remark-plugins.ts).
+   * `blockId: null`, nor by a parse whose `mintIds` is false, which keeps only the ids the
+   * markdown names, as the server's reading of a text for display does), reading a soft break as
+   * `softBreaks` says (`'space'` by default) and raw HTML as `rawHtml` says (`'refuse'` by
+   * default). `'inline'` is the live editor's reading of a paste and of a suggestion's accept: a
+   * soft break is the commonmark preset's hard break drawn as a space (./remark-plugins.ts).
    *
    * Throws for a source the schema has no node for: a mark span of a kind this schema does not
    * carry. Outside read-only mode, with a `blockSchema`, it also
@@ -64,15 +73,17 @@ export interface HeadlessProofEditor {
   parseMarkdown(
     markdown: string,
     softBreaks?: SoftBreaks | "inline",
-    rawHtml?: RawHtml
+    rawHtml?: RawHtml,
+    mintIds?: boolean
   ): ProseMirrorNode;
   /**
    * The syntax tree `parseMarkdown` reads `markdown` into under the same policies: mdast's root
    * once every remark plugin of the parse has run, each node with its source position, and built
    * into no document. Code that needs a fact of the syntax (a source range, a block's start, a
-   * code, link or picture range, a list item's span) reads it here. It throws for the directive
-   * refusals `parseMarkdown` throws for, and not for a mark span the schema has no node for,
-   * which only the build of a document refuses.
+   * code, link or picture range, a list item's span) reads it here, with the facts the parse
+   * records in a node's `data` beside mdast's own (`SyntaxFacts`, ./syntax-facts.ts). It throws
+   * for the directive refusals `parseMarkdown` throws for, and not for a mark span the schema has
+   * no node for, which only the build of a document refuses.
    */
   parseSyntax(markdown: string, softBreaks?: SoftBreaks | "inline", rawHtml?: RawHtml): SyntaxTree;
   serializeMarkdown(doc: ProseMirrorNode): string;
@@ -247,7 +258,8 @@ export async function createHeadlessProof(
   const parseMarkdown = (
     markdown: string,
     softBreaks: SoftBreaks | "inline" = "space",
-    rawHtml: RawHtml = "refuse"
+    rawHtml: RawHtml = "refuse",
+    mintIds = true
   ): ProseMirrorNode => {
     const policy: ReadPolicy = `${softBreaks} ${rawHtml} typed`;
     let parse = parsers.get(policy);
@@ -262,7 +274,7 @@ export async function createHeadlessProof(
       // Beside `withBlockIds`, never inside it: that walk returns its input unchanged when no
       // id was missing (see ./editor/schema/leaf-marks.ts).
       return withoutLeafMarks(
-        mint === null ? parse(markdown) : withBlockIds(parse(markdown), mint)
+        mint === null || !mintIds ? parse(markdown) : withBlockIds(parse(markdown), mint)
       );
     } catch (error) {
       // A throw leaves this ParserState's stack open, so its next parses would throw too. Drop

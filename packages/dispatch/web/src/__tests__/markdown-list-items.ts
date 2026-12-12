@@ -1,10 +1,10 @@
 /**
- * How a test reads the list items CommonMark finds in Markdown, from the tree
- * `mdast-util-from-markdown` builds, so that every test that reads them names an item by the
+ * How a test reads the list items the one parser finds in Markdown, from the syntax tree the
+ * engine reads (`MarkdownEngine.syntax`), so that every test that reads them names an item by the
  * same words.
  */
 
-/** A node of the tree `fromMarkdown` builds, as far as a list reader looks into it. */
+/** A node of the engine's syntax tree, as far as a list reader looks into it. */
 export interface MarkdownNode {
   readonly type: string;
   readonly value?: string;
