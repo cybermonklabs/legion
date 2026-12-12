@@ -1614,11 +1614,16 @@ func (e *Engine) mergedThisGeneration(ctx context.Context, tx pgx.Tx, issue reco
 // stays held instead. Any other writer's done, and the done on a child held from merging, whose
 // merge moves it (closeMerged), is only set back.
 //
-// The set-back is the status write of the move where the move was made, which observes the done
-// Dispatch shows (stoppedMergeVerifies), and otherwise the daemon's status re-asserted over the done
-// (record.ReassertStatusWrite). A moved child takes no set-back at the status of its hold: the
-// outbox would land that todo before the move's testing, and its echo would read as the child set
-// back to todo, which runs it again (ReenterChild).
+// The set-back is the daemon's status re-asserted over the done (record.ReassertStatusWrite), at
+// the status the child holds once its move is judged: the move's own where the move was made, and
+// its status before the done otherwise. It is queued after the move, so where the move was made the
+// move's own write, which observes the done Dispatch shows (stoppedMergeVerifies), runs first and
+// the re-assert finds Dispatch at its status. That ordinary write finishes unwritten where Dispatch
+// refuses it ISSUE_CHANGED for an event that moves no status, such as the upload of close-wait.md
+// the move queues, since the done it then reads again is out of the workflow (statusStillWanted);
+// the re-assert's own rule writes over that done (setBackOwed). A moved child takes no set-back at
+// the status of its hold: the outbox would land that todo before the move's testing, and its echo
+// would read as the child set back to todo, which runs it again (ReenterChild).
 func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key string, fact intake.DispatchIssue) error {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -1645,10 +1650,19 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key strin
 			moved = stays == ""
 		}
 	}
-	if !moved {
-		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
+	setBack := issue.Status
+	if moved {
+		now, err := e.store.Issue(ctx, tx, issue.Key)
+		if err != nil {
 			return err
 		}
+		if now == nil {
+			return fmt.Errorf("%s left the record in its own move into verifying", issue.Key)
+		}
+		setBack = now.Status
+	}
+	if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(setBack, fact.Status, fact.Seq)); err != nil {
+		return err
 	}
 	closes := " Its pull request merged, so its checks or a person close it. Read what its close waits for in close-wait.md."
 	if stays != "" {

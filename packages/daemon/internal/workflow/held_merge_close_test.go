@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,12 +71,28 @@ func setBack(rig *waitRig) record.Notice {
 	return notices[0]
 }
 
+// statusRows is each Dispatch status write queued for issue, oldest first.
+func statusRows(rig *waitRig, issue string) []record.StatusWrite {
+	rig.t.Helper()
+	var writes []record.StatusWrite
+	for _, row := range issueOutboxOf(rig.t, rig.pool, issue, "dispatch_status") {
+		var write record.StatusWrite
+		if err := json.Unmarshal(row.payload, &write); err != nil {
+			rig.t.Fatalf("decode %s's status write %d: %v", issue, row.id, err)
+		}
+		writes = append(writes, write)
+	}
+	return writes
+}
+
 // The owning architect's done on a child held with its task stopped, whose own pull request merged
 // in this generation, stands the child in verifying at that merge in the same move, as a merge in
-// merging does (enteredVerifying): the status testing, the merge snapshot of that merge, the stored
+// merging does (entryStands): the status testing, the merge snapshot of that merge, the stored
 // wait with the entry's moment and the read it waits for, one row for close-wait.md, one read of
-// its checks and one close-waits notice of the entry. The child holds no hold, its task is done at
-// its merge, and the set-back of the done is told on the root, whose architect wrote it.
+// its checks and one close-waits notice of the entry. Its status rows are the move's testing,
+// observed at the done, and then the set-back of the done, the daemon's testing re-asserted over
+// it at the done's sequence. The child holds no hold, its task is done at its merge, and the
+// set-back of the done is told on the root, whose architect wrote it.
 //
 // The fault it catches is a done set back over a child its merge moved nowhere, which leaves it
 // held, where nothing reads its checks (its control: architectsDoneSetBack without the move, under
@@ -84,7 +101,11 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifying(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
 	architectsDone(rig)
-	rig.enteredVerifying(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	want := []record.StatusWrite{record.OrdinaryStatusWrite("testing", "done", ""), record.ReassertStatusWrite("testing", "done", 2)}
+	if got := statusRows(rig, waitChild); !slices.Equal(got, want) {
+		t.Fatalf("%s's status rows = %+v, want %+v: the move's testing, then the testing re-asserted over the done", waitChild, got, want)
+	}
 	if hold := rig.issue(waitChild).Hold; hold != nil {
 		t.Fatalf("%s stands in verifying with the hold %+v, want none", waitChild, hold)
 	}
