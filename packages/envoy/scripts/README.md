@@ -855,12 +855,15 @@ fails at its own deadline, since the stop then waits for the parked goroutine. A
 that version reports is refused before anything is built, so a mistyped point cannot fail a test
 on a compile error. It fails, naming the package, when a package declares no `TestForcedOrder`
 test, or runs none because every one skipped. The script reads each package's verdict from its own
-events and replaces a skip-only package's `ok` with `FAIL`.
+events and replaces a skip-only package's `ok` with `FAIL`. With `-noskip` it also fails a package
+where any `TestForcedOrder` test or subtest skipped, and prints that package's `ok` as `FAIL`; only
+the writer hold's forced-order leg passes it, since other callers' tests skip by design where a
+nats-server version has no hook point they hold at.
 
 `-timeout <duration>` sets go test's timeout and takes precedence over `GO_TEST_TIMEOUT`.
 An empty flag value is refused.
 Without the flag, `GO_TEST_TIMEOUT` sets the timeout, defaulting to `10m` if unset or empty.
-`forced-order.test.sh` checks eleven cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, and a failing package whose `--- FAIL` event follows another package's output chunk with no newline.
+`forced-order.test.sh` checks twelve cases: seven refusals (a package whose tests all skip, an unknown `-drop` point, an empty `-server`, an empty `-timeout`, an empty `-C`, a module that replaces nats-server, and a workspace whose `go.work` replaces a module with a directory), verbose test output with no gotestsum summary, two passing packages with interleaved events, a skip-only package whose `ok` event follows another package's output chunk with no newline, a failing package whose `--- FAIL` event follows another package's output chunk with no newline, and one skipped test beside a passing one, which fails the run under `-noskip` and only under it.
 `ci.yaml`'s `envoy-go-race` job runs that test and three forced-order targets.
 The refusal harness, linked-server target and v2.15.3 target can run concurrently; the exclusive v2.10.29 target runs alone after them.
 The linked-server target names no `-server`, so it hooks the version the workspace links and runs `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/` and `./internal/dispatch/legion/`.

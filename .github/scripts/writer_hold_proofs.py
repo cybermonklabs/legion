@@ -7,6 +7,9 @@ forced-order Go event files to their commands, hashes and execution intervals.
 Retained metadata is run.json, jobs.json (the latest jobs API array) and
 artifacts.json. Each configured unit/leg binds to its own successful matrix job
 and attempt, artifact creation interval and native Bazel invocation interval.
+Every producer job of a proof, each Bazel leg and the forced-order leg, must
+belong to the run's current attempt. Only changes, whose configured plan a later
+attempt of the same run reuses, may belong to an earlier attempt.
 The configured-plan artifact belongs to changes; forced-order events belong only
 to the forced-order leg's check run.
 
@@ -77,8 +80,9 @@ FORCED_WRITER_TESTS = (
     "TestForcedOrderHoldBucketBarrierLeaderChange",
 )
 FORCED_STEP = "Forced-order tests of the writer hold on all hooked nats-server versions"
+# -noskip fails the run on any skipped forced-order test, so a green leg ran every one.
 FORCED_STEPS = {
-    profile: ["packages/envoy/scripts/forced-order.sh", "-C", "packages/envoy/infra"]
+    profile: ["packages/envoy/scripts/forced-order.sh", "-C", "packages/envoy/infra", "-noskip"]
     + ([] if profile == "linked" else ["-server", profile])
     + ["./writerhold/", "./streams/"]
     for profile in ("linked", "2.15.3", "2.10.29")
@@ -157,7 +161,8 @@ def unique_job(jobs, name):
 
 
 def validate_job(job, name, head, run_id, current_attempt):
-    """Check a job unique_job already selected by name and producer id."""
+    """Check a job unique_job already selected by name and producer id, at any attempt up to the
+    current one: the changes job's configured plan may come from an earlier attempt."""
     if job.get("head_sha") != head or positive_id(job.get("run_id")) != positive_id(run_id):
         raise ci.Refused(f"{name}: producer belongs to another head or run")
     attempt = positive_id(job["run_attempt"])
@@ -167,6 +172,17 @@ def validate_job(job, name, head, run_id, current_attempt):
         raise ci.Refused(f"{name}: expected completed/success, found "
                          f"{job.get('status')!r}/{job.get('conclusion')!r}")
     job_bounds(job)
+
+
+def validate_producer(job, name, head, run_id, current_attempt):
+    """validate_job for a proof's producer, which must belong to the run's current attempt.
+
+    A rerun of failed jobs leaves the jobs it did not rerun at their earlier attempt; this check
+    keeps one proof from joining the results of two attempts."""
+    validate_job(job, name, head, run_id, current_attempt)
+    attempt, current = positive_id(job["run_attempt"]), positive_id(current_attempt)
+    if attempt != current:
+        raise ci.Refused(f"{name}: producer attempt {attempt} is earlier than the current run attempt {current}")
 
 
 def planned_job_name(unit, leg, planned):
@@ -398,7 +414,7 @@ def judge_units(evidence, jobs, specification, plan_attempt_expected, report):
             def read_producer():
                 job_name = planned_job_name(unit, leg, planned)
                 job = unique_job(jobs, job_name)
-                validate_job(job, job_name, report["head"], report["run_id"], report["current_run_attempt"])
+                validate_producer(job, job_name, report["head"], report["run_id"], report["current_run_attempt"])
                 report["jobs"][job_name] = job
                 return job
             producer = guarded(report, f"{unit} leg {leg} producer", read_producer)
@@ -628,7 +644,7 @@ def judge(evidence, specification, report):
     if specification["forced"]:
         def forced():
             job = unique_job(jobs, FORCED_JOB)
-            validate_job(job, FORCED_JOB, report["head"], report["run_id"], report["current_run_attempt"])
+            validate_producer(job, FORCED_JOB, report["head"], report["run_id"], report["current_run_attempt"])
             report["jobs"][FORCED_JOB] = job
             artifact_binding(evidence, f"go-test-events-{check_run_id(job)}", job,
                              report["head"], report["run_id"], report)
@@ -673,13 +689,13 @@ def online(args, evidence, specification, report):
     artifacts = api_list(f"actions/runs/{run['id']}/artifacts?per_page=100", "artifacts")
     (evidence / "artifacts.json").write_text(json.dumps(artifacts) + "\n")
 
-    def download(name, job):
-        validate_job(job, job["name"], args.head, identifier, report["current_run_attempt"])
+    def download(name, job, validate=validate_producer):
+        validate(job, job["name"], args.head, identifier, report["current_run_attempt"])
         artifact_binding(evidence, name, job, args.head, identifier, report, False)
         gh("run", "download", identifier, "-R", REPOSITORY, "-n", name, "-D", str(evidence / name))
 
     changes = unique_job(jobs, "changes")
-    download("configured-plan", changes)
+    download("configured-plan", changes, validate_job)
     for unit in specification["units"]:
         selected = selected_plan(evidence, unit, report)
         if selected is not None:

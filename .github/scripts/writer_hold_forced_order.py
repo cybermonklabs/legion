@@ -32,7 +32,8 @@ def run_profile(profile, root, work, events):
     temporary = private / "work"
     temporary.mkdir()
     environment = dict(os.environ, RUNNER_TEMP=str(private), TMPDIR=str(temporary))
-    argv = ["packages/envoy/scripts/forced-order.sh", "-C", "packages/envoy/infra"]
+    # -noskip: a skipped forced-order test fails the leg, as a skipped test fails each Bazel leg.
+    argv = ["packages/envoy/scripts/forced-order.sh", "-C", "packages/envoy/infra", "-noskip"]
     if profile != "linked":
         argv.extend(("-server", profile))
     argv.extend(("./writerhold/", "./streams/"))

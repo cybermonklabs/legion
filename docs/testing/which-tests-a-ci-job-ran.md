@@ -31,7 +31,7 @@ Each matrix leg counts as a physical job; this route makes no claim about an agg
 `.github/scripts/writer_hold_proofs.py` reads `writer-hold`, `runtime-exclusion` or `streams-operator-made` with `--head <40hex>` and optional `--run <id>` and `--evidence <new-directory>`.
 Retained evidence contains `run.json`, the latest jobs API array in `jobs.json`, `artifacts.json`, `configured-plan/`, every selected unit-leg's `bazel-bep-envoy-infra-hold-<unit>-<leg>/` and the forced-order producer's `go-test-events-<check-run-id>/` where required.
 The reader resolves each selected entry's matrix coordinate to its own successful producer, requires the artifact creation and native Bazel execution inside that producer's interval and matches its invocation attempt exactly.
-An earlier successful leg can remain evidence after a failed-only rerun only when its own job, invocation and immutable plan bindings still match.
+Every producer job of a proof belongs to the run's current attempt; only `changes`, whose configured plan a later attempt of the same run reuses, may belong to an earlier one, so a rerun of failed jobs gives no proof while any producer of that proof stays at an earlier attempt.
 Every selected leg is evaluated; missing, repeated, skipped, cached or wrong-producer hold evidence refuses the proof.
 `--offline <retained-directory>` runs only the parser and never establishes live CI proof.
 
