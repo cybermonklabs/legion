@@ -127,6 +127,11 @@ func (e *Engine) askMergeStateOfMove(ctx context.Context, tx pgx.Tx, recorded *r
 	if recorded == nil || e.cfg.ReadMergeState == nil {
 		return nil
 	}
+	if answered, _ := ctx.Value(mergeStateAnswerKey{}).(bool); answered {
+		// The write is a merge-state answer's (mergeability): a read on the base it records, which
+		// the daemon's batch of that base follows until GitHub answers a state.
+		return nil
+	}
 	moved := recorded.Base != "" && pr.Base != "" && recorded.Base != pr.Base
 	reopened := recorded.State == record.PullRequestClosed && pr.State == record.PullRequestOpen
 	if !moved && !reopened {
@@ -139,6 +144,10 @@ func (e *Engine) askMergeStateOfMove(ctx context.Context, tx pgx.Tx, recorded *r
 	e.askMergeStateRead(ctx, keyOf(pr))
 	return nil
 }
+
+// mergeStateAnswerKey marks the context of a merge-state answer's write of its pull request
+// (mergeability), which owes no read of the base it records (askMergeStateOfMove).
+type mergeStateAnswerKey struct{}
 
 // mergeStateReadAsked is the commit hook key of a merge-state read of one pull request
 // (askMergeStateRead).
