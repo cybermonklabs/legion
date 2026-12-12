@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -94,7 +95,7 @@ func TestAPullRequestWriteThatMovesItsBaseOrReopensItQueuesAMergeStateRead(t *te
 			engine := mergingEngineAt(firstConflictRead)
 			engine.cfg.ReadMergeState = func(pr PullRequestKey) { asked = append(asked, pr) }
 			kinds := heldScopes(t)
-			if _, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", "planted-"+t.Name(),
+			if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "api", "planted-"+t.Name(),
 				intake.PullRequestReviewRequests{Repo: "sjawhar/legion", Number: 42},
 				plantedPullRequestWrite{engine: engine, change: tc.change, handlerAsks: tc.handlerAsks}); err != nil {
 				t.Fatalf("apply the planted write: %v", err)
