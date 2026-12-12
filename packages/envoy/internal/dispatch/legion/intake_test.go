@@ -778,10 +778,10 @@ func (r *intakeRig) holdRunner(key string) (release func()) {
 // acknowledgement moves, and the stream sequences of the newest message it delivered
 // (deliveredStream) and of its ack floor (acknowledgedStream); the highest stream sequence the
 // stream acknowledged a message of the rig's at (stored, publishEnvelope); whether the running
-// intake has a message waiting on a runner, a call queued for an owed read or a whole read in
-// flight (busy); the hand-backs the rig holds parked and how many it has parked; the deadlines
-// armed on the rig's clock; the calls deferred and made; the wakes sent, handled and waiting to
-// be heard; and the log's length.
+// intake has a message waiting on a runner, a call queued for an owed read, a fill of a cursor
+// queued and not started, or a whole read in flight (busy); the hand-backs the rig holds parked
+// and how many it has parked; the deadlines armed on the rig's clock; the calls deferred and made;
+// the wakes sent, handled and waiting to be heard; and the log's length.
 type rigState struct {
 	pending                               uint64
 	ackPending                            int
@@ -830,7 +830,7 @@ func (r *intakeRig) state() rigState {
 	s.deferred, s.made = r.clock.deferrals()
 	in := r.intake
 	in.mu.Lock()
-	s.busy = len(in.waiting.calling) > 0 || len(in.reading) > 0
+	s.busy = len(in.waiting.calling) > 0 || len(in.waiting.filling) > 0 || len(in.reading) > 0
 	for _, waiting := range in.waiting.projects {
 		s.busy = s.busy || waiting > 0
 	}
@@ -1008,6 +1008,16 @@ func (r *intakeRig) settled() {
 	}, func() string {
 		return fmt.Sprintf("the intake has not acknowledged through stream sequence %d: %+v, %v", last, info, err)
 	})
+}
+
+// acknowledgedAll reports whether the intake has acknowledged every message of the rig's the
+// stream holds (lastStreamSeq), settled's condition, for a wait that moves the rig's clock to bring
+// back a message handed back with a delay (runUntil).
+func (r *intakeRig) acknowledgedAll() bool {
+	r.t.Helper()
+	last := r.lastStreamSeq()
+	info := r.consumerInfo()
+	return info.AckFloor.Stream >= last && info.NumAckPending == 0 && info.NumPending == 0
 }
 
 // settledHolding waits for the intake to have answered every message of the rig's the stream holds
@@ -3412,9 +3422,13 @@ func TestAFailedReadKeepsTheHeldPartsAndTheirTransactionIsAppliedWhole(t *testin
 // 8.1): it goes back to the stream until the read is due, the one message of the durable's window
 // INFRA holds. Each later message of the burst is finished as soon as the cursor records its
 // reason, so none waits on more than that one read and none is applied: 300 reads at the daemon's
-// 200 ms would take a minute, past what rig.settledHolding waits. LINUX's message behind the burst
-// is applied too. A minute on, INFRA's daemon's own next event makes the owed read, logged with
-// both reasons and the first as its reason, and is applied after it: one read more.
+// 200 ms would take a minute, past what rig.settledHolding waits. The fills those messages queue,
+// and the fill each message on the runner makes, find the gap at 11 the stream does not hold, the
+// first by reading the stream and every later one with no read of it while the cursor stands there
+// (Intake.gapAt). The boot past the cap owes the gap read too, not a boot read: the stream would
+// hold what lies before it, were it published. LINUX's message behind the burst is applied too. A
+// minute on, INFRA's daemon's own next event makes the owed read, logged with the gap as its one
+// reason, and is applied after it: one read more.
 func TestABurstOfMessagesThatCallForReadsMakesOneReadAMinute(t *testing.T) {
 	t.Parallel()
 	const burst = 300
@@ -3483,9 +3497,9 @@ func TestABurstOfMessagesThatCallForReadsMakesOneReadAMinute(t *testing.T) {
 	if reasons := rig.wholeReadReasons("INFRA"); !slices.Equal(reasons, []string{ReadReasonStart, ReadReasonGap}) {
 		t.Errorf("INFRA's whole reads %v, want the starting read and the burst's one", reasons)
 	}
-	if c := cursorOf(t, rig.database, "INFRA"); !c.readOwed || !slices.Equal(c.readReasons, []string{ReadReasonGap, ReadReasonBoot}) ||
+	if c := cursorOf(t, rig.database, "INFRA"); !c.readOwed || !slices.Equal(c.readReasons, []string{ReadReasonGap}) ||
 		c.lastSeq == nil || *c.lastSeq != 10 {
-		t.Errorf("INFRA's cursor is %+v, want it at 10 with a read owed for the gaps and then the boot", c)
+		t.Errorf("INFRA's cursor is %+v, want it at 10 with a read owed for the gaps, the boot past the cap's among them", c)
 	}
 	if got := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase); !slices.Equal(got, []string{`"planning"`}) {
 		t.Errorf("INFRA-1's phase history is %v, want the read's planning alone: no message of the burst follows the cursor", got)
@@ -3514,8 +3528,8 @@ func TestABurstOfMessagesThatCallForReadsMakesOneReadAMinute(t *testing.T) {
 			last = line
 		}
 	}
-	if last["reason"] != ReadReasonGap || last["reasons"] != ReadReasonGap+","+ReadReasonBoot || last["ok"] != true {
-		t.Errorf("the owed read's line = %v, want reason gap and reasons gap,boot", last)
+	if last["reason"] != ReadReasonGap || last["reasons"] != ReadReasonGap || last["ok"] != true {
+		t.Errorf("the owed read's line = %v, want reason gap and reasons gap", last)
 	}
 	if c := cursorOf(t, rig.database, "INFRA"); c.readOwed || len(c.readReasons) != 0 || c.lastSeq == nil || *c.lastSeq != 11 {
 		t.Errorf("INFRA's cursor is %+v, want it at 11 with nothing owed", c)
