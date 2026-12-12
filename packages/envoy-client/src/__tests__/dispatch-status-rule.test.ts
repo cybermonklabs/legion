@@ -377,7 +377,8 @@ describe("dispatch issue-update with an option of the status change", () => {
   // A close with include_children closes the open issues under the issue together with it, and
   // Dispatch takes it from every credential that may write the project. The reason is posted
   // first, as for every close, and the status change carries the option. The dry run's record of
-  // that close, written, is the answer here.
+  // that close, written, is the answer here. The stand-in's answer to the posted reason names no
+  // write_recipients, so the result says its recipients are unknown.
   test("--include-children with --status done posts the reason, then closes the issue with the issues under it", async () => {
     statusChange = movedTo(dryRun, "done");
     const { code, stdout } = await run([
@@ -409,6 +410,7 @@ describe("dispatch issue-update with an option of the status change", () => {
         "ACME-6: status in_progress -> done",
         "ACME-5: status todo -> done",
         `ACME-4: reason posted as message ${MESSAGE_ID} (dispatch://ACME-4/message/${MESSAGE_ID}); status in_progress -> done`,
+        "Recipients: unknown.",
         "",
       ].join("\n")
     );
