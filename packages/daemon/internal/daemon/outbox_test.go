@@ -4017,7 +4017,7 @@ func holdSlot(t *testing.T, pool *store.Pool, issues ...string) {
 func openTree(t *testing.T, pool *store.Pool, project, tree string) {
 	t.Helper()
 	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return openTreeTx(context.Background(), tx, project, tree)
+		return openTreeTx(ctx, tx, project, tree)
 	}); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", tree, err)
 	}
