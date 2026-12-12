@@ -278,6 +278,11 @@ jobs:
           .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
       - name: Test the shared workflow expression and matrix reader
         run: .github/scripts/harness-pool.sh start .github/scripts/workflow-expressions.test.sh bash .github/scripts/workflow-expressions.test.sh
+      - name: Test the memory-guard stable proof declaration
+        run: ./harness-pool.sh start .github/scripts/memory_guard_proof_test.py python3 -m unittest -v memory_guard_proof_test
+        env:
+          PYTHONDONTWRITEBYTECODE: '1'
+        working-directory: .github/scripts
       - name: Check that every checksum a download in the root or the envoy workspace needs is committed
         run: .github/scripts/check-go-work-sum.sh
 

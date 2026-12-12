@@ -87,6 +87,34 @@
           "TestSchemaServesTheDispatchComponentWithItsSecrets"
         ]
       }
+    },
+    "memory-guard-kill-retry": {
+      "name": "daemon-go / unit daemon-go/memory-guard-kill-retry",
+      "unit": "daemon-go/legs",
+      "refuse_name_filters": true,
+      "targets": {
+        "//packages/daemon/internal/runtime/sandbox:sandbox_test": [
+          "TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt",
+          "TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt/issue_pod",
+          "TestMemoryGuardAKillTheReceiverRefusesTwiceAppliesOnTheThirdAttempt/controller_pod",
+          "TestMemoryGuardAReportSentWhileTheOneBeforeItWaitsAppliesAfterIt",
+          "TestMemoryGuardAReportSentWhileTheOneBeforeItWaitsAppliesAfterIt/issue_pod",
+          "TestMemoryGuardAReportSentWhileTheOneBeforeItWaitsAppliesAfterIt/controller_pod",
+          "TestMemoryGuardTheLaunchersOtherFramesAreServedWhileAReportWaits",
+          "TestMemoryGuardTheLaunchersOtherFramesAreServedWhileAReportWaits/issue_pod",
+          "TestMemoryGuardTheLaunchersOtherFramesAreServedWhileAReportWaits/controller_pod",
+          "TestMemoryGuardAReportThatWaitsWhenItsConnectionClosesAppliesBeforeTheNextConnectionsReport",
+          "TestMemoryGuardAReportThatWaitsWhenItsConnectionClosesAppliesBeforeTheNextConnectionsReport/issue_pod",
+          "TestMemoryGuardAReportThatWaitsWhenItsConnectionClosesAppliesBeforeTheNextConnectionsReport/controller_pod",
+          "TestMemoryGuardAReportTheFrameRuleRefusesIsDroppedAndNeverRetried",
+          "TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake",
+          "TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake/an_issue_pod's_launcher",
+          "TestMemoryGuardServeLauncherDropsAKillNoReceiverCanTake/the_controller's_launcher",
+          "TestMemoryGuardEachFailedAttemptLogsOneLineNamingTheReportAndTheAttempt",
+          "TestMemoryGuardAReportNotAppliedIn24HoursIsLoggedLostOnceAndTriedNoMore",
+          "TestMemoryGuardADaemonStopWhileAReportWaitsLogsItLostOnceAndTriesNoMore"
+        ]
+      }
     }
   }
 }
