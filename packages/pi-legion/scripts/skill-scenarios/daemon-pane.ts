@@ -4,15 +4,18 @@
  * rig asks it rather than restating the daemon: a change to the daemon reaches the rig by
  * construction. The exceptions are `daemon-pane.go`'s own copies of the daemon's table of the
  * handoff words, its resolution of the real gh, its write of the claim's gh bundle, its rule that
- * the launcher directory leads a pane's PATH, its join and write of a system prompt, and its rule
- * of an owner's launch and its read and copy of a plan guidance, which the program carries
- * because one program runs against each label's checkout of the daemon module, and an older one
- * names them otherwise or lacks them; each one's comment says so. `daemon-pane_test.go` holds
- * four of them to the daemon's at this checkout, the owner rule, the read, the copy and the join
- * of a prompt
+ * the launcher directory leads a pane's PATH, its join and write of a system prompt, the parts of
+ * a step of a role of the deployment (`stepPromptPaths`), the sentence that tells an architect
+ * the roles of its deployment (`deploymentRolesLine`), the sentence of its production check
+ * (`productionCheckLine`), and its rule of an owner's launch and its read and copy of a plan
+ * guidance. The program carries these because one program runs against each label's checkout of
+ * the daemon module, and an older one names them otherwise or lacks them; each one's comment says
+ * so. `daemon-pane_test.go` holds the step parts, the role and production check sentences, the
+ * owner rule, the read, the copy and the join to the daemon's at this checkout
  * (`goInDaemonModule` compiles it with the program under `go test -c`).
- * `workerPane` builds a phase worker's whole pane environment over it, and `composeRolePrompt` the
- * prompt a launch of any role starts with.
+ * `workerPane` builds a phase worker's whole pane environment over it, `composeRolePrompt` the
+ * prompt a launch of any role starts with, and `composeStepPrompt` the prompt a launch of a step
+ * of a role of the rig's deployment starts with.
  */
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
@@ -79,7 +82,7 @@ export function goInDaemonModule(
   }
 }
 
-/** Runs `argv` in `cwd`, `input` on its stdin (the caller's own stdin when there is none), and
+/** Runs `argv` in `cwd`, `input` on its stdin (the caller's own when there is none), and
  * returns its stdout, or throws with its stderr and its stdout, where a test binary reports a
  * failed test, when it exits other than 0. */
 function spawnOrThrow(argv: readonly string[], cwd: string, input?: string): string {
@@ -105,13 +108,15 @@ export function runDaemonPane(module: string, args: readonly string[], input?: s
 }
 
 /** The prompt a launch of `role` starts with, as the daemon in `module` composes it (daemon-pane.go
- * `prompt`): the role's parts, a blank line, then its addressing, and for the architect of a tree's
- * root (`root`) the design gate steps after that, byte for byte as the daemon writes the prompt
- * file. The claim is the rig's: its issue is the root of its tree, or a child under that root, in
- * the world's repository (`RIG_WORLD`). `planGuidance` is the path of a deployment's plan
- * guidance file: an owner's prompt then ends with a blank line and the daemon's copy of that file,
- * and any other role's is unchanged; a checkout whose daemon has no key `plan_guidance` refuses
- * it. */
+ * `prompt`): the role's parts, a blank line, then its addressing, which for an architect goes on
+ * with the roles of the rig's deployment where the module's daemon has the key `roles`, for the
+ * architect of a tree's root (`root`) then with the design gate steps, and for every architect ends
+ * with the production check where the module's daemon has the key `production_check`, byte for
+ * byte as the daemon writes the prompt file. The claim is the rig's: its issue is the root of its
+ * tree, or a child under that root, in the world's repository (`RIG_WORLD`). `planGuidance` is the
+ * path of a deployment's plan guidance file: an owner's prompt then ends with a blank line and
+ * the daemon's copy of that file, and any other role's is unchanged; a checkout whose daemon has
+ * no key `plan_guidance` refuses it. */
 export function composeRolePrompt(
   module: string,
   role: LegionRole,
@@ -127,6 +132,31 @@ export function composeRolePrompt(
     RIG_WORLD.repository,
     RIG_WORLD.defaultBranch,
     ...guidance,
+  ]);
+}
+
+/** The two roles of the rig's deployment (daemon-pane.go's `rigRoles`): the checker, whose steps
+ * are of the type testing, and the critic, of the type review. */
+export type RigRole = "checker" | "critic";
+
+/** The prompt a launch of a step of `role` starts with, as the daemon in `module` composes it
+ * (daemon-pane.go `prompt step`): the headless part every phase worker is told, the role's own
+ * prompt file, `promptFile`, then the daemon's part every phase worker ends with, a blank line, then
+ * the addressing of the rig's claim of that role on a child issue in the world's repository
+ * (`RIG_WORLD`), byte for byte as the daemon writes the prompt file. It throws where the module's
+ * daemon has no key `roles`, since no launch of that daemon starts a role of a deployment. */
+export function composeStepPrompt(
+  module: string,
+  promptFile: string,
+  role: RigRole = "checker"
+): string {
+  return runDaemonPane(module, [
+    "prompt",
+    "step",
+    path.resolve(promptFile),
+    RIG_WORLD.repository,
+    RIG_WORLD.defaultBranch,
+    role,
   ]);
 }
 
@@ -171,10 +201,12 @@ export interface DaemonPane {
  * (`@legion/contracts/held-secrets`). */
 export const RIG_GH_TOKEN = fixtureSecret("gh");
 
-/** Where a worker pane runs: the run directory that stands for the daemon's state directory and
- * the issue's workspace, the stand-in daemon's port, and the Oh My Pi profile. */
+/** Where a worker pane runs: the stand-in daemon's port and the Oh My Pi profile, with state
+ * and workspace paths that default to `state` and `ws` under the run directory (`rig`). */
 export interface WorkerLaunch {
   readonly rig: string;
+  readonly stateDir?: string;
+  readonly workspace?: string;
   readonly port: number;
   readonly profile: string;
 }
@@ -231,8 +263,8 @@ export async function workerPane(
     if (value !== undefined) daemonEnv[key] = value;
   }
   const home = daemonEnv.HOME ?? os.homedir();
-  const stateDir = path.join(launch.rig, "state");
-  const workspace = path.join(launch.rig, "ws");
+  const stateDir = launch.stateDir ?? path.join(launch.rig, "state");
+  const workspace = launch.workspace ?? path.join(launch.rig, "ws");
   const profileEnv = {
     ...daemonEnv,
     OMP_PROFILE: launch.profile,

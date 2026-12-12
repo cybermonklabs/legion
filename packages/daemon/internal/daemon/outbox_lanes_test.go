@@ -184,7 +184,7 @@ func (d *postingDispatch) HandOver(context.Context, dispatch.Issue, string) erro
 func (d *postingDispatch) ReleaseClaim(context.Context, string) error {
 	return errors.New("postingDispatch releases no claim")
 }
-func (d *postingDispatch) PostMessage(_ context.Context, key, body string) error {
+func (d *postingDispatch) PostMessage(_ context.Context, key, body, _ string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.posted == nil {
@@ -294,7 +294,7 @@ func (d *laneBoard) HandOver(context.Context, dispatch.Issue, string) error {
 func (d *laneBoard) ReleaseClaim(context.Context, string) error {
 	return errors.New("laneBoard releases no claim")
 }
-func (d *laneBoard) PostMessage(context.Context, string, string) error { return nil }
+func (d *laneBoard) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *laneBoard) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }

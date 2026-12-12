@@ -57,10 +57,11 @@ export interface AuthenticatedUser {
  *  call and whether it may make work P0 or create an issue, as `DISPATCH_SCOPES` says. All of them
  *  for a person at a browser, the set its row names for a personal token, `["person"]` for a
  *  broker-issued token acting for its person, and the approved set, sorted, for a Dispatch
- *  sign-in's token. Readers retain `issue-create` before sign-in and token APIs can grant it.
+ *  sign-in's token. Sign-ins and personal tokens may hold `issue-create` alone or beside `person`;
+ *  default personal-token mints omit both `p0` and `issue-create`.
  *  The shared token, a verified service token and every other broker-issued token hold `[]`.
  *  A read-only credential, a broker's or a person's, is answered
- *  `read` after the scopes it holds
+ *  `read` after the scopes it holds, never beside `approve`, `p0` or `issue-create`
  *  (`DISPATCH_TOKEN_SCOPES`), and `cut` names the past time it reads at, null for none and for
  *  every credential that writes. A Dispatch older than read-only tokens names neither. A Legion
  *  daemon's own broker token answers `["legion-status"]`: where Dispatch runs with
