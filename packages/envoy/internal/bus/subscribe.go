@@ -48,8 +48,9 @@ func (c *Client) SubscribeCore(subject string, handler nats.MsgHandler, queues .
 
 // TailEnvelopes hands each core message on subject to each, with its subject, header and data,
 // from the moment it returns until ctx ends: it subscribes as SubscribeCore does, waits for the
-// server to confirm the subscription (Flush), and unsubscribes once ctx is done. each runs on the
-// subscription's delivery goroutine, one message at a time.
+// server to confirm the subscription (Flush), and once ctx is done gives the registration up
+// (releaseCore), so no recovery binds it again and the client's core subscription is free for its
+// next caller. each runs on the subscription's delivery goroutine, one message at a time.
 func (c *Client) TailEnvelopes(ctx context.Context, subject string, each func(subject string, header map[string][]string, data []byte)) error {
 	subscription, err := c.SubscribeCore(subject, func(message *nats.Msg) {
 		each(message.Subject, message.Header, message.Data)
@@ -58,11 +59,34 @@ func (c *Client) TailEnvelopes(ctx context.Context, subject string, each func(su
 		return err
 	}
 	if err := c.Flush(ctx); err != nil {
-		_ = subscription.Unsubscribe()
+		c.releaseCore(subscription)
 		return err
 	}
-	context.AfterFunc(ctx, func() { _ = subscription.Unsubscribe() })
+	context.AfterFunc(ctx, func() { c.releaseCore(subscription) })
 	return nil
+}
+
+// releaseCore gives up the core registration whose SubscribeCore returned sub, and unsubscribes
+// sub and the handle a recovery bound for it since: unsubscribing sub alone would leave the
+// registration held, so a recovery would bind it again and a SubscribeCore on another subject
+// would be refused (ErrSubscriptionHeld). A registration a later SubscribeCore replaced is not
+// sub's, and is left as it is.
+func (c *Client) releaseCore(sub *nats.Subscription) {
+	c.subscriptionsMu.Lock()
+	subscription := &c.subscriptions[coreSubscription]
+	c.awaitBindLocked(subscription)
+	if subscription.subscribed != sub {
+		c.subscriptionsMu.Unlock()
+		_ = sub.Unsubscribe()
+		return
+	}
+	active := subscription.active
+	*subscription = recoverableSubscription{transport: coreSubscription}
+	c.subscriptionsMu.Unlock()
+	_ = sub.Unsubscribe()
+	if active != nil && active != sub {
+		_ = active.Unsubscribe()
+	}
 }
 
 // subscribeCore registers next as the client's core subscription (SubscribeCore). A client that
