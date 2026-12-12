@@ -55,7 +55,6 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
   try {
     if (action === "list") {
       const entries = Object.entries(DISPATCH_SETTINGS);
-      const rows: SettingListRow[] = new Array(entries.length);
       const reads = new Map<string, Promise<RouteAnswer>>();
       const readRoute = (path: string): Promise<RouteAnswer> => {
         let answer = reads.get(path);
@@ -65,32 +64,26 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
         }
         return answer;
       };
-      let next = 0;
-      let read = 0;
-      const worker = async (): Promise<void> => {
-        while (next < entries.length) {
-          const index = next++;
-          const [key, setting] = entries[index] as (typeof entries)[number];
+      const rows = await Promise.all(
+        entries.map(async ([key, setting]): Promise<SettingListRow> => {
           const row: SettingListRow = { setting: key, scope: setting.scope };
-          rows[index] = row;
-          if (setting.scope === "project" && project === undefined) continue;
+          if (setting.scope === "project" && project === undefined) return row;
           try {
             row.value = await readSetting(context, setting, project, readRoute);
-            read++;
           } catch (error) {
             const refusal = refusalWithCode(error);
             row.error = refusal instanceof Error ? refusal.message : String(refusal);
           }
-        }
-      };
-      await Promise.all(Array.from({ length: Math.min(8, entries.length) }, () => worker()));
+          return row;
+        })
+      );
       return {
         text: JSON.stringify(rows, null, 2),
         details: { settings: rows },
         ...(project === undefined
           ? { warnings: ["Use --project KEY to read project settings."] }
           : {}),
-        refused: read === 0,
+        refused: !rows.some((row) => "value" in row),
       };
     }
     const name = stringArg(context.args, "setting");

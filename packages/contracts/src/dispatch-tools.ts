@@ -1386,6 +1386,7 @@ function configProblem(value: unknown): string | undefined {
     project?: unknown;
   };
   const { action, setting, project } = input;
+  if (!projectKeyValidation.check(value)) return projectKeyValidation.message;
   if (action === "list")
     return setting === undefined && input.value === undefined
       ? undefined
@@ -1394,6 +1395,8 @@ function configProblem(value: unknown): string | undefined {
   const [name, ...source] = setting.split("/");
   if (!name || !Object.hasOwn(DISPATCH_SETTINGS, name)) return `Unknown setting ${setting}.`;
   const entry = DISPATCH_SETTINGS[name as keyof typeof DISPATCH_SETTINGS];
+  if (entry.scope === "project" && project === undefined)
+    return "A project setting requires --project.";
   if (entry.scope === "deployment" && project !== undefined)
     return `${name} is a deployment setting and takes no project.`;
   if (action === "get")

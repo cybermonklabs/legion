@@ -386,6 +386,21 @@ describe("dispatchToolSpecs", () => {
     expect(schema.safeParse({ action: "unset", setting: "new-issue" }).success).toBe(true);
   });
 
+  test("config validates project scope at the command boundary", () => {
+    const schema = schemaFor("dispatch_config");
+    expect(schema.safeParse({ action: "get", setting: "legion-daemon" }).success).toBe(false);
+    expect(
+      schema.safeParse({ action: "get", setting: "legion-daemon", project: "bad" }).success
+    ).toBe(false);
+    expect(schema.safeParse({ action: "get", setting: "new-issue", project: "CORE" }).success).toBe(
+      false
+    );
+    expect(
+      schema.safeParse({ action: "get", setting: "legion-daemon", project: "CORE" }).success
+    ).toBe(true);
+    expect(schema.safeParse({ action: "list", project: "bad" }).success).toBe(false);
+  });
+
   // An empty key is the value where this rule and `dispatch_search`'s differ: a search takes `""`
   // as no project, and a key in the request path cannot be empty.
   test("dispatch_related takes a project key and refuses anything else by name", () => {
