@@ -88,14 +88,11 @@ jobs:
     permissions: &image-build
       contents: read
       packages: write
-      actions: read
-      checks: write
       id-token: write
       attestations: write
     with:
       dockerfile: .github/docker/browser.Dockerfile
       context: .github/docker
-      job: browser-image
 
   pgvector-textsearch-image:
     uses: ./.github/workflows/ci-image-build.yaml
@@ -103,4 +100,3 @@ jobs:
     with:
       dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
       context: .github/pgvector-textsearch
-      job: pgvector-textsearch-image

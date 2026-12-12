@@ -7,7 +7,6 @@
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -17,7 +16,7 @@ import unittest
 import yaml
 
 sys.path.insert(0, sys.argv[1])
-from workflow_expressions import (Evaluator, Refused, Skipped, Succeeded, Unknown, evaluated_env, input_enabled,
+from workflow_expressions import (Evaluator, Refused, Skipped, Unknown, evaluated_env, input_enabled,
                                   interpolate, matrix_rows, resolved_matrix, runs, truthy)
 
 SCRIPTS = Path(sys.argv[1])
@@ -118,15 +117,6 @@ def clean_git_env(home_dir):
 
 
 class Expressions(unittest.TestCase):
-    def test_real_go_event_environment(self):
-        action = yaml.safe_load((REPO / ".github/actions/bazel-test/action.yml").read_text())
-        step = next(step for step in action["runs"]["steps"]
-                    if step.get("name") == "Keep each Go test target's test2json events")
-        evaluator = Evaluator({"runner": {"temp": "/runner/temp"},
-                               "inputs": {"job": "daemon-go", "unit": "legs", "leg": "2"}})
-        self.assertEqual(evaluated_env(step, evaluator),
-                         {"LEG": "2", "OUT": "/runner/temp/bazel-test/daemon-go-legs-2", "UNIT": "legs"})
-
     def test_interpolation_preserves_native_types(self):
         evaluator = Evaluator({})
         for expression, expected in [("${{ false }}", False), ("${{ 2.5 }}", 2.5),
@@ -382,225 +372,6 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
 
             mg = run_base_script(CI_DOC, "mg", "merge_group", "refs/heads/gh-readonly-queue/main/pr-1", mg_head)
             self.assertEqual((mg.returncode, mg.stdout.strip()), (0, c3), mg.stderr)
-
-
-FAIL_OPEN = "fromJSON(inputs.ci-ok-changes || '{}').result != 'success'"
-
-
-def workflow_text(name):
-    return (REPO / ".github/workflows" / name).read_text()
-
-
-def broken_workflow(name, old, new):
-    text = workflow_text(name)
-    if text.count(old) != 1:
-        raise AssertionError(f"expected one match for {old!r} in {name}, found {text.count(old)}")
-    return yaml.safe_load(text.replace(old, new, 1))
-
-
-def called_context(event, inputs):
-    return {"github": {"event_name": event, "run_attempt": "1"}, "inputs": inputs}
-
-
-def changes_input(result, units=None):
-    outputs = {} if units is None else {"bazel_units": json.dumps(units)}
-    return json.dumps({"result": result, "outputs": outputs})
-
-
-class RetainedStepGates(unittest.TestCase):
-    """The step gates and fail-open sub-jobs of the called workflows, read through the same
-    reader as the changes job: each runs on the answer it reads, and on a failed `changes`."""
-
-    def gated_steps(self, document, job, condition):
-        steps = [step for step in document["jobs"][job]["steps"] if step.get("if") == condition]
-        return steps
-
-    NOTICES = "inputs.changes-result != 'success' || inputs.go_notices == 'true'"
-
-    def lint_notices(self, document, positions):
-        steps = document["jobs"]["lint"]["steps"]
-        verdicts = {}
-        for result, answer in (("success", "true"), ("success", "false"), ("failure", "false"), ("cancelled", "false")):
-            ctx = called_context("merge_group", {"changes-result": result, "go_notices": answer})
-            verdicts[(result, answer)] = tuple(runs(steps[i], Evaluator(ctx), steps[i].get("name", "go_notices step"))
-                                               for i in positions)
-        return verdicts
-
-    def test_go_notices_steps_run_on_the_answer_and_on_a_failed_changes(self):
-        document = yaml.safe_load(workflow_text("ci-job-lint.yaml"))
-        positions = [i for i, step in enumerate(document["jobs"]["lint"]["steps"]) if step.get("if") == self.NOTICES]
-        self.assertEqual(len(positions), 4)
-        expected = {("success", "true"): (True,) * 4, ("success", "false"): (False,) * 4,
-                    ("failure", "false"): (True,) * 4, ("cancelled", "false"): (True,) * 4}
-        self.assertEqual(self.lint_notices(document, positions), expected)
-        # Broken copy: the notices step that dropped the fail-open term skips when changes failed.
-        broken = broken_workflow("ci-job-lint.yaml",
-                                 f"        if: {self.NOTICES}\n        run: .github/scripts/harness-pool.sh start go-release-notices",
-                                 "        if: inputs.go_notices == 'true'\n        run: .github/scripts/harness-pool.sh start go-release-notices")
-        self.assertNotEqual(self.lint_notices(broken, positions), expected)
-        self.assertEqual(self.lint_notices(broken, positions)[("failure", "false")], (True, False, True, True))
-
-    def test_two_build_go_step_runs_on_its_answer(self):
-        document = yaml.safe_load(workflow_text("ci-job-dispatch-two-builds.yaml"))
-        condition = "inputs.dispatch_two_builds_go == 'true'"
-        jobs = [job for job, body in document["jobs"].items()
-                if any(step.get("if") == condition for step in body.get("steps") or [])]
-        self.assertEqual(len(jobs), 1)
-        steps = self.gated_steps(document, jobs[0], condition)
-        self.assertEqual(len(steps), 1)
-        for answer, expected in (("true", True), ("false", False), ("", False)):
-            ctx = called_context("merge_group", {"dispatch_two_builds_go": answer})
-            self.assertEqual(runs(steps[0], Evaluator(ctx), "two-build Go step"), expected, answer)
-        # Broken copy: a gate that reads any non-empty answer runs the step on 'false'.
-        broken = broken_workflow("ci-job-dispatch-two-builds.yaml", f"        if: {condition}\n        env:",
-                                 "        if: inputs.dispatch_two_builds_go != ''\n        env:")
-        step = [s for s in broken["jobs"][jobs[0]]["steps"] if s.get("name") == steps[0].get("name")][0]
-        self.assertTrue(runs(step, Evaluator(called_context("merge_group", {"dispatch_two_builds_go": "false"})),
-                             "broken two-build Go step"))
-
-    def daemon_go(self, document, event, changes):
-        ctx = called_context(event, {"ci-ok-changes": changes})
-        seen = {}
-        for job in ("daemon-go-legs", "daemon-go-race-legs", "daemon-go-race-rest"):
-            body = document["jobs"][job]
-            if not runs(body, Evaluator(ctx), job):
-                seen[job] = None
-                continue
-            matrix = (body.get("strategy") or {}).get("matrix")
-            if matrix is None:
-                fail_open = [step for step in body["steps"] if FAIL_OPEN in str(step.get("if", ""))]
-                seen[job] = tuple(runs(step, Evaluator(ctx), step.get("name", job)) for step in fail_open)
-            else:
-                try:
-                    rows, unresolved = resolved_matrix(matrix, Evaluator(ctx))
-                except Refused as error:
-                    seen[job] = ("refused", str(error))
-                    continue
-                seen[job] = ("unresolved",) if unresolved else tuple(row["leg"] for row in rows)
-        return seen
-
-    def test_fail_open_daemon_go_sub_jobs_and_legs(self):
-        document = yaml.safe_load(workflow_text("ci-job-daemon-go.yaml"))
-        rest_steps = [step for step in document["jobs"]["daemon-go-race-rest"]["steps"] if FAIL_OPEN in str(step.get("if", ""))]
-        self.assertGreaterEqual(len(rest_steps), 5)
-        failed = self.daemon_go(document, "merge_group", changes_input("failure"))
-        self.assertEqual(failed, {"daemon-go-legs": (1, 2, 3), "daemon-go-race-legs": (1, 2, 3),
-                                  "daemon-go-race-rest": (True,) * len(rest_steps)})
-        no_units = self.daemon_go(document, "merge_group", changes_input("success", {}))
-        self.assertEqual(no_units, {"daemon-go-legs": None, "daemon-go-race-legs": None, "daemon-go-race-rest": None})
-        reached = self.daemon_go(document, "merge_group", changes_input("success", {"daemon-go": {"legs": [2], "race-daemon": [3], "race": [1]}}))
-        self.assertEqual(reached["daemon-go-legs"], (2,))
-        self.assertEqual(reached["daemon-go-race-legs"], (3,))
-        self.assertIsNotNone(reached["daemon-go-race-rest"])
-        # A pull request whose changes failed runs the fast second leg alone; the race jobs skip.
-        pr_failed = self.daemon_go(document, "pull_request", changes_input("failure"))
-        self.assertEqual(pr_failed, {"daemon-go-legs": (2,), "daemon-go-race-legs": None, "daemon-go-race-rest": None})
-        # Broken copies: the legs fallback and the job's fail-open term.
-        no_legs = broken_workflow("ci-job-daemon-go.yaml",
-                                  "|| (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' && fromJSON('[1, 2, 3]') || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs']) }}",
-                                  "|| fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['legs'] }}")
-        self.assertNotEqual(self.daemon_go(no_legs, "merge_group", changes_input("failure"))["daemon-go-legs"], (1, 2, 3))
-        no_race_term = broken_workflow("ci-job-daemon-go.yaml",
-                                       "    if: github.event_name != 'pull_request' && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null)",
-                                       "    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['race-daemon'] != null")
-        self.assertIsNone(self.daemon_go(no_race_term, "merge_group", changes_input("failure"))["daemon-go-race-legs"])
-
-    def test_fail_open_text_checks_sub_job(self):
-        document = yaml.safe_load(workflow_text("ci-job-text-checks.yaml"))
-        job = document["jobs"]["text-checks"]
-        for changes, expected in ((changes_input("failure"), True), (changes_input("success", {}), False),
-                                  (changes_input("success", {"text-checks": {"text-checks": [1]}}), True)):
-            ctx = called_context("merge_group", {"ci-ok-changes": changes})
-            self.assertEqual(runs(job, Evaluator(ctx), "text-checks"), expected, changes)
-        broken = broken_workflow("ci-job-text-checks.yaml",
-                                 "    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || ",
-                                 "    if: ")
-        self.assertFalse(runs(broken["jobs"]["text-checks"],
-                              Evaluator(called_context("merge_group", {"ci-ok-changes": changes_input("failure")})),
-                              "broken text-checks"))
-
-
-class BrowserProducerAdmission(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.path = REPO / ".github/workflows/dispatch-browser.yaml"
-        cls.document = yaml.safe_load(cls.path.read_text())
-
-    def context(self, lane, unit=None, *, direct=False):
-        caller = "dispatch-browser-pr" if lane == "pull-request" else "dispatch-browser"
-        units = {caller: {unit: [1]}} if unit else {}
-        return {
-            "github": {"event_name": "pull_request" if lane == "pull-request" else "merge_group"},
-            "inputs": {"job": caller, "lane": lane,
-                       "ci-ok-changes": "" if direct else json.dumps({"result": "success", "outputs": {"bazel_units": json.dumps(units)}})},
-            "needs": {name: {"result": "success", "outputs": {}} for name in self.document["jobs"]},
-            "steps": Succeeded(),
-        }
-
-    def admitted(self, document, context):
-        return {name for name, job in document["jobs"].items()
-                if runs(job, Evaluator(context), f"browser job {name}")}
-
-    def test_each_consumer_keeps_only_its_producers_and_merge(self):
-        for lane, unit, expected in (
-            ("pull-request", None, set()),
-            ("pull-request", "ask-card", {"dashboard", "ask-card"}),
-            ("pull-request", "embedder", {"dashboard", "embedder"}),
-            ("pull-request", "shard", {"binaries", "dashboard", "shard", "merge"}),
-            ("pull-request", "references", {"binaries", "dashboard", "shard", "merge-references"}),
-            ("full", "visual", {"dashboard", "visual"}),
-            ("full", "multiprocess", {"dashboard", "multiprocess"}),
-            ("full", "alone", {"binaries", "dashboard", "alone", "merge"}),
-            ("full", "shard", {"binaries", "dashboard", "shard", "merge"}),
-            ("full", "embedder", {"dashboard", "embedder"}),
-            ("full", "references", set()),
-            ("full", "ask-card", set()),
-            ("pull-request", "alone", set()),
-        ):
-            with self.subTest(lane=lane, unit=unit):
-                self.assertEqual(self.admitted(self.document, self.context(lane, unit)), expected)
-        for lane, expected in (
-            ("pull-request", {"binaries", "dashboard", "shard", "embedder", "ask-card", "merge"}),
-            ("full", {"binaries", "dashboard", "shard", "alone", "multiprocess", "embedder", "visual", "merge"}),
-        ):
-            self.assertEqual(self.admitted(self.document, self.context(lane, direct=True)), expected)
-
-    def test_references_keep_their_step_but_not_normal_shard_artifacts(self):
-        steps = self.document["jobs"]["shard"]["steps"]
-        normal = [step for step in steps if (step.get("with") or {}).get("unit") == "shard"]
-        uploads = [step for step in steps if str(step.get("uses", "")).startswith("actions/upload-artifact@")
-                   and "references-" not in str((step.get("with") or {}).get("name", ""))]
-        record = next(step for step in steps if step.get("name") == "What the run left behind")
-        reference = next(step for step in steps if step.get("id") == "references")
-        self.assertEqual(len(normal), 2)
-        self.assertEqual(len(uploads), 3)
-        refs = self.context("pull-request", "references")
-        self.assertTrue(runs(reference, Evaluator(refs), "reference browser step"))
-        self.assertFalse(any(runs(step, Evaluator(refs), "normal shard step") for step in normal))
-        self.assertFalse(any(runs(step, Evaluator(refs), "normal upload") for step in uploads))
-        self.assertFalse(runs(record, Evaluator(refs), "normal record"))
-        shards = self.context("pull-request", "shard")
-        self.assertEqual(sum(runs(step, Evaluator(shards), "normal shard step") for step in normal), 1)
-        self.assertTrue(all(runs(step, Evaluator(shards), "normal upload") for step in uploads))
-
-    def test_missing_producer_and_widened_merge_controls(self):
-        units = "fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]"
-        no_dashboard = yaml.safe_load(self.path.read_text())
-        gate = no_dashboard["jobs"]["dashboard"]["if"]
-        old = f"{units}['references'] != null || {units}['ask-card'] != null"
-        self.assertEqual(gate.count(old), 1)
-        no_dashboard["jobs"]["dashboard"]["if"] = gate.replace(old, f"{units}['references'] != null")
-        admitted = self.admitted(no_dashboard, self.context("pull-request", "ask-card"))
-        self.assertNotIn("dashboard", admitted)
-        self.assertIn("ask-card", admitted)
-        no_selection = yaml.safe_load(self.path.read_text())
-        gate = no_selection["jobs"]["merge"]["if"]
-        old = f"(needs.shard.result != 'skipped' && (inputs.ci-ok-changes == '' || {units}['shard'] != null))"
-        self.assertEqual(gate.count(old), 1)
-        no_selection["jobs"]["merge"]["if"] = gate.replace(old, "needs.shard.result != 'skipped'")
-        refs = self.context("pull-request", "references")
-        self.assertNotIn("merge", self.admitted(self.document, refs))
-        self.assertIn("merge", self.admitted(no_selection, refs))
 
 
 unittest.main(argv=[sys.argv[0]], verbosity=2)

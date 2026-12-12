@@ -51,23 +51,17 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# Every `run:` line of the workflow that calls the script (merge and merge-references): both must
-# match, so neither job's call can drift from what the cases below drive.
+# The one `run:` line of the workflow that calls the script (its merge job), so the call cannot
+# drift from what the cases below drive.
 mapfile -t step_runs < <(
   grep -E '^ +run: \.github/scripts/dispatch-browser-reading-rows\.sh( |$)' "$workflow" |
     sed -E 's/^ +run: //'
 )
-if [ "${#step_runs[@]}" -ne 2 ]; then
-  echo "dispatch-browser-reading-rows.test.sh: expected 2 'run: .github/scripts/dispatch-browser-reading-rows.sh …' steps in $workflow, found ${#step_runs[@]}" >&2
+if [ "${#step_runs[@]}" -ne 1 ]; then
+  echo "dispatch-browser-reading-rows.test.sh: expected 1 'run: .github/scripts/dispatch-browser-reading-rows.sh …' step in $workflow, found ${#step_runs[@]}" >&2
   exit 1
 fi
 step_run=${step_runs[0]}
-for other in "${step_runs[@]:1}"; do
-  if [ "$other" != "$step_run" ]; then
-    echo "dispatch-browser-reading-rows.test.sh: $workflow calls dispatch-browser-reading-rows.sh two ways: '$step_run' vs '$other'" >&2
-    exit 1
-  fi
-done
 
 # The id of the job that calls dispatch-browser.yaml, which the merge job's call passes as
 # `${{ inputs.job }}`: ci.yaml's full lane, dispatch-browser, unless a case says otherwise.

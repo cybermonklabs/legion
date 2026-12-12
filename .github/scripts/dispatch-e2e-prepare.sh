@@ -149,7 +149,7 @@ fi
 if ((host > 0)); then
   (cd packages/envoy && go build -o ./dispatch-e2e ./cmd/dispatch)
   (cd packages/dispatch && bunx playwright install chromium)
-  docker pull "$pg_image"
+  docker pull ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
   export_env DISPATCH_E2E_PG_IMAGE "$pg_image"
 fi
 

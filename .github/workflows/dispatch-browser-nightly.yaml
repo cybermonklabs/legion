@@ -74,7 +74,6 @@ jobs:
       actions: read
     uses: ./.github/workflows/dispatch-browser.yaml
     with:
-      lane: full
       job: dispatch-browser
   # The guard on the stubbed layer's recordings (dispatch://INFRA-1407's R3). A recording is a
   # snapshot of a server that keeps moving: this re-records every stubbed row against the real

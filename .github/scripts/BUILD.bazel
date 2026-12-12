@@ -657,76 +657,6 @@ harness_test(
     ],
 )
 
-# Job test: declared stable proofs and generic unit aggregates over fixture plans and native reports.
-harness_test(
-    name = "ci_unit_results_test",
-    src = "ci-unit-results.test.sh",
-    data = [
-        "ci_unit_results.py",
-        "test-lib.sh",
-        "//:.github/ci/stable-proofs.json",
-        "//bazel:bazel_patterns.py",
-    ],
-)
-
-# Job test: ci-ok's verdict and measured producer/receipt placement.
-harness_test(
-    name = "ci_ok_test",
-    src = "ci-ok.test.sh",
-    data = [
-        "ci-ok.jq",
-        "ci-ok.sh",
-        "ci-ok-classes.jq",
-        "ci-ok-classes.sh",
-        "ci_ok_classes.py",
-        "workflow_conditions.py",
-        "workflow_expressions.py",
-        "ci_unit_results.py",
-        "//:.github/ci/configurations.json",
-        "//:.github/ci/pull-request-held-back.json",
-        "//bazel:bazel_patterns.py",
-        "gh-read.sh",
-        "runner-shutdown.sh",
-        "test-lib.sh",
-        "//:github_workflows",
-    ],
-)
-
-# Job test: ci-ok's report and the check-run post (a stand-in gh). Cases read ci.yaml's
-# ci-ok job and its classes.
-harness_test(
-    name = "ci_ok_report_test",
-    src = "ci-ok-report.test.sh",
-    data = [
-        "ci-ok.jq",
-        "ci-ok.sh",
-        "ci-ok-classes.jq",
-        "ci-ok-classes.sh",
-        "ci-ok-hold.sh",
-        "ci-ok-report.sh",
-        "gh-read.sh",
-        "post-check-run.sh",
-        "runner-shutdown.sh",
-        "test-lib.sh",
-        "testdata/gh-read/api-403.stderr",
-        "testdata/gh-read/api-404.stderr",
-        "testdata/gh-read/check-run-post.stderr",
-        "//:.github/workflows/ci.yaml",
-    ],
-)
-
-# Job test: the reconciliation of this head's other ci-ok check runs (a stand-in gh).
-harness_test(
-    name = "ci_ok_reconcile_test",
-    src = "ci-ok-reconcile.test.sh",
-    data = [
-        "ci-ok-reconcile.sh",
-        "gh-read.sh",
-        "test-lib.sh",
-        "testdata/gh-read/check-run-patch.stderr",
-    ],
-)
-
 # Job test-arm64: ci-ok's browser row accounting step (a stand-in gh and a stand-in reader): what
 # it downloads and hands the reader, and the refusals before the reader runs.
 harness_test(
@@ -752,6 +682,18 @@ harness_test(
     ],
 )
 
+# Job test-arm64: the one check-run post (a stand-in gh): the refused missing marker and unknown
+# conclusion, the marker and conclusion it posts, and the permanent and transient refusals.
+harness_test(
+    name = "post_check_run_test",
+    src = "post-check-run.test.sh",
+    data = [
+        "gh-read.sh",
+        "post-check-run.sh",
+        "test-lib.sh",
+        "testdata/gh-read/check-run-post.stderr",
+    ],
+)
 
 # Job test: the pull request payload both pr-title checks read (a stand-in gh), and
 # merge-group-entries.sh, the reader of a merge group's range that find-pr-payload.sh runs, on its
@@ -1154,8 +1096,7 @@ harness_test(
 )
 
 # Retained expression/matrix reader regressions and real ci.yaml concurrency, scope, and
-# comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git remote),
-# and the step gates and fail-open sub-jobs of the called workflows it reads.
+# comparison/MIGRATION_BASE handoff checks (running edited-migrations-base.sh over a fixture git remote).
 harness_test(
     name = "workflow_expressions_test",
     src = "workflow-expressions.test.sh",
@@ -1164,12 +1105,6 @@ harness_test(
         "fetch-depth-if-shallow.sh",
         "workflow_expressions.py",
         "//:.github/workflows/ci.yaml",
-        "//:.github/workflows/ci-job-daemon-go.yaml",
-        "//:.github/workflows/ci-job-dispatch-two-builds.yaml",
-        "//:.github/workflows/ci-job-lint.yaml",
-        "//:.github/workflows/ci-job-text-checks.yaml",
-        "//:.github/workflows/dispatch-browser.yaml",
-        "//.github/actions/bazel-test:all_files",
     ],
 )
 
@@ -1676,10 +1611,8 @@ exports_files(
 
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
-# the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
-# ci_unit_results.py, which the native stable-proof jobs of envoy-go-build and envoy-infra-build run,
-# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
-# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
+# the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run, and
+# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets).
 exports_files(
     [
         "build-envoy-command.sh",
@@ -1693,18 +1626,11 @@ exports_files(
         "check-private-names.sh",
         "check-workflow-files.sh",
         "ci-fault-proxy.py",
-        "ci-ok-classes.jq",
-        "ci-ok-classes.sh",
-        "ci-ok-report.sh",
-        "ci-ok.jq",
-        "ci-ok.sh",
         "ci-tools-proof.sh",
         "ci-tools.sh",
         "ci_images.py",
-        "ci_ok_classes.py",
         "workflow_conditions.py",
         "workflow_expressions.py",
-        "ci_unit_results.py",
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
@@ -1750,7 +1676,6 @@ exports_files(
         "release-push.sh",
         "repo-paths.sh",
         "require-go-test-pass.sh",
-        "runner-shutdown.sh",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",
         "tool-fallback-installed-versions.sh",
