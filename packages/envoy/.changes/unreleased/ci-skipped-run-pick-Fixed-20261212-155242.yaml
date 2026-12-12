@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch's results routes and its merge window now choose the run of a check name at a head by one rule: the newest run that was not skipped decides, and a skipped run decides only where no other run of that name is at the head.
+  Before, the run of the highest check-run id decided, so a run that a later workflow run skipped hid a run of the same name that another workflow run had concluded, and the check read no result, or the window read a failed check as passing.
+  A run that has not completed is not skipped. Two reports of one run id still keep the newer report.
+  A merge-window row the release before wrote that holds a skipped run of a higher id than the copy's concluded run of that name takes the concluded run at the next view of the copy.
+  A merge-window row that holds an older report of a run the copy holds, such as a run it holds running that the copy now holds skipped, takes the copy's report of that run before the two are compared, so that run no longer keeps the row from taking the copy's concluded run of its name.
+time: 2026-12-12T15:52:42Z
+custom:
+    Issue: INFRA-7401

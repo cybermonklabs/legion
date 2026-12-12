@@ -405,13 +405,13 @@ func TestAResultsDryRunAnswersTheLineAndRecordsNothing(t *testing.T) {
 // written before this rule answers it the same way.
 func TestTheCIPullRequestLineDropsIssueKeysFromTheChecksWords(t *testing.T) {
 	t.Parallel()
-	handler, database, fake := resultsGitHubCheckRuns(t)
+	handler, database, _ := resultsCIServed(t)
 	issue := issueInRepository(t, handler, "RESCQ", "acme/widgets", "CI line")
 	words := "logs.example-tailnet.ts.net/runs shows " + issue.Key + "'s build passing at the head."
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		":::check{#c1 "+ciCheckKept+"}\n"+words+"\n:::\n")
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-	fake.set(headCommit, completedRun(31, ciCheckRun, "success"))
+	writeCIRecord(t, database, "acme/widgets", headCommit, completedRun(31, ciCheckRun, "success"))
 
 	check := checkOf(t, readResults(t, handler, issue.Key), "c1")
 	if check.Text != words {
@@ -473,13 +473,13 @@ func TestTheCIPullRequestLineDropsIssueKeysFromTheRunName(t *testing.T) {
 // run's own name, which the read answers in ci.run, stays whole.
 func TestTheCIVerdictLineNamesTheRunOnlyWhenItKeepsEveryWordOfIt(t *testing.T) {
 	t.Parallel()
-	handler, database, fake := resultsGitHubCheckRuns(t)
+	handler, database, _ := resultsCIServed(t)
 	issue := issueInRepository(t, handler, "RESCQ", "acme/widgets", "CI verdict line")
 	const run = "unit_tests (test_build.py, 0)"
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md",
 		ciCheckBlock("c1", `negative_control="`+ciCheckNegativeControl+`" ci_check="`+run+`"`))
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
-	fake.set(headCommit, completedRun(31, run, "success"))
+	writeCIRecord(t, database, "acme/widgets", headCommit, completedRun(31, run, "success"))
 
 	check := checkOf(t, readResults(t, handler, issue.Key), "c1")
 	if check.CI == nil {
@@ -627,7 +627,7 @@ var hostTexts = []struct{ name, text, parsed string }{
 // blockWords keeps a link's text, so the parsed form keeps the `www.` host as the raw form does.
 func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 	t.Parallel()
-	ciHandler, database, fake := resultsGitHubCheckRuns(t)
+	ciHandler, database, _ := resultsCIServed(t)
 	ciIssue := issueInRepository(t, ciHandler, "RESWC", "acme/widgets", "CI hosts")
 	var document strings.Builder
 	for index, host := range hostTexts {
@@ -635,7 +635,7 @@ func TestALineKeepsAPublicHostWithNoSchemeAsTheParseLeavesIt(t *testing.T) {
 	}
 	uploadDocument(t, ciHandler, "/api/v1/issues/"+ciIssue.Key, "verification.md", document.String())
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", ciIssue.Key)
-	fake.set(headCommit, completedRun(31, ciCheckRun, "success"))
+	writeCIRecord(t, database, "acme/widgets", headCommit, completedRun(31, ciCheckRun, "success"))
 	read := readResults(t, ciHandler, ciIssue.Key)
 
 	handler, _, _ := newTestServer(t, testServerOptions{})

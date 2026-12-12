@@ -38,6 +38,7 @@ const c8a44f97Rows = 184
 var v1RowsMainRemoved = map[string]int{
 	"#4457": 2, // Dispatch writes no repository mapping.
 	"#6497": 1, // Dispatch reads no repository mapping.
+	"#8646": 1, // Dispatch runs no CI reconcile pass.
 }
 
 // readV1OnlyRoutes reads the frozen list: by "<METHOD> <path>", whether the row is one other work

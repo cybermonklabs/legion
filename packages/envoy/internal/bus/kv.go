@@ -37,7 +37,7 @@ import (
 // (streamGone).
 //
 // Every read and write goes through the bucket's legacy nats.KeyValue, except these. What
-// nats.go runs as a watcher, a watch of the bucket (WatchKeys, WatchFilteredKeys) and a key's
+// nats.go runs as a watcher, a watch of the bucket (WatchKeys) and a key's
 // history (ReadHistory), goes through the same bucket's jetstream.KeyValue instead, and so do the
 // reads and writes a caller bounds by a context of its own (GetWithin, CreateWithin, UpdateWithin,
 // PutWithin and DeleteWithin, and DeleteAt's and DeleteAtRead's deletes, which are DeleteWithin's),
@@ -113,8 +113,8 @@ const RequestTimeout = 10 * time.Second
 // RequestTimeout, for a bucket read on the client's connection whose caller holds no deadline of
 // its own. The bound is one send's for a handle's open (wrapKeyValue), ReadStreamState, a read from
 // the stream's leader (leaderMessage) and the stream read behind a too-large write (tooLarge). It is
-// the whole read's for the listing of a bucket's keys and entries (StoredKeys, HeldEntries), whose
-// sends share it. A d of zero or less keeps RequestTimeout. It is for a test build of a program
+// the whole read's for the listing of a bucket's keys (StoredKeys), whose sends share it. A d of
+// zero or less keeps RequestTimeout. It is for a test build of a program
 // that connects through this package, whose process no clock or option of a test reaches:
 // cmd/listener's main sets it only from its test-build variable (storeRequestWaitBuild), which is
 // empty in every deployed build. A test's own client holds that bound on its clock instead
@@ -253,12 +253,6 @@ func (kv KeyValue) Legacy() nats.KeyValue {
 	return kv.legacy
 }
 
-// Opened reports whether kv is a handle on a bucket rather than the zero value, for a caller that
-// opens its bucket once and keeps it (the webhook redelivery sweep's openState).
-func (kv KeyValue) Opened() bool {
-	return kv.legacy != nil
-}
-
 // WatchHandle is the jetstream handle kv's watches and its calls under a context (GetWithin,
 // CreateWithin, UpdateWithin, PutWithin, DeleteWithin, and so DeleteAt's and DeleteAtRead's
 // deletes) go through, for a test that wraps it to inject a fault (NewKeyValue).
@@ -309,22 +303,6 @@ func (kv KeyValue) WatchKeys(ctx context.Context, keys string, opts ...jetstream
 	}
 	watcher, err := kv.watchRefused(ctx, kv.watchCreate([]string{keys}), func(ctx context.Context) (jetstream.KeyWatcher, error) {
 		return kv.watch.Watch(ctx, keys, opts...)
-	})
-	return watcher, kvAnswer(keys, err)
-}
-
-// WatchFilteredKeys is WatchKeys over several key patterns at once, the watch a caller that reads
-// a window of a time-keyed bucket needs (the webhook redelivery index): one watcher, one
-// consumer, and the subjects of every pattern on it. Each pattern is checked as WatchKeys checks
-// its own, since each becomes a filter subject of the same create request.
-func (kv KeyValue) WatchFilteredKeys(ctx context.Context, keys []string, opts ...jetstream.WatchOpt) (jetstream.KeyWatcher, error) {
-	for _, key := range keys {
-		if err := kv.check(key, watchOverhead(kv.Bucket())); err != nil {
-			return nil, err
-		}
-	}
-	watcher, err := kv.watchRefused(ctx, kv.watchCreate(keys), func(ctx context.Context) (jetstream.KeyWatcher, error) {
-		return kv.watch.WatchFiltered(ctx, keys, opts...)
 	})
 	return watcher, kvAnswer(keys, err)
 }
@@ -909,15 +887,13 @@ func (kv KeyValue) RefusesRead(key string) error {
 // PutWithin of key through this handle would answer before anything is sent, and nil when a write
 // of key would reach the bucket. It sends nothing itself.
 //
-// It is for a caller that builds a key from text it does not control and must know, before it
-// acts, whether this build can ever write that key, rather than meet the refusal partway through
-// its writes: the webhook redelivery sweep keys a delivery by the GUID GitHub gave it, and leaves
-// out a delivery whose keys the bucket refuses. What it answers is exactly the refusal a write
-// answers before sending, so the two cannot drift silently: the writes' own check first (write),
-// then nats.go's key alphabet (natsKeyValid), as RefusesRead answers for a read. A write's bound
-// is tighter than a read's (watchOverhead against getOverhead), so a key RefusesRead takes may be
-// one RefusesWrite refuses. TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers is what pins
-// it, against the refusal a real Put answers.
+// A caller counting writes sent (internal/kvchunk's sentWrite) asks this before counting a create
+// or update, so a key refused locally takes no count. What it answers is exactly the refusal a
+// write answers before sending, so the two cannot drift silently: the writes' own check first
+// (write), then nats.go's key alphabet (natsKeyValid), as RefusesRead answers for a read. A write's
+// bound is tighter than a read's (watchOverhead against getOverhead), so a key RefusesRead takes
+// may be one RefusesWrite refuses. TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers is what
+// pins it, against the refusal a real Put answers.
 func (kv KeyValue) RefusesWrite(key string) error {
 	if err := kv.write(key); err != nil {
 		return err
@@ -931,10 +907,11 @@ func (kv KeyValue) RefusesWrite(key string) error {
 // RefusesDelete answers the refusal a Delete of key through this handle would answer before
 // anything is sent, and nil when a delete of key would reach the bucket. It sends nothing itself.
 //
-// A caller counting writes sent asks this before counting a delete, so a key refused locally takes
-// no count. A delete's bound (putOverhead) is wider than a write's (watchOverhead), so a key
-// RefusesWrite refuses may still be deleted. TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers
-// pins this answer against the refusal a real Delete answers, including nats.go's key alphabet.
+// A caller counting deletes sent (internal/kvchunk's SentDelete) asks this before counting a
+// delete, so a key refused locally takes no count. A delete's bound (putOverhead) is wider than a
+// write's (watchOverhead), so a key RefusesWrite refuses may still be deleted.
+// TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers pins this answer against the refusal
+// a real Delete answers, including nats.go's key alphabet.
 func (kv KeyValue) RefusesDelete(key string) error {
 	if err := kv.deleteCheck(key); err != nil {
 		return err
@@ -1542,8 +1519,8 @@ func (kv KeyValue) ReadHistory(ctx context.Context, key string) ([]jetstream.Key
 
 // firstDelivery reads the first delivery of one watch of the KV key pattern keys (WatchKeys, with
 // opts), handing take each entry it delivers, in order, up to the nil entry nats.go ends that
-// delivery with. It is the one read of a watch's first delivery, ReadHistory's and newestWatched's
-// for HeldEntries, so the rules such a read keeps hold in one place. The watch runs in a context
+// delivery with. It is the one read of a watch's first delivery, ReadHistory's, so the rules such a
+// read keeps hold in one place. The watch runs in a context
 // derived from ctx and cancelled as the read returns, since nats.go parks a goroutine on the
 // watch's context until it ends (WatchKeys). The nil entry makes the read complete.
 // A watcher stop sends a consumer delete under JetStream's own wait, which ctx cannot end.

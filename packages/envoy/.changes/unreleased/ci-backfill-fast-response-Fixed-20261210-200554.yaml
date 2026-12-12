@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The CI head backfill commits its ask timestamp before sending a read request, so the first response logs ci_head_backfilled even when it arrives before the send returns.
+  A failed or cancelled send restores the previous timestamp without overwriting a newer ask, preserving the next pass's retry.
+time: 2026-12-10T20:05:54Z
+custom:
+    Issue: INFRA-7401

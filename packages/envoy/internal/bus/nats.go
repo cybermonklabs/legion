@@ -540,8 +540,8 @@ func WithReconnectWait(d time.Duration) DialOption {
 // no deadline (confirmedWait, storedMessageWait otherwise), and each stream read SessionConsumers
 // shares, which the bus bounds whatever its callers' ctx (sendStreamRead; streamReadWait,
 // sessionStreamReadWait otherwise). RequestCore keeps storedMessageWait. It also bounds the create
-// of each watcher of a KV handle on the client's connection (KeyValue.WatchKeys and
-// WatchFilteredKeys), in place of nats.go's own five seconds, on the client's clock (WithClock),
+// of each watcher of a KV handle on the client's connection (KeyValue.WatchKeys), in place of
+// nats.go's own five seconds, on the client's clock (WithClock),
 // and ends nothing once the create has returned (watchWithin). 0, the default, keeps the
 // bus's waits. A deadline the bus arms itself from RequestTimeout is no such wait: it runs on the
 // client's clock (WithClock). A request the test expects to go unanswered may take the short value,
@@ -3117,7 +3117,7 @@ func (p publishPath) String() string {
 // failure. The listener's send and publish routes answer it 503 with Retry-After under a prefix of
 // its own that says the message was not sent and may be sent again later (cmd/listener's
 // writeBusUnavailable, contracts.MessageNotSentPrefix), not as a bus that did not answer, since the
-// bus was never asked, and its webhooks answer 503, which Dispatch's redelivery sweep has GitHub
+// bus was never asked, and its webhooks answer 503, which the redelivery sweep of Envoy's webhook intake has GitHub
 // send again.
 var ErrSubjectNotDeployed = errors.New("nothing was sent: the deployed stream does not capture a topic this build stores")
 

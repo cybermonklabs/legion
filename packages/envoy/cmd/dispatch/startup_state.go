@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"sync/atomic"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -13,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -29,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
-	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -99,10 +96,13 @@ type startupState struct {
 
 	recordGitHubRead githubreads.Recorder
 	gitHubReadCopy   *githubreads.Copy
-	sweeper          *redeliver.Sweeper
-	ciInstance       *registeredInstance
-	reconciler       *cireconcile.Reconciler
 	reconcile        *delivery.Reconcile
+	// ciHeadBackfill is the CI head backfill startDelivery builds on the CI revisions reader's
+	// connection, which joinRegistry runs beside the registry prune; nil without NATS.
+	ciHeadBackfill *delivery.CIHeadBackfill
+	// rateReading is the GitHub rate reading startGitHubLoops starts, whose newest core counter of
+	// each installation the CI head backfill startDelivery builds reads; nil without the GitHub App.
+	rateReading *rateReading
 
 	waitIntakes func()
 	waitFill    func()
@@ -115,8 +115,6 @@ type startupState struct {
 	background       api.Background
 	routesHandler    http.Handler
 	serving          chan struct{}
-	// exitDeadline is serveUntilStopped's exit deadline, zero until serving stops.
-	exitDeadline time.Time
 }
 
 type startupLeases struct {
@@ -128,11 +126,8 @@ type startupLeases struct {
 	blockIndex              duty.Leases
 	refsForms               duty.Leases
 	issueAskRepair          duty.Leases
-	redeliver               duty.Leases
-	ciReconcile             duty.Leases
 	windowReconcile         duty.Leases
 	mergeWindow             duty.Leases
-	ciVerify                duty.Leases
 	architectureImport      duty.Leases
 	deliveryReconcile       duty.Leases
 	maintenanceSweep        duty.Leases

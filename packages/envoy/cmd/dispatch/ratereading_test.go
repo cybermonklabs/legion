@@ -333,9 +333,35 @@ func (c *steppedClock) clock() *clocktest.Fake {
 	return c.fake
 }
 
+// hostRateReading is the reading newHostRateReading makes with client on clk, its lines as JSON
+// into written.
+func hostRateReading(client *githubapp.Client, written *logtest.Buffer, clk *clocktest.Fake) *rateReading {
+	return newHostRateReading(client, slog.New(slog.NewJSONHandler(written, nil)), clk, githubrate.BeforeReset)
+}
+
+// readingLines is the rate reading's own lines (githubrate.Msg) among the JSON lines of written.
+func readingLines(t *testing.T, written *logtest.Buffer) []map[string]any {
+	t.Helper()
+	lines := logtest.JSONLines(t, written.String())
+	readings := lines[:0]
+	for _, line := range lines {
+		if line["msg"] == githubrate.Msg {
+			readings = append(readings, line)
+		}
+	}
+	return readings
+}
+
 // readPasses runs the rate reading with client on clock until its passes are done, its lines as
 // JSON into written, and answers its reading lines (githubrate.Msg).
 func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer, c *steppedClock) []map[string]any {
+	t.Helper()
+	return runPasses(t, hostRateReading(client, written, c.clock()), written, c)
+}
+
+// runPasses runs reading, made on clock's fake with its lines as JSON into written, until its
+// passes are done, and answers its reading lines (githubrate.Msg).
+func runPasses(t *testing.T, reading *rateReading, written *logtest.Buffer, c *steppedClock) []map[string]any {
 	t.Helper()
 	fake := c.clock()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -343,7 +369,7 @@ func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer,
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), fake, githubrate.BeforeReset)
+		reading.run(ctx)
 	}()
 
 	for handled := 0; handled < c.passes; {
@@ -388,19 +414,6 @@ func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer,
 	return readingLines(t, written)
 }
 
-// readingLines is the rate reading's own lines (githubrate.Msg) among the JSON lines of written.
-func readingLines(t *testing.T, written *logtest.Buffer) []map[string]any {
-	t.Helper()
-	lines := logtest.JSONLines(t, written.String())
-	readings := lines[:0]
-	for _, line := range lines {
-		if line["msg"] == githubrate.Msg {
-			readings = append(readings, line)
-		}
-	}
-	return readings
-}
-
 // installationsOf is the installation ids lines name, in order.
 func installationsOf(lines []map[string]any) []string {
 	var ids []string
@@ -440,8 +453,8 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	)
 	counter := githubrate.NewCounter()
 
-	// Another client of the same process, as the API's and the CI reconcile's are, counting into
-	// the one Counter: it mints the first installation's token and spends it.
+	// Another client of the same process, as the API's and the merge-group cancel App's are,
+	// counting into the one Counter: it mints the first installation's token and spends it.
 	other := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
 	token, err := other.Token(t.Context(), 101)
 	if err != nil {
@@ -587,14 +600,14 @@ func TestAPassThatEndsInsideALastMinuteItBeganOutsideReadsItAtOnce(t *testing.T)
 	}
 }
 
-// The reading waits for each next pass on the clock readRates is handed, and on no other. Its first
+// The reading waits for each next pass on its constructor's clock, and on no other. Its first
 // pass runs at once, with the fake standing where the test started it; the next is armed on the
 // fake at the instant githubrate.NextWithin chose, 45 s before installation 101's core reset 70 s
 // out, and runs only once the fake is moved forward to it. In that pass installation 103's GraphQL
 // read takes 25 s, so the pass ends inside the last minute of installation 102's core reset, which
 // it read outside that minute: the next pass is due at a time the fake has already reached, and
 // runs at once with no wait armed, reading 102 first. The one after it is armed the interval away,
-// and ending the reading's context while it waits ends readRates and leaves no wait armed.
+// and ending the reading's context while it waits ends the reading and leaves no wait armed.
 func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -620,7 +633,7 @@ func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, rateReadingClient(t, base), slog.New(slog.NewJSONHandler(&written, nil)), fake, githubrate.BeforeReset)
+		hostRateReading(rateReadingClient(t, base), &written, fake).run(ctx)
 	}()
 
 	if armed := fake.AwaitArmedAt(t, "the reading's wait for its pass before installation 101's core reset", beforeReset); len(armed) != 1 {
@@ -646,7 +659,7 @@ func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 	}
 
 	cancel()
-	testwait.Receive(t, "readRates to return once its context ended", done)
+	testwait.Receive(t, "the rate reading to return once its context ended", done)
 	if armed := fake.Armed(); len(armed) != 0 {
 		t.Errorf("the ended reading left %v armed on its clock, want nothing", armed)
 	}
@@ -963,7 +976,8 @@ func TestTheCoreCounterIsTheWorkflowsReadsOrTheListingsWithNoRepository(t *testi
 // Each pass reads the list GitHub answers then: an installation added since is read and its
 // repository listed, one removed is no longer read. A remembered repository that GitHub answers
 // 404 still gives the counter its answer names, and is listed again at the next pass, which reads
-// the repository GitHub lists first by then.
+// the repository GitHub lists first by then. After each pass the reading answers the core counter
+// that pass read of each installation listed (newestCore), and nothing of the one removed.
 func TestAListThatChangesAndARepositoryThatWentAreReadAgain(t *testing.T) {
 	t.Parallel()
 	start := time.Now().Truncate(time.Second)
@@ -971,18 +985,37 @@ func TestAListThatChangesAndARepositoryThatWentAreReadAgain(t *testing.T) {
 		rateInstallation{id: 101, owner: "acme", repository: "acme/widgets", coreUsed: 11, coreLimit: 5000, graphQLLimit: 5000},
 		rateInstallation{id: 102, owner: "example-org", repository: "example-org/gadgets", coreUsed: 21, coreLimit: 5000, graphQLLimit: 5000},
 	)
+	var written logtest.Buffer
+	var reading *rateReading
+	// wantNewestCores fails the test for each of lines, the lines of the pass named when, whose
+	// installation's newest core counter the reading answers is not the one the line read.
+	wantNewestCores := func(when string, lines []map[string]any) {
+		t.Helper()
+		for _, line := range lines {
+			id, _ := strconv.ParseInt(fmt.Sprint(line["installation_id"]), 10, 64)
+			core, ok := reading.newestCore(id)
+			if !ok || float64(core.Used) != line["core_used"] || float64(core.Limit) != line["core_limit"] || core.Reset.UTC().Format(time.RFC3339) != line["core_reset"] {
+				t.Errorf("after the %s pass the reading's newest core counter of installation %d is %+v (held %t), want the one its line read: %v", when, id, core, ok, line)
+			}
+		}
+	}
 	clock := &steppedClock{at: start, passes: 3, between: func(pass int) {
 		if pass != 1 {
 			return
 		}
+		firstPass := readingLines(t, &written)
+		if len(firstPass) != 2 {
+			t.Fatalf("the first pass logged %d reading lines, want 2:\n%s", len(firstPass), written.String())
+		}
+		wantNewestCores("first", firstPass)
 		github.change(func(installations []rateInstallation) []rateInstallation {
 			first := installations[0]
 			first.repository = "acme/tools"
 			return []rateInstallation{first, {id: 103, owner: "example-user", repository: "example-user/tools", coreUsed: 31, coreLimit: 5000, graphQLLimit: 5000}}
 		})
 	}}
-	var written logtest.Buffer
-	lines := readPasses(t, rateReadingClient(t, base), &written, clock)
+	reading = hostRateReading(rateReadingClient(t, base), &written, clock.clock())
+	lines := runPasses(t, reading, &written, clock)
 	if got := installationsOf(lines); !slices.Equal(got, []string{"101", "102", "101", "103", "101", "103"}) {
 		t.Fatalf("the passes read installations %v, want 101 and 102, then 101 and 103 twice", got)
 	}
@@ -993,6 +1026,10 @@ func TestAListThatChangesAndARepositoryThatWentAreReadAgain(t *testing.T) {
 	}
 	if lines[2]["core_used"] != float64(11) {
 		t.Errorf("the reading of the repository GitHub answered 404 is %v, want the counter that answer named", lines[2])
+	}
+	wantNewestCores("third", lines[4:])
+	if core, ok := reading.newestCore(102); ok {
+		t.Errorf("the reading answers %+v of installation 102, which the list no longer holds, want nothing", core)
 	}
 	github.mu.Lock()
 	defer github.mu.Unlock()
@@ -1437,19 +1474,17 @@ func (h heldInstallation) Strike(context.Context, string, time.Duration) (rateli
 // kind of the code path that called. A loopback GitHub with one installation answers every call
 // an installation token makes with its counters. Its core reset is 62 s after the reading's
 // first core read. With a 60 s lead, the next pass is due soon and its core read waits until
-// the architecture import, the delivery reconcile, the CI reconcile, the API and both delivery
-// intakes have read GitHub with a token. The test saves delivery settings through the API,
+// the architecture import, the delivery reconcile, the API and both delivery intakes have read
+// GitHub with a token. The test saves delivery settings through the API,
 // which checks access to the deploy repository, and reads through the GitHub proxy. It also
 // publishes a merged pull request for the GitHub intake to fetch and a job event for a tracked
 // deploy run for the job intake to list jobs. The reading at
 // start counts no call of the intakes, and the reading before the reset counts every one of their
 // reads as webhook_intake, the API's as two calls, the reading's own among the rest, and no call as
-// other. The webhook redelivery sweep reads with the App's JWT alone, which no installation pays
-// for, so it is in no count.
+// other.
 func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	seedCIReconcileHead(t, database)
 	seedDeliverySettings(t, database)
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
 	if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
@@ -1466,7 +1501,6 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		t.Fatalf("seed the architecture source: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	makeCIStateBucket(t, natsURL)
 	releaseCoreRead := make(chan struct{})
 	fake := &serverRateGitHub{
 		graphQLReset:    time.Now().Add(time.Hour).Unix(),
@@ -1476,7 +1510,6 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	github := githubtest.Serve(t, githubtest.Spec{Handle: fake.serve})
 
 	env := githubAppEnv(t, github.URL)
-	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	env["DISPATCH_TEST_RATE_READING_BEFORE_RESET"] = "60s"
@@ -1537,15 +1570,15 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	})
 	process.WaitForOutput(t, `msg="dispatch delivery: read the jobs of a running deploy run; its end reads them again" repo=acme/deploy run_id=9001`)
 	// The two API calls have already returned. The architecture import and the delivery
-	// reconcile tick at start and the CI reconcile one second later; each records its
-	// attempt after its pass ends, whether GitHub answered it or not.
+	// reconcile tick at start; each records its attempt after its pass ends, whether GitHub
+	// answered it or not.
 	attempts := store.NewGitHubReadAttempts(database.Pool)
-	testwait.Until(t, "the architecture import, the delivery reconcile and the CI reconcile to finish their GitHub reads", func() ([]githubreads.Recorded, bool) {
+	testwait.Until(t, "the architecture import and the delivery reconcile to finish their GitHub reads", func() ([]githubreads.Recorded, bool) {
 		rows, err := attempts.All(t.Context())
 		if err != nil {
-			t.Fatalf("read the import and reconciles' GitHub attempts: %v", err)
+			t.Fatalf("read the import and reconcile's GitHub attempts: %v", err)
 		}
-		for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile, githubreads.CIReconcile} {
+		for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile} {
 			if !slices.ContainsFunc(rows, func(row githubreads.Recorded) bool { return row.Read == read }) {
 				return rows, false
 			}
@@ -1568,7 +1601,7 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 		}
 	}
 	own := ownCounts(reading)
-	for _, kind := range []string{"architecture_import", "delivery_reconcile", "ci_reconcile", rateReadingCaller} {
+	for _, kind := range []string{"architecture_import", "delivery_reconcile", rateReadingCaller} {
 		if own[kind] == 0 {
 			t.Errorf("the reading counts no call of %s: %v", kind, own)
 		}
@@ -1581,9 +1614,6 @@ func TestTheServersRateReadingCountsEachCallerUnderItsKind(t *testing.T) {
 	}
 	if _, untagged := own[githubrate.Other]; untagged {
 		t.Errorf("the reading counts calls no caller tagged: %v", own)
-	}
-	if _, counted := own["webhook_redelivery"]; counted {
-		t.Errorf("the reading counts calls of the webhook redelivery sweep, which reads with the App's JWT alone: %v", own)
 	}
 }
 
@@ -1697,8 +1727,6 @@ func (g *serverRateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			g.minted++
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": fmt.Sprintf("ghs_server_%d", g.minted), "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)})
-		case r.Method == http.MethodGet && r.URL.Path == "/app/hook/deliveries":
-			_, _ = fmt.Fprint(w, `[]`)
 		default:
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = fmt.Fprint(w, `{"message":"Not Found"}`)

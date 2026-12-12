@@ -295,7 +295,7 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 			}
 
 			limits := ratelimit.New(database.Pool)
-			recorded, found, err := limits.Get(ctx, want)
+			recorded, found, err := limits.InForce(ctx, want)
 			if err != nil || !found {
 				t.Fatalf("github_rate_limits holds no limit under %s: %v, %v", want, found, err)
 			}
@@ -314,7 +314,7 @@ func TestAGraphQLLimitIsRecordedUnderTheScopeGitHubBudgetsIt(t *testing.T) {
 				if other == want {
 					continue
 				}
-				if _, found, err := limits.Get(ctx, other); err != nil || found {
+				if _, found, err := limits.InForce(ctx, other); err != nil || found {
 					t.Errorf("the limit was recorded under %s as well: %v, %v; a secondary limit is the installation's, shared with its REST calls, and a primary one its GraphQL budget alone",
 						other, found, err)
 				}
@@ -396,7 +396,7 @@ func TestAGraphQLLimitHoldsTheInstallationScopeOfTheTokenThatMetIt(t *testing.T)
 			}
 			limits := ratelimit.New(database.Pool)
 			for _, scope := range []string{GraphQLScope, "graphql:installation:7", "graphql:installation:8", InstallationScope(7)} {
-				_, found, err := limits.Get(ctx, scope)
+				_, found, err := limits.InForce(ctx, scope)
 				if err != nil {
 					t.Fatalf("read the limit under %s: %v", scope, err)
 				}
@@ -530,7 +530,7 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 		absent:  []string{dataMarker},
 	}, {
 		// The data of the answer is what a private repository's pull requests or check runs are
-		// to delivery_reconcile and ci_reconcile, which no cause may carry to GET /healthz. Its
+		// to delivery_reconcile, which no cause may carry to GET /healthz. Its
 		// envelope holds no error, so the headers that say the budget is spent name the limit.
 		name: "a query GitHub answers 200 with its data and its last point spent",
 		prepare: func(_ *testing.T, _ *ratelimit.Store, fake *limitGitHub) {
@@ -582,7 +582,7 @@ func TestEveryRateLimitARequestMeetsIsNotedOnItsAttempt(t *testing.T) {
 			tc.prepare(t, limits, fake)
 			requests := fake.count()
 
-			ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+			ctx, attempt := githubreads.Begin(context.Background(), githubreads.DeliveryReconcile)
 			err = tc.request(ctx, client, token)
 			sentRequests := 0
 			if tc.sent {
@@ -703,14 +703,14 @@ func TestARateLimitErrorAt2xxPrintsNoBodyWhoeverBuildsIt(t *testing.T) {
 				t.Fatalf("the limit reads %q, want %q, which holds no 2xx body", text, want)
 			}
 
-			ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+			ctx, attempt := githubreads.Begin(context.Background(), githubreads.DeliveryReconcile)
 			githubreads.NoteFailure(ctx, limited)
 			if _, failed, cause := attempt.Outcome(); !failed || cause != want || strings.Contains(cause, marker) {
 				t.Fatalf("the attempt failed %v with the cause %q, want the limit's text %q, which holds no 2xx body", failed, cause, want)
 			}
 
 			noted := "POST " + target + ": " + want
-			ctx, attempt = githubreads.Begin(context.Background(), githubreads.CIReconcile)
+			ctx, attempt = githubreads.Begin(context.Background(), githubreads.DeliveryReconcile)
 			githubreads.NoteFailure(ctx, limitNoted(http.MethodPost, target, limited))
 			if _, failed, cause := attempt.Outcome(); !failed || cause != noted || strings.Contains(cause, marker) {
 				t.Fatalf("the attempt failed %v with the client's note %q, want %q, which holds no 2xx body", failed, cause, noted)
@@ -752,7 +752,7 @@ func TestA200LimitALoopNotesWrappedBeforeTheClientNeverCarriesTheQuerysData(t *t
 				t.Fatalf("GraphQLRateLimit read no limit in %s", row.body)
 			}
 			err := fmt.Errorf("%s: %w", step, limited)
-			ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+			ctx, attempt := githubreads.Begin(context.Background(), githubreads.DeliveryReconcile)
 			githubreads.NoteFailure(ctx, err)
 
 			want := fmt.Sprintf("%s: rate-limited by GitHub (status 200), next request in %s: %s", step, limited.Wait, row.wording)
@@ -970,7 +970,7 @@ func TestTheAppsLimitMetByOneProcessHoldsTheOthersAppCalls(t *testing.T) {
 }
 
 // endingLimits is the shared ledger of a caller whose time ends while GitHub's limit is being
-// recorded: Record first ends the caller's context, as a CI reconcile pass's bound falls just
+// recorded: Record first ends the caller's context, as a pass's bound can fall just
 // after GitHub answers, and then records through the real ledger.
 type endingLimits struct {
 	Limits
@@ -1006,27 +1006,6 @@ func TestALimitGitHubAnsweredIsRecordedWhenTheCallersTimeEnds(t *testing.T) {
 	requireHeld(t, err, "B's token mint after A's time ended as A recorded the limit")
 	if got := fake.count(); got != requests {
 		t.Fatalf("GitHub got %d more requests inside the limit A met, want none", got-requests)
-	}
-}
-
-// The webhook redelivery sweep's own backoff doubles to an hour under its own scope; the App's
-// token mints obey only GitHub's own wait, so a strike against redelivery never holds them.
-func TestARedeliveryStrikeDoesNotHoldATokenMint(t *testing.T) {
-	fake := startLimitGitHub(t)
-	database := storetest.Open(t)
-	limits := ratelimit.New(database.Pool)
-	ctx := context.Background()
-	for range 7 {
-		if _, err := limits.Strike(ctx, "redelivery", time.Minute); err != nil {
-			t.Fatalf("strike: %v", err)
-		}
-	}
-	client := fake.newClient(t, WithLimits(limits))
-	if _, err := client.Token(ctx, 7); err != nil {
-		t.Fatalf("token mint under a redelivery backoff: %v", err)
-	}
-	if got := fake.count("POST /app/installations/7/access_tokens"); got != 1 {
-		t.Fatalf("token mints that reached GitHub = %d, want 1", got)
 	}
 }
 

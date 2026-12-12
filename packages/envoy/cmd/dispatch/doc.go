@@ -79,16 +79,14 @@
 // readiness. A GitHub outage does not stop Dispatch from serving its other work.
 //
 // Dispatch reads the App configuration from the DISPATCH_APP_* settings or app.json.
-// Without an App configuration, github is null. Otherwise it lists webhook_redelivery,
-// architecture_import, delivery_reconcile and ci_reconcile in that order. Each entry has state, at
-// and cause.
+// Without an App configuration, github is null. Otherwise it lists architecture_import and
+// delivery_reconcile in that order. Each entry has state, at and cause.
 //
 // state is succeeded for a recorded attempt that sent GitHub requests and noted no failure. It is
 // failed for a recorded failure, no_attempt if the record is empty, unknown before the first
 // successful read, and off if the process does not run the loop.
 //
-// All four loops are off without the App private key. Webhook redelivery and CI reconcile also
-// require NATS.
+// Both loops are off without the App private key.
 //
 // For succeeded or failed, at is the database time when the attempt finished recording, in RFC
 // 3339 UTC. Otherwise at is null.
@@ -118,27 +116,22 @@
 // Use delivery_reconcile to see whether an independent read of the same pull requests and runs
 // with the same App fails.
 //
-// One attempt covers one pass of the loop on the process that owns its lease. It covers one sweep,
-// one import of every enabled source, one delivery reconcile or one CI reconcile.
+// One attempt covers one pass of the loop on the process that owns its lease: one import of every
+// enabled source or one delivery reconcile.
 //
-// The attempt starts in the background pass, not in the reusable read. The redeliver-webhooks
-// command, the architecture source Refresh action and dispatch architecture-sync do not record
-// attempts.
+// The attempt starts in the background pass, not in the reusable read. The architecture source
+// Refresh action and dispatch architecture-sync do not record attempts.
 //
 // When a pass finishes, it replaces the previous recorded attempt of that read.
 //
 // A pass interrupted by process shutdown records nothing. A pass that sends no GitHub request and
-// notes no failure also records nothing. Examples are a sweep before NATS connects, a CI pass
-// that cannot bind a CI record writer or has no repositories to read, or an import without enabled sources.
-// This also includes delivery reconcile with no work in its head refresh or optional close step
+// notes no failure also records nothing. Examples are an import without enabled sources or a
+// delivery reconcile with no work in its head refresh, CI-results repair or optional close step
 // and no settings. Any noted failure records failed. A sent request with no noted failure records succeeded.
 //
 // A separate context bounded by githubreads.recordTimeout writes the result.
 // A pass that meets its own deadline can still record its result.
 // A failed record write logs at ERROR and does not change the pass.
-//
-// A CI pass can be complete in ci_reconcile_passes and failed in github_read_attempts. The first
-// says how the pass ended. The second says whether its GitHub read failed.
 //
 // # What counts as a GitHub read failure
 //
@@ -170,8 +163,8 @@
 //   - Rate limit GitHub returned: <METHOD> <URL>: rate-limited by GitHub (status <n>), next request in <wait>: <body>
 //
 // With an empty body, status and rate-limit errors end with the status or wait and no colon. This
-// applies to client notes, installation lookup and token errors, Ref, Dir, DirFiles, Deliveries,
-// Redeliver, StatusError and RateLimitError.
+// applies to client notes, installation lookup and token errors, Ref, Dir, DirFiles, StatusError
+// and RateLimitError.
 //
 // StatusText omits all 2xx response bodies. A 2xx rate-limit error can show GitHub’s limit
 // wording, but never the response body. A success body can contain the data requested, such as an
@@ -190,12 +183,6 @@
 // RateLimitError itself omits the response body for every 2xx status. This also keeps the data out
 // if a loop records that error before a client note.
 //
-// The CI reconcile pass reads heads from the database. It uses REST to read their check runs and check suites.
-// It also reads commit statuses over REST if the repository token grants Commit statuses access.
-//
-// A failed status read reports this note: ci reconcile read no commit status of <owner>/<repo>#<n> at <sha>: <error>
-// The error is from the REST read. The pass can still record the check runs and suites.
-//
 // A merged pull request search names the page cursor and the first GitHub error if a 200 carries
 // errors.
 // The note includes page after "<cursor>": <message>.
@@ -205,19 +192,6 @@
 // error that makes it abandon that work. It uses the loop’s own error and includes the repository
 // if known.
 //
-// Redelivery reports a failed delivery listing, a refused redelivery request or a rate limit that
-// stops the sweep.
-//
-// CI reports a token lookup failure or a head that it cannot read, including an oversized response.
-// A malformed repository name is stamped read without a failure note.
-// The App coverage check logs missing project defaults in repositories_without_app and notes a failure.
-// That check does not include repositories named only by an issue.
-// After a completed coverage check, it waits at least cireconcile.AppCheckInterval before checking again.
-//
-// A failed REST status read counts, including HTTP 403, 404, 422 and 5xx, a transport or decode error,
-// or a listing beyond its page bound. A rate limit that stops the pass counts separately, even at
-// its start. A read cut short by the pass deadline does not count.
-//
 // Architecture import reports a failure during token resolution, Ref, Dir or DirFiles. Examples
 // are a missing installation, missing Contents permission or a missing branch. A note rejected for
 // size does not count.
@@ -226,16 +200,16 @@
 // head pull requests, the close step, workflow runs or stored attribution inputs. It reports a head
 // it cannot reread or attribute with its commit messages. It also reports an unreadable partial
 // pull request or unreadable stored attribution inputs when those responses cannot be treated as
-// missing data.
-// This includes a 403 that prevents completion of a partial pull request.
+// missing data, and a CI-results repair that cannot list or read workflow runs or read their stored
+// read records. This includes a 403 that prevents completion of a partial pull request.
 //
 // Both the client and loop can note the same failure. The first note supplies the cause.
 //
 // The following outcomes do not fail a pass. If the pass sent a request and met only those
 // outcomes, it records succeeded.
 //
-// Responses treated as data do not count. Redelivery marks a request that returns 404 as Expired.
-// Delivery marks a partial pull request as unfetchable on 404, 410 or ErrNoInstallation.
+// Responses treated as data do not count. Delivery marks a partial pull request as unfetchable on
+// 404, 410 or ErrNoInstallation.
 // It marks a workflow run's jobs as unfetchable on 404 or ErrNoInstallation.
 // If a pull request is gone or its repository has no installation, delivery keeps its stored
 // attribution inputs. If there are none, delivery marks the row as unfetchable.

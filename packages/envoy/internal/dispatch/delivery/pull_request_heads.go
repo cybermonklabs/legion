@@ -97,6 +97,11 @@ type PullRequestHead struct {
 	// windowAttributionPending fences incomplete refreshes without changing checked_at's
 	// delivery reconcile semantics.
 	windowAttributionPending bool
+	// windowRepo is the merge window's spelling of Repo, as DISPATCH_MERGE_WINDOW_REPOS names it,
+	// where the window runs for it, and "" otherwise: set by each writer that knows the window
+	// (recordPullRequestHead, freshPullRequestHead, ReadCommitPulls), it has the write record the
+	// window's checks of an open head from intake's copy last (recordHeadWindowChecks).
+	windowRepo string
 }
 
 type headAttributionCheck struct {
@@ -238,11 +243,7 @@ func markHeadNotStored(err error) error {
 // judged by this build's rule. A test that needs a row of an older rule sets attribution_rule
 // itself, with one update.
 //
-// ci_read_sha is the head commit the CI reconcile last took up for the row (cireconcile's Pass,
-// migration 20261130021129), and no write here touches it: every write that moves head_sha leaves
-// the row's head unread for CI, since the two then differ, and a write that keeps the head keeps
-// the head the reconcile took up. That difference is the one rule of which heads the CI reconcile
-// takes up; it reads no other column of the row's freshness.
+// ci_read_sha (migration 20261130021129) is read and written by no code.
 //
 // A merged pull request's merge commit is recorded as on its base branch, for good, as soon as
 // this row is written: GitHub completing the merge is itself the proof that the branch held
@@ -303,8 +304,15 @@ func markHeadNotStored(err error) error {
 // owes its own read; that read cannot publish its head row until this write releases the lock.
 // The issue-link API still takes no head-row lock in its transaction.
 //
-// Every error this function answers is ErrHeadNotStored: nothing of the row, the seed and the
-// events was written, and the caller may write all three again.
+// A write that applies an open head of a repository of the merge window (windowRepo, which the
+// writers that know the window set) records the window's checks of that head from Dispatch's copy
+// of intake's record, last, just before its commit (recordHeadWindowChecks): a head's checks can
+// settle before the push that makes it the pull request's head reaches Dispatch, and the window
+// records them at whichever of the two comes second. That step takes no head row, owner or link
+// read after the head's window lock, so the lock comes after every lock the write takes before it.
+//
+// Every error this function answers is ErrHeadNotStored: nothing of the row, the seed, the events
+// and the window's checks was written, and the caller may write all of them again.
 func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events.Broker, head PullRequestHead) error {
 	seedsBranch := head.seedsBranch()
 	records := broker != nil && head.AttributionComplete
@@ -386,6 +394,11 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 			return fmt.Errorf("%w: %w", ErrHeadNotStored, err)
 		}
 	}
+	if applied && head.windowRepo != "" && head.State == "open" && head.HeadSHA != "" {
+		if err := recordHeadWindowChecks(ctx, tx, head); err != nil {
+			return markHeadNotStored(err)
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("%w: store the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
@@ -393,6 +406,24 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		broker.Publish(event)
 	}
 	return nil
+}
+
+// recordHeadWindowChecks records the merge window's checks of head, an open head of a repository
+// of the window that a write applied, in tx, the write's transaction, last before its commit: it
+// takes the head's window lock (ciHeadWindowLock), as a revision of the head stored in the copy
+// takes it, so whichever of the two comes second reads what the other committed, and then records
+// the head's checks from the copy where its newest revision has settled (recordArrivedWindowCopy),
+// keyed by the window's spelling of the repository. A failure is the write's: the caller answers it
+// as ErrHeadNotStored, so the envelope is delivered again.
+func recordHeadWindowChecks(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
+	// The row's repository is already its canonical name (upsertHeadUnderCanonicalName), so no rename
+	// pair applies.
+	copyHead := CIHeadOf(refs.Renames{}, head.Repo, head.HeadSHA)
+	if _, err := tx.Exec(ctx, ciHeadWindowLock, copyHead.Repo, copyHead.HeadSHA); err != nil {
+		return fmt.Errorf("take the window lock of %s@%s: %w", copyHead.Repo, copyHead.HeadSHA, err)
+	}
+	_, err := recordArrivedWindowCopy(ctx, tx, head.windowRepo, head.Number, copyHead)
+	return err
 }
 
 // seedsBranch is whether writing head records its merge commit as on its base branch, for good:
@@ -833,11 +864,13 @@ type headsStatement struct {
 }
 
 // newHeadsStatement makes both forms of the read whose text after the WITH list is statement:
-// `with recursive`, then terms, which is linkedPullRequestTerms over an Attributor's rename pairs
-// for a statement that reads linked_pulls and "" for one that does not, then the relation
-// pull_request_heads (storedHeadsRelation, or answeredHeadsRelation), then statement. args is how
-// many parameters statement takes, and the answers' parameters are numbered after them. keeps is
-// answeredHeadsRelation's: "" for a read that lays every answer of its request.
+// `with recursive`, then terms, which is issueSubject and the terms over it of the issue's
+// linked pull requests (linkedPullRequestTerms, or issueHeadsTerms for a statement that reads
+// issue_heads) over an Attributor's rename pairs for a statement that reads linked_pulls, and ""
+// for one that does not, then the relation pull_request_heads (storedHeadsRelation, or
+// answeredHeadsRelation), then statement. args is how many parameters statement takes, and the
+// answers' parameters are numbered after them. keeps is answeredHeadsRelation's: "" for a read
+// that lays every answer of its request.
 func newHeadsStatement(terms, statement string, args int, keeps string) headsStatement {
 	with := "with recursive "
 	if terms != "" {
@@ -1304,8 +1337,43 @@ func (a HeadAnswers) args() []any {
 	}
 }
 
-// headsAttributedQuery is HeadsAttributedTo's statement after its WITH list, its two arms
-// HeadAttributedTo's: the attributed rows and the linked ones, the linked ones naming their
+// issueHeadsTerm is the term issue_heads: each open or merged pull request head of an issue of
+// `subjects`, with that issue's key (issue_key), one row for each arm that reads it. Its first arm
+// is the rows attributed to the issue, and its second the rows of the pull requests the issue's
+// links name in a repository it does not resolve to (linked_pulls, joined by linkedHeadJoin),
+// which name that repository in linked_repo, empty for an attributed row. It reads `subjects` and
+// linked_pulls from the terms before it (issueHeadsTerms), and pull_request_heads as the statement
+// names it: the relation a results read's WITH list names after it (headsStatement), which
+// `with recursive` lets a term read, and the table where the statement names no such relation.
+//
+// It is the one rule of which heads are an issue's. HeadsAttributedTo lists one issue's
+// (headsAttributedQuery), HeadAttributedTo asks whether a commit is one of them, and the copy of
+// intake's CI evidence keeps every issue's at any age (ci_head_retention.go). Every head the
+// results read selects is one of the rows of HeadsAttributedTo (api's ciHeadsOf), in every
+// repository scope and at every named commit, so the heads the results read can read and the
+// heads the copy keeps cannot come apart.
+const issueHeadsTerm = `issue_heads as (
+		select s.key as issue_key, h.repo, h.number, h.head_sha, h.state = 'open' as is_open, h.checked_at,
+			h.event_at, '' as linked_repo, h.merged_at, h.attribution_rule
+		from subjects s join pull_request_heads h on h.issue_key = s.key
+		where h.state in ('open', 'merged')
+		union all
+		select l.issue_key, h.repo, h.number, h.head_sha, h.state = 'open', h.checked_at, h.event_at, l.repo,
+			h.merged_at, h.attribution_rule
+		from linked_pulls l
+		` + linkedHeadJoin + `
+		where h.state in ('open', 'merged')
+	)`
+
+// issueHeadsTerms are the terms of issue_heads over the `subjects` term the statement defines
+// before them: the repository walk and the linked pull requests of every subject
+// (linkedPullRequestTerms over renames), then issueHeadsTerm.
+func issueHeadsTerms(renames refs.Renames) string {
+	return linkedPullRequestTerms(renames) + ",\n\t" + issueHeadsTerm
+}
+
+// headsAttributedQuery is HeadsAttributedTo's statement after its WITH list: the rows of
+// issue_heads, those of the one issue its WITH list names, the linked ones naming their
 // repository. `distinct on` the four columns other than linked_repo drops a row both arms read,
 // which a stale attribution can make — one judged while the issue resolved to the pull request's
 // repository — and `linked_repo desc` keeps the linked arm's copy: the row is of a repository the
@@ -1317,26 +1385,16 @@ var headsAttributedQuery = `
 			as newest_merged_in_repo from (
 		select distinct on (number, head_sha, checked_at, event_at)
 			repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
-		from (
-			select repo, number, head_sha, state = 'open' as is_open, checked_at, event_at, '' as linked_repo,
-				merged_at, attribution_rule
-			from pull_request_heads
-			where issue_key = $1 and state in ('open', 'merged')
-			union all
-			select h.repo, h.number, h.head_sha, h.state = 'open', h.checked_at, h.event_at, l.repo,
-				h.merged_at, h.attribution_rule
-			from linked_pulls l
-			` + linkedHeadJoin + `
-			where h.state in ('open', 'merged')
-		) arms
+		from issue_heads
 		order by number, head_sha, checked_at, event_at, linked_repo desc
 	) heads
 	order by greatest(checked_at, event_at) desc nulls last, number desc`
 
-// headsAttributedRead is headsAttributedQuery whole, for both callers, its linked pull requests
-// read over renames (linkedPullRequestTerms). NewAttributor builds it once from its rename pairs.
+// headsAttributedRead is headsAttributedQuery whole, for both callers: issue_heads of the one issue
+// $1 (issueSubject), its linked pull requests read over renames (issueHeadsTerms). NewAttributor
+// builds it once from its rename pairs.
 func headsAttributedRead(renames refs.Renames) headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(renames), headsAttributedQuery, 1, "")
+	return newHeadsStatement(issueSubject+", "+issueHeadsTerms(renames), headsAttributedQuery, 1, "")
 }
 
 // HeadsAttributedTo is every open or merged pull request that is issueKey's — attributed to it,
@@ -1504,9 +1562,8 @@ const PullRequestHeadBatch = 200
 // each change GitHub makes to an open pull request — a push is `synchronize`, a close or a merge
 // `closed`, a reopen `reopened`, a new base branch `edited`, and a rename of its head branch
 // closes it — and the intake writes the row from each (recordPullRequestHead). A delivery the
-// listener failed is sent again by the redelivery sweep (redeliver) for as long as GitHub keeps
-// it, 72 hours, and the intake's durable keeps what reached the stream while no process consumed
-// it.
+// listener failed is sent again by the redelivery sweep of Envoy's webhook intake for as long as GitHub keeps it, 72
+// hours, and the intake's durable keeps what reached the stream while no process consumed it.
 //
 // This list is the one statement of the pass's limits; every other passage cites it. Each of these
 // reaches an open pull request's row only at the pull request's next event or its merge:
@@ -2177,7 +2234,16 @@ func (a *Attributor) FreshPullRequestHead(
 }
 
 func (a *Attributor) servesWindow(repo string) bool {
-	return slices.ContainsFunc(a.mergeWindow, func(configured string) bool { return strings.EqualFold(configured, repo) })
+	return a.windowRepoOf(repo) != ""
+}
+
+// windowRepoOf is the merge window's spelling of repo (WithMergeWindow), compared without case as
+// GitHub compares repository names, and "" where the window does not run for repo.
+func (a *Attributor) windowRepoOf(repo string) string {
+	if i := slices.IndexFunc(a.mergeWindow, func(configured string) bool { return strings.EqualFold(configured, repo) }); i >= 0 {
+		return a.mergeWindow[i]
+	}
+	return ""
 }
 
 // refreshPullRequestHead also reports whether the read completed attribution.
@@ -2218,6 +2284,7 @@ func (a *Attributor) freshPullRequestHead(
 	head := &read.head
 	head.windowAttributionPending = !owedRead && head.State == "open" && !head.AttributionComplete &&
 		a.servesWindow(head.Repo)
+	head.windowRepo = a.windowRepoOf(head.Repo)
 	if err := upsertHeadUnderCanonicalName(ctx, pool, broker, *head, repoFull); err != nil {
 		return FreshHead{}, false, err
 	}
@@ -2429,6 +2496,7 @@ func (a *Attributor) ReadCommitPulls(
 			return pulls, err
 		}
 		head := headRow(canonical, payload, attributed, nil)
+		head.windowRepo = a.windowRepoOf(canonical)
 		if attributed.complete {
 			facts := payloadFacts(canonical, payload)
 			facts.CommitMessages = attributed.messages
@@ -2571,7 +2639,7 @@ func (in *Intake) recordPullRequestHead(ctx context.Context, payload map[string]
 		AttributionComplete: attributed.complete, Title: payload["title"], URL: payload["url"],
 		EventAt: envelopeTime(payload["updated_at"]), CheckedAt: checkedAt,
 		MergeCommitSHA: payload["merge_commit_sha"], MergedAt: envelopeTime(payload["merged_at"]),
-		FromEvent: true, attributionCheck: check,
+		FromEvent: true, attributionCheck: check, windowRepo: in.attributor.windowRepoOf(repoFull),
 	}, given)
 }
 

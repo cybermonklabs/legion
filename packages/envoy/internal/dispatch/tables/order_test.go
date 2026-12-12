@@ -25,7 +25,7 @@ var (
 	notesUnderModules = map[string]string{
 		"dispatch-auth": "dispatch-identity", "dispatch-delivery": "dispatch-deploys", "dispatch-docs": "dispatch-documents",
 		"dispatch-duty": "dispatch-platform", "dispatch-embedqueue": "dispatch-search", "dispatch-events": "dispatch-platform",
-		"dispatch-outbox": "dispatch-platform", "dispatch-pmdoc": "dispatch-lib", "dispatch-redeliver": "dispatch-platform",
+		"dispatch-outbox": "dispatch-platform", "dispatch-pmdoc": "dispatch-lib",
 		"dispatch-refs": "dispatch-graph", "dispatch-store": "dispatch-platform", "dispatch-text": "dispatch-lib",
 		"dispatch-textversions": "dispatch-search",
 	}

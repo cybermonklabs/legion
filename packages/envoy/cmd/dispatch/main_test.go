@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -32,13 +33,16 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
+	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
@@ -58,6 +62,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -398,6 +403,330 @@ func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
 	}
 }
 
+// A deployment that sets DISPATCH_VERDICT_APP_ID or DISPATCH_REVIEWER_APP_ID starts: the
+// server reads neither for anything, so a value that is no App id starts as well as one that is,
+// and the start logs one line for each that is set, naming it and saying it is no longer read.
+func TestABootThatSetsARetiredAppIDStartsAndLogsIt(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
+		"DISPATCH_VERDICT_APP_ID":  "not an App id",
+		"DISPATCH_REVIEWER_APP_ID": "5341243",
+	}})
+	process.waitHealthy(t)
+	for _, name := range []string{"DISPATCH_VERDICT_APP_ID", "DISPATCH_REVIEWER_APP_ID"} {
+		lines := process.logLines(name)
+		if len(lines) != 1 || !strings.Contains(lines[0], "no longer read") {
+			t.Errorf("the start logged %d lines naming %s (%q), want one saying it is no longer read:\n%s", len(lines), name, lines, process.Output.String())
+		}
+	}
+}
+
+// intakeSweepBucket is the bucket the sweep of Envoy's webhook intake over the App webhook's failed deliveries keeps its
+// cursor and records in, which Dispatch neither opens nor writes.
+const intakeSweepBucket = "envoy_webhook_redelivery"
+
+// ciEvidenceBucket is the bucket a head's CI evidence moves to out of the CI state bucket
+// (cievidence.BucketName), which Dispatch neither opens nor writes.
+const ciEvidenceBucket = "envoy_ci_evidence"
+
+// sweepOrCIRead is the path of a GitHub request only a CI reconcile pass, a verify loop or a
+// webhook redelivery sweep sends: the App webhook's deliveries and the redelivery of one, and a
+// commit's check runs, check suites and statuses.
+var sweepOrCIRead = regexp.MustCompile(`^/app/hook/deliveries|^/repos/[^/]+/[^/]+/commits/[^/]+/(check-runs|check-suites|statuses|status)$`)
+
+// deliveryReconcileRan is the line duty.Exclusive writes once a delivery reconcile pass has run.
+var deliveryReconcileRan = []string{`msg="dispatch duty: leased pass ran"`, "lease=delivery-reconcile"}
+
+// The server runs no CI reconcile pass, no verify loop and no webhook redelivery sweep: intake
+// keeps each head's CI evidence and redelivers the App webhook's failed deliveries. The real
+// binary, with NATS, a GitHub App whose every call goes to a loopback GitHub and a delivery
+// reconcile every second, starts beside the state intake's sweep keeps: the redelivery bucket,
+// made first, holds a cursor and a record whose next request is due. After the first delivery
+// reconcile pass:
+//
+//   - GitHub was sent no request under the App webhook's deliveries, a redelivery among them, and
+//     none to a commit's check runs, check suites or statuses;
+//   - the redelivery bucket holds no write past the test's own, the CI state bucket no key outside
+//     ci.ask., and envoy_ci_evidence no key;
+//   - no lease ci-reconcile, ci-verify or webhook-redelivery was taken, by the log or by the record
+//     of served periods (duty_passes);
+//   - /healthz's github member names neither webhook_redelivery nor ci_reconcile.
+func TestTheServerStartsNoCIReconcileAndNoRedeliverySweep(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedDeliverySettings(t, database)
+	_, natsURL := testnats.Start(t)
+	conn := testnats.Connect(t, natsURL)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatalf("JetStream context: %v", err)
+	}
+
+	sweepState := testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{
+		Bucket: intakeSweepBucket, TTL: 72 * time.Hour, Storage: natsgo.FileStorage,
+	})
+	const guid = "0b6c2a10-5d1e-4c7a-9f00-000000000001"
+	due := time.Now().UTC().Add(-time.Minute).Truncate(time.Second)
+	failedAt := due.Add(-10 * time.Minute)
+	pending := "pending." + due.Format("20060102.15.04") + "." + guid
+	for key, value := range map[string]string{
+		"cursor": fmt.Sprintf(`{"at":%q,"indexed":true}`, due.Format(time.RFC3339)),
+		"guid." + guid: fmt.Sprintf(`{"attempts":1,"refusals":0,"last_attempt_at":%q,"next_attempt_at":%q,"first_delivered_at":%q,`+
+			`"delivery":{"id":7,"guid":%q,"delivered_at":%q,"redelivery":false,"status":"Bad Gateway","status_code":502,`+
+			`"event":"pull_request","action":"opened","repository_id":1},"pending":%q}`,
+			failedAt.Format(time.RFC3339), due.Format(time.RFC3339), failedAt.Format(time.RFC3339),
+			guid, failedAt.Format(time.RFC3339), pending),
+		pending: "",
+	} {
+		if _, err := sweepState.Put(key, []byte(value)); err != nil {
+			t.Fatalf("put %s in %s: %v", key, intakeSweepBucket, err)
+		}
+	}
+	sweepWrites := lastSequence(t, js, intakeSweepBucket)
+	ciState := testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: cievidence.BucketName})
+	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: ciEvidenceBucket})
+
+	var (
+		mu      sync.Mutex
+		refused []string
+	)
+	github := githubtest.Server(t, githubtest.Spec{
+		Record: func(r *http.Request) {
+			if sweepOrCIRead.MatchString(r.URL.Path) {
+				mu.Lock()
+				defer mu.Unlock()
+				refused = append(refused, r.Method+" "+r.URL.Path)
+			}
+		},
+		Handle: func(w http.ResponseWriter, r *http.Request) {
+			status, body := githubFakeAnswer(r)
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+		},
+	})
+	env := githubAppEnv(t, github)
+	env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "1s"
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
+	process.waitHealthy(t)
+	process.waitForLog(t, 60*time.Second, deliveryReconcileRan...)
+
+	mu.Lock()
+	sent := slices.Clone(refused)
+	mu.Unlock()
+	if len(sent) > 0 {
+		t.Errorf("GitHub was sent %q, requests only a CI reconcile pass, a verify loop or a webhook redelivery sweep sends", sent)
+	}
+
+	if after := lastSequence(t, js, intakeSweepBucket); after != sweepWrites {
+		t.Errorf("%s's last sequence moved from %d to %d: the server wrote to intake's sweep's state", intakeSweepBucket, sweepWrites, after)
+	}
+	keys, err := ciState.Keys()
+	if err != nil && !errors.Is(err, natsgo.ErrNoKeysFound) {
+		t.Fatalf("list the keys of %s: %v", cievidence.BucketName, err)
+	}
+	for _, key := range keys {
+		if !strings.HasPrefix(key, "ci.ask.") {
+			t.Errorf("%s holds %s, a key outside ci.ask.: the server wrote CI evidence", cievidence.BucketName, key)
+		}
+	}
+	if writes := lastSequence(t, js, ciEvidenceBucket); writes != 0 {
+		t.Errorf("%s's last sequence is %d: the server wrote CI evidence", ciEvidenceBucket, writes)
+	}
+
+	retired := []string{"ci-reconcile", "ci-verify", "webhook-redelivery"}
+	for _, lease := range retired {
+		if lines := process.logLines("lease=" + lease); len(lines) > 0 {
+			t.Errorf("the server took the lease %s:\n%s", lease, strings.Join(lines, "\n"))
+		}
+	}
+	rows, err := database.Pool.Query(t.Context(), `select lease from duty_passes where split_part(lease, '/', 1) = any($1)`, retired)
+	if err != nil {
+		t.Fatalf("read duty_passes: %v", err)
+	}
+	served, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read duty_passes: %v", err)
+	}
+	if len(served) > 0 {
+		t.Errorf("duty_passes records a period served under %q", served)
+	}
+
+	answer := process.readHealthz(t, testwait.Context(t))
+	if _, named := answer.reads["delivery_reconcile"]; !named {
+		t.Fatalf("/healthz's github member names no delivery_reconcile, so it is not the App's: %s", answer.body)
+	}
+	for _, gone := range []string{"webhook_redelivery", "ci_reconcile"} {
+		if _, named := answer.reads[gone]; named {
+			t.Errorf("/healthz's github member names %s: %s", gone, answer.body)
+		}
+	}
+}
+
+// lastSequence is the last sequence the stream of the KV bucket holds, 0 for a bucket never
+// written.
+func lastSequence(t *testing.T, js natsgo.JetStreamContext, bucket string) uint64 {
+	t.Helper()
+	info, err := js.StreamInfo("KV_" + bucket)
+	if err != nil {
+		t.Fatalf("read the stream of %s: %v", bucket, err)
+	}
+	return info.State.LastSeq
+}
+
+// The delivery reconcile reads a CI-results run that no event brought. The real binary starts with
+// a GitHub App whose every call goes to a loopback GitHub, no NATS, so no intake hears of any run,
+// no delivery settings, and a delivery reconcile every second. A project defaults to acme/results,
+// where GitHub lists one completed scheduled run of ci-results.yaml at main whose commit holds no
+// spec directory and whose attempt ran no job, so a read of the run records it with no result.
+// duty.Exclusive writes a delivery reconcile pass's line only once the whole pass has run, so when
+// the first such line is written, that pass's repair of the CI-results runs is over and its read of
+// the run is recorded: spec_check_run_reads holds the read of that run's attempt, for the project,
+// with the run's workflow, event and commit. No other part of the server lists the runs of the
+// CI-results workflows, so a pass without that repair records no read and fails the test.
+func TestTheDeliveryReconcileStillRecordsACIResultsRunOnceCIReconcileIsGone(t *testing.T) {
+	t.Parallel()
+	const (
+		project    = "CIR"
+		repository = "acme/results"
+		runID      = 9001
+		attempt    = 1
+	)
+	headSHA := strings.Repeat("c", 40)
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, default_repo)
+		values ($1, 'CI results', 'alice', $2)`, project, repository); err != nil {
+		t.Fatalf("seed the project that defaults to %s: %v", repository, err)
+	}
+
+	// Created before the process starts, so both the process's first listing of recent runs and its
+	// sweep list the run.
+	created := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+	run, err := json.Marshal(map[string]any{
+		"id": runID, "run_attempt": attempt, "head_sha": headSHA, "head_branch": "main", "event": "schedule",
+		"path": contracts.CIResultsPath, "status": "completed", "conclusion": "success",
+		"created_at": created, "updated_at": created.Add(5 * time.Minute),
+		"repository": map[string]any{"full_name": repository},
+	})
+	if err != nil {
+		t.Fatalf("encode the run: %v", err)
+	}
+	listing := "/repos/" + repository + "/actions/workflows/" + contracts.CIResultsPath + "/runs"
+	runRead := fmt.Sprintf("/repos/%s/actions/runs/%d", repository, runID)
+	var (
+		mu    sync.Mutex
+		asked []string
+	)
+	// GitHub as githubFakeAnswer gives it, with the run in the listing of ci-results.yaml's runs
+	// created in a window that holds it, and the run's own read. The listing of
+	// ci-results-push.yaml's runs is empty, the commit's spec directory GitHub's 404 and the
+	// attempt's jobs an empty listing.
+	github := githubtest.Server(t, githubtest.Spec{
+		Record: func(r *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			asked = append(asked, r.Method+" "+r.URL.Path)
+		},
+		Handle: func(w http.ResponseWriter, r *http.Request) {
+			status, body := githubFakeAnswer(r)
+			switch r.URL.Path {
+			case listing:
+				window := r.URL.Query().Get("created")
+				since, until, cut := strings.Cut(window, "..")
+				from, fromErr := time.Parse(time.RFC3339, since)
+				to, toErr := time.Parse(time.RFC3339, until)
+				if !cut || fromErr != nil || toErr != nil {
+					t.Errorf("GitHub was asked for the runs of %s created in %q, which is no window of two moments", contracts.CIResultsPath, window)
+					status, body = http.StatusUnprocessableEntity, `{"message":"Validation Failed"}`
+					break
+				}
+				status, body = http.StatusOK, `{"total_count":0,"workflow_runs":[]}`
+				if !created.Before(from) && !created.After(to) {
+					body = `{"total_count":1,"workflow_runs":[` + string(run) + `]}`
+				}
+			case runRead:
+				status, body = http.StatusOK, string(run)
+			}
+			w.WriteHeader(status)
+			_, _ = io.WriteString(w, body)
+		},
+	})
+	env := githubAppEnv(t, github)
+	env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "1s"
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: env})
+	process.waitHealthy(t)
+	process.awaitLog(t, deliveryReconcileRan...)
+
+	type storedRead struct{ project, workflowPath, event, headSHA, outcome string }
+	var stored storedRead
+	err = database.Pool.QueryRow(t.Context(), `
+		select project_key, workflow_path, event, head_sha, outcome
+		from spec_check_run_reads where repository = $1 and run_id = $2 and attempt = $3`,
+		repository, runID, attempt).Scan(&stored.project, &stored.workflowPath, &stored.event, &stored.headSHA, &stored.outcome)
+	if errors.Is(err, pgx.ErrNoRows) {
+		mu.Lock()
+		sent := slices.Clone(asked)
+		mu.Unlock()
+		t.Fatalf("no read of run %d attempt %d of %s is recorded after a delivery reconcile pass; GitHub was asked %q\n%s",
+			runID, attempt, repository, sent, process.Output.String())
+	}
+	if err != nil {
+		t.Fatalf("read the record of the read of run %d attempt %d of %s: %v", runID, attempt, repository, err)
+	}
+	want := storedRead{project: project, workflowPath: contracts.CIResultsPath, event: "schedule", headSHA: headSHA, outcome: "recorded"}
+	if stored != want {
+		t.Errorf("the record of the read of run %d attempt %d of %s = %+v, want %+v", runID, attempt, repository, stored, want)
+	}
+}
+
+// Every row this server writes in github_rate_limits is under a scope of Dispatch's own: app,
+// installation:<id>, and the GraphQL scopes graphql and graphql:installation:<id>. The real
+// binary, with NATS, the delivery settings and a GitHub that answers every request signed with the
+// App's JWT with a secondary limit (403, Retry-After 60), runs for one delivery reconcile
+// interval, whose pass meets that limit and records it under app. A row under any other scope
+// fails the test, naming the scope.
+func TestNoCallerHoldsTheRedeliveryScope(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	seedDeliverySettings(t, database)
+	_, natsURL := testnats.Start(t)
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		// An App's JWT is three dot-separated parts; an installation token holds no dot.
+		if bearer, signed := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); signed && strings.Count(bearer, ".") == 2 {
+			w.Header().Set("Retry-After", "60")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again."}`)
+			return
+		}
+		status, body := githubFakeAnswer(r)
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	}})
+	env := githubAppEnv(t, github)
+	env["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "2s"
+	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
+	process.waitHealthy(t)
+	process.waitForLog(t, 60*time.Second, deliveryReconcileRan...)
+
+	rows, err := database.Pool.Query(t.Context(), `select scope from github_rate_limits order by scope`)
+	if err != nil {
+		t.Fatalf("read github_rate_limits: %v", err)
+	}
+	scopes, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read github_rate_limits: %v", err)
+	}
+	if !slices.Contains(scopes, "app") {
+		t.Errorf("github_rate_limits holds %q, no row under app: the delivery reconcile met no limit, so the test read nothing:\n%s", scopes, process.Output.String())
+	}
+	own := regexp.MustCompile(`^(app|installation:[0-9]+|graphql(:installation:[0-9]+)?)$`)
+	for _, scope := range scopes {
+		if !own.MatchString(scope) {
+			t.Errorf("github_rate_limits holds a row under %s, a scope no caller of Dispatch's own writes", scope)
+		}
+	}
+}
+
 func TestResolveBootConfigFencesHeaderIdentityToTrustedLocalHarnesses(t *testing.T) {
 	t.Parallel()
 	withoutAcknowledgement := headerIdentityEnvironment(map[string]string{
@@ -713,34 +1042,6 @@ func TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone(t *testing.T) {
 				}
 			})
 		}
-	}
-}
-
-// redeliver-webhooks reads DISPATCH_GITHUB_API_BASE too, and refuses a credential in it by the
-// setting alone before it opens the database or connects to NATS: the DATABASE_URL here names a
-// database that does not exist, which the run never reaches. A made-up token stands in the base.
-func TestRedeliverWebhooksRefusesACredentialInTheGitHubAPIBase(t *testing.T) {
-	t.Parallel()
-	const token = "madeUpGitHubToken0123"
-	at := "@"
-	for name, base := range map[string]string{
-		"a user name and a token":  "https://ghuser:" + token + at + "ghe.invalid/api/v3",
-		"a token as the user name": "https://" + token + at + "ghe.invalid/api/v3",
-		"a token in the query":     "https://ghe.invalid/api/v3?access_token=" + token,
-	} {
-		t.Run(name, func(t *testing.T) {
-			var out bytes.Buffer
-			code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
-				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
-				"DISPATCH_GITHUB_API_BASE": base,
-			}), &out)
-			if code != 2 || !strings.HasPrefix(out.String(), "redeliver-webhooks: DISPATCH_GITHUB_API_BASE cannot be read: ") {
-				t.Fatalf("redeliverWebhooks = %d, %q; want 2 and the refusal by DISPATCH_GITHUB_API_BASE", code, out.String())
-			}
-			if strings.Contains(out.String(), token[:10]) {
-				t.Errorf("the output %q holds part of the token", out.String())
-			}
-		})
 	}
 }
 
@@ -1204,25 +1505,29 @@ func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 // this process does not run, whatever the record holds of it; unknown before the copy of the
 // record has loaded; no_attempt for a read the record holds no attempt of; and succeeded or failed
 // from the attempt it holds, with that attempt's time in UTC, and the cause of a failed one. `at`
-// and `cause` are present and null wherever the state carries neither, and the four keys come in
-// githubreads.Reads' order. A failed read leaves the status 200 and `ok` true, and a database that
-// does not answer leaves the entries as the copy has them beside its 503.
+// and `cause` are present and null wherever the state carries neither, and the keys come in
+// githubreads.Reads' order. A row of a read this build does not make, the webhook redelivery
+// sweep's `webhook_redelivery` and the CI reconcile's `ci_reconcile`, is in no answer. A failed
+// read leaves the status 200 and `ok` true, and a database that does not answer leaves the entries
+// as the copy has them beside its 503.
 func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	succeededAt := time.Date(2026, 11, 18, 3, 4, 5, 678901000, time.FixedZone("UTC+2", 2*60*60))
 	failedAt := succeededAt.Add(90 * time.Second)
 	cause := "GET https://api.github.com/repos/acme/deploy/installation: status 503: unavailable"
-	recorded := loadedGitHubReadCopy(t, []githubreads.Recorded{
+	unmade := []string{"webhook_redelivery", "ci_reconcile"}
+	rows := []githubreads.Recorded{
 		{Read: githubreads.ArchitectureImport, At: succeededAt, Succeeded: true},
 		{Read: githubreads.DeliveryReconcile, At: failedAt, Cause: cause},
-		{Read: githubreads.CIReconcile, At: failedAt, Cause: "a read this process does not run"},
-	})
+	}
+	for _, read := range unmade {
+		rows = append(rows, githubreads.Recorded{Read: githubreads.Read(read), At: failedAt, Cause: "a read this build does not make"})
+	}
+	recorded := loadedGitHubReadCopy(t, rows)
 	reads := &gitHubReads{recordCopy: recorded, runs: map[githubreads.Read]bool{
-		githubreads.WebhookRedelivery:  true,
 		githubreads.ArchitectureImport: true,
 		githubreads.DeliveryReconcile:  true,
-		githubreads.CIReconcile:        false,
 	}}
 	// entry is an entry as written: at in RFC 3339 UTC, and at and cause null where nil.
 	entry := func(state string, at *time.Time, failure *string) map[string]any {
@@ -1235,11 +1540,19 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		}
 		return answer
 	}
+	// requireNoUnmadeRead requires github to name no entry for a read this build does not make.
+	requireNoUnmadeRead := func(when string, github json.RawMessage) {
+		t.Helper()
+		keys := jsonObjectKeys(t, github)
+		for _, read := range unmade {
+			if slices.Contains(keys, read) {
+				t.Errorf("healthz %s: github keys %q name %s, a read this build does not make", when, keys, read)
+			}
+		}
+	}
 	fromTheCopy := map[string]map[string]any{
-		"webhook_redelivery":  entry("no_attempt", nil, nil),
 		"architecture_import": entry("succeeded", &succeededAt, nil),
 		"delivery_reconcile":  entry("failed", &failedAt, &cause),
-		"ci_reconcile":        entry("off", nil, nil),
 	}
 
 	status, health := probeGitHubReads(t, database, reads)
@@ -1247,21 +1560,43 @@ func TestHealthzNamesEachStateOfAGitHubReadFromItsCopy(t *testing.T) {
 		t.Fatalf("healthz with a failed GitHub read = %d, ok %t, db %t; want 200 with ok and db true", status, health.OK, health.DB)
 	}
 	requireGitHubReads(t, "with the copy loaded", health.GitHub, fromTheCopy)
+	requireNoUnmadeRead("with the copy loaded", health.GitHub)
 
 	status, health = probeGitHubReads(t, nil, reads)
 	if status != http.StatusServiceUnavailable || health.OK || health.DB {
 		t.Fatalf("healthz with no database = %d, ok %t, db %t; want 503 with ok and db false", status, health.OK, health.DB)
 	}
 	requireGitHubReads(t, "with no database", health.GitHub, fromTheCopy)
+	requireNoUnmadeRead("with no database", health.GitHub)
 
-	unloaded := &gitHubReads{recordCopy: &githubreads.Copy{}, runs: reads.runs}
+	// A read the record holds no attempt of is no_attempt, though the record holds rows of reads
+	// this build does not make.
+	unattempted := &gitHubReads{recordCopy: loadedGitHubReadCopy(t, rows[2:]), runs: reads.runs}
+	_, health = probeGitHubReads(t, database, unattempted)
+	requireGitHubReads(t, "with no attempt recorded", health.GitHub, map[string]map[string]any{
+		"architecture_import": entry("no_attempt", nil, nil),
+		"delivery_reconcile":  entry("no_attempt", nil, nil),
+	})
+	requireNoUnmadeRead("with no attempt recorded", health.GitHub)
+
+	// A read this process does not run is off, though the record holds a failed attempt of it.
+	notRun := &gitHubReads{recordCopy: recorded, runs: map[githubreads.Read]bool{
+		githubreads.ArchitectureImport: true,
+	}}
+	_, health = probeGitHubReads(t, database, notRun)
+	requireGitHubReads(t, "with the delivery reconcile not run", health.GitHub, map[string]map[string]any{
+		"architecture_import": entry("succeeded", &succeededAt, nil),
+		"delivery_reconcile":  entry("off", nil, nil),
+	})
+	requireNoUnmadeRead("with the delivery reconcile not run", health.GitHub)
+
+	unloaded := &gitHubReads{recordCopy: &githubreads.Copy{}, runs: notRun.runs}
 	_, health = probeGitHubReads(t, database, unloaded)
 	requireGitHubReads(t, "before the copy has loaded", health.GitHub, map[string]map[string]any{
-		"webhook_redelivery":  entry("unknown", nil, nil),
 		"architecture_import": entry("unknown", nil, nil),
-		"delivery_reconcile":  entry("unknown", nil, nil),
-		"ci_reconcile":        entry("off", nil, nil),
+		"delivery_reconcile":  entry("off", nil, nil),
 	})
+	requireNoUnmadeRead("before the copy has loaded", health.GitHub)
 }
 
 // loadedGitHubReadCopy is a copy of the record of GitHub reads whose first load read rows, as
@@ -1298,7 +1633,7 @@ func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (
 	return response.Code, health
 }
 
-// requireGitHubReads requires github to hold the four reads in githubreads.Reads' order, each
+// requireGitHubReads requires github to hold each read in githubreads.Reads' order, each
 // entry exactly the want of its key: its state, and its at and cause, present when null.
 func requireGitHubReads(t *testing.T, when string, github json.RawMessage, want map[string]map[string]any) {
 	t.Helper()
@@ -2013,23 +2348,30 @@ func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
 
 // An argument envoy-dispatch does not know is refused, never served: the server migrates the
 // database at boot, so a subcommand an image does not know would otherwise apply its migrations.
-// backfill-embeddings is one such argument now: the server's embedding queue keeps coverage
-// itself.
+// backfill-embeddings is one such argument now, since the server's embedding queue keeps coverage
+// itself, and redeliver-webhooks another, since Dispatch redelivers no webhook delivery. The
+// refusal lists the subcommands, and neither of them among them.
 func TestRunSubcommandRefusesAnUnknownSubcommand(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"cenus", "backfill-embeddings"} {
+	for _, name := range []string{"cenus", "backfill-embeddings", "redeliver-webhooks"} {
 		var stdout, stderr bytes.Buffer
 		code := runSubcommand(context.Background(), []string{name}, envGetter(nil), &stdout, &stderr)
 		if code != 2 {
 			t.Fatalf("%s: exit %d, want 2", name, code)
 		}
-		for _, want := range []string{fmt.Sprintf("unknown subcommand %q", name), "census", "redeliver-webhooks"} {
+		for _, want := range []string{fmt.Sprintf("unknown subcommand %q", name), "census"} {
 			if !strings.Contains(stderr.String(), want) {
 				t.Errorf("%s: stderr %q lacks %q", name, stderr.String(), want)
 			}
 		}
-		if strings.Contains(stderr.String(), "DATABASE_URL") || strings.Contains(stderr.String(), "backfill-embeddings,") {
-			t.Errorf("%s: stderr %q reads like a boot, or still lists backfill-embeddings", name, stderr.String())
+		_, listed, _ := strings.Cut(stderr.String(), "the subcommands are ")
+		for _, gone := range []string{"backfill-embeddings", "redeliver-webhooks"} {
+			if strings.Contains(listed, gone) {
+				t.Errorf("%s: stderr %q still lists %s", name, stderr.String(), gone)
+			}
+		}
+		if strings.Contains(stderr.String(), "DATABASE_URL") {
+			t.Errorf("%s: stderr %q reads like a boot", name, stderr.String())
 		}
 	}
 }

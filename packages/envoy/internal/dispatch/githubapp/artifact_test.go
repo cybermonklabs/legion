@@ -207,7 +207,7 @@ func TestArtifactZipRefusesAnotherAnswerAndNamesNoLocation(t *testing.T) {
 func TestArtifactZipNamesNoLocationThatDoesNotParse(t *testing.T) {
 	const location = "https://[storage.test/blobs/7?" + artifactSignature
 	_, client := artifactAPI(t, redirectTo(t, location))
-	ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+	ctx, attempt := githubreads.Begin(context.Background(), githubreads.DeliveryReconcile)
 	body, _, _, err := client.ArtifactZip(ctx, "ghs_installation", "acme", "web", 7, 1<<20)
 	if err == nil || body != nil {
 		t.Fatalf("ArtifactZip = %q, %v; want no body and an error", body, err)
@@ -239,7 +239,7 @@ func TestArtifactZipNamesNoLocationOfStoragesRedirectThatDoesNotParse(t *testing
 		w.WriteHeader(http.StatusFound)
 	})
 	_, client := artifactAPI(t, redirectTo(t, location))
-	ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+	ctx, attempt := githubreads.Begin(context.Background(), githubreads.DeliveryReconcile)
 	body, _, _, err := client.ArtifactZip(ctx, "ghs_installation", "acme", "web", 7, 1<<20)
 	if err == nil || body != nil {
 		t.Fatalf("ArtifactZip = %q, %v; want no body and an error", body, err)

@@ -27,9 +27,6 @@ import (
 
 func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error) {
 	var err error
-	if boot.VerdictAppID, err = verdictAppID(env); err != nil {
-		return bootConfig{}, err
-	}
 	if boot.MergeWindowRepos, err = mergeWindowRepos(env, boot.NATSDisabled); err != nil {
 		return bootConfig{}, err
 	}
@@ -65,7 +62,6 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 		// kept for one release: decisions-step
 		{"DISPATCH_TEST_HOLD_DECISIONS_STEP", &boot.HoldDecisionsStep},
 		{"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", &boot.ArchitectureImportAtStart},
-		{"DISPATCH_TEST_CI_RECONCILE_AT_START", &boot.CIReconcileAtStart},
 	} {
 		if err := testHookBool(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err

@@ -437,7 +437,7 @@ func TestReadPastHoldIsSentWhileTheSharedLimitHoldsAndRecordsTheLimitItMeets(t *
 		t.Fatalf("control: Read was sent while the ledger held the installation: %v", sent)
 	}
 
-	attempted, attempt := githubreads.Begin(ctx, githubreads.CIReconcile)
+	attempted, attempt := githubreads.Begin(ctx, githubreads.DeliveryReconcile)
 	body, status, header, err := client.ReadPastHold(attempted, token, "/repos/acme/web/actions/workflows?per_page=1")
 	if err != nil || status != http.StatusForbidden {
 		t.Fatalf("ReadPastHold = %d %q %v, want GitHub's 403 answered", status, body, err)

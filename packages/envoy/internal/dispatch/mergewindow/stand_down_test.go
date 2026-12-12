@@ -38,7 +38,7 @@ func TestAPassStandsDownOnARefusedSetting(t *testing.T) {
 	head1 := h.Commit(base, "one adds a file", map[string]string{"one.txt": "one\n"})
 	h.Open(1, "ACME-1", head1, "b1", "main")
 	h.Approve(1, head1)
-	h.Settle(1, head1)
+	h.Settle(head1)
 	h.Pass()
 	w.require(t, "1. every setting priority_first or none", create(head1, "success", freeTitle(1)))
 
@@ -47,7 +47,7 @@ func TestAPassStandsDownOnARefusedSetting(t *testing.T) {
 	head2 := h.Commit(base, "two adds a file", map[string]string{"two.txt": "two\n"})
 	h.Open(2, "ACME-2", head2, "b2", "main")
 	h.Approve(2, head2)
-	h.Settle(2, head2)
+	h.Settle(head2)
 	requireStandsDown(t, "2. OTHER's setting refused", w, standDownLine{
 		msg: "dispatch: merge window: the pass stands down: a project's delivery-rank setting is one this build cannot read",
 		holds: func(record map[string]any) bool {
@@ -75,7 +75,7 @@ func TestAPassStandsDownWhenTheSettingReadFails(t *testing.T) {
 	head1 := h.Commit(h.Origin.SHA("main"), "one adds a file", map[string]string{"one.txt": "one\n"})
 	h.Open(1, "ACME-1", head1, "b1", "main")
 	h.Approve(1, head1)
-	h.Settle(1, head1)
+	h.Settle(head1)
 
 	h.Exec(`alter table project_rank_orders rename column rank_order to rank_order_unread`)
 	requireStandsDown(t, "1. the settings' read fails", w, standDownLine{

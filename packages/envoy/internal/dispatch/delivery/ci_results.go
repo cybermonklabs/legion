@@ -7,8 +7,8 @@ package delivery
 // GitHub App, holds the run to each condition of the read in one order, and writes every result of
 // the run in one transaction with the record of the read, or records the first condition it fails
 // as its refusal (specresults.RecordRead, specresults.RefuseRead). The intake, which hears of a run
-// from GitHub's workflow_run event, and the CI reconcile pass, which lists the runs no event
-// brought, read a run through CIResults.Read. The two workflow files, CIResultsPath and
+// from GitHub's workflow_run event, and the delivery reconcile's repair, which lists the runs no
+// event brought, read a run through CIResults.Read. The two workflow files, CIResultsPath and
 // CIResultsPushPath, are named once, in package contracts, whose GithubEnvelopes relays a run of
 // either.
 
@@ -107,12 +107,6 @@ type CIResults struct {
 // between their tries on the real clock.
 func NewCIResults(pool *store.Pool, github *githubapp.Client, renames refs.Renames) *CIResults {
 	return &CIResults{pool: pool, github: github, renames: renames, clock: clock.Real()}
-}
-
-// Renames is the rename pairs c was built with (NewCIResults), which it reads each project's
-// default repository under.
-func (c *CIResults) Renames() refs.Renames {
-	return c.renames
 }
 
 // ciRunRefusal is the first condition of the read a run fails: its code and its words, which name

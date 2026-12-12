@@ -56,18 +56,18 @@ func TestWindowReconcileFindsEveryOpenPullRequest(t *testing.T) {
 	}
 	h.Open(1, "ACME-1", head1, "b1", "main")
 	approve(1, head1)
-	h.Settle(1, head1)
+	h.Settle(head1)
 	h.Open(2, "ACME-2", head2, "b2", "main")
 	approve(2, head2)
-	h.Settle(2, head2)
+	h.Settle(head2)
 	h.Open(3, "ACME-3", head3, "b3", "main")
-	h.Settle(3, head3)
+	h.Settle(head3)
 	for n := 4; n <= 101; n++ {
 		h.GitHub.SetPull(mergewindowtest.Pull{Number: n, Head: fmt.Sprintf("%040x", n), HeadRef: fmt.Sprintf("b%d", n), BaseRef: "main"})
 	}
 	h.Open(102, "ACME-4", head102, "b102", "main")
 	approve(102, earlier)
-	h.Settle(102, head102)
+	h.Settle(head102)
 	h.GitHub.StaleSearch()
 
 	var logs logtest.Buffer

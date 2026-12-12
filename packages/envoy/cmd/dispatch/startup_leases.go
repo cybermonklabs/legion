@@ -49,12 +49,11 @@ func (startup *startupState) openLeasePool() {
 	//     process that finds the lease held tries for again every five minutes until the fill's
 	//     record reads done.
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
-	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
-	//     import every 5 minutes, each starting after a random delay within one interval
-	//     (duty.RunJittered), and the webhook redelivery sweep every 2, sweeping at start
-	//     (redeliver.Sweeper.Run). A push of a source's branch imports that source at once
-	//     (delivery.PushImports, architecture.Importer.Pushed), so the architecture import's
-	//     timer repairs a push that never arrived. Each then
+	//     never arrived: the delivery reconcile and the architecture import every 5 minutes, each
+	//     starting after a random delay within one interval (duty.RunJittered). A push of a
+	//     source's branch imports that source at once (delivery.PushImports,
+	//     architecture.Importer.Pushed), so the architecture import's timer repairs a push that
+	//     never arrived. Each then
 	//     waits its interval less up to a tenth of it, drawn afresh every time
 	//     (duty.JitteredWithin), so no wait is longer than
 	//     the interval and two processes' ticks drift apart rather than staying in step. Under
@@ -67,8 +66,12 @@ func (startup *startupState) openLeasePool() {
 	//     batch is full), the reference forms drain (docs.Service.RunRefsFormsReconciliation, at
 	//     the same pace under a lease of its own), the repair of closed and reopened issues' asks
 	//     (api.RunIssueAskRepair, every 10 minutes on a plain ticker, after the boot's own
-	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
-	//     minute, which joinRegistry starts in serve), the keyed writes' maintenance sweep
+	//     unleased pass), the prune of the server process registry (processes.PrunePass, every
+	//     minute, which joinRegistry starts in serve: processes.RunPrune, or with NATS
+	//     delivery.CIHeadBackfill.Run around it), with the CI head backfill on its ticker,
+	//     its goroutine and its lease connection where the process has NATS
+	//     (delivery.CIHeadBackfill.Run: a pass at start and every 5 minutes under a lease and a
+	//     period of its own, ci-head-backfill), the keyed writes' maintenance sweep
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
 	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
 	//     and the display tree fill (texttreefill.Run, every hour from a tick at start, whose
@@ -173,24 +176,20 @@ func (startup *startupState) reserveLeases() {
 	// before the added queues, and the pool's size stays what it was.
 	leases.refsForms = reserve("refs forms")
 	leases.issueAskRepair = reserve("issue ask repair")
-	// The webhook redelivery sweep's and the CI reconcile pass's, reserved whether or not this
-	// configuration runs them, as every caller's here is: the count the pool is sized for is the
-	// same in every configuration.
-	leases.redeliver = reserve("webhook redelivery")
-	leases.ciReconcile = reserve("CI reconcile")
 	leases.windowReconcile = reserve("merge window reconcile")
 	// The merge window's evaluator (mergewindow.Run), apart from its reconcile: a reconcile pass
 	// holds its lease for minutes of GitHub reads while the evaluator judges and posts beside it.
 	leases.mergeWindow = reserve("merge window")
-	// The CI verify loop's (cireconcile.Reconciler.Verify), apart from the reconcile pass's: a
-	// reconcile pass holds its lease connection for up to five minutes while a verify pass that has
-	// requests to answer holds another under its own lease.
-	leases.ciVerify = reserve("CI verify")
 	leases.architectureImport = reserve("architecture import")
 	leases.deliveryReconcile = reserve("delivery reconcile")
 	leases.maintenanceSweep = reserve("maintenance sweep")
-	// The registry's prune (processes.RunPrune), which the registration in serve starts: reserved
-	// here so that this process's count is the same whether or not the registry admits it.
+	// The registry's prune (processes.RunPrune, or with NATS processes.PrunePass on
+	// delivery.CIHeadBackfill.Run), which the registration in serve starts: reserved
+	// here so that this process's count is the same whether or not the registry admits it. It is
+	// one caller with two leases: where the process has NATS the CI head backfill runs on the same
+	// goroutine and connection (delivery.CIHeadBackfill.Run), each tick taking the prune's lease and
+	// then, where a backfill pass is due, the backfill's, one after the other, so the backfill needs
+	// no connection of its own and the pool's size stays what it was.
 	leases.registryPrune = reserve("process registry prune")
 	// The embeddings project_key fill (api.RunEmbeddingProjectKeyFill): it is leased like any
 	// loop, and it holds its connection for the one pass of one to two hours it makes, so it

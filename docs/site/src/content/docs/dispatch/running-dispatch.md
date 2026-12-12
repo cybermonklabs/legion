@@ -60,8 +60,8 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 handed each server's host name unresolved.
 Dispatch's server creates and updates the `ENVOY_NOTIFICATIONS` stream as the Envoy listener
 does, so give it the listener's `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES`
-([Running the listener](/legion/dispatch/envoy/#running-the-listener)): it creates the stream and
-its webhook redelivery bucket with that many copies, raises one it finds with fewer, raises a
+([Running the listener](/legion/dispatch/envoy/#running-the-listener)): it creates the stream with
+that many copies, raises one it finds with fewer, raises a
 smaller byte limit, or none, to its own, never lowers either, and with no byte limit of its own
 keeps the one the stream has. The stream holds the most copies and the largest limit any Envoy
 program of the deployment carries, so a clustered deployment sets both alike in every listener and
@@ -502,17 +502,13 @@ itself.
 
 ### GitHub reads
 
-Four background loops read GitHub. Each runs under a lease, so one server makes each read in each
+Two background loops read GitHub. Each runs under a lease, so one server makes each read in each
 period. `github` holds one entry for each loop, in this order:
 
-- `webhook_redelivery`: the sweep that asks GitHub to redeliver the webhook deliveries that
-  failed, every 2 minutes.
 - `architecture_import`: the import of every enabled architecture source, every 5 minutes.
 - `delivery_reconcile`: the read of the pull requests and workflow runs that the
   [Delivery](/legion/dispatch/delivery/) page shows, and of the pull request heads that results
   are compared with, every 5 minutes.
-- `ci_reconcile`: the read of each open pull request's checks, and of its head's commit statuses
-  where the App's token for the repository holds Commit statuses, every 5 minutes.
 
 Each entry is `{"state": …, "at": …, "cause": …}`:
 
@@ -521,8 +517,7 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
   - `failed`: the newest attempt met a failure. The lists below say which failures count.
   - `no_attempt`: no attempt is recorded yet.
   - `unknown`: this server has not read the record of attempts yet.
-  - `off`: this server does not run the read. All four are `off` without the App's private key,
-    and `webhook_redelivery` and `ci_reconcile` are `off` without NATS too.
+  - `off`: this server does not run the read. Both are `off` without the App's private key.
 - `at` is when the newest attempt was recorded, as its pass ended, by the database's clock, in
   RFC 3339 UTC. It is `null` unless the state is `succeeded` or `failed`.
 - `cause` is the text of the first failure of that attempt, at most 1,024 bytes. A longer text is
@@ -543,8 +538,8 @@ the same App every 5 minutes, so a GitHub failure of those reads shows there wit
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
-nothing and met no failure: for example, the sweep before NATS connects, a CI reconcile with no
-repository to read, an architecture import with no enabled source, or a delivery reconcile with no
+nothing and met no failure: for example, an architecture import
+with no enabled source, or a delivery reconcile with no
 delivery settings and no pull request to read again. A pass that the server's shutdown cut short
 records nothing either. The same reads made by a route or a command record nothing.
 
@@ -559,14 +554,6 @@ that the GitHub client counts on every request a pass sends:
 
 The second kind is a part of its read that a loop gives up:
 
-- The webhook redelivery sweep: the list of the App webhook's deliveries fails, GitHub refuses a
-  redelivery request, or a rate limit stops the sweep.
-- The CI reconcile: a repository it reads that it cannot read (it gets no token for it, GitHub does
-  not answer for it or gives it a name that is not `owner/name`, or its open pull requests cannot
-  be listed), a project's default repository that the App is not installed on, a pull request head it
-  cannot read (an answer too large included), a failed read of a head's commit statuses, or a
-  rate limit that ends the pass, also one already in force when the pass starts. A read that the
-  pass's own time limit cut short is not one of these.
 - The architecture import: the sync of a source fails at a step that reads GitHub, which is its
   installation token, its branch head, its directory listing or its files. That includes the App
   not installed on the source's repository, a missing Contents permission, and a branch that
@@ -576,7 +563,9 @@ The second kind is a part of its read that a loop gives up:
   and PR-checks workflow runs, or the attribution inputs of stored pull requests); or the pass
   gives up one row of such a step: a pull request head it cannot read again, a head it attributes
   without its commit messages, a partial pull request it cannot complete, or a stored pull request
-  whose attribution inputs it cannot read.
+  whose attribution inputs it cannot read; or its repair of CI-results runs fails a listing of a
+  workflow's runs, a read of a run, or a read of Postgres for them (the projects' default
+  repositories, a repository's projects, or whether a run's read is recorded).
 
 At those points a failure counts whatever caused it, a database error inside the step included,
 because that error also ends that part of the read. The cause is the loop's own error, which
@@ -585,19 +574,18 @@ names what failed and where.
 These answers are not failures. The loop takes each one as data and goes on, so the attempt stays
 `succeeded`:
 
-- a delivery that GitHub no longer has (the sweep marks it expired);
+- a listing of a CI-results workflow's runs that GitHub answers `404 Not Found`, in a repository
+  that holds no such workflow, or of an owner on whose repositories the App is not installed (the
+  repair lists no run there);
 - a pull request or a workflow run that GitHub says is gone, or whose repository the App is no
   longer installed on (the delivery reconcile marks it as one it cannot fetch);
 - a pull request head that GitHub no longer has, or of a repository the App cannot read (the
   reconcile marks it as read);
 - a directory of an architecture source that GitHub answers `404 Not Found` for at the commit
   (the import reads it as an empty model);
-- a repository that only an issue names, which the App is not installed on (the CI reconcile
-  passes over it);
 - a `304 Not Modified`;
 - a page that the delivery reconcile asks for again after a 502, a 504 or a timeout, and then
   reads;
-- a CI reconcile query that fails when the reconcile then reads the same repository over REST;
 - a sync of an architecture source that fails and finds that another sync or a settings save
   changed the source first, once the import syncs the source again and that sync reaches GitHub:
   it sends a request, or meets a failure such as a rate limit already recorded. When the import
@@ -686,11 +674,10 @@ before. It holds:
   and `graphql_used`, `graphql_limit` and `graphql_reset`, with each reset in RFC 3339 UTC. The
   used count is the largest observed in the established window, not necessarily the latest answer.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
-  by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
-  and `ci_reconcile` (three of the loops above), `webhook_intake` (the delivery intakes), `api`
+  by the part of Dispatch that made them. Those are `architecture_import` and `delivery_reconcile`
+  (the two loops above), `webhook_intake` (the delivery intakes), `api`
   (the API and the GitHub proxy), `rate_reading` (the reading itself) and `other` (anything
-  else). `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token;
-  today it calls with the App's own credential alone.
+  else).
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names
@@ -721,7 +708,7 @@ GitHub counts every caller of an installation together. Its used counts are REST
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several
 points, and a refused REST call can cost nothing, so subtracting the own counts does not measure
 the use of the other servers or programs. A call that only the App's own credential makes, such as
-the webhook redelivery sweep's, is charged to no installation and is in no count. Neither is a
+an installation lookup, is charged to no installation and is in no count. Neither is a
 call to GitHub's `GET /rate_limit` endpoint, nor an answer of `304 Not Modified`, which GitHub
 does not charge. A read of a repository that is named `rate_limit` is counted.
 

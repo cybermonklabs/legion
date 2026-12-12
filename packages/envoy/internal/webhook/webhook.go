@@ -97,7 +97,7 @@ func failureLine(action, result string, err error) string {
 // failureOutcome is how a delivery whose envelope, or CI observation, the listener did not publish
 // is logged and answered. A refusal (bus.ErrRefused: too large to publish whole, or a subject NATS
 // does not accept) is refused the same way on every redelivery while the server's limits stand,
-// so it is a 422 `refused`, and its answer is the error, which says why; Dispatch's redelivery
+// so it is a 422 `refused`, and its answer is the error, which says why; intake's redelivery
 // sweep asks for it again like any failed delivery. Any other failure may pass on a redelivery,
 // so it is a 503 `failed`. A stream at its byte limit (bus.ErrStreamFull) is such a failure: it
 // takes the redelivery once age has made room, and until then that is a 503 as well. The

@@ -37,9 +37,9 @@ import (
 
 // pastResultsGitHub is the GitHub of TestPastTimeResultsWriteNothingAndAskGitHubNothing. The App
 // is installed on acme/widgets, whose default branch is main and which holds every commit asked
-// about. A commit's pull requests are none until the test names one (pulls); a compare answers
-// that main carries the commit; and every commit's check runs hold one passing run of
-// ciCheckRun. It counts every request, and while it is shut it fails the test on each one.
+// about. A commit's pull requests are none until the test names one (pulls), and a compare
+// answers that main carries the commit. It counts every request, and while it is shut it fails
+// the test on each one.
 type pastResultsGitHub struct {
 	t     *testing.T
 	shut  atomic.Bool
@@ -98,10 +98,6 @@ func newPastResultsRig(t *testing.T, statements *markedStatements) (http.Handler
 	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, `{"status":"behind"}`)
 	})
-	mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", func(w http.ResponseWriter, _ *http.Request) {
-		body, _ := json.Marshal(map[string]any{"total_count": 1, "check_runs": []any{completedRun(81, ciCheckRun, "success")}})
-		_, _ = w.Write(body)
-	})
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		store:         storetest.TracedStore(t, storetest.Open(t), statements),
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText},
@@ -127,8 +123,9 @@ const pastResultsChecks = ":::check{#k1 surface=\"cli\" run=\"go test ./...\" ne
 // heads answer, a check its default branch answers and a check CI proves. A result of the first
 // stands at the head of a pull request that no row holds, and a result of the second at a commit
 // the default branch carries, which no row records. So the present read asks GitHub for the
-// commit's pull requests, for a compare and for check runs, and stores a pull request head, a
-// branch answer and the head's attribution event. The read at the cut is a writer's read, made
+// commit's pull requests and for a compare, and stores a pull request head, a branch answer and
+// the head's attribution event; it reads the check CI proves from Dispatch's copy of intake's CI
+// record. The read at the cut is a writer's read, made
 // with GitHub shut: it answers each check and result of the cut, leaves out every field of the
 // comparison and of CI's run, each check's version and digest and whether the words of each
 // result moved, and names each in Dispatch-As-Of-Absent. The tracer finds no write of it to
@@ -261,7 +258,7 @@ func TestPastTimeResultsWriteNothingAndAskGitHubNothing(t *testing.T) {
 func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := issueInRepository(t, handler, "RSPC", "acme/widgets", "Respelled at a cut")
 	owner := "/api/v1/issues/" + issue.Key
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)
@@ -351,7 +348,7 @@ func TestARespelledChecksWordsAreLeftOutAtACut(t *testing.T) {
 func TestAChecksDigestThatAReindexChangedInPlaceIsLeftOutAtACut(t *testing.T) {
 	t.Parallel()
 	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	issue := issueInRepository(t, handler, "RIDX", "acme/widgets", "Re-indexed in place")
 	owner := "/api/v1/issues/" + issue.Key
 	uploaded := uploadDocument(t, handler, owner, "verification.md", respelledCheck)
@@ -448,7 +445,7 @@ const indexedAfterTheCutBlockBound = 20
 func TestAVersionFirstIndexedAfterTheCutGivesNoCheckDigestAtTheCut(t *testing.T) {
 	t.Parallel()
 	options := resultsGitHubOptions(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, nil)
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
 	options.deferBlockIndexBlocks = indexedAfterTheCutBlockBound
 	handler, database, _, served := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "RLTX", "acme/widgets", "Indexed after the cut")

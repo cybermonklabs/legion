@@ -31,10 +31,10 @@ func TestAnUnreadPublicationCannotPreventAConservativeFailure(t *testing.T) {
 			h.Approve(2, x.q)
 			h.Pass()
 			h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
-			h.Settle(2, x.q, "ci-ok")
+			h.Settle(x.q, "ci-ok")
 			h.Pass()
 			unrecorded := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
-			h.Settle(2, x.q)
+			h.Settle(x.q)
 			if factsUnread {
 				load := h.Evaluator.Load
 				h.Evaluator.Load = func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
@@ -90,7 +90,7 @@ func TestEachRepositoryGetsItsOwnPublicationObservationDeadline(t *testing.T) {
 	h.Approve(2, x.q)
 	h.Pass()
 	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
-	h.Settle(2, x.q, "ci-ok")
+	h.Settle(x.q, "ci-ok")
 	h.Pass()
 	unrecorded := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
 	h.Clock.Advance(time.Minute)
@@ -124,7 +124,7 @@ func TestANonSubjectIntentSleepsUntilExactHeadReentry(t *testing.T) {
 			h.Approve(2, x.q)
 			h.Pass()
 			h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
-			h.Settle(2, x.q, "ci-ok")
+			h.Settle(x.q, "ci-ok")
 			h.Pass()
 			unrecorded := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
 			publicationSQL(t, h, `create table publication_pass_events (event integer);
@@ -176,7 +176,7 @@ func TestANonSubjectIntentSleepsUntilExactHeadReentry(t *testing.T) {
 			if !draft {
 				h.Approve(1, x.p)
 			}
-			h.Settle(2, x.q)
+			h.Settle(x.q)
 			h.Pass()
 			latest := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
 			if latest.ID <= unrecorded.ID || h.GitHub.PublicationReads() <= reads {
@@ -215,7 +215,7 @@ func TestACompletionFilteredReadDoesNotConfirmAnUnseenLateCreate(t *testing.T) {
 	x := newPair(t)
 	h := x.h
 	h.Approve(2, x.q)
-	h.Settle(2, x.q, "ci-ok")
+	h.Settle(x.q, "ci-ok")
 	older := time.Now().UTC().Add(-time.Hour)
 	old := h.Evaluator
 	old.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{older}}),
@@ -237,7 +237,7 @@ func TestACompletionFilteredReadDoesNotConfirmAnUnseenLateCreate(t *testing.T) {
 	publicationSQL(t, h, `select pg_advisory_lock(1280266064,hashtext('merge-window')); select pg_advisory_unlock(1280266064,hashtext('merge-window'))`)
 	h.Evaluator = replica(old)
 	h.Evaluator.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: completedAtTransport{older.Add(time.Minute)}}))
-	h.Settle(2, x.q)
+	h.Settle(x.q)
 	h.Pass()
 	successor := requireLatestPublication(t, h, x.p, "failure", "Held by #2")
 	unblock()
@@ -310,10 +310,10 @@ func TestARefusedPublicationReadDoesNotRepeatAConfirmedFailure(t *testing.T) {
 	h.Approve(2, x.q)
 	h.Pass()
 	h.GitHub.FaultNextCheckCreate(mergewindowtest.CheckCreateFault{Head: x.p, Conclusion: "success", LoseResponse: true})
-	h.Settle(2, x.q, "ci-ok")
+	h.Settle(x.q, "ci-ok")
 	h.Pass()
 	uncertain := requireLatestPublication(t, h, x.p, "success", freeTitle(1))
-	h.Settle(2, x.q)
+	h.Settle(x.q)
 	h.GitHub.RefusePublicationReads(http.StatusBadGateway, 100)
 	beforeRead := h.GitHub.PublicationReads()
 	h.Pass()
@@ -338,12 +338,12 @@ func TestARefusedPublicationReadDoesNotRepeatAConfirmedFailure(t *testing.T) {
 	}
 	// Changing the current answer to success cannot treat a deferred failed observation as
 	// a successful observation. The old failure stays until the exceptional read succeeds.
-	h.Settle(2, x.q, "ci-ok")
+	h.Settle(x.q, "ci-ok")
 	h.Pass()
 	if latest := requireLatestPublication(t, h, x.p, "failure", "Held by #2"); latest.ID != corrected.ID {
 		t.Errorf("an unread success changed the corrected run: %d -> %d", corrected.ID, latest.ID)
 	}
-	h.Settle(2, x.q)
+	h.Settle(x.q)
 	h.Clock.Advance(mergewindow.PassInterval)
 	h.Pass()
 	if h.GitHub.PublicationReads() <= reads {
@@ -365,7 +365,7 @@ func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 	// first client has no installation provenance in a separately constructed client.
 	old := replica(h.Evaluator)
 	old.GitHub = h.GitHubClient(githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(t)))
-	h.Settle(2, x.q, "ci-ok")
+	h.Settle(x.q, "ci-ok")
 	arrived, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
@@ -386,7 +386,7 @@ func TestALatePublicationReceiptReassertsFailureOnce(t *testing.T) {
 	publicationSQL(t, h, `select pg_advisory_lock(1280266064,hashtext('merge-window')); select pg_advisory_unlock(1280266064,hashtext('merge-window'))`)
 	h.Evaluator = replica(old)
 	h.Evaluator.GitHub = h.GitHubClient()
-	h.Settle(2, x.q)
+	h.Settle(x.q)
 	h.GitHub.RefusePublicationReads(http.StatusBadGateway, 100)
 	h.Pass()
 	first := requireLatestPublication(t, h, x.p, "failure", "Held by #2")

@@ -35,7 +35,8 @@ type rowDrive struct {
 	// write its WriteNote names for a GET that writes. Every read-only window of the row must
 	// hold it, so a tracer that missed the handler's work cannot pass the row.
 	statement *regexp.Regexp
-	// alsoStatement holds an additional read whose presence must be proved in the same window.
+	// alsoStatement holds an additional statement whose presence must be proved in the same
+	// window: a read, or one of the writes a read may make (readMayWrite).
 	alsoStatement *regexp.Regexp
 	// fromMemory says why a read's handler runs no statement of its own, where it names none.
 	fromMemory string
@@ -156,10 +157,9 @@ var readRowDrives = map[string]rowDrive{
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {target: "/api/v1/merge-window/repos/" + driveWindowRepo + "/tail",
 		statement: statementOf(`\bfrom\s+merge_window_queues\s+where\s+repo\s*=\s*\$1\b`),
 		volatile:  []volatileMember{{"made_at", readTime}}},
-	"GET /api/v1/ci-reconcile/passes": {target: "/api/v1/ci-reconcile/passes", statement: statementOf(`\bci_reconcile_passes\b`)},
-	"GET /api/v1/me/agent-tokens":     {target: "/api/v1/me/agent-tokens", statement: statementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
-	"GET /api/v1/users":               {target: "/api/v1/users", statement: statementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
-	"GET /api/v1/people":              {target: "/api/v1/people", statement: statementOf(`\bselect\s+name,\s*email\s+from\s+people\s+order\s+by\s+email\b`)},
+	"GET /api/v1/me/agent-tokens": {target: "/api/v1/me/agent-tokens", statement: statementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
+	"GET /api/v1/users":           {target: "/api/v1/users", statement: statementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
+	"GET /api/v1/people":          {target: "/api/v1/people", statement: statementOf(`\bselect\s+name,\s*email\s+from\s+people\s+order\s+by\s+email\b`)},
 	// P's page lists P's reply (the seed's comments), so the route runs its list, the statement
 	// that runs only once the page is shown. Every credential of the drive acts as P, so a page
 	// shown to nobody would answer P, its own reader, an empty 200, which the list's absence alone
@@ -197,6 +197,8 @@ var readRowDrives = map[string]rowDrive{
 		statement: statementOf(`\bselect\s+i\.project_key,\s*p\.visibility\s*=\s*'private'\s+from\s+issues\s+i\b`)},
 	"GET /api/v1/issues/{key}/artifacts": {target: "/api/v1/issues/$issue/artifacts", statement: statementOf(`\bfrom\s+artifacts\s+where\s+issue_key\s*=\s*\$1\s+and\s+not\s+exists\s*\(\s*select\s+1\s+from\s+artifact_retirements\b`)},
 	// The after_merge and default_branch checks' read of whether a commit is on their branch.
+	// Both results routes also derive k6 at a copied head and an absent head; the v2 row
+	// inherits this drive.
 	"GET /api/v1/issues/{key}/results": {target: "/api/v1/issues/$issue/results", statement: statementOf(`\bfrom\s+branch_commits\s+where\s+repo\b`),
 		volatile: []volatileMember{
 			{"checks.*.compared_with.*.learned_at.at", "the moment the read learned a pull request's head from GitHub, its own clock: the read-only read stores nothing and keeps nothing after its request, so its writer's read asks GitHub again"},

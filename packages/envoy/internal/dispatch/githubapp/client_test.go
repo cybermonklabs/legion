@@ -595,7 +595,7 @@ func TestSendNotesTheAnswersNoCallerTakesAsData(t *testing.T) {
 				body, status, _, err := client.ReadConditionalWithin(ctx, "installation-token", tc.path, tc.etag, limit)
 				return fmt.Sprintf("status %d, body %q, error %v", status, body, err)
 			}
-			ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+			ctx, attempt := githubreads.Begin(context.Background(), githubreads.DeliveryReconcile)
 			withAttempt := read(ctx)
 			if without := read(context.Background()); without != withAttempt {
 				t.Fatalf("with an attempt the read answers %s, and without one %s; want the same answer", withAttempt, without)
@@ -704,28 +704,11 @@ func TestAnErrorOfAnAnswerWithNoBodyEndsAtItsStatus(t *testing.T) {
 		},
 		want: "GET {base}/repos/acme/web/git/blobs/b1 (docs/a.md): status 500",
 	}, {
-		name:   "the App webhook's deliveries",
-		refuse: "GET /app/hook/deliveries",
-		status: http.StatusInternalServerError,
-		call: func(ctx context.Context, client *Client) error {
-			_, err := client.Deliveries(ctx, time.Now(), nil)
-			return err
-		},
-		want: "GET {base}/app/hook/deliveries?per_page=100: status 500",
-	}, {
-		name:   "a redelivery request",
-		refuse: "POST /app/hook/deliveries/5/attempts",
-		status: http.StatusUnprocessableEntity,
-		call: func(ctx context.Context, client *Client) error {
-			return client.Redeliver(ctx, 5)
-		},
-		want: "POST {base}/app/hook/deliveries/5/attempts: status 422",
-	}, {
 		name:   "a limit GitHub answered",
-		refuse: "GET /app/hook/deliveries",
+		refuse: "GET /repos/acme/web/installation",
 		status: http.StatusTooManyRequests,
 		call: func(ctx context.Context, client *Client) error {
-			_, err := client.Deliveries(ctx, time.Now(), nil)
+			_, err := client.Installation(ctx, "acme", "web")
 			return err
 		},
 		want: "rate-limited by GitHub (status 429), next request in 1m0s",
@@ -783,7 +766,7 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 		if err != nil {
 			t.Fatalf("new client: %v", err)
 		}
-		ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+		ctx, attempt := githubreads.Begin(context.Background(), githubreads.DeliveryReconcile)
 		_, _, _, readErr := client.Read(ctx, "installation-token", "/repos/acme/web")
 		if readErr == nil {
 			t.Fatal("a read of a port that refuses every dial succeeded")
@@ -796,7 +779,7 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 
 	t.Run("the client's own timeout", func(t *testing.T) {
 		client := hangingGitHub(t, nil, WithRequestTimeout(50*time.Millisecond))
-		ctx, attempt := githubreads.Begin(context.Background(), githubreads.CIReconcile)
+		ctx, attempt := githubreads.Begin(context.Background(), githubreads.DeliveryReconcile)
 		_, _, _, readErr := client.Read(ctx, "installation-token", "/repos/acme/web")
 		if !errors.Is(readErr, context.DeadlineExceeded) {
 			t.Fatalf("a read past the client's request timeout: err = %v, want the deadline", readErr)
@@ -819,7 +802,7 @@ func TestSendNotesARequestGitHubDidNotAnswerUnlessItsCallerEnded(t *testing.T) {
 			<-arrived
 			end()
 		}()
-		ctx, attempt := githubreads.Begin(caller, githubreads.CIReconcile)
+		ctx, attempt := githubreads.Begin(caller, githubreads.DeliveryReconcile)
 		_, _, _, readErr := client.Read(ctx, "installation-token", "/repos/acme/web")
 		if !errors.Is(readErr, context.Canceled) {
 			t.Fatalf("a read whose caller ended: err = %v, want the cancel", readErr)
@@ -1476,8 +1459,8 @@ func TestNilClientAnswersErrNoAppKey(t *testing.T) {
 	if _, err := client.CheckSource(context.Background(), "legion", "arch"); !errors.Is(err, ErrNoAppKey) {
 		t.Fatalf("nil client check: got %v, want ErrNoAppKey", err)
 	}
-	if token, statuses, err := client.RepositoryTokenWithStatuses(context.Background(), "legion", "arch"); token != "" || statuses || !errors.Is(err, ErrNoAppKey) {
-		t.Fatalf("nil client RepositoryTokenWithStatuses: got (%q, %v, %v), want no token, no statuses and ErrNoAppKey", token, statuses, err)
+	if token, err := client.RepositoryToken(context.Background(), "legion", "arch"); token != "" || !errors.Is(err, ErrNoAppKey) {
+		t.Fatalf("nil client RepositoryToken: got (%q, %v), want no token and ErrNoAppKey", token, err)
 	}
 }
 

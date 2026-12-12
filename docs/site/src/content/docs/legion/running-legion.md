@@ -137,7 +137,7 @@ Beside the two role Apps, each preparation asks Dispatch whether its GitHub App,
 whose webhook carries GitHub's events ([The GitHub Apps](#the-github-apps)), is installed on the
 repository, and a read of the live records asks it of each repository the read adds that no
 preparation checked. A repository it is not installed on is worked all the same, but GitHub sends
-Legion none of its events and Dispatch has no delivery of it to redeliver, so nothing brings its
+Legion none of its events and there is no delivery of it to redeliver, so nothing brings its
 pull requests' changes in and its issues stand still. `legion state` names each such repository
 on a `webhook App missing on <repo>: <reason>` line, and `--json` lists it with its `reason` under
 `repositories.withoutWebhookApp`: the App is not installed, `the webhook App check failed:
@@ -201,15 +201,15 @@ for the checks the base requires and whether it requires a current branch, since
 whether the conflict needs a merge forward now. It reads no check run and no
 commit status: whether CI is red at a head reaches the daemon as Envoy's settled observation of
 that head's check runs and commit statuses, which is also where it reads whether a required check
-is green on a conflicting head. Dispatch's CI reconcile reads the
-commit statuses of each open head from GitHub where the Envoy App's token holds the Commit statuses
-permission, and the settlement names each one with its state.
+is green on a conflicting head. The settlement names each commit status the record holds with its
+state; Envoy's webhook intake repairs a check a webhook missed, and Dispatch reads CI from its copy
+of intake's record.
 Whether the merge happens is GitHub's to decide, under the rules that repository sets.
 
 The read as the workflow runtime starts and the read after a handoff can bring the record up
 to date when a GitHub webhook is still waiting behind the daemon's GitHub consumer or never
-arrives — GitHub can fail to deliver one, and Dispatch's redelivery sweep gives up after five
-attempts. Here is what those reads apply and what still needs a webhook or a separate read:
+arrives — GitHub can fail to deliver one, and the redelivery sweep of Envoy's webhook intake can
+give up on it. Here is what those reads apply and what still needs a webhook or a separate read:
 
 - **An opened or reopened pull request, in any phase.** An issue whose record holds no open pull
   request of its task has its task's branch, `legion/<KEY>`, looked up. Each open pull request on
@@ -472,14 +472,13 @@ for the accounts the profile its command names lists, each an account of the sec
 `ENVOY_GITHUB_WEBHOOK_SECRET`, its client id is Dispatch's `DISPATCH_APP_CLIENT_ID`, and its
 private key, as the PEM GitHub gives or its base64, is `DISPATCH_APP_PEM_B64`. The implement App
 writes `legion-verdict`: its id, from `<out>/implement.json`, is the listener's
-`ENVOY_VERDICT_APP_ID` and Dispatch's `DISPATCH_VERDICT_APP_ID`; set both to it so the listener and
-Dispatch's CI reconcile pass accept `tester` and `architect` check runs from the same App.
-Both exclude `legion-verdict` runs from every App and leave the verdict App's own check suites
-out of the CI record. While either setting is unset, its program reads the former name,
-`ENVOY_REVIEWER_APP_ID` or `DISPATCH_REVIEWER_APP_ID`, in its place. Whatever those settings hold,
-both programs record only the check suites whose App can hold a head: GitHub Actions' (App 15368)
-or a suite that names no App, by the suite's own `app.id`. Any other App's suite, the Envoy App's
-own among them, is left out. Other check runs are recorded from every App. Store the private keys where
+`ENVOY_VERDICT_APP_ID`, so the listener accepts `tester` and `architect` check runs from that App
+alone. It excludes `legion-verdict` runs from every App and leaves the verdict App's own check
+suites out of the CI record. While that setting is unset, the listener reads the former name,
+`ENVOY_REVIEWER_APP_ID`, in its place. Whatever those settings hold, the listener records only
+the check suites whose App can hold a head: GitHub Actions' (App 15368) or a suite that names no
+App, by the suite's own `app.id`. Any other App's suite, the Envoy App's own among them, is left
+out. Other check runs are recorded from every App. Dispatch reads no verdict App setting. Store the private keys where
 `github_apps.<role>` and
 Dispatch read them, delete the files, then install every App from
 `https://github.com/apps/<slug>/installations/new` on the same repositories.

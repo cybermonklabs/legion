@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
@@ -67,11 +68,17 @@ const bootProbeTimeout = 30 * time.Second
 // before the process counts as live once more; beside a live process whose keys it does not share
 // it refuses (Registration.Lost), and serving stops as at a signal and ends the process with 1
 // once drained (serveUntilStopped). The prune loop deletes what processes that died without
-// deregistering left behind, once overall under its lease. The announcer starts only now, so its
-// first pass counts this process among the live ones and never announces a build the fleet is
-// rolling away from.
+// deregistering left behind, once overall under its lease, on leases, the lease pool's connection
+// reserved for it. Where the process has NATS, backfill, the CI head backfill startDelivery built,
+// runs on the same goroutine and connection (delivery.CIHeadBackfill.Run): each tick runs the
+// prune's pass under its lease (processes.PrunePass, processes.PruneLease), then the backfill's
+// pass under its own where one is due, one after the other, so the pool holds no connection for the
+// backfill and the two never hold two at once, and each keeps its own period; backfill is nil
+// without NATS, which its asks go through, and the prune runs alone (processes.RunPrune). The
+// announcer starts only now, so its first pass counts this process among the live ones and never
+// announces a build the fleet is rolling away from.
 func joinRegistry(ctx context.Context, database *store.Store, instance processes.Instance, leases duty.Leases,
-	announcer *startup.Announcer) (*processes.Registration, error) {
+	backfill *delivery.CIHeadBackfill, announcer *startup.Announcer) (*processes.Registration, error) {
 	if _, err := database.Pool.HealthyWithin(ctx, bootProbeTimeout); err != nil {
 		return nil, fmt.Errorf("probe the database: %w", err)
 	}
@@ -80,7 +87,15 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 		return nil, err
 	}
 	slog.Info("dispatch: registered this server process", "instance", registration.ID)
-	go processes.RunPrune(ctx, database.Pool, leases)
+	if backfill != nil {
+		go backfill.Run(ctx, leases, delivery.LeasedPass{
+			Lease:    processes.PruneLease,
+			Interval: processes.PruneInterval,
+			Pass:     func(ctx context.Context) { processes.PrunePass(ctx, database.Pool) },
+		})
+	} else {
+		go processes.RunPrune(ctx, database.Pool, leases)
+	}
 	go announcer.Run(ctx)
 	return registration, nil
 }

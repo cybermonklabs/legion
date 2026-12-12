@@ -34,9 +34,11 @@ const (
 	//   - a search's record, the insert into search_records each search the search routes serve
 	//     makes once it has answered (storeSearchRecord), so a read-only token still searches.
 	//
-	// A read that writes any of them on the server's context carries a WriteNote saying so. Every
-	// other GET route is a GET that writes (readWritesState); only the caller-introspection mark
-	// admits a read-only credential on such a route.
+	// A read that writes any of them on the server's context carries a WriteNote saying so.
+	// Results enrollment is not an allowed read-only write: only writer-authorized results
+	// reads enroll unknown CI heads (enrollCIHeads). Every other GET route is a GET that writes
+	// (readWritesState); only the caller-introspection mark admits a read-only credential on
+	// such a route.
 	readWritesNothing
 	// readWritesState is a GET that writes: anything a read may not, wherever it runs. Its
 	// WriteNote names what it writes.

@@ -63,6 +63,13 @@ const (
 	// fixed moment, so two reads of the roster answer alike.
 	driveSessionsJSON = `[{"session_id":"` + driveSession + `","title":"The drive's session","roles":["implementer"],` +
 		`"capabilities":["aside","btw","steer"],"state":"live","last_seen":1763600000000}]`
+	// driveCIRun is the run the drive issue's check CI proves (k6) names, and driveCIRunID the one
+	// run of it the copy of intake's CI record holds, failed, at driveCIHead. Two stored open heads
+	// select one head the copy holds and one it lacks, driveCIAbsentHead.
+	driveCIRun        = "drive-ci"
+	driveCIRunID      = 7001
+	driveCIHead       = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+	driveCIAbsentHead = "c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2"
 )
 
 // driveWorld is the seeded store and the server that serves it: the rig with its stub broker,
@@ -494,12 +501,15 @@ func (w *driveWorld) seed(t *testing.T) {
 	putAgentState(t, w.rig.handler, ada, driveSession, map[string]any{"pinned": true})
 
 	// The results: a verification document with a before_merge, an after_merge and a
-	// default_branch check, each with a result. GitHub names, once they are recorded, the pull
-	// request whose head is the before_merge result's commit, merged into integration/x, which
-	// no row holds; and it answers which branches carry the other results' commits.
+	// default_branch check, each with a result, and a check CI proves, k6. GitHub names, once they
+	// are recorded, the pull request whose head is the before_merge result's commit, merged into
+	// integration/x, which no row holds; it answers which branches carry the other results'
+	// commits. Two other, stored open heads select k6's runs, one held failed by the copy and one
+	// absent from it. Only writer-authorized results reads enroll an absent head (enrollCIHeads).
 	verification := ":::check{#k1 surface=\"cli\" run=\"go test ./...\"}\nThe server records a result against a check.\n:::\n\n" +
-		afterMergeAndDefaultChecks
+		afterMergeAndDefaultChecks + "\n" + ciCheckBlock("k6", `negative_control="Break the build and watch the run fail." ci_check="`+driveCIRun+`"`)
 	uploadDocument(t, w.rig.handler, owner, "verification.md", verification)
+	writeCIRecord(t, w.raw, driveRepo, driveCIHead, completedRun(driveCIRunID, driveCIRun, "failure"))
 	for _, result := range []struct{ check, commit string }{
 		{"k1", headCommit}, {"k4", baseMergeCommit}, {"k4", integrationCommit}, {"k5", mergeCommit},
 	} {
@@ -507,6 +517,8 @@ func (w *driveWorld) seed(t *testing.T) {
 			t.Fatalf("record %s at %s: status=%d body=%s", result.check, result.commit, recorded.Code, recorded.Body.String())
 		}
 	}
+	writeHead(t, w.raw, driveRepo, 48, driveCIHead, "open", issue.Key)
+	writeHead(t, w.raw, driveRepo, 49, driveCIAbsentHead, "open", issue.Key)
 	w.github.answersPulls(func(repo, sha string) string {
 		if sha != headCommit {
 			return `[]`
@@ -531,8 +543,7 @@ func (w *driveWorld) seed(t *testing.T) {
 	w.seedWrites(t)
 	w.values["answersSince"] = url.QueryEscape(databaseNow(t, w.raw.Pool).UTC().Truncate(time.Second).Add(-time.Hour).Format(time.RFC3339))
 
-	// A CI reconcile pass, and the near-copy gate's answer to a drive project create.
-	openCIPass(t, w.raw, uuid.NewString(), time.Minute)
+	// The near-copy gate's answer to a drive project create.
 	var nearCopy string
 	if err := w.raw.Pool.QueryRow(context.Background(), `
 		select id::text from near_copy_checks where project_key = $1 order by created_at limit 1

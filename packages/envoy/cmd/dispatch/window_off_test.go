@@ -12,11 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -89,12 +92,11 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		t.Fatalf("seed the issue for pull request attribution: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	ci := makeCIStateBucket(t, natsURL)
-	if err := ci.Record(t.Context(), contracts.CIObservation{
-		Owner: windowOffOwner, Repo: windowOffName, Number: "7", SHA: windowOffHead, CheckName: "build",
-		CheckRunID: 1, Status: "completed", Conclusion: "success", ObservedAt: time.Now().Format(time.RFC3339),
+	if _, err := delivery.NewCIRevisions(nil, database.Pool, refs.Renames{}, nil, nil, nil).Apply(t.Context(), delivery.CIHeadRevision{
+		Head: delivery.CIHeadOf(refs.Renames{}, windowOffRepo, windowOffHead), Revision: 1, Settled: true, Complete: true, RevisionAt: time.Now(),
+		Checks: []delivery.CopiedCheck{{CheckRun: cievidence.CheckRun{Name: "build", ID: 1, Status: "completed", Conclusion: "success"}}},
 	}); err != nil {
-		t.Fatalf("record a passing build for the pull request head: %v", err)
+		t.Fatalf("record a passing build for the pull request head in the copy of intake's CI record: %v", err)
 	}
 	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
@@ -111,9 +113,6 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		"DISPATCH_APP_PEM_B64":                      pemText,
 		"DISPATCH_GITHUB_API_BASE":                  base,
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
-		// The CI bucket lets the window read CI state, but the separate CI reconcile's
-		// first tick is well outside the test, so it cannot account for any of these calls.
-		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 	}
 	if enabled {
 		env["DISPATCH_MERGE_WINDOW_REPOS"] = windowOffRepo
@@ -204,18 +203,26 @@ func (g *windowOffGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	label := r.Method + " " + r.URL.Path
 	window, status, answer := true, http.StatusOK, ""
 	switch label {
-	case "GET /app/installations", "GET /app/hook/deliveries":
+	case "GET /app/installations":
 		// The rate reader gets an empty installation list, so it reads no counters or
-		// installation tokens. The redelivery sweep also gets an empty delivery list.
+		// installation tokens.
 		window, answer = false, `[]`
 	case "GET /app":
 		// The rate reader reads the same App identity as the window's publisher.
 		window, answer = false, `{"id":1,"slug":"window-off"}`
 	case "GET " + windowOffRepoPath + "/installation", "GET /app/installations/1":
-		answer = installation
+		// Every App read of the repository looks its installation up and mints a token first,
+		// the delivery reconcile's as well as the window's, so neither is a window request.
+		window, answer = false, installation
+	case "GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results-push.yaml/runs",
+		"GET " + windowOffRepoPath + "/actions/workflows/.github/workflows/ci-results.yaml/runs":
+		// The delivery reconcile's repair of the CI-results runs no event brought lists the runs of
+		// the project's default repository: no run.
+		window, answer = false, `{"total_count":0,"workflow_runs":[]}`
 	case "GET " + windowOffRepoPath:
 		answer = `{"id":1,"full_name":"` + windowOffRepo + `"}`
 	case "POST /app/installations/1/access_tokens":
+		window = false
 		var grant struct {
 			Permissions   map[string]string `json:"permissions"`
 			RepositoryIDs []int             `json:"repository_ids"`

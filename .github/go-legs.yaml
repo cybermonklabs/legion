@@ -165,7 +165,6 @@ packages/envoy:
       - internal/dispatch/outbox                # 320 s
       - internal/dispatch/pmdoc                 # 242 s
       - internal/dispatch/refs                  # 186 s
-      - internal/dispatch/cireconcile           # 171 s
       - internal/dispatch/embedqueue            # 99 s
       - internal/dispatch/textversions          # 95 s
       - internal/dispatch/files                 # 40 s
@@ -174,7 +173,6 @@ packages/envoy:
       - internal/dispatch/routefile
       - internal/dispatch/platform/routing
       - internal/dispatch/graphcensus           # 24 s
-      - internal/dispatch/redeliver             # 22 s
       - internal/dispatch/identity              # 14 s
       - internal/dispatch/prclose              # 12 s (local Postgres run)
       - internal/dispatch/texttreefill          # 9 s

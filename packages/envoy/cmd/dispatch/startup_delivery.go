@@ -4,6 +4,8 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"strings"
+	"sync"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -13,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 func (state *startupState) startDelivery() (waitIntakes func()) {
@@ -49,11 +52,12 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 	// Every process announces the recorded deploys on their open issues, in batches after each
 	// deploy's own write commits; the route, the intake and the reconcile write deploys alike.
 	go delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
-	// waitIntakes waits for the three intakes to stop once ctx is cancelled: the two delivery
-	// intakes and the Legion state intake. StartIntakes and legion.StartIntake each return their
-	// stop as a function a second call of which returns once the first has, so a second call of
-	// waitIntakes does too. The shutdown runs it before it closes the database pool: each stop
-	// closes its intakes' NATS clients after their Runs return, then waits for any hand-back
+	// waitIntakes waits for the three intakes and the CI revisions reader to stop once ctx is
+	// cancelled: the two delivery intakes, the Legion state intake and the reader of intake's CI
+	// evidence revisions. StartIntakes and legion.StartIntake each return their stop as a function a
+	// second call of which returns once the first has, and so does the reader's stop, so a second
+	// call of waitIntakes does too. The shutdown runs it before it closes the database pool: each
+	// stop closes its intakes' NATS clients after their Runs return, then waits for any hand-back
 	// finalizer to release its duty.Hold through that pool. A hold left in place for its TTL
 	// names the stopped process's deliver subject, which a process of the build before holds,
 	// binding by lookup, goes on delivering at, so the next holder would read that binding as a dead
@@ -75,9 +79,11 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 		// hands over once the importer's Close has begun starts nothing
 		// (architecture.Importer.Pushed). Each intake's client writes with the deadline
 		// delivery.IntakeWriteDeadline, which says how long a write to a frozen link holds the
-		// client's Close and why no fixed time bounds that Close. No other client of the server
-		// takes that deadline, since the publisher and the agent stream relay publish payloads a
-		// slow link can take longer than that to accept.
+		// client's Close and why no fixed time bounds that Close. The CI revisions reader's
+		// connection takes that deadline too: it publishes only small answers, acknowledgements
+		// among them, and the CI head backfill's read requests, a few hundred bytes each. No other
+		// client of the server takes it, since the publisher and the agent stream relay publish
+		// payloads a slow link can take longer than that to accept.
 		connectIntake := func(name string) (*bus.Client, error) {
 			return bus.Connect(envoyConfig.Envoy.NatsURLs, serverClient(bus.WithEnvironment(env.lookup), bus.WithName(name),
 				bus.WithWriteDeadline(delivery.IntakeWriteDeadline))...)
@@ -104,12 +110,64 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			stopIntakes()
 			os.Exit(1)
 		}
+		// The reader of intake's CI evidence revisions writes Dispatch's copy of them in every
+		// process, with no lease: two revisions of one head apply one after the other under the
+		// lock of the head's row (delivery.CIRevisions). It pulls on a connection of its own, of
+		// Dispatch's NATS user, whose inbox prefix is under the reply root
+		// (natsgrant.DispatchCIRevisionsInbox), where the publisher's and the intakes' are
+		// nats.go's _INBOX., so no pull's answer reaches a session on a shared host user. It binds
+		// the durable provisioning made and makes none: a durable it cannot bind, absent or refused
+		// by the grant, is logged and bound again a minute later while the server serves on. A
+		// test process binds the name its own file gives and waits its own wait
+		// (boot.ciRevisionsDurable, DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER). Its stop waits for its
+		// Run, which returns once ctx ends, and then closes its connection.
+		revisionsConn, err := bus.Dial("dispatch-ci-revisions", envoyConfig.Envoy.NatsURLs, env.lookup,
+			append(serverBus(), bus.WithWriteDeadline(delivery.IntakeWriteDeadline), bus.WithInboxPrefix(natsgrant.DispatchCIRevisionsInbox))...)
+		if err != nil {
+			slog.Error("dispatch: connect the CI revisions reader to NATS", "error", err)
+			cancel()
+			stopIntakes()
+			stopLegionIntake()
+			os.Exit(1)
+		}
+		revisions := delivery.NewCIRevisions(revisionsConn, database.Pool, state.renames, state.met, nil, nil).
+			BindNamesFrom(boot.ciRevisionsDurable()).RebindAfter(boot.CIRevisionsRebindAfter).
+			WithMergeWindow(state.mergeWindow, state.approvalCheck)
+		revisionsDone := make(chan struct{})
+		go func() {
+			defer close(revisionsDone)
+			revisions.Run(ctx)
+		}()
+		// Dispatch's one sender of intake's read request (delivery.CIHeadReads) runs on the
+		// reader's connection, so the answer to each put comes under the reader's inbox prefix too.
+		// One caller asks through it: the CI head backfill, for each head a results read enrolled
+		// and the copy holds no revision of. The sender opens the CI store's handle at its first ask
+		// and never makes the store, so a store that is absent or that the grant does not let
+		// Dispatch open fails that ask, which the backfill logs and asks again at its next pass,
+		// while the server serves on. joinRegistry runs the backfill once this process is
+		// registered, on the registry prune's goroutine and lease connection; once ctx ends it asks
+		// no more, so the reader's stop may close the connection. Where the process has the GitHub
+		// App, each pass holds back the heads of an installation low on budget: it looks up a head's
+		// installation through the API's client, which caches it, and reads that installation's
+		// newest core counter from the rate reading startGitHubLoops started (state.rateReading),
+		// behind the reading's own lock, as the reading runs on a goroutine of its own. Without the
+		// App the backfill holds nothing back.
+		backfill := delivery.NewCIHeadBackfill(database.Pool, attributor, delivery.NewCIHeadReads(revisionsConn).AskForBackfill, nil, nil)
+		if gitHub, reading := appCtx.GitHub(), state.rateReading; gitHub != nil && reading != nil {
+			backfill.HoldBackBy(delivery.CIHeadBudget{InstallationOf: gitHub.RepositoryInstallation, NewestCore: reading.newestCore})
+		}
+		state.ciHeadBackfill = backfill
+		stopRevisions := sync.OnceFunc(func() {
+			<-revisionsDone
+			closeNATSOnExit("ci-revisions", revisionsConn.Close)
+		})
 		waitIntakes = func() {
 			stopIntakes()
 			stopLegionIntake()
+			stopRevisions()
 		}
 	} else {
-		slog.Info("dispatch: no NATS client — the delivery intakes and the Legion state intake are idle; the delivery reconcile alone still runs")
+		slog.Info("dispatch: no NATS client — the delivery intakes, the Legion state intake, the CI revisions reader and the CI head backfill are idle; the delivery reconcile alone still runs")
 	}
 	state.reconcile = reconcile
 	state.waitIntakes = waitIntakes
@@ -123,6 +181,27 @@ func (boot *bootConfig) pullRequestCloser(pool *store.Pool, github *githubapp.Cl
 		return nil
 	}
 	return prclose.New(pool, github, broker, attributor, envoyClient)
+}
+
+// ciRevisionsDurable is the CI revisions reader's lookup of the durable it binds
+// (delivery.CIRevisions.BindNamesFrom): nil where DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE names no
+// file, which leaves the reader's own, the contract's fixed name; else one called at each bind that
+// answers that file's trimmed content, read anew at each call, so a test moves the selection by
+// writing the file, with no restart. A read that fails is logged at ERROR and answers no name,
+// whose bind the reader fails, logs and makes again after its rebind wait.
+func (boot *bootConfig) ciRevisionsDurable() func() string {
+	path := boot.CIRevisionsDurableFile
+	if path == "" {
+		return nil
+	}
+	return func() string {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			slog.Error("dispatch: CI revisions: read the name of the durable to bind", "setting", "DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE", "path", path, "error", err)
+			return ""
+		}
+		return strings.TrimSpace(string(data))
+	}
 }
 
 // stopIntakesOnExit is main's deferred stop of the intakes: it cancels the process context, then

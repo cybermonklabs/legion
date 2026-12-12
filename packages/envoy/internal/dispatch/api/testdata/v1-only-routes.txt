@@ -67,7 +67,6 @@ GET /api/v1/block-links
 GET /api/v1/broadcasts
 POST /api/v1/broadcasts
 GET /api/v1/broadcasts/{id}
-GET /api/v1/ci-reconcile/passes
 DELETE /api/v1/comments/{id} # #3512, the author of a comment or an issue message can correct or delete it
 GET /api/v1/comments/{id}
 PATCH /api/v1/comments/{id}

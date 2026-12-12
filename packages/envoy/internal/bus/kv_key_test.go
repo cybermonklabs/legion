@@ -269,10 +269,9 @@ func TestRefusesReadAnswersTheSameRefusalAGetOfTheKeyAnswers(t *testing.T) {
 	}
 }
 
-// A caller that builds a key from text it does not control asks RefusesWrite whether this build can
-// write the key at all, before it writes anything (the webhook redelivery sweep, of a key holding
-// GitHub's delivery GUID), so it must answer exactly the refusal a real Put answers before sending:
-// it refuses the same keys, with the same ErrRefused classes and the same text, and answers nil
+// A caller counting writes sent (internal/kvchunk's sentWrite) asks RefusesWrite before counting a
+// create or update, so it must answer exactly the refusal a real Put answers before sending: it
+// refuses the same keys, with the same ErrRefused classes and the same text, and answers nil
 // wherever the Put reaches the bucket. The bound is pinned on both sides of the write's own, the
 // longest subject a key goes into (watchOverhead): a key one byte inside it and one at it are
 // written, and one a byte past it is refused, which a read of the same key still takes
@@ -348,11 +347,12 @@ func TestRefusesWriteAnswersTheSameRefusalAPutOfTheKeyAnswers(t *testing.T) {
 	}
 }
 
-// A caller counting deletes sent asks RefusesDelete before counting, so it must answer exactly
-// the refusal a real Delete answers before sending: the same ErrRefused classes and text, and nil
-// wherever the delete reaches the bucket. A delete's own bound (putOverhead) is wider than a
-// write's (watchOverhead): keys just inside and at the delete's bound, and one past the write's
-// bound but inside the delete's, must still delete. A key just past the delete's bound is refused.
+// A caller counting deletes sent (internal/kvchunk's SentDelete) asks RefusesDelete before
+// counting, so it must answer exactly the refusal a real Delete answers before sending: the same
+// ErrRefused classes and text, and nil wherever the delete reaches the bucket. A delete's own
+// bound (putOverhead) is wider than a write's (watchOverhead): keys just inside and at the
+// delete's bound, and one past the write's bound but inside the delete's, must still delete. A key
+// just past the delete's bound is refused.
 func TestRefusesDeleteAnswersTheSameRefusalADeleteOfTheKeyAnswers(t *testing.T) {
 	t.Parallel()
 	client, err := Connect([]string{testnats.URL(t)})

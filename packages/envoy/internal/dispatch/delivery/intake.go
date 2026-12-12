@@ -193,14 +193,13 @@ func (in *Intake) Run(ctx context.Context) {
 // kind that is not a string, are errMalformedPayload.
 //
 // Every envelope is then handed to the merge window (recordWindowFields), which records a pull
-// request's, a push's, a review's, a checks settlement's and a merge group's facts for its
-// repositories (windowRepos), with the approval check of the intake's Attributor
-// (WithApprovalCheck), whose run a settlement may ask the window's reconcile to read, and ignores
-// every other kind and repository. It comes after the handler, so the head row the window reads
-// is this event's. None of its facts is a delivery fact, so a review, a settlement and a merge
-// group are answered not handled. A window write that fails is logged and changes neither answer,
-// so the envelope's delivery facts and freshness stand and the window's reconcile repairs the
-// facts within five minutes.
+// request's, a push's, a review's and a merge group's facts for its repositories (windowRepos),
+// and ignores every other kind and repository, a checks settlement among them, since a head's
+// checks come from Dispatch's copy of intake's record alone (window_checks.go). It comes after the
+// handler, so the head row the window reads is this event's. None of its facts is a delivery fact,
+// so a review, a settlement and a merge group are answered not handled. A window write that fails
+// is logged and changes neither answer, so the envelope's delivery facts and freshness stand and
+// the window's reconcile repairs the facts within five minutes.
 //
 // A merge group of a repository of the merge-group cancel's (cancels) is then recorded for the
 // cancel (recordMergeGroupCancel), under the envelope's dedupe key and delivery GUID, which is why
@@ -256,7 +255,7 @@ func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelop
 		handled = settings != nil
 	}
 	if len(in.windowRepos) != 0 {
-		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, in.attributor.approvalCheck, payload, fields); windowErr != nil {
+		if _, windowErr := recordWindowFields(ctx, in.pool, in.windowRepos, payload, fields); windowErr != nil {
 			in.tuning.log.Error("dispatch delivery: record the merge window's facts; the window's reconcile repairs them",
 				"kind", kind, "error", windowErr)
 		}
@@ -358,8 +357,8 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 // a repository two projects default to, naming them. A read that is pending, an attempt GitHub has
 // not completed or names no such attempt of yet, a read that failed, and an envelope whose run_id
 // or run_attempt is malformed are answered as an error, which deliver logs at WARN
-// (`process event`) and acknowledges, as it does a failed read of a deploy run: the CI reconcile
-// pass lists every completed run no read is recorded of and reads it. A recorded and a refused read
+// (`process event`) and acknowledges, as it does a failed read of a deploy run: the delivery
+// reconcile's repair lists every completed run no read is recorded of and reads it. A recorded and a refused read
 // are logged at INFO. A run_attempt past the int32 range is malformed: an attempt is a small
 // number, spec_check_run_reads keeps it in an integer (int4) column, and the reader converts it to
 // int, which is 32 bits wide on a 32-bit platform.
@@ -388,7 +387,7 @@ func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]strin
 	case err != nil:
 		return true, err
 	case read.Outcome == CIRunPending:
-		return true, fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending; the CI reconcile pass reads it once it is", runID, attempt, repository)
+		return true, fmt.Errorf("CI-results run %d attempt %d of %s is not completed at GitHub, so its read is pending until the delivery reconcile reads it after completion", runID, attempt, repository)
 	case read.Outcome == specresults.ReadRecorded, read.Outcome == specresults.ReadRefused:
 		in.tuning.log.Info("dispatch delivery: read a CI-results run", "repo", repository, "run_id", runID, "attempt", attempt,
 			"project", projects[0], "outcome", read.Outcome, "results", read.Results, "code", read.Code)

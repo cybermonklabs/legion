@@ -3,6 +3,7 @@ package natsgrant_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -16,12 +17,16 @@ import (
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/cievidence/kvask"
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -120,8 +125,9 @@ func withRoomSubjects(dispatch set) set {
 // the merge base, so moving them here rewrites no hub's rendered authorization; the changes since
 // are the listener state and last-seen buckets' subjects (withStateBuckets), JetStream's stream
 // names and the known-session bucket's purge (sinceMergeBase), each added to every set built on
-// listenerGrant, the two grants Dispatch gained (withLegionStateDurable, withRoomSubjects), added
-// to the Dispatch set alone, and the selection bucket. The listener's two sets end their publish
+// listenerGrant, the three grants Dispatch gained (withLegionStateDurable, withCIRevisions,
+// withRoomSubjects) and the bucket writes it gave up (withoutDispatchsBucketWrites), each to or
+// from the Dispatch set alone, and the selection bucket. The listener's two sets end their publish
 // list with the selection bucket's reads and writes (withSelectionBucket), which the fresh consumer
 // naming mode needs, while Host, Dispatch, the session's set and the daemon's gain none of them.
 // Every row compares the full list.
@@ -136,7 +142,7 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 		}{
 			"Listener":     {withSelectionBucket(withStateBuckets(t, base.Listener[id], id)), natsgrant.Listener(id)},
 			"ListenerHost": {withSelectionBucket(withStateBuckets(t, base.ListenerHost[id], id)), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))), natsgrant.Dispatch(id)},
+			"Dispatch":     {withRoomSubjects(withCIRevisions(t, withLegionStateDurable(t, withStateBuckets(t, withoutDispatchsBucketWrites(t, base.Dispatch[id]), id)))), natsgrant.Dispatch(id)},
 			"Host":         {withStateBuckets(t, base.Host[id], id), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -147,6 +153,43 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 	requireSet(t, base.Daemon, natsgrant.Daemon(), "Daemon()")
 	require.NotEmpty(t, base.DispatchDurables)
 	require.Equal(t, append(slices.Clone(base.DispatchDurables), "legion-state-events"), natsgrant.DispatchDurables())
+}
+
+// withoutDispatchsBucketWrites is dispatch, a Dispatch set of the merge-base fixture, without the
+// key-value calls Dispatch gave up after the merge base: every entry of the webhook redelivery
+// bucket's, which followed delivery-jobs' acknowledgement, and every entry of the CI store's,
+// envoy_ci_state, which the listener grant names after legion_agents', but its stream info. That
+// entry is the first of the read request's calls (natsgrant.ReadRequestCalls), which Dispatch keeps
+// where the listener grant names it, so it stays where the fixture holds it; withCIRevisions adds
+// the request's put and direct get after the revisions durable's calls. The fixture must hold each
+// entry it takes out once, so a fixture set the change does not reach fails here rather than
+// compare unchanged.
+func withoutDispatchsBucketWrites(t *testing.T, dispatch set) set {
+	t.Helper()
+	gone := []string{
+		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
+	}
+	for _, bucket := range []string{"envoy_ci_state", "envoy_webhook_redelivery"} {
+		stream := "KV_" + bucket
+		gone = append(gone,
+			"$JS.API.STREAM.CREATE."+stream,
+			"$JS.API.STREAM.UPDATE."+stream,
+			"$JS.API.DIRECT.GET."+stream+".>",
+			"$JS.API.STREAM.MSG.GET."+stream,
+			"$KV."+bucket+".>",
+			"$JS.API.CONSUMER.CREATE."+stream+".>",
+			"$JS.API.CONSUMER.DELETE."+stream+".>",
+			"$JS.FC."+stream+".>",
+		)
+	}
+	for _, entry := range gone {
+		at := slices.Index(dispatch.Publish, entry)
+		require.True(t, at >= 0 && !slices.Contains(dispatch.Publish[at+1:], entry), "the fixture's Dispatch set holds %s other than once", entry)
+	}
+	return set{
+		Publish:   slices.DeleteFunc(slices.Clone(dispatch.Publish), func(entry string) bool { return slices.Contains(gone, entry) }),
+		Subscribe: dispatch.Subscribe,
+	}
 }
 
 // withLegionStateDurable is dispatch, a Dispatch set of the merge-base fixture, with the grant
@@ -167,6 +210,32 @@ func withLegionStateDurable(t *testing.T, dispatch set) set {
 			"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		),
 		Subscribe: dispatch.Subscribe,
+	}
+}
+
+// withCIRevisions is dispatch, a Dispatch set of the merge-base fixture with the Legion state
+// intake's durable (withLegionStateDurable), with what Dispatch gained after the merge base for
+// intake's CI evidence: after legion-state-events' calls in the publish list, the info, pull and
+// acknowledgements of its durable dispatch-ci-revisions on ENVOY_CI_REVISIONS, then the put of a
+// read request's key in envoy_ci_state and that key's direct get (natsgrant.ReadRequestCalls but
+// the bucket's stream info, which the fixture holds already); and in the subscribe list, before
+// every session's agent stream frames, the inbox prefix of the reader of the revisions. Nothing
+// else of the set moves here.
+func withCIRevisions(t *testing.T, dispatch set) set {
+	t.Helper()
+	after := slices.Index(dispatch.Publish, "$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>")
+	require.GreaterOrEqual(t, after, 0, "the Dispatch set holds no legion-state-events acknowledgement")
+	frames := slices.Index(dispatch.Subscribe, "agentstream.*.frames")
+	require.GreaterOrEqual(t, frames, 0, "the fixture's Dispatch set subscribes no agent stream frames")
+	return set{
+		Publish: slices.Insert(slices.Clone(dispatch.Publish), after+1,
+			"$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_REVISIONS.dispatch-ci-revisions",
+			"$JS.ACK.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>",
+			"$KV.envoy_ci_state.ci.ask.*.*.*",
+			"$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*",
+		),
+		Subscribe: slices.Insert(slices.Clone(dispatch.Subscribe), frames, "_INBOX_envoy._dispatch_ci_revisions.>"),
 	}
 }
 
@@ -778,6 +847,10 @@ func TestEveryReplyPrefixIsUnderTheReplyRoot(t *testing.T) {
 	}{
 		{"listener", natsgrant.Listener("m"), "", []string{"_INBOX.>"}},
 		{"listener host", natsgrant.ListenerHost("m"), "", []string{"_INBOX.>"}},
+		// Dispatch's CI revisions reader is under the root (DispatchCIRevisionsInbox), and
+		// outsideTheRoot passes its subscribe; the row names no prefix, since the grant's role lanes
+		// carry queue groups, which subscribes does not model, and
+		// TestDispatchsGrantBindsTheCIRevisionsDurable holds the grant to that prefix on a server.
 		{"dispatch", natsgrant.Dispatch("m"), "", []string{"_INBOX.>"}},
 		{"host", natsgrant.Host("m"), "", []string{"_INBOX.>"}},
 		{"daemon", natsgrant.Daemon(), "", []string{"_INBOX.>"}},
@@ -1506,6 +1579,465 @@ func TestNoGrantSubscribesAKeySubject(t *testing.T) {
 	for _, pattern := range []string{"_INBOX.>", "notifications.>", "$KV", "KV.envoy_roles.>"} {
 		require.False(t, natsserver.SubjectsCollide(pattern, keys), "the rule refuses %q, which no key subject matches", pattern)
 	}
+}
+
+// grantOf is grant as a user of a test server holds it (testnats.StartGranted).
+func grantOf(grant natsgrant.Permissions) testnats.Grant {
+	return testnats.Grant{
+		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
+		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+	}
+}
+
+// grantedConnection connects to uri as the nkey user whose seed is seed, with options, and
+// returns the connection with the asynchronous errors the server sends it, a refused publish's
+// among them. It connects through testnats.AwaitConnectSeed, which makes the connect again when a
+// try times out, until the test binary's deadline less testwait's margin, so a handshake a loaded
+// machine answers late costs the row time and not its connection; a refusal of the connect fails
+// the row, which needs the connection. The test's end closes the connection.
+func grantedConnection(t *testing.T, uri, seed string, options ...natsgo.Option) (*natsgo.Conn, <-chan error) {
+	t.Helper()
+	errs := make(chan error, 16)
+	conn, err := testnats.AwaitConnectSeed(t, uri, seed, append(options, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+		select {
+		case errs <- err:
+		default:
+		}
+	}))...)
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	return conn, errs
+}
+
+// answered runs call, a request of a granted client, on a goroutine of its own and returns what
+// call returns. A refused publish gets no answer, so a call the grant refuses would wait out its
+// own bound: the server's permissions violation reaching errs first fails the test at once, naming
+// what and the refusal. call calls no method of t.
+func answered(t *testing.T, errs <-chan error, what string, call func() error) error {
+	t.Helper()
+	expired := testwait.Context(t)
+	returned := make(chan error, 1)
+	go func() { returned <- call() }()
+	for {
+		select {
+		case err := <-returned:
+			return err
+		case err := <-errs:
+			if errors.Is(err, natsgo.ErrPermissionViolation) {
+				t.Fatalf("the server refused %s: %v", what, err)
+			}
+		case <-expired.Done():
+			t.Fatalf("gave up waiting for an answer to %s", what)
+		}
+	}
+}
+
+// requireRefused runs request on a goroutine of its own with a context it cancels once done, and
+// requires the server's permissions violation naming the publish to subject among errs, passing
+// over every other error. A request the server answers, whatever the answer, was not refused, and
+// fails the test at once, naming subject and the answer. request calls no method of t.
+func requireRefused(t *testing.T, errs <-chan error, subject string, request func(ctx context.Context) error) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	returned := make(chan error, 1)
+	go func() { returned <- request(ctx) }()
+	refusal := fmt.Sprintf("Publish to %q", subject)
+	for {
+		select {
+		case err := <-errs:
+			if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), refusal) {
+				cancel()
+				testwait.Receive(t, "the refused request on "+subject+" to return once its context was cancelled", returned)
+				return
+			}
+		case err := <-returned:
+			t.Fatalf("the server answered the publish to %s (%v), where its permissions violation was wanted", subject, err)
+		case <-ctx.Done():
+			t.Fatalf("gave up waiting for the server's permissions violation naming the publish to %s", subject)
+		}
+	}
+}
+
+// Dispatch's grant binds, pulls and acknowledges its durable on intake's CI evidence revisions
+// stream as the reader of internal/dispatch/delivery does (CIRevisions: nats.go's PullSubscribe
+// with Bind, then Fetch and Ack), on a connection whose inbox prefix is the reader's
+// (natsgrant.DispatchCIRevisionsInbox), which sits under the reply root so that the root's export
+// reaches its replies, and makes, changes and deletes no consumer of the stream and reads none of
+// its stored messages. On a server of its own whose admin makes the stream and the durable from
+// topology.Declared(), with one replica for the fixture's single server, a client holding the
+// grant binds the durable, fetches a revision the admin published and acknowledges it, after which the durable
+// holds nothing pending and nothing awaiting acknowledgement; the server's refusal of any of those
+// calls fails the row at once, naming it. The same client is then refused, each as the server's
+// permissions violation naming the call's subject, a create of another durable on the stream, an
+// update of its own durable, which nats-server takes on the create's subject, the delete of its
+// durable, and a stored-message get and a direct get of the stream; after them the stream holds
+// the one durable, as the admin made it. No row has a client of the grant pull with nats.go's
+// default _INBOX. prefix: the grant subscribes _INBOX.> for the listener beside envoy-dispatch, so
+// such a client would pull as well, and the reader's own prefix, not the grant, keeps a pull's
+// answer from the other clients that subscribe _INBOX.>.
+func TestDispatchsGrantBindsTheCIRevisionsDurable(t *testing.T) {
+	require.True(t, natsserver.SubjectMatchesFilter(natsgrant.DispatchCIRevisionsInbox+".Fq3kZ.7", natsgrant.ReplyRoot+".>"),
+		"the reply root's export %s.> does not reach a reply under the reader's prefix %s", natsgrant.ReplyRoot, natsgrant.DispatchCIRevisionsInbox)
+	seed, public := testnats.User(t)
+	server := testnats.LargeFileStoreLimit.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(natsgrant.Dispatch("example-dispatch"))})
+	admin := testnats.Connect(t, server.AdminURL)
+	t.Cleanup(admin.Close)
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	stream, durable := testnats.CIRevisions(t)
+	_, err = adminJS.AddStream(&stream)
+	require.NoError(t, err, "make the revisions stream")
+	_, err = adminJS.AddConsumer(cievidence.RevisionsStream, &durable)
+	require.NoError(t, err, "make Dispatch's durable")
+	client, errs := grantedConnection(t, server.URL(), seed, natsgo.CustomInboxPrefix(natsgrant.DispatchCIRevisionsInbox))
+	js, err := client.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+
+	t.Run("it binds, pulls and acknowledges its durable", func(t *testing.T) {
+		head := cievidence.Head{Owner: "cybermonklabs", Repo: "legion", SHA: "4f2c6e1d9a8b7c3e5f60718293a4b5c6d7e8f901"}
+		_, err := adminJS.Publish(cievidence.HeadSubject(head), []byte("revision 1"))
+		require.NoError(t, err, "publish a revision")
+		var sub *natsgo.Subscription
+		err = answered(t, errs, "the bind of Dispatch's durable", func() (err error) {
+			sub, err = js.PullSubscribe(cievidence.RevisionsSubjects, cievidence.DispatchDurable, natsgo.Bind(cievidence.RevisionsStream, cievidence.DispatchDurable))
+			return err
+		})
+		require.NoError(t, err, "bind Dispatch's durable")
+		pull := testwait.Context(t)
+		var msgs []*natsgo.Msg
+		err = answered(t, errs, "the pull of Dispatch's durable", func() (err error) {
+			msgs, err = sub.Fetch(1, natsgo.Context(pull))
+			return err
+		})
+		require.NoError(t, err, "pull Dispatch's durable")
+		require.Len(t, msgs, 1)
+		require.Equal(t, cievidence.HeadSubject(head), msgs[0].Subject)
+		require.Equal(t, "revision 1", string(msgs[0].Data))
+		require.NoError(t, msgs[0].Ack(), "acknowledge the revision")
+		testwait.Until(t, "Dispatch's durable to hold nothing pending once its revision is acknowledged", func() (string, bool) {
+			info, err := adminJS.ConsumerInfo(cievidence.RevisionsStream, cievidence.DispatchDurable)
+			require.NoError(t, err, "read Dispatch's durable")
+			reading := fmt.Sprintf("%d pending, %d awaiting acknowledgement", info.NumPending, info.NumAckPending)
+			select {
+			case err := <-errs:
+				if errors.Is(err, natsgo.ErrPermissionViolation) {
+					t.Fatalf("the server refused the acknowledgement, so Dispatch's durable keeps the revision pending (%s): %v", reading, err)
+				}
+			default:
+			}
+			return reading, info.NumPending == 0 && info.NumAckPending == 0
+		})
+	})
+
+	jsClient, err := jetstream.New(client, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	for _, row := range []struct {
+		name, subject string
+		request       func(ctx context.Context) error
+	}{
+		{"a create of another durable on the stream", "$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions-2.envoy.ci.revisions.>", func(ctx context.Context) error {
+			_, err := jsClient.CreateConsumer(ctx, cievidence.RevisionsStream, jetstream.ConsumerConfig{
+				Durable: cievidence.DispatchDurable + "-2", FilterSubject: cievidence.RevisionsSubjects, AckPolicy: jetstream.AckExplicitPolicy,
+			})
+			return err
+		}},
+		{"an update of its own durable", "$JS.API.CONSUMER.CREATE.ENVOY_CI_REVISIONS.dispatch-ci-revisions.envoy.ci.revisions.>", func(ctx context.Context) error {
+			_, err := jsClient.UpdateConsumer(ctx, cievidence.RevisionsStream, jetstream.ConsumerConfig{
+				Durable: cievidence.DispatchDurable, FilterSubject: cievidence.RevisionsSubjects, AckPolicy: jetstream.AckExplicitPolicy, AckWait: time.Hour,
+			})
+			return err
+		}},
+		{"the delete of its durable", "$JS.API.CONSUMER.DELETE.ENVOY_CI_REVISIONS.dispatch-ci-revisions", func(ctx context.Context) error {
+			return jsClient.DeleteConsumer(ctx, cievidence.RevisionsStream, cievidence.DispatchDurable)
+		}},
+		{"a stored-message get of the stream", "$JS.API.STREAM.MSG.GET.ENVOY_CI_REVISIONS", func(ctx context.Context) error {
+			_, err := js.GetMsg(cievidence.RevisionsStream, 1, natsgo.Context(ctx))
+			return err
+		}},
+		{"a direct get of the stream", "$JS.API.DIRECT.GET.ENVOY_CI_REVISIONS", func(ctx context.Context) error {
+			_, err := js.GetMsg(cievidence.RevisionsStream, 1, natsgo.DirectGet(), natsgo.Context(ctx))
+			return err
+		}},
+	} {
+		t.Run("it is refused "+row.name, func(t *testing.T) {
+			requireRefused(t, errs, row.subject, row.request)
+		})
+	}
+
+	t.Run("the stream holds its one durable as the admin made it", func(t *testing.T) {
+		info, err := adminJS.ConsumerInfo(cievidence.RevisionsStream, cievidence.DispatchDurable)
+		require.NoError(t, err, "read Dispatch's durable after its refused delete")
+		require.Equal(t, durable.AckWait, info.Config.AckWait, "the refused update changed Dispatch's durable")
+		streamInfo, err := adminJS.StreamInfo(cievidence.RevisionsStream)
+		require.NoError(t, err, "read the revisions stream")
+		require.Equal(t, 1, streamInfo.State.Consumers, "a refused create made a consumer of the revisions stream")
+	})
+}
+
+// The read request's calls (natsgrant.ReadRequestCalls) are the calls Dispatch's one sender of
+// intake's read request makes (internal/dispatch/delivery's CIHeadReads), and they are enough. On a
+// server of its own whose admin makes the CI store (cievidence.BucketName) as a key-value bucket, a
+// client holding those calls alone, beside a subscribe of the reader's inbox prefix it asks on
+// (natsgrant.DispatchCIRevisionsInbox), opens the store as the sender does (jetstream.New, then
+// KeyValue) and asks with kvask.Ask: a head's first ask puts its request; an ask while the request
+// waits puts nothing; an ask once intake has answered the request and deleted it, or purged it,
+// puts it anew; and a head whose repository's name begins with a dot is asked too, since
+// cievidence.Segment writes each dot '=' and its key keeps AskKey's five tokens. The same client is
+// refused the write of a pull request's record whose owner is ci and repository ask (four tokens,
+// as internal/cistore's Key writes it), which a grant of ci.ask.> would admit. The control holds
+// the calls but the direct get of a request's key: once a request was answered and deleted, its
+// next ask is refused at that get, which kvask.Ask's Create makes of a key its put found written,
+// before it writes over the delete marker. Dispatch's grant holds every one of the calls.
+func TestTheReadRequestCallsAreTheCallsAnAskMakes(t *testing.T) {
+	const directGet = "$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*"
+	calls := natsgrant.ReadRequestCalls()
+	require.Contains(t, calls, directGet)
+	require.Subset(t, natsgrant.Dispatch("example-dispatch").Publish, calls, "Dispatch's grant lacks a call of the read request")
+	inbox := []string{natsgrant.DispatchCIRevisionsInbox + ".>"}
+	askerSeed, askerKey := testnats.User(t)
+	controlSeed, controlKey := testnats.User(t)
+	server := testnats.StartGranted(t,
+		testnats.GrantedUser{Public: askerKey, Grant: grantOf(natsgrant.Permissions{Publish: calls, Subscribe: inbox})},
+		testnats.GrantedUser{Public: controlKey, Grant: grantOf(natsgrant.Permissions{
+			Publish:   slices.DeleteFunc(slices.Clone(calls), func(call string) bool { return call == directGet }),
+			Subscribe: inbox,
+		})},
+	)
+	admin := testnats.Connect(t, server.AdminURL)
+	t.Cleanup(admin.Close)
+	adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	ctx := testnats.Context(t)
+	store, err := adminJS.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: cievidence.BucketName, History: 1, Storage: jetstream.FileStorage})
+	require.NoError(t, err, "make the CI store")
+
+	// open opens the CI store as the sender does, on a client of seed with the reader's prefix.
+	open := func(t *testing.T, seed string) (jetstream.KeyValue, <-chan error) {
+		t.Helper()
+		client, errs := grantedConnection(t, server.URL(), seed, natsgo.CustomInboxPrefix(natsgrant.DispatchCIRevisionsInbox))
+		js, err := jetstream.New(client, testnats.RequestTimeout(t))
+		require.NoError(t, err)
+		var kv jetstream.KeyValue
+		err = answered(t, errs, "the open of the CI store", func() (err error) {
+			kv, err = js.KeyValue(ctx, cievidence.BucketName)
+			return err
+		})
+		require.NoError(t, err, "open the CI store")
+		return kv, errs
+	}
+	ask := func(ctx context.Context, kv jetstream.KeyValue, head cievidence.Head) (bool, error) {
+		return kvask.Ask(ctx, kv, cievidence.ReadRequest{Head: head, Reason: "the copy holds no revision of the head", AskedAt: time.Now()})
+	}
+	// requireAsked requires what, an ask of head on kv, to be answered and to put a request
+	// where put is true, and nothing where it is false.
+	requireAsked := func(t *testing.T, kv jetstream.KeyValue, errs <-chan error, head cievidence.Head, put bool, what string) {
+		t.Helper()
+		var asked bool
+		err := answered(t, errs, what, func() (err error) {
+			asked, err = ask(ctx, kv, head)
+			return err
+		})
+		require.NoError(t, err, what)
+		require.Equal(t, put, asked, "%s put a request", what)
+	}
+
+	kv, errs := open(t, askerSeed)
+	head := cievidence.Head{Owner: "cybermonklabs", Repo: "legion", SHA: "4f2c6e1d9a8b7c3e5f60718293a4b5c6d7e8f901"}
+	requireAsked(t, kv, errs, head, true, "a head's first ask")
+	requireAsked(t, kv, errs, head, false, "an ask while the head's request waits")
+	require.NoError(t, store.Delete(ctx, cievidence.AskKey(head)), "answer the request")
+	requireAsked(t, kv, errs, head, true, "an ask once intake deleted the answered request")
+	require.NoError(t, store.Purge(ctx, cievidence.AskKey(head)), "purge the request")
+	requireAsked(t, kv, errs, head, true, "an ask once intake purged the answered request")
+	requireAsked(t, kv, errs, cievidence.Head{Owner: "sjawhar", Repo: ".github", SHA: head.SHA}, true,
+		"the first ask of a head whose repository's name begins with a dot")
+	requireRefused(t, errs, "$KV.envoy_ci_state.ci.ask.7."+head.SHA, func(ctx context.Context) error {
+		_, err := kv.Put(ctx, "ci.ask.7."+head.SHA, []byte("{}"))
+		return err
+	})
+
+	t.Run("control: without the direct get of a request's key", func(t *testing.T) {
+		kv, errs := open(t, controlSeed)
+		head := cievidence.Head{Owner: "cybermonklabs", Repo: "legion", SHA: "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"}
+		requireAsked(t, kv, errs, head, true, "a head's first ask")
+		require.NoError(t, store.Delete(ctx, cievidence.AskKey(head)), "answer the request")
+		requireRefused(t, errs, "$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state."+cievidence.AskKey(head), func(ctx context.Context) error {
+			_, err := ask(ctx, kv, head)
+			return err
+		})
+	})
+}
+
+// bucketSubjects are the subjects a call on bucket can send, as patterns: each key of it
+// ($KV.<bucket>.>); each JetStream API request on its stream KV_<bucket> - a stream verb of one
+// token (STREAM.INFO, STREAM.UPDATE) or two (STREAM.MSG.GET), the direct get, a consumer verb of
+// one token (CONSUMER.CREATE, CONSUMER.INFO) or one of the three of two tokens
+// (CONSUMER.DURABLE.CREATE, CONSUMER.MSG.NEXT, CONSUMER.LEADER.STEPDOWN), with or without tokens
+// after the stream; and the stream's flow-control replies, acknowledgements and snapshot
+// subjects. The consumer verbs of two tokens are named rather than matched by a wildcard:
+// $JS.API.CONSUMER.*.*.KV_<bucket>.> would also reach a consumer named KV_<bucket> of another
+// stream, which every grant of that stream's consumer creates (CONSUMER.CREATE.<stream>.>) admits.
+func bucketSubjects(bucket string) []string {
+	stream := "KV_" + bucket
+	return []string{
+		"$KV." + bucket + ".>",
+		"$JS.API.STREAM.*." + stream, "$JS.API.STREAM.*." + stream + ".>",
+		"$JS.API.STREAM.*.*." + stream,
+		"$JS.API.DIRECT.GET." + stream, "$JS.API.DIRECT.GET." + stream + ".>",
+		"$JS.API.CONSUMER.*." + stream, "$JS.API.CONSUMER.*." + stream + ".>",
+		"$JS.API.CONSUMER.DURABLE.CREATE." + stream + ".>",
+		"$JS.API.CONSUMER.MSG.NEXT." + stream + ".>",
+		"$JS.API.CONSUMER.LEADER.STEPDOWN." + stream + ".>",
+		"$JS.FC." + stream + ".>",
+		"$JS.ACK." + stream + ".>",
+		"$JS.SNAPSHOT.ACK." + stream + ".>",
+		"$JS.SNAPSHOT.RESTORE." + stream + ".>",
+	}
+}
+
+// reaching is each publish entry of grant that collides with a subject of subjects, by
+// nats-server's own rule for two subjects one literal subject could both match (SubjectsCollide),
+// in the grant's order. An entry and a subject may both hold wildcards, so neither need hold the
+// other: $JS.API.> reaches $JS.API.STREAM.*.KV_b, and so does $JS.API.STREAM.INFO.*.
+func reaching(grant natsgrant.Permissions, subjects []string) []string {
+	var found []string
+	for _, entry := range grant.Publish {
+		if slices.ContainsFunc(subjects, func(subject string) bool { return natsserver.SubjectsCollide(entry, subject) }) {
+			found = append(found, entry)
+		}
+	}
+	return found
+}
+
+// Dispatch's grant names no subject of the webhook redelivery bucket, and of the CI store
+// (cievidence.BucketName) only the read request's calls (natsgrant.ReadRequestCalls): no entry of
+// it collides with a subject of the redelivery bucket (bucketSubjects), and the entries that
+// collide with a subject of the CI store are exactly those calls. The controls: each bucket's KV
+// calls (natsgrant.KVWrite) reach it, entry for entry, and those of a bucket whose name begins
+// with its name reach nothing of it; and each subject a client sends on the bucket, its key put,
+// stream and consumer calls among them, matches a pattern of bucketSubjects, while that subject of
+// the other bucket matches none. On a server of its own whose admin makes both buckets, a client
+// holding the grant, with the inbox prefix of the sender of the read request
+// (natsgrant.DispatchCIRevisionsInbox), opens the CI store and asks a head's read (kvask.Ask),
+// and is then refused, each as the server's permissions violation naming the call's subject, the
+// put of a pull request's record in the CI store, a consumer create on the CI store, the open of
+// the redelivery bucket and a put of a key in it. After them the CI store holds the one request
+// and the redelivery bucket no key.
+func TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndNothingInTheRedeliveryBucket(t *testing.T) {
+	const redelivery = "envoy_webhook_redelivery"
+	grant := natsgrant.Dispatch("example-dispatch")
+	require.NotEmpty(t, grant.Publish, "Dispatch's grant publishes nothing, so no entry can reach a bucket")
+
+	t.Run("it names no subject of the redelivery bucket", func(t *testing.T) {
+		require.Empty(t, reaching(grant, bucketSubjects(redelivery)))
+	})
+	t.Run("of the CI store it names the read request's calls alone", func(t *testing.T) {
+		require.ElementsMatch(t, natsgrant.ReadRequestCalls(), reaching(grant, bucketSubjects(cievidence.BucketName)))
+	})
+	t.Run("control: the patterns reach each bucket's calls and no other bucket's", func(t *testing.T) {
+		for _, bucket := range []string{redelivery, cievidence.BucketName} {
+			own := natsgrant.Permissions{Publish: natsgrant.KVWrite(bucket)}
+			require.Equal(t, own.Publish, reaching(own, bucketSubjects(bucket)), "%s's KV calls", bucket)
+			require.Empty(t, reaching(natsgrant.Permissions{Publish: natsgrant.KVWrite(bucket + "_2")}, bucketSubjects(bucket)),
+				"the KV calls of %s_2 reach %s", bucket, bucket)
+			reached := func(subject string) bool {
+				return slices.ContainsFunc(bucketSubjects(bucket), func(pattern string) bool { return natsserver.SubjectMatchesFilter(subject, pattern) })
+			}
+			for _, call := range []string{
+				"$KV.%s.cursor",
+				"$JS.API.STREAM.INFO.KV_%s",
+				"$JS.API.STREAM.CREATE.KV_%s",
+				"$JS.API.STREAM.UPDATE.KV_%s",
+				"$JS.API.STREAM.DELETE.KV_%s",
+				"$JS.API.STREAM.PURGE.KV_%s",
+				"$JS.API.STREAM.MSG.GET.KV_%s",
+				"$JS.API.DIRECT.GET.KV_%s",
+				"$JS.API.DIRECT.GET.KV_%s.$KV.%[1]s.cursor",
+				"$JS.API.CONSUMER.CREATE.KV_%s.watch",
+				"$JS.API.CONSUMER.DURABLE.CREATE.KV_%s.watch",
+				"$JS.API.CONSUMER.INFO.KV_%s.watch",
+				"$JS.API.CONSUMER.DELETE.KV_%s.watch",
+				"$JS.API.CONSUMER.MSG.NEXT.KV_%s.watch",
+				"$JS.FC.KV_%s.Fq3kZ.7",
+				"$JS.ACK.KV_%s.watch.1.1.1.1735689600000000000.0",
+			} {
+				require.True(t, reached(fmt.Sprintf(call, bucket)), "no pattern of %s reaches %s", bucket, fmt.Sprintf(call, bucket))
+				require.False(t, reached(fmt.Sprintf(call, bucket+"_2")), "a pattern of %s reaches %s", bucket, fmt.Sprintf(call, bucket+"_2"))
+			}
+		}
+	})
+
+	t.Run("on a server it asks a read and is refused every other write", func(t *testing.T) {
+		seed, public := testnats.User(t)
+		server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(grant)})
+		admin := testnats.Connect(t, server.AdminURL)
+		t.Cleanup(admin.Close)
+		adminJS, err := jetstream.New(admin, testnats.RequestTimeout(t))
+		require.NoError(t, err)
+		ctx := testnats.Context(t)
+		stores := map[string]jetstream.KeyValue{}
+		for _, bucket := range []string{cievidence.BucketName, redelivery} {
+			stores[bucket], err = adminJS.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket, History: 1, Storage: jetstream.FileStorage})
+			require.NoError(t, err, "make %s", bucket)
+		}
+		client, errs := grantedConnection(t, server.URL(), seed, natsgo.CustomInboxPrefix(natsgrant.DispatchCIRevisionsInbox))
+		js, err := jetstream.New(client, testnats.RequestTimeout(t))
+		require.NoError(t, err)
+		var kv jetstream.KeyValue
+		err = answered(t, errs, "the open of the CI store", func() (err error) {
+			kv, err = js.KeyValue(ctx, cievidence.BucketName)
+			return err
+		})
+		require.NoError(t, err, "open the CI store")
+		head := cievidence.Head{Owner: "cybermonklabs", Repo: "legion", SHA: "4f2c6e1d9a8b7c3e5f60718293a4b5c6d7e8f901"}
+		var asked bool
+		err = answered(t, errs, "a head's ask", func() (err error) {
+			asked, err = kvask.Ask(ctx, kv, cievidence.ReadRequest{Head: head, Reason: "the copy holds no revision of the head", AskedAt: time.Now()})
+			return err
+		})
+		require.NoError(t, err, "ask a head's read")
+		require.True(t, asked, "a head's first ask put no request")
+
+		// A pull request's record, keyed as internal/cistore's Key writes it: owner, repository,
+		// number and head.
+		record := "cybermonklabs.legion.7." + head.SHA
+		for _, row := range []struct {
+			name, subject string
+			request       func(ctx context.Context) error
+		}{
+			{"the put of a pull request's record in the CI store", "$KV.envoy_ci_state." + record, func(ctx context.Context) error {
+				_, err := kv.Put(ctx, record, []byte("{}"))
+				return err
+			}},
+			{"a consumer create on the CI store", "$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.dispatch-ci-watch.$KV.envoy_ci_state.>", func(ctx context.Context) error {
+				_, err := js.CreateConsumer(ctx, "KV_"+cievidence.BucketName, jetstream.ConsumerConfig{
+					Durable: "dispatch-ci-watch", FilterSubject: "$KV." + cievidence.BucketName + ".>", AckPolicy: jetstream.AckExplicitPolicy,
+				})
+				return err
+			}},
+			{"the open of the redelivery bucket", "$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery", func(ctx context.Context) error {
+				_, err := js.KeyValue(ctx, redelivery)
+				return err
+			}},
+			{"a put in the redelivery bucket", "$KV.envoy_webhook_redelivery.cursor", func(ctx context.Context) error {
+				_, err := js.Publish(ctx, "$KV."+redelivery+".cursor", []byte("{}"))
+				return err
+			}},
+		} {
+			t.Run("it is refused "+row.name, func(t *testing.T) {
+				requireRefused(t, errs, row.subject, row.request)
+			})
+		}
+
+		t.Run("the CI store holds the one request and the redelivery bucket no key", func(t *testing.T) {
+			keys, err := stores[cievidence.BucketName].Keys(ctx)
+			require.NoError(t, err, "list the CI store's keys")
+			require.Equal(t, []string{cievidence.AskKey(head)}, keys)
+			_, err = stores[redelivery].Keys(ctx)
+			require.ErrorIs(t, err, jetstream.ErrNoKeysFound, "the redelivery bucket holds a key")
+		})
+	})
 }
 
 // Only the sets whose processes write buckets through bus.KeyValue or publish through

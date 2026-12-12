@@ -246,9 +246,9 @@ func (r *raiseWatcher) StreamInfo(stream string, opts ...nats.JSOpt) (*nats.Stre
 }
 
 // A start that raises a bucket's copies answers only once the cluster reports every copy current,
-// because the caller reads keys the moment it does (the webhook redelivery sweep reads its cursor
-// and its index) and a copy the raise added can be handed a direct get while it is still catching
-// up, which answers "key not found" for a key the bucket holds. The cluster here is real and so is
+// because the caller reads keys the moment it does (a registry reads every record it holds) and a
+// copy the raise added can be handed a direct get while it is still catching up, which answers
+// "key not found" for a key the bucket holds. The cluster here is real and so is
 // the raise; the stream reads answer as a cluster with a copy still catching up does, for the
 // first two reads after the raise. Without the wait the start answers while they are outstanding,
 // which is what this row fails on; with it, every one is read and the start answers after them.
@@ -329,7 +329,7 @@ func TestARaisedBucketServesItsKeysAtOnce(t *testing.T) {
 // naming the bucket's stream, the copies it asked for and what the copy that was not current
 // reported, with the context's error. It never hands the caller the bucket anyway: a start that
 // does not come up is better than one that reads a stale "key not found" off a copy still
-// catching up and asks GitHub for a redelivery it made. The caller's context ends, with
+// catching up and reads a record the bucket holds as absent. The caller's context ends, with
 // context.DeadlineExceeded as its cause, once the start has read a copy as behind, so the row reads
 // no clock and no load can end the context before the raise.
 func TestARaiseWhoseCopiesNeverCatchUpFailsTheStart(t *testing.T) {

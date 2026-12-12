@@ -35,7 +35,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   `listenerwire` holds the bodies of the listener's `/v1` API, which every Go client of the listener uses.
 
 - `internal/cistore`: each pull-request head's CI record, whose settlement publishes the pull request's `checks` event.
-  Dispatch's `internal/dispatch/cireconcile` records commit statuses from GitHub; the listener drops GitHub's `status` event, which names no pull request.
+  Dispatch writes nothing to it, and the listener drops GitHub's `status` event, which names no pull request, so a commit status reaches the record only through the CI store's writer (`cistore.Writer.RecordStatus`).
   A commit status is a separate entry from a check run with the same name, so a check run cannot retire that status (`internal/cistore/cistore.go`).
 
 - `cmd/natstail` prints the envelopes on a NATS subject;
@@ -79,6 +79,11 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - A check carrying `ci_check` is proved by CI, not by an agent's result; Dispatch refuses such a result with `CHECK_PROVED_BY_CI` (`internal/dispatch/api/results.go`).
 
+- Dispatch keeps a copy of intake's CI evidence in Postgres (`ci_heads`, `ci_head_checks`, `ci_head_statuses`, `ci_head_suites`), which `delivery.CIRevisions` fills from intake's revisions stream through the public `cievidence` contract (`internal/dispatch/delivery/ci_head_checks.go`).
+  The reader binds its durable (`cievidence.DispatchDurable`) and never creates, changes or deletes a consumer or a stream.
+  Both results routes derive each check CI proves from the copy alone and send GitHub no request for it (`internal/dispatch/api/results_ci.go`), and the merge window reads each head's checks from it too (`delivery.ReadCIHeadCopies`); only a writer-authorized read enrolls a head the copy lacks, and a read-only read writes nothing.
+  The backfill asks intake for a head the copy lacks through `cievidence/kvask` (`delivery.CIHeadReads`), and deletes a head no results read can select once its newest revision is older than `delivery.CIHeadRetainedFor` (`delivery.CIHeadBackfill`, through `Attributor.DeleteCIHeadsTheResultsReadCannotRead`).
+
 ## The infrastructure module
 
 - `infra/` is the Go module `github.com/sjawhar/envoy/infra`: the Pulumi plugin `pulumi-resource-envoy-infra`, whose components deploy Envoy, and the `envoy-infra` command (`seed` writes a NATS user's nkey seed into a secret store, `render` prints what the AWS components register, `routes` records a clustered hub's pods and checks its routes over its route authorization's rollout).
@@ -115,6 +120,8 @@ The notes in `.dispatch/architecture/` at the repository root that describe this
 - `.dispatch/architecture/mcp-bridge.md`: the generic MCP ingestion bridge.
 
 - `.dispatch/architecture/contracts.md`: the contracts, whose Go package is `internal/contracts`.
+
+- `.dispatch/architecture/envoy-ci-evidence.md`: intake's CI evidence contract, `cievidence`, which Dispatch's copy of intake's CI evidence reads.
 
 - `.dispatch/architecture/dispatch-server.md`: the Dispatch server, the parent of the notes below.
 

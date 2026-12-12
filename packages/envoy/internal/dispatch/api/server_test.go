@@ -356,12 +356,6 @@ type testServerOptions struct {
 	// that notes each target and returns production's bound
 	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost).
 	mentionLookupBound func(target string) time.Duration
-	// processLiveWindow is the live window the CI reconcile passes routes judge a pass's process
-	// by (server.processLiveWindow); zero keeps production's processes.LiveWindow. A case that
-	// reads a pass as running passes pastTheRun, so a heartbeat it wrote at its start still counts
-	// as live however long a loaded machine takes to reach the read; production's fifteen seconds
-	// would read a slow run's process as gone.
-	processLiveWindow time.Duration
 	// afterIssueLoad is the hold writeIssue runs once it has read the issue it writes under that
 	// issue's owner lock (server.afterIssueLoad); nil holds nothing, as every server the
 	// deployment builds does.
@@ -682,7 +676,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	served.claimWalkStatement = options.claimWalkStatement
 	served.claimWalkBound = options.claimWalkBound
 	served.mentionLookupBound = options.mentionLookupBound
-	served.processLiveWindow = options.processLiveWindow
 	served.afterIssueLoad = options.afterIssueLoad
 	if options.questionBlocksCache != nil {
 		served.questionBlocksCache = options.questionBlocksCache

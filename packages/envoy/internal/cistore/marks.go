@@ -109,11 +109,11 @@ func (s *KeySpellings) add(key string) {
 }
 
 // Of yields each spelling the keys hold of the repository owner/repo names, letter case aside: each
-// segment is compared as Key writes it (cievidence.Segment), without letter case, and yielded as
-// stored, which holds no character Segment rewrites, so Key spells the stored key from it
-// unchanged. A record of the repository is under one of them, or under none where the keys hold
-// none, unless it was written since the read, under a spelling the read did not see. The order is
-// no order of preference: a reader that looks for a head's record looks under each.
+// segment is compared as Key writes it (cievidence.Segment), without letter case, and yielded as it
+// is stored, so passing it through Key again preserves the spelling. A record of the repository
+// is under one of them, or under none where the scan saw no matching key, unless it was written
+// since the scan under a spelling the scan did not see. The order is no order of preference:
+// a reader that looks for a head's record looks under each.
 func (s KeySpellings) Of(owner, repo string) iter.Seq2[string, string] {
 	wanted := cievidence.Segment(owner) + "." + cievidence.Segment(repo)
 	return func(yield func(owner, repo string) bool) {

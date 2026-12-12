@@ -11,8 +11,8 @@ import (
 )
 
 // serverResultsState holds what the check and results routes keep across requests: their
-// process-scoped GitHub caches, the counter of result writes that named a role, and the clock and
-// live-window overrides a test sets.
+// process-scoped GitHub caches, the counter of result writes that named a role, and the clock
+// override a test sets.
 type serverResultsState struct {
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
 	// results route (spec_results.go) reads of GitHub for the life of the process
@@ -21,13 +21,6 @@ type serverResultsState struct {
 	// resultRolesNamed counts the result writes whose body named a role (noteResultRoleNamed); nil,
 	// which counts nothing, where Deps.Metrics is nil.
 	resultRolesNamed *metrics.Counter
-	// processLiveWindow overrides the live window the CI reconcile passes routes judge a pass's
-	// process by (ciPassLiveWindow); zero, which every server the deployment builds leaves it,
-	// means processes.LiveWindow. Only a test sets it (testServerOptions' processLiveWindow): a
-	// case that reads a pass as running gives it a window past any run, and a case that reads a
-	// killed process's pass a window shorter than that process's heartbeat's age. A test that
-	// wrote processes.LiveWindow instead would change the window under every test beside it.
-	processLiveWindow time.Duration
 	// resultsClock replaces the clock a results read (GET /api/v1/issues/{key}/results, GET
 	// /api/v2/issues/{key}/checks) reads each moment from (resultsNow); nil, which every server
 	// the deployment builds leaves it, means time.Now. Only a test sets it, so a read past the span
@@ -51,17 +44,19 @@ type serverResultsState struct {
 	commitPulls delivery.CommitPullReads
 	// resultsReads holds the GitHub-capable results computations of this process to
 	// resultsComputationConcurrency (8). Each computation fans out at most resultsReadConcurrency
-	// (8, shared with ciHeadReadConcurrency) reads at once, so results account for at most 64
-	// concurrent GitHub calls. The job intake's eight and reconcile's eight bring these components
-	// to 80, below GitHub's documented limit of 100.
+	// (8) reads at once, so results account for at most 64 concurrent GitHub calls. The job
+	// intake's eight and the delivery reconcile's eight (both delivery's reconcilePartialConcurrency)
+	// bring these components to 80, below GitHub's documented limit of 100.
 	// The first read creates the channel, including on servers constructed directly in tests.
 	resultsReads     chan struct{}
 	resultsReadsOnce sync.Once
 }
 
-// resultsReadConcurrency bounds the concurrent GitHub reads one results computation starts at once,
-// matching CI's head-read bound (ciHeadReadConcurrency).
-const resultsReadConcurrency = ciHeadReadConcurrency
+// resultsReadConcurrency bounds the GitHub reads one results computation makes side by side
+// (fetchSideBySide): the pull request lookups of its result commits (prefetchCommitPulls) and the
+// compare reads that ask whether a result commit is on its repository's default branch
+// (prefetchDefaultBranch).
+const resultsReadConcurrency = 8
 
 // resultsComputationConcurrency bounds how many GitHub-capable results computations run at once in
 // one Dispatch process.

@@ -164,6 +164,20 @@ It refuses:
   user: its two pods connect through the auth service instead, each as a `dispatch` entry of the
   broker's `BROKER_NATS_SERVICES` for machine id `<hostname>`, with the same grant
   ([`gcp:Dispatch`'s inputs](../README.md#inputs-1)).
+  The set reads, pulls and acknowledges Dispatch's durable `dispatch-ci-revisions` on intake's CI
+  evidence revisions stream `ENVOY_CI_REVISIONS`
+  (`$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions`,
+  `$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_REVISIONS.dispatch-ci-revisions`,
+  `$JS.ACK.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>`), and makes, changes and deletes no consumer
+  there and reads none of the stream's stored messages: provisioning makes the durable as the
+  topology table declares it, and the reader binds it.
+  The reader subscribes its own inbox prefix, `_INBOX_envoy._dispatch_ci_revisions.>`
+  (`natsgrant.DispatchCIRevisionsInbox`), never `_INBOX.`, so a pull's answer reaches no session.
+  Of `envoy_ci_state` the set holds the calls of intake's read request alone
+  (`natsgrant.ReadRequestCalls()`): the bucket's stream info, the put of a request's key
+  `$KV.envoy_ci_state.ci.ask.*.*.*` and that key's direct get. It holds no subject of
+  `envoy_webhook_redelivery`, the state of the redelivery sweep of Envoy's webhook intake: Dispatch opens no
+  redelivery bucket ([Permission sets](../README.md#permission-sets)).
 - `daemon: true`: the dedicated user of one Legion daemon, granted `DaemonPermissions()` (see
   [Permission sets](../README.md#permission-sets)). Its seed belongs only to that daemon. The set
   holds no consumer delete, so the server refuses the delete each daemon start sends for the
@@ -202,16 +216,17 @@ holds neither, so a session holding that set alone reads no stored message itsel
 own from the consumer its listener relays. `DaemonPermissions` holds the stored-message get, for
 `legion state`'s read of each durable consumer's lag, and not `$JS.API.STREAM.NAMES`.
 `ListenerPermissions` and the sets built on it (except `EdgePermissions`) hold, for each key-value
-bucket they open, the update of the bucket's stream, `$JS.API.STREAM.UPDATE.KV_<bucket>`, beside
-its info and create: a start, and the program's keeper every 30 seconds after, raises a bucket with
-fewer copies than `ENVOY_NATS_REPLICAS` with that update. This hub is one server, which refuses a
-replica count above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS` unset or 1 (the
-hub's own listener sets none), and at 1 neither sends a raise.
+bucket they open (but `envoy_ci_state` in `DispatchPermissions`, below), the update of the
+bucket's stream, `$JS.API.STREAM.UPDATE.KV_<bucket>`, beside its info and create: a start, and the
+program's keeper every 30 seconds after, raises a bucket with fewer copies than
+`ENVOY_NATS_REPLICAS` with that update. This hub is one server, which refuses a replica count
+above 1, so the programs that use it run with `ENVOY_NATS_REPLICAS` unset or 1 (the hub's own
+listener sets none), and at 1 neither sends a raise.
 
 The buckets those sets grant are each one `bus.ListenerBuckets()` names, `envoy_interests`,
 `envoy_roles`, `envoy_sessions`, `envoy_known_sessions`, `legion_agents`, `envoy_ci_state` and
-`envoy_dpop_proofs`, with `envoy_webhook_redelivery` for `DispatchPermissions` alone.
-Each is granted to every one of these users, and
+`envoy_dpop_proofs`. Each is granted to every one of these users but `envoy_ci_state` to
+`DispatchPermissions`, which holds of it the read request's calls alone, and
 [Permission sets](../README.md#permission-sets) says what that lets a session on a host write.
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket
 until the grant reaches it ([Permission sets](../README.md#permission-sets)).

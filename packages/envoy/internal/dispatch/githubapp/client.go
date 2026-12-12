@@ -111,7 +111,7 @@ const LimitRecordTimeout = 5 * time.Second
 // under: the caller's values without its deadline or its cancel, bounded by LimitRecordTimeout on
 // the client's limitClock, the real clock in a deployment.
 // GitHub's answer is a fact about the App's budget whatever time its caller has left. A caller
-// out of time -- a CI reconcile pass at its own bound -- would otherwise cut the write off, and
+// out of time -- a pass at its own bound -- would otherwise cut the write off, and
 // every process would go on asking GitHub inside the limit GitHub had just named.
 //
 // It keeps the caller's values, so a keyed request's commit step (store.WithBeforeCommit, which
@@ -156,7 +156,7 @@ const tokenExpirySlack = 5 * time.Minute
 // readPermissions bounds the ordinary installation token to the reads Dispatch uses. A mint asks
 // for only those reads the installation grants at read or write. Closing stale pull requests
 // uses a separate scoped write token. The merge window mints its repository-scoped check and
-// worker tokens separately. Token mints and webhook redelivery use the App JWT.
+// worker tokens separately. Token mints use the App JWT.
 var readPermissions = map[string]string{
 	"actions": "read", "checks": "read", "contents": "read", "issues": "read",
 	"metadata": "read", "pull_requests": "read", "statuses": "read",
@@ -190,9 +190,6 @@ type Source struct {
 type cachedToken struct {
 	token   string
 	expires time.Time
-	// permissions is what GitHub's access_tokens answer said this token holds, checked against
-	// that mint's narrowed request before the token is cached or registered with the rate counter.
-	permissions auth.AppPerms
 }
 
 // mintedToken is what the client remembers of a token it minted: the installation that scopes
@@ -390,8 +387,8 @@ func WithLimits(limits Limits) Option {
 // call made with that token is counted under that installation and the caller kind its context
 // carries (githubrate.WithCaller). A transport alone could not do the second half, since only the
 // mint knows whose token it is. Every client of one process that calls with installation tokens
-// takes the one Counter, as Dispatch's three do (the API's, which the architecture importer and
-// the delivery intakes and reconcile share, the CI reconcile's, and the merge-group cancel App's),
+// takes the one Counter, as Dispatch's two do (the API's, which the architecture importer and
+// the delivery intakes and reconcile share, and the merge-group cancel App's),
 // because GitHub budgets the installation and the reading reports what the process spent of it,
 // whichever client spent it. A nil counter counts nothing, which is a client built without the
 // option.
@@ -458,10 +455,9 @@ type Client struct {
 	// clock.Real() unless WithRateLimitClock replaces it. It is apart from now, which signs the
 	// App's JWT (appJWT) and ages the token and installation caches (token, ttlCache), so that a
 	// test's fake moves the wait and the write's bound and nothing else: the token cache compares
-	// now with the expiry GitHub answered, which cireconcile's stand-in for GitHub stamps on the
-	// wall clock and not on its fake, and an installation cache entry lapses installationsCacheTTL
-	// after its fetch, a span cireconcile's recheck row moves its fake past when it moves it by
-	// AbsentAppRecheck.
+	// now with the expiry GitHub answered, which a stand-in for GitHub stamps on the wall clock
+	// and not on a test's fake, and an installation cache entry lapses installationsCacheTTL after
+	// its fetch.
 	limitClock clock.Clock
 	// appScope is the scope every call this client signs with its App's JWT is held and recorded
 	// under: AppScope, but for a cancel client's AppIDScope (NewCancelClient).
@@ -897,33 +893,20 @@ func (c *Client) AppIdentity(ctx context.Context) (id int64, slug string, err er
 // cannot be minted for it forgets it at once, so an App moved between installations is looked up
 // again within the TTL, or sooner when the old installation is gone.
 func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (string, error) {
-	token, _, err := c.RepositoryTokenWithStatuses(ctx, owner, repo)
-	return token, err
-}
-
-// RepositoryTokenWithStatuses is RepositoryToken with whether that token holds Commit statuses
-// at read. Both answers come from the one cache entry: the permissions GitHub named for that
-// token are decoded and kept beside it, so a token is never paired with another mint's grant.
-//
-// The installation's permissions are remembered separately and can change while a token lives.
-// The token's own permissions decide whether CI reconcile reads commit statuses. A grant taken
-// away while a token lives can still cause a refused status read, costing the head its statuses
-// alone.
-func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo string) (string, bool, error) {
 	if c == nil {
-		return "", false, ErrNoAppKey
+		return "", ErrNoAppKey
 	}
 	name := owner + "/" + repo
 	installationID, err := c.installationID(ctx, owner, repo)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	minted, err := c.token(ctx, installationID)
 	if err != nil {
 		c.repositories.forget(name)
-		return "", false, err
+		return "", err
 	}
-	return minted.token, minted.permissions.Statuses == "read", nil
+	return minted.token, nil
 }
 
 // installationRepositoriesPerPage is GitHub's own page size for GET /installation/repositories.
@@ -1174,8 +1157,7 @@ func (c *Client) Token(ctx context.Context, installationID int64) (string, error
 	return minted.token, err
 }
 
-// token is Token with the permissions GitHub's access_tokens answer named for the token, which
-// are kept in the one cache entry beside the token they came with.
+// token is Token with the cache entry it answers from: the token and GitHub's expiry for it.
 // It requests only readPermissions that the installation grants and refuses a wider answer
 // before handing out, caching or registering the token. Without a body, or with no permission in
 // it, GitHub grants the whole installation permission set, so a grant that leaves none of
@@ -1235,19 +1217,15 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 		return cachedToken{}, fmt.Errorf("decode installation token: %w", ShownErr(err))
 	}
 	var granted map[string]string
-	var permissions auth.AppPerms
 	if len(payload.Permissions) > 0 {
 		if err := json.Unmarshal(payload.Permissions, &granted); err != nil {
-			return cachedToken{}, fmt.Errorf("decode installation token permissions: %w", ShownErr(err))
-		}
-		if err := json.Unmarshal(payload.Permissions, &permissions); err != nil {
 			return cachedToken{}, fmt.Errorf("decode installation token permissions: %w", ShownErr(err))
 		}
 	}
 	if past := pastReads(granted, asked); past != "" {
 		return cachedToken{}, fmt.Errorf("POST %s: GitHub answered a token wider than the reads asked for: it holds %s", ShownBody(target), past)
 	}
-	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt, permissions: permissions}
+	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt}
 	c.mu.Lock()
 	c.rememberTokenLocked(payload.Token, installationID, payload.ExpiresAt)
 	c.tokens[installationID] = fresh
@@ -1755,9 +1733,7 @@ func noteFailure(ctx context.Context, err error) {
 // failedAnswer has a text that carries a 2xx answer's data.
 //
 // It is not the only note of a limit. A limit github_rate_limits already holds is noted as its own
-// held *RateLimitError (send, and GraphQL for each of its two GraphQL scopes), and a loop that a
-// limit stops notes words of its own: the CI reconcile's stop.ended, and the redelivery sweep's
-// "a GitHub rate limit stopped the webhook redelivery sweep" (Sweeper.sweepAndReport).
+// held *RateLimitError (send, and GraphQL for each of its two GraphQL scopes).
 type failedAnswer[Detail string | []byte] struct {
 	method, target string
 	status         int

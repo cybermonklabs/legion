@@ -3,12 +3,12 @@ package main
 import (
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,8 +30,6 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		{"DISPATCH_TEST_HORIZON_STALL_AFTER", &boot.HorizonStallAfter},
 		{"DISPATCH_TEST_HORIZON_WARN_EVERY", &boot.HorizonWarnEvery},
 		{"DISPATCH_TEST_EDIT_NOTICE_QUIET", &boot.EditNoticeQuiet},
-		{"DISPATCH_TEST_CI_RECONCILE_INTERVAL", &boot.CIReconcileInterval},
-		{"DISPATCH_TEST_REDELIVERY_INTERVAL", &boot.RedeliveryInterval},
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
 		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
@@ -47,13 +45,14 @@ func resolveBootTestSettings(env settingValues, boot bootConfig) (bootConfig, er
 		{"DISPATCH_TEST_SEARCH_FILL_RELEASE_TIMEOUT", &boot.SearchFillReleaseTimeout},
 		{"DISPATCH_TEST_RATE_READING_BEFORE_RESET", &boot.RateReadingBeforeReset},
 		{"DISPATCH_TEST_OIDC_DISCOVERY_RETRY", &boot.OIDCDiscoveryRetry},
+		{"DISPATCH_TEST_CI_REVISIONS_REBIND_AFTER", &boot.CIRevisionsRebindAfter},
 		{"DISPATCH_TEST_POOL_IDLE", &boot.PoolIdle},
 	} {
 		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
 		}
 	}
-	if err := testHookDeadline(env, "DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE", boot.TestHooksEnabled, &boot.CIReconcilePassDeadline); err != nil {
+	if err := testHookPath(env, "DISPATCH_TEST_CI_REVISIONS_DURABLE_FILE", boot.TestHooksEnabled, &boot.CIRevisionsDurableFile); err != nil {
 		return bootConfig{}, err
 	}
 	if boot.CoverageFillBackoff > embedqueue.CoverageFirstBackoff {
@@ -138,22 +137,6 @@ func testHookDuration(env settingValues, name string, testHooksEnabled bool, tar
 	return nil
 }
 
-func testHookDeadline(env settingValues, name string, testHooksEnabled bool, target *clock.Deadline) error {
-	raw := strings.TrimSpace(env.get(name))
-	if raw == "" {
-		return nil
-	}
-	if !testHooksEnabled {
-		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
-	}
-	deadline, err := clock.ParseDeadline(raw)
-	if err != nil {
-		return fmt.Errorf("%s=%q (expected an RFC 3339 moment, or none for no end)", name, raw)
-	}
-	*target = deadline
-	return nil
-}
-
 // testHookURL reads the test-only URL setting name into target, leaving target as it is when the
 // setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is any value
 // that is not an absolute http or https URL with a host and no query or fragment: a test process
@@ -174,6 +157,25 @@ func testHookURL(env settingValues, name string, testHooksEnabled bool, target *
 	parsed, err := url.Parse(raw)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" || strings.ContainsAny(raw, "?#") {
 		return fmt.Errorf("%s=%q (expected an absolute http or https URL with a host and no query or fragment)", name, redact.URL(raw))
+	}
+	*target = raw
+	return nil
+}
+
+// testHookPath reads the test-only file path setting name into target, leaving target as it is
+// when the setting is unset. Such a setting is refused without DISPATCH_TEST_HOOKS=1, and so is a
+// path that is not absolute: a relative one would be read from the process's working directory,
+// which is not the test's.
+func testHookPath(env settingValues, name string, testHooksEnabled bool, target *string) error {
+	raw := strings.TrimSpace(env.get(name))
+	if raw == "" {
+		return nil
+	}
+	if !testHooksEnabled {
+		return fmt.Errorf("DISPATCH_TEST_HOOKS=1 required with %s", name)
+	}
+	if !filepath.IsAbs(raw) {
+		return fmt.Errorf("%s=%q (expected an absolute file path)", name, raw)
 	}
 	*target = raw
 	return nil

@@ -2,7 +2,6 @@ package clock
 
 import (
 	"context"
-	"fmt"
 	"time"
 )
 
@@ -11,8 +10,7 @@ import (
 // on a call or a step the test waits on ends no sooner than the test would give up on it, or no
 // end at all for a test binary run under -timeout 0, whose waits have none. Its zero value is
 // production's: every bound that takes one arms its own duration then. A moment is the wall
-// clock's, as the test's give-up is. DeadlineAt makes one; String and ParseDeadline are the form a
-// test hands a Dispatch process (cmd/dispatch's DISPATCH_TEST_*_DEADLINE settings).
+// clock's, as the test's give-up is. DeadlineAt makes one.
 type Deadline struct {
 	at        time.Time
 	unbounded bool
@@ -32,20 +30,6 @@ func DeadlineAt(end time.Time, bounded bool) Deadline {
 		panic("clock: DeadlineAt with a bounded end needs a moment, not the zero time")
 	}
 	return Deadline{at: end}
-}
-
-// ParseDeadline reads String's form back: "none", or a moment in RFC 3339. Anything else, the
-// empty string among it, is an error, since only a test sets a deadline and it always sets one of
-// the two.
-func ParseDeadline(value string) (Deadline, error) {
-	if value == deadlineNone {
-		return Deadline{unbounded: true}, nil
-	}
-	at, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil || at.IsZero() {
-		return Deadline{}, fmt.Errorf("a test deadline is an RFC 3339 moment or %q, not %q", deadlineNone, value)
-	}
-	return Deadline{at: at}, nil
 }
 
 // String is the deadline's written form: its moment in RFC 3339 with nanoseconds, "none" for no

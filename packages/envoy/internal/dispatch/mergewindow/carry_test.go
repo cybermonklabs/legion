@@ -134,7 +134,7 @@ func TestApprovalCarry(t *testing.T) {
 		x.Issue("ACME-1", "ACME", 2, "A")
 		x.Open(1, "ACME-1", same, "b1", "main")
 		x.Approve(1, same)
-		x.Settle(1, same)
+		x.Settle(same)
 		x.Reconcile()
 		x.Pass()
 		atApproval, ok := x.GitHub.LatestCheckRun(same)
@@ -148,7 +148,7 @@ func TestApprovalCarry(t *testing.T) {
 		if !ok || strings.Contains(beforeChecks.Summary, "; approved at ") {
 			t.Fatalf("the approved head's checks made the new head ready: %+v", beforeChecks)
 		}
-		x.Settle(1, resolved)
+		x.Settle(resolved)
 		x.Pass()
 		afterChecks, ok := x.GitHub.LatestCheckRun(resolved)
 		if !ok || afterChecks.Conclusion != "success" ||

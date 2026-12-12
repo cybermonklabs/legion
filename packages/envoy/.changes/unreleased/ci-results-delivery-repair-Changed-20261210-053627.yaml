@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch repairs missed CI-results workflow runs in the delivery reconcile, after head refresh and close handling but before the settings-gated timeline work.
+  The repair runs without delivery settings and has its own one-minute deadline, so a delivery backlog cannot starve it and a long sweep does not consume the rest of the pass.
+  Later passes resume the watermark or sweep position; recent-first discovery, the 72-day daily sweep, the 100-run read cap and per-attempt result recording remain unchanged.
+  Repair failures do not set the delivery timeline's error or prevent its successful reconciliation timestamp from advancing.
+time: 2026-12-10T05:36:27Z
+custom:
+    Issue: INFRA-7401

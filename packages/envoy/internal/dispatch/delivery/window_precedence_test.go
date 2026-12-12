@@ -38,7 +38,7 @@ func TestAnUnsettledApprovalKeepsQueueAndStaleReadPrecedence(t *testing.T) {
 		head string
 	}{{1, one}, {2, two}} {
 		h.Approve(p.n, p.head)
-		h.Settle(p.n, p.head)
+		h.Settle(p.head)
 	}
 	// verdict is the window's verdict of head, judged from the snapshot the evaluator loads.
 	verdict := func(when, head string) mergewindow.HeadVerdict {

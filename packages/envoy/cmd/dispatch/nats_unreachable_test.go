@@ -39,13 +39,12 @@ import (
 const natsDownCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
 
 // A process started while NATS is unreachable serves: /healthz answers 200 with `ok` true and
-// `nats` false, an API read answers, an agent view on the live socket ends at once as `dropped`,
-// which the page answers by subscribing again, rather than holding a view nothing reaches, and the
-// webhook sweeper's first pass runs and says why it swept nothing. Once the server answers, every
-// client connects with no restart: `nats` reads true, an issue written afterwards has its event on
-// the stream, the announcement of the stamped build is on it, both delivery intakes bind their
-// durables, and an agent view relays a session's frame. Before INFRA-555 the boot exited on the
-// first failed connect.
+// `nats` false, an API read answers, and an agent view on the live socket ends at once as
+// `dropped`, which the page answers by subscribing again, rather than holding a view nothing
+// reaches. Once the server answers, every client connects with no restart: `nats` reads true, an
+// issue written afterwards has its event on the stream, the announcement of the stamped build is
+// on it, both delivery intakes bind their durables, and an agent view relays a session's frame.
+// Before INFRA-555 the boot exited on the first failed connect.
 func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -71,7 +70,6 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	if frame := process.openAgentView(t); frame.Type != "ended" || frame.Reason != "dropped" {
 		t.Fatalf("an agent view while NATS is down first sent %+v, want it ended as dropped", frame)
 	}
-	process.waitForLog(t, 30*time.Second, `msg="webhook redelivery sweep failed"`, "NATS is not connected")
 
 	srv.Start(t)
 	process.waitForHealth(t, 30*time.Second, "nats true", func(health healthBody) bool {
@@ -462,8 +460,8 @@ func seedDeliverySettings(t *testing.T, database *store.Store) {
 
 // githubAppEnv is a GitHub App a Dispatch process boots with: a throwaway RSA key generated for
 // this test, and apiBase as the only origin its App JWT is ever sent to. Without an App the
-// delivery intakes never connect and the webhook redelivery sweep never runs, so a row about
-// either needs these rows.
+// delivery intakes never connect and the delivery reconcile reads nothing, so a row about either
+// needs these rows.
 func githubAppEnv(t *testing.T, apiBase string) map[string]string {
 	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
@@ -478,4 +476,37 @@ func githubAppEnv(t *testing.T, apiBase string) map[string]string {
 		"DISPATCH_APP_PEM_B64":     base64.StdEncoding.EncodeToString(encoded),
 		"DISPATCH_GITHUB_API_BASE": apiBase,
 	}
+}
+
+// githubFakeInstallation is GitHub's installation object for the App on acme/deploy (the deploy
+// repository seedDeliverySettings names), with the Actions and Pull requests reads the delivery
+// reconcile's permission check requires (githubapp.Client.DeliveryPermissions).
+const githubFakeInstallation = `{"id":1,"app_slug":"multiprocess","account":{"login":"acme"},` +
+	`"permissions":{"actions":"read","pull_requests":"read","contents":"read","metadata":"read"}}`
+
+// githubFakeAnswer is GitHub's status and body for r, in the shape its API gives each path the
+// processes read: the installation lookups and token mint every installation-token call makes,
+// the installation's repository list and the reconcile's GraphQL pull-request search over it, and
+// its workflow run and job listings. Every listing is empty, so a pass reads its whole sequence
+// and finds nothing to import. Any other path is GitHub's 404.
+func githubFakeAnswer(r *http.Request) (int, string) {
+	path := r.URL.Path
+	switch {
+	case path == "/app/installations":
+		return http.StatusOK, "[" + githubFakeInstallation + "]"
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/app/installations/") && strings.HasSuffix(path, "/access_tokens"):
+		return http.StatusCreated, fmt.Sprintf(`{"token":"ghs_multiprocess","expires_at":%q}`,
+			time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	case strings.HasPrefix(path, "/repos/") && strings.HasSuffix(path, "/installation"):
+		return http.StatusOK, githubFakeInstallation
+	case path == "/installation/repositories":
+		return http.StatusOK, `{"total_count":1,"repositories":[{"id":1,"name":"deploy","full_name":"acme/deploy","private":true,"owner":{"login":"acme"}}]}`
+	case r.Method == http.MethodPost && path == "/graphql":
+		return http.StatusOK, `{"data":{"search":{"issueCount":0,"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}}}`
+	case strings.Contains(path, "/actions/workflows/") && strings.HasSuffix(path, "/runs"):
+		return http.StatusOK, `{"total_count":0,"workflow_runs":[]}`
+	case strings.Contains(path, "/actions/runs/") && strings.HasSuffix(path, "/jobs"):
+		return http.StatusOK, `{"total_count":0,"jobs":[]}`
+	}
+	return http.StatusNotFound, `{"message":"Not Found","documentation_url":"https://docs.github.com/rest"}`
 }

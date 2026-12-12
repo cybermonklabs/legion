@@ -531,13 +531,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-five names are leased. The thirteen timer loops also record each pass in duty_passes
+// Twenty-three names are leased. The twelve timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
-//   - webhook-redelivery: the GitHub webhook redelivery sweep.
-//   - ci-reconcile: the CI reconcile pass (cireconcile.Lease), beside the redelivery sweep in
-//     what it recovers.
 //   - document-compaction: the hourly document compaction sweep
 //     (docs.Service.RunCompactionSweep), first tick at start, with or without NATS.
 //   - block-index: the block-index reconciliation.
@@ -549,10 +546,13 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - suggestion-outcomes: the keyed writes' maintenance sweep (api.RunMaintenanceSweep).
 //   - settlement-resumption: the document settlement resumption
 //     (docs.Service.RunSettlementResumption).
-//   - server-processes: the server process registry's prune (processes.RunPrune).
+//   - server-processes: the server process registry's prune (processes.PrunePass), which
+//     processes.RunPrune runs, or with NATS delivery.CIHeadBackfill.Run.
+//   - ci-head-backfill: the CI head backfill (delivery.CIHeadBackfill.Run), a pass at start and
+//     every 5 minutes on the registry prune's goroutine and lease connection (below).
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
 //
-// The three leased woken loops bring those loops' names to sixteen:
+// The three leased woken loops bring those loops' names to fifteen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -560,8 +560,6 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     event back.
 //
 // The other leased names are:
-//   - ci-verify: the CI verify loop (cireconcile.VerifyLease), taken only by a pass that lists a
-//     request to answer, beside a reconcile pass that holds its own for minutes.
 //   - delivery-consumer-delivery-events, delivery-consumer-delivery-jobs and
 //     delivery-consumer-legion-state-events: one per durable for its intake's take-over
 //     (delivery.consumerLease), the two delivery durables and the Legion state intake's
@@ -575,7 +573,8 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //   - merge-window: the merge window's evaluator (mergewindow.Run).
 //
 // Each name has one caller; each intake takes its own durable's name from its own goroutine,
-// so each of them can be inside Exclusive at once.
+// so each of them can be inside Exclusive at once. The one caller of two names is the registry
+// prune, which takes server-processes and then ci-head-backfill, one after the other (below).
 // The two fills are the ones that are no loop of a cadence: the embeddings fill labels
 // in a single pass of one to two hours and the search items fill writes the row of every
 // searchable item in a single pass, each holds its connection for the whole of its pass, tries
@@ -586,6 +585,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
+//
+// The CI head backfill (delivery.CIHeadBackfill.Run, lease ci-head-backfill) is leased and is no
+// caller of its own: it runs on the registry prune's goroutine and that caller's connection, each
+// tick taking the prune's lease and then, where a backfill pass is due, its own, one after the
+// other, so the two leases are one caller and the backfill takes no connection in this count.
 //
 // Each of the three intakes also holds its durable's hold, whose every statement is one statement
 // on a connection of this pool for that statement alone. Two can be in flight per intake at once:
@@ -610,15 +614,11 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // writes on the compaction pool (Pool.Compaction).
 //
 // The Legion state intake (legion.Intake) is three of those callers - its durable's consumer
-// lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - the keyword fill's
-// hold two more, the CI verify loop one more, R25's boot fix one more, the reference forms drain
-// one more, the per-issue Legion facts one more, the merge window reconcile one more, the merge
-// window's evaluator one more and the search items fill one more, and that is what they cost the
-// instance: a serving process opens at most 124 (ConnectionsPerProcess), where it opened 112
-// without them, and the default tier's 500 connections less PostgreSQL's 3 reserved slots still
-// admit four app pods holding connections at once (496 of 497) and still refuse five (620), exactly
-// as they did at 112 (448 and 560), so none of them moves a replica boundary. A deployment on
-// another tier reads SHOW max_connections against its own roll, as sharedPoolSize's note says.
+// lease, its hold's statements and its hold's renewal (legion.ReserveLeases) - and the keyword
+// fill's hold two more. A serving process opens at most 121 connections (ConnectionsPerProcess),
+// and the default tier's 500 connections less PostgreSQL's 3 reserved slots admit four app pods
+// holding connections at once (484 of 497) and refuse five (605). A deployment on another tier
+// reads SHOW max_connections against its own roll, as sharedPoolSize's note says.
 //
 // Nothing counts the callers by hand. Each of them reserves one of these connections by name
 // before the server starts any of its loops, whether or not this configuration runs that loop
@@ -632,7 +632,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 33
+const LeasePoolSize = 30
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

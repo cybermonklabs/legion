@@ -455,7 +455,8 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 
 	// The first read of a check CI proves (ciCheckAtLearnedHead): that read's read-through learns
 	// pull request 5, headed at k1's commit, and the same answer names that head as k1's basis, so
-	// it derives c1 from the run at that head rather than answering that Dispatch holds no head.
+	// it derives c1 from the copy's run at that head rather than answering that Dispatch holds no
+	// head, and asks GitHub for no check run.
 	t.Run("16 a check CI proves: the first read derives it at the head that read's read-through learns", func(t *testing.T) {
 		t.Parallel()
 		pair, issue, atHead := ciCheckAtLearnedHead(t, appKey, "ROL")
@@ -467,7 +468,7 @@ func TestAReadOnlyResultsReadAnswersAsAWriterInEveryState(t *testing.T) {
 			ciVerdictLineOf("c1", ciCheckRun, model.CIStatePass, headCommit))
 		assertDerived(t, derived, 11, ciCheckRun, "success", model.CIStatePass, headCommit)
 		first.calls(t, parityPulls, 1)
-		first.calls(t, parityCheckRuns, 1)
+		first.calls(t, parityCheckRuns, 0)
 	})
 
 	t.Run("17 a read-through whose commit-message read is refused for a rate limit after the heads were read", func(t *testing.T) {
@@ -831,15 +832,16 @@ func TestAReadOnlyResultsReadOfALinkedRepositoryAnswersAsAWriter(t *testing.T) {
 // TestACheckCIProvesIsAnsweredFromTheHeadItsFirstReadLearned: a fresh pair of stacks, an issue of
 // project whose check c1 CI proves sits beside k1, and k1's result recorded at headCommit. From
 // here GitHub names pull request 5 for that commit, headed at it and titled after the issue, and
-// lists the run c1 names at that head, passed; no record's read-through stored the pull request.
-// It answers the pair, the issue and the name of pull request 5's basis.
+// the copy of intake's CI record on each stack holds the run c1 names at that head, passed; no
+// record's read-through stored the pull request. It answers the pair, the issue and the name of
+// pull request 5's basis.
 func ciCheckAtLearnedHead(t *testing.T, appKey, project string) (pair *parityPair, issue, atHead string) {
 	t.Helper()
 	pair = newParityPair(t, appKey)
 	issue = pair.issue(t, project, ciCheckBlock("c1", ciCheckKept)+"\n"+parityBeforeMergeCheck)
 	pair.record(t, issue, "k1", headCommit)
 	pair.github.answersPulls(func(string) string { return parityOpenPull(5, headCommit, issue) })
-	pair.github.listsRuns(headCommit, completedRun(11, ciCheckRun, "success"))
+	pair.copyHoldsRuns(t, headCommit, completedRun(11, ciCheckRun, "success"))
 	return pair, issue, fmt.Sprintf("pull request 5 at %.7s", headCommit)
 }
 
@@ -885,10 +887,10 @@ func TestACheckCIProvesIsAnsweredFromTheHeadItsFirstReadLearned(t *testing.T) {
 			if stands.Basis == nil || parityBasisName(stands.Basis) != atHead {
 				t.Errorf("%s stands k1's result at %+v, want %s", stack.who, stands.Basis, atHead)
 			}
-			// The read-through's one read of the commit's pull requests, and the one read of the
-			// check runs at the head it learned.
-			if calls[parityPulls] != 1 || calls[parityCheckRuns] != 1 {
-				t.Errorf("%s made the GitHub calls %v, want one of %s and one of %s",
+			// The read-through's one read of the commit's pull requests, and no read of the check
+			// runs at the head it learned, which the copy answers.
+			if calls[parityPulls] != 1 || calls[parityCheckRuns] != 0 {
+				t.Errorf("%s made the GitHub calls %v, want one of %s and none of %s",
 					stack.who, calls, parityPulls, parityCheckRuns)
 			}
 		})
@@ -980,17 +982,16 @@ func (c *parityClock) set(at time.Time) {
 // parityRepo, the pull requests GitHub names for a commit of it (none until the test sets any), a
 // compare read's HTTP status and status field, or for a status other than 200 the body GitHub sends
 // with it (200 and diverged until the test sets them), the pull requests of it whose commits GitHub
-// refuses to list for a rate limit (limitsCommitsOf), the check runs it lists at each of its commits
-// (listsRuns), and parityLinkedRepo, which the stand-in holds only once the test gives it one
-// (linksTo). A row changes it through parityScript, which makes each change on the script of every
-// stack.
+// refuses to list for a rate limit (limitsCommitsOf), and parityLinkedRepo, which the stand-in
+// holds only once the test gives it one (linksTo). A row changes it through parityScript, which
+// makes each change on the script of every stack. No read asks it for a commit's check runs: a
+// check CI proves is read from the copy of intake's CI record (parityPair.copyHoldsRuns).
 type parityGitHub struct {
 	mu         sync.Mutex
 	unreadable bool
 	pulls      func(sha string) string
 	compare    func(base, head string) (int, string)
 	limited    map[int]bool
-	runs       map[string][]map[string]any
 	details    map[int]string
 	linked     *parityLinked
 }
@@ -1044,17 +1045,6 @@ func (g *parityGitHub) limitsCommitsOf(number int) {
 	g.limited[number] = true
 }
 
-// listsRuns makes GitHub list runs as the check runs of parityRepo's commit sha from now on, on
-// one page.
-func (g *parityGitHub) listsRuns(sha string, runs ...map[string]any) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.runs == nil {
-		g.runs = map[string][]map[string]any{}
-	}
-	g.runs[sha] = runs
-}
-
 // loseRepository makes every read of parityRepo, and of parityLinkedRepo where the stand-in holds
 // it, answer 404 from now on, as GitHub answers a repository the App is no longer installed on.
 // The client keeps the token it minted, so the repository's own read is what says so.
@@ -1097,10 +1087,6 @@ func (s parityScript) answersCompare(compare func(base, head string) (int, strin
 
 func (s parityScript) limitsCommitsOf(number int) {
 	s.pair.each(func(stack *parityStack) { stack.github.limitsCommitsOf(number) })
-}
-
-func (s parityScript) listsRuns(sha string, runs ...map[string]any) {
-	s.pair.each(func(stack *parityStack) { stack.github.listsRuns(sha, runs...) })
 }
 
 func (s parityScript) loseRepository() {
@@ -1274,24 +1260,10 @@ func parityStandIn(t *testing.T, script *parityGitHub, calls *parityCalls) strin
 		}
 		fmt.Fprint(w, `[]`)
 	})
+	// A check CI proves is read from the copy of intake's CI record, so a read of a commit's check
+	// runs, counted as each call is, fails the test.
 	route(parityCheckRuns, func(w http.ResponseWriter, r *http.Request) {
-		if unread(w, r) {
-			return
-		}
-		script.mu.Lock()
-		listed := script.runs[r.PathValue("sha")]
-		script.mu.Unlock()
-		// Every run is on the first page, and parityLinkedRepo lists none.
-		runs := []map[string]any{}
-		if repoOf(r) == parityRepo && r.URL.Query().Get("page") == "1" && listed != nil {
-			runs = listed
-		}
-		body, err := json.Marshal(map[string]any{"total_count": len(runs), "check_runs": runs})
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		_, _ = w.Write(body)
+		githubtest.Unexpected(t, w, r)
 	})
 	route(parityCompare, func(w http.ResponseWriter, r *http.Request) {
 		if unread(w, r) {
@@ -1491,6 +1463,13 @@ func (p *parityPair) record(t *testing.T, issueKey, check, commit string) {
 	})
 }
 
+// copyHoldsRuns makes the copy of intake's CI record on every stack hold runs at parityRepo's
+// commit sha, settled and complete (writeCIRecord).
+func (p *parityPair) copyHoldsRuns(t *testing.T, sha string, runs ...delivery.CopiedCheck) {
+	t.Helper()
+	p.each(func(stack *parityStack) { writeCIRecord(t, stack.rig.database, parityRepo, sha, runs...) })
+}
+
 // takenAsLinked asserts that each stack stored the result it recorded at index with
 // parityLinkedRepo as its commit's repository, as the record route stores a result at a commit
 // only a repository the issue links a pull request in holds (refuseUnknownCommit).
@@ -1659,8 +1638,8 @@ func parityInProcess(stack *parityStack) string {
 	return fmt.Sprintf("%+v\n%+v", &stack.rig.served.commitPulls, &stack.rig.served.branches)
 }
 
-// parityStored records every head, branch answer and commit-history answer, whole and ordered,
-// and the event count, so a read-only read cannot hide a write to either kind of cached fact.
+// parityStored records every pull request head, CI head, branch answer and commit-history answer,
+// whole and ordered, and the event count, so a read-only read cannot hide a write to these rows.
 func parityStored(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var stored string
@@ -1668,6 +1647,8 @@ func parityStored(t *testing.T, database *store.Store) string {
 		select coalesce(string_agg(row, E'\n' order by row), '')
 		from (
 			select 'pull request head ' || to_jsonb(head)::text as row from pull_request_heads head
+			union all
+			select 'CI head ' || to_jsonb(head)::text from ci_heads head
 			union all
 			select 'branch answer ' || to_jsonb(answer)::text from branch_commits answer
 			union all

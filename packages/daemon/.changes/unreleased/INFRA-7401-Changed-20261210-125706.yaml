@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The architect's role prompt no longer says that Dispatch's CI reconcile pass records the checks
+  a webhook missed: Dispatch runs no such pass, and Envoy's webhook intake repairs a missed check.
+time: 2026-12-10T12:57:06Z
+custom:
+    Issue: INFRA-7401

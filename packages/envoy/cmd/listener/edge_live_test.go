@@ -51,6 +51,11 @@ const (
 // the subject it names.
 var edgeServerViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?Subject "([^"]*)"`)
 
+// edgeLiveBucketMaker is the user startEdgeLiveHub makes the buckets as, beside the users a row
+// names: it holds a listener's grant (natsgrant.Listener) for a machine of its own, which holds
+// each listener bucket's create, as the shared listeners make the buckets at their start.
+const edgeLiveBucketMaker = "example-bucket-maker"
+
 // edgeLiveGrant is the edge listener's grant for edgeLiveMachine and edgeProject (natsgrant.Edge).
 func edgeLiveGrant(t *testing.T) natsgrant.Permissions {
 	t.Helper()
@@ -73,19 +78,22 @@ type edgeLiveHub struct {
 	dispatch *bus.Client
 }
 
-// startEdgeLiveHub starts a server whose users are grants, by name. The user dispatch names
-// creates the stream, as Dispatch's server does, and makes buckets: the edge's grant creates and
-// raises no bucket's stream, so an edge listener finds each bucket the shared listeners made at
-// their start, and Dispatch's user, whose grant holds each one's create, makes them here before
-// any edge starts.
+// startEdgeLiveHub starts a server whose users are grants, by name, and edgeLiveBucketMaker. The
+// user dispatch names creates the stream, as Dispatch's server does, and edgeLiveBucketMaker makes
+// buckets: the edge's grant creates and raises no bucket's stream, so an edge listener finds each
+// bucket the shared listeners made at their start, and the maker, whose grant holds each one's
+// create, makes them here before any edge starts. Dispatch's grant holds no create of the CI
+// store, so its user makes no bucket.
 func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dispatch string, buckets []string) edgeLiveHub {
 	t.Helper()
 	hub := edgeLiveHub{seeds: map[string]string{}}
+	users := maps.Clone(grants)
+	users[edgeLiveBucketMaker] = natsgrant.Listener(edgeLiveBucketMaker)
 	var static []testnats.StaticUser
-	for _, name := range slices.Sorted(maps.Keys(grants)) {
+	for _, name := range slices.Sorted(maps.Keys(users)) {
 		seed, public := testnats.User(t)
 		hub.seeds[name] = seed
-		grant := grants[name]
+		grant := users[name]
 		static = append(static, testnats.StaticUser{NKey: public, Publish: grant.Publish, Subscribe: grant.Subscribe})
 	}
 	hub.server, hub.uri = testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(static...), []string{"-js"}, false)
@@ -96,9 +104,18 @@ func startEdgeLiveHub(t *testing.T, grants map[string]natsgrant.Permissions, dis
 	}
 	t.Cleanup(client.Close)
 	hub.dispatch = client
+	maker, err := testnats.AwaitConnectSeed(t, hub.uri, hub.seeds[edgeLiveBucketMaker])
+	if err != nil {
+		t.Fatalf("connect as the bucket maker: %v", err)
+	}
+	t.Cleanup(maker.Close)
+	makerJS, err := maker.JetStream()
+	if err != nil {
+		t.Fatalf("the bucket maker's JetStream: %v", err)
+	}
 	for _, bucket := range buckets {
-		if _, err := client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bucket, Storage: natsgo.FileStorage}); err != nil {
-			t.Fatalf("Dispatch's user makes the %s bucket: %v", bucket, err)
+		if _, err := makerJS.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bucket, Storage: natsgo.FileStorage}); err != nil {
+			t.Fatalf("the bucket maker makes the %s bucket: %v", bucket, err)
 		}
 	}
 	return hub
@@ -136,16 +153,17 @@ type edgeLiveRig struct {
 }
 
 // newEdgeLiveRig starts a server whose users are the edge listener's, holding edge (natsgrant.Edge
-// unless a row changes it), Dispatch's, a shared listener's (natsgrant.ListenerHost) and the edge
+// unless a row changes it), Dispatch's, a shared listener's (natsgrant.ListenerHost), the edge
 // session's observer, which reads the session's relay subject and answers its frames as the
-// relay socket would. Dispatch's user creates the stream, as Dispatch's server does, and every
-// listener bucket. The broker says the edge session's token is a named token of the edge's project.
+// relay socket would, and the bucket maker (edgeLiveBucketMaker). Dispatch's user creates the
+// stream, as Dispatch's server does, and the maker every listener bucket. The broker says the edge
+// session's token is a named token of the edge's project.
 func newEdgeLiveRig(t *testing.T, edge natsgrant.Permissions) *edgeLiveRig {
 	t.Helper()
 	return newEdgeLiveRigWithBuckets(t, edge, bus.ListenerBuckets())
 }
 
-// newEdgeLiveRigWithBuckets is newEdgeLiveRig with Dispatch's user making buckets alone of the
+// newEdgeLiveRigWithBuckets is newEdgeLiveRig with the bucket maker making buckets alone of the
 // listener buckets, so a row can leave one for a shared listener's start to make.
 func newEdgeLiveRigWithBuckets(t *testing.T, edge natsgrant.Permissions, buckets []string) *edgeLiveRig {
 	t.Helper()

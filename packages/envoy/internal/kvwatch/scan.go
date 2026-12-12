@@ -129,24 +129,7 @@ func ScanExistingKeys(ctx context.Context, kv bus.KeyValue, keys, what string, i
 // the idle bound once the scan has armed it, or holds it still, rather than wait it out. A nil
 // idleClock is the real clock.
 func ScanExistingKeysOn(ctx context.Context, kv bus.KeyValue, keys, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, opts ...ScanOption) (KeyScan, error) {
-	return drainScan(ctx, kv, []string{keys}, false, what, idle, idleClock, log, visitLive, opts)
-}
-
-// ScanFilteredKeys is ScanExistingKeys over several key patterns at once, for a caller reading a
-// window of a bucket keyed by time (the webhook redelivery index): the list is read for each pattern
-// in turn, each key taken once, and one watcher carries every pattern, so the window costs one
-// consumer rather than one per pattern, and one STREAM.INFO for each pattern and page of the list.
-// The scan is whole only once it has handed over each listed key of them all that the bucket still
-// holds. Its one caller answers no request, so this scan holds its watch to its idle bound and each
-// read of the stream to bus.RequestTimeout (bus.WithBucketReadTimeout's bound where the owning
-// client set one), as a scan under context.Background() does.
-// It owns its watcher's Stop through ScanStops, on success or failure. It returns only after Stop
-// returns and the watch context is cancelled, without waiting for discarded updates to finish draining.
-func ScanFilteredKeys(kv bus.KeyValue, keys []string, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, opts ...ScanOption) (KeyScan, error) {
-	var stops ScanStops
-	scan, err := drainScan(stops.Context(context.Background()), kv, keys, true, what, idle, clock.Real(), log, visitLive, opts)
-	stops.Wait()
-	return scan, err
+	return drainScan(ctx, kv, keys, what, idle, idleClock, log, visitLive, opts)
 }
 
 // ScanWritesSince hands visitLive each retained put matching keys at or after from (at least 1),
@@ -177,42 +160,24 @@ func ScanWritesSince(ctx context.Context, kv bus.KeyValue, keys, what string, fr
 	return scanFirstDelivery(ctx, watcher, cancel, what, idle, clock.Real(), log, visitLive, nil)
 }
 
-// drainScan is both scans (ScanExistingKeys, ScanFilteredKeys) over patterns: the stream's state;
-// the list of each pattern's keys through its last sequence; one watch of them all
-// (WatchFilteredKeys where filtered, else WatchKeys of the one pattern), opened even when the list
-// names no key, so a scan makes exactly one; its first delivery up to the nil entry
+// drainScan is the key scan (ScanExistingKeys) of the pattern keys: the stream's state; the list of
+// the pattern's keys through its last sequence; one watch of the pattern (WatchKeys), opened even
+// when the list names no key, so a scan makes exactly one; its first delivery up to the nil entry
 // (scanFirstDelivery); and then each listed key that the first delivery left out or whose newest
 // entry in it was a marker written after the list, read from the leader in the list's order. The
 // first delivery's idle bound runs on idleClock (scanFirstDelivery).
-func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered bool, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, opts []ScanOption) (KeyScan, error) {
+func drainScan(ctx context.Context, kv bus.KeyValue, keys, what string, idle time.Duration, idleClock clock.Clock, log *slog.Logger, visitLive func(Entry) error, opts []ScanOption) (KeyScan, error) {
 	state, err := kv.ReadStreamState(ctx)
 	if err != nil {
 		return KeyScan{}, fmt.Errorf("%s: read the bucket's stream state: %w", what, err)
 	}
-	var listed []string
-	var settled map[string]bool // true if the key needs no leader read after the watch
-	for i, pattern := range patterns {
-		keys, err := kv.StoredKeys(ctx, pattern, state.LastSeq)
-		if err != nil {
-			return KeyScan{}, fmt.Errorf("%s: %w", what, err)
-		}
-		if i == 0 {
-			listed = keys
-			settled = make(map[string]bool, len(keys))
-			for _, key := range keys {
-				settled[key] = false
-			}
-			continue
-		}
-		for _, key := range keys {
-			if _, alreadyListed := settled[key]; !alreadyListed {
-				listed = append(listed, key)
-				settled[key] = false
-			}
-		}
+	listed, err := kv.StoredKeys(ctx, keys, state.LastSeq)
+	if err != nil {
+		return KeyScan{}, fmt.Errorf("%s: %w", what, err)
 	}
-	if settled == nil {
-		settled = make(map[string]bool)
+	settled := make(map[string]bool, len(listed)) // true if the key needs no leader read after the watch
+	for _, key := range listed {
+		settled[key] = false
 	}
 
 	var options scanOptions
@@ -224,12 +189,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 		watchOpts = append(watchOpts, jetstream.MetaOnly())
 	}
 	watchCtx, cancel := context.WithCancel(ctx)
-	var watcher jetstream.KeyWatcher
-	if filtered {
-		watcher, err = kv.WatchFilteredKeys(watchCtx, patterns, watchOpts...)
-	} else {
-		watcher, err = kv.WatchKeys(watchCtx, patterns[0], watchOpts...)
-	}
+	watcher, err := kv.WatchKeys(watchCtx, keys, watchOpts...)
 	if err != nil {
 		cancel()
 		return KeyScan{}, err
@@ -264,7 +224,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 // scanFirstDelivery reads a watch through its nil entry, distinguishing an early close, ctx
 // ending and the idle bound. beforeCount, if set, sees every entry, including markers. The idle
 // bound's timer runs on idleClock: ScanExistingKeysOn's through drainScan, and the real clock for
-// ScanFilteredKeys and ScanWritesSince. A nil idleClock is the real clock.
+// ScanWritesSince. A nil idleClock is the real clock.
 //
 // The caller creates the watch in a context derived from ctx and hands its cancel to this loop.
 // Retirement owns the stop, that cancel and the bounded drain (drainAfterStop), so no return waits

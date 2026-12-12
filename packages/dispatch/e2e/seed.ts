@@ -216,6 +216,13 @@ const tables = [
   // delivery of the same key a repeat, or a run of the same id one already called.
   "merge_group_cancel_calls",
   "merge_group_cancel_events",
+  // Dispatch's copy of intake's CI evidence and the retained parity table
+  // (migrations 20261209213309_ci_head_checks and 20261211050658_ci_head_suites). The closure below
+  // reaches ci_head_checks, ci_head_statuses and ci_head_suites through ci_heads' foreign keys;
+  // ci_parity_mismatches has none, so it is named here. A copied head left by one scenario must not
+  // answer the next scenario's CI read.
+  "ci_heads",
+  "ci_parity_mismatches",
   // Keyed by an event id, which the reset restarts.
   "outbox_role_copy_expiries",
   "outbox_role_undelivered_notes",
@@ -349,7 +356,7 @@ const kept: Readonly<Record<string, string>> = {
   duty_passes:
     "the period each leased loop of a live process last served, keyed by no row a scenario writes",
   ci_reconcile_passes:
-    "a live process's CI reconcile passes, keyed by no row a scenario writes, whose identity a restart would hand to a pass still running (internal/dispatch/cireconcile/passes.go)",
+    "the CI reconcile passes an earlier release recorded, which no build writes now, keyed by no row a scenario writes",
   embedder_active: "a live process's embedder, keyed by no row a scenario writes",
   embeddings_rate_limit:
     "the embedder's token bucket, which the migration seeds and the server only updates (internal/dispatch/embedqueue/claim.go)",

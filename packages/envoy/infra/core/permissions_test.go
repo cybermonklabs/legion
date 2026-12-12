@@ -365,12 +365,31 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 }
 
 // Dispatch's user is built on the same base grant, so it holds its own durables' per-durable
-// entries and no session consumer's call. Its publish deny is the base grant's with Dispatch's
-// lane taken off, envoy-dispatch publishing every event there and nothing on GitHub's lane, then
-// the listener's resume lane, which only a listener holding the session consumers' calls writes.
+// entries and no session consumer's call. Of envoy_ci_state it holds the calls of intake's read
+// request alone: the bucket's stream info, where the base grant names it, then the put of a
+// request's key and that key's direct get, and none of the base grant's other writes of the
+// bucket. It holds nothing of envoy_webhook_redelivery. Its durable on intake's CI evidence
+// revisions stream it may read, pull and acknowledge, and neither create, update nor delete; and it
+// subscribes the inbox prefix of the reader of those revisions. Its publish deny is the base
+// grant's with Dispatch's lane taken off, envoy-dispatch publishing every event there and nothing
+// on GitHub's lane, then the listener's resume lane, which only a listener holding the session
+// consumers' calls writes.
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
-	dispatchPublish := append(append([]string{}, listenerBasePublish...),
+	ciStoreWrites := []string{
+		"$JS.API.STREAM.CREATE.KV_envoy_ci_state",
+		"$JS.API.STREAM.UPDATE.KV_envoy_ci_state",
+		"$JS.API.DIRECT.GET.KV_envoy_ci_state.>",
+		"$JS.API.STREAM.MSG.GET.KV_envoy_ci_state",
+		"$KV.envoy_ci_state.>",
+		"$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>",
+		"$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>",
+		"$JS.FC.KV_envoy_ci_state.>",
+	}
+	base := slices.DeleteFunc(slices.Clone(listenerBasePublish), func(entry string) bool { return slices.Contains(ciStoreWrites, entry) })
+	require.Len(t, base, len(listenerBasePublish)-len(ciStoreWrites), "listenerBasePublish does not hold each write of envoy_ci_state once")
+	require.Contains(t, base, "$JS.API.STREAM.INFO.KV_envoy_ci_state")
+	dispatchPublish := append(base,
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-events",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
@@ -383,21 +402,18 @@ func TestDispatchPermissions(t *testing.T) {
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-state-events.>",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.legion-state-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.legion-state-events.>",
-		"$JS.API.STREAM.INFO.KV_envoy_webhook_redelivery",
-		"$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
-		"$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
-		"$JS.API.DIRECT.GET.KV_envoy_webhook_redelivery.>",
-		"$JS.API.STREAM.MSG.GET.KV_envoy_webhook_redelivery",
-		"$KV.envoy_webhook_redelivery.>",
-		"$JS.API.CONSUMER.CREATE.KV_envoy_webhook_redelivery.>",
-		"$JS.API.CONSUMER.DELETE.KV_envoy_webhook_redelivery.>",
-		"$JS.FC.KV_envoy_webhook_redelivery.>",
+		"$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions",
+		"$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_REVISIONS.dispatch-ci-revisions",
+		"$JS.ACK.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>",
+		"$KV.envoy_ci_state.ci.ask.*.*.*",
+		"$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*",
 		"agentstream.*.control",
 		"dispatch.rooms.>",
 	)
 	want := core.Permissions{
 		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},
 		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...),
+			"_INBOX_envoy._dispatch_ci_revisions.>",
 			"agentstream.*.frames",
 			"dispatch.rooms.>",
 		)},

@@ -483,8 +483,9 @@ func cutBody(body string) string {
 // acme/widgets, the repository the drive project's issues name, and legion/arch, its
 // architecture source. acme/widgets's default branch is main and it holds every commit asked
 // about; a commit's pull requests are what pulls answers, an empty list where it is nil, and a
-// compare answers what compare does, diverged where it is nil. legion/arch's commits, refs, trees
-// and blobs are architecture_source_test.go's fake repository.
+// compare answers what compare does, diverged where it is nil. No read asks it for a commit's
+// check runs, which the copy of intake's CI record answers. legion/arch's commits, refs, trees and
+// blobs are architecture_source_test.go's fake repository.
 type driveGitHub struct {
 	mu      sync.Mutex
 	pulls   func(repo, sha string) string

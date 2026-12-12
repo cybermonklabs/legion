@@ -2049,25 +2049,17 @@ Manager, or the base64 of that PEM) turn on Dispatch's GitHub App: `DISPATCH_APP
 and key. The component never creates that Secret and the Deployment does not wait on it: GKE
 SecretSync creates it at run time from Secret Manager, so the pod starts once the Secret exists.
 The key is never parsed here; Dispatch checks it at boot (an RSA private key, PKCS#1 or PKCS#8).
-Setting the App also starts Dispatch's webhook redelivery sweep, which needs the NATS redelivery
-bucket the hub's Dispatch user is granted (`DispatchPermissions`): a pod whose NATS user lacks it
-exits at boot. With either group unset, nothing renders and the app's pod template is unchanged.
-
-`verdictAppId` (plain, optional, with the App) is the id of the App that writes `legion-verdict`,
-rendered as `DISPATCH_VERDICT_APP_ID` after the App's three variables and only when given: Dispatch's
-CI reconcile pass, which the App's key runs, records a `tester` or `architect` check run only from
-that App and no `legion-verdict` run from any App, and leaves that App's check suites out of the CI
-record, as the listener does under its verdict App. Set this one to the listener's verdict
-App id: `aws:WebhookListener`'s `verdictAppId`, or its `reviewerAppId` where `verdictAppId` is not
-given, since the listener then reads `ENVOY_REVIEWER_APP_ID` as its verdict App, so Dispatch's CI
-reconcile pass accepts the same App's `tester` and `architect` check runs as the listener.
+`DispatchPermissions` grants the hub's Dispatch user no subject of `envoy_webhook_redelivery`, the
+NATS bucket of the webhook redelivery sweep of Envoy's webhook intake: Dispatch opens no redelivery bucket
+([Permission sets](#permission-sets)). With either group unset, nothing renders and the app's pod
+template is unchanged.
 
 `mergeGroupCancels`, `cancelAppClientId`, `cancelAppId` (the cancel App's numeric ID), `cancelAppPrivateKeySecretName` and `cancelAppPrivateKeySecretKey` (all plain) turn on Dispatch's merge-group cancel.
 Each entry of `mergeGroupCancels` is `<owner>/<repo>/<workflow file>`, such as `acme/widgets/ci.yaml`: a workflow whose runs of a replaced or removed merge group Dispatch cancels from GitHub's `merge_group` webhook.
 The component renders the list in `DISPATCH_MERGE_GROUP_CANCELS`, in order, as given and separated by commas.
 The cancel runs under a GitHub App of its own, never the App above: `DISPATCH_CANCEL_APP_CLIENT_ID` and `DISPATCH_CANCEL_APP_ID` are plain env vars, and `DISPATCH_CANCEL_APP_PEM_B64` is a `secretKeyRef` to the key `cancelAppPrivateKeySecretKey` of the existing Kubernetes Secret `cancelAppPrivateKeySecretName` in the component's namespace, which holds that App's PEM private key or the base64 of that PEM.
 As with the App's key, the component never creates that Secret, the Deployment does not wait on it, and the key never enters Pulumi config, an output or the state: the component holds the Secret's name and key alone.
-The cancel App's three variables follow the App's three (and `DISPATCH_VERDICT_APP_ID` when given) on the app's `envoy-dispatch` container alone, after the list when it is given, and render only when the cancel App's inputs are set; unset, the app's pod template is unchanged.
+The cancel App's three variables follow the App's three on the app's `envoy-dispatch` container alone, after the list when it is given, and render only when the cancel App's inputs are set; unset, the app's pod template is unchanged.
 The four cancel App inputs are set all four or none, and a list needs them.
 The cancel App renders without a list too, and Dispatch builds no cancel from it, so unsetting `mergeGroupCancels` alone turns the cancel off.
 The component holds the list, whether the cancel App is set and its ID to the rules Dispatch's boot reads them by: the boot trims each value, counts a blank one as unset and takes a repeated entry once.
@@ -2194,8 +2186,7 @@ inputs or with an entry Dispatch would refuse, an
 others (each missing input named), an `appId` that is not digits or is outside 1 to
 9223372036854775807 (Dispatch reads it as an int64), an
 `appPrivateKeySecretName` that is not a DNS subdomain, an `appPrivateKeySecretKey` that is no
-Secret's key (as `seedSecretKey`'s rule above), a `verdictAppId` without the App, blank, or not a
-GitHub App id (a whole number above 0 with no leading zero),
+Secret's key (as `seedSecretKey`'s rule above),
 a `mergeGroupCancels` entry (named by its index) that is blank, that is not `<owner>/<repo>/<workflow file>`, whose repository `mergeWindowRepos` would refuse, or whose workflow is no file name ending in `.yaml` or `.yml` (letters, digits, `_`, `.` and `-`, starting with neither `.` nor `-`, with at most 251 characters before that ending), each checked with the whitespace around it trimmed,
 a `mergeGroupCancels` without the cancel App, a cancel App set in part (each missing input named, a blank value counting as unset), a `cancelAppId` that Dispatch does not read as a decimal number from 1 to 9223372036854775807 (a signed 64-bit integer), a `cancelAppPrivateKeySecretName` that is not a DNS subdomain, a `cancelAppPrivateKeySecretKey` that is no Secret's key,
 and an `agentSecretsUrl` that is not an absolute http(s) URL with no path; and,
@@ -3772,11 +3763,11 @@ refused its durable consumer, or whose NATS grant refused the durable's read, cr
 and `<N>-subscribe-exhausted` (a start that gave up binding its durable subscription).
 `<N>-publish-failure` and `<N>-webhook-refused` count a GitHub delivery's
 first failure or refusal in each listener task: a later one of the same delivery, such as each of
-the redeliveries Dispatch's sweep asks for over 72 hours, is logged
+the redeliveries intake's sweep asks for over 72 hours, is logged
 `redelivery <delivery>: <action> refused` (or `failed`), which no filter counts, so one delivery
 pages once per task, and again after a restart. Each description names `logGroupName` as the log
 to read, and assumes the wiring of the deployment the alarms were written for: that GitHub
-deliveries come from Dispatch's GitHub App (`legion-envoy`), whose redelivery sweep retries them,
+deliveries come from Dispatch's GitHub App (`legion-envoy`), whose failed deliveries intake's redelivery sweep retries,
 and that Slack retries an event three times.
 A listener fed otherwise pages the same way, with descriptions that overstate what is retried.
 CloudWatch takes an alarm description of at most 1,024 characters, so the component refuses a
@@ -3802,7 +3793,7 @@ it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it mad
 | `seedSecretArn` | unset | The secret holding the seed of the NATS user the listener connects as. Unset, it connects with none. |
 | `webhooks` | required | The webhooks the listener serves: `["github", "slack"]`, or `[]` for none. With `[]` the container carries no webhook's setting or secret, and the listener mounts no webhook route. This version takes no other list. |
 | `githubWebhookSecretArn`, `reviewerAppId`, `mentionTrigger` | with `github` | Required while `webhooks` lists `github`, refused while it does not. `reviewerAppId` stays required beside `verdictAppId`: an earlier listener requires `ENVOY_REVIEWER_APP_ID` whatever `ENVOY_VERDICT_APP_ID` holds, so a rollback to one needs it. |
-| `verdictAppId` | optional, with `github` | The verdict App: the listener records a `tester` or `architect` check run only from it and no `legion-verdict` run from any App, and leaves its own check suites out of the CI record. Not given, the listener reads `reviewerAppId`'s `ENVOY_REVIEWER_APP_ID` in its place. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. Give Dispatch the listener's verdict App id, this input or `reviewerAppId` where this is not given (`envoy-infra:gcp:Dispatch`'s `verdictAppId`, or `DISPATCH_VERDICT_APP_ID`), so Dispatch's CI reconcile pass accepts the same App's `tester` and `architect` check runs as the listener. |
+| `verdictAppId` | optional, with `github` | The verdict App: the listener records a `tester` or `architect` check run only from it and no `legion-verdict` run from any App, and leaves its own check suites out of the CI record. Not given, the listener reads `reviewerAppId`'s `ENVOY_REVIEWER_APP_ID` in its place. Written only when given; refused blank, refused when it is not a GitHub App id (a whole number above 0 with no leading zero), and refused while `webhooks` does not list `github`. |
 | `slackSigningSecretArn` | with `slack` | Required while `webhooks` lists `slack`, refused while it does not. |
 | `clusterArn` | `<N>-cluster` | The ECS cluster. |
 | `executionRoleArn`, `executionRoleName` | `<N>-execution-role` | The execution role's ARN and name, which the read policies attach to: both or neither. |
@@ -5408,9 +5399,8 @@ ping is opt-in: the listener's role-lane connection (`bus.ConnectRoleLane`, open
 listener's `main.go`) and session-consumer connection (`bus.ConnectSessionConsumers`, opened in
 `connectSessionDelivery`, `packages/envoy/cmd/listener/session_delivery.go`) and other Go clients
 keep nats.go's 2-minute default, so the server pings each of them when it is idle for a whole
-interval: `envoy-mcp` (`main` in `packages/envoy/cmd/mcp/main.go`), `natstail` (`tail` in
-`packages/envoy/cmd/natstail/main.go`) and Dispatch's `redeliver-webhooks` (`redeliverWebhooks` in
-`packages/envoy/cmd/dispatch/redeliver.go`). Apart from that, the server pings every client
+interval: `envoy-mcp` (`main` in `packages/envoy/cmd/mcp/main.go`) and `natstail` (`tail` in
+`packages/envoy/cmd/natstail/main.go`). Apart from that, the server pings every client
 once an hour to measure the round trip (`client.go:5966`, `const.go:224`). An idle client
 exchanges a PING and a PONG every 20 s instead of every 2 minutes: about 600 B/s of payload for
 1,000 idle clients.
@@ -5501,7 +5491,8 @@ lists included. Below, `<m>` is the machine id as `bus.ListenerDurable` spells i
 `-`, and each character NATS refuses in a consumer name as `%` and two hex digits.
 
 `ListenerPermissions(machineID)` is what `envoy-listener` needs as that machine. Every entry below
-but the session consumers' is the base `HostPermissions` and `DispatchPermissions` are built from.
+but the session consumers' is the base `HostPermissions` and `DispatchPermissions` are built from;
+`DispatchPermissions` keeps of `envoy_ci_state`'s entries the bucket's stream info alone (below).
 It publishes to:
 
 - every notification topic, `notifications.>`: the subjects of the `ENVOY_NOTIFICATIONS` stream,
@@ -6036,20 +6027,33 @@ starts. A daemon user that should delete that consumer takes `permissions` in pl
 This set holds no subject of the task bucket `legion_tasks` (`packages/envoy/legiontasks`).
 
 `DispatchPermissions(machineID)` is the grant of Dispatch's one NATS user, shared by
-`envoy-dispatch` and the listener beside it. It adds to the base entries of
-`ListenerPermissions(machineID)`, the session consumers' left out, the info,
-filtered create, delete and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and
-`legion-state-events` durables (`core.DispatchDurables()`; the last is the Legion state intake's,
-on every Legion daemon's state lane); the key-value calls for `envoy_webhook_redelivery`;
-publication of every session's agent-stream control subject; subscription to every session's
-agent-stream frames; and publication and subscription on `dispatch.rooms.>` for document-room
-messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
-holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct
-publish to a session's agent-stream frames, or a read of a session's relay subject, that is refused.
+`envoy-dispatch` and the listener beside it. It is the base entries of
+`ListenerPermissions(machineID)`, with the session consumers' left out and,
+of `envoy_ci_state`'s entries, every one but the bucket's stream info
+`$JS.API.STREAM.INFO.KV_envoy_ci_state`, the first of the calls of intake's read request (below);
+then the info, filtered create, delete
+and acknowledgements of Dispatch's `delivery-events`, `delivery-jobs` and `legion-state-events`
+durables (`core.DispatchDurables()`; the last is the Legion state intake's, on every Legion
+daemon's state lane); the info, pull and acknowledgements of its durable
+`dispatch-ci-revisions` on intake's CI evidence revisions stream `ENVOY_CI_REVISIONS`
+(`$JS.API.CONSUMER.INFO.ENVOY_CI_REVISIONS.dispatch-ci-revisions`,
+`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_REVISIONS.dispatch-ci-revisions` and
+`$JS.ACK.ENVOY_CI_REVISIONS.dispatch-ci-revisions.>`, which also carries a revision's `Nak`,
+`NakWithDelay` and `InProgress`); the other two calls of intake's read request
+(`natsgrant.ReadRequestCalls()`), the put of a request's key `$KV.envoy_ci_state.ci.ask.*.*.*`
+and that key's direct get `$JS.API.DIRECT.GET.KV_envoy_ci_state.$KV.envoy_ci_state.ci.ask.*.*.*`;
+publication of every session's agent-stream control subject;
+subscription to the inbox prefix of its reader of the CI revisions,
+`_INBOX_envoy._dispatch_ci_revisions.>` (`natsgrant.DispatchCIRevisionsInbox`, under the reply
+root `_INBOX_envoy`), and to every session's agent-stream frames; and publication and subscription
+on `dispatch.rooms.>` for document-room messages and their replies under the same prefix. A
+`gcp:NatsHub` user with `dispatchMachineId` holds it. No session shares the user, so it holds none
+of `SessionPermissions`: it is a direct publish to a session's agent-stream frames, or a read of a
+session's relay subject, that is refused.
 Its publish deny is the base entries' with Dispatch's lane, `notifications.dispatch.>`, taken
 off, so it still publishes that lane: `envoy-dispatch` publishes every event there. It still
-denies GitHub's lane: Dispatch publishes nothing there, and its redelivery sweep asks GitHub to
-send a missed delivery to the webhook listener again. It also denies the listener's resume lane,
+denies GitHub's lane: Dispatch publishes nothing there, and the listener that receives GitHub's
+webhook publishes every GitHub event. It also denies the listener's resume lane,
 `notifications.envoy.resume.>`, which holds each session's resume record: the floor its consumer
 starts again at. Only a listener that holds the session consumers' calls writes a record
 (`bus.SessionConsumers`), and this set holds none of them, so no Dispatch path publishes there. A
@@ -6066,9 +6070,41 @@ that durable on any filter, so it can read any retained notification; and, since
 push consumer's deliver subject against a grant, a consumer it creates can deliver any payload onto
 a session's frames. Its `_INBOX.>` subscription, the base grant's, receives every reply any
 client on the server gets, other listeners' durable push deliveries included. The real
-`envoy-dispatch` runs under that grant against nats-server 2.10 and 2.15.1 in
+`envoy-dispatch` runs under that grant against nats-server 2.15.1 and the clustered hub's 2.15.3 in
 `core/dispatch_permissions_live_test.go`, which also checks Dispatch's own user is refused a
-publish to a session's frames.
+publish to a session's frames and a put in `envoy_webhook_redelivery`.
+
+The set holds no subject of `envoy_webhook_redelivery`, the state of intake's webhook redelivery
+sweep: Dispatch opens no redelivery bucket, and its NATS keeper keeps none.
+
+On `ENVOY_CI_REVISIONS` the set holds no consumer create, update or delete, no call on the stream
+itself and no stored-message or direct get of it: provisioning makes `dispatch-ci-revisions` as the
+topology table declares it, the reader in `envoy-dispatch` binds it (`natsgo.Bind`) and makes
+none, and under the stream's interest retention a delete, or a create that replaces the durable,
+drops the revisions still pending on it. The reader pulls on a connection whose inbox prefix is its
+own, never `_INBOX.`, which every listener, host and daemon user subscribes, so a pull's answer,
+which carries private projects' check output, reaches no session on a shared host user;
+nats-server checks a pull's reply subject against no grant, so whatever holds the seed can still
+have the durable's revisions sent to a reply subject of its choosing. The read request's calls are
+the bucket's stream info, which opens Dispatch's handle of `envoy_ci_state`, the put of a request
+(`kvask.Ask`'s create), and the direct get that create makes of a key it found written, to tell a
+request that waits from one intake answered and deleted; a request's key has five tokens
+(`cievidence.AskKey`), so the put reaches no pull request's record, whose key has four. Those three
+are all the set holds of `envoy_ci_state`: it writes and reads no pull request's record, watches
+nothing of the bucket, and creates, updates and raises none of its stream; the listener makes and
+keeps the bucket. The listener beside `envoy-dispatch` shares this user and keeps each bucket of the
+base entries, so where it finds `envoy_ci_state` with fewer copies than `ENVOY_NATS_REPLICAS`, the
+server refuses its keeper's raise, and it logs `envoy nats keeper could not raise a bucket` at WARN
+at each 30-second pass until a listener whose grant holds the raise raises it.
+`natsgrant`'s `TestDispatchsGrantBindsTheCIRevisionsDurable` runs the set on a server, binding,
+pulling and acknowledging the durable and refused each create, update and delete of a consumer and
+both gets on the stream; `TestTheReadRequestCallsAreTheCallsAnAskMakes` runs `kvask.Ask` under the
+read request's calls alone; and
+`TestDispatchsGrantPutsOnlyReadRequestsInTheCIBucketAndNothingInTheRedeliveryBucket` holds the set
+to those calls of `envoy_ci_state` and to no subject of `envoy_webhook_redelivery`, and on a server
+asks a read and is refused a record's put, a consumer create and a put in the redelivery bucket.
+`core/dispatch_permissions_live_test.go`'s `TestDispatchAsksAReadUnderItsGrantOnARealServer` runs
+Dispatch's sender of the read request under the rendered set on both images.
 
 Seven grants have no static set on a hub with the auth callout, since no such hub renders a user
 for them: the auth service alone answers them, to the `BROKER_NATS_SERVICES` entries of kinds

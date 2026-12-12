@@ -96,7 +96,7 @@ func TestColdDefaultBranchHTTPFinishesInsideTheDaemonDeadline(t *testing.T) {
 			}
 		}
 		return http.StatusOK, "diverged"
-	}, nil)
+	})
 	clock := standingResultsClock(served)
 	issue := issueInRepository(t, handler, "LCB", parityRepo, "Historical branch comparisons")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", parityDefaultBranchCheck)
@@ -261,7 +261,7 @@ func TestCancelledResultsPrefetchLeavesNoClaimsOrStoredAnswers(t *testing.T) {
 			check, verification := "k1", parityBeforeMergeCheck
 			if branch {
 				check, verification = "d1", parityDefaultBranchCheck
-				handler, database, served = resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main", func(string, string) (int, string) { held(); return http.StatusOK, "diverged" }, nil)
+				handler, database, served = resultsGitHubServed(t, map[string]bool{parityRepo: true}, nil, "main", func(string, string) (int, string) { held(); return http.StatusOK, "diverged" })
 			} else {
 				handler, database, served, github = readThroughGitHub(t, parityRepo)
 			}

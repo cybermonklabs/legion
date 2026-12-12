@@ -95,7 +95,7 @@ func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 	}
 	pair.github.answersDetail(5, detail(5, headCommit, issue, mergeCommit, learned.Add(time.Minute)))
 	pair.github.answersDetail(6, detail(6, newHeadCommit, other, baseMergeCommit, learned.Add(time.Hour)))
-	pair.github.listsRuns(headCommit, completedRun(11, ciCheckRun, "success"))
+	pair.copyHoldsRuns(t, headCommit, completedRun(11, ciCheckRun, "success"))
 	read := pair.read(t, issue, "refresh both legacy merges before choosing a CI subject")
 	read.calls(t, parityPull, 2)
 	check := checkOf(t, read.writer, "c1")

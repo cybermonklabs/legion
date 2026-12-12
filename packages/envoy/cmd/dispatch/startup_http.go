@@ -160,25 +160,23 @@ func (state *startupState) serve() {
 	announcer, signIn, serviceTokens := state.announcer, state.signIn, state.serviceTokens
 	exitAfterIntakes, embedder := state.exitAfterIntakes, state.embedder
 	dashboardBuild, signingKey := state.dashboardBuild, state.signingKey
-	registryPruneLeases := state.leases.registryPrune
+	registryPruneLeases, ciHeadBackfill := state.leases.registryPrune, state.ciHeadBackfill
 	documentService, appCtx := state.documentService, state.appCtx
-	registered, ciInstance := &state.registered, state.ciInstance
+	registered := &state.registered
 	serving, background := state.serving, state.background
 	waitIntakes, waitFill, waitCounts, waitCancel := state.waitIntakes, state.waitFill, state.waitCounts, state.waitCancel
 	outboxStopped := state.outboxStopped
-	appCfg, sweeper, reconciler := state.appCfg, state.sweeper, state.reconciler
+	appCfg := state.appCfg
 	gitHubReadCopy, reconcile := state.gitHubReadCopy, state.reconcile
 	decisionStep := state.decisionStep
 	// /healthz names each GitHub read this process runs, from the copy of the record
-	// startGitHubLoops keeps. A loop this process did not start, for want of NATS or of the App's
-	// private key, is a read it does not run.
+	// startGitHubLoops keeps. A loop this process did not start, for want of the App's private
+	// key, is a read it does not run.
 	var reads *gitHubReads
 	if appCfg != nil {
 		reads = &gitHubReads{recordCopy: gitHubReadCopy, runs: map[githubreads.Read]bool{
-			githubreads.WebhookRedelivery:  sweeper != nil,
 			githubreads.ArchitectureImport: appCtx.Architecture().HasApp(),
 			githubreads.DeliveryReconcile:  reconcile.HasApp(),
-			githubreads.CIReconcile:        reconciler != nil,
 		}}
 	}
 	handler := dispatchHandler(routesHandler, met, database, clock.Deadline{}, natsClient, outboxPublisher, fileStore, buildCommit, announcer,
@@ -218,7 +216,7 @@ func (state *startupState) serve() {
 		SchemaCreatable:  pmdoc.SchemaCreatable(),
 		EmbedderIdentity: embedderIdentity,
 		FileStore:        fileStore != nil,
-	}, registryPruneLeases, announcer)
+	}, registryPruneLeases, ciHeadBackfill, announcer)
 	if err != nil {
 		// A deploy that stops this process while the registration waits for a refusing peer's
 		// heartbeat to lapse (processes.Register's wait, up to a live window and a heartbeat) stops
@@ -239,9 +237,6 @@ func (state *startupState) serve() {
 	// read the numbers and before the installer could reach the registration.
 	registered.Store(registration)
 	refreshRegistrySchema(ctx, registration)
-	// The CI reconcile loop started before this, so it has been reading the holder and finding
-	// nothing; from here each of its passes records its counts under this process's row.
-	ciInstance.set(registration.ID)
 	// The embedding queue starts only now, with this process's row live, and never before: it
 	// embeds and drops only while its embedder's identity is the active one, which every process
 	// decides from the live registry rows and, when no live row carries an identity, takes as its
@@ -272,9 +267,9 @@ func (state *startupState) serve() {
 		waitCancel()
 	}
 	httpDrain := cmp.Or(boot.HTTPDrain, httpDrainBeforeDocuments)
-	exitDeadline, err := serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
-		deregisterAfterDrain(registration), registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
-	state.exitDeadline = exitDeadline
+	err = serveUntilStopped(ctx, cancel, server, listener, documentService, database.Pool, background.ArmExit, waitBackground, waitIntakes,
+		deregisterAfterDrain(registration), background.AfterDrain,
+		registration.Lost(), outboxStopped, httpDrain, shutdownProbes(boot.ShutdownProbe))
 	if err != nil {
 		slog.Error("dispatch: serve", "error", err)
 		os.Exit(1)

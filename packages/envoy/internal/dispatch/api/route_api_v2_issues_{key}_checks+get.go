@@ -38,7 +38,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"request of the issue, or with none open the final head of the newest merged one, the one that merged " +
 			"last; its state from the results at its own commit " +
 			"alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or " +
-			"read_failed (a check CI proves whose check runs at that head could not be read). A pass of the check " +
+			"read_failed (a check CI proves whose run at that head Dispatch cannot tell). A pass of the check " +
 			"stands only where one stands at each subject; where Dispatch cannot tell which merged pull request " +
 			"merged last, it names no subject and answers unknown for read_failed. Each result carries commit_stands " +
 			"(at_basis, other_commit, or unknown). A result whose commit the record took to be of a linked " +
@@ -54,7 +54,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in " +
 			"that repository alone, compared without case: the head of each open one there, or with none open " +
 			"there the final head of the one that merged last there; those heads alone are what it is compared " +
-			"with and its subjects, and Dispatch reads no check run of another repository for it. ci is the read " +
+			"with and its subjects, and Dispatch reads no check run of another repository for it. Each run is " +
+			"read from Dispatch's copy of intake's CI record, never from GitHub: at a head the copy holds no " +
+			"revision of, a check CI proves reads unread for read_failed for every credential. Only a writer-authorized " +
+			"read enrolls that head for the copy's backfill, which asks intake to read it. A read-only read enrolls " +
+			"nothing. The results read sends no read request of its own. " +
+			"ci is the read " +
 			"of the open pull request of the highest number among its heads, each subject carries " +
 			"the read at its own head, and a result is derived from the run at each head on every read, standing at " +
 			"the head it was read at. ci's line, on the check and on each subject, marks each run of consecutive " +

@@ -3,6 +3,7 @@ package cievidence
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -35,11 +36,17 @@ func (h Head) problem() string {
 }
 
 // Record is the CI evidence of one head: each check run GitHub holds for it, keyed within the
-// record by its check-run id (with its App id), and each commit status context's newest status.
+// record by its check-run id (with its App id), each commit status context's newest status, and
+// each check suite of the head it holds, keyed by its suite id.
 type Record struct {
 	Head      Head       `json:"head"`
 	CheckRuns []CheckRun `json:"check_runs"`
 	Statuses  []Status   `json:"statuses"`
+	// CheckSuites is each check suite the record holds, in ascending order of suite id, each
+	// once; nil for none. A record of no suite leaves the member out of its JSON, so it is written
+	// byte for byte as the contract wrote every record before it had suites, and a reader of that
+	// contract takes it. That reader refuses a record of suites: a member it does not know.
+	CheckSuites []CheckSuite `json:"check_suites,omitempty"`
 }
 
 // RunStatus is the status GitHub gives a check run.
@@ -232,8 +239,76 @@ func (status Status) problem() string {
 	return ""
 }
 
+// MaxWorkflowPathBytes is the most bytes, not characters, of a check suite's workflow path that a
+// revision carries.
+const MaxWorkflowPathBytes = 1000
+
+// MaxSuiteAttempts is the most attempts of its workflow run that a check suite of a revision holds.
+const MaxSuiteAttempts = 100
+
+// CheckSuite is one check suite of a head, as the record holds it: GitHub's id of the suite and,
+// where the record knows them, the path of its workflow, the id of its workflow run and each
+// attempt of that run. A member the record does not know is its zero value, which the suite's JSON
+// leaves out: a suite known only by its id holds its id alone.
+type CheckSuite struct {
+	ID int64 `json:"id"`
+	// WorkflowPath is the path of the suite's workflow in its repository, as a workflow run names
+	// it (.github/workflows/ci.yaml), "" where the record knows none: UTF-8 with no U+0000, of at
+	// most MaxWorkflowPathBytes bytes.
+	WorkflowPath string `json:"workflow_path,omitempty"`
+	// WorkflowRunID is GitHub's id of the suite's workflow run, 0 where the record knows none.
+	WorkflowRunID int64 `json:"workflow_run_id,omitempty"`
+	// Attempts is each attempt of the suite's workflow run the record knows, in ascending order of
+	// number, each once, at most MaxSuiteAttempts of them; nil where it knows none.
+	Attempts []WorkflowAttempt `json:"attempts,omitempty"`
+}
+
+// WorkflowAttempt is one attempt of a workflow run: its number, from 1 (GitHub's run_attempt),
+// and the time it started (run_started_at).
+type WorkflowAttempt struct {
+	Number    int       `json:"run_attempt"`
+	StartedAt time.Time `json:"run_started_at"`
+}
+
+// problem names what keeps suite from being a check suite a revision carries, "" for none: its
+// id, its workflow path, its workflow run id and each attempt, each attempt number once and in
+// ascending order.
+func (suite CheckSuite) problem() string {
+	switch {
+	case suite.ID <= 0:
+		return fmt.Sprintf("a check suite has the id %d", suite.ID)
+	case !utf8.ValidString(suite.WorkflowPath):
+		return fmt.Sprintf("check suite %d's workflow path is not UTF-8", suite.ID)
+	case strings.IndexByte(suite.WorkflowPath, 0) >= 0:
+		return fmt.Sprintf("check suite %d's workflow path holds U+0000", suite.ID)
+	case len(suite.WorkflowPath) > MaxWorkflowPathBytes:
+		return fmt.Sprintf("check suite %d's workflow path is %d bytes, above %d", suite.ID, len(suite.WorkflowPath), MaxWorkflowPathBytes)
+	case suite.WorkflowRunID < 0:
+		return fmt.Sprintf("check suite %d has the workflow run id %d", suite.ID, suite.WorkflowRunID)
+	case len(suite.Attempts) > MaxSuiteAttempts:
+		return fmt.Sprintf("check suite %d holds %d attempts, above %d", suite.ID, len(suite.Attempts), MaxSuiteAttempts)
+	}
+	previous := 0
+	for _, attempt := range suite.Attempts {
+		switch {
+		case attempt.Number <= 0:
+			return fmt.Sprintf("check suite %d has an attempt numbered %d", suite.ID, attempt.Number)
+		case attempt.StartedAt.IsZero():
+			return fmt.Sprintf("attempt %d of check suite %d has no start time", attempt.Number, suite.ID)
+		case attempt.Number == previous:
+			return fmt.Sprintf("attempt %d of check suite %d is in it twice", attempt.Number, suite.ID)
+		case attempt.Number < previous:
+			return fmt.Sprintf("attempt %d of check suite %d follows its attempt %d: its attempts are not in ascending order",
+				attempt.Number, suite.ID, previous)
+		}
+		previous = attempt.Number
+	}
+	return ""
+}
+
 // problem names what keeps r from being a record a revision carries, "" for none: its head, each
-// check run and each status, each run id and each context once.
+// check run and each status, each run id and each context once, and each check suite, each suite
+// id once and in ascending order.
 func (r Record) problem() string {
 	if reason := r.Head.problem(); reason != "" {
 		return reason
@@ -257,6 +332,19 @@ func (r Record) problem() string {
 			return fmt.Sprintf("the context %q is in the record twice", status.Context)
 		}
 		contexts[status.Context] = true
+	}
+	var previous int64
+	for _, suite := range r.CheckSuites {
+		if reason := suite.problem(); reason != "" {
+			return reason
+		}
+		switch {
+		case suite.ID == previous:
+			return fmt.Sprintf("check suite %d is in the record twice", suite.ID)
+		case suite.ID < previous:
+			return fmt.Sprintf("check suite %d follows check suite %d: the record's suites are not in ascending order", suite.ID, previous)
+		}
+		previous = suite.ID
 	}
 	return ""
 }
