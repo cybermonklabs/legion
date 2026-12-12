@@ -98,6 +98,15 @@ func TestFirstMessageRejectsUnassignedAndUnknownLive(t *testing.T) {
 			t.Fatal(err)
 		}
 		firstMessageAwaitWakeAck(t, r, token)
+		if token == foreignRole {
+			if _, err := r.st.Pool().Exec(testwait.Context(t), `insert into claims
+				(token, project, tree, issue, role, generation, session, session_file, state, suspended_by,
+				 serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+				values ($1, 'foreign', $2, $2, 'tester', 1, 'planted', '', 'suspended', 'released', 1, 0, 0, 0, 0)`,
+				string(token), foreignCreated.Key); err != nil {
+				t.Fatalf("plant a foreign-project claim: %v", err)
+			}
+		}
 		var queued int
 		if err := r.st.Pool().QueryRow(testwait.Context(t), `select count(*) from outbox
 			where kind = 'supervise' and payload->>'op' = 'start'
