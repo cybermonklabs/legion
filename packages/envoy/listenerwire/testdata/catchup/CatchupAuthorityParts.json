@@ -1,0 +1,181 @@
+{
+  "description": "The authority parts of a context, the values of <ckey>.authority.<n> (and of a staged part, <ckey>.staged.<change>.<n>, which holds the same bytes): bytes n × CatchupAuthorityPartMaxBytes up to (n + 1) × CatchupAuthorityPartMaxBytes of the UTF-8 JSON text ECMAScript's JSON.stringify writes for [\"envoy-context-v1\", sid, scope, read_only, projects], whose SHA-256 is ctx. parts are the values in standard base64, in order; a valid row names the scope, read_only and projects they decode to.",
+  "type": "CatchupAuthorityParts",
+  "valid": [
+    {
+      "name": "two projects",
+      "sid": "ses_a",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzX2EiLCJwcm9qZWN0cyIsZmFsc2UsWyJJTkZSQSIsIkxFR0lPTiJdXQ=="
+      ],
+      "scope": "projects",
+      "read_only": false,
+      "projects": [
+        "INFRA",
+        "LEGION"
+      ]
+    },
+    {
+      "name": "read-only, of no project",
+      "sid": "ses_a",
+      "ctx": "c93ba55e9fcc590d43e7eb51f809ff0a155efe1839c0fbaaa9f1b740dcca86d6",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzX2EiLCJhbGwiLHRydWUsW11d"
+      ],
+      "scope": "all",
+      "read_only": true,
+      "projects": []
+    },
+    {
+      "name": "a scope JSON escapes",
+      "sid": "Ses-a/b_c=9",
+      "ctx": "f36cc04ff682586a174f5c6fadcac4bfb6229042b8a031a03204cb1583de6f7a",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwiU2VzLWEvYl9jPTkiLCJhXCJiXFxjPGQ+JmXigKhmL8OpIixmYWxzZSxbIklORlJBIl1d"
+      ],
+      "scope": "a\"b\\c<d>&e f/é",
+      "read_only": false,
+      "projects": [
+        "INFRA"
+      ]
+    }
+  ],
+  "refused": [
+    {
+      "name": "no part",
+      "sid": "ses_a",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "parts": []
+    },
+    {
+      "name": "an empty part",
+      "sid": "ses_a",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "parts": [
+        ""
+      ]
+    },
+    {
+      "name": "a first part shorter than CatchupAuthorityPartMaxBytes",
+      "sid": "ses_a",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "parts": [
+        "WyJlbnZveS1jbw==",
+        "bnRleHQtdjEiLCJzZXNfYSIsInByb2plY3RzIixmYWxzZSxbIklORlJBIiwiTEVHSU9OIl1d"
+      ]
+    },
+    {
+      "name": "another context's id",
+      "sid": "ses_a",
+      "ctx": "27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzX2EiLCJwcm9qZWN0cyIsZmFsc2UsWyJJTkZSQSIsIkxFR0lPTiJdXQ=="
+      ]
+    },
+    {
+      "name": "another session than the authority names",
+      "sid": "ses_b",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzX2EiLCJwcm9qZWN0cyIsZmFsc2UsWyJJTkZSQSIsIkxFR0lPTiJdXQ=="
+      ]
+    },
+    {
+      "name": "projects out of order",
+      "sid": "ses_a",
+      "ctx": "91af2f71d4076b848c70a96d2bf13e77e11ced9732f1563fbef4f0f9626e3980",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzX2EiLCJwcm9qZWN0cyIsZmFsc2UsWyJMRUdJT04iLCJJTkZSQSJdXQ=="
+      ]
+    },
+    {
+      "name": "a project twice",
+      "sid": "ses_a",
+      "ctx": "cb9b506243052d00335516d75eb1a0d3f3c94ca92b76174cb0518ecdf09c8810",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzX2EiLCJwcm9qZWN0cyIsZmFsc2UsWyJJTkZSQSIsIklORlJBIl1d"
+      ]
+    },
+    {
+      "name": "a project that is no project key",
+      "sid": "ses_a",
+      "ctx": "a81b76c56e01ece2bcf7906dbf1f59b250e58b7d63b9541d8db6bdb3051f4977",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzX2EiLCJwcm9qZWN0cyIsZmFsc2UsWyJpbmZyYSJdXQ=="
+      ]
+    },
+    {
+      "name": "white space",
+      "sid": "ses_a",
+      "ctx": "bf772a40511e59453fdbf7698b78553be01a07e1777798f7a2ede8e62c27a606",
+      "parts": [
+        "WwogImVudm95LWNvbnRleHQtdjEiLAogInNlc19hIiwKICJwcm9qZWN0cyIsCiBmYWxzZSwKIFsKICAiSU5GUkEiCiBdCl0="
+      ]
+    },
+    {
+      "name": "another domain",
+      "sid": "ses_a",
+      "ctx": "bccd3e566654e1a3f66679a45c086a33d1a62c905368d0f053629b1df3070163",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYyIiwic2VzX2EiLCJwcm9qZWN0cyIsZmFsc2UsWyJJTkZSQSJdXQ=="
+      ]
+    },
+    {
+      "name": "four members",
+      "sid": "ses_a",
+      "ctx": "21f611320b5c2d1b2bded8d29bb0c104961d98962827d82c096e3908619e5de2",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzX2EiLCJwcm9qZWN0cyIsZmFsc2Vd"
+      ]
+    },
+    {
+      "name": "read_only as text",
+      "sid": "ses_a",
+      "ctx": "39e443fa9c0df0388599a1dedd1f753f928cce06564ccff14cb9b4f24c71a70d",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzX2EiLCJwcm9qZWN0cyIsImZhbHNlIixbIklORlJBIl1d"
+      ]
+    },
+    {
+      "name": "an empty scope",
+      "sid": "ses_a",
+      "ctx": "94156ce06dacf1d24a7b238bf399f5f4500dd5f2d65f5524904b92fa14619663",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzX2EiLCIiLGZhbHNlLFsiSU5GUkEiXV0="
+      ]
+    },
+    {
+      "name": "a scope with a control character",
+      "sid": "ses_a",
+      "ctx": "de444dda0ce488dd329d386f227ed7b1291f127f9a253bd5379a5d68b9d2ef49",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzX2EiLCJhXHUwMDAxYiIsZmFsc2UsWyJJTkZSQSJdXQ=="
+      ]
+    },
+    {
+      "name": "an object in place of the array",
+      "sid": "ses_a",
+      "ctx": "abdf0954b8182ba94b10ec600d94c194298546f4d020ad71ef49b00dbd5a35da",
+      "parts": [
+        "eyJzY29wZSI6InByb2plY3RzIn0="
+      ]
+    },
+    {
+      "name": "bytes that are not UTF-8",
+      "sid": "ses_a",
+      "ctx": "379af949f1f0fe32439c2c960df7adf60d3a858b8c640c858fb780fb79bf5c94",
+      "parts": [
+        "W/9d"
+      ]
+    },
+    {
+      "name": "a session id that is no session id",
+      "sid": "ses.a",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "parts": [
+        "WyJlbnZveS1jb250ZXh0LXYxIiwic2VzX2EiLCJwcm9qZWN0cyIsZmFsc2UsWyJJTkZSQSIsIkxFR0lPTiJdXQ=="
+      ]
+    }
+  ]
+}

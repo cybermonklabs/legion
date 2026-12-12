@@ -1,0 +1,72 @@
+{
+  "description": "A partition owner's request to retire a context on notifications.envoy.retire.<partition> of ENVOY_NOTIFICATIONS, under its copy fence: v, sid, ctx, the owner's term and the head key's revision that the owner read; at most CatchupOwnerRetirementRequestMaxBytes encoded. It refuses a field it does not know and any other v.",
+  "type": "CatchupOwnerRetirementRequest",
+  "valid": [
+    {
+      "name": "a retirement request",
+      "value": "{\"v\":1,\"sid\":\"ses_a\",\"ctx\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"term\":7,\"revision\":120}"
+    },
+    {
+      "name": "a session id of every character its alphabet allows",
+      "value": "{\"v\":1,\"sid\":\"Ses-a/b_c=9\",\"ctx\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"term\":7,\"revision\":120}"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "no v",
+      "value": "{\"sid\":\"ses_a\",\"ctx\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"term\":7,\"revision\":120}"
+    },
+    {
+      "name": "v 2",
+      "value": "{\"v\":2,\"sid\":\"ses_a\",\"ctx\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"term\":7,\"revision\":120}"
+    },
+    {
+      "name": "no sid",
+      "value": "{\"v\":1,\"ctx\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"term\":7,\"revision\":120}"
+    },
+    {
+      "name": "no ctx",
+      "value": "{\"v\":1,\"sid\":\"ses_a\",\"term\":7,\"revision\":120}"
+    },
+    {
+      "name": "no term",
+      "value": "{\"v\":1,\"sid\":\"ses_a\",\"ctx\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"revision\":120}"
+    },
+    {
+      "name": "no revision",
+      "value": "{\"v\":1,\"sid\":\"ses_a\",\"ctx\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"term\":7}"
+    },
+    {
+      "name": "a session id with a dot",
+      "value": "{\"v\":1,\"sid\":\"ses.a\",\"ctx\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"term\":7,\"revision\":120}"
+    },
+    {
+      "name": "a context id in upper case",
+      "value": "{\"v\":1,\"sid\":\"ses_a\",\"ctx\":\"1661DB37852B3BB0837E5B3ABEC5F483BC87AA19EA6BFD259F3A66D12A432B73\",\"term\":7,\"revision\":120}"
+    },
+    {
+      "name": "a term of 0",
+      "value": "{\"v\":1,\"sid\":\"ses_a\",\"ctx\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"term\":0,\"revision\":120}"
+    },
+    {
+      "name": "a revision of 0",
+      "value": "{\"v\":1,\"sid\":\"ses_a\",\"ctx\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"term\":7,\"revision\":0}"
+    },
+    {
+      "name": "a revision with a fraction",
+      "value": "{\"v\":1,\"sid\":\"ses_a\",\"ctx\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"term\":7,\"revision\":1.5}"
+    },
+    {
+      "name": "a term \"7\"",
+      "value": "{\"v\":1,\"sid\":\"ses_a\",\"ctx\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"term\":\"7\",\"revision\":120}"
+    },
+    {
+      "name": "a field the decoder does not know",
+      "value": "{\"v\":1,\"sid\":\"ses_a\",\"ctx\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\",\"term\":7,\"revision\":120,\"later\":1}"
+    }
+  ]
+}

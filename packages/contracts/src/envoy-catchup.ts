@@ -149,8 +149,71 @@ export type CatchupSettleOutcome = (typeof CATCHUP_SETTLE_OUTCOMES)[number];
 export const CATCHUP_PASS_OUTCOMES = ["succeeded", "failed"] as const;
 export type CatchupPassOutcome = (typeof CATCHUP_PASS_OUTCOMES)[number];
 
+/**
+ * A context's registration status, which a head of `envoy_context_records` holds as `status`, the
+ * status after its record, and `status_before`, the status just before it: `registered` after a
+ * registration, a follow or an unfollow, `retired` after a retirement, and `unknown`, the status of
+ * a context with no head, only as the status before a registration. A retirement that takes effect
+ * restores, through its status before, the registration it ended.
+ */
+export const CATCHUP_CONTEXT_STATUSES = ["registered", "retired", "unknown"] as const;
+export type CatchupContextStatus = (typeof CATCHUP_CONTEXT_STATUSES)[number];
+
+/** The kind of a context's change, the newest of which its head holds: each change is a
+ *  registration, a follow, an unfollow or a retirement, a partition owner's included. */
+export const CATCHUP_CONTEXT_CHANGE_KINDS = [
+  "registration",
+  "follow",
+  "unfollow",
+  "retirement",
+] as const;
+export type CatchupContextChangeKind = (typeof CATCHUP_CONTEXT_CHANGE_KINDS)[number];
+
+/**
+ * The `lost` member of a head, a loss mark, which a restore of `envoy_context_records` writes into
+ * each head it does not prove unchanged: `kept` when the mark is the replaced bucket's head, which
+ * keeps the state in force just before the restore, and `stale` when it is the restored head, since
+ * nothing records the state the replaced bucket held. A head that carries one answers `unknown`.
+ */
+export const CATCHUP_CONTEXT_LOSS_MARKS = ["kept", "stale"] as const;
+export type CatchupContextLossMark = (typeof CATCHUP_CONTEXT_LOSS_MARKS)[number];
+
 /** The protocol version every catch-up record carries; a decoder refuses any other. */
 export const CATCHUP_RECORD_PROTOCOL = 1;
+
+/** The version `v` every value of a context's records carries first: a head, a creation record, a
+ *  sync record and an owner's retirement request. A decoder refuses any other. */
+export const CATCHUP_CONTEXT_VALUE_VERSION = 1;
+
+/**
+ * The encoded maxima of the values of a context's records, each the encoding with every field
+ * present at its longest, digests of 64 lowercase hexadecimal characters, ids of 32, sequences,
+ * revisions and counts of 20 decimal digits and times in RFC 3339 with nanoseconds. A decoder
+ * refuses a longer encoding; the codecs write numbers of at most JSON_SEQUENCE_MAX, 16 digits, so
+ * the largest legal value encodes below each but the sync record, whose fields are all fixed.
+ * `TestTheLargestCatchupContextValuesEncodeWithinTheirStatedBytes` in
+ * packages/envoy/listenerwire/catchup_live_test.go builds each largest one.
+ *
+ * - A head: 256 accepted digests, 256 followed digests and 512 touched topics, `status` and
+ *   `status_before` of `registered`, a change kind of `registration` and a loss mark of `stale`.
+ * - A creation record: 21 bytes, `{"v":1,"create":true}`, and 61 as the collection record of an
+ *   abandoned creation, with `collect`.
+ * - A sync record: `{"v":1,"nonce":…}` with a 32-character nonce.
+ * - An owner's retirement request: a session id of 3,931 bytes, each written as JSON's longest
+ *   escape of 6 bytes, which the session ids of the native path, of an alphabet JSON writes as it
+ *   is, never reach.
+ */
+export const CATCHUP_CONTEXT_HEAD_MAX_BYTES = 82589;
+export const CATCHUP_CONTEXT_CREATION_MAX_BYTES = 61;
+export const CATCHUP_CONTEXT_SYNC_MAX_BYTES = 50;
+export const CATCHUP_OWNER_RETIREMENT_REQUEST_MAX_BYTES = 23735;
+
+/**
+ * The bytes of one authority part, the value of `<ckey>.authority.<n>` and of a staged part,
+ * `<ckey>.staged.<change>.<n>`: part n holds bytes n × 262,144 up to (n + 1) × 262,144 of the UTF-8
+ * JSON text a context id hashes, so every part but the last holds exactly this many.
+ */
+export const CATCHUP_AUTHORITY_PART_MAX_BYTES = 262144;
 
 /** The `retry_after_ms` the endpoint answers `unavailable` with: one second. */
 export const CATCHUP_UNAVAILABLE_RETRY_AFTER_MS = 1000;
