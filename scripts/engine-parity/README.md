@@ -46,7 +46,6 @@ Each field of each input is equal, uncompared, or a difference of one kind:
   - R7: a later line `</ tag` after a hard break is text, where the base refuses it or reads it otherwise;
   - R1, R2, R3, R4, R5 (the writer): the candidate's writing reads back as the tree and the base's does not, named by the tree's shape (R4 leading spaces, R3 U+0009, U+00A0, U+3000 or U+FEFF at a mark's edge, R1 punctuation or an astral symbol beside a letter, R5 touching or nested marks or a mark over a delimiter alone, R2 a `_` mark inside a word or a strikethrough beside punctuation);
   - R2: the base's read-back holds U+FFFD where the tree holds none and the candidate keeps the text;
-  - R2: the candidate's read-back is the tree less only the strong, emphasis or strikethrough ranges whose delimiter run stands right beside U+000B or U+0085, with all text kept;
   - the write's read-back check (`written`, `written_replacement`): the base refuses a text because its writing misreads it, and the candidate's writing reads back under one of the writer rules.
 - **(c)** every other difference, in text, marks, attributes, node structure, ids, source facts, refusals or bytes, in a class named by its field and the shape of the difference: the first place two trees differ (`node paragraph≠code_block`, `marks -strong`, `attrs list_item.spread`, `text`), which side refuses, or for bytes whose read-backs are equal the kinds of their differing places (`spelling, read-backs equal: literal/reference` is the engine writing a character where the base writes its reference).
 
@@ -225,7 +224,7 @@ A failed statement prints its SQLSTATE alone.
   | `refusal none→ErrBlockHTML+ErrSchema` | the refusal's kind before and after: `pmdoc`'s sentinel errors, else the Go error type of a listed package (`*pmdoc.MarkNotAllowedError`), else `panic` or `refusal`, or `none`; never a message |
   | `fact field Headings.Start` | the field of a source fact that changed, from the fact types' own field names |
   | `spelling escape/literal` | the kinds of a writing's differing places, for bytes whose read-backs are equal |
-  | `rule R3`, `rule R2 U+0085`, `rule R7` | the requirement of a kind (b) rule |
+  | `rule R3`, `rule R2 U+FFFD`, `rule R7` | the requirement of a kind (b) rule |
   | `text changed`, `value changed`, `tree changed`, `bytes changed, read-backs changed`, `encoding changed, trees equal`, `no display JSON at the base`, `writing refused at the candidate` and the other fixed labels of `closed.ts` | what their words say |
   | `other` | anything else |
 

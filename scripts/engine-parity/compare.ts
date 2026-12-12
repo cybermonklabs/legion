@@ -214,21 +214,6 @@ function readings(tree: JSONNode): { blocks: string; readings: Reading[] } {
   return { blocks: shape.join(" "), readings: out };
 }
 
-/** `reading` less each strong, emphasis or strikethrough range whose delimiter run stands right
- *  beside U+000B or U+0085: a character just outside or just inside either end. */
-function lessMarksBesideControls(reading: Reading): Reading {
-  const points = [...reading.text];
-  const control = (index: number) => points[index] === "\u000b" || points[index] === "\u0085";
-  return {
-    text: reading.text,
-    marks: reading.marks.filter(
-      ([name, from, to]) =>
-        !DELIMITER_MARKS[name] ||
-        !(control(from - 1) || control(from) || control(to - 1) || control(to))
-    ),
-  };
-}
-
 // ---------------------------------------------------------------------------------------------
 // The rules of kind (b). Each names one requirement of the spec and is the only way a
 // difference is of kind (b).
@@ -324,20 +309,6 @@ function writerRule(
     if (replaced) return fffd;
     const requirement = writerRequirement(written);
     return requirement ? `writer keeps what the base loses: ${requirement}` : undefined;
-  }
-  if (!candidateKeeps) {
-    // R2: the writer writes U+000B and U+0085 themselves, so the character survives where the
-    // mark whose delimiter run stands beside it cannot; every other mark and all text stay.
-    const want = readings(written);
-    const have = readings(candidate);
-    const less = want.readings.map(lessMarksBesideControls);
-    if (
-      want.blocks === have.blocks &&
-      stableJSON(less) === stableJSON(have.readings) &&
-      stableJSON(less) !== stableJSON(want.readings)
-    ) {
-      return replaced ? fffd : "R2 U+000B or U+0085 written as itself, the mark beside it lost";
-    }
   }
   return undefined;
 }
