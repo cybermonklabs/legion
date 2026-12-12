@@ -1252,6 +1252,7 @@ func TestJetStreamRequestObservationsKeepTheirSourcesAndCuts(t *testing.T) {
 		if carried := r.background.carriedIn["O durable api success none"]; carried < 1 {
 			t.Fatalf("J1 carried in %d outcomes of the durable probe whose answer the hold kept before its opening, want at least 1", carried)
 		}
+		apiProofOf(t).settled()
 		apiProofOf(t).hookReports(r.listener)
 	})
 
