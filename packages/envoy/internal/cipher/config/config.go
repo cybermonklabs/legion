@@ -607,23 +607,37 @@ type Config struct {
 	// BROKER_PROJECT_ACCESS_URL, which builds the hold: true without it, the start is refused, since
 	// that broker would hold nobody. Anything strconv.ParseBool does not read is refused.
 	HoldRequiresDeadline bool
-	// BROKER_AZURE_TOKEN_FILE: the path of the broker pod's projected ServiceAccount token for
-	// azure-login releases, default /var/run/secrets/azure/tokens/azure-identity-token. Read only
-	// on release, not at boot, and read anew each time so the rotated token is used. The token's
-	// exp claim supplies the released expires_at; an unreadable, malformed or expired token
-	// refuses that release. Mount the projection read-only in the broker container alone, with
-	// audience api://AzureADTokenExchange and a one-hour lifetime. Only one Entra identity may
-	// trust this ServiceAccount subject: a released token can sign in to any identity that does.
+	// BROKER_AZURE_TOKEN_FILE: the path of the broker pod's projected ServiceAccount token, which
+	// the one secret BROKER_AZURE_LOGIN_SECRET names releases, and no other azure-login secret,
+	// default /var/run/secrets/azure/tokens/azure-identity-token. Read only on release, not at
+	// boot, and read anew each time so the rotated token is used. The token's exp claim supplies
+	// the released expires_at; an unreadable, malformed or expired token refuses that release.
+	// Mount the projection read-only in the broker container alone, with audience
+	// api://AzureADTokenExchange and a one-hour lifetime. Only one Entra identity may trust this
+	// ServiceAccount subject: a released token can sign in to any identity that does.
 	AzureTokenFile string
 	// BROKER_AZURE_LOGIN_SECRET: the one agent-secret name allowed to release the broker's Azure
-	// projected token, for example AZURE_LOGIN. Empty (the default) disables azure-login
-	// releases. Must be an agent-secret name, uppercase or dotted, not its store id or slug. It
+	// projected token, for example AZURE_LOGIN. Empty (the default) releases that token to no
+	// secret. Must be an agent-secret name, uppercase or dotted, not its store id or slug. It
 	// names the stored secret, never a profile: a profile of that secret releases the token under
-	// its own name too. That secret or profile must be human tier in the policy snapshot checked
-	// for each release, with a person's approval recorded for that name in its grant. Another
-	// secret with type=azure-login, a profile of one, the named secret retagged to agent tier, or
-	// an automatic grant releases no token.
+	// its own name too, and the cluster's API gets no call for either. That secret or profile must
+	// be human tier in the policy snapshot checked for each release, with a person's approval
+	// recorded for that name in its grant; retagged to agent tier, or under an automatic grant, it
+	// releases no token. Another secret with type=azure-login, or a profile of one, never gets the
+	// projected token: it mints its own ServiceAccount's token while BROKER_AZURE_ISSUER is set,
+	// and is refused while it is not.
 	AzureLoginSecret string
+	// BROKER_AZURE_ISSUER: the issuer of the cluster's ServiceAccount tokens, for example
+	// https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/cipher.
+	// An azure-login secret other than the one BROKER_AZURE_LOGIN_SECRET names, or a profile of
+	// one, mints a token of its own ServiceAccount, named as the stored secret, in the namespace
+	// cipher-azure, through the cluster's TokenRequest API; that token's iss claim is compared
+	// exactly with this value, and a token of any other issuer is refused and nothing is released.
+	// Empty (the default) refuses every such mint, and the cluster's API gets no call. A set value
+	// that is not an absolute https URL, or that holds a user name, a password, a query or a
+	// fragment, refuses the start, and the refusal does not quote it. It does not change the
+	// secret BROKER_AZURE_LOGIN_SECRET names.
+	AzureIssuer string
 	// BROKER_SERVICE_ACCOUNT_SECRETS: the one Google service account each google-service-account
 	// agent secret mints an access token for, and each anthropic-federation agent secret mints
 	// the identity token of for Anthropic's token exchange, whitespace-separated
@@ -2788,6 +2802,7 @@ func Load(getenv func(string) string) (Config, error) {
 		ProjectAccessTokenFile:    strings.TrimSpace(getenv("BROKER_PROJECT_ACCESS_TOKEN_FILE")),
 		AzureTokenFile:            orDefault(getenv("BROKER_AZURE_TOKEN_FILE"), secrets.DefaultAzureTokenFile),
 		AzureLoginSecret:          getenv("BROKER_AZURE_LOGIN_SECRET"),
+		AzureIssuer:               strings.TrimSpace(getenv("BROKER_AZURE_ISSUER")),
 		EnvoyURL:                  getenv("BROKER_ENVOY_URL"),
 		TrustedProxyHeader:        getenv("BROKER_TRUSTED_PROXY_HEADER"),
 		SignInOff:                 signInOff,
@@ -2829,6 +2844,20 @@ func Load(getenv func(string) string) (Config, error) {
 	if cfg.AzureLoginSecret != "" {
 		if _, err := policy.NameToSlug(cfg.AzureLoginSecret); err != nil {
 			return Config{}, fmt.Errorf("BROKER_AZURE_LOGIN_SECRET: %w", err)
+		}
+	}
+	// The issuer is compared exactly with each TokenRequest token's iss claim, and Entra trusts
+	// that token by its issuer's OpenID Connect discovery, whose issuer is an https URL with no
+	// query or fragment (OpenID Connect Discovery 1.0, §3), so a value of any other form could only
+	// refuse every such mint. A value holding a credential is refused as every issuer setting's is
+	// (oidc.IssuerRefusal). Neither refusal quotes the value: a token or a URL with a password
+	// pasted here would print.
+	if cfg.AzureIssuer != "" {
+		if err := oidc.IssuerRefusal("BROKER_AZURE_ISSUER", cfg.AzureIssuer); err != nil {
+			return Config{}, err
+		}
+		if parsed, err := url.Parse(cfg.AzureIssuer); err != nil || parsed.Scheme != "https" || parsed.Host == "" {
+			return Config{}, errors.New("BROKER_AZURE_ISSUER must be an absolute https URL")
 		}
 	}
 	// The store comes from the registry; each store parses its own variables (ParseConfig, below)

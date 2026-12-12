@@ -76,8 +76,8 @@ func TestATakeoverRecordWriteTheBusDidNotAnswerIsAnsweredAsTheBusUnanswered(t *t
 	if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the claim's answer %s: %v", recorder.Body.String(), err)
 	}
-	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" || answer.Code != "" {
-		t.Fatalf("the takeover claim whose record nothing answered: %d (Retry-After %q, code %q) %s; want 503 with Retry-After: 1 and no code",
+	if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" || answer.Code != listenerwire.CodeRoleClaimNotWritten {
+		t.Fatalf("the takeover claim whose record nothing answered: %d (Retry-After %q, code %q) %s; want 503 marking no claim written",
 			recorder.Code, recorder.Header().Get("Retry-After"), answer.Code, recorder.Body.String())
 	}
 	if want := busUnansweredPrefix + ": " + errTakeoverUnrecorded.Error(); !strings.HasPrefix(answer.Error, want) {

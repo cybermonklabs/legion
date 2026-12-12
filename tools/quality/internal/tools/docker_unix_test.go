@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/tools/quality/internal/run"
 )
 
@@ -74,7 +75,7 @@ func TestDockerCommandHelper(t *testing.T) {
 			fmt.Fprintln(os.Stderr, "removal refused")
 			os.Exit(1)
 		}
-		if mode != "remove-stalls" {
+		if mode != "remove-stalls" && mode != "remove-cooperates" {
 			os.Exit(0)
 		}
 	default:
@@ -87,6 +88,20 @@ func TestDockerCommandHelper(t *testing.T) {
 	defer conn.Close()
 	if err := json.NewEncoder(conn).Encode(args); err != nil {
 		t.Fatal(err)
+	}
+	if args[0] == "rm" && mode == "remove-cooperates" {
+		var release string
+		if err := json.NewDecoder(conn).Decode(&release); err != nil {
+			t.Fatalf("removal was not released: %v", err)
+		}
+		if release != "complete-removal" {
+			t.Fatalf("removal release = %q, want complete-removal", release)
+		}
+		// Only this explicit release completes removal; EOF during fixture teardown does not.
+		if err := json.NewEncoder(conn).Encode([]string{"removed", args[len(args)-1]}); err != nil {
+			t.Fatal(err)
+		}
+		os.Exit(0)
 	}
 	_, _ = io.Copy(io.Discard, conn)
 }
@@ -116,7 +131,7 @@ func newFakeDocker(t *testing.T, mode string) *fakeDocker {
 	})
 	bin := t.TempDir()
 	wrapper := "#!/bin/sh\nexec \"$QUALITY_DOCKER_BINARY\" -test.run=^TestDockerCommandHelper$ -- \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(wrapper), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(bin, "docker"), []byte(wrapper), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("QUALITY_DOCKER_BINARY", exe)
@@ -209,6 +224,65 @@ func startDockerCall(t *testing.T, call func(context.Context) error) (context.Ca
 	return cancel, done
 }
 
+func TestDockerCancellationWaitsForRemovalAcknowledgement(t *testing.T) {
+	f := newFakeDocker(t, "remove-cooperates")
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	dir := t.TempDir()
+	cancel, done := startDockerCall(t, func(ctx context.Context) error {
+		_, err := dockerRun(ctx, dir, "test-image")
+		return err
+	})
+	name := ownedName(t, f.wait(t, "run"))
+	cancelled := time.Now()
+	cancel()
+	if got, want := f.wait(t, "rm"), []string{"rm", "-f", "-v", name}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("removal = %q, want only the owned container: %q", got, want)
+	}
+	conn := f.conns[len(f.conns)-1]
+	// Hold removal after the rm acknowledgement so process startup is not part of the hold.
+	// The hold crosses the one-second removal boundary while leaving room inside the
+	// observation-anchored deadline.
+	const removalHold = 2 * time.Second
+	phase := time.NewTimer(removalHold)
+	defer phase.Stop()
+	select {
+	case err := <-done:
+		t.Fatalf("finite removal returned before its completion release: %v", err)
+	case <-phase.C:
+	}
+	if err := conn.SetDeadline(cancelled.Add(10 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.NewEncoder(conn).Encode("complete-removal"); err != nil {
+		t.Fatalf("finite removal could not be released after the %v hold: %v", removalHold, err)
+	}
+	var completed []string
+	if err := json.NewDecoder(conn).Decode(&completed); err != nil {
+		t.Fatalf("finite removal did not acknowledge completion after release: %v", err)
+	}
+	if want := []string{"removed", name}; !reflect.DeepEqual(completed, want) {
+		t.Fatalf("removal completion = %q, want %q", completed, want)
+	}
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Docker cancellation = %v, want context.Canceled", err)
+		}
+		if errors.Is(err, context.DeadlineExceeded) || strings.Contains(err.Error(), "remove container "+name) {
+			t.Fatalf("acknowledged finite removal returned a cleanup failure: %v", err)
+		}
+	case <-time.After(10*time.Second - time.Since(cancelled)):
+		t.Fatal("acknowledged finite removal exceeded run's 10s abandonment allowance")
+	}
+	f.requireExactRemoval(t, name)
+	if strings.Contains(logs.String(), "Docker cancellation cleanup") {
+		t.Fatalf("cleanup diagnostic = %q, want none after acknowledged finite removal", logs.String())
+	}
+}
+
 func TestDockerCommandCancellationBoundsFailedRemoval(t *testing.T) {
 	for _, mode := range []string{"remove-fails", "remove-stalls"} {
 		t.Run(mode, func(t *testing.T) {
@@ -228,19 +302,22 @@ func TestDockerCommandCancellationBoundsFailedRemoval(t *testing.T) {
 			if mode == "remove-stalls" {
 				f.wait(t, "rm")
 			}
+			want := "removal refused"
+			if mode == "remove-stalls" {
+				want = context.DeadlineExceeded.Error()
+			}
 			select {
 			case err := <-done:
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("Docker cancellation = %v, want context.Canceled", err)
 				}
+				if !strings.Contains(err.Error(), "remove container "+name) || !strings.Contains(err.Error(), want) {
+					t.Fatalf("Docker cancellation = %v, want the joined removal failure %q", err, want)
+				}
 			case <-time.After(10*time.Second - time.Since(cancelled)):
 				t.Fatal("Docker cancellation exceeded run's 10s abandonment allowance")
 			}
 			f.requireExactRemoval(t, name)
-			want := "removal refused"
-			if mode == "remove-stalls" {
-				want = context.DeadlineExceeded.Error()
-			}
 			if !strings.Contains(logs.String(), "Docker cancellation cleanup") || !strings.Contains(logs.String(), want) {
 				t.Fatalf("cleanup diagnostic = %q, want the failed removal reason %q", logs.String(), want)
 			}

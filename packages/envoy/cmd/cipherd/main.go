@@ -1583,8 +1583,9 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // the profiles file is released as placeholders (the machine reads the airlock's rules from the
 // live policy), and every such release carries the proxy's URL and the authority's roots as they
 // are at that release (ReleaseRoots), since a pod on a pool learns its root from its first
-// intermediate. retry is the one retry policy and
-// process-wide retry budget of the three minters that call an upstream over HTTP (main's is
+// intermediate. retry is the one retry policy and process-wide retry budget of the four minters
+// that retry a call over HTTP: the GitHub App, Google login and google-service-account minters,
+// and the azure-login minter's calls to the cluster's Kubernetes API (main's is
 // secrets.NewRetry on the process's registry, which broker_mint_attempts_total is counted on), so
 // a GitHub brownout that spends the budget leaves a Google mint's failure unretried too: each
 // holds the one pointer, which typeMinters' copies keep. dispatch is the broker's one read of
@@ -1605,13 +1606,14 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		ServicesByAccount: cfg.ServicesByAccount,
 		ServiceEnrollers:  cfg.ServiceEnrollers,
 		PodOperators:      cfg.PodOperators,
-		// The three types whose minter calls an endpoint of its own carry the local stack's
-		// stand-in endpoints when it named them, and the real ones otherwise: a minter left
-		// zero mints against GitHub, Google and Anthropic themselves.
+		AzureLoginSecret:  cfg.AzureLoginSecret,
+		// Each type whose minter calls an endpoint the local stack stands in for carries that
+		// stand-in when the stack named it, and the real one otherwise: a minter left zero mints
+		// against GitHub, Google and Anthropic themselves.
 		Minters: typeMinters(
 			githubApp,
 			secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
-			secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret},
+			secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret, Issuer: cfg.AzureIssuer, Kubernetes: &secrets.KubernetesAPI{Getenv: os.Getenv}, Retry: retry},
 			// The google-service-account minter takes the deployment's binding of each such
 			// secret to the one account it may mint for (BROKER_SERVICE_ACCOUNT_SECRETS): the
 			// broker holds Token Creator on every bound account, so the binding and not the
@@ -1916,7 +1918,7 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 // that minter may mint for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given
 // no binding at all mints no secret of that type. The google-service-account and
 // anthropic-federation minters are pointers: a method value would otherwise copy the credentials
-// each caches away from the minter every later mint reads. The other two are copied, and each
+// each caches away from the minter every later mint reads. The other three are copied, and each
 // Retry they hold is a pointer, so minters given one Retry still draw from its one budget. The
 // github-installations minter takes no setting and calls no endpoint: it reads the tokens the
 // secret stores, so it is built here.
