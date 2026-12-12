@@ -247,21 +247,23 @@ async function expectBravoUnderKbd(editor: Locator, when: string): Promise<void>
   expect(items, `Bravo under the </kbd> item ${when}`).toContainEqual(["Bravo", "</kbd>"]);
 }
 
-/** Waits until the stored text is no longer `before`, and attaches the stored text it read last
- *  whether the wait ended or not: a build whose reader refuses the save keeps `before`, and the
- *  attachment shows what it stored. */
+/** Waits until the stored text is no longer `before`, and attaches the stored text the server
+ *  last answered whether the wait ended or not: a build whose reader refuses the save keeps
+ *  `before`, and the attachment shows it. A read that throws ends the wait with its own error and
+ *  attaches nothing it did not read. */
 async function storedAfterEnter(
   testInfo: TestInfo,
   read: () => Promise<string>,
   before: string,
   message: string
 ): Promise<string> {
-  let stored = before;
+  let stored: string | undefined;
   try {
     await expect.poll(async () => (stored = await read()), { message }).not.toBe(before);
   } finally {
-    await keep(testInfo, "stored-bytes", stored);
+    if (stored !== undefined) await keep(testInfo, "stored-bytes", stored);
   }
+  if (stored === undefined) throw new Error(`${message}: the poll read no stored text`);
   return stored;
 }
 
@@ -381,8 +383,11 @@ test.describe(() => {
       owner: "alice",
       title: "Inline HTML split",
     });
-    const storedDescription = async () =>
-      (await listPriorities()).priorities?.find(({ id }) => id === priority.id)?.description ?? "";
+    const storedDescription = async () => {
+      const found = (await listPriorities()).priorities?.find(({ id }) => id === priority.id);
+      if (found === undefined) throw new Error(`the priority ${priority.id} is not listed`);
+      return found.description ?? "";
+    };
     const { context, page } = await recordingContext(browser);
     try {
       await page.goto(`/priorities/${priority.id}`);
