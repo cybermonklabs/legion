@@ -774,7 +774,9 @@ func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *boo
 		st.Checks, st.Suites, st.Statuses = next.checks, next.suites, next.statuses
 		ext := next.ext
 		if published.Ext != nil && published.Ext.Publishing != nil && published.markStands(published.Hash()) {
-			ext.Publishing = published.Ext.Publishing
+			mark := *published.Ext.Publishing
+			mark.Receipt = nil
+			ext.Publishing = &mark
 		}
 		st.Ext = &ext
 		switch {
