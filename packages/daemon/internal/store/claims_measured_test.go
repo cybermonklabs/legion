@@ -241,8 +241,17 @@ func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 }
 
 const measuredClaimToken = "legion-alpha-alpha-7-implementer"
+
+// measuredBootToken's claim holds measuredBootHash, the seeds' one boot-token hash, from the
+// insert that writes it (measuredBootHashSQL). An update after the insert would find the seed's
+// pages full and move that row to the end of claims, and the vacuum full that follows would then
+// pack every later row one place earlier, so the live reads would take other pages.
 const measuredBootToken = "legion-alpha-alpha-8-architect"
 const measuredBootHash = "measured-boot-token-hash"
+
+// measuredBootHashSQL is the boot_token_hash a seed's insert writes for a live claim:
+// measuredBootHash on measuredBootToken's claim, null on every other.
+const measuredBootHashSQL = `case when format('legion-alpha-alpha-%s-%s', i, r.role) = '` + measuredBootToken + `' then '` + measuredBootHash + `'::bytea end`
 
 // measuredSeed writes ten times production's claims of project alpha: 141,000 claims, 25,200 of
 // them live (5,040 issues of five roles each, ALPHA-1 to ALPHA-5040) and 115,800 retired (23,160
@@ -254,11 +263,11 @@ const measuredBootHash = "measured-boot-token-hash"
 // take about the room production's whole-table read of claims took, 14,052 rows in 6,399 shared
 // blocks (a reference for the workload, not a measure of a row's width).
 const measuredSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
+	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, boot_token_hash)
 select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA-' || i, r.role, 1,
 	'ses-l' || n, '', (array['working', 'idle', 'suspended', 'launching', 'ready'])[n % 5 + 1],
 	md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
-	md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1
+	md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1, ` + measuredBootHashSQL + `
 from generate_series(0, 25199) as n,
 	lateral (select n / 5 + 1 as i, (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r;
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
@@ -291,25 +300,25 @@ select pause.id, pause.project, 'ALPHA-' || i, now() - interval '2 hours' from p
 // claim: the table PostgreSQL's cost model supposes when it plans a read of the live claims, on
 // which a read through claims_live saves least.
 const measuredSpreadSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
-	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
+	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, boot_token_hash)
 select token, project, tree, issue, role, generation, session, session_file, state,
-	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation
+	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, boot_token_hash
 from (
 	select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA-' || i, r.role, 1,
 		'ses-l' || n, '', (array['working', 'idle', 'suspended', 'launching', 'ready'])[n % 5 + 1],
 		md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
-		md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1, (n + 0.5) / 25200
+		md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1, ` + measuredBootHashSQL + `, (n + 0.5) / 25200
 	from generate_series(0, 25199) as n,
 		lateral (select n / 5 + 1 as i, (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r
 	union all
 	select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 10001) % 26 * 200 + 1), 'ALPHA-' || i, r.role, 1,
 		'ses-r' || n, '', 'retired',
 		md5(n::text) || md5(n::text || 'a') || md5(n::text || 'b') || md5(n::text || 'c') || md5(n::text || 'd') ||
-		md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1, (n + 0.5) / 115800
+		md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1, null::bytea, (n + 0.5) / 115800
 	from generate_series(0, 115799) as n,
 		lateral (select n / 5 + 10001 as i, (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r
 ) as seeded (token, project, tree, issue, role, generation, session, session_file, state,
-	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, place)
+	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation, boot_token_hash, place)
 order by place;
 ` + measuredSeedRest
 
@@ -386,12 +395,16 @@ func seededBeforeClaimsReads(t *testing.T, seed string) (string, *Store, [2]int,
 	if _, err := st.pool.Exec(ctx, seed); err != nil {
 		t.Fatalf("seed ten times production's claims: %v", err)
 	}
-	tag, err := st.pool.Exec(ctx, "update claims set boot_token_hash = $1 where token = $2", []byte(measuredBootHash), measuredBootToken)
-	if err != nil {
-		t.Fatalf("seed the measured boot-token lookup: %v", err)
+	var booted []string
+	rows, err := st.pool.Query(ctx, "select token from claims where boot_token_hash is not null")
+	if err == nil {
+		booted, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	}
-	if tag.RowsAffected() != 1 {
-		t.Fatalf("seed the measured boot-token lookup: updated %d claims, want one", tag.RowsAffected())
+	if err != nil {
+		t.Fatalf("read the seed's boot-token hashes: %v", err)
+	}
+	if len(booted) != 1 || booted[0] != measuredBootToken {
+		t.Fatalf("the seed's claims holding a boot-token hash are %v, want only %s", booted, measuredBootToken)
 	}
 	for _, statement := range []string{withoutAutovacuum, "alter table claims set (fillfactor = 70)", "vacuum full claims",
 		"alter table claims alter column failure set statistics 1000"} {
