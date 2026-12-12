@@ -214,12 +214,14 @@ func (b *CIHeadBackfill) Run(ctx context.Context, leases duty.Leases, beside Lea
 // then runs retention through Attributor.DeleteCIHeadsTheResultsReadCannotRead. Retention keeps
 // every physical head in the results read's issue_heads relation at any age. It deletes each
 // other head from ci_heads, ci_head_checks and ci_head_statuses together once its newest revision
-// is older than CIHeadRetainedFor; a head with no revision remains pending.
+// is older than CIHeadRetainedFor; a head with no revision remains pending. In a statement of its
+// own, it deletes each row of ci_parity_mismatches that no read has seen for
+// CIParityMismatchRetainedFor (DeleteCIParityMismatchesUnseen).
 // It then counts the heads (CIBackfillCounts) and logs one ci_head_backfill_pass line at INFO:
 // enrolled, held, held_back (budget), asked, waiting (enrolled more than CIHeadLateAfter ago with
-// no revision) and deleted. The line is the pass's record for a reader with no read of
-// the database, and no fault, so it logs at the level of the parity run's ci_parity_hour.
-// Counts are read after retention and describe the copy the pass leaves.
+// no revision), deleted (heads) and mismatches_deleted. The line is the pass's record for a reader
+// with no read of the database, and no fault, so it logs at the level of the parity run's
+// ci_parity_hour. Counts are read after retention and describe the copy the pass leaves.
 //
 // A step that fails is logged and the steps after it still run: a failed list asks nothing, and a
 // failed deletion or count leaves its fields out of the line, which never holds a count it did not
@@ -230,12 +232,14 @@ func (b *CIHeadBackfill) pass(ctx context.Context) {
 	asked, heldBack := b.askIntake(ctx, now)
 	deleted, deleteErr := b.attributor.DeleteCIHeadsTheResultsReadCannotRead(ctx, b.pool, now)
 	b.stepFailed(ctx, "delete the rows of the heads the results read cannot read", deleteErr)
+	unseen, unseenErr := DeleteCIParityMismatchesUnseen(ctx, b.pool, now)
+	b.stepFailed(ctx, "delete the parity mismatches past their retention", unseenErr)
 	counts, countErr := CIBackfillCounts(ctx, b.pool, now)
 	b.stepFailed(ctx, "count the heads of the copy", countErr)
 	if ctx.Err() != nil {
 		return
 	}
-	line := make([]slog.Attr, 0, 6)
+	line := make([]slog.Attr, 0, 7)
 	if countErr == nil {
 		line = append(line, slog.Int64("enrolled", counts.Enrolled), slog.Int64("held", counts.Held))
 	}
@@ -245,6 +249,9 @@ func (b *CIHeadBackfill) pass(ctx context.Context) {
 	}
 	if deleteErr == nil {
 		line = append(line, slog.Int64("deleted", deleted))
+	}
+	if unseenErr == nil {
+		line = append(line, slog.Int64("mismatches_deleted", unseen))
 	}
 	b.logger.LogAttrs(ctx, slog.LevelInfo, ciHeadBackfillPassLine, line...)
 }

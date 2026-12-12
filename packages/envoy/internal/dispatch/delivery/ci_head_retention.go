@@ -68,3 +68,26 @@ func (a *Attributor) DeleteCIHeadsTheResultsReadCannotRead(ctx context.Context, 
 	}
 	return tag.RowsAffected(), nil
 }
+
+// CIParityMismatchRetainedFor is how long a row of ci_parity_mismatches stays after the last
+// writer-authorized read that found its difference (last_seen): the 7-day parity run's record,
+// with a week's margin for the report read from it, so the table holds about 14 days of
+// differences. A difference a read finds again keeps its row, since the read's upsert moves
+// last_seen (recordCIParityStatement).
+const CIParityMismatchRetainedFor = 14 * 24 * time.Hour
+
+// ciParityMismatchesUnseenDeletion deletes each row of ci_parity_mismatches last seen before $1.
+// No index holds last_seen, so the statement reads the table, the differences of
+// CIParityMismatchRetainedFor, once a pass.
+const ciParityMismatchesUnseenDeletion = `delete from ci_parity_mismatches where last_seen < $1`
+
+// DeleteCIParityMismatchesUnseen deletes, in one statement, each row of ci_parity_mismatches
+// whose last_seen is more than CIParityMismatchRetainedFor before now, and answers how many rows
+// it deleted.
+func DeleteCIParityMismatchesUnseen(ctx context.Context, q dbWriter, now time.Time) (int64, error) {
+	tag, err := q.Exec(ctx, ciParityMismatchesUnseenDeletion, now.Add(-CIParityMismatchRetainedFor))
+	if err != nil {
+		return 0, fmt.Errorf("delete the CI parity mismatches past their retention: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}
