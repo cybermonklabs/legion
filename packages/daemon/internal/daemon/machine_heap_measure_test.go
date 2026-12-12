@@ -13,6 +13,7 @@ import (
 )
 
 func TestTheHeapOfAMachineIsMeasured(t *testing.T) {
+	// Not parallel: runtime.GC and runtime.ReadMemStats measure the process heap.
 	r := newIssueRig(t)
 	goruntime.GC()
 	var before goruntime.MemStats

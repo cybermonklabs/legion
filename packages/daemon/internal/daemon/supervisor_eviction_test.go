@@ -11,6 +11,7 @@ import (
 )
 
 func TestSupervisorEvictsEachCleanRetirement(t *testing.T) {
+	t.Parallel()
 	r := newIssueRig(t)
 	for i := range 100 {
 		issue := fmt.Sprintf("LEGION-%d", 10000+i)
@@ -39,6 +40,7 @@ func TestSupervisorEvictsEachCleanRetirement(t *testing.T) {
 }
 
 func TestMachineOfReturnsRetiredWithoutRememberingIt(t *testing.T) {
+	t.Parallel()
 	db := newObservedRig(t)
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = db.claims, db.claims
@@ -93,6 +95,7 @@ func TestMachineOfReturnsRetiredWithoutRememberingIt(t *testing.T) {
 }
 
 func TestConcurrentCreateAndLookupShareOnePinnedRetiredMachine(t *testing.T) {
+	t.Parallel()
 	db := newObservedRig(t)
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = db.claims, db.claims

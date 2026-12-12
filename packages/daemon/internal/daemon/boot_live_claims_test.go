@@ -11,6 +11,7 @@ import (
 )
 
 func TestABootBuildsMachinesForLiveClaimsOnly(t *testing.T) {
+	t.Parallel()
 	cfg := testConfig(t)
 	var run previousRun
 	for i := 1; i <= 20; i++ {

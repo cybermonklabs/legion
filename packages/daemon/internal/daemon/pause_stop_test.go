@@ -890,6 +890,7 @@ func TestAPauseStopEndsItsStopRowByWhatTheClaimAnswers(t *testing.T) {
 }
 
 func TestAPauseStopReadsAnEvictedRetiredClaim(t *testing.T) {
+	t.Parallel()
 	r := newPauseRig(t, claim.RoleTester)
 	held := r.pauseLegion()
 	retired := r.claim(claim.RoleTester, supervise.StateRetired)

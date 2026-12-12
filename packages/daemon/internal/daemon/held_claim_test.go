@@ -14,6 +14,7 @@ import (
 )
 
 func TestHeldClaimReadsAnEvictedRetiredClaim(t *testing.T) {
+	t.Parallel()
 	db := newObservedRig(t)
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = db.claims, db.claims

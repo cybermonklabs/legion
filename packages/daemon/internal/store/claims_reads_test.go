@@ -316,6 +316,7 @@ func TestTheBootsDatabaseReadsAreOneStatementEach(t *testing.T) {
 }
 
 func TestLegacySandboxCensusIgnoresRetiredClaims(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	dsn := migratedStoreTemplate.Clone(t, "legion_store_retired_legacy")
 	seedDatabase(t, dsn, legacySeed)

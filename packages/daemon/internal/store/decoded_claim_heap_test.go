@@ -7,6 +7,7 @@ import (
 )
 
 func TestTheHeapOfADecodedClaimIsMeasured(t *testing.T) {
+	// Not parallel: runtime.GC and runtime.ReadMemStats measure the process heap.
 	dsn := migratedStoreTemplate.Clone(t, "decoded_claim_heap")
 	seedDatabase(t, dsn, `
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state, locator, launch_failures, prompt_failures, prompt_retires, uncertain_streak)

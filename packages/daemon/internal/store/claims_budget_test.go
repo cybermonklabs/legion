@@ -33,6 +33,7 @@ func TestMeasuredBlockPinsRejectOneMoreBlock(t *testing.T) {
 }
 
 func TestRemovedMeasuredStatementMustStayAbsent(t *testing.T) {
+	t.Parallel()
 	pairs := []measuredPair{{kind: "removed", now: "-", main: "old", identifiers: problemIdentifiers[1]}}
 	main := map[string][]string{"old": {"select token from claims"}}
 	now := map[string][]string{"new": {"select token from claims where token = $1"}}

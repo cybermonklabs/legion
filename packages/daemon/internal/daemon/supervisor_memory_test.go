@@ -18,6 +18,7 @@ import (
 )
 
 func TestRetiredClaimsLeaveTheSupervisor(t *testing.T) {
+	// Not parallel: runtime.GC, runtime.ReadMemStats and goleak inspect the whole process.
 	cfg := testConfig(t)
 	ready := make(chan *supervisor, 1)
 	o := fakeRuntime(memoryRuntime{fake.NewRuntime()}, &built{})
