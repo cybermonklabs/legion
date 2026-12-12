@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"gopkg.in/yaml.v3"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
@@ -53,13 +52,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-const layoutOlderImage = "ghcr.io/cybermonklabs/legion-worker@sha256:fda4e706d26a5b15a9a5b5dd8bf4f644e3c09fd6605c28ee2607d3fc8d632632"
-
 // layoutLogLimit bounds every captured stream; crossing it fails rather than truncating.
 const layoutLogLimit = 32 << 20
-
-// layoutPodCaptureRoot is where the setup command's wrapper writes, on the issue's volume.
-const layoutPodCaptureRoot = "/legion/scratch/claude-plugin-layout/implementer"
 
 // layoutStallTimer is above the 90-minute driver deadline, so no stall timer fires during capture.
 const layoutStallTimer = "7200000"
@@ -311,34 +305,14 @@ func (r *layoutCaptureRun) configuration(image string) config.Config {
 		key, value, _ := strings.Cut(pair, "=")
 		podEnv[key] = value
 	}
-	file := map[string]any{
-		"project": r.project, "controller": string(config.ControllerLaunchOperator), "postgres_dsn": r.storeDSN, "state_dir": filepath.Join(r.work, "state"),
-		"bind": r.tools.bind, "advertise_host": r.tools.host, "port": r.apiPort, "worker_stream_port": r.streamPort,
-		"daemon_url": r.answers.url, "envoy_url": r.tools.listener, "envoy_token_file": r.tools.envoyTokenFile,
-		"operator_token_file": r.tools.operatorTokenFile, "dispatch_url": r.front.url, "dispatch_token_file": r.tools.dispatchTokenFile,
-		"nats_urls": []string{r.tools.natsURL}, "worker_boot_timeout_seconds": 600, "worker_wakes_per_minute": 0,
-		"projects": map[string]any{r.project: map[string]any{}}, "admission_cap": 10,
-		// overrides.workflowTokens stands in for both Apps, so neither key signs anything.
-		"github_apps": map[string]any{
-			"implement": map[string]string{"app_id": "1", "private_key": "implement-test-key"},
-			"review":    map[string]string{"app_id": "2", "private_key": "review-test-key"},
-		},
-		"worker_backends": map[string]string{string(claim.RoleImplementer): string(runtime.BackendClaude)},
-		"provider_keys":   map[string]string{claudeKeyVariable: "ANTHROPIC_API_KEY_STANDIN"},
-		"runtime": map[string]any{"kubernetes": map[string]any{
-			"namespace": roleProfileNamespace, "image": image, "storage_class": "standard", "kubeconfig": r.kubeconfig, "context": r.kubeContext,
-			"session_store": "postgres", "session_dsn_secret": "SESSION_DSN", "setup": []string{"/bin/sh", "-ceu", layoutCaptureSetup},
-			"resources": map[string]any{"issue": kindSmallResources}, "pod": map[string]any{"env": podEnv},
-			// Above the 90-minute driver deadline, so no idle release takes a pod during capture.
-			"idle_release": map[string]int{"idle_minutes": 120, "backstop_minutes": 180},
-		}},
-	}
-	body, err := yaml.Marshal(file)
-	if err != nil {
-		r.t.Fatal(err)
-	}
-	path := filepath.Join(r.work, "legion.yaml")
-	writeProofFile(r.t, path, string(body))
+	path := writeLayoutCaptureConfig(r.t, layoutCaptureFile{
+		Dir: r.work, Project: r.project, StateDir: filepath.Join(r.work, "state"), DSN: r.storeDSN,
+		Bind: r.tools.bind, AdvertiseHost: r.tools.host, Port: r.apiPort, WorkerStreamPort: r.streamPort,
+		DaemonURL: r.answers.url, EnvoyURL: r.tools.listener, DispatchURL: r.front.url, NatsURLs: []string{r.tools.natsURL},
+		EnvoyTokenFile: r.tools.envoyTokenFile, OperatorTokenFile: r.tools.operatorTokenFile, DispatchFile: r.tools.dispatchTokenFile,
+		Image: image, Kubeconfig: r.kubeconfig, Context: r.kubeContext, PodEnv: podEnv,
+		ProviderKeys: map[string]string{claudeKeyVariable: "ANTHROPIC_API_KEY_STANDIN"},
+	})
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		r.t.Fatalf("load the capture's configuration: %v", err)
@@ -854,64 +828,3 @@ func (a *layoutAPIRecorder) ready(token claim.Token, generation uint64) bool {
 	}
 	return registered && ready
 }
-
-// layoutCaptureSetup runs after the generation's pinned real Claude Code is installed. It moves
-// only that executable aside, never an image or plugin file, and puts a wrapper at its path. The
-// wrapper records the words it was given (NUL-delimited) and an allowlist of effective environment
-// values, then execs the real executable with --debug added. Only a generation's first exec owns
-// its argv, metadata and debug boundary; any later exec is recorded beside them. Before that first
-// exec, the session's previous debug log is moved aside, so the debug log read for a generation
-// starts at that generation even when it resumes the same session.
-const layoutCaptureSetup = `
-# Only a Claude launch is told CLAUDE_CONFIG_DIR; any other role's start is left unchanged.
-[ -n "${CLAUDE_CONFIG_DIR:-}" ] || exit 0
-bin="$XDG_STATE_HOME/legion-claude-code/g$LEGION_GENERATION/node_modules/@anthropic-ai/claude-code-linux-x64/claude"
-test -x "$bin"
-test ! -e "$bin.real"
-mv -- "$bin" "$bin.real"
-cat >"$bin" <<'WRAPPER'
-#!/bin/sh
-set -eu
-umask 077
-root=` + layoutPodCaptureRoot + `
-capture="$root/g$LEGION_GENERATION"
-mkdir -p "$root"
-if ! mkdir "$capture" 2>/dev/null; then
-  printf '%s\000' "$@" >"$capture/extra-$$.argv.nul"
-  exec "$0.real" --debug "$@"
-fi
-printf '%s\000' "$@" >"$capture/argv.nul"
-node - "$capture" "$0.real" <<'NODE'
-const fs = require('fs');
-const path = require('path');
-const [capture, realClaude] = process.argv.slice(2);
-const env = {};
-for (const name of ['LEGION_GENERATION', 'LEGION_CLAUDE_SESSION_ID', 'CLAUDE_CONFIG_DIR', 'XDG_STATE_HOME',
-  'LEGION_STALL_RESUME_MS', 'LEGION_STALL_REMINDER_MS', 'LEGION_STALL_WAITING_MS',
-  'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'DISABLE_AUTOUPDATER', 'DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING']) {
-  if (process.env[name] !== undefined) env[name] = process.env[name];
-}
-const debugLog = path.join(env.CLAUDE_CONFIG_DIR, 'debug', env.LEGION_CLAUDE_SESSION_ID + '.txt');
-let debugBoundary = 'absent';
-let previous = false;
-try {
-  fs.lstatSync(debugLog);
-  previous = true;
-} catch (error) {
-  if (error.code !== 'ENOENT') throw error;
-}
-if (previous) {
-  fs.renameSync(debugLog, path.join(capture, 'previous-session-debug.txt'));
-  debugBoundary = 'rotated-previous-session-log';
-}
-const stat = fs.statSync(realClaude);
-fs.writeFileSync(path.join(capture, 'metadata.json'), JSON.stringify({
-  generation: env.LEGION_GENERATION, session: env.LEGION_CLAUDE_SESSION_ID, env,
-  realClaude, realClaudeBytes: stat.size, realClaudeMode: stat.mode, addedArgv: ['--debug'],
-  debugLog, debugBoundary, startedAt: new Date().toISOString()
-}, null, 2) + '\n', {mode: 0o600});
-NODE
-exec "$0.real" --debug "$@"
-WRAPPER
-chmod 700 "$bin"
-`
