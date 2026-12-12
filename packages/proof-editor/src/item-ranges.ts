@@ -1,0 +1,49 @@
+/**
+ * Yjs items named by id, and their delete by id: the one way the structural carry
+ * (./structural-carry-plugin.ts) and the promotion yield (./promotion-yield.ts) delete what another
+ * writer wrote. Each caller keeps its own content guard, transaction metadata, history policy and
+ * report; this module only finds the items and deletes them.
+ */
+
+import * as Y from "yjs";
+
+/** A Yjs item id, kept as numbers: an `Item` can be merged into its left neighbour at any time. */
+export interface ItemId {
+  readonly client: number;
+  readonly clock: number;
+}
+
+/** The items `length` UTF-16 code units long from `id` on, one for an element. */
+export interface ItemRange {
+  readonly id: ItemId;
+  readonly length: number;
+}
+
+/**
+ * Deletes in `transaction` each live item of `ranges` that `accepts` takes, by id, as Yjs's
+ * UndoManager does (yjs `UndoManager.js`, `popStackItem`): it splits the items at both ends of each
+ * range, so nothing outside a range is deleted, and clears the search markers of each type it
+ * deleted from, which a local transaction leaves stale. Hands `deleted` each item it deleted, with
+ * the range that named it, in the order of `ranges`.
+ */
+export function deleteItemRanges<Range extends ItemRange>(
+  transaction: Y.Transaction,
+  ranges: readonly Range[],
+  accepts: (item: Y.Item) => boolean,
+  deleted: (item: Y.Item, range: Range) => void
+): void {
+  const parents = new Set<Y.AbstractType<unknown>>();
+  for (const range of ranges) {
+    const named = Y.createDeleteSet();
+    named.clients.set(range.id.client, [{ clock: range.id.clock, len: range.length }]);
+    Y.iterateDeletedStructs(transaction, named, (struct) => {
+      if (!(struct instanceof Y.Item) || struct.deleted || !accepts(struct)) return;
+      struct.delete(transaction);
+      if (struct.parent instanceof Y.AbstractType) parents.add(struct.parent);
+      deleted(struct, range);
+    });
+  }
+  for (const parent of parents) {
+    if (parent._searchMarker !== null) parent._searchMarker.length = 0;
+  }
+}

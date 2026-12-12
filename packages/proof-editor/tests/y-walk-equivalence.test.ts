@@ -372,11 +372,12 @@ const UPSTREAM = {
     '"Closing paragraph where the caret stays put.":4@153',
     // The Undo puts back the caret its step kept, where the typing started.
     '"Second paragraph.":6@56',
-    // The Redo keeps the caret it maps; its step's caret waits for the next transaction.
+    // The Redo keeps the caret it maps.
     '"Closing paragraph where the caret stays put.":1@150',
-    // The Undo's own dispatch took the caret before it against the mapping the Undo left, six
-    // characters shorter before it, and the next change puts that answer back.
-    '"Closing paragraph Later where the caret stays put.":10@159',
+    // After the Redo, `publishStacks` in `src/shared-undo.ts` clears the caret the popped step
+    // left in the binding. So another reader's next change keeps the caret the reader holds, the
+    // Redo's mapped caret, and the walks give upstream's answer.
+    '"Closing paragraph Later where the caret stays put.":1@150',
     '"Closing paragraph Later where the caret stays put.":2@155',
     // The tracked origin's step kept the caret its dispatch took against the mapping holding the
     // longer first block.
@@ -757,8 +758,9 @@ test("shared Undo and Redo, and Undo of a tracked origin of its own, put back th
     selections.push(where(view));
     pressKey(view, "Mod-z");
     selections.push(where(view));
-    // Redo, with the caret moved again. The binding keeps the redo step's caret until the next
-    // Yjs transaction puts it back: another reader's next change.
+    // Redo, with the caret moved again. The Redo keeps the caret it maps, and `publishStacks`
+    // then clears the caret the popped step left in the binding, so another reader's next change
+    // keeps the caret the reader holds.
     placeCaret(view, at(view.state.doc, CLOSING, 1));
     pressKey(view, "Mod-Shift-z");
     selections.push(where(view));

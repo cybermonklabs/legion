@@ -1,4 +1,5 @@
 import { DISPATCH_TIMING_POST_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import type { DeliberateDeleteCase } from "@legion/proof-editor";
 
 export const TIMING_MARK = {
   firstScreen: "dispatch.first-screen",
@@ -19,6 +20,12 @@ export const TIMING_ACTION = {
 
 export const RUM_MARKS = Object.values(TIMING_MARK);
 export type TimingMarkName = (typeof RUM_MARKS)[number];
+
+/** This action counts the editor's deliberate deletes of another writer's content and the
+ *  replaced elements it aligns by the fallback above the alignment's size bound, rather than
+ *  measuring time. Keep it outside `RUM_MARKS`, which expert-path uses both to query Datadog and
+ *  to project timing events. */
+export const DELIBERATE_DELETE_MARK = "dispatch.editor.deliberate-delete";
 
 export const TIMED_WRITE_ROUTES = {
   [TIMING_MARK.liveSend]: DISPATCH_TIMING_POST_ROUTES.live,
@@ -159,7 +166,7 @@ type DisplaySample = {
   round_trip_ms: number;
 };
 
-export type TimingMarkContexts = Record<
+type TimingMarkContexts = Record<
   WritePressName,
   NamedPressTiming<MeasuredRequest, OverBoundRequest>
 > & {
@@ -178,6 +185,22 @@ export type TimingMarkContexts = Record<
   [TIMING_MARK.display]: DisplaySample & RenderTiming;
   [TIMING_MARK.displayMissing]: { count: 1; reason: DisplayMissingReason };
 };
+/** The deliberate-delete mark's context, typed by the editor's own cases: the case alone, and for
+ *  a fallback above the alignment's size bound the characters of the whole element and of its
+ *  target's. No document text, no block ID and no item ID. */
+type DeliberateDeleteContext =
+  | { case: Exclude<DeliberateDeleteCase, "alignment-fallback"> }
+  | {
+      case: Extract<DeliberateDeleteCase, "alignment-fallback">;
+      element_length: number;
+      target_length: number;
+    };
+type CountMarkContexts = {
+  [DELIBERATE_DELETE_MARK]: DeliberateDeleteContext;
+};
+/** Every mark `rumMark` sends, with its context. */
+export type RumMarkContexts = TimingMarkContexts & CountMarkContexts;
+export type RumMarkName = keyof RumMarkContexts;
 type Fields<T> = T extends unknown ? keyof T : never;
 /** RUM input is unknown until the report checks the fields it uses. */
 export type RawTimingContext = Readonly<

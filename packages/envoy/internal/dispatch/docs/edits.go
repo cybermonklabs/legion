@@ -1394,6 +1394,14 @@ type editBatch struct {
 	// It is set for every batch a route writes (applyBatch), and nil only for a run that judges
 	// nothing (requirePreconditionCoverage), whose batch is never written.
 	backs blockReadBacks
+	// moves keeps the trees on either side of each actual move. The writer cuts and pastes
+	// these separately inside its one transaction; a final-tree diff can relabel live Yjs types.
+	moves []batchMove
+}
+
+type batchMove struct {
+	from, to *batchTree
+	block    string
 }
 
 // operationWrite is one operation's W: the blocks whose own inline content it wrote. A block the
@@ -1978,6 +1986,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 	}
 	removed := make(map[string]batchRemoval)
 	var unchanged []int
+	var moves []batchMove
 	written := make([]operationWrite, len(ops))
 	// Which blocks each operation wrote, told apart only when there is more than one operation to
 	// tell apart: blockText is every block's own inline content, carried forward operation by
@@ -2054,7 +2063,11 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 				}
 			}
 		}
+		prior := tree
 		tree = tree.next(next, wrote)
+		if op.Op == "move" && !next.EqualWithBlockIDs(prior.node) {
+			moves = append(moves, batchMove{from: prior, to: tree, block: op.Block})
+		}
 	}
 	return editBatch{
 		tree:       tree.node,
@@ -2064,6 +2077,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		operations: len(ops),
 		written:    written,
 		backs:      backs,
+		moves:      moves,
 	}, nil
 }
 

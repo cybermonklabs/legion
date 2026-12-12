@@ -9,6 +9,7 @@ import type {
 
 import type { BlockSchema } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
+import { createDeliberateDeleteReporter } from "../../lib/deliberate-delete-report";
 import { requestCodeHighlighting } from "../refs/code-highlighting";
 import { requestMermaidDrawing } from "../refs/mermaid-diagrams";
 import { importWhenOnline } from "../shell/DeploymentResilience";
@@ -106,6 +107,10 @@ export const createEditor: CreateEditor = async (root, options) => {
       );
       options.beforeBuild?.(view);
     },
+    // Each delete the editor's log of deliberate deletes makes of another writer's character or
+    // pasted item, and each remote edit its alignment bound skips, is a browser-monitoring action,
+    // sent only while the monitoring tracks the page.
+    deliberateDeleteReporter: createDeliberateDeleteReporter(),
     drawMermaid: requestMermaidDrawing,
     highlightCode: requestCodeHighlighting,
   });
