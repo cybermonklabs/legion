@@ -487,7 +487,7 @@ func TestOldSubscriptionReadsCannotRefreshMetricEvidence(t *testing.T) {
 }
 
 // A delayed positive read of the current generation refreshes at its read-start time, not at its
-// completion: a read begun at45s and completed at89s expires at135s.
+// completion: a read begun at 45s and completed at 89s expires at 135s.
 func TestBindingMetricReadFreshnessUsesReadStartNotCompletion(t *testing.T) {
 	t.Parallel()
 	rig := newBindingRig(t)
@@ -512,7 +512,7 @@ func TestBindingMetricReadFreshnessUsesReadStartNotCompletion(t *testing.T) {
 	rig.clock.Advance(45 * time.Second)
 	rig.requireContribution(t, "134s: the current read started 89s ago", bindingLive, 3)
 	rig.clock.Advance(time.Second)
-	rig.requireNone(t, "135s: the read-start stamp is 90s old, its completion only46s old")
+	rig.requireNone(t, "135s: the read-start stamp is 90s old, its completion only 46s old")
 }
 
 // Ending the confirmation wait after the first proved unbound read preserves durableProbe's nil
@@ -548,7 +548,7 @@ func TestAnInterruptedBindingConfirmationDoesNotRefreshMetricEvidence(t *testing
 		t.Fatalf("the probe settled %d reads, want one before the interrupted confirming wait", n)
 	}
 	rig.clock.Advance(45 * time.Second)
-	rig.requireNone(t, "90s after the bind, the confirmation interrupted at45s")
+	rig.requireNone(t, "90s after the bind, the confirmation interrupted at 45s")
 }
 
 // A probe reads at most twice. This observer cannot block and reports raw completion even when

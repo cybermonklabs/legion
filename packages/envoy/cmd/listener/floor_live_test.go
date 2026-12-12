@@ -19,7 +19,7 @@ import (
 )
 
 // l-v-floor, the floor counting's process check (docs/architecture.md, "Service durables", "The
-// census bucket"; D15 F11-F15): listener executables of the observation build count the floors of a
+// census bucket"; cases F11-F15): listener executables of the observation build count the floors of a
 // filtered durable named as the daemon's are and of a durable outside the list in code, which the
 // test acknowledges on as their programs would, beside a session's consumer and the census
 // durable. The test keeps its own count of each acknowledgement and of each message it made

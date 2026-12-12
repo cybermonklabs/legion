@@ -77,12 +77,7 @@ func apiCountsOffControl(bank *JetStreamAPIBank) bool {
 }
 
 func observeAPIControl(bank *JetStreamAPIBank, boundary string, family, origin uint8, caller JetStreamCaller, code uint16) {
-	apiObservation.RLock()
-	hook := apiObservation.hook
-	apiObservation.RUnlock()
-	if hook != nil {
-		hook(APIObservation{Bank: bank, Boundary: boundary, Family: jetStreamAPIFamilies[family], Origin: originNames[origin], Caller: callerNames[caller], Code: jetStreamAPICodes[code]})
-	}
+	reportAPI(APIObservation{Bank: bank, Boundary: boundary, Family: jetStreamAPIFamilies[family], Origin: originNames[origin], Caller: callerNames[caller], Code: jetStreamAPICodes[code]})
 }
 
 func reportAPI(event APIObservation) {

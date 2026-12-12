@@ -107,7 +107,7 @@ func requireNoGauges(t *testing.T, body, what string) {
 	}
 }
 
-// D15 G1: two processes of one machine id share its durable binding, and only the one that holds it
+// Two processes of one machine id share its durable binding, and only the one that holds it
 // reports the machine's live sessions and roles. A2 starts while A holds the binding, and its own
 // copy of the sessions holds every session A registered; it reports none of them until A stops and
 // A2 holds the binding, and then reports A's counts.
@@ -174,7 +174,7 @@ func gaugeHeldPump(t *testing.T, relay *testnats.ReplyHoldRelay) func() {
 	return finish
 }
 
-// D15 G2: an old process's contribution expires at the bound while its confirming reads fail. A's
+// An old process's contribution expires at the bound while its confirming reads fail. A's
 // CONSUMER.INFO answers are held at a reply hold relay, its durable is recreated and A2 binds it.
 // A's metric clock moves to 45 s after its last positive evidence, a probe A runs through the
 // observation build fails its raw read and returns nil, and at 90 s A's contribution is gone though
