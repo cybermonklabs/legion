@@ -22,6 +22,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"text/tabwriter"
 	"time"
@@ -1053,7 +1054,11 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 		t.Fatalf("acquire the connection the %s is explained on: %v", what, err)
 	}
 	defer connection.Release()
+	fenced := explainCountsBuffers(options)
+	var took explainDiagTimes
+	started := time.Now()
 	types, literals := statementLiterals(t, connection, statement.SQL, statement.Args)
+	took.literals = time.Since(started)
 	tx, err := connection.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the transaction the %s is explained in: %v", what, err)
@@ -1065,6 +1070,7 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 			t.Errorf("deallocate the %s: %v", what, err)
 		}
 	}()
+	started = time.Now()
 	for _, setting := range append(searchScanSettings(scan, time.Minute), "set local jit = off", "set local plan_cache_mode = force_custom_plan") {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
@@ -1073,49 +1079,71 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 	if countedRuns > 1 {
 		explainHoldPlannerInputs(t, tx, what)
 	}
-	fenced := explainCountsBuffers(options)
+	took.settings = time.Since(started)
 	var fence explainFence
+	started = time.Now()
 	if fenced {
 		fence = newExplainFence(t, tx, what)
 	}
+	took.fence = time.Since(started)
 	prepare, execute := "prepare "+explainSearchStatement, "execute "+explainSearchStatement
 	if len(types) > 0 {
 		prepare += "(" + strings.Join(types, ", ") + ")"
 		execute += "(" + strings.Join(literals, ", ") + ")"
 	}
+	started = time.Now()
 	if _, err := tx.Exec(ctx, prepare+" as "+statement.SQL); err != nil {
 		t.Fatalf("prepare the %s: %v", what, err)
 	}
+	took.prepare = time.Since(started)
 	explain := "explain (" + options + ", format json) " + execute
 	// Each answer the measurement reads is found by its place in the message: the lock check's,
-	// each counted run's, and, in a fenced message, each read of the catalog blocks around the
-	// counted runs, one before the first and one after each, so that run k read reads[k+1] less
-	// reads[k].
+	// each counted run's, and, in a fenced message, each read of the blocks around the counted
+	// runs, one before the first and one after each, so that run k read reads[k+1] less reads[k].
+	// FENCE DIAG: a fenced message also reads the clock (explainDiagClock) before and after the
+	// lock statement, after the check, after the warm-ups and the read before the first counted
+	// run, and after each counted run and the read that follows it; it reads each TOAST table's
+	// blocks (fence.toastBlocks) just before the read before the first counted run, outside every
+	// counted run's span, and once more at its end; and each read of the blocks (fence.blocks)
+	// answers the catalogs' and every relation's in one statement, so both differences of a
+	// counted run span exactly the same statements.
 	var message []string
 	send := func(statement string) int {
 		message = append(message, statement)
 		return len(message) - 1
 	}
+	var places explainDiagPlaces
 	var checkAt int
 	var explained, reads []int
 	if fenced {
+		places.clocks = append(places.clocks, send(explainDiagClock))
 		send(fence.lock)
+		places.clocks = append(places.clocks, send(explainDiagClock))
 		checkAt = send(fence.check)
-		send(fence.catalogBlocks)
+		places.clocks = append(places.clocks, send(explainDiagClock))
+		send(fence.blocks)
 	}
 	for range warmups {
 		send(explain)
 	}
 	if fenced {
-		reads = append(reads, send(fence.catalogBlocks))
+		places.toastBefore = send(fence.toastBlocks)
+		reads = append(reads, send(fence.blocks))
+		places.clocks = append(places.clocks, send(explainDiagClock))
 	}
 	for range countedRuns {
 		explained = append(explained, send(explain))
 		if fenced {
-			reads = append(reads, send(fence.catalogBlocks))
+			reads = append(reads, send(fence.blocks))
+			places.clocks = append(places.clocks, send(explainDiagClock))
 		}
 	}
+	if fenced {
+		places.toastAfter = send(fence.toastBlocks)
+	}
+	started = time.Now()
 	results, err := tx.Conn().PgConn().Exec(ctx, strings.Join(message, ";\n")).ReadAll()
+	took.message = time.Since(started)
 	if err != nil {
 		t.Fatalf("run the message the %s is explained in: %v", what, err)
 	}
@@ -1124,6 +1152,8 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 	}
 	var catalogReads []int64
 	if fenced {
+		places.explained, places.reads = explained, reads
+		explainFenceDiag(t, what, fence, took, results, places)
 		if unlocked := results[checkAt].Rows; len(unlocked) > 0 {
 			names := make([]string, len(unlocked))
 			for at, row := range unlocked {
@@ -1133,7 +1163,7 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 				what, strings.Join(names, ", "))
 		}
 		for run := range countedRuns {
-			catalogReads = append(catalogReads, explainCatalogBlocks(t, results[reads[run+1]], what)-explainCatalogBlocks(t, results[reads[run]], what))
+			catalogReads = append(catalogReads, explainMessageInts(t, results[reads[run+1]], what, 2)[0]-explainMessageInts(t, results[reads[run]], what, 2)[0])
 		}
 	}
 	var chosen json.RawMessage
@@ -1167,6 +1197,111 @@ func explainSearchSamples(t *testing.T, database *store.Store, statement explain
 	return chosen, catalogReads
 }
 
+// explainDiagClock is the FENCE DIAG read of the clock: clock_timestamp() as microseconds since
+// the epoch, which Go reads whatever the session's DateStyle; it names no relation.
+const explainDiagClock = "select (extract(epoch from clock_timestamp()) * 1000000)::bigint"
+
+// explainDiagMeasurements numbers the fenced measurements, so that the FENCE DIAG lines of one
+// measurement can be told from another's of the same statement.
+var explainDiagMeasurements atomic.Int64
+
+// explainDiagTimes is the FENCE DIAG wall time of each part of explainSearchSamples.
+type explainDiagTimes struct {
+	literals, settings, fence, prepare, message time.Duration
+}
+
+// explainDiagPlaces is where the FENCE DIAG answers are in the message of explainSearchSamples:
+// each counted run's EXPLAIN, each read of the blocks around the counted runs, the reads of the
+// clock (before the lock statement, after it, after the check, after the warm-ups, after each
+// counted run) and the two reads of the TOAST tables' blocks.
+type explainDiagPlaces struct {
+	explained, reads, clocks []int
+	toastBefore, toastAfter  int
+}
+
+// explainFenceDiag logs, with the prefix FENCE DIAG, what one fenced measurement took and read:
+// the wall time of each part of explainSearchSamples and of each part of its message; how many
+// TOAST tables and TOAST indexes the fence locks and which TOAST tables the counted runs read; and
+// for each counted run the blocks of the catalogs and of every relation it read, its planning's
+// and its plan's root's shared buffers, the blocks of every relation outside both, and its
+// planning and execution times. It only logs: an answer it cannot read ends the diagnostic with a
+// line that says so, and never the test.
+func explainFenceDiag(t *testing.T, what string, fence explainFence, took explainDiagTimes, results []*pgconn.Result, places explainDiagPlaces) {
+	t.Helper()
+	measurement := explainDiagMeasurements.Add(1)
+	read := func(positions []int, want int) ([][]int64, bool) {
+		values := make([][]int64, len(positions))
+		for at, place := range positions {
+			var err error
+			if values[at], err = explainResultInts(results[place], want); err != nil {
+				t.Logf("FENCE DIAG %s #%d: cannot read statement %d of the message: %v", what, measurement, place, err)
+				return nil, false
+			}
+		}
+		return values, true
+	}
+	clocks, ok := read(places.clocks, 1)
+	if !ok {
+		return
+	}
+	clock := make([]time.Time, len(clocks))
+	for at, values := range clocks {
+		clock[at] = time.UnixMicro(values[0])
+	}
+	runTimes := make([]time.Duration, len(places.explained))
+	for run := range places.explained {
+		runTimes[run] = clock[4+run].Sub(clock[3+run])
+	}
+	t.Logf("FENCE DIAG %s #%d times: literals %v, settings and hold %v, fence %v, prepare %v, message %v; in the message: lock %v, check %v, warm-up with the read before the first counted run %v, each counted run with the read after it %v",
+		what, measurement, took.literals, took.settings, took.fence, took.prepare, took.message,
+		clock[1].Sub(clock[0]), clock[2].Sub(clock[1]), clock[3].Sub(clock[2]), runTimes)
+	toast, ok := read([]int{places.toastBefore, places.toastAfter}, len(fence.toastNames))
+	if !ok {
+		return
+	}
+	var toastRead []string
+	for at, name := range fence.toastNames {
+		if toast[1][at] > toast[0][at] {
+			toastRead = append(toastRead, fmt.Sprintf("%s %d", name, toast[1][at]-toast[0][at]))
+		}
+	}
+	t.Logf("FENCE DIAG %s #%d fence: locks %d TOAST tables and %d TOAST indexes; the counted runs read %d of those TOAST tables (blocks): %s",
+		what, measurement, len(fence.toastNames), fence.toastIndexes, len(toastRead), strings.Join(toastRead, ", "))
+	blocks, ok := read(places.reads, 2)
+	if !ok {
+		return
+	}
+	for run, place := range places.explained {
+		var answer []struct {
+			Plan struct {
+				SharedHit  float64 `json:"Shared Hit Blocks"`
+				SharedRead float64 `json:"Shared Read Blocks"`
+			} `json:"Plan"`
+			Planning struct {
+				SharedHit  float64 `json:"Shared Hit Blocks"`
+				SharedRead float64 `json:"Shared Read Blocks"`
+			} `json:"Planning"`
+			PlanningTime  float64 `json:"Planning Time"`
+			ExecutionTime float64 `json:"Execution Time"`
+		}
+		rows := results[place].Rows
+		if len(rows) != 1 || len(rows[0]) != 1 {
+			t.Logf("FENCE DIAG %s #%d: counted run %d answered %d rows, want one of one value", what, measurement, run+1, len(rows))
+			return
+		}
+		if err := json.Unmarshal(rows[0][0], &answer); err != nil || len(answer) != 1 {
+			t.Logf("FENCE DIAG %s #%d: cannot decode counted run %d: %v, %d plans", what, measurement, run+1, err, len(answer))
+			return
+		}
+		catalogs, relations := blocks[run+1][0]-blocks[run][0], blocks[run+1][1]-blocks[run][1]
+		planning := int64(answer[0].Planning.SharedHit + answer[0].Planning.SharedRead)
+		root := int64(answer[0].Plan.SharedHit + answer[0].Plan.SharedRead)
+		t.Logf("FENCE DIAG %s #%d run %d: catalog blocks %d, planning blocks %d, root blocks %d, every relation's blocks %d, outside planning and the plan %d, planning time %.3f ms, execution time %.3f ms, message time %v",
+			what, measurement, run+1, catalogs, planning, root, relations, relations-planning-root,
+			answer[0].PlanningTime, answer[0].ExecutionTime, runTimes[run])
+	}
+}
+
 // explainCountsBuffers is whether options, the EXPLAIN options a caller of explainSearchSamples
 // names, ask for shared buffer counts: whether one of them is BUFFERS, other than BUFFERS OFF,
 // FALSE or 0. A caller that leaves BUFFERS out reads a plan or a row count, which no reset moves,
@@ -1184,10 +1319,15 @@ func explainCountsBuffers(options string) bool {
 // that count shared buffers: lock reads every TOAST table of the database's own tables through its
 // index, so the transaction holds AccessShareLock on each and on each of its indexes to its end;
 // check answers each of those relations this backend holds no granted AccessShareLock on; and
-// catalogBlocks answers the blocks the transaction has read so far from every catalog relation,
-// whose OIDs it takes as an array literal, so that it names no relation.
+// blocks answers the blocks the transaction has read so far from every catalog relation and, for
+// FENCE DIAG, from every relation, whose OIDs it takes as array literals, so that it names no
+// relation. For FENCE DIAG it also holds toastBlocks, which answers the blocks the transaction has
+// read so far from each TOAST table, one row each in the order of toastNames, and how many TOAST
+// indexes lock locks.
 type explainFence struct {
-	lock, check, catalogBlocks string
+	lock, check, blocks, toastBlocks string
+	toastNames                       []string
+	toastIndexes                     int64
 }
 
 // explainOwnTables is the pg_class c filter for the database's own tables, none of them temporary.
@@ -1200,7 +1340,7 @@ const explainOwnTables = `c.relkind = 'r' and c.relpersistence <> 't'
 // reads), every index of each, and the OIDs of the catalog relations, every pg_class row below
 // 16384, the first OID of an object made after initdb: the catalogs with their indexes and TOAST
 // tables, and initdb's few other relations, such as information_schema's, which no counted run
-// reads.
+// reads. For FENCE DIAG it also reads the OIDs of every pg_class row.
 //
 // It reads first whether the role may name a TOAST table, which takes USAGE on schema pg_toast
 // (has_schema_privilege), and where it may not it fails the test with a message of its own, before
@@ -1211,9 +1351,10 @@ const explainOwnTables = `c.relkind = 'r' and c.relpersistence <> 't'
 // holds no TOAST table, since lock would then lock nothing.
 func newExplainFence(t *testing.T, tx pgx.Tx, what string) explainFence {
 	t.Helper()
-	var role, catalogs, held string
+	var role, catalogs, relations, toastOIDs, held string
 	var usage bool
 	var toast []string
+	var toastIndexes int64
 	if err := tx.QueryRow(t.Context(), `
 		with toast as (
 			select t.oid, t.oid::regclass::text as qualified
@@ -1221,12 +1362,15 @@ func newExplainFence(t *testing.T, tx pgx.Tx, what string) explainFence {
 			 where `+explainOwnTables+`)
 		select quote_ident(current_user), has_schema_privilege('pg_toast', 'USAGE'),
 		       (select array_agg(oid order by oid)::text from pg_class where oid < 16384),
+		       (select array_agg(oid order by oid)::text from pg_class),
 		       coalesce((select array_agg(qualified order by oid) from toast), '{}'),
+		       coalesce((select array_agg(oid order by oid)::text from toast), '{}'),
+		       (select count(*) from pg_index i join toast on toast.oid = i.indrelid),
 		       coalesce((select array_agg(relation order by relation)::text
 		                   from (select oid from toast
 		                         union all
 		                         select i.indexrelid from pg_index i join toast on toast.oid = i.indrelid) held(relation)), '{}')`,
-	).Scan(&role, &usage, &catalogs, &toast, &held); err != nil {
+	).Scan(&role, &usage, &catalogs, &relations, &toast, &toastOIDs, &toastIndexes, &held); err != nil {
 		t.Fatalf("read the TOAST tables and the catalogs that fence the counted runs of the %s: %v", what, err)
 	}
 	if !usage {
@@ -1249,7 +1393,11 @@ func newExplainFence(t *testing.T, tx pgx.Tx, what string) explainFence {
 			                    where l.pid = pg_backend_pid() and l.locktype = 'relation' and l.mode = 'AccessShareLock'
 			                      and l.granted and l.relation = held.relation)
 			 order by held.relation`,
-		catalogBlocks: `select sum(pg_stat_get_xact_blocks_fetched(catalogs.relation))::bigint from unnest('` + catalogs + `'::oid[]) as catalogs(relation)`,
+		blocks: `select (select sum(pg_stat_get_xact_blocks_fetched(catalogs.relation)) from unnest('` + catalogs + `'::oid[]) as catalogs(relation))::bigint,
+			        (select sum(pg_stat_get_xact_blocks_fetched(relations.relation)) from unnest('` + relations + `'::oid[]) as relations(relation))::bigint`,
+		toastBlocks:  `select pg_stat_get_xact_blocks_fetched(toast.relation) from unnest('` + toastOIDs + `'::oid[]) as toast(relation) order by toast.relation`,
+		toastNames:   toast,
+		toastIndexes: toastIndexes,
 	}
 }
 
@@ -1263,15 +1411,35 @@ func explainMessageValue(t *testing.T, result *pgconn.Result, what string) []byt
 	return result.Rows[0][0]
 }
 
-// explainCatalogBlocks is the blocks of the catalogs the transaction has read so far, as result,
-// the answer of explainFence's catalogBlocks in the message of explainSearchSamples, gives them.
-func explainCatalogBlocks(t *testing.T, result *pgconn.Result, what string) int64 {
+// explainMessageInts is every value of result, a statement's answer in the message
+// explainSearchSamples sends, as integers, row by row (explainResultInts), failing the test unless
+// it holds want values.
+func explainMessageInts(t *testing.T, result *pgconn.Result, what string, want int) []int64 {
 	t.Helper()
-	blocks, err := strconv.ParseInt(string(explainMessageValue(t, result, what)), 10, 64)
+	values, err := explainResultInts(result, want)
 	if err != nil {
-		t.Fatalf("read the blocks of the catalogs around a counted run of the %s: %v", what, err)
+		t.Fatalf("a statement of the message the %s is explained in: %v", what, err)
 	}
-	return blocks
+	return values
+}
+
+// explainResultInts is every value of result as an integer, row by row, or an error where one is
+// no integer or where result holds other than want values.
+func explainResultInts(result *pgconn.Result, want int) ([]int64, error) {
+	var values []int64
+	for _, row := range result.Rows {
+		for _, value := range row {
+			number, err := strconv.ParseInt(string(value), 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("read a number: %w", err)
+			}
+			values = append(values, number)
+		}
+	}
+	if len(values) != want {
+		return nil, fmt.Errorf("answered %d values, want %d", len(values), want)
+	}
+	return values, nil
 }
 
 // explainHoldPlannerInputs takes SHARE UPDATE EXCLUSIVE, in tx and until it ends, on every table
