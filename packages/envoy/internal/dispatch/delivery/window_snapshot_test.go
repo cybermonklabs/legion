@@ -260,8 +260,8 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 	if pr := snapshot.PullRequests[at]; pr.Queued || len(pr.Approvals) != 0 || !slices.Contains(pr.Unread, mergewindow.UnreadQueue) {
 		t.Fatalf("#2 = %+v; want Queued false, no approvals and Unread containing %q", pr, mergewindow.UnreadQueue)
 	}
-	// The loader keeps raw facts only. These clean-commit fixtures need no conflict-merge
-	// independence check; supply their proofs before exercising the pure verdict engine.
+	// The loader keeps raw facts only. Supply these head approvals' proofs before exercising the
+	// pure verdict engine.
 	for i := range snapshot.PullRequests {
 		for j := range snapshot.PullRequests[i].Approvals {
 			snapshot.PullRequests[i].Approvals[j].Proof = mergewindow.Readiness{Ready: true}
@@ -365,13 +365,11 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	}
 
 	// mallory, who cannot write to the repository, approves #1 beside alice's approval: GitHub
-	// holds her review, in the opinions and the review history alike, which a writers-only read of
-	// the opinions leaves out, and its event records it.
+	// holds her latest opinion, which a writers-only read leaves out, and its event records it.
 	nonWriterAt := time.Now().UTC()
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) {
 		review := mergewindowtest.Review{Reviewer: "mallory", Commit: head, ID: 98, SubmittedAt: nonWriterAt}
 		p.Approvals = append(slices.Clone(p.Approvals), review)
-		p.History = append(slices.Clone(p.History), review)
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": "1", "author": "mallory", "review_id": "98",
 		"state": "approved", "commit_id": head, "head_sha": head, "submitted_at": nonWriterAt.Format(time.RFC3339Nano)})
@@ -388,14 +386,12 @@ func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T
 	h.Settle(3, lower)
 	posted("#3 beside a ready #1", lower, "failure", "Held by #1")
 
-	// alice approves #1 again: GitHub holds her new review, beside her earlier one in the review
-	// history, and its event overwrites the row the writers-only read wrote; the refresh it wakes
-	// has not run yet.
+	// alice approves #1 again: its event overwrites the row the writers-only read wrote, and the
+	// refresh it wakes has not run yet.
 	at := time.Now().UTC().Add(time.Minute)
 	h.GitHub.Edit(1, func(p *mergewindowtest.Pull) {
 		review := mergewindowtest.Review{Reviewer: "alice", Commit: head, WriteAccess: true, ID: 99, SubmittedAt: at}
 		p.Approvals = []mergewindowtest.Review{review}
-		p.History = append(slices.Clone(p.History), review)
 	})
 	h.Deliver(map[string]any{"kind": "review", "action": "submitted", "number": "1", "author": "alice", "review_id": "99",
 		"state": "approved", "commit_id": head, "head_sha": head, "submitted_at": at.Format(time.RFC3339Nano)})
