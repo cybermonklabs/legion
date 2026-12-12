@@ -8,8 +8,7 @@ package delivery
 // their reviews: its search index can trail an approval, omitting a pull request whose
 // reviewDecision reads APPROVED. Every read of a pull request's current opinions asks GitHub for
 // the reviews of accounts that can write to the repository alone (writersOnly), the one source of
-// an approval that counts. Historical approvals instead carry each review's
-// authorCanPushToRepository evidence. For approved pull requests, and those with a run of the
+// an approval that counts. For approved pull requests, and those with a run of the
 // approval check read at their head, it reads the checks from the listener's CI record, not
 // GitHub's check rollup. An open pull request with no head row gets one through
 // Attributor.RefreshPullRequestHead, and so do an open pull request whose head row holds another
@@ -28,8 +27,8 @@ package delivery
 //
 // Between passes, an event that asks for a read wakes a refresh (Refresh, from Run), under the same
 // lease, the same deadline and the same GraphQL pace: for each repository in turn, it reads
-// directly each pull request with an unconfirmed approval or overtaken approval history, or a
-// settlement's ask of a read of the approval check, then that repository's merge queue where a
+// directly each pull request with an unconfirmed approval, or a settlement's ask of a read of the
+// approval check, then that repository's merge queue where a
 // queue move is due (window_queue.go), then each pull request an issue link owes the window a read
 // of. A refresh that stops leaves each approval it did not read unknown, and each link's read it
 // did not end owed.
@@ -79,9 +78,9 @@ const WindowGraphQLTimePerMinute = 20 * time.Second
 // page, and a branch with more than a thousand is no answer the window can use.
 const windowRulePages = 10
 
-// windowReviewPages bounds each read of current opinions, full history or dismissal origins,
-// including its first page. GitHub answers 20 a page. A read that would go further leaves the
-// reviews unread rather than silently discard older approval evidence or consume the whole pass.
+// windowReviewPages bounds each read of current opinions, including its first page. GitHub
+// answers 20 a page. A read that would go further leaves reviews unread rather than silently
+// discard an opinion or consume the whole pass.
 const windowReviewPages = 10
 
 // windowReplayHorizon is how long Dispatch's webhook redelivery can bring a GitHub event back:
@@ -339,11 +338,10 @@ func (r *WindowReconcile) Run(ctx context.Context, leases duty.Leases, wake <-ch
 //
 //   - directly (readDirect), with the writers-only read of every pass, each open pull request that
 //     holds an approval a review event recorded and no writers-only read has answered
-//     (recordWindowReview), or holds an approval and an approval history an event overtook
-//     (approval_history_at is not updated_at), so a writer's approval counts once GitHub says the
-//     reviewer can write to the repository, an approval of an account that cannot write never
-//     does, and an overtaken history is read again; and in the same reads, where an approval check
-//     is configured, each open pull request a checks settlement asked a read of that check for
+//     (recordWindowReview), so a writer's approval counts once GitHub says the reviewer can write
+//     to the repository, and an approval of an account that cannot write never does; and in the
+//     same reads, where an approval check is configured, each open pull request a checks
+//     settlement asked a read of that check for
 //     (approval_check_asked_at, recordWindowChecks), so a run of it counts at the refresh its
 //     settlement wakes rather than at the next complete pass. The read ends each ask it took,
 //     whether it wrote, GitHub answered no pull request or it failed, and an ask it did not answer
@@ -398,20 +396,13 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 		if err := r.pool.QueryRow(ctx, `
 			select exists (select from pull_request_window_facts where repo = $1 and queue_request is not null)
 				and not exists (select from pull_request_window_facts where repo = $1 and queue_retry_at > clock_timestamp()),
-				array(select number from (
-					select distinct r.number from pull_request_reviews r
+				array(select distinct r.number from pull_request_reviews r
 					where r.repo = $1 and `+unconfirmedReview+`
 						and not exists (select from pull_request_window_facts f
 							where f.repo = r.repo and f.number = r.number and $2 = any(f.unread))
 						and not exists (select from pull_request_heads h
 							where lower(h.repo) = lower(r.repo) and h.number = r.number and h.state <> 'open')
-					union
-					select f.number from pull_request_window_facts f
-					where f.repo = $1 and f.approval_history_at is distinct from f.updated_at
-						and not ($2 = any(f.unread))
-						and exists (select from pull_request_reviews r where r.repo = f.repo and r.number = f.number and r.state = 'APPROVED')
-						and not exists (select from pull_request_heads h where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state <> 'open')
-				) due order by number)`, full, mergewindow.UnreadReviews).Scan(&queueDue, &approvals); err != nil {
+					order by r.number)`, full, mergewindow.UnreadReviews).Scan(&queueDue, &approvals); err != nil {
 			errs = append(errs, fmt.Errorf("merge window refresh %s: %w", full, err))
 			if ctx.Err() != nil {
 				stopped = r.repos[i:]
@@ -871,17 +862,11 @@ const windowReviewArgs = `first:20,writersOnly:true`
 // windowReviewNodes is what every read of a pull request's opinionated reviews asks of each one.
 const windowReviewNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt author{login} commit{oid}}`
 
-// Only approvals and dismissed reviews can supply historical independent reads or their boundary.
-const windowHistoryArgs = `first:20,states:[APPROVED,DISMISSED]`
-
-// Historical approval evidence is distinct from the latest opinion that grants readiness. GitHub
-// gives each historical review its own current push-authority evidence, rather than inferring it
-// from an association such as CONTRIBUTOR.
-const windowHistoryNodes = `pageInfo{hasNextPage endCursor} nodes{databaseId state submittedAt authorCanPushToRepository author{login} commit{oid}}`
-
-// windowPullSelection reads the stack, latest opinions, independent approval history and GitHub's
-// mergeable answer in the same response as the head and base branch.
-const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `} reviews(` + windowHistoryArgs + `){` + windowHistoryNodes + `}`
+// windowPullSelection is what the list and the direct read ask of each pull request where no
+// approval check is configured (WindowReconcile.selection). GraphQL provides the stack
+// membership, so no per-pull-request REST read is needed, and the mergeable answer, whether the
+// pull request's merge conflicts with its base (writePull).
+const windowPullSelection = `number state updatedAt headRefOid headRefName baseRefName isCrossRepository isDraft mergeable stack{number baseRefName} latestOpinionatedReviews(` + windowReviewArgs + `){` + windowReviewNodes + `}`
 
 // windowApprovalCheckPage is the most check suites of the App, and the most runs of the check's
 // name in each suite, a read of the approval check takes: an answer with more pages of either is
@@ -1001,8 +986,6 @@ type windowReview struct {
 	DatabaseID  int64     `json:"databaseId"`
 	State       string    `json:"state"`
 	SubmittedAt time.Time `json:"submittedAt"`
-	CanPush     *bool     `json:"authorCanPushToRepository,omitempty"`
-	WasApproved bool      `json:"wasApproved,omitempty"`
 	Author      *struct {
 		Login string `json:"login"`
 	} `json:"author"`
@@ -1037,8 +1020,8 @@ type windowStack struct {
 // windowGitHubPull is one pull request as windowPullSelection reads it. StackUnread is set when
 // GitHub refused its stack fields (acceptWindowErrors), where a null stack means no stack, or
 // answered a stack without its number or trunk (readPull). ReviewsUnread is set when readPull did
-// not read its reviews, or its approval history (History), to their end: Reviews and History then
-// hold only the pages it read. Mergeable is GitHub's MergeableState: CONFLICTING, MERGEABLE or
+// not read its reviews to their end: Reviews then holds only the pages it read. Mergeable is
+// GitHub's MergeableState: CONFLICTING, MERGEABLE or
 // UNKNOWN, "" where the answer holds none. ApprovalCheck is its answer to
 // windowApprovalCheckSelection, nil where the read asked none or GitHub answered null, and
 // ApprovalCheckUnread is set when GitHub refused a part of it (acceptWindowErrors).
@@ -1053,7 +1036,6 @@ type windowGitHubPull struct {
 	Draft               bool                       `json:"isDraft"`
 	Mergeable           string                     `json:"mergeable"`
 	Reviews             windowReviews              `json:"latestOpinionatedReviews"`
-	History             *windowReviews             `json:"reviews"`
 	Stack               *windowStack               `json:"stack"`
 	StackUnread         bool                       `json:"-"`
 	ReviewsUnread       bool                       `json:"-"`
@@ -1321,19 +1303,17 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 }
 
 // readPull records one pull request GitHub answered, read at started, after reading the rest of
-// its reviews, at most windowReviewPages pages in all, and, once those are read to their end, its
-// approval history (readApprovalHistory). A pull request with more pages of either, whose further
-// page answers no pull request or fails, whose page cursor of its reviews does not advance, or
-// whose history GitHub answers in a form every read of it meets again (errWindowHistoryRefused),
-// is recorded with its reviews unread: its head row and facts are written from this read, and its
-// review rows and approval history are left as they were (ReviewsUnread), so a pull request no
+// its reviews, at most windowReviewPages pages in all. A pull request with more pages, whose
+// further page answers no pull request or fails, or whose page cursor does not advance, is
+// recorded with its reviews unread: its head row and facts are written from this read, and its
+// review rows are left as they were (ReviewsUnread), so a pull request no
 // event has reached is still a subject of the window, judged unknown unless GitHub answers it
 // CONFLICTING at its head and base: outside the merge queue, mergewindow.Ready refuses it on that
 // conflict before it reads the reviews, so it holds no other pull request. That write of its facts
 // has a context of its own, bound to a second as markReviewsUnread's is, so a page that the read's
 // cancellation or deadline cut short still records the pull request. Nothing is written over an
-// event that reached the row since started, except that a query of its reviews or history that
-// fails also marks the reviews unread over it (markReviewsUnread). That failure is the first error
+// event that reached the row since started, except that a query of its reviews that fails also
+// marks the reviews unread over it (markReviewsUnread). That failure is the first error
 // readPull returns, after these writes, and no checks are read after it; each other case of
 // reviews unread returns none, so the read goes on to the next pull request. The head row is
 // written or repaired after a failure (headRow) only while the read's context is live, the failure
@@ -1363,7 +1343,7 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 			break
 		}
 		var next *windowGitHubPull
-		next, failed = r.nextWindowReviewPage(ctx, repo, p.Number, "latestOpinionatedReviews", windowReviewArgs, windowReviewNodes, *cursor, cost)
+		next, failed = r.nextWindowReviewPage(ctx, repo, p.Number, *cursor, cost)
 		if failed != nil || next == nil {
 			p.ReviewsUnread = true
 			break
@@ -1372,16 +1352,6 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		p.Reviews.PageInfo = next.Reviews.PageInfo
 	}
 	open := p.State == "" || strings.EqualFold(p.State, "OPEN")
-	if open && !p.ReviewsUnread {
-		switch err := r.readApprovalHistory(ctx, repo, &p, cost); {
-		case errors.Is(err, errWindowHistoryRefused):
-			r.logger.Warn("dispatch: merge window reconcile: a pull request's approval history is left unread",
-				"repo", repo.full, "number", p.Number, "error", err)
-			p.ReviewsUnread = true
-		case err != nil:
-			failed, p.ReviewsUnread = err, true
-		}
-	}
 	// A stack without its number or trunk is no answer about the stack.
 	if p.Stack != nil && (p.Stack.Number <= 0 || p.Stack.BaseRef == "") {
 		p.Stack, p.StackUnread = nil, true
@@ -1417,73 +1387,16 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	return wrote, nil
 }
 
-// errWindowHistoryRefused marks a refusal of one pull request's approval history that every read
-// of it meets again: more than windowReviewPages pages of history or of dismissals, a page cursor
-// that does not advance, an answer with no history or no dismissals where it asked for them, a
-// dismissed review whose origin no dismissal event names, a review whose writer authority is
-// omitted, and an approval with no commit, ID or time. readPull leaves that pull request's reviews
-// unread for it and reads on, as it does past windowReviewPages of opinions or at a cursor of them
-// that does not advance; a query that fails is no such refusal.
-var errWindowHistoryRefused = errors.New("unreadable approval history")
-
-// refuseWindowHistory is errWindowHistoryRefused, with the reason format and args give.
-func refuseWindowHistory(format string, args ...any) error {
-	return fmt.Errorf("%w: %s", errWindowHistoryRefused, fmt.Sprintf(format, args...))
-}
-
-// readApprovalHistory follows every page before replacing the persisted history.
-// windowReviewPages refuses an incomplete history (errWindowHistoryRefused) rather than silently
-// forgetting older reads.
-func (r *WindowReconcile) readApprovalHistory(ctx context.Context, repo windowRepo, p *windowGitHubPull, cost *windowPassCost) error {
-	if p.History == nil {
-		return refuseWindowHistory("the approval history of #%d was not read", p.Number)
-	}
-	var cursor *string
-	for page := 1; p.History.PageInfo.HasNextPage; page++ {
-		if page >= windowReviewPages {
-			return refuseWindowHistory("the approval history of #%d exceeds %d pages", p.Number, windowReviewPages)
-		}
-		var err error
-		if cursor, err = nextWindowCursor(cursor, p.History.PageInfo); err != nil {
-			return refuseWindowHistory("the approval history of #%d: %v", p.Number, err)
-		}
-		next, err := r.nextWindowReviewPage(ctx, repo, p.Number, "reviews", windowHistoryArgs, windowHistoryNodes, *cursor, cost)
-		if err != nil {
-			return err
-		}
-		if next == nil || next.History == nil {
-			return refuseWindowHistory("the approval history of #%d was not read", p.Number)
-		}
-		p.History.Nodes = append(p.History.Nodes, next.History.Nodes...)
-		p.History.PageInfo = next.History.PageInfo
-	}
-	if err := r.readReviewDismissals(ctx, repo, p, cost); err != nil {
-		return err
-	}
-	for _, review := range p.History.Nodes {
-		if review.Author != nil && review.CanPush == nil {
-			return refuseWindowHistory("the approval history of #%d omitted a review's writer authority", p.Number)
-		}
-		if (review.State == "APPROVED" || review.WasApproved) &&
-			(review.Commit == nil || review.Commit.OID == "" || review.DatabaseID <= 0 || review.SubmittedAt.IsZero()) {
-			return refuseWindowHistory("the approval history of #%d omitted an approval's commit, ID or submission time", p.Number)
-		}
-	}
-	return nil
-}
-
-// nextWindowReviewPage reads the page after cursor of pull request number's review connection
-// field, asked with args for nodes: its opinions (latestOpinionatedReviews, windowReviewArgs and
-// windowReviewNodes; readPull) or its approval history (reviews, windowHistoryArgs and
-// windowHistoryNodes; readApprovalHistory). It answers the pull request as GitHub answered it,
-// holding that page alone, or nil where GitHub answered no pull request.
-func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowRepo, number int, field, args, nodes, cursor string, cost *windowPassCost) (*windowGitHubPull, error) {
+// nextWindowReviewPage reads the page after cursor of pull request number's opinionated reviews,
+// writers only (windowReviewArgs). It answers the pull request as GitHub answered it, holding
+// that page alone, or nil where GitHub answered no pull request.
+func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowRepo, number int, cursor string, cost *windowPassCost) (*windowGitHubPull, error) {
 	var data struct {
 		Repository *struct {
 			Pull *windowGitHubPull `json:"pullRequest"`
 		} `json:"repository"`
 	}
-	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){`+field+`(`+args+`,after:$cursor){`+nodes+`}}}rateLimit{cost}}`,
+	if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String!){repository(owner:$owner,name:$name){pullRequest(number:$number){latestOpinionatedReviews(`+windowReviewArgs+`,after:$cursor){`+windowReviewNodes+`}}}rateLimit{cost}}`,
 		map[string]any{"owner": repo.owner, "name": repo.name, "number": number, "cursor": cursor}, &data, cost); err != nil {
 		return nil, err
 	}
@@ -1493,122 +1406,22 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 	return data.Repository.Pull, nil
 }
 
-// A dismissed review's current state does not say whether it was an approval. A review's origin
-// never changes, so the history the pull request's last complete read stored answers it for each
-// dismissed review that history holds, whether or not the history is still current: one stored
-// APPROVED was an approval, and one stored DISMISSED keeps the origin the read that stored it
-// found. Only a review no stored history holds, as on a cold read, asks GitHub: its dismissal
-// event supplies that origin, so the read preserves the actual first-approved boundary.
-func (r *WindowReconcile) readReviewDismissals(ctx context.Context, repo windowRepo, p *windowGitHubPull, cost *windowPassCost) error {
-	pending := map[int64]*windowReview{}
-	for i := range p.History.Nodes {
-		review := &p.History.Nodes[i]
-		if review.State == "DISMISSED" {
-			pending[review.DatabaseID] = review
-		}
-	}
-	if len(pending) == 0 {
-		return nil
-	}
-	var stored []byte
-	if err := r.pool.QueryRow(ctx, `
-		select approval_history->'reviews' from pull_request_window_facts where repo = $1 and number = $2`,
-		repo.full, p.Number).Scan(&stored); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return err
-	}
-	if stored != nil {
-		var known []windowReview
-		if err := json.Unmarshal(stored, &known); err != nil {
-			return fmt.Errorf("the stored approval history of #%d: %w", p.Number, err)
-		}
-		for _, origin := range known {
-			review := pending[origin.DatabaseID]
-			if review == nil {
-				continue
-			}
-			switch origin.State {
-			case "APPROVED":
-				review.WasApproved = true
-			case "DISMISSED":
-				review.WasApproved = origin.WasApproved
-			default:
-				continue
-			}
-			delete(pending, origin.DatabaseID)
-		}
-		if len(pending) == 0 {
-			return nil
-		}
-	}
-	var cursor *string
-	for page := 0; ; page++ {
-		if page >= windowReviewPages {
-			return refuseWindowHistory("the review dismissals of #%d exceed %d pages", p.Number, windowReviewPages)
-		}
-		var data struct {
-			Repository *struct {
-				Pull *struct {
-					Items *struct {
-						PageInfo windowPage `json:"pageInfo"`
-						Nodes    []struct {
-							Previous string `json:"previousReviewState"`
-							Review   *struct {
-								DatabaseID int64 `json:"databaseId"`
-							} `json:"review"`
-						} `json:"nodes"`
-					} `json:"timelineItems"`
-				} `json:"pullRequest"`
-			} `json:"repository"`
-		}
-		if _, err := r.query(ctx, repo, `query($owner:String!,$name:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$name){pullRequest(number:$number){timelineItems(first:20,after:$cursor,itemTypes:[REVIEW_DISMISSED_EVENT]){pageInfo{hasNextPage endCursor} nodes{... on ReviewDismissedEvent{previousReviewState review{databaseId}}}}}}rateLimit{cost}}`,
-			map[string]any{"owner": repo.owner, "name": repo.name, "number": p.Number, "cursor": cursor}, &data, cost); err != nil {
-			return err
-		}
-		if data.Repository == nil || data.Repository.Pull == nil || data.Repository.Pull.Items == nil {
-			return refuseWindowHistory("the review dismissals of #%d were not read", p.Number)
-		}
-		items := data.Repository.Pull.Items
-		for _, event := range items.Nodes {
-			if event.Review == nil {
-				continue
-			}
-			if review := pending[event.Review.DatabaseID]; review != nil && event.Previous != "" {
-				review.WasApproved = event.Previous == "APPROVED"
-				delete(pending, event.Review.DatabaseID)
-			}
-		}
-		if len(pending) == 0 {
-			return nil
-		}
-		if !items.PageInfo.HasNextPage {
-			return refuseWindowHistory("the approval history of #%d has %d dismissed reviews with unread origins", p.Number, len(pending))
-		}
-		var err error
-		if cursor, err = nextWindowCursor(cursor, items.PageInfo); err != nil {
-			return refuseWindowHistory("the review dismissals of #%d: %v", p.Number, err)
-		}
-	}
-}
-
 // writePull writes one pull request's reviews and facts in one transaction, unless an event
 // reached its facts row after started. It answers whether it wrote. Every review it writes is one
 // GitHub answered to a writers-only read (windowReviewArgs), so it carries write access, and the
 // opinions it replaces, an event's approval no read had answered among them, go with the rest.
 //
 // A read an event fenced off writes nothing, so an approval no writers-only read has answered
-// would count for nothing, and an approval history the event overtook would stay unread, until the
-// next complete pass. While the pull request holds such an approval, or an approval and such a
-// history (notifyFencedReviewRead), and its reviews are read, the read asks for another refresh
+// would count for nothing until the next complete pass. While the pull request holds such an
+// approval (notifyFencedReviewRead), and its reviews are read, the read asks for another refresh
 // (MergeWindowRefreshChannel), which reads it again a windowWakeGap later at the reconcile's pace;
 // an event that touches the row again fences that read too, so the reads go on only while events
 // do. So does a fenced read of a pull request a settlement asked a read of the approval check for
 // (askFencedApprovalCheckRead), whose ask the refresh that took it would otherwise end.
 //
-// A read that did not reach the end of an open pull request's reviews or approval history
-// (ReviewsUnread) leaves its review rows and its approval history as they were and marks its
-// reviews unread, and writes its head and facts as any other read does: the history, left with an
-// approval_history_at the write's updated_at moves past, is then not current, so the window takes
-// none until a read of it completes.
+// A read that did not reach the end of an open pull request's reviews (ReviewsUnread) leaves its
+// review rows as they were and marks its reviews unread, and writes its head and facts as any
+// other read does.
 //
 // A read that answers the pull request closed or merged also records the head it answered that
 // at (closed_head), in the same fenced write, which keeps the pull request out of every chain
@@ -1656,13 +1469,11 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 	}
 	// A row this read inserted is its own; an existing one must predate the read.
 	var older, queueBaseChanged bool
-	var previousFirst []byte
 	if err := tx.QueryRow(ctx, `
 		select updated_at < $3,
-			(queued or queue_request is not null) and stack_base <> '' and stack_base <> $4,
-			approval_history->'first'
+			(queued or queue_request is not null) and stack_base <> '' and stack_base <> $4
 		from pull_request_window_facts where repo = $1 and number = $2 for update`,
-		repo.full, p.Number, started, p.BaseRef).Scan(&older, &queueBaseChanged, &previousFirst); err != nil {
+		repo.full, p.Number, started, p.BaseRef).Scan(&older, &queueBaseChanged); err != nil {
 		return false, err
 	}
 	if !older && inserted.RowsAffected() == 0 {
@@ -1677,33 +1488,6 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, tx.Commit(ctx)
 	}
 	reviewsRead := !open || !p.ReviewsUnread
-	// history is the approval history this read read whole, written over the stored one; nil
-	// leaves that as it is (approval_history, approval_history_at).
-	var history []byte
-	if open && reviewsRead && p.History != nil {
-		record := windowApprovalHistory{Reviews: p.History.Nodes}
-		if record.Reviews == nil {
-			record.Reviews = []windowReview{}
-		}
-		if previousFirst != nil {
-			if err := json.Unmarshal(previousFirst, &record.First); err != nil {
-				return false, err
-			}
-		}
-		for i := range record.Reviews {
-			review := &record.Reviews[i]
-			if review.State != "APPROVED" && !review.WasApproved {
-				continue
-			}
-			if record.First == nil || cmp.Or(review.SubmittedAt.Compare(record.First.SubmittedAt), cmp.Compare(review.DatabaseID, record.First.DatabaseID)) < 0 {
-				record.First = review
-			}
-		}
-		history, err = json.Marshal(record)
-		if err != nil {
-			return false, err
-		}
-	}
 	if reviewsRead {
 		if _, err := tx.Exec(ctx, `
 			delete from pull_request_reviews where repo = $1 and number = $2 and state <> 'DISMISSED'`, repo.full, p.Number); err != nil {
@@ -1761,8 +1545,6 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		with stamp as materialized (select clock_timestamp() as written_at)
 		update pull_request_window_facts
 		set head_sha = $3, draft = $4, updated_at = stamp.written_at,
-			approval_history = case when $15::jsonb is not null then $15::jsonb else approval_history end,
-			approval_history_at = case when $15::jsonb is not null then stamp.written_at else approval_history_at end,
 			event_at = greatest(event_at, $5),
 			stack_head = case when $6 then stack_head else $3 end,
 			stack_base = case when $6 then stack_base else $7 end,
@@ -1771,21 +1553,21 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			queue_request = case when $13 then nextval('merge_window_queue_requests') else queue_request end,
 			cross_repository = coalesce($10, cross_repository),
 			closed_head = case when $14 then null else $3 end,
-			approval_check_head = case when $16 then $3 else approval_check_head end,
-			approval_check_name = case when $16 then $17 else approval_check_name end,
-			approval_check_run_id = case when $16 then $18::bigint else approval_check_run_id end,
-			approval_check_app_id = case when $16 then $19::bigint else approval_check_app_id end,
-			approval_check_conclusion = case when $16 then $20::text else approval_check_conclusion end,
-			approval_check_completed_at = case when $16 then $21::timestamptz else approval_check_completed_at end,
-			approval_check_answered = case when $16 then greatest(approval_check_answered, (
+			approval_check_head = case when $15 then $3 else approval_check_head end,
+			approval_check_name = case when $15 then $16 else approval_check_name end,
+			approval_check_run_id = case when $15 then $17::bigint else approval_check_run_id end,
+			approval_check_app_id = case when $15 then $18::bigint else approval_check_app_id end,
+			approval_check_conclusion = case when $15 then $19::text else approval_check_conclusion end,
+			approval_check_completed_at = case when $15 then $20::timestamptz else approval_check_completed_at end,
+			approval_check_answered = case when $15 then greatest(approval_check_answered, (
 				select max((run->>'id')::bigint) from pull_request_window_checks c
 				cross join jsonb_array_elements(case jsonb_typeof(c.settlement->'check_runs') when 'array' then c.settlement->'check_runs' else '[]' end) run
-				where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.updated_at < $23 and run->>'name' = $17))
+				where c.repo = $1 and c.number = $2 and c.head_sha = $3 and c.updated_at < $22 and run->>'name' = $16))
 				else approval_check_answered end,
-			approval_check_asked_at = case when $22 and approval_check_asked_at < $23 then null else approval_check_asked_at end,
+			approval_check_asked_at = case when $21 and approval_check_asked_at < $22 then null else approval_check_asked_at end,
 			unread = `+unreadEdit("$11", "$12")+`
 		from stamp where repo = $1 and number = $2`,
-		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open, history,
+		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open,
 		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started); err != nil {
 		return false, err
 	}
@@ -2122,18 +1904,14 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 
 // notifyFencedReviewRead asks for another refresh (MergeWindowRefreshChannel) of a pull request
 // whose writers-only read an event fenced off, while it holds an approval no such read has
-// answered, or holds an approval and an approval history an event overtook (approval_history_at
-// is not updated_at), as Refresh selects a pull request to read, and its reviews are not already
-// unread. It runs in the transaction that holds the pull request's facts row locked (for update),
+// answered, as Refresh selects a pull request to read, and its reviews are not already unread.
+// It runs in the transaction that holds the pull request's facts row locked (for update),
 // after the statement that found the event's version there, so it reads that version and no event
 // can change it before the commit.
 func notifyFencedReviewRead(ctx context.Context, tx pgx.Tx, repo windowRepo, number int) error {
 	_, err := tx.Exec(ctx, `
 		select pg_notify($3, $1)
-		where (exists (select from pull_request_reviews r where r.repo = $1 and r.number = $2 and `+unconfirmedReview+`)
-				or exists (select from pull_request_window_facts f
-					where f.repo = $1 and f.number = $2 and f.approval_history_at is distinct from f.updated_at
-						and exists (select from pull_request_reviews r where r.repo = f.repo and r.number = f.number and r.state = 'APPROVED')))
+		where exists (select from pull_request_reviews r where r.repo = $1 and r.number = $2 and `+unconfirmedReview+`)
 			and not exists (select from pull_request_window_facts where repo = $1 and number = $2 and $4 = any(unread))`,
 		repo.full, number, MergeWindowRefreshChannel, mergewindow.UnreadReviews)
 	return err

@@ -29,11 +29,6 @@ func TestReadyPullRequest(t *testing.T) {
 	}
 	approved := PullRequest{Number: 7, Head: head, FactsHead: head, BaseRef: "main", ChecksHead: head, PassedChecks: passedBut(""),
 		Approvals: []Approval{{Reviewer: "alice", Commit: head, Proof: Readiness{Ready: true}}}}
-	const merge = "1234567890abcdef"
-	madeBy := func(p *PullRequest, author, committer string) {
-		reason := approvalRefusal(conflictMerge{Commit: merge, Author: author, Committer: committer}, p.Approvals[0])
-		p.Approvals[0].Proof = Readiness{Ready: reason == "", Reason: reason}
-	}
 	rows := []struct {
 		name   string
 		change func(*PullRequest)
@@ -62,13 +57,18 @@ func TestReadyPullRequest(t *testing.T) {
 		}, true, ""},
 		{"forward merge carries", func(p *PullRequest) { p.Approvals[0].Commit = older }, true, ""},
 		{"forward merge carries, base not named", func(p *PullRequest) { p.Approvals[0].Commit, p.BaseRef = older, "" }, true, ""},
-		{"changes requested replaces approval", func(p *PullRequest) { p.Approvals = nil }, false, ""},
-		{"historical reads do not grant readiness", func(p *PullRequest) {
-			read := p.Approvals[0]
-			read.Proof = Readiness{}
-			p.FirstApproved, p.ApprovalReads = head, []Approval{read}
-			p.Approvals = nil
+		{"carried approval with running required check", func(p *PullRequest) {
+			p.Approvals[0].Commit = older
+			p.PassedChecks, p.RunningChecks = passedBut("ci-ok"), []string{"ci-ok"}
 		}, false, ""},
+		{"carried approval with missing required check", func(p *PullRequest) {
+			p.Approvals[0].Commit = older
+			p.PassedChecks = passedBut("ci-ok")
+		}, false, ""},
+		{"carried approval with old checks", func(p *PullRequest) {
+			p.Approvals[0].Commit, p.ChecksHead = older, older
+		}, false, "the checks of #7 at abcdef0"},
+		{"changes requested replaces approval", func(p *PullRequest) { p.Approvals = nil }, false, ""},
 		{"reviews unread", func(p *PullRequest) { p.Unread = []string{"reviews"} }, false, "the reviews of #7"},
 		{"no checks fact", func(p *PullRequest) { p.ChecksHead = "" }, false, "the checks of #7 at abcdef0"},
 		{"checks unread", func(p *PullRequest) { p.Unread = []string{"checks"} }, false, "the checks of #7 at abcdef0"},
@@ -80,20 +80,8 @@ func TestReadyPullRequest(t *testing.T) {
 		{"not queued, its queue place unread, not approved", func(p *PullRequest) { p.Approvals = nil; p.Unread = []string{"queue"} }, false, "the queue of #7"},
 		{"queued, draft, its queue place unread", func(p *PullRequest) { p.Queued = true; p.Draft = true; p.Unread = []string{"queue"} }, false, "the queue of #7"},
 		{"queued, queue head differs from head, not approved", func(p *PullRequest) { p.Queued = true; p.Approvals = nil; p.QueueHead = "old" }, false, "the queue of #7"},
-		{"conflict merge author approves", func(p *PullRequest) { madeBy(p, "ALICE", "carol") }, false, ""},
-		{"conflict merge committer app approves", func(p *PullRequest) {
-			p.Approvals[0].Reviewer = "legion-implementer"
-			madeBy(p, "carol", "Legion-Implementer[bot]")
-		}, false, ""},
-		{"conflict merge another account approves", func(p *PullRequest) { madeBy(p, "bob", "carol") }, true, ""},
-		{"conflict merge unlinked author", func(p *PullRequest) { madeBy(p, "", "carol") }, false, ""},
-		{"conflict merge unlinked committer", func(p *PullRequest) { madeBy(p, "carol", "") }, false, ""},
-		{"conflict merge another head approval counts", func(p *PullRequest) {
-			madeBy(p, "alice", "carol")
-			p.Approvals = append(p.Approvals, Approval{Reviewer: "bob", Commit: head, Proof: Readiness{Ready: true}})
-		}, true, ""},
-		{"conflict merge carried approval counts", func(p *PullRequest) {
-			madeBy(p, "alice", "carol")
+		{"a refused proof beside a carried approval", func(p *PullRequest) {
+			p.Approvals[0].Proof = Readiness{}
 			p.Approvals = append(p.Approvals, Approval{Reviewer: "bob", Commit: older, Proof: Readiness{Ready: true}})
 		}, true, ""},
 		{"carried approval listed before a head approval", func(p *PullRequest) {
@@ -128,15 +116,18 @@ func TestReadyPullRequest(t *testing.T) {
 		"code scanning failed": "the required check CodeQL failed at abcdef0",
 		"required running":     "the required check ci-ok is still running at abcdef0",
 		"required has no run":  "the required check ci-ok has no passing run at abcdef0",
+
+		// A carried approval still needs every required check to pass at the new head.
+		"carried approval with running required check": "the required check ci-ok is still running at abcdef0",
+		"carried approval with missing required check": "the required check ci-ok has no passing run at abcdef0",
 	}
-	// The exact basis of an approval at the head, of one of an earlier head that the head carries,
-	// with its base named and not, of a carried one standing behind a refused head approval, and
-	// of a head approval listed after a carried one, which names the head.
+	// The exact basis of an approval at the head, of an earlier approval the head carries, with
+	// its base named and not, and of a head approval listed after a carried one.
 	bases := map[string]string{
 		"approved at head":                               "approved at abcdef0",
 		"forward merge carries":                          "approved at fedcba9, carried across merges of main",
 		"forward merge carries, base not named":          "approved at fedcba9, carried across merges of the base",
-		"conflict merge carried approval counts":         "approved at fedcba9, carried across merges of main",
+		"a refused proof beside a carried approval":      "approved at fedcba9, carried across merges of main",
 		"carried approval listed before a head approval": "approved at abcdef0",
 	}
 	for _, row := range rows {
@@ -159,9 +150,6 @@ func TestReadyPullRequest(t *testing.T) {
 			}
 			if !got.Ready && got.Basis != "" || got.Ready && got.Reason != "" {
 				t.Fatalf("Ready = %+v: a refusal has a basis or a ready approval has a refusal", got)
-			}
-			if !row.ready && strings.HasPrefix(row.name, "conflict merge") && !strings.Contains(got.Reason, merge[:7]) {
-				t.Fatalf("Ready = %+v: the refusal does not name merge %s", got, merge[:7])
 			}
 			if got.Reason != "" && basisText(got) != "not ready: "+got.Reason {
 				t.Fatalf("basisText = %q, want the refusal reason", basisText(got))
@@ -260,40 +248,32 @@ func TestReadyPullRequest(t *testing.T) {
 }
 
 // A pull request ready on its approval is ready since the earliest standing approval that makes
-// it ready was given: one whose proof the evaluator made ready (Approval.Proof), at its head or at
-// a commit its head carries by clean forward merges alone, with each resolution of a conflict
-// read by another account. An approval whose proof does not make it ready, at an older commit no
-// merge carries or refused for a resolution its reviewer made, gives no time, nor does a
-// historical read (ApprovalReads), however early, and the queued basis, or an approval whose time
-// no record holds, gives no time either.
+// it ready was given: one whose proof the evaluator made ready (Approval.Proof), at its head or
+// carried across base merges. A proof that is not ready gives no time, and the queued basis, or
+// an approval whose time no record holds, gives no time either.
 func TestReadySinceIsWhenTheApprovalThatMakesItReadyWasGiven(t *testing.T) {
 	t.Parallel()
 	const head = "abcdef0123456789"
 	seven, eight, nine := time.Date(2026, 12, 5, 7, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC), time.Date(2026, 12, 5, 9, 0, 0, 0, time.UTC)
 	ready := Readiness{Ready: true}
-	refused := Readiness{Reason: "approved at abcdef0 by bob, who made merge 1234567, which resolved a conflict"}
+	refused := Readiness{Reason: "the head of base branch gone is not known"}
 	for _, row := range []struct {
 		name      string
 		approvals []Approval
-		reads     []Approval
 		queued    bool
 		want      time.Time
 	}{
-		{"one approval at the head", []Approval{{Reviewer: "alice", Commit: head, At: nine, Proof: ready}}, nil, false, nine},
-		{"the earlier of two at the head", []Approval{{Reviewer: "alice", Commit: head, At: nine, Proof: ready}, {Reviewer: "bob", Commit: head, At: eight, Proof: ready}}, nil, false, eight},
-		{"an earlier one at a commit no merge carries", []Approval{{Reviewer: "alice", Commit: head, At: nine, Proof: ready}, {Reviewer: "bob", Commit: "old", At: seven}}, nil, false, nine},
-		{"an earlier one a forward merge carries", []Approval{{Reviewer: "alice", Commit: head, At: nine, Proof: ready}, {Reviewer: "bob", Commit: "old", At: seven, Proof: ready}}, nil, false, seven},
-		{"an earlier one its proof refuses", []Approval{{Reviewer: "alice", Commit: head, At: nine, Proof: ready}, {Reviewer: "bob", Commit: head, At: seven, Proof: refused}}, nil, false, nine},
-		{"an earlier historical read", []Approval{{Reviewer: "alice", Commit: head, At: nine, Proof: ready}}, []Approval{{Reviewer: "bob", Commit: "old", At: seven}}, false, nine},
-		{"no time recorded", []Approval{{Reviewer: "alice", Commit: head, Proof: ready}}, nil, false, time.Time{}},
-		{"a time beside one not recorded", []Approval{{Reviewer: "alice", Commit: head, Proof: ready}, {Reviewer: "bob", Commit: head, At: nine, Proof: ready}}, nil, false, nine},
-		{"queued", nil, nil, true, time.Time{}},
+		{"one approval at the head", []Approval{{Reviewer: "alice", Commit: head, At: nine, Proof: ready}}, false, nine},
+		{"the earlier of two at the head", []Approval{{Reviewer: "alice", Commit: head, At: nine, Proof: ready}, {Reviewer: "bob", Commit: head, At: eight, Proof: ready}}, false, eight},
+		{"an earlier one at a commit no merge carries", []Approval{{Reviewer: "alice", Commit: head, At: nine, Proof: ready}, {Reviewer: "bob", Commit: "old", At: seven}}, false, nine},
+		{"an earlier one a base merge carries", []Approval{{Reviewer: "alice", Commit: head, At: nine, Proof: ready}, {Reviewer: "bob", Commit: "old", At: seven, Proof: ready}}, false, seven},
+		{"an earlier one its proof refuses", []Approval{{Reviewer: "alice", Commit: head, At: nine, Proof: ready}, {Reviewer: "bob", Commit: "old", At: seven, Proof: refused}}, false, nine},
+		{"no time recorded", []Approval{{Reviewer: "alice", Commit: head, Proof: ready}}, false, time.Time{}},
+		{"a time beside one not recorded", []Approval{{Reviewer: "alice", Commit: head, Proof: ready}, {Reviewer: "bob", Commit: head, At: nine, Proof: ready}}, false, nine},
+		{"queued", nil, true, time.Time{}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			p := PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, Approvals: row.approvals, ApprovalReads: row.reads, Queued: row.queued}
-			if row.reads != nil {
-				p.FirstApproved = row.reads[0].Commit
-			}
+			p := PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, Approvals: row.approvals, Queued: row.queued}
 			got := Ready(p, nil, ApprovalCheck{})
 			if !got.Ready || !got.Since.Equal(row.want) {
 				t.Fatalf("Ready = %+v, want ready since %v", got, row.want)
