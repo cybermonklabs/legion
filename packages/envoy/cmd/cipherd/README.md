@@ -126,6 +126,13 @@ that bucket once, at start and then every 60 seconds, on its work pool, and repo
 `cipher_audit_export_enabled 1` and `cipher_audit_export_lag_seconds`, the age in seconds of the
 oldest committed row not yet exported, on its metrics port; unset, it reports
 `cipher_audit_export_enabled 0`, no lag series, and makes no storage request.
+With the bucket set it also counts, in `cipher_audit_export_source_overruns_total`, each source
+transaction of the exporter, a per-row fill, a run or a discovery, that ran past 10 seconds from
+its BEGIN to the end of its COMMIT or ROLLBACK, and logs each at WARN as
+`audit export source transaction overran` with its kind, generation, audit ids and duration; a
+row completed after such fills logs `audit projection row completed after overruns` with its
+exact decoded source bytes where its fills counted every span row. Neither line holds row
+content.
 
 The exporter and `audit-export verify` give each Cloud Storage request its own 60-second deadline.
 This includes each create, metadata GET and media download, through reading the downloaded object's body until it is closed.

@@ -124,6 +124,10 @@ var (
 // run's source fails the run for good: the row being filled and every later call answer it, and
 // nothing of the row is output. A run is not safe for concurrent use; Close logs one line of its
 // safe counts.
+//
+// A run opened on a context that carries an AuditSourceTimer is one of the source transactions
+// it times, from just before its BEGIN to the end of its COMMIT or ROLLBACK; its overrun line
+// names its first row and the last row its cursor reached.
 type AuditProjectionRun struct {
 	store   *Store
 	version uint32
@@ -139,6 +143,10 @@ type AuditProjectionRun struct {
 	watching bool
 	opened   bool
 	begun    time.Time
+	// timer times the run's transaction, from timed, just before its BEGIN: the AuditSourceTimer
+	// on the context of the call that opened it, nil for none.
+	timer *AuditSourceTimer
+	timed time.Time
 	// ended is why the transaction ended, "" before; ending is limit-time once Row refused a row
 	// for the time limit, before Close ended the transaction.
 	ended, ending string
@@ -380,6 +388,8 @@ func (r *AuditProjectionRun) open(ctx context.Context) error {
 	r.pid = conn.Conn().PgConn().PID()
 	r.fill, r.opened, r.begun = f, true, time.Now()
 	r.arm(ctx)
+	r.timer = auditSourceTimerOf(ctx)
+	r.timed = r.timer.begin()
 	tx, err := conn.BeginTx(f.statements, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
@@ -603,7 +613,9 @@ func (r *AuditProjectionRun) end(ctx context.Context, reason string) error {
 	r.arm(ctx)
 	r.fill, r.watching = nil, false
 	r.drop()
-	if err := f.end(ctx, true); err != nil {
+	err := f.end(ctx, true)
+	r.timeEnd(ctx)
+	if err != nil {
 		r.ended = runEndedError
 		r.err = fmt.Errorf("audit projection run: %w", err)
 		return r.err
@@ -621,7 +633,9 @@ func (r *AuditProjectionRun) abort(ctx context.Context, err error) error {
 	if f := r.fill; f != nil {
 		r.arm(ctx)
 		r.fill, r.watching = nil, false
-		if endErr := f.end(ctx, false); endErr != nil {
+		endErr := f.end(ctx, false)
+		r.timeEnd(ctx)
+		if endErr != nil {
 			err = errors.Join(err, endErr)
 		}
 	}
@@ -629,6 +643,18 @@ func (r *AuditProjectionRun) abort(ctx context.Context, err error) error {
 	r.ended = runEndedError
 	r.err = fmt.Errorf("audit projection run: %w", err)
 	return r.err
+}
+
+// timeEnd reports the run's transaction, whose COMMIT or ROLLBACK has just ended, to its timer:
+// its first row and the last row its cursor reached, the header it read last or the row it
+// showed missing last, or its first row when it reached none.
+func (r *AuditProjectionRun) timeEnd(ctx context.Context) {
+	if r.timer == nil {
+		return
+	}
+	last := r.ids[max(r.passed, 1)-1]
+	r.timer.end(ctx, sourceRun, r.ids[0].SourceGeneration, r.timed,
+		slog.Int64("first_audit_id", r.ids[0].AuditID), slog.Int64("last_audit_id", last.AuditID))
 }
 
 // drop marks every row the run had not read whole when its transaction ended.

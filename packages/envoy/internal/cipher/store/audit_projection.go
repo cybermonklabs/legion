@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -101,13 +102,29 @@ var auditProjectionColumnTypes = func() [auditProjectionColumns]uint32 {
 // query answered no header.
 var ErrAuditProjectionRowMissing = errors.New("store: no audit row has the projection's source generation, time and id")
 
+// auditProjectionFillStop is when a caller fill stops adding fragments, counted from just before
+// its BEGIN (fillStops): the 10-s source-transaction premise less room for the fragment that runs
+// longest (a rewind's re-reads) and the COMMIT.
+const auditProjectionFillStop = 8 * time.Second
+
+// Why a caller fill returned: its log line's ended field.
+const (
+	// fillEndedRow is a fill that returned the row's last byte.
+	fillEndedRow = "row"
+	// fillEndedBuffer is a fill that filled dst.
+	fillEndedBuffer = "buffer"
+	// fillEndedTime is a fill the stop rule (fillStops) ended at a fragment boundary.
+	fillEndedTime = "time"
+)
+
 // AuditProjection is one audit row's projection, read from the store's work pool. Its Window is
 // auditexport.Window. Each Window call is one caller fill: it takes a work-pool connection, opens
 // one READ COMMITTED READ ONLY transaction, bounds that transaction's idle time to 30 s
 // (boundIdleSource), and in it opens one SCROLL WITHOUT HOLD cursor over the source
 // query, which selects the row once, and reads the row's header, the span count of each segment.
 // It then drives the pure audit.Projection's Window over that same cursor, through every early
-// return, lookahead replay and descriptor prepass, until dst is full, the row ends or an error.
+// return, lookahead replay and descriptor prepass, until dst is full, the row ends, the stop rule
+// ends it at a fragment boundary or an error.
 // The pure projection reads the same spans through several readers, so a read that starts inside
 // the rows of the fill's last FETCH is answered from those rows, with no statement. Any other read
 // moves the cursor to its span's native row with MOVE ABSOLUTE, unless the cursor is there
@@ -117,6 +134,21 @@ var ErrAuditProjectionRowMissing = errors.New("store: no audit row has the proje
 // and ends the transaction and gives the connection back, so no native resource lives between
 // calls, and only the projection's private continuation carries the row forward; the next call
 // selects the row again. The transaction is never given a transaction ID.
+//
+// A fill's every pure Window call ends at the next fragment boundary at most, a row offset that is
+// a multiple of audit.ProjectionFragmentBytes, so the fill sees each boundary it reaches. At each
+// boundary with room left in dst it times the fragment it has just read: from the previous
+// boundary or, for its first, from the header's FETCH, when PostgreSQL has built the whole row,
+// scaled to a whole fragment when the fill started inside it (fragmentStep). It returns at that
+// boundary when its time since just before its BEGIN, plus twice the slowest such fragment of the
+// fill, is past auditProjectionFillStop (fillStops), so that its source transaction ends within
+// 10 s of its BEGIN. A step of less than half a fragment, which only a fill that starts just
+// before a boundary has (in the exporter, the fill after an oversized row's classification, a few
+// hundred bytes before 8 MiB), is not timed and decides nothing: scaled to a whole fragment, those
+// few bytes would stop the fill there and cost one more materialization of the row. The fill's
+// first decision then follows the whole fragment after that boundary. A fill always reaches its
+// first decision or dst's end, so each makes progress, and where fills end never changes the
+// row's bytes.
 //
 // One lazily grown payload arena is reused across fills within the 16-span bound.
 // The active fill owns it and clears its full capacity before native cleanup, even on failure.
@@ -146,6 +178,18 @@ type AuditProjection struct {
 	fills, windows, statements int
 	readID                     uint64
 	pid                        uint32
+	// offset is the row projection bytes the successful fills returned so far: the row offset
+	// the next fill starts at.
+	offset int64
+	// now is the fills' clock, nil for time.Now; a test sets one to drive the stop rule. A fill
+	// on a context that carries an AuditSourceTimer is timed on it too.
+	now func() time.Time
+	// size counts the row's decoded source bytes across its timed fills (sourceSize); overruns
+	// counts the timed fills that ran past auditSourcePremise, and longest is the longest timed
+	// fill's duration.
+	size     sourceSize
+	overruns int
+	longest  time.Duration
 }
 
 // NewAuditProjection returns the projection, under the recorded codec version, of the audit row
@@ -169,14 +213,25 @@ func NewAuditProjection(st *Store, version uint32, identity audit.ProjectionIden
 func (p *AuditProjection) PureWindowCalls() int { return p.windows }
 
 // Window is one caller fill: it writes at most len(dst) bytes of the row's projection, and done
-// reports its last byte. On an error it clears dst and returns (0, false, err), and every later
-// call returns the same error. Each fill logs its safe operation counts at INFO after native
-// cleanup has finished, among them the statements it sent on its connection, BEGIN through
-// COMMIT or ROLLBACK; the returned byte count and done flag describe no partial output on error.
-// The safe join fields read, at and backend_pid identify its read instance, row time and backend.
-// A failed fill's line also holds the pure projection's redaction state as the failure left it
-// (audit.Projection.RedactionState): offsets, bounded search and anchored trial
-// counts, and the last search's start, never scalar bytes.
+// reports its last byte. A fill may return fewer bytes than dst holds, at a fragment boundary, by
+// the stop rule. On an error it clears dst and returns (0, false, err), and every later call
+// returns the same error. Each fill logs its safe operation counts at INFO after native cleanup
+// has finished, among them the statements it sent on its connection, BEGIN through COMMIT or
+// ROLLBACK; the returned byte count and done flag describe no partial output on error. The safe
+// join fields read, at and backend_pid identify its read instance, row time and backend. A
+// successful fill's line also holds ended, why it returned: "row" (the row's last byte), "buffer"
+// (dst full) or "time" (the stop rule), and fragments, the fragments its bytes fall in
+// (fillFragments). A failed fill's line instead holds the pure projection's redaction state as
+// the failure left it (audit.Projection.RedactionState): offsets, bounded search and anchored
+// trial counts, and the last search's start, never scalar bytes.
+//
+// A fill on a context that carries an AuditSourceTimer is one of the source transactions it
+// times, from just before its BEGIN, the stop rule's start, to the end of its COMMIT or ROLLBACK,
+// on the fills' clock, and such fills count the row's decoded source bytes (sourceSize). A fill
+// past auditSourcePremise counts and logs its overrun line, before its own line, whether or not
+// it then fails. The fill that completes a row one or more of whose fills overran also logs the
+// row's line (logRowOverran): its exact decoded source bytes when its timed fills counted every
+// span row, its overrun count and its longest fill.
 func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done bool, err error) {
 	if p.err != nil {
 		clear(dst)
@@ -189,7 +244,8 @@ func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done b
 		p.err = errors.New("store: an audit projection fill needs a buffer")
 		return 0, false, p.err
 	}
-	before, sent := p.windows, p.statements
+	before, sent, start := p.windows, p.statements, p.offset
+	ended := ""
 	defer func() {
 		logger := slog.Default()
 		if logger.Enabled(ctx, slog.LevelInfo) {
@@ -207,7 +263,10 @@ func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done b
 				slog.Uint64("backend_pid", uint64(p.pid)),
 			}
 			count := 11
-			if err != nil {
+			if err == nil {
+				attrs[11], attrs[12] = slog.String("ended", ended), slog.Int64("fragments", fillFragments(start, n))
+				count = 13
+			} else {
 				state := p.projection.RedactionState()
 				attrs[11], attrs[12] = slog.Bool("redaction_ready", state.Ready), slog.Int64("redaction_start", state.Start)
 				attrs[13], attrs[14] = slog.Int64("redaction_end", state.End), slog.Int("redaction_lookaheads", state.Lookaheads)
@@ -218,35 +277,70 @@ func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done b
 			logger.LogAttrs(ctx, slog.LevelInfo, "audit projection fill", attrs[:count]...)
 		}
 	}()
-	n, done, err = p.fill(ctx, dst)
+	n, ended, err = p.fill(ctx, dst)
 	if err != nil {
 		clear(dst)
 		p.err = fmt.Errorf("audit projection of audit row %d: %w", p.source.identity.AuditID, err)
 		return 0, false, p.err
 	}
+	done = ended == fillEndedRow
 	p.done = done
+	p.offset += int64(n)
+	if done && p.overruns > 0 {
+		logRowOverran(ctx, p.source.identity, p.overruns, p.longest, &p.size)
+	}
 	return n, done, nil
 }
 
+// fillFragments is how many audit.ProjectionFragmentBytes fragments a fill's n bytes from row
+// offset start fall in: the fragment boundaries (row offsets that are multiples of
+// audit.ProjectionFragmentBytes) after start and at or before start+n, plus one when start+n is
+// inside a fragment; 0 for a fill that wrote nothing.
+func fillFragments(start int64, n int) int64 {
+	if n == 0 {
+		return 0
+	}
+	const fragmentBytes = audit.ProjectionFragmentBytes
+	end := start + int64(n)
+	fragments := end/fragmentBytes - start/fragmentBytes
+	if end%fragmentBytes != 0 {
+		fragments++
+	}
+	return fragments
+}
+
 // fill opens the fill's source operation, runs the pure Window over it until dst is full, the
-// row ends or an error, and ends the operation before it returns.
-func (p *AuditProjection) fill(ctx context.Context, dst []byte) (int, bool, error) {
+// row ends, the stop rule ends it or an error, and ends the operation before it returns. It
+// answers why the fill ended. With an AuditSourceTimer on ctx, it times the operation from just
+// before its BEGIN to the end of its COMMIT or ROLLBACK, on the fills' clock, and the operation
+// counts the row's decoded source bytes.
+func (p *AuditProjection) fill(ctx context.Context, dst []byte) (int, string, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, false, err
+		return 0, "", err
 	}
 	pool, err := p.store.WorkPool(ctx)
 	if err != nil {
-		return 0, false, err
+		return 0, "", err
 	}
 	conn, err := pool.Acquire(ctx)
 	if err != nil {
-		return 0, false, err
+		return 0, "", err
 	}
 	p.fills++
 	f := watchFill(ctx, conn, p.source.identity, p.fetchRows)
 	f.read, f.fill, p.pid = p.readID, p.fills, conn.Conn().PgConn().PID()
 	f.data, p.data = p.data, nil
-	n, done, err := p.read(ctx, f, dst)
+	timer := auditSourceTimerOf(ctx)
+	if timer != nil {
+		f.size = &p.size
+	}
+	now := p.now
+	if now == nil {
+		now = time.Now
+	}
+	// Just before its BEGIN: the start of the stop rule's time (fillStops) and of the timer's.
+	begin := now()
+	n, ended, err := p.read(ctx, f, dst, now, begin)
 	if err != nil {
 		if f.err != nil && !errors.Is(err, f.err) {
 			err = fmt.Errorf("%w: %w", err, f.err)
@@ -256,44 +350,108 @@ func (p *AuditProjection) fill(ctx context.Context, dst []byte) (int, bool, erro
 		}
 	}
 	endErr := f.end(ctx, err == nil)
+	if timer != nil {
+		p.timeFill(ctx, timer, now().Sub(begin))
+	}
 	p.statements += f.sent
 	if endErr != nil {
 		err = errors.Join(err, endErr)
 	}
 	p.data, f.data = f.data, nil
 	if err != nil {
-		return 0, false, err
+		return 0, "", err
 	}
-	return n, done, nil
+	return n, ended, nil
 }
 
-// read opens the source operation and makes the fill's pure Window calls.
-func (p *AuditProjection) read(ctx context.Context, f *projectionFill, dst []byte) (int, bool, error) {
-	if err := f.open(); err != nil {
-		return 0, false, err
+// timeFill reports a fill that ran elapsed, from just before its BEGIN to the end of its COMMIT
+// or ROLLBACK, to timer: past auditSourcePremise its line names the row, the header's span count
+// and the row's decoded source bytes counted so far, never complete there, and the fill counts
+// as one of the row's overruns.
+func (p *AuditProjection) timeFill(ctx context.Context, timer *AuditSourceTimer, elapsed time.Duration) {
+	p.longest = max(p.longest, elapsed)
+	if timer.overran(ctx, sourceFill, p.source.identity.SourceGeneration, elapsed,
+		slog.Int64("audit_id", p.source.identity.AuditID), slog.Int64("spans", p.size.spans),
+		slog.Int64("source_bytes", p.size.bytes), slog.Bool("source_bytes_complete", false)) {
+		p.overruns++
 	}
+}
+
+// read opens the source operation and makes the fill's pure Window calls, each ending at the next
+// fragment boundary at most. At each boundary with room left in dst it times the fragment it has
+// just read (fragmentStep) on now, the first from the moment open has read the header, and
+// returns there when the stop rule says so (fillStops), its time counted from begin, just before
+// the BEGIN. A step of less than half a fragment it does not time and decides nothing at: scaled
+// to a whole fragment, the few hundred bytes a fill can start before a boundary would stop it
+// there, for one more materialization of the row; the fill's next step is timed from that
+// boundary instead. It answers why the fill ended.
+func (p *AuditProjection) read(ctx context.Context, f *projectionFill, dst []byte, now func() time.Time, begin time.Time) (int, string, error) {
+	if err := f.open(); err != nil {
+		return 0, "", err
+	}
+	// The header's FETCH, open's last statement, is when PostgreSQL has built the whole row.
+	previous := now()
 	p.source.fill = f
 	defer func() { p.source.fill = nil }()
-	n := 0
+	const fragmentBytes = audit.ProjectionFragmentBytes
+	// boundary is where in dst the previous boundary, or the fill's start, is, and slowest the
+	// fill's slowest fragment so far.
+	n, boundary := 0, 0
+	var slowest time.Duration
 	for n < len(dst) {
-		end := len(dst)
+		end := min(len(dst), n+fragmentBytes-int((p.offset+int64(n))%fragmentBytes))
 		if p.pureWindow > 0 {
 			end = min(end, n+p.pureWindow)
 		}
 		k, done, err := p.projection.Window(ctx, dst[n:end])
 		p.windows++
 		if err != nil {
-			return 0, false, err
+			return 0, "", err
 		}
 		if k < 0 || k > end-n || k == 0 && !done {
-			return 0, false, errors.New("store: the projection window made no valid progress")
+			return 0, "", errors.New("store: the projection window made no valid progress")
 		}
 		n += k
 		if done {
-			return n, true, nil
+			return n, fillEndedRow, nil
 		}
+		if n == len(dst) || (p.offset+int64(n))%fragmentBytes != 0 {
+			continue
+		}
+		at := now()
+		if n-boundary >= fragmentBytes/2 {
+			slowest = max(slowest, fragmentStep(at.Sub(previous), n-boundary))
+			if fillStops(at.Sub(begin), slowest) {
+				return n, fillEndedTime, nil
+			}
+		}
+		previous, boundary = at, n
 	}
-	return n, false, nil
+	return n, fillEndedBuffer, nil
+}
+
+// fragmentStep is a fill's time for its bytes of output up to a fragment boundary, elapsed,
+// scaled to a whole audit.ProjectionFragmentBytes fragment: elapsed × fragment / bytes, which
+// saturates rather than overflows. Only a fill's first step can cover fewer bytes than a
+// fragment, and read times no step of less than half of one, so the scale is at most 2: a few
+// hundred bytes scaled to a whole fragment would stop the fill at its first boundary.
+func fragmentStep(elapsed time.Duration, bytes int) time.Duration {
+	const fragmentBytes = audit.ProjectionFragmentBytes
+	if bytes >= fragmentBytes {
+		return elapsed
+	}
+	if elapsed > math.MaxInt64/fragmentBytes {
+		return math.MaxInt64
+	}
+	return elapsed * fragmentBytes / time.Duration(bytes)
+}
+
+// fillStops is the stop rule: whether a fill at a fragment boundary, elapsed after just before
+// its BEGIN and whose slowest fragment so far took slowest (fragmentStep), returns there rather
+// than read another fragment, because elapsed + 2 × slowest is past auditProjectionFillStop.
+func fillStops(elapsed, slowest time.Duration) bool {
+	left := auditProjectionFillStop - elapsed
+	return left < 0 || slowest > left/2
 }
 
 // projectionSource is the audit.ProjectionSpanSource an AuditProjection's pure projection reads:
@@ -357,6 +515,10 @@ type projectionFill struct {
 	// data holds the window's payloads in span order, borrowed from its AuditProjection for
 	// this fill. end clears its full capacity before native cleanup and returns it empty.
 	data []byte
+	// size counts the row's decoded source bytes for its AuditProjection's overrun lines: the
+	// header's span count and each span row a FETCH reads, once across the row's fills. It is
+	// nil for a fill on a context that carries no AuditSourceTimer, and for a run.
+	size *sourceSize
 	// sent counts the statements the operation sent on its connection, BEGIN through COMMIT or
 	// ROLLBACK: a caller fill logs it, and a run, which counts its own FETCHes, reads it nowhere.
 	sent int
@@ -440,13 +602,17 @@ func (f *projectionFill) open() error {
 	return nil
 }
 
-// header takes the header row's counts (projectionHeader).
+// header takes the header row's counts (projectionHeader), and its span count for the row's
+// size where the fill counts it.
 func (f *projectionFill) header(row *projectionRow) error {
 	counts, bases, err := projectionHeader(row)
 	if err != nil {
 		return err
 	}
 	f.counts, f.bases = counts, bases
+	if f.size != nil {
+		f.size.header(counts)
+	}
 	return nil
 }
 
@@ -512,6 +678,9 @@ func (f *projectionFill) readSpans(ctx context.Context, at audit.SpanPosition, d
 		span, err := f.span(r, at.Segment, at.Ordinal+int64(i))
 		if err != nil {
 			return err
+		}
+		if f.size != nil {
+			f.size.count(row+int64(i), len(span.Data))
 		}
 		f.window[i] = span
 		return nil

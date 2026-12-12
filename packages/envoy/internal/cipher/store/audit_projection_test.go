@@ -12,6 +12,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -226,23 +227,33 @@ func (h *projectionHarness) storedColumns(id int64) map[audit.ProjectionSegment]
 // fill's length and the projection.
 func (h *projectionHarness) read(identity audit.ProjectionIdentity, fetchRows, pure, fill int) ([]byte, []int, *AuditProjection) {
 	h.t.Helper()
-	ctx := context.Background()
 	p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity)
 	if err != nil {
 		h.t.Fatal(err)
 	}
 	p.fetchRows, p.pureWindow = fetchRows, pure
+	got, fills := h.readFills(p, fill)
+	return got, fills, p
+}
+
+// readFills reads p's whole projection in caller fills of sizes in turn, the last again until the
+// row ends, and holds every fill to giving its connection back. It answers the bytes and each
+// fill's length.
+func (h *projectionHarness) readFills(p *AuditProjection, sizes ...int) ([]byte, []int) {
+	h.t.Helper()
+	ctx := context.Background()
 	work, err := h.st.WorkPool(ctx)
 	if err != nil {
 		h.t.Fatal(err)
 	}
-	buf := make([]byte, fill)
+	buf := make([]byte, slices.Max(sizes))
 	var out bytes.Buffer
 	var fills []int
 	for {
-		n, done, err := p.Window(ctx, buf)
+		size := sizes[min(len(fills), len(sizes)-1)]
+		n, done, err := p.Window(ctx, buf[:size])
 		if err != nil {
-			h.t.Fatalf("fill %d of audit row %d (fetch %d, pure %d, fill %d): %v", len(fills)+1, identity.AuditID, fetchRows, pure, fill, err)
+			h.t.Fatalf("fill %d of audit row %d (fetch %d, pure %d, fill %d): %v", len(fills)+1, p.source.identity.AuditID, p.fetchRows, p.pureWindow, size, err)
 		}
 		if acquired := work.Stat().AcquiredConns(); acquired != 0 {
 			h.t.Fatalf("a fill returned holding %d work-pool connections", acquired)
@@ -253,7 +264,7 @@ func (h *projectionHarness) read(identity audit.ProjectionIdentity, fetchRows, p
 		out.Write(buf[:n])
 		fills = append(fills, n)
 		if done {
-			return out.Bytes(), fills, p
+			return out.Bytes(), fills
 		}
 		if len(fills) > 1_000_000 {
 			h.t.Fatal("the projection did not finish")

@@ -36,12 +36,13 @@ type CountedWindow interface {
 
 // RowSource opens one selected audit row's projection under version, the row identity names:
 // its generation, its audit id and its at, which discovery read. Each Window call on what it
-// returns is one source operation: it selects that one immutable row by identity, fills as much of
-// the caller's buffer as the row has left, and closes every cursor, transaction and connection it
-// opened before it returns, so no database handle is open while the archive writes an object.
-// It refuses a version it has no codec for. The exporter opens a row once for each batch whose
-// run the row left, and once for each recheck of a stored object's row, under the version the
-// batch or the stored object records.
+// returns is one source operation: it selects that one immutable row by identity, fills the
+// caller's buffer until it is full or the row ends, or stops earlier at a fragment boundary so
+// that its source transaction ends within 10 s of its BEGIN (store.AuditProjection), and closes
+// every cursor, transaction and connection it opened before it returns, so no database handle is
+// open while the archive writes an object. It refuses a version it has no codec for. The
+// exporter opens a row once for each batch whose run the row left, and once for each recheck of a
+// stored object's row, under the version the batch or the stored object records.
 type RowSource func(identity audit.ProjectionIdentity, version uint32) (CountedWindow, error)
 
 // RunSource opens a run (store.AuditProjectionRun) under version over identities, a batch's
@@ -504,6 +505,8 @@ func (e *Exporter) checkCoverage(ctx context.Context, summary IndexSummary) erro
 
 // digest is the length and SHA-256 of row's projection under version, streamed through one
 // reused audit.ProjectionFragmentBytes buffer: one source operation for each 4 MiB of the row.
+// Each fill starts on a fragment boundary and its buffer ends on the next, so the store's stop
+// rule, which acts only at a boundary with room left, never ends one early.
 func (e *Exporter) digest(ctx context.Context, version uint32, row store.AuditExportCandidate) (int64, [32]byte, error) {
 	var sum [32]byte
 	window, err := e.open(row, version)

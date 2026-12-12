@@ -18,12 +18,15 @@
 // packs it into its reusable MaxObjectSize index: a row that only exceeds a nonempty batch's
 // remaining space stays staged for the next batch, and a row whose inline record exceeds the
 // budget is cut into audit.ProjectionFragmentBytes fragments of the redacted bytes, its staged
-// prefix first, never filled again to classify it. Every create is create-only; after a
-// collision or an uncertain answer the writer reads the stored object and compares its actual
-// bytes, and reuses it only when they are the expected ones. The manifest is written after the
-// row's last byte and every fragment are confirmed, and a record refers to it only once the whole
-// row reads back verified. A crash before the manifest leaves only uncounted fragments, which a
-// retry verifies and reuses.
+// prefix first, never filled again to classify it. Each later fill of such a row stages up to
+// FillFragments consecutive fragments in its one selection, into the stage's larger capacity; the
+// store's AuditProjection ends a fill early, at a fragment boundary, so that its source
+// transaction ends within 10 s of its BEGIN. Where fills end never changes the fragments' bytes.
+// Every create is create-only; after a collision or an uncertain answer the writer reads the
+// stored object and compares its actual bytes, and reuses it only when they are the expected
+// ones. The manifest is written after the row's last byte and every fragment are confirmed, and a
+// record refers to it only once the whole row reads back verified. A crash before the manifest
+// leaves only uncounted fragments, which a retry verifies and reuses.
 //
 // VerifyIndex reads actual bytes only: the index, then each selected inline row or manifest and
 // every fragment in order. It checks framing, counts, the complete cursor range, sizes, the

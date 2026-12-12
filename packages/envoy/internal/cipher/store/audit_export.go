@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -135,7 +136,10 @@ func ListAuditExportGenerations(ctx context.Context, pool *pgxpool.Pool) ([]audi
 // start, names no row of the generation in the snapshot answers ErrAuditExportAnchorMissing, each
 // with the discovery read so far. The state read checks an active generation's anchor by one
 // index probe of the same keysets, and a sealed generation's not at all. The transaction ends, and
-// its connection returns to the pool, before it returns.
+// its connection returns to the pool, before it returns. On a context that carries an
+// AuditSourceTimer the snapshot is one of the source transactions it times, from just before its
+// BEGIN, the connection's wait in the pool apart, to the end of its COMMIT or ROLLBACK; its
+// overrun line names the first and last candidates it returns, or none.
 func DiscoverAuditExport(ctx context.Context, pool *pgxpool.Pool, generation audit.SourceGeneration, limit int, into []AuditExportCandidate) (AuditExportDiscovery, error) {
 	return discoverAuditExport(ctx, pool, generation, nil, nil, limit, into)
 }
@@ -145,7 +149,7 @@ func DiscoverAuditExport(ctx context.Context, pool *pgxpool.Pool, generation aud
 // appended to into[:0]: the local rows an archive object that claims that range must hold. Only
 // final rows can be compared with an archive, so a range of an active generation that ends at or
 // above the snapshot's xmin answers ErrAuditExportBeyondHorizon. Its rows take no horizon
-// otherwise: every row through the end is final then.
+// otherwise: every row through the end is final then. Its snapshot is timed as a discovery's is.
 func ReadAuditExportRange(ctx context.Context, pool *pgxpool.Pool, generation audit.SourceGeneration, from, through audit.Cursor, limit int, into []AuditExportCandidate) (AuditExportDiscovery, error) {
 	return discoverAuditExport(ctx, pool, generation, &from, &through, limit, into)
 }
@@ -166,11 +170,30 @@ func discoverAuditExport(ctx context.Context, pool *pgxpool.Pool, generation aud
 	if from != nil && through != nil && through.Compare(*from) <= 0 {
 		return found, fmt.Errorf("store: an audit export range from %s through %s is empty", from.Position(), through.Position())
 	}
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	conn, err := pool.Acquire(ctx)
 	if err != nil {
 		return found, fmt.Errorf("begin the audit export discovery: %w", err)
 	}
-	// A read-only transaction: its rollback is its end, and it returns the connection.
+	defer conn.Release()
+	timer := auditSourceTimerOf(ctx)
+	begun := timer.begin()
+	// Runs after the rollback below, once the transaction has ended, whatever it returns.
+	defer func() {
+		if timer == nil {
+			return
+		}
+		if n := len(found.Candidates); n > 0 {
+			timer.end(ctx, sourceDiscovery, generation, begun,
+				slog.Int64("first_audit_id", found.Candidates[0].Cursor.AuditID), slog.Int64("last_audit_id", found.Candidates[n-1].Cursor.AuditID))
+		} else {
+			timer.end(ctx, sourceDiscovery, generation, begun)
+		}
+	}()
+	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return found, fmt.Errorf("begin the audit export discovery: %w", err)
+	}
+	// A read-only transaction: its rollback is its end, and then its connection goes back.
 	defer tx.Rollback(ctx)
 	if _, err := tx.Exec(ctx, boundIdleSource); err != nil {
 		return found, fmt.Errorf("bound the audit export discovery: %w", err)

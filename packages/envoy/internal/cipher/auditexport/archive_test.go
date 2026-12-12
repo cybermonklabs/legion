@@ -939,7 +939,7 @@ func counted(f fixture, count *fillCount) auditexport.Row {
 // staged: once that batch is published and the batch reset to its end, the row is packed without
 // being opened again. An oversized row that meets a nonempty batch is classified by one fill of
 // the inline record budget and cut from that staged prefix into its fragments beside the rows
-// the batch holds, each later fill at most one fragment; it is opened once.
+// the batch holds, each later fill at most FillFragments fragments; it is opened once.
 func TestABatchFillsEachRowOnce(t *testing.T) {
 	t.Parallel()
 	archive, bucket := newArchive(t)
@@ -1012,9 +1012,116 @@ func TestABatchFillsEachRowOnce(t *testing.T) {
 		t.Fatalf("the oversized row: %d opens and fills of %v bytes; want one open, its first fill the %d-byte budget", c.opens, c.fills, budget)
 	}
 	for _, size := range c.fills[1:] {
-		if size > fragmentBytes {
-			t.Fatalf("the oversized row's later fills were %v bytes; want each at most one fragment", c.fills[1:])
+		if size > auditexport.FillFragments*fragmentBytes {
+			t.Fatalf("the oversized row's later fills were %v bytes; want each at most %d fragments", c.fills[1:], auditexport.FillFragments)
 		}
+	}
+}
+
+// endingWindow is one row's projection whose fills end where a test says: each call fills dst up
+// to the first of ends past the row offset it starts at, the whole room once none is, or the
+// row's end. It records each call's starting row offset and room.
+type endingWindow struct {
+	projection *audit.Projection
+	ends       []int
+	offset     int
+	fills      []endingFill
+}
+
+type endingFill struct{ start, room int }
+
+func (w *endingWindow) Window(ctx context.Context, dst []byte) (int, bool, error) {
+	w.fills = append(w.fills, endingFill{w.offset, len(dst)})
+	for len(w.ends) > 0 && w.ends[0] <= w.offset {
+		w.ends = w.ends[1:]
+	}
+	if len(w.ends) > 0 {
+		dst = dst[:min(len(dst), w.ends[0]-w.offset)]
+	}
+	n, done, err := fillFrom(ctx, w.projection, dst)
+	w.offset += n
+	return n, done, err
+}
+
+// TestAnOversizedRowsFragmentsDoNotDependOnWhereFillsEnd writes one oversized row of six
+// fragments twice, each into a bucket of its own: once through a window whose fills end at chosen
+// row offsets (one byte in, on a fragment boundary, just past one, on one, one byte past it, and
+// inside a fragment two boundaries on), and once through a window that always fills the whole
+// room. After the classification fills of the inline record budget, each later fill has the stage
+// up to FillFragments fragments from the fragment it starts in: FillFragments fragments of room
+// less the part of that fragment already staged. Both buckets hold every fragment, with its
+// metadata, and the manifest byte for byte as the recipe cuts the row, nothing past its last
+// fragment, and an index whose manifest record verifies.
+func TestAnOversizedRowsFragmentsDoNotDependOnWhereFillsEnd(t *testing.T) {
+	t.Parallel()
+	start := audit.GenerationStart(testGeneration)
+	budget := auditexport.MaxObjectSize - len(inlineRecord(xactRow(1, 1), nil))
+	large, row := padded(t, xactRow(90, 1), 5*fragmentBytes+fragmentBytes/2+12_345)
+	parts := (len(row) + fragmentBytes - 1) / fragmentBytes
+	if parts != 6 {
+		t.Fatalf("the fixture has %d fragments, want 6", parts)
+	}
+	for _, test := range []struct {
+		name string
+		ends []int
+	}{
+		{"fills that end at chosen offsets", []int{1, fragmentBytes, 2*fragmentBytes + 5, 3 * fragmentBytes, 3*fragmentBytes + 1, 5*fragmentBytes + fragmentBytes/2 - 9}},
+		{"fills of the whole room", nil},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			archive, bucket := newArchive(t)
+			window := &endingWindow{ends: test.ends}
+			open := func(version uint32) (auditexport.Window, error) {
+				p, err := audit.NewProjection(version, large.identity(), large.source())
+				if err != nil {
+					return nil, err
+				}
+				window.projection = p
+				return window, nil
+			}
+			batch := newBatch(t, archive, start)
+			if added, err := batch.Add(t.Context(), auditexport.Row{Cursor: large.cursor, Open: open}); err != nil || !added {
+				t.Fatalf("add the oversized row: added=%v, error=%v", added, err)
+			}
+			if summary := mustPublish(t, batch); summary.Rows != 1 || summary.Fragmented != 1 {
+				t.Fatalf("summary = %+v; want the oversized row's manifest record alone", summary)
+			}
+			later := 0
+			for _, fill := range window.fills {
+				if fill.start < budget {
+					if fill.room != budget-fill.start {
+						t.Fatalf("the classification fill at row offset %d had %d bytes of room; want the rest of the %d-byte budget", fill.start, fill.room, budget)
+					}
+					continue
+				}
+				later++
+				if want := auditexport.FillFragments*fragmentBytes - fill.start%fragmentBytes; fill.room != want {
+					t.Fatalf("the later fill at row offset %d had %d bytes of room; want %d, the stage up to %d fragments from the fragment it starts in", fill.start, fill.room, want, auditexport.FillFragments)
+				}
+			}
+			t.Logf("fills (row offset, room): %v", window.fills)
+			if later == 0 || window.offset != len(row) {
+				t.Fatalf("%d later fills read %d bytes of the %d-byte row", later, window.offset, len(row))
+			}
+			for part := range parts {
+				if stored, held := bucket.Inspect(partKey(large.cursor, part)); !held || !bytes.Equal(stored.Body, fragment(row, part)) || !maps.Equal(stored.Metadata, partMetadata(large.cursor, part)) {
+					t.Fatalf("fragment %d: held=%v, %d bytes, metadata %v; want its %d bytes of the row", part, held, len(stored.Body), stored.Metadata, len(fragment(row, part)))
+				}
+			}
+			if _, held := bucket.Inspect(partKey(large.cursor, parts)); held {
+				t.Fatal("the bucket holds a fragment past the row's last")
+			}
+			if stored, held := bucket.Inspect(manifestKey(large.cursor)); !held || string(stored.Body) != manifestBody(large.cursor, row) {
+				t.Fatalf("the manifest: held=%v, %s; want %s", held, stored.Body, manifestBody(large.cursor, row))
+			}
+			if stored, _ := bucket.Inspect(indexKey(start)); string(stored.Body) != manifestRecord(large.cursor, row) {
+				t.Fatalf("the index holds %q; want the row's manifest record", stored.Body)
+			}
+			if witnesses, err := verifyAll(t, archive, indexKey(start)); err != nil || len(witnesses) != 1 || witnesses[0].SHA256 != sha256.Sum256(row) {
+				t.Fatalf("verify the index: %v, error=%v", witnesses, err)
+			}
+		})
 	}
 }
 
