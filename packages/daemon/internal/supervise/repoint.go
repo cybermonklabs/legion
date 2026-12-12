@@ -45,6 +45,23 @@ func (m *Machine) repoint(ctx context.Context, observation runtime.Observation) 
 	return err
 }
 
+// holdRepoint leaves observation, a stale address whose process still works with what it holds
+// (runtime.Observation.AfterTurn: the role profile it was started on alone), waiting for the
+// agent's turn to end, which judge reads it in: the end runs repoint over it (afterTurn), so the
+// relaunch never cuts the turn off, and a profile switch reaches the controller between its
+// turns. Every other stale address is repointed at once, mid-turn, since its process may not
+// reach the daemon or a service again, and the stale-plugin lane's relaunch of the controller
+// is immediate too (refreshPlugin). The runtime reports the same process stale at each of its
+// observations while the turn runs, so only the first of them logs; the rest replace the held
+// observation and say nothing.
+func (m *Machine) holdRepoint(observation runtime.Observation) {
+	if m.turnRepoint == nil {
+		m.log.Info("supervise: the process runs a role profile a process launched now is not handed; its relaunch waits for the agent's turn to end",
+			"incarnation", observation.Locator.Incarnation, "detail", observation.Detail)
+	}
+	m.turnRepoint = &observation
+}
+
 // displaced is the claim's process found gone, or found to be some other process, through no
 // fault of its own: the daemon itself replaced its pod while it ran, to launch another role there
 // (runtime.Observation.Displaced), or it was another runtime's process — a Sandbox role process a

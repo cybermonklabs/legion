@@ -153,6 +153,9 @@ type Request struct {
 	CredentialHelper string
 	// Source is how FromGitHub or ForIssuePod reaches the repository.
 	Source Source
+	// Origin is where the clone and each of its fetches reach the repository, and what the clone's
+	// origin remote names (GitOrigin): the zero Origin is GitHub, as before the setting existed.
+	Origin GitOrigin
 	// Log takes the one line provisioning logs: the commits it set aside when it started a merged
 	// issue's workspace at the default branch (createWorkspace).
 	Log func(line string)
@@ -1138,6 +1141,21 @@ func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs 
 		if _, err := RunChecked(ctx, run, argv, nil, cloneDir); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// unsetCloneConfig removes every value of key from the shared clone's own configuration, whether or
+// not it holds one.
+func unsetCloneConfig(ctx context.Context, run Runner, cloneDir, key string) error {
+	argv := []string{"git", "--git-dir=" + filepath.Join(cloneDir, ".git"), "config", "--unset-all", key}
+	result, err := runCommand(ctx, run, argv, nil, cloneDir)
+	if err := answered(argv, result, err); err != nil {
+		return err
+	}
+	// git config exits 5 where the key it is to unset is not there.
+	if result.ExitCode != 0 && result.ExitCode != 5 {
+		return commandFailure(argv, result)
 	}
 	return nil
 }
