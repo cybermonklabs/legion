@@ -625,6 +625,14 @@ Inside that item they read the `[data-spec-decision]` packet whose `[data-spec-s
 `SP-01` follows that packet's "whole decision" link, requires the decision's row where it leads, and goes Back to the statement.
 On the pinned base, `SP-01` reads the statement row's `[data-spec-because]` line and follows its `[data-spec-because-link]`, and `SP-03` reads the decision's `[data-spec-cell]` that names the statement in `data-spec-statements`.
 
+`LI-10` requires nonempty statement and constraint identities, constraint words, and a reference naming that exact constraint.
+An independent `readOutlineWalk` of Graph must contain the directed `constrained_by` tuple between those identities.
+On the current frontend, `expectSpecItem` requires the statement's own unique Spec item; only the `[data-constrained-by]` immediately after its exact row in the statement column counts, not the provenance column or another statement's line.
+In Graph, that line must immediately follow the exact statement row's `[data-node-renderer]` wrapper, because `SharedNodeItem` wraps the row but not its sibling `CanonicalLenses`.
+The pinned base keeps its mapped `nodeRow` scope and the required “Constrained by” assertion.
+Both views require one statement row, one owned constraint scope and one chip with the full constraint words and exact `lensGraphHref`; Graph still presses that chip and requires the exact constraint's unique row to take focus in the viewport.
+No issue-wide text search, fallback locator or new DOM marker supplies the association.
+
 `specProvenanceColumn` selects the statement's complete sibling `[data-spec-because]` column on the current frontend, or the pinned base's `[data-spec-cell][role="treeitem"]` whose `data-spec-statements` names its mapped row.
 `SP-04`, `SP-05`, `DI-03` and `DN-08` use `expectSpecColumn` to require the statement's own item first on the current frontend, then one associated column on both frontends, before reading its content.
 `SP-04` keeps the provenance-free statement's identity and words, reads its honest no-decision line from that column, and rejects decision packets, sources, cards and links there, including a placeholder drawn beside the statement.

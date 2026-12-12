@@ -1,21 +1,29 @@
 import type { components } from "@legion/contracts/dispatch-api";
 import { expect, type Locator, type Route } from "@playwright/test";
+import {
+  lensGraphHref,
+  lensNodeId,
+} from "../../web/src/features/issue-page/lenses-view/lens-model";
 import { LENS_CHAIN_LENGTH } from "../fixtures/redesign/lens-chain";
 import {
   assertUniqueRendererIds,
   canonicalFixture,
+  expectSpecItem,
   holdRequest,
+  legacyBaseRenderer,
   nodeRow,
   onScreen,
   openActualDocument,
   openView,
   parentOf,
   press,
+  readOutlineWalk,
   recordInput,
   requireCapability,
   root,
   row,
   rows,
+  specItem,
   wholeText,
   words,
 } from "./page";
@@ -262,22 +270,61 @@ export const li10: Scenario = async (page, source) => {
   const fixture = await source.load("lenses");
   const statement = fixture.statements[0];
   const constraint = lensData(fixture).constraints[0];
-  if (statement === undefined || constraint === undefined) {
-    throw new Error("constraint binding fixture lacks statement or constraint");
+  if (
+    statement === undefined ||
+    constraint === undefined ||
+    statement.id.trim() === "" ||
+    constraint.id.trim() === "" ||
+    constraint.reference.trim() === "" ||
+    constraint.words.trim() === ""
+  ) {
+    throw new Error("constraint binding fixture lacks statement or constraint identity or words");
   }
+  expect(lensNodeId(constraint.reference), "constraint reference names its exact node").toBe(
+    constraint.id
+  );
   assertUniqueRendererIds(fixture.statements);
+  const walk = await readOutlineWalk(source, fixture.key, "graph");
+  expect(
+    walk.some((answer) =>
+      answer.tuples.some(
+        (tuple) =>
+          tuple.kind === "constrained_by" &&
+          tuple.from.id === statement.id &&
+          tuple.to.id === constraint.id
+      )
+    ),
+    "the API records this statement constrained_by this constraint"
+  ).toBe(true);
+  const constraintHref = lensGraphHref(fixture.key, constraint.reference);
   for (const view of ["spec", "graph"] as const) {
     await openView(page, fixture, view);
-    const target = nodeRow(page, statement);
+    const statementRow = nodeRow(page, statement);
+    await expect(statementRow, `the bound statement has one row in ${view}`).toHaveCount(1);
+    let target = statementRow;
+    if (!legacyBaseRenderer) {
+      if (view === "spec") {
+        await expectSpecItem(page, statement);
+        target = specItem(page, statement).locator(
+          `:scope > :not([data-spec-because]) > [data-node-row][data-node-id=${JSON.stringify(statement.id)}] + [data-constrained-by]`
+        );
+      } else {
+        target = statementRow.locator(
+          "xpath=parent::*[@data-node-renderer]/following-sibling::*[1][@data-constrained-by]"
+        );
+      }
+    }
+    await expect(target, `the statement owns one constraint scope in ${view}`).toHaveCount(1);
     await expect(target).toContainText("Constrained by");
-    const chip = target
-      .getByRole("link", { name: new RegExp(constraint.words.slice(0, 12), "i") })
-      .or(target.getByRole("button", { name: new RegExp(constraint.words.slice(0, 12), "i") }))
-      .first();
+    const chip = target.getByRole("link", { name: constraint.words, exact: true });
+    await expect(chip, `the bound constraint has one chip in ${view}`).toHaveCount(1);
+    await expect(chip).toHaveAttribute("href", constraintHref);
     await expect(chip, `Constrained by chip appears on ${view}`).toBeVisible();
     if (view === "graph") {
       await press(source, chip);
-      await onScreen(page, row(page, constraint.id));
+      const constraintRow = row(page, constraint.id);
+      await expect(constraintRow, "Graph draws the exact bound constraint once").toHaveCount(1);
+      await onScreen(page, constraintRow);
     }
   }
 };
