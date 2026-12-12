@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -56,12 +57,13 @@ func testRuleProjectEndToEndAnswers(t *testing.T) {
 	t.Run("conditional_source_lifetime", testCopiedSourceLifetime)
 	t.Run("conditional_source_policy_controls", testCopiedSourceControls)
 	t.Run("conditional_source_empty_and_malformed", testCopiedSourceFallbacks)
-	base := readRuleProjectBaseline(t)
-	corpus := newRuleProjectCorpus(t)
+	baseline := sync.OnceValue(func() *ruleProjectBaseline { return readRuleProjectBaseline(t) })
+	routeCorpus := sync.OnceValue(func() *ruleProjectCorpus { return newRuleProjectCorpus(t) })
 	for _, visibility := range []string{"every_project_public", "one_project_private"} {
 		t.Run(visibility, func(t *testing.T) {
 			for _, name := range []string{"owner", "full_member_on_no_list", "limited_member_by_group", "limited_member_listed", "limited_member_unlisted", "personal_token", "shared_token_without_a_party", "broker_listing_private_project", "broker_listing_no_project"} {
 				t.Run(name, func(t *testing.T) {
+					base, corpus := baseline(), routeCorpus()
 					worlds := map[string]*driveWorld{}
 					readers := map[string]ruleProjectReader{}
 					for _, phase := range []string{"base", "half_filled", "filled", "reading_off"} {
@@ -135,6 +137,7 @@ func testRuleProjectEndToEndAnswers(t *testing.T) {
 		})
 	}
 	t.Run("no_answer_carries_a_copy", func(t *testing.T) {
+		base, corpus := baseline(), routeCorpus()
 		world := corpus.open(t)
 		copies := base.copies(t, world.raw)
 		for name, drive := range readRowDrives {
@@ -147,8 +150,10 @@ func testRuleProjectEndToEndAnswers(t *testing.T) {
 			t.Fatal("the response check accepted a nested copied column")
 		}
 	})
-	t.Run("each_write_answers_alike", func(t *testing.T) { ruleProjectCompareWrites(t, base) })
-	t.Run("controls_catch_broken_policy_resolver_and_queue_guards", func(t *testing.T) { ruleProjectEndToEndControls(t, base, corpus) })
+	t.Run("each_write_answers_alike", func(t *testing.T) { ruleProjectCompareWrites(t, baseline()) })
+	t.Run("controls_catch_broken_policy_resolver_and_queue_guards", func(t *testing.T) {
+		ruleProjectEndToEndControls(t, baseline(), routeCorpus())
+	})
 }
 
 func ruleProjectAnswerCopy(body []byte, copies map[string][]string) string {

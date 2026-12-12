@@ -66,8 +66,12 @@ func newRuleProjectWriteFixture(t *testing.T, private bool) *ruleProjectWriteFix
 		agentStream: stream, rewriteDefine: NewRewriteDefine(RewriteDefineConfig{Model: standInModel(stand.URL), Rules: reviewer.DefaultRules}),
 		dashboardAssets: holdingSourceMap(tourSourceMap)}
 	f.tour = routeTour{listener: listener, github: github, secrets: secrets, brokerTokens: broker, agentStream: stream, rewriteModel: stand, accessToken: issuer.mint(t, serviceTokenAudience)}
-	if !t.Run("seed_the_shared_write_world", func(seed *testing.T) {
-		tour := f.open(seed, f.database)
+	func(seed *testing.T) {
+		drain := testcleanup.Scope(seed)
+		defer drain()
+		lifetime, cancel := context.WithCancel(seed.Context())
+		defer cancel()
+		tour := f.open(seed, f.database, lifetime)
 		tour.personToken = personalTokenOwnedBy(seed, f.database, rlsOwner, model.ScopePerson)
 		tour.scopelessToken = personalTokenOwnedBy(seed, f.database, rlsOwner)
 		seedRLSPeople(seed, f.database)
@@ -93,7 +97,8 @@ func newRuleProjectWriteFixture(t *testing.T, private bool) *ruleProjectWriteFix
 		awaitQuietDatabase(seed, f.database, false)
 		f.tour.personToken, f.tour.scopelessToken = tour.personToken, tour.scopelessToken
 		ruleProjectComparisonExec(seed, f.database.Pool, `update agent_tokens set last_used_at=now()+interval '1 day' where owner=$1`, rlsOwner)
-	}) {
+	}(t)
+	if t.Failed() {
 		t.Fatal("the write's seeded state could not be made")
 	}
 	f.database.Pool.Close()
@@ -113,10 +118,10 @@ func newRuleProjectWriteFixture(t *testing.T, private bool) *ruleProjectWriteFix
 	return f
 }
 
-func (f *ruleProjectWriteFixture) open(t *testing.T, database *store.Store) *routeTour {
+func (f *ruleProjectWriteFixture) open(t *testing.T, database *store.Store, lifetime context.Context) *routeTour {
 	t.Helper()
 	options := f.options
-	options.store = database
+	options.store, options.lifetime = database, lifetime
 	handler, _, _, served := newRegisteredTestServer(t, options)
 	tour := f.tour
 	tour.handler, tour.database, tour.served = handler, database, served
@@ -135,7 +140,7 @@ func (f *ruleProjectWriteFixture) clone(t *testing.T, owner *testing.T) *routeTo
 		t.Fatal(err)
 	}
 	testcleanup.Add(t, database.Pool.Close)
-	return f.open(t, database)
+	return f.open(t, database, t.Context())
 }
 
 func ruleProjectAssertCopiedWrites(t *testing.T, database *store.Store, tables []string) {

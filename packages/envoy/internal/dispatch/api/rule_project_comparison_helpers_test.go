@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 type ruleProjectDefinition struct {
@@ -263,15 +264,19 @@ func newRuleProjectCorpus(t *testing.T) *ruleProjectCorpus {
 	c := &ruleProjectCorpus{}
 	c.filled = storetest.Filled{Key: ruleProjectCorpusKey, Fill: func(ctx context.Context, target *store.Store) error {
 		c.configure(t, nil)
-		source := storetest.Open(t)
 		directory, err := os.MkdirTemp("", "rule-project-snapshot-*")
 		if err != nil {
 			return err
 		}
 		defer os.RemoveAll(directory)
 		var snapshot *ruleProjectSnapshot
-		if !t.Run("seed_the_production_route_world", func(seed *testing.T) {
-			w := c.world(seed, source)
+		func(seed *testing.T) {
+			drain := testcleanup.Scope(seed)
+			defer drain()
+			lifetime, cancel := context.WithCancel(seed.Context())
+			defer cancel()
+			source := storetest.Open(seed)
+			w := c.world(seed, source, lifetime)
 			seedPeople(seed, source, drivePerson)
 			w.mintTokens(seed)
 			w.seed(seed)
@@ -300,10 +305,10 @@ func newRuleProjectCorpus(t *testing.T) *ruleProjectCorpus {
 			ruleProjectCorpusMetadata.Lock()
 			ruleProjectCorpusMetadata.seed = identities
 			ruleProjectCorpusMetadata.Unlock()
-		}) {
+		}(t)
+		if t.Failed() {
 			return errors.New("seeding the route corpus failed")
 		}
-		source.Pool.Close()
 		return snapshot.restore(ctx, target)
 	}}
 	c.first = storetest.OpenFilled(t, c.filled)
@@ -344,11 +349,11 @@ func (c *ruleProjectCorpus) configure(t *testing.T, seed *driveWorld) {
 	}
 }
 
-func (c *ruleProjectCorpus) world(t *testing.T, database *store.Store) *driveWorld {
+func (c *ruleProjectCorpus) world(t *testing.T, database *store.Store, lifetime context.Context) *driveWorld {
 	t.Helper()
 	options := c.options
 	tracer := &poolStatements{}
-	options.store, options.tracer = database, tracer
+	options.store, options.tracer, options.lifetime = database, tracer, lifetime
 	handler, traced, deps, served := newRegisteredTestServer(t, options)
 	served.readWorkers = &duty.Work{}
 	world := &driveWorld{raw: database, tracer: tracer, github: c.github, caller: c.caller, values: map[string]string{},
@@ -365,7 +370,7 @@ func (c *ruleProjectCorpus) world(t *testing.T, database *store.Store) *driveWor
 func (c *ruleProjectCorpus) open(t *testing.T) *driveWorld {
 	t.Helper()
 	c.configure(t, c.seed)
-	return c.world(t, c.database(t))
+	return c.world(t, c.database(t), t.Context())
 }
 
 func (c *ruleProjectCorpus) database(t *testing.T) *store.Store {

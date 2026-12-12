@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -424,7 +425,7 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Cleanup(func() { conn.Close(context.Background()) })
+			testcleanup.Add(t, func() { conn.Close(context.Background()) })
 			return conn
 		}
 		cases := []lateWriter{
@@ -433,7 +434,7 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { tx.Rollback(context.Background()) })
+				testcleanup.Add(t, func() { tx.Rollback(context.Background()) })
 				if err := insertChild(tx, "open@example.com"); err != nil {
 					t.Fatal(err)
 				}
@@ -444,7 +445,7 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { exporter.Rollback(context.Background()) })
+				testcleanup.Add(t, func() { exporter.Rollback(context.Background()) })
 				var snapshot string
 				if err := exporter.QueryRow(context.Background(), `select pg_export_snapshot()`).Scan(&snapshot); err != nil {
 					t.Fatal(err)
@@ -478,7 +479,7 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 				if _, err := writer.Exec(context.Background(), `insert into user_issue_state (login, issue_key) values ('prepared@example.com', 'PX-1')`); err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { w.database.Pool.Exec(context.Background(), `rollback prepared '`+gid+`'`) })
+				testcleanup.Add(t, func() { w.database.Pool.Exec(context.Background(), `rollback prepared '`+gid+`'`) })
 				return func() error {
 						_, err := writer.Exec(context.Background(), `prepare transaction '`+gid+`'`)
 						return err
@@ -512,7 +513,7 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { tx.Rollback(context.Background()) })
+				testcleanup.Add(t, func() { tx.Rollback(context.Background()) })
 				if _, err := tx.Exec(context.Background(), `select count(*) from issues`); err != nil {
 					t.Fatal(err)
 				}
@@ -523,7 +524,7 @@ func TestTheFillSetsEachOldRowAndKeepsEachAnswer(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				t.Cleanup(func() { tx.Rollback(context.Background()) })
+				testcleanup.Add(t, func() { tx.Rollback(context.Background()) })
 				if _, err := tx.Exec(context.Background(), `select count(*) from issues`); err != nil {
 					t.Fatal(err)
 				}

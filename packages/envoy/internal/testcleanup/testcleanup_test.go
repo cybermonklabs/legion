@@ -2,6 +2,7 @@ package testcleanup
 
 import (
 	"runtime"
+	"slices"
 	"testing"
 	"weak"
 )
@@ -41,4 +42,130 @@ func TestAFinishedTestKeepsNothingItsCleanupCaptured(t *testing.T) {
 			runtime.KeepAlive(held)
 		})
 	}
+}
+
+func TestAScopeDrainsOnceInReverseOrder(t *testing.T) {
+	t.Parallel()
+	var got []string
+	drain := Scope(t)
+	Add(t, func() { got = append(got, "first") })
+	Add(t, func() { got = append(got, "second") })
+	drain()
+	drain()
+	if want := []string{"second", "first"}; !slices.Equal(got, want) {
+		t.Fatalf("drained cleanups = %v, want %v", got, want)
+	}
+	Add(t, func() {
+		if want := []string{"second", "first"}; !slices.Equal(got, want) {
+			t.Errorf("cleanups ran again at test teardown: %v", got)
+		}
+	})
+}
+
+func TestNestedScopesKeepTheirParentsCleanupsPending(t *testing.T) {
+	t.Parallel()
+	var got []string
+	outer := Scope(t)
+	Add(t, func() { got = append(got, "outer first") })
+	inner := Scope(t)
+	Add(t, func() { got = append(got, "inner") })
+	inner()
+	inner()
+	if want := []string{"inner"}; !slices.Equal(got, want) {
+		t.Fatalf("inner scope drained %v, want %v", got, want)
+	}
+	Add(t, func() { got = append(got, "outer last") })
+	outer()
+	if want := []string{"inner", "outer last", "outer first"}; !slices.Equal(got, want) {
+		t.Fatalf("nested cleanups = %v, want %v", got, want)
+	}
+}
+
+func TestDrainingAParentScopeAlsoDrainsAnOpenChild(t *testing.T) {
+	t.Parallel()
+	var got []string
+	outer := Scope(t)
+	Add(t, func() { got = append(got, "outer") })
+	inner := Scope(t)
+	Add(t, func() { got = append(got, "inner") })
+	outer()
+	inner()
+	if want := []string{"inner", "outer"}; !slices.Equal(got, want) {
+		t.Fatalf("parent drain = %v, want %v", got, want)
+	}
+}
+
+func TestAParentDrainDuringAChildCleanupDoesNotReenterTheChild(t *testing.T) {
+	t.Parallel()
+	var got []string
+	outer := Scope(t)
+	Add(t, func() { got = append(got, "outer") })
+	inner := Scope(t)
+	Add(t, func() {
+		got = append(got, "inner starts")
+		outer()
+		got = append(got, "inner ends")
+	})
+	inner()
+	outer()
+	if want := []string{"inner starts", "inner ends", "outer"}; !slices.Equal(got, want) {
+		t.Fatalf("reentrant parent drain = %v, want %v", got, want)
+	}
+}
+
+func TestAScopeDrainsCleanupsRegisteredDuringItsDrain(t *testing.T) {
+	t.Parallel()
+	var got []string
+	drain := Scope(t)
+	Add(t, func() { got = append(got, "oldest") })
+	Add(t, func() {
+		got = append(got, "newest")
+		Add(t, func() { got = append(got, "added") })
+		Scope(t)
+		Add(t, func() { got = append(got, "nested added") })
+		drain()
+	})
+	drain()
+	if want := []string{"newest", "nested added", "added", "oldest"}; !slices.Equal(got, want) {
+		t.Fatalf("drain with new registrations = %v, want %v", got, want)
+	}
+}
+
+func TestAScopeDrainsBeforeItsSourceClosesAfterGoexit(t *testing.T) {
+	t.Parallel()
+	for _, exitInCleanup := range []bool{false, true} {
+		var got []string
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer func() { got = append(got, "source closed") }()
+			drain := Scope(t)
+			defer drain()
+			Add(t, func() { got = append(got, "service stopped") })
+			Add(t, func() {
+				got = append(got, "hold released")
+				Add(t, func() { got = append(got, "added") })
+				if exitInCleanup {
+					runtime.Goexit()
+				}
+			})
+			runtime.Goexit()
+		}()
+		<-done
+		if want := []string{"hold released", "added", "service stopped", "source closed"}; !slices.Equal(got, want) {
+			t.Fatalf("Goexit in cleanup=%t: teardown = %v, want %v", exitInCleanup, got, want)
+		}
+	}
+}
+
+func TestAnUndrainedScopeRunsAtTestTeardown(t *testing.T) {
+	t.Parallel()
+	var ran bool
+	Add(t, func() {
+		if !ran {
+			t.Error("test teardown left the scope's cleanup pending")
+		}
+	})
+	Scope(t)
+	Add(t, func() { ran = true })
 }
