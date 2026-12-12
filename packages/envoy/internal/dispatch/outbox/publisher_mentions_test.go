@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // mentionsOf is a payload's mentions as the scan decodes them from JSON, each resolved to its
@@ -470,7 +471,7 @@ func TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent(t *testing.T) {
 		{settled: "queued", want: []string{issueTopic}},
 	} {
 		t.Run(tc.settled, func(t *testing.T) {
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", nil)
@@ -549,7 +550,7 @@ func TestACreditedSessionsPendingMentionDefersTheEventOfAClaimedIssue(t *testing
 		issueTopic    = "notifications.dispatch.issue.T-1.comment.created"
 		claimantTopic = "notifications.agent.session-claimant"
 	)
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
@@ -608,7 +609,7 @@ func TestACreditedSessionWhoseMentionFailsAfterTheBatchReadsItTakesTheCopy(t *te
 		claimantTopic = "notifications.agent.session-claimant"
 		writerTopic   = "notifications.agent.session-writer"
 	)
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	broker := events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
@@ -698,7 +699,7 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			route := "role:reviewer"
@@ -773,7 +774,7 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			seedIssue(t, database, "T-1", nil)
@@ -861,7 +862,7 @@ func TestAnAbandonedMentionIsSettledByTheOutboxOrLeftToTheClaimThatTookItFirst(t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
 			seedIssue(t, database, "T-1", nil)
 			commentID := "00000000-0000-0000-0003-000000000001"
@@ -1024,7 +1025,7 @@ func TestAResumedMentionsHeldCopyFollowsItsResend(t *testing.T) {
 		{name: "the resend is sent", resend: "sent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
 			broker := events.NewBroker()
 			route := "session:s1"
@@ -1214,7 +1215,7 @@ func TestAFallbackCopyWhoseMentionIsStillBeingSentIsClaimedAgainOnlyOnceItsWaitH
 		issueTopic   = "notifications.dispatch.issue.T-1.comment.created"
 		sessionTopic = "notifications.agent.s1"
 	)
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
@@ -1301,7 +1302,7 @@ func TestAFallbackCopyNATSDeniesIsRetriedPastTheDeadLetterThresholdUntilItIsPubl
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	publisher := &failingPublisher{topic: sessionTopic, answer: bus.ErrPublishDenied}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
@@ -1404,7 +1405,7 @@ func TestAFallbackCopyOutlivesANATSOutageLongerThanTheDeadLetterThreshold(t *tes
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	publisher := &failingPublisher{topic: sessionTopic, answer: bus.ErrUnavailable}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
@@ -1496,7 +1497,7 @@ func TestAFallbackPassWritesNothingToARowClaimedSinceItsClaim(t *testing.T) {
 		{name: "NATS is unreachable", answer: fmt.Errorf("publish %s: %w", sessionTopic, bus.ErrUnavailable)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
 			publisher := &takeoverPublisher{topic: sessionTopic, answer: tc.answer}
 			deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
@@ -1535,7 +1536,7 @@ func TestAFallbackPassWritesNothingToARowClaimedSinceItsClaim(t *testing.T) {
 // fallbackClaim.
 func TestAFallbackPassThatIsStoppingClaimsNoRow(t *testing.T) {
 	const sessionTopic = "notifications.agent.s1"
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
@@ -1644,7 +1645,7 @@ func TestTheCopyOfAFailedMentionCarriesTheMentionsDedupeKey(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := store.WithTransactionTracking(context.Background())
+			ctx := poolguard.WithTransactionTracking(context.Background())
 			database := storetest.Open(t)
 			seedIssue(t, database, "T-1", nil)
 			tc.seed(t, database, tc.commentID)

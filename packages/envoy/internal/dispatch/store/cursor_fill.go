@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // CursorFill is one boot fill of a projection that its triggers keep from then on: a pass in
@@ -175,7 +176,7 @@ func (f *CursorFill) waitForMigrationXid(ctx context.Context, s *Store) (cursor 
 // finds no issue left runs the fill's last statement, where it has one, in the transaction that
 // records the fill done.
 func (f *CursorFill) batch(ctx context.Context, s *Store) (int64, bool, error) {
-	ctx = WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := s.Pool.Begin(ctx)
 	if err != nil {
 		return 0, false, fmt.Errorf("begin %s %s fill batch: %w", f.article, f.name, err)

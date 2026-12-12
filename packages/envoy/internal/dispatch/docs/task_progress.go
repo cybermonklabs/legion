@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // RecordTaskProgress stores on the issue owning artifactID, when that artifact is the issue's
@@ -148,7 +149,7 @@ var taskProgressPassBackoff = retry.Backoff{Base: taskProgressPassRetryFirst, Ca
 // after a backoff, up to taskProgressPassRetries times in the pass. It reports whether it gave up
 // with drift left; a pass ctx ended reports none.
 func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	counted, retries := 0, 0
 	for ctx.Err() == nil {
 		n, remaining, err := s.reconcileTaskProgressBatch(ctx)

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // A route answers as of a cut by running its present statements under a context that carries
@@ -80,7 +81,7 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 
 	t.Run("a transaction opened at the cut binds its statements and its savepoints'", func(t *testing.T) {
 		// The transaction keeps the cut it was opened with, whatever context a statement names.
-		tracked := store.WithTransactionTracking(atCut)
+		tracked := poolguard.WithTransactionTracking(atCut)
 		tx, err := database.Pool.BeginTx(tracked, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 		if err != nil {
 			t.Fatalf("begin at the cut: %v", err)
@@ -100,7 +101,7 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 		// The transaction still marks its caller as holding a connection, as one opened with
 		// no cut does.
 		var one int
-		if err := database.Pool.QueryRow(tracked, "select 1").Scan(&one); !errors.Is(err, store.ErrNestedAcquire) {
+		if err := database.Pool.QueryRow(tracked, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Errorf("a pool read inside the transaction: %v, want ErrNestedAcquire", err)
 		}
 		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"events"}, []string{"type"}, pgx.CopyFromRows(nil)); !refusedAtCut(err, "Tx.CopyFrom") {
@@ -121,13 +122,13 @@ func TestABoundStatementReadsTheEventsShadow(t *testing.T) {
 	// holding a connection while it is open, as a cursor with no cut does, and its close ends the
 	// transaction and gives the connection back.
 	t.Run("a cursor at the cut holds its connection until it closes", func(t *testing.T) {
-		tracked := store.WithTransactionTracking(atCut)
+		tracked := poolguard.WithTransactionTracking(atCut)
 		rows, err := database.Pool.Query(tracked, countEvents)
 		if err != nil {
 			t.Fatalf("open a cursor at the cut: %v", err)
 		}
 		var one int
-		if err := database.Pool.QueryRow(tracked, "select 1").Scan(&one); !errors.Is(err, store.ErrNestedAcquire) {
+		if err := database.Pool.QueryRow(tracked, "select 1").Scan(&one); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Errorf("a pool read while the cursor is open: %v, want ErrNestedAcquire", err)
 		}
 		rows.Close()

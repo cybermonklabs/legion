@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -669,8 +670,8 @@ func (h *harness) openTree(t *testing.T, project, tree string) {
 	if err != nil {
 		t.Fatalf("project token of %s: %v", project, err)
 	}
-	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := record.NewStore().OpenTreeLifecycle(context.Background(), tx, token, tree, treelifecycle.AuthorityWorkflow)
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.NewStore().OpenTreeLifecycle(ctx, tx, token, tree, treelifecycle.AuthorityWorkflow)
 		return err
 	}); err != nil {
 		t.Fatalf("open the tree lifecycle of %s: %v", tree, err)
@@ -696,7 +697,7 @@ func settleOwedPasses(t testing.TB, pool store.TxPool, handlers ...intake.Handle
 				t.Fatalf("owed passes did not settle: owed %d, paid %d", owed, paid)
 			}
 			id := fmt.Sprintf("owed-pass:test:%d", owedPassDelivery.Add(1))
-			if _, err := intake.ApplyFact(store.ForConcurrentWorker(t.Context()), pool, "owed-pass", id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
+			if _, err := intake.ApplyFact(pg.Worker(t.Context(), pg.ClassAPI), pool, "owed-pass", id, intake.OwedPass{Since: last.Began}, handlers...); err != nil {
 				t.Fatalf("apply %s: %v", id, err)
 			}
 		}

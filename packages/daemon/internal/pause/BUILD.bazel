@@ -8,6 +8,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -28,6 +29,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/supervise",

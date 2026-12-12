@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -51,7 +52,7 @@ func rankLineAtBoot(t *testing.T, log *slog.Logger) *workflowRuntime {
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: rankLineProject, Repositories: testRepositories}, log)
 	a := admit.New(records, engine, 1, rankLineProject, log)
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(t.Context(), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, root := range rankLine {
 			if err := records.PutIssue(ctx, tx, record.Issue{Key: root.key, Tree: root.key, Project: rankLineProject,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Title: root.key, Status: "todo",

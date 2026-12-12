@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -102,7 +103,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				}
 				// Admission's first-phase transition settles the plan and starts its first step.
 				// The canonical merge fixture then stands that task at its merge.
-				if err := store.Transact(engine.OpenFact(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := store.Transact(pg.InClass(engine.OpenFact(ctx), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 					if err := intake.SerializeFacts(ctx, tx); err != nil {
 						return err
 					}
@@ -167,7 +168,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			}
 			if tc.nextChange {
 				// The close judge's transition opens the next generation, not a seeded counter.
-				if err := store.Transact(engine.OpenFact(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := store.Transact(pg.InClass(engine.OpenFact(ctx), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 					if err := intake.SerializeFacts(ctx, tx); err != nil {
 						return err
 					}

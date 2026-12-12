@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // IssueAskRepairInterval is how often RunIssueAskRepair repairs the asks of closed and reopened
@@ -234,7 +235,7 @@ func (s *server) repairIssueAsks(ctx context.Context, markedSince *time.Time, re
 	if s.deps.Store == nil || s.deps.Store.Pool == nil {
 		return total, began, nil, errors.New("repair issue asks: database unavailable")
 	}
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	var issues []string
 	if err := s.deps.Store.Pool.QueryRow(ctx, issueAskRepairCandidates, markedSince, retry).Scan(&began, &issues); err != nil {
 		return total, time.Time{}, nil, fmt.Errorf("list the issues whose asks need repair: %w", err)

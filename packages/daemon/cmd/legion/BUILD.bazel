@@ -307,6 +307,7 @@ go_test(
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/pause",
         "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/platform/pg",
         "//packages/daemon/internal/pods",
         "//packages/daemon/internal/podsafety",
         "//packages/daemon/internal/procgroup",

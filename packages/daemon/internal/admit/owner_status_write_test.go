@@ -678,7 +678,7 @@ func (r *ownerRig) readPasses(key string, number int) {
 			r.t.Fatalf("seed the recorded production check of %s: %v", key, err)
 		}
 	})
-	if result, err := intake.ApplyFact(context.Background(), r.pool, "outbox", "read-"+key, intake.CloseChecksRead{Issue: key, Generation: recorded.Generation,
+	if result, err := intake.ApplyFact(context.Background(), countedFixturePool(r.pool), "outbox", "read-"+key, intake.CloseChecksRead{Issue: key, Generation: recorded.Generation,
 		ReadAt: fixedNow.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: key}}}, r.engine, r.admission); err != nil || result.Refusal != nil {
 		r.t.Fatalf("read the checks of %s: %+v, %v", key, result.Refusal, err)
 	}

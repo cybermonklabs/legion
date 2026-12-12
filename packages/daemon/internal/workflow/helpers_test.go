@@ -13,7 +13,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
+
+// countedFixturePool is pool through the daemon's counted hand-out (testpg.Counted), so a fact this
+// package's tests apply takes the fact lock on a connection counted in facts.
+func countedFixturePool(pool store.TxPool) store.TxPool {
+	return testpg.Counted(pool)
+}
 
 // refusalCode is the code of a fact's refusal, or "" when it was not refused.
 func refusalCode(result intake.Result) string {
@@ -128,7 +136,7 @@ func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string
 		t.Helper()
 		bootBefore(t, pool, engine)
 		fact = namedReport(t, pool, fact)
-		result, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, engine, admissionStub{})
+		result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), "api", id, fact, engine, admissionStub{})
 		if err != nil {
 			t.Fatalf("ApplyFact %s: %v", id, err)
 		}

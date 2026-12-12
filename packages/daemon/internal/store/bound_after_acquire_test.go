@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -46,7 +47,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 		t.Helper()
 		holding, ended := make(chan time.Time, 1), make(chan error, 1)
 		go func() {
-			ended <- Transact(ForConcurrentWorker(ctx), one.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			ended <- Transact(pg.ForConcurrentWorker(ctx), one.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				holding <- time.Now()
 				_, err := tx.Exec(ctx, "select pg_sleep($1)", held.Seconds())
 				return err
@@ -65,7 +66,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 
 	t.Run("the bound over the whole write cuts it in the queue", func(t *testing.T) {
 		ended, _ := holdTheConnection(t)
-		bounded, cancel := context.WithTimeout(ForConcurrentWorker(ctx), write)
+		bounded, cancel := context.WithTimeout(pg.ForConcurrentWorker(ctx), write)
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateQueued
@@ -83,7 +84,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 
 	t.Run("the bound after the connection lets it wait and land", func(t *testing.T) {
 		ended, heldAt := holdTheConnection(t)
-		bounded, cancel := BoundAfterAcquire(ForConcurrentWorker(ctx), 10*time.Second, write)
+		bounded, cancel := pg.BoundAfterAcquire(pg.ForConcurrentWorker(ctx), 10*time.Second, write)
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateQueued
@@ -102,7 +103,7 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	})
 
 	t.Run("the bound after the connection still cuts a slow write", func(t *testing.T) {
-		bounded, cancel := BoundAfterAcquire(ForConcurrentWorker(ctx), 10*time.Second, write)
+		bounded, cancel := pg.BoundAfterAcquire(pg.ForConcurrentWorker(ctx), 10*time.Second, write)
 		defer cancel()
 		started := time.Now()
 		err := Transact(bounded, one.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -122,12 +123,12 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 
 	t.Run("the acquire bound ends a wait nobody frees", func(t *testing.T) {
 		ended, _ := holdTheConnection(t)
-		bounded, cancel := BoundAfterAcquire(ForConcurrentWorker(ctx), 300*time.Millisecond, write)
+		bounded, cancel := pg.BoundAfterAcquire(pg.ForConcurrentWorker(ctx), 300*time.Millisecond, write)
 		defer cancel()
 		queued := c
 		queued.State = supervise.StateIdle
 		err := one.PutClaim(bounded, queued)
-		if !errors.Is(err, errAcquireBound) || !errors.Is(err, context.DeadlineExceeded) {
+		if !errors.Is(err, pg.ErrAcquireBound) || !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("a write that waited its whole 300ms for the pool's one connection = %v, want the acquire bound's error naming the deadline", err)
 		}
 		if began(err) {
@@ -139,9 +140,8 @@ func TestAClaimWriteQueuedForAConnectionIsBoundedByItsOwnTimeNotByTheQueue(t *te
 	})
 }
 
-// began reports whether err is a supervise.BegunWriteError that answers WriteBegun, the one
-// contract supervise's cutByBound reads.
+// began reports whether err carries the Postgres layer's begun-write mark.
 func began(err error) bool {
-	var begun supervise.BegunWriteError
+	var begun pg.BegunWriteError
 	return errors.As(err, &begun) && begun.WriteBegun()
 }

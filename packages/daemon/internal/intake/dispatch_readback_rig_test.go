@@ -265,6 +265,8 @@ type refusingClearTx struct {
 	pool *refusingClearPool
 }
 
+func (tx refusingClearTx) Unwrap() pgx.Tx { return tx.Tx }
+
 func (tx refusingClearTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
 	if strings.Contains(sql, "delete from intake_failures") && tx.pool.refuse.Load() {
 		tx.pool.refused.Add(1)
@@ -301,7 +303,7 @@ func newReadBackOn(t *testing.T, raw *pgxpool.Pool) *readBack {
 	if err != nil {
 		t.Fatalf("normalizedSpec: %v", err)
 	}
-	pool := &refusingClearPool{TxPool: raw}
+	pool := &refusingClearPool{TxPool: store.NewPool(raw)}
 	return &readBack{t: t, raw: raw, pool: pool, logs: logs, feed: feed, facts: &factsHandler{},
 		run: consumerRun{spec: spec, repositories: spec.Repositories, pool: pool, maxAge: notificationStreamMaxAge, names: &issueNames{},
 			remade: &remadeFailures{}, dropped: newDroppedSettlements()}}

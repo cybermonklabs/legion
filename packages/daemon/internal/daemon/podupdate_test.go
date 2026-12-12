@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -363,7 +364,7 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		PauseStopped:       opts.pauseStopped,
 		// A firing timer and a prompt's send take a hold mark of their own, as openSupervision
 		// sets for the daemon, so the guard sees the machines as it does in production.
-		Worker: store.ForConcurrentWorker,
+		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(ctx)
@@ -374,12 +375,12 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		t.Fatalf("restore the seeded claims: %v", err)
 	}
 	// The rig's own calls — its sweeps, ticks and reads — run on a hold mark of their own, as the
-	// orphan sweep's goroutine does in production (store.ForConcurrentWorker(s.supervisor.ctx)),
+	// orphan sweep's goroutine does in production (pg.Worker(s.supervisor.ctx, pg.ClassSupervise)),
 	// while the supervisor keeps the unmarked base context production gives it. On an unmarked
 	// context the pool refuses nothing, so a sweep that asked it for a second connection under a
 	// held one would pass every test of this rig (INFRA-3169). That mark is the rig's one
 	// sequential flow's: a goroutine a test starts beside it takes worker() instead.
-	rig := &podUpdateRig{t: t, ctx: store.ForConcurrentWorker(ctx), s: s, sup: sup, rt: rt, pool: pool, records: records, clock: clock, conns: conns,
+	rig := &podUpdateRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), s: s, sup: sup, rt: rt, pool: pool, records: records, clock: clock, conns: conns,
 		workers: map[claim.Role]*fake.Conn{}, tokens: tokens, st: st, logs: logs, log: log, engine: w.engine,
 		listener: &holderPublisher{}, asked: map[int64]askedRow{},
 		second: map[string]bool{}, wakePace: opts.wakePace, pod: opts.pod}
@@ -493,12 +494,12 @@ func recordedReasons(texts ...string) string {
 }
 
 // worker is the context of a goroutine a test starts beside the rig's own calls — a machine's
-// Handle, a lane's execute — with a hold mark of its own (store.ForConcurrentWorker), as each of
+// Handle, a lane's execute — with a hold mark of its own (pg.Worker), as each of
 // production's goroutines takes. On r.ctx the two would share one mark: the goroutine's
 // transaction would set it, and the pool would refuse the rig's next read a second connection it
-// does not hold (store.ErrNestedAcquire).
+// does not hold (poolguard.ErrNestedAcquire).
 func (r *podUpdateRig) worker() context.Context {
-	return store.ForConcurrentWorker(r.ctx)
+	return pg.Worker(r.ctx, pg.ClassSupervise)
 }
 
 // tick is one orphan sweep: the claims as the store holds them now, put to the sweep.
@@ -3072,9 +3073,9 @@ func holdMachineInDecision(t *testing.T, ctx context.Context, rt *fake.Runtime, 
 	})
 	t.Cleanup(release)
 	// The decision runs beside the test, so it takes a hold mark of its own
-	// (store.ForConcurrentWorker): the mark is one flag per context, and a connection the decision
+	// (pg.Worker): the mark is one flag per context, and a connection the decision
 	// held on ctx's mark would have the pool refuse the test's own read beside it.
-	go func() { decided <- m.Handle(store.ForConcurrentWorker(ctx), supervise.StreamClosed{Claim: token}) }()
+	go func() { decided <- m.Handle(pg.Worker(ctx, pg.ClassSupervise), supervise.StreamClosed{Claim: token}) }()
 	testwait.Receive(t, fmt.Sprintf("%s's probe to wait inside the runtime", who), inside)
 	if m.Deciding() == nil {
 		t.Fatalf("%s's machine is deciding nothing while its probe waits, want the closed connection's decision", who)

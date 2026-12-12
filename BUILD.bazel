@@ -766,6 +766,7 @@ filegroup(
         "//packages/daemon/internal/pause:all_files",
         "//packages/daemon/internal/phase:all_files",
         "//packages/daemon/internal/plan:all_files",
+        "//packages/daemon/internal/platform/pg:all_files",
         "//packages/daemon/internal/pods:all_files",
         "//packages/daemon/internal/podsafety:all_files",
         "//packages/daemon/internal/procgroup:all_files",
@@ -815,6 +816,7 @@ filegroup(
         "//packages/daemon/internal/testnats:all_files",
         "//packages/daemon/internal/testnkeys:all_files",
         "//packages/daemon/internal/testpg:all_files",
+        "//packages/daemon/internal/testpg/commitfixture:all_files",
         "//packages/daemon/internal/testpg/pgplan:all_files",
         "//packages/daemon/internal/testpg/testdb:all_files",
         "//packages/daemon/internal/testport:all_files",
@@ -1210,6 +1212,7 @@ filegroup(
         "//packages/envoy/natsversion/cmd/natsfloor:all_files",
         "//packages/envoy/oplimit:all_files",
         "//packages/envoy/pgdsn:all_files",
+        "//packages/envoy/poolguard:all_files",
         "//packages/envoy/programfile:all_files",
         "//packages/envoy/roleholder:all_files",
         "//packages/envoy/scripts:all_files",
@@ -1303,8 +1306,8 @@ filegroup(
 )
 
 # The workspace files go list reads, for the tests that run it (textcheck_go_list_test,
-# textcheck_claims_walk_test and claimwalk_go_list_test), and the worker image's build, which
-# copies them.
+# textcheck_claims_walk_test, claimwalk_go_list_test and pg_source_walk_test), and the worker
+# image's build, which copies them.
 # keep
 exports_files(
     [
@@ -1314,6 +1317,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//packages/daemon:__pkg__",
+        "//packages/daemon/internal/platform/pg:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
         "//packages/daemon/internal/textcheck/claimwalk:__pkg__",
     ],

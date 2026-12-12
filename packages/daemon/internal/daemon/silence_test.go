@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -717,7 +718,7 @@ func TestReconcileOrphansSweepsForSilentPhaseWorkers(t *testing.T) {
 	rig.s.plan.orphanSweep = 10 * time.Millisecond
 	ctx, cancel := context.WithCancel(rig.ctx)
 	defer cancel()
-	go rig.s.reconcileOrphans(store.ForConcurrentWorker(ctx))
+	go rig.s.reconcileOrphans(pg.Worker(ctx, pg.ClassSupervise))
 
 	testwait.Eventually(t, "the orphan sweep to tell the workflow of the silent phase worker", func() bool {
 		return len(rig.starts()) > 0

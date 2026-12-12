@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // laterEvent appends another human message on an issue routedEvent already seeded, so that an
@@ -328,13 +329,13 @@ func TestAnOwnerLeftForTheBatchsEndLogsItsFailureOnce(t *testing.T) {
 // beside it. mentionComment.settleAbandoned opens a transaction and takes that lock before any
 // attempt row, so it waits for as long as whoever holds the lock takes; the batches of one scan
 // share one context, and so one mark of the pool's one-connection-per-caller rule
-// (store.ErrNestedAcquire), so a second batch reading while that transaction is open would be
+// (poolguard.ErrNestedAcquire), so a second batch reading while that transaction is open would be
 // refused its connection - failing that batch, and with it the scan, which ends every batch still
 // running - unless both run inside the scan's statement gate (lanes.statement). The other owner's
 // event is published, and the settled mention's own event with it.
 func TestASettleWaitingOnTheOwnerLockDoesNotFailTheBatchBesideIt(t *testing.T) {
 	t.Parallel()
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	publisher := &recordingPublisher{}
 	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}

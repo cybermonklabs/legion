@@ -784,12 +784,12 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		if pair.now == everyClaimOfProject {
 			settings := map[string]string{"max_parallel_workers_per_gather": "0"}
 			for _, form := range []pgplan.Form{pgplan.Generic, pgplan.Custom} {
-				mainSerial, err := mainMeter.MeasureWith(ctx, mainStore.pool.pool, mainSent[0], form, settings)
+				mainSerial, err := measureWithStore(ctx, mainMeter, mainStore.pool, mainSent[0], form, settings)
 				if err != nil {
 					t.Errorf("main's %s, %s plan with no workers: %v", pair.main, form, err)
 					continue
 				}
-				nowSerial, err := nowMeter.MeasureWith(ctx, nowStore.pool.pool, sent[0], form, settings)
+				nowSerial, err := measureWithStore(ctx, nowMeter, nowStore.pool, sent[0], form, settings)
 				if err != nil {
 					t.Errorf("%s, %s plan with no workers: %v", pair.now, form, err)
 					continue
@@ -890,4 +890,13 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			read.Hit+read.Read, alone.Hit+alone.Read, row.read.RowsRead, row.alone.RowsRead,
 			row.read.Workers, row.alone.Workers, row.read.ExecutionTime, row.alone.ExecutionTime)
 	}
+}
+
+func measureWithStore(ctx context.Context, meter *pgplan.Meter, pool *Pool, statement *pgplan.Statement, form pgplan.Form, settings map[string]string) (pgplan.Measurement, error) {
+	conn, unmark, err := pool.acquire(ctx)
+	if err != nil {
+		return pgplan.Measurement{}, err
+	}
+	defer func() { conn.Release(); unmark() }()
+	return meter.MeasureWithConn(ctx, conn, statement, form, settings)
 }

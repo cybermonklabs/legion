@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -629,7 +629,7 @@ func TestTheOwedPassTimer(t *testing.T) {
 				// own late hook or the next owed pass's bound of its end reports it through Passed
 				// once it settles (admit's passed, bounded).
 				r.clock.Advance(3 * time.Second)
-				return intake.Result{}, fmt.Errorf("apply %d: %w", n, store.ErrCommitOutcomeUnknown)
+				return intake.Result{}, fmt.Errorf("apply %d: %w", n, pg.ErrCommitOutcomeUnknown)
 			}
 			return r.ran(apply)
 		})
@@ -697,7 +697,7 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	r.admission.UseOwedPassTimer(w.owedPasses)
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	go func() { w.wakeForOwedPasses(store.ForConcurrentWorker(running)); close(stopped) }()
+	go func() { w.wakeForOwedPasses(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
 	t.Cleanup(func() { stop(); <-stopped })
 	// Registered after the stop, so it runs before it.
 	t.Cleanup(func() {
@@ -813,7 +813,7 @@ func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	r.admission.UseOwedPassTimer(timer)
 	running, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
-	go func() { w.wakeForOwedPasses(store.ForConcurrentWorker(running)); close(stopped) }()
+	go func() { w.wakeForOwedPasses(pg.Worker(running, pg.ClassSupervise)); close(stopped) }()
 	t.Cleanup(func() { stop(); <-stopped })
 
 	r.running(t, root, "A")

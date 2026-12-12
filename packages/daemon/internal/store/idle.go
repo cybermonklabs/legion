@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store/noticelog"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -434,7 +435,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 	if project == "" || issue == "" {
 		return false, errors.New("an idle release needs its project and its issue")
 	}
-	if CommitScoped(ctx) {
+	if pg.CommitScoped(ctx) {
 		return false, fmt.Errorf("release the idle pod of %s: %w", issue, errReleaseInOpenTransaction)
 	}
 	records := s.idleRecordsOf()
@@ -458,7 +459,7 @@ func (s *Store) ReleaseIdleIssue(ctx context.Context, project, issue string, dec
 		return false, nil
 	}
 	var wrote bool
-	if err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if wrote, err = releaseIdleIssueTx(ctx, tx, project, issue, records, decide); err != nil || !wrote || marked == nil {
 			return err
@@ -744,7 +745,7 @@ func (s *Store) declinePodDelete(ctx context.Context, project, issue string, dec
 		return false, err
 	}
 	var told bool
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if err := treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}

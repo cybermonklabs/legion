@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // heldSearchEmbedder holds each query embedding until release is closed or receives a value,
@@ -569,15 +570,15 @@ func pickedRelatedTerms() *relatedPick {
 	return pick
 }
 
-// concurrentReads is two reads of ctx on connection marks of their own (store.ForConcurrentRead),
+// concurrentReads is two reads of ctx on connection marks of their own (poolguard.ForConcurrentRead),
 // as runRelatedCheck takes them for a question's meaning stage and its cross-project leg.
 func concurrentReads(t *testing.T, ctx context.Context) (stage, leg context.Context) {
 	t.Helper()
-	stage, err := store.ForConcurrentRead(ctx)
+	stage, err := poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		t.Fatalf("mark the stage's read: %v", err)
 	}
-	leg, err = store.ForConcurrentRead(ctx)
+	leg, err = poolguard.ForConcurrentRead(ctx)
 	if err != nil {
 		t.Fatalf("mark the leg's read: %v", err)
 	}

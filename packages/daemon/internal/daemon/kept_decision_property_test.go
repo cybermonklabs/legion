@@ -20,12 +20,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/poolguard"
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -729,8 +731,8 @@ type keptDeparture struct {
 type keptRun struct {
 	t *testing.T
 	// ctx is the run's own calls' context — its facts, reads, writes and row runs — with a hold
-	// mark of its own (store.ForConcurrentWorker), so the pool refuses one of them a second
-	// connection while another holds one (store.ErrNestedAcquire). It is the mark of one
+	// mark of its own (pg.Worker), so the pool refuses one of them a second
+	// connection while another holds one (poolguard.ErrNestedAcquire). It is the mark of one
 	// sequential flow: a goroutine the run starts beside it takes worker() instead. On an unmarked
 	// context the pool refuses nothing, and a run built on one passes whatever its calls do
 	// (TestTheKeptRunsGuardRefusesASecondConnectionOfItsOwnContext).
@@ -1050,7 +1052,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 		slog.New(slog.NewJSONHandler(closeLog, nil)))
 	trees := outboxTreeStore(t, pool, keptRoot)
 	run := &keptRun{
-		t: t, ctx: store.ForConcurrentWorker(ctx), seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), steps: steps,
+		t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), steps: steps,
 		pool: pool, records: records,
 		engine: engine,
 		// Admission runs over the project key the records carry, which is what its own reads of the
@@ -1195,7 +1197,7 @@ func (r *keptRun) restart() {
 		// a timer's firing, a prompt's send, whose outcome is a delivery write — takes a mark of its
 		// own, as the daemon gives it (daemon.go's supervise.Deps). Without it every such goroutine
 		// would share the run's mark (Machine.worker) and collide with the run's own reads.
-		Worker: store.ForConcurrentWorker,
+		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
 	r.t.Cleanup(sup.stop)
 	var unfinished []claim.Token
@@ -1704,7 +1706,7 @@ func (r *keptRun) readmitRoot() error {
 // (its nextSlotIndex): the slots a run holds are not a run of indexes from zero once a root in
 // the middle of them has given its own back, and the column is unique.
 func (r *keptRun) takeSlot(key string) error {
-	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	return store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		slots, err := r.records.Slots(r.ctx, tx)
 		if err != nil {
 			return err
@@ -1728,7 +1730,7 @@ func (r *keptRun) takeSlot(key string) error {
 // ended confirm it once every claim of the tree has retired (store.CleanupReservedTree). Those
 // rows are among the ones this run does not drive, so their one lasting mark is written here.
 func (r *keptRun) closeTreeLifecycle(key string) {
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(r.ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		lifecycle, err := treelifecycle.ReserveCleanup(r.ctx, tx, "legion", key, treelifecycle.AuthorityWorkflow)
 		if err != nil {
 			return err
@@ -4242,13 +4244,13 @@ func (r *keptRun) tracef(format string, args ...any) {
 
 // worker is the context of a goroutine the run starts beside its own calls — a row run of the
 // step that runs rows beside each other (runTogether) — with a hold mark of its own
-// (store.ForConcurrentWorker), as each lane of the outbox takes in production. On r.ctx those
+// (pg.Worker), as each lane of the outbox takes in production. On r.ctx those
 // goroutines would share one mark: one's transaction would set it, and the pool would refuse
-// another a connection it does not hold (store.ErrNestedAcquire). The operation a publish races
+// another a connection it does not hold (poolguard.ErrNestedAcquire). The operation a publish races
 // against (keptPublisher.publish) runs on r.ctx: the publishing flow waits for it outside every
 // transaction, so nothing else on the run's mark runs beside it.
 func (r *keptRun) worker() context.Context {
-	return store.ForConcurrentWorker(r.ctx)
+	return pg.Worker(r.ctx, pg.ClassSupervise)
 }
 
 // The kept-decision run's own context carries a hold mark, so the pool refuses a second
@@ -4278,9 +4280,9 @@ func TestTheKeptRunsGuardRefusesASecondConnectionOfItsOwnContext(t *testing.T) {
 		what string
 		ctx  context.Context
 	}{{"the run's own read", r.ctx}, {"a read on the supervisor's context, a machine goroutine's with no Deps.Worker", r.sup.ctx}} {
-		if _, err := r.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, store.ErrNestedAcquire) {
+		if _, err := r.pool.Exec(shared.ctx, "select 1"); !errors.Is(err, poolguard.ErrNestedAcquire) {
 			t.Fatalf("%s while the planted holder holds a connection = %v, want %v: that context carries no hold mark, so nothing of this property can catch a goroutine that shares it",
-				shared.what, err, store.ErrNestedAcquire)
+				shared.what, err, poolguard.ErrNestedAcquire)
 		}
 	}
 	if r.sup.deps.Worker == nil {

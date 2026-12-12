@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -25,7 +26,7 @@ import (
 // every state row carries as its issue, so a wake of that key and any state kind, the sweep and the
 // timer start and run it as they do an issue's: its rows run one message at a time (stateEvents),
 // strictly in sequence order (record's outboxInOrder). A lane is woken by the write that commits
-// one of its rows (projectRecords, through store.OnCommit), by the timer it arms for its next row
+// one of its rows (projectRecords, through pg.OnCommit), by the timer it arms for its next row
 // due later, and by the sweep, which every sweepInterval lists the lanes with a row still in the
 // outbox (record.Store.UnfinishedLanes) and wakes each: a row whose run ended without its finish or
 // retry recorded — a lost database connection, a daemon that died mid-row — keeps its lease until
@@ -189,11 +190,11 @@ func (r *outbox) wakeLane(key record.LaneKey) {
 func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 	defer r.wg.Done()
 	// Lanes run beside each other and beside the sweep, each opening transactions of its own, so
-	// every lane takes a hold mark of its own for the pool (store.ForConcurrentWorker): on the
+	// every lane takes a hold mark of its own for the pool (pg.Worker): on the
 	// registry's one context the first lane to open a transaction would have the pool refuse
 	// every other lane its first connection, while on a mark apiece a lane is refused only the
-	// second connection it asks for while holding one (store.ErrNestedAcquire).
-	ctx = store.ForConcurrentWorker(ctx)
+	// second connection it asks for while holding one (poolguard.ErrNestedAcquire).
+	ctx = pg.Worker(ctx, pg.ClassOutbox)
 	kinds := record.LaneKinds(lane.key.Lane)
 	if lane.key.Lane == record.LaneBoard && r.putProjectController == nil {
 		// A pending publication may survive a return to dispatch_token_file. Keep it queued
@@ -359,8 +360,8 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	}
 	// The renewal's ticks run on timer goroutines of their own (renewLease), beside the row's
 	// effect, so they are a second caller of the pool and take a hold mark of their own
-	// (store.ForConcurrentWorker). On the lane's mark a tick that came while the effect was inside
-	// a transaction would be refused its connection (store.ErrNestedAcquire), and three refusals in
+	// (pg.Worker). On the lane's mark a tick that came while the effect was inside
+	// a transaction would be refused its connection (poolguard.ErrNestedAcquire), and three refusals in
 	// a row would lapse the lease while the database answers: the row would then read as free to a
 	// claim and as not running to its issue's lifecycle lane while it still runs here, and only a
 	// catch-up naming kept decisions is kept from a drop of its issue's catch-ups while its claim
@@ -371,7 +372,7 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 	// shares none with the next row's ticks, and it is taken here, where the lane holds no
 	// connection: the claim's transaction has committed. A run that ends after the last lease its
 	// renewal committed is logged once at Warn before its settle.
-	renewal := r.renewLease(store.ForConcurrentWorker(ctx), row, now)
+	renewal := r.renewLease(pg.Worker(ctx, pg.ClassOutbox), row, now)
 	err := r.execute(ctx, row)
 	ended := r.now().UTC()
 	if leaseUntil := renewal.stop(); ended.After(leaseUntil) {

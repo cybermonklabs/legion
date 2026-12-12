@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -234,7 +234,7 @@ func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 	if err != nil {
 		return err
 	}
-	store.OnCommit(ctx, func() { hold(id, issue.Key) })
+	pg.OnCommit(ctx, func() { hold(id, issue.Key) })
 	return nil
 }
 

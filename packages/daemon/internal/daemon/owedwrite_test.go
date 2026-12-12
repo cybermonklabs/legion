@@ -16,7 +16,7 @@ package daemon
 //
 // That same copying is why Timeouts.ClaimWrite is one value for every machine of a supervision,
 // and why what a row names there bounds the faults alone. The machines take the daemon's own write
-// bound (Deps.BoundWrite, store.BoundAfterAcquire), so a fault on the store's own pool meets the
+// bound (Deps.BoundWrite, pg.BoundAfterAcquire), so a fault on the store's own pool meets the
 // bound production writes meet. The real store is handed out through detachedWrites, which takes
 // that deadline and that bound off every write that reaches the database, so a figure a row names
 // is measured against the store that withholds its answer and against nothing else: a healthy
@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -199,8 +200,8 @@ func (s detachedWrites) ReleaseHolds(ctx context.Context, c supervise.Claim, hol
 
 // withoutTheClaimWriteDeadline runs call on a context that keeps the values of ctx and drops
 // every deadline ctx carries, and the write bound the machine put on it as a value
-// (store.WithoutWriteBound): in these rows the deadline is the one Machine.write installs, through
-// Deps.BoundWrite (store.BoundAfterAcquire), as in production, and not Deps.Clock, which this file
+// (pg.WithoutWriteBound): in these rows the deadline is the one Machine.write installs, through
+// Deps.BoundWrite (pg.BoundAfterAcquire), as in production, and not Deps.Clock, which this file
 // also sets; a deadline of a parent would go with it, and the guard below would not cancel on that
 // one either. context.WithTimeout is no alternative, whatever value it were given: it takes the
 // earlier of parent and child, so nothing lengthens a deadline the machine has already installed.
@@ -218,7 +219,7 @@ func (s detachedWrites) ReleaseHolds(ctx context.Context, c supervise.Claim, hol
 // Its residue, for whoever does cancel: once a write has run past the claim-write deadline, a
 // cancellation of the parent no longer reaches it, because the AfterFunc has already run.
 func withoutTheClaimWriteDeadline(ctx context.Context, call func(context.Context) error) error {
-	writing, cancel := context.WithCancel(store.WithoutWriteBound(context.WithoutCancel(ctx)))
+	writing, cancel := context.WithCancel(pg.WithoutWriteBound(context.WithoutCancel(ctx)))
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() {
 		if ctx.Err() != context.DeadlineExceeded {
@@ -267,10 +268,10 @@ func refusing(behind supervise.Store, token claim.Token, err error) *claimWriteF
 
 // blocked is the fault of a database that has stopped answering: the write goes, through the
 // store's own transaction (store.Transact) on a pool built as the daemon builds its own
-// (store.PoolConfig), to a proxy silenced before the pool's first dial (testdb.Outage), which
+// (pg.PoolConfig), to a proxy silenced before the pool's first dial (testdb.Outage), which
 // holds the connection and never answers the startup message. The write returns only when
 // something ends its wait, which is the whole point — what ends it is Timeouts.ClaimWrite, through
-// the bound the machine derives for the write (Deps.BoundWrite, store.BoundAfterAcquire): the pool
+// the bound the machine derives for the write (Deps.BoundWrite, pg.BoundAfterAcquire): the pool
 // dials for the write under that bound, not under the wait in its queue.
 //
 // pgxpool dials nothing when it is built, so the pool is built at once and the write's
@@ -282,7 +283,7 @@ func blocked(t *testing.T, behind supervise.Store, token claim.Token) *claimWrit
 	t.Helper()
 	outage := testdb.Outage(t, "postgres://legion@127.0.0.1:1/legion?sslmode=disable")
 	outage.Silence()
-	config, err := store.PoolConfig(outage.DSN)
+	config, err := pg.PoolConfig(outage.DSN)
 	if err != nil {
 		t.Fatalf("configure a pool on the database that never answers: %v", err)
 	}
@@ -296,7 +297,7 @@ func blocked(t *testing.T, behind supervise.Store, token claim.Token) *claimWrit
 	pool := store.NewPool(raw)
 	t.Cleanup(pool.Close)
 	return &claimWriteFault{Store: behind, token: token, fault: func(ctx context.Context) error {
-		return store.Transact(store.ForConcurrentWorker(ctx), pool, func(ctx context.Context, tx pgx.Tx) error {
+		return store.Transact(pg.Worker(ctx, pg.ClassSupervise), pool, func(ctx context.Context, tx pgx.Tx) error {
 			_, err := tx.Exec(ctx, "select 1")
 			return err
 		})
@@ -447,7 +448,7 @@ func (r *owedWriteRig) boot() {
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond, ClaimWrite: r.write},
 		// The daemon's own write bound (daemon.go's Deps), so INFRA-1132's rows read the
 		// production path: the write bound counted from the connection, the queue's apart.
-		BoundWrite:     store.BoundAfterAcquire,
+		BoundWrite:     pg.BoundAfterAcquire,
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}

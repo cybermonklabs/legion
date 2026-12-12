@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -3658,19 +3659,19 @@ func LookIDLine(id string) string {
 // hold until a human noticed. Serial facts are a throughput cost; that is the trade being made.
 //
 // A fact takes its pool's turn (factTurns, store.Pool.FactTurn) before it asks the pool for a
-// connection, and hands it on at its COMMIT, as the first of its commit hooks (store.OnCommit), so
+// connection, and hands it on at its COMMIT, as the first of its commit hooks (pg.OnCommit), so
 // the turn is held exactly as long as the fact lock plus the wait for a connection, and no later
 // hook holds it; a fact that does not commit hands it on when store.Transact returns. The facts of
 // one process then wait for each other outside the pool rather than each on a connection of its
 // own, so a burst of facts leaves the rest of the pool to every other read. A fact whose ctx ends
 // while it waits for the turn leaves the line holding nothing. A fact applied inside a transaction
-// already open on ctx joins that transaction (store.TransactWith) and needs no connection, so it
+// already open on ctx joins that transaction (pg.TransactRaw) and needs no connection, so it
 // takes no turn: taking one there could wait on the very fact whose transaction it joins. The hooks
 // a handler asks to run before the next fact (OnCommitBeforeNextFact) run within that release,
 // before the turn is handed on. A fact whose commit's outcome the store cannot say hands the turn
 // on when store.Transact returns, without waiting for the store's answer, and its commit hooks,
 // that release's among them, wait for that answer; the hooks a handler registered for that outcome
-// (store.OnCommitOutcomeUnknown), which store.Transact runs before it returns, run while the fact
+// (pg.OnCommitOutcomeUnknown), which store.Transact runs before it returns, run while the fact
 // still holds the turn.
 //
 // Before anything else, source, eventID and every string fact carries are given through the
@@ -3690,7 +3691,7 @@ func LookIDLine(id string) string {
 // and the transaction. A fact that joins a transaction already open on ctx is read by none.
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
-	joins := store.CommitScoped(ctx)
+	joins := pg.CommitScoped(ctx)
 	if !joins {
 		ctx = readFact(ctx, pool, fact, handlers)
 	}
@@ -3704,12 +3705,12 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 	}
 	defer turn()
 	var result Result
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The turn's release is the fact's first commit hook, so the next fact's turn starts at
 		// this one's COMMIT, as its wait on the fact lock does, and no later hook holds it. The
 		// hooks that must run before the next fact (OnCommitBeforeNextFact) run first within it.
 		ctx, handOn := beforeNextFact(ctx, joins, turn)
-		store.OnCommit(ctx, handOn)
+		pg.OnCommit(ctx, handOn)
 		if err := SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
 		}
@@ -3784,7 +3785,7 @@ type nextFactHooks struct{ hooks []func() }
 // turn's release with those hooks run first. A fact that joins a transaction already open on ctx
 // hands on no turn of its own and keeps no hooks of its own: its ctx carries none, which also hides
 // the hooks of the fact whose transaction it joins, so its hooks are that transaction's commit
-// hooks (store.OnCommit), and a savepoint its join rolls back cuts them (store.TransactWith).
+// hooks (pg.OnCommit), and a savepoint its join rolls back cuts them (pg.TransactRaw).
 func beforeNextFact(ctx context.Context, joins bool, turn func()) (context.Context, func()) {
 	if joins {
 		return context.WithValue(ctx, beforeNextFactKey{}, (*nextFactHooks)(nil)), turn
@@ -3800,20 +3801,20 @@ func beforeNextFact(ctx context.Context, joins bool, turn func()) (context.Conte
 
 // OnCommitBeforeNextFact runs fn once ctx's fact has committed and before the next fact of the
 // process can take its turn: ApplyFact runs it within the release of the fact's turn, its first
-// commit hook, while every hook of store.OnCommit runs after that release, when the next fact may
+// commit hook, while every hook of pg.OnCommit runs after that release, when the next fact may
 // already hold the turn and the fact lock. So what fn records in memory is there for the next fact
 // to read under the lock. A fact that joins a transaction already open on ctx, and a transaction
-// no ApplyFact opened, run fn as a hook of store.OnCommit. A commit whose outcome was unknown runs
-// it late, with the rest of its hooks (store.OnCommit), after the next fact may have taken the turn,
+// no ApplyFact opened, run fn as a hook of pg.OnCommit. A commit whose outcome was unknown runs
+// it late, with the rest of its hooks (pg.OnCommit), after the next fact may have taken the turn,
 // so fn must be safe to run late as every commit hook must; what the next fact must read in that
-// case is registered with store.OnCommitOutcomeUnknown, which runs before ApplyFact hands the turn
+// case is registered with pg.OnCommitOutcomeUnknown, which runs before ApplyFact hands the turn
 // on. It holds the turn while it runs, so it does no I/O and waits on nothing.
 func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
 	if next, _ := ctx.Value(beforeNextFactKey{}).(*nextFactHooks); next != nil {
 		next.hooks = append(next.hooks, fn)
 		return
 	}
-	store.OnCommit(ctx, fn)
+	pg.OnCommit(ctx, fn)
 }
 
 // ApplyHandlers runs handlers on fact in order, inside the caller's transaction, and combines what
@@ -3932,8 +3933,8 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 		turn = release
 	}
 	defer turn()
-	err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		store.OnCommit(ctx, turn)
+	err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
+		pg.OnCommit(ctx, turn)
 		if err := SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize fact %s/%s: %w", source, eventID, err)
 		}
@@ -4022,6 +4023,5 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
 // transaction returned its connection and Postgres released this lock (internal/daemon's
 // hearRecorded).
 func SerializeFacts(ctx context.Context, tx pgx.Tx) error {
-	_, err := tx.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))")
-	return err
+	return pg.TakeLock(ctx, tx, pg.KeyApplyFact)
 }

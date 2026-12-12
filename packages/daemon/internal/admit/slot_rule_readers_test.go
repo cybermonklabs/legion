@@ -760,7 +760,7 @@ func ruledAdmission(t *testing.T, cap int, rule record.SlotRule, log *slog.Logge
 func applyThrough(t *testing.T, pool *pgxpool.Pool, admission *Admission, source, id string, fact intake.Fact) {
 	t.Helper()
 	seedFixtureRank(t, pool, admission)
-	result, err := intake.ApplyFact(context.Background(), pool, source, id, fact,
+	result, err := intake.ApplyFact(context.Background(), countedFixturePool(pool), source, id, fact,
 		Handlers(record.NewStore(), acmeProject, admission.engine, admission)...)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply %s = %+v, %v", id, result.Refusal, err)

@@ -23,6 +23,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -46,7 +47,7 @@ func second(n int) time.Time { return fixedNow.Add(time.Duration(n) * time.Secon
 // daemon's one pool wait for each other, and reaches the database past the proxy, so it commits
 // while the proxy refuses every connection and the first fact's hooks still wait for the store.
 type sharedTurn struct {
-	*pgxpool.Pool
+	*store.Pool
 	turns *store.Pool
 }
 
@@ -80,7 +81,7 @@ func newOutcomeRig(t *testing.T) *outcomeRig {
 	admission.now = clock.Now
 	logs := &testlog.Buffer{}
 	admission.log = slog.New(slog.NewJSONHandler(logs, nil))
-	r := &outcomeRig{direct: direct, faulted: faulted, shared: sharedTurn{Pool: direct, turns: faulted}, fault: fault,
+	r := &outcomeRig{direct: direct, faulted: faulted, shared: sharedTurn{Pool: store.NewPool(direct), turns: faulted}, fault: fault,
 		admission: admission, timer: timed(admission), clock: clock, logs: logs}
 	seedWaiting(t, direct, outcomeRoot, "A")
 	return r
@@ -88,7 +89,7 @@ func newOutcomeRig(t *testing.T) *outcomeRig {
 
 func openOutcomePool(t *testing.T, dsn string) *pgxpool.Pool {
 	t.Helper()
-	config, err := store.PoolConfig(dsn)
+	config, err := pg.PoolConfig(dsn)
 	if err != nil {
 		t.Fatalf("configure a pool: %v", err)
 	}
@@ -118,7 +119,7 @@ func (r *outcomeRig) tick(id string, handlers ...intake.Handler) <-chan error {
 func applying(pool store.TxPool, source, id string, fact intake.Fact, handlers ...intake.Handler) <-chan error {
 	done := make(chan error, 1)
 	go func() {
-		_, err := intake.ApplyFact(context.Background(), pool, source, id, fact, handlers...)
+		_, err := intake.ApplyFact(context.Background(), testpg.Counted(pool), source, id, fact, handlers...)
 		done <- err
 	}()
 	return done
@@ -197,7 +198,7 @@ func TestAnOwedPassAfterAListedPassWhoseOutcomeIsUnknownRunsNoPassInsideItsRest(
 	testdb.Met(t, fired)
 	r.clock.Set(second(2))
 	owed := applying(r.shared, "owed-pass", "owed-after-the-tick", intake.OwedPass{}, r.admission)
-	if err := testwait.Receive(t, "the tick to return", tick); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+	if err := testwait.Receive(t, "the tick to return", tick); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("the tick whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
 	}
 	if err := testwait.Receive(t, "the owed pass to return", owed); err != nil {
@@ -243,7 +244,7 @@ func TestAnOwedPassBoundsARecoveryWhoseCommitOutcomeIsUnknown(t *testing.T) {
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	recovery := make(chan error, 1)
 	go func() {
-		recovery <- store.Transact(context.Background(), r.faulted, func(ctx context.Context, tx pgx.Tx) error {
+		recovery <- store.Transact(pg.InClass(context.Background(), pg.ClassFacts), testpg.Counted(r.faulted), func(ctx context.Context, tx pgx.Tx) error {
 			if err := intake.SerializeFacts(ctx, tx); err != nil {
 				return err
 			}
@@ -253,7 +254,7 @@ func TestAnOwedPassBoundsARecoveryWhoseCommitOutcomeIsUnknown(t *testing.T) {
 	}()
 	testdb.Met(t, fired)
 	r.clock.Set(second(2))
-	if err := testwait.Receive(t, "recovery with unknown commit", recovery); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+	if err := testwait.Receive(t, "recovery with unknown commit", recovery); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("recovery returned %v, want unknown commit outcome", err)
 	}
 	applyOwedPass(t, r.shared, r.admission, time.Time{})
@@ -279,7 +280,7 @@ func TestAnOwedPassAfterAnOwedPassWhoseOutcomeIsUnknownRunsNoPassForANewerOwe(t 
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
 	first := applying(r.faulted, "owed-pass", "owed-outcome-unknown", intake.OwedPass{}, r.admission)
 	testdb.Met(t, fired)
-	if err := testwait.Receive(t, "the first owed pass to return", first); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+	if err := testwait.Receive(t, "the first owed pass to return", first); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("the owed pass whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
 	}
 	r.owe(t, r.direct, 3)
@@ -321,7 +322,7 @@ func TestAnOwedPassAfterAListedPassThatDidNotCommitRunsItsPass(t *testing.T) {
 	fired := r.fault.Cut(outcomeFactMatch, testdb.CutBeforeCommit)
 	tick := r.tick("tick-cut-before-commit")
 	testdb.Met(t, fired)
-	if err := testwait.Receive(t, "the tick to return", tick); err == nil || errors.Is(err, store.ErrCommitOutcomeUnknown) {
+	if err := testwait.Receive(t, "the tick to return", tick); err == nil || errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 		t.Fatalf("the tick whose commit never reached the server = %v, want the error of a transaction the store says did not commit", err)
 	}
 	r.wantPasses(t, "after the tick that did not commit")
@@ -479,7 +480,7 @@ func TestAnOwedPassBehindAPassStillCommittingTakesTheLockAsTheEndOfThatPass(t *t
 			tick := r.tick("tick-still-committing", gateWrite{pid: &pid})
 			gate.waitBlockedBy(t, "the tick's commit to wait at the commit gate", pid.Load, gate.pid)
 			r.fault.Refuse(true)
-			if err := testwait.Receive(t, "the tick to return", tick); !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+			if err := testwait.Receive(t, "the tick to return", tick); !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 				t.Fatalf("the tick whose commit was still in progress = %v, want store.ErrCommitOutcomeUnknown", err)
 			}
 			r.wantPasses(t, "when the tick returned")
@@ -551,7 +552,7 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 
 			r.clock.Set(second(1))
 			fired := r.fault.Cut(outcomeFactMatch, testdb.CutAfterCommitRefusing)
-			err := store.Transact(context.Background(), r.faulted, func(ctx context.Context, tx pgx.Tx) error {
+			err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), r.faulted, func(ctx context.Context, tx pgx.Tx) error {
 				if _, err := record.NewStore().MarkProcessed(ctx, tx, "test", "the-outer-transaction"); err != nil {
 					return err
 				}
@@ -569,7 +570,7 @@ func TestAJoinedPassIsRestedFromOnlyWhereItsSavepointKeptIt(t *testing.T) {
 				return err
 			})
 			testdb.Met(t, fired)
-			if !errors.Is(err, store.ErrCommitOutcomeUnknown) {
+			if !errors.Is(err, pg.ErrCommitOutcomeUnknown) {
 				t.Fatalf("the outer transaction whose commit landed while the store refused = %v, want store.ErrCommitOutcomeUnknown", err)
 			}
 

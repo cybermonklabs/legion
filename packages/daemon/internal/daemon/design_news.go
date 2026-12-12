@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -478,7 +479,7 @@ func (n newsRecorded) change(item record.NewsItem) (workflow.NewsChange, bool) {
 // holder is owed nothing (record.OwedNews), so nothing is queued for it. Each start reads again,
 // when it runs, what it carries and whether it may reach its claim (the start executor's
 // newsForStart and newsOnlyRefusal), since the record can move before then. The lines that say
-// what the settlement queued and raised are hooks of its commit (store.OnCommit), so a settlement
+// what the settlement queued and raised are hooks of its commit (pg.OnCommit), so a settlement
 // that rolls back says nothing, and one whose commit reply is lost says it once the store says it
 // committed.
 func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree string) error {
@@ -576,7 +577,7 @@ func (r *outbox) settleNews(ctx context.Context, row record.OutboxRow, tree stri
 			}
 			queued = append(queued, start)
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			for _, start := range queued {
 				r.log.Info("outbox design_changes queued a news-only start", "row", row.ID, "tree", tree, "issue", start.Issue.Key,
 					"role", start.Role)
@@ -814,7 +815,7 @@ func (w *workflowRuntime) queueOwedDesignNews(ctx context.Context) error {
 // takes so that none queues a second beside one still to run. The lanes are woken as it commits.
 func (w *workflowRuntime) queueDesignNews(ctx context.Context, trees []string) error {
 	now := time.Now().UTC()
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {
 			return fmt.Errorf("serialize the queue with every fact: %w", err)
 		}

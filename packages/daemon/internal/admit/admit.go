@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/experiment"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/signals"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -544,11 +545,11 @@ func (a *Admission) queueAdmissionBlock(ctx context.Context, tx pgx.Tx, final fu
 	return nil
 }
 
-// afterCommit runs fn once ctx's transaction commits (store.OnCommit), and at once for a pass
+// afterCommit runs fn once ctx's transaction commits (pg.OnCommit), and at once for a pass
 // outside a commit scope: a test's, which has no commit to wait for.
 func afterCommit(ctx context.Context, fn func()) {
-	if store.CommitScoped(ctx) {
-		store.OnCommit(ctx, fn)
+	if pg.CommitScoped(ctx) {
+		pg.OnCommit(ctx, fn)
 	} else {
 		fn()
 	}
@@ -573,10 +574,10 @@ func (a *Admission) tickWake(ctx context.Context, tx pgx.Tx, final func() (*pass
 	// one line that names the failure and gives its error.
 	if read.slots == nil {
 		unread := read.unread
-		store.OnCommit(ctx, func() { a.log.Warn("admission: slots reading failed", "error", unread) })
+		pg.OnCommit(ctx, func() { a.log.Warn("admission: slots reading failed", "error", unread) })
 	} else {
 		reading := *read.slots
-		store.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
+		pg.OnCommit(ctx, func() { a.log.Info("admission: slots reading", "slots", reading) })
 	}
 	_, err = a.wakeController(ctx, tx, record.ControllerNotice{Kind: record.TickNotice, Held: read.held,
 		Blocked: read.blocked, Silent: read.silent, Slots: read.slots}, a.project, a.now())
@@ -872,7 +873,7 @@ func (a *Admission) passCatchUpReleases(ctx context.Context) {
 	a.mu.Lock()
 	seen := a.catchUpReleases
 	a.mu.Unlock()
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		a.catchUpPassed = max(a.catchUpPassed, seen)
@@ -1080,7 +1081,7 @@ func (a *Admission) queuePersonHandover(ctx context.Context, tx pgx.Tx, key, obs
 	if err := a.enqueue(ctx, tx, key, record.PersonHandoverStatusWrite("todo", observedStatus), a.now()); err != nil {
 		return err
 	}
-	store.OnCommit(ctx, func() { a.log.Info("admission: queued a person's handover", "issue", key, "source", source) })
+	pg.OnCommit(ctx, func() { a.log.Info("admission: queued a person's handover", "issue", key, "source", source) })
 	return nil
 }
 
@@ -1677,7 +1678,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 			return fmt.Errorf("say why %s is not admitted: %w", observation.Key, err)
 		}
 		if noted {
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				a.log.Info("admission: not admitted; GitHub does not answer for its repository as one Legion's Apps reach", "issue", observation.Key,
 					"resolved", observation.ResolvedRepo, "reason", resolution.Refusal)
 			})
@@ -1715,7 +1716,7 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 	}
 	// An issue under a parent of another project is at the top of a tree of its own, and no orphan.
 	if logOrphan && observation.UnderParentOfItsProject() {
-		store.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", observation.Key, "parent", observation.Parent) })
+		pg.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", observation.Key, "parent", observation.Parent) })
 	}
 	return nil
 }
@@ -1987,7 +1988,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 			// already under way into a root of its own, and promotion admits such a candidate
 			// whatever its links say (blockers.WaitsOn).
 			if !handover.Cancelled && root != nil && root.LingersAt(handover.Generation) {
-				store.OnCommit(ctx, func() {
+				pg.OnCommit(ctx, func() {
 					a.log.Info("admission hand-over", "issue", stored.Key, "tree", handover.Tree, "linger", handover.Generation)
 				})
 				return a.readmit(ctx, tx, stored, o, stored.CarriesRun())
@@ -2005,7 +2006,7 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 		// An orphan that started a phase is the same work as a hand-over, whoever handed it to
 		// Legion: a child stranded by a root that closed before its hand-over existed carries its
 		// phase, gate and pull request too (record.Issue.CarriesRun).
-		store.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "parent", observation.Parent) })
+		pg.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "parent", observation.Parent) })
 		return a.readmit(ctx, tx, stored, o, stored.CarriesRun())
 	}
 	return a.recordObservation(ctx, tx, stored, o)
@@ -2071,7 +2072,7 @@ func (a *Admission) consumeHandover(ctx context.Context, tx pgx.Tx, fact intake.
 			return err
 		}
 	}
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		a.log.Info("admission hand-over", "issue", fact.Issue, "tree", fact.Tree, "linger", fact.Generation, "via", "outbox")
 	})
 	return a.readmit(ctx, tx, *stored, observed{
@@ -2940,12 +2941,12 @@ func (a *Admission) forgetRetroHeldReads(held map[string]record.RetroHolds) uint
 
 // rememberHeldRetro writes read, a read of key's release that left key held, as what the last read
 // of it found, once the pass commits: a pass rolled back told nothing, so its facts stay unread.
-// The write stands behind a fence a late run cannot cross (store.OnCommit): pass is the number of
+// The write stands behind a fence a late run cannot cross (pg.OnCommit): pass is the number of
 // the pass that read key (forgetRetroHeldReads), and the hook writes only while no later pass has
 // begun, so a hook the commit watcher runs after a later pass writes nothing over what that pass
 // read. What it leaves unwritten costs key one more read, which tells nothing twice.
 func (a *Admission) rememberHeldRetro(ctx context.Context, pass uint64, key string, read retroHeldRead) {
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.retroHeldPass == pass {
@@ -3017,7 +3018,7 @@ func (w *passWaits) stop(rest []record.LineEntry) {
 // runs late writes nothing, since the later pass's own hook judges its lines against the memory
 // this one left unwritten.
 func (a *Admission) logWaits(ctx context.Context, waits *passWaits) {
-	store.OnCommit(ctx, func() {
+	pg.OnCommit(ctx, func() {
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		if a.waitsPass != waits.pass {
@@ -3056,7 +3057,7 @@ func sameIssues(left, right []string) bool {
 // logSlot logs a slot released or taken once the fact commits: the issue, the slots the project
 // holds after the change, and the cap.
 func (a *Admission) logSlot(ctx context.Context, change, issue string, inUse int) {
-	store.OnCommit(ctx, func() { a.log.Info("admission: slot "+change, "issue", issue, "slots", inUse, "cap", a.cap) })
+	pg.OnCommit(ctx, func() { a.log.Info("admission: slot "+change, "issue", issue, "slots", inUse, "cap", a.cap) })
 }
 
 // grantSlot gives an issue a slot using the next index, and clears its place in the waiting
@@ -3125,11 +3126,11 @@ func (a *Admission) restoreOwedSlots(ctx context.Context, tx pgx.Tx, issues []re
 	return restored, nil
 }
 
-// logOnCommit writes one Info line once the transaction commits (store.OnCommit), for a line that
+// logOnCommit writes one Info line once the transaction commits (pg.OnCommit), for a line that
 // says what the transaction wrote: a pass rolled back writes none, and one retried after a failed
 // commit writes it once.
 func (a *Admission) logOnCommit(ctx context.Context, msg string, args ...any) {
-	store.OnCommit(ctx, func() { a.log.Info(msg, args...) })
+	pg.OnCommit(ctx, func() { a.log.Info(msg, args...) })
 }
 
 // promote gives each issue of the waiting line what its promotion needs — a slot, a tree opened,
@@ -4102,7 +4103,7 @@ func (a *Admission) releaseUnslotted(ctx context.Context, tx pgx.Tx, issues []re
 		if err := a.engine.LeaveUnslotted(ctx, tx, issue); err != nil {
 			return released, fmt.Errorf("release unslotted root %s: %w", issue.Key, err)
 		}
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			a.log.Warn("admission: released a root no tree of which runs and nothing would ever start", "issue", issue.Key, "status", issue.Status, "phase", issue.Phase, "generation", issue.Generation,
 				"reason", reason)
 		})
@@ -4204,7 +4205,7 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 // case the stream never delivers the event that would otherwise have caught it up — before
 // promote decides anything, so a held key is never admitted, or left admitted, on stale
 // information. The in-memory pending set only clears once this call's own transaction has
-// actually committed (store.OnCommit): clearing it any earlier would say a hold is
+// actually committed (pg.OnCommit): clearing it any earlier would say a hold is
 // resolved while a failed commit leaves nothing of this release durable, so the next
 // promote-triggering call would trust an unreleased hold's authority.
 func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.DispatchConsumerPosition) ([]string, error) {
@@ -4236,7 +4237,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 			}
 			if outcome == summaryStale {
 				key, listed := summary.Key, summary.Seq
-				store.OnCommit(ctx, func() {
+				pg.OnCommit(ctx, func() {
 					a.log.Info("admission: a held summary is older than an issue fact of the issue the daemon applied after it was held, so its release records nothing; that fact decided the issue",
 						"issue", key, "listed", listed)
 				})
@@ -4248,7 +4249,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 	// takes, and it names the count the pass admitted, which the hook reads once the pass is done.
 	var admitted int
 	if caughtUp {
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			a.log.Info("admission: the Dispatch consumer has caught up; releasing held roots",
 				"count", len(releasing), "ack_floor", position.AckFloorStream, "idle", position.Idle, "admitted", admitted)
 		})
@@ -4260,7 +4261,7 @@ func (a *operation) release(ctx context.Context, tx pgx.Tx, position intake.Disp
 	if !caughtUp {
 		return returned, nil
 	}
-	store.OnCommit(ctx, func() { a.clearReleased(releasing) })
+	pg.OnCommit(ctx, func() { a.clearReleased(releasing) })
 	return returned, nil
 }
 
@@ -4278,7 +4279,7 @@ func (a *Admission) releasable(position intake.DispatchConsumerPosition) map[str
 // clearReleased clears each key of releasing that pending still holds on the write the release
 // applied. A release's hook can run after a later refresh or a later hold of the same key, on the
 // commit watcher's goroutine when the store could say only later that the release committed
-// (store.OnCommit), and it must not clear what it did not apply: such a key stays held for a
+// (pg.OnCommit), and it must not clear what it did not apply: such a key stays held for a
 // release of its own.
 func (a *Admission) clearReleased(releasing map[string]heldSummary) {
 	a.mu.Lock()
@@ -5308,7 +5309,7 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 				return fmt.Errorf("raise the phase entry of the architect of slotted root %s: %w", role.Issue.Key, err)
 			}
 			startedArchitect(role.Issue.Key)
-			store.OnCommit(ctx, func() {
+			pg.OnCommit(ctx, func() {
 				a.log.Warn("admission: a root architect's phases row named no entry, so the pass raised one and sent its work",
 					"issue", role.Issue.Key, "role", role.Role, "phase", role.Issue.Phase, "given", role.Given)
 			})
@@ -5317,14 +5318,14 @@ func (a *Admission) resumeSlottedWorkers(ctx context.Context, tx pgx.Tx, issues 
 				return fmt.Errorf("start the architect of slotted root %s again: %w", role.Issue.Key, err)
 			}
 			startedArchitect(role.Issue.Key)
-			store.OnCommit(ctx, behind)
+			pg.OnCommit(ctx, behind)
 		case sendPhaseEntry:
 			// The worker is sent its step's row's work on the scope of its step's task, with the
 			// claim of that step (phaseWorkersOf, workflow.OpenStepWorkers).
 			if err := a.engine.SendOwedEntry(ctx, tx, role.Scope, role.Role, role.Row); err != nil {
 				return fmt.Errorf("start the worker of slotted issue %s again: %w", role.Issue.Key, err)
 			}
-			store.OnCommit(ctx, behind)
+			pg.OnCommit(ctx, behind)
 		}
 	}
 	stalls, err := a.architectStalls(ctx, tx, read, facts, floor, sent)
@@ -5425,7 +5426,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 			return finished, fmt.Errorf("finish the start %s owed a worker it can no longer reach: %w", owed.Issue, err)
 		}
 		finished = true
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			a.log.Info("admission: finished a held start whose issue has moved past it", "issue", owed.Issue, "row", owed.ID,
 				"role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
 		})
@@ -5474,7 +5475,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 			return finished, fmt.Errorf("finish the start %s owed a stopped worker: %w", owed.Issue, err)
 		}
 		finished = true
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			a.log.Info("admission: finished a held start owed a stopped worker", "issue", owed.Issue,
 				"row", owed.ID, "role", owed.Role, "phase", owed.Phase, "generation", owed.Generation)
 		})

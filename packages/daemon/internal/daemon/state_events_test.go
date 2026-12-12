@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -71,7 +72,7 @@ func newStateRig(t *testing.T) *stateRig {
 // is published is what the writes after it change.
 func (r *stateRig) seed(t *testing.T, write func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error) {
 	t.Helper()
-	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return write(ctx, tx, record.NewStore())
 	}); err != nil {
 		t.Fatalf("seed the records: %v", err)
@@ -167,7 +168,7 @@ func stateKindNames() []string {
 // each time it is woken (outbox.drain).
 func (r *stateRig) drain(t *testing.T) {
 	t.Helper()
-	if drained, _ := r.runner.drain(store.ForConcurrentWorker(context.Background()), "LEGION", stateKinds); !drained {
+	if drained, _ := r.runner.drain(pg.Worker(context.Background(), pg.ClassSupervise), "LEGION", stateKinds); !drained {
 		t.Fatalf("the state lane did not drain; log:\n%s", r.logged.String())
 	}
 }

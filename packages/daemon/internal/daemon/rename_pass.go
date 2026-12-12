@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -72,7 +73,7 @@ type renamePass struct {
 	// the case it is handed).
 	keep renameKeep
 	// written is the hook each write that wrote or deleted a row registers on its commit
-	// (store.OnCommit): the refresher's read of the live records (wakeLive), so the cache set and
+	// (pg.OnCommit): the refresher's read of the live records (wakeLive), so the cache set and
 	// the heard set name the new names. A write whose reply is lost and that the store says
 	// committed still wakes it, and its retry, which finds no row on the `from`, wakes nothing.
 	written func()
@@ -322,7 +323,7 @@ func (p renamePass) write(ctx context.Context, issue, from, to string) (record.R
 			return nil
 		}
 		deleted := written.Deleted
-		store.OnCommit(ctx, func() {
+		pg.OnCommit(ctx, func() {
 			for _, deleted := range deleted {
 				p.log.Warn(renameDeletedLine, "issue", deleted.Issue, "kept", deleted.Holder, "repo", deleted.Repo, "to", deleted.To,
 					"branch", deleted.Branch, "number", deleted.Number)

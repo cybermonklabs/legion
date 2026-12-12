@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // projectOwnerActor is who a project's event names as giving it to its new owner when an operator
@@ -52,7 +52,7 @@ func giveProject(ctx context.Context, args []string, databaseURL string, stdout,
 		return 1
 	}
 	defer database.Pool.Close()
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		fmt.Fprintf(stderr, "project-owner: begin: %v\n", err)
