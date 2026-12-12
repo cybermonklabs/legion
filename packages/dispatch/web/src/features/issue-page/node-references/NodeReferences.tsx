@@ -151,7 +151,8 @@ export function NodeReferences({
   // What the page's one batched read gave what its references point at, by which a reference in
   // a citing item's line is named as the outline's row names it, a post's author by the page's
   // rule for an author (`useIssueNames`): a context the page publishes, so no request, and one
-  // that stays the same object across a poll of the agent registry that names every author alike.
+  // that stays the same object across an answer of the registry's live views that names every
+  // author alike.
   const known = useIssueNames(issueKey);
   // An edge a newer build answers with, of a kind or to a node this page does not know, is left
   // out, as every list of a node's references leaves it (`drawsEdge`): its kind's word would be

@@ -108,8 +108,8 @@ interface PlacedSession {
 
 /**
  * Freshest first, ties broken on session id. Every choice this model makes between two reports
- * uses it, so each choice is total and the page does not change between two polls that carry the
- * same rows.
+ * uses it, so each choice is total and the page does not change between two answers that carry
+ * the same rows.
  */
 function freshestFirst(left: Agent, right: Agent): number {
   return right.last_seen - left.last_seen || left.session_id.localeCompare(right.session_id);

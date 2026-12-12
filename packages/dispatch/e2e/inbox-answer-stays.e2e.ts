@@ -22,6 +22,7 @@ import { setModelRules } from "./fake-model-helpers";
 import { frameAndTask } from "./focus";
 import { inboxPane, paneScroller } from "./inbox-pane";
 import { asSession } from "./inbox-threads";
+import { gateListFrames } from "./list-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { expect, test } from "./test";
 
@@ -305,6 +306,7 @@ test("a reply preserves Answer after the question-changed warning appears @firef
     asSession()
   );
   await createComment(issue.key, { ask_id: ask.id, body: "The mirror is ready." }, asSession());
+  const gate = await gateListFrames(page, "inbox");
   await page.goto(`/?item=${encodeURIComponent(ask.id)}&assignee=everyone`);
   const pane = inboxPane(page);
   const card = pane.locator(`[data-ask-card="${ask.id}"]`);
@@ -314,11 +316,7 @@ test("a reply preserves Answer after the question-changed warning appears @firef
   const held: (() => void)[] = [];
   await page.route("**/api/v1/**", async (route) => {
     const url = new URL(route.request().url());
-    if (
-      holding &&
-      route.request().method() === "GET" &&
-      (url.pathname.startsWith("/api/v1/inbox") || url.pathname.includes(ask.id))
-    ) {
+    if (holding && route.request().method() === "GET" && url.pathname.includes(ask.id)) {
       const release = Promise.withResolvers<void>();
       held.push(release.resolve);
       await release.promise;
@@ -326,6 +324,7 @@ test("a reply preserves Answer after the question-changed warning appears @firef
     await route.continue();
   });
   try {
+    gate.hold();
     await editAsk(ask.id, { question: "Ship the release tonight?" }, asSession());
     const refused = page.waitForResponse(
       (response) =>
@@ -337,6 +336,7 @@ test("a reply preserves Answer after the question-changed warning appears @firef
     expect((await refused).status()).toBe(409);
     holding = false;
     for (const release of held.splice(0)) release();
+    gate.release();
     await expect(
       card.getByText("This question changed while you were answering", { exact: false })
     ).toBeVisible();
@@ -358,6 +358,7 @@ test("a reply preserves Answer after the question-changed warning appears @firef
   } finally {
     holding = false;
     for (const release of held.splice(0)) release();
+    gate.release();
   }
 });
 

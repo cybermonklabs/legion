@@ -1872,6 +1872,7 @@ test("roster: heartbeat", async ({ browser }) => {
   try {
     for (const move of ["heartbeat", "tmux"] as const) {
       const before = readers.all.frames.of("agents").length;
+      const scopedBefore = readers.scoped.frames.of("agents").length;
       const from = Date.now();
       const seen = Date.now() + 1000;
       const place = {
@@ -1914,10 +1915,13 @@ test("roster: heartbeat", async ({ browser }) => {
         )
       ).toEqual([nth(sessions, 0).session_id]);
       await quietFor(
-        `${move} sends no ordinary roster frame`,
+        `${move} sends the scoped and all views no roster frame`,
         Math.max(0, 20_000 - (Date.now() - from)),
-        () => readers.all.frames.of("agents").length,
-        (count) => count === before
+        () => ({
+          all: readers.all.frames.of("agents").length,
+          scoped: readers.scoped.frames.of("agents").length,
+        }),
+        (count) => count.all === before && count.scoped === scopedBefore
       );
     }
   } finally {
@@ -2151,9 +2155,19 @@ test("roster: set change", async ({ browser }) => {
           .getAttribute("data-agent-state"),
       (state) => state === "running"
     );
-    expect(agentsBody(smaller.body).agents).toEqual(
-      await statesRoute(page, "query" in smaller.view ? smaller.view.query : "")
-    );
+    const fresh = await statesRoute(page, "query" in smaller.view ? smaller.view.query : "");
+    expect(agentsBody(smaller.body).agents).toEqual(fresh);
+    // A seq still the new sub's shows that the tab applied no frame of the replaced one.
+    expect(
+      (await reportedListViews(page))[listViewName(smaller.view)],
+      "the tab's report of the new sub's view"
+    ).toEqual({ seq: Number(smaller.frame.seq), rows: fresh.length, projected: fresh.length });
+    for (const row of fresh) {
+      await expect(page.locator(`[data-agent-name="${row.session_id}"]`).first()).toHaveAttribute(
+        "data-agent-state",
+        row.state === "unresponsive" ? "unresponsive" : "running"
+      );
+    }
     expect(requests).toEqual([]);
     expect(reader.errors).toEqual([]);
   } finally {

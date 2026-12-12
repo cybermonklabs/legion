@@ -73,9 +73,10 @@ export function ReplyQuote({
   to,
 }: {
   /** How the author is named: `live`, as everywhere, draws `AgentName`, whose session form reads
-   *  the live agent registry and starts the agents poll; `cache` names the author from the
-   *  registry the cache already holds (`useAgentText`) and starts no read, for a caller that
-   *  sends no agents read when it draws (dispatch://INFRA-5702/spec#b-r-reads). */
+   *  the live agent registry and starts the registry's live views, which the server's roster
+   *  refresher keeps current; `cache` names the author from the registry the cache already holds
+   *  (`useAgentText`) and starts no read, for a caller that sends no agents read when it draws
+   *  (dispatch://INFRA-5702/spec#b-r-reads). */
   agentNames?: AgentNames;
   author: Actor | undefined;
   /** The block of the parent the reply answers; null or absent when it answers the whole. */

@@ -52,7 +52,7 @@ const helper: Agent = {
 
 function renderDrillDown(sessions: readonly string[], row = pr) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  // The page's states read of the sessions it draws, as the shell's poller last read it: only the
+  // The page's states read of the sessions it draws, as its live view last answered it: only the
   // helper is running.
   if (sessions.length > 0) seedChunk(queryClient, namesValues({ sessions }), [helper]);
   render(

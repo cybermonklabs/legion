@@ -505,7 +505,8 @@
 // (person:<login>, <kind>:<id>, service:<subject>, owner:<login> or shared), since its series
 // grow with the readers a process serves, and envoy_dispatch_list_roster_reads_total{age},
 // each roster refresher read by the age of the stored listener answer it found: fresh (under
-// 1 s), due (at least 4.5 s), between, or snapshot for a read a view's start made.
+// 1 s), due (at least 4.5 s), between, none for a read that found no stored answer, or snapshot
+// for a read a view's start made.
 //
 // Four test hooks serve the list views' checks, each mounted only under DISPATCH_TEST_HOOKS=1:
 //

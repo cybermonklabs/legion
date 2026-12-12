@@ -94,8 +94,8 @@ export function useSendToAgentOffer({
   const [here, setState] = useWordsState<OfferState>(words);
   const holder = liveHolderOf(detail.data, registry);
   // Nothing to offer and nothing to say: no words, or no live agent on the issue. Once a press
-  // has been made the offer stays, so a poll that finds the agent gone does not take back the
-  // line saying what was already sent.
+  // has been made the offer stays, so a later answer of the registry that finds the agent gone
+  // does not take back the line saying what was already sent.
   if (issue === undefined || words === "" || (holder === undefined && here === undefined)) {
     return undefined;
   }

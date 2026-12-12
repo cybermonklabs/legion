@@ -4378,9 +4378,10 @@ test("a session answering the live view shows no not-answering line and reads li
 });
 
 // R2. A session can stop answering its heartbeats before the relay says it is silent, so the
-// registry's poll tells the open view too: a session it next lists as unresponsive is named so in
-// the header, with when it was last seen, in place of Live, and the line above the turns it
-// streamed says what the list says, until a read lists it live again.
+// registry's live views, which the server's roster refresher keeps current, tell the open view
+// too: a session they next list as unresponsive is named so in the header, with when it was last
+// seen, in place of Live, and the line above the turns it streamed says what the list says, until
+// a read lists it live again.
 test("a listed session the registry next holds as unresponsive is named so in the header until it is live again", async () => {
   const at = Date.parse("2026-09-27T21:16:16Z");
   renderLiveView({

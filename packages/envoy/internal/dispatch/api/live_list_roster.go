@@ -35,7 +35,7 @@ import (
 // fetched; due, at least nine tenths of it, the read the refresher was timed for; between, any
 // other age, which only a refresher timed by something other than the answer's own sent_at would
 // find; and snapshot, the read the refresher makes as a view starts it, which that view times. A
-// read that found no stored answer to age counts as due. A check reads the counter; a deployment
+// read that found no stored answer to age counts as none. A check reads the counter; a deployment
 // counts nothing of it.
 
 // The ages envoy_dispatch_list_roster_reads_total counts a refresher's read by.
@@ -44,6 +44,7 @@ const (
 	listRosterDue      = "due"
 	listRosterBetween  = "between"
 	listRosterSnapshot = "snapshot"
+	listRosterNone     = "none"
 )
 
 // listRosterReadsMetric counts the roster refresher's reads, by the age of the answer each found;
@@ -95,7 +96,7 @@ func newRosterRefresher(s *server) *rosterRefresher {
 	refresher := &rosterRefresher{server: s, turned: make(chan struct{}), agents: agentsViews{states: map[*listView]*agentsViewState{}}}
 	if s.deps.Metrics != nil && s.deps.TestHooksEnabled {
 		refresher.reads = s.deps.Metrics.NewCounter(listRosterReadsMetric,
-			"Reads of the stored listener answer by the list views' roster refresher, by the age of the answer each found: fresh (under 1 s), due (at least 4.5 s), between, or snapshot for the read a view's start made; only a process with the test hooks counts it.")
+			"Reads of the stored listener answer by the list views' roster refresher, by the age of the answer each found: fresh (under 1 s), due (at least 4.5 s), between, none for a read that found no stored answer, or snapshot for the read a view's start made; only a process with the test hooks counts it.")
 	}
 	return refresher
 }
@@ -264,11 +265,11 @@ func (r *rosterRefresher) period() time.Duration {
 }
 
 // age is the age a refresher's read counts the answer seen by, for answers that serve reads for
-// period: fresh under a fifth of it, due at least nine tenths, between otherwise, and due for a
+// period: fresh under a fifth of it, due at least nine tenths, between otherwise, and none for a
 // read that found no stored answer.
 func (seen rosterSeen) age(period time.Duration) string {
 	if seen.sent.IsZero() {
-		return listRosterDue
+		return listRosterNone
 	}
 	switch age := seen.now.Sub(seen.sent); {
 	case age < period/5:

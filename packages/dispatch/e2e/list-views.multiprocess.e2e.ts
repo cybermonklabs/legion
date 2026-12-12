@@ -217,11 +217,13 @@ test("cursor: resume on the other process", async ({ browser }) => {
     const agents = agentsBody(tab.frames.body("agents"));
     const query = new URLSearchParams([["id", "list-gap-sender"]]).toString();
     expect(agents.agents).toEqual(await statesRoute(page, query));
-    expect(tab.frames.body("inbox")).toMatchObject({
-      asks: await getInbox({ headers: { "Dispatch-Trees": "1" } }),
-    });
-    const pending = await getCredentialPending();
-    expect(tab.frames.body("credential_requests")).toMatchObject({ pending: pending?.pending });
+    const inbox = tab.frames.body("inbox");
+    if (inbox === undefined) throw new Error("UNKNOWN: the tab holds no inbox body");
+    expect(inboxBody(inbox).asks).toEqual(await getInbox({ headers: { "Dispatch-Trees": "1" } }));
+    const credentials = tab.frames.body("credential_requests");
+    if (credentials === undefined || !("pending" in credentials))
+      throw new Error("UNKNOWN: the tab holds no credential_requests body");
+    expect(credentials.pending).toEqual((await getCredentialPending())?.pending);
     expect(requests).toEqual([]);
     expect(tab.frames.faults).toEqual([]);
     expect(tab.errors).toEqual([]);
@@ -401,6 +403,11 @@ test("roster: two processes", async ({ browser }) => {
         after.count(LIST_COUNTERS.rosterReads, { age: "between" }) -
           before[process].count(LIST_COUNTERS.rosterReads, { age: "between" })
       ).toBe(0);
+      expect(
+        after.count(LIST_COUNTERS.rosterReads, { age: "none" }) -
+          before[process].count(LIST_COUNTERS.rosterReads, { age: "none" }),
+        `no refresher read on ${process} finds no stored answer`
+      ).toBe(0);
       atLeastOne(
         after.count(LIST_COUNTERS.rosterReads, { age: "due" }) +
           after.count(LIST_COUNTERS.rosterReads, { age: "fresh" }) -
@@ -417,9 +424,9 @@ test("roster: two processes", async ({ browser }) => {
   }
 });
 
-// A's decision must notify the broker view held on B.
+// A's dismissal through Dispatch must notify the broker view held on B.
 // SLOW(>=2s): waits for B's periodic broker read before dismissing on A, so a timer cannot pass it.
-test("credentials: decision on the other process", async ({ browser }) => {
+test("credentials: dismissal on the other process", async ({ browser }) => {
   test.setTimeout(65_000);
   const sources = await seedListGapSources();
   const tab = await openTab(browser, "/", "b");

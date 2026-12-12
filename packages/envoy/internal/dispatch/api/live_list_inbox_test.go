@@ -1219,11 +1219,14 @@ func TestTheRosterRefresherReadsWhenTheStoredAnswerIsFiveSecondsOld(t *testing.T
 	}
 	for name, registry := range map[string]*metrics.Registry{"the first process": rig.registry, "the second process": secondRegistry} {
 		counts := map[string]int64{}
-		for _, age := range []string{listRosterFresh, listRosterDue, listRosterBetween, listRosterSnapshot} {
+		for _, age := range []string{listRosterFresh, listRosterDue, listRosterBetween, listRosterSnapshot, listRosterNone} {
 			counts[age] = counterWith(t, registry, listRosterReadsMetric, `age="`+age+`"`)
 		}
 		if counts[listRosterBetween] != 0 || counts[listRosterSnapshot] != 1 || counts[listRosterFresh]+counts[listRosterDue] != 2 {
 			t.Errorf("%s counted its refresher's reads %v, want one snapshot, two due or fresh, and none between", name, counts)
+		}
+		if counts[listRosterNone] != 0 {
+			t.Errorf("%s counted %d refresher reads that found no stored answer, want none", name, counts[listRosterNone])
 		}
 	}
 }

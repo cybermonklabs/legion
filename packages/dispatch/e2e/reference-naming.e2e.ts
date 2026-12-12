@@ -369,8 +369,8 @@ test("a session Dispatch holds a record of links though it has ended, a listed o
 // the name it has now wherever it is shown: in the composer's pill before the send, and in the
 // record the send stores. A link to the same party whose words its author wrote another way keeps
 // those words through the rename (R8).
-// SLOW(>=2s): a pick, a rename that reaches the open page on the shell's 15 s registry poll, and
-// a send.
+// SLOW(>=2s): a pick, a rename that reaches the open page through the registry's live views,
+// which the server's roster refresher keeps current every five seconds, and a send.
 test("a session renamed after it was picked reads as its new name in the pill and the stored record, and a link in other words keeps them", async ({
   browser,
 }) => {

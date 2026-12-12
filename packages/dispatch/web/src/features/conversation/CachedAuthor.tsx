@@ -4,7 +4,8 @@ import { useAgentText } from "../refs/AgentName";
 
 /**
  * How a part names an agent. `live`, on today's surfaces and in the Inbox, draws `AgentName`, as
- * `main` does: its session form reads the live agent registry, which starts the agents poll.
+ * `main` does: its session form reads the live agent registry, which starts the registry's live
+ * views that the server's roster refresher keeps current.
  * `cache` names the agent from the registry the cache already holds (`useAgentText`), and starts
  * no read, for a caller that sends no agents read when it draws
  * (dispatch://INFRA-5702/spec#b-r-reads).

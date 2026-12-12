@@ -952,7 +952,7 @@ test("artifactAtAddress finds an artifact by slug first, then a document by its 
   expect(artifactAtAddress(null, "notes-md")).toBeUndefined();
 });
 
-// The registry is the shell's poller's to refresh: a session reference reads the answer the page
+// The registry is its live views' to refresh: a session reference reads the answer the page
 // holds for the page's states read that names it, older than the read's `staleTime` here, and
 // asks for it on no mount of its own.
 test("a session the registry lists reads as its title trimmed, one it lists untitled links in its words, and neither reads the registry", () => {

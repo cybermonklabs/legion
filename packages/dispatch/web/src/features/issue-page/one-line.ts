@@ -391,9 +391,9 @@ export function referenceStandIns({
  * The page's rule for an author (`AgentText.author`) as a plain line reads it, which is only
  * through the citation of a post in `cited`, which names its author, and the deleted line of a
  * post in `deleted`, which names its actor (`rowReferenceNames`). The rule is made anew at every
- * poll of the agent registry, though it names those actors alike almost every time, so the rule
- * read before is kept while `cited` and `deleted` stand and the new rule names every actor in
- * them as the kept one does.
+ * answer of the registry's live views, though it names those actors alike almost every time, so
+ * the rule read before is kept while `cited` and `deleted` stand and the new rule names every
+ * actor in them as the kept one does.
  */
 function useNamedActorsAuthor(
   cited: LineNames["cited"],
@@ -420,8 +420,8 @@ function useNamedActorsAuthor(
 /**
  * What a plain line of the issue `issueKey`'s page names the references it cites by
  * (`LineNames`), read from what the page published; `issueKey` is undefined for a line of no
- * issue's. It is the same object while nothing a line names a reference by changes, a poll of
- * the agent registry that names every post's author and every deleted post's actor alike
+ * issue's. It is the same object while nothing a line names a reference by changes, an answer of
+ * the registry's live views that names every post's author and every deleted post's actor alike
  * included (`useNamedActorsAuthor`).
  */
 export function useIssueNames(issueKey: string | undefined): LineNames {

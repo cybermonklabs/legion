@@ -946,7 +946,7 @@ test("filterOptions offers what the live sessions occupy, and what the filters n
   expect(filterOptions(live, [], ["planner"]).roles).toEqual(["planner"]);
 });
 
-test("Agents lists each session in its group, orders the rows inside one, and keeps a re-poll stable", async () => {
+test("Agents lists each session in its group, orders the rows inside one, and keeps the order through a repeated agents frame", async () => {
   const user = userEvent.setup();
   const olderActivityButNewerHeartbeat: Agent = {
     ...agents[1],
