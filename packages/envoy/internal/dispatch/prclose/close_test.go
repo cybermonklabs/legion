@@ -1116,6 +1116,27 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 	})
 }
 
+// A new entry whose commit list GitHub fails to answer now (an outage status) waits as a new entry:
+// the pass records no attempt for it, refused or dropped, so the next pass reads it again with the
+// new work rather than behind the deferred refusals, and closes it once GitHub answers.
+func TestANewEntryWhoseCommitReadGitHubFailsToAnswerWaitsWithNoAttempt(t *testing.T) {
+	t.Parallel()
+	r := newRulesRig(t)
+	key := r.seedClose(1, "done", r.now)
+	// The title alone credits the pull request to key, so its attribution reads the commits, and a
+	// 503 there is GitHub failing to answer now.
+	r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = http.StatusServiceUnavailable })
+	r.pass()
+	r.assertGitHubState(1, "open")
+	r.assertPullMethods(1, http.MethodGet)
+	r.assertCloseCounts(1, key, 0, 0, 0)
+
+	r.github.amendPull(1, func(p *rulesPull) { p.commitStatus = 0 })
+	r.pass()
+	r.assertGitHubState(1, "closed")
+	r.assertCloseCounts(1, key, 1, 1, 1)
+}
+
 func (r *rulesRig) seedClose(number int, status string, at time.Time) string {
 	r.t.Helper()
 	key := r.issue("ACME", number, nil, nil)

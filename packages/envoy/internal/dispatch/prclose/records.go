@@ -47,6 +47,7 @@ New             | Closed by a person | GitHub reads it closed: nothing is writte
 New             | Merged             | GitHub reads it merged: nothing is written
 New             | Locked or archived | a pull request of an archived repository waits
 New             | Grant missing      | grant without pull_requests write: no mint, no write, the pass does not fail
+New             | Commits unanswered | TestANewEntryWhoseCommitReadGitHubFailsToAnswerWaitsWithNoAttempt
 New             | Commits refused    | more pull requests whose commit list GitHub refuses than the read bound do not stop an older close
 Comment unknown | 200                | another author's comment with the marker is not taken as Dispatch's own
 Comment unknown | 4xx                | TestCloseAttemptAnswers: comment unknown / 4xx
