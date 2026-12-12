@@ -18,6 +18,7 @@ import (
 )
 
 func TestAJSONSerializedProofKeyIsRefused(t *testing.T) {
+	t.Parallel()
 	key, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)

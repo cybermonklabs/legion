@@ -157,6 +157,7 @@ func (f *fixture) endRefreshTokens(t *testing.T) {
 // without the fence each stale entry stores a credential under the replaced key. The store's own
 // writers are inventoried by oauthstore's test of the same name.
 func TestEveryIssuerCredentialStoreHonorsTheGenerationFence(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	loginKey, deviceKey, podKey := newKey(t), newKey(t), newKey(t)
@@ -267,6 +268,7 @@ func TestEveryIssuerCredentialStoreHonorsTheGenerationFence(t *testing.T) {
 // retirement counted from refresh tokens alone retires the old key here, and both access tokens
 // then introspect not live.
 func TestARotatedSecretKeepsLiveAccessAndRefreshTokens(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newExchangeFixture(t, func(c *oauth.Config) {
 		c.RefreshLifetime, c.AccessLifetime, c.DeviceLifetime = time.Minute, 15*time.Minute, 15*time.Minute
@@ -324,6 +326,7 @@ func TestARotatedSecretKeepsLiveAccessAndRefreshTokens(t *testing.T) {
 // retirement counted from refresh tokens alone retires the old key before the poll, and the poll
 // is refused.
 func TestApprovedOldDeviceCodeRedeemsAfterActivation(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
 	key := newKey(t)
@@ -366,6 +369,7 @@ func TestApprovedOldDeviceCodeRedeemsAfterActivation(t *testing.T) {
 // Control: either lookup made under the signing key alone answers the code not found, and a
 // retirement counted from refresh tokens alone has retired the key the code needs.
 func TestARotationKeepsPendingDeviceCodes(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newFixtureWith(t, func(c *oauth.Config) { c.RefreshLifetime, c.AccessLifetime = time.Minute, time.Minute })
 	f.login(t, newKey(t))
@@ -408,6 +412,7 @@ func TestARotationKeepsPendingDeviceCodes(t *testing.T) {
 // match that takes the first live row approves one of the two; and with no keyed lock the second
 // generation's check runs before the first commits and finds the code free.
 func TestVisibleUserCodesAreUniqueAcrossRetainedKeys(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
 	draws := make(chan string, 2*oauth.UserCodeAttempts)
@@ -518,6 +523,7 @@ func TestVisibleUserCodesAreUniqueAcrossRetainedKeys(t *testing.T) {
 // the new key too. Control: a provider that pinned the matched key as the signer would store the
 // login's tokens under the old key, which its fence refuses, or sign them with it.
 func TestAnOldCodeNeverSelectsAnOldTokenSigner(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
 	key := newKey(t)
@@ -555,6 +561,7 @@ func TestAnOldCodeNeverSelectsAnOldTokenSigner(t *testing.T) {
 // A pod's token the new key signed still introspects live. Control: a retirement that left the
 // key's secret in the ring answers the restored token live.
 func TestATokenUnderARetiredSecretIsRefused(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newExchangeFixture(t, func(*oauth.Config) {})
 	key, podKey := newKey(t), newKey(t)
@@ -615,6 +622,7 @@ func TestATokenUnderARetiredSecretIsRefused(t *testing.T) {
 // keeps the old key while the newest row lives, and the retirement assertion fails; dropping the
 // family's rotated rows, or skipping reuse detection, leaves the newest token live.
 func TestRetirementPreservesRefreshFamilyReuseDetection(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
 	key := newKey(t)
@@ -664,6 +672,7 @@ func TestRetirementPreservesRefreshFamilyReuseDetection(t *testing.T) {
 // at the credential's expiry retires the key at the first pass, and the renewed login's refresh is
 // then refused.
 func TestARenewedLauncherCredentialKeepsItsRefreshTokensKey(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	f := newFixture(t)
 	key := newKey(t)

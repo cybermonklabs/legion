@@ -111,6 +111,7 @@ func TestIntrospectionBoundsValidityByStoredExpiry(t *testing.T) {
 //
 // Control: counting the batch's validity before its hold answers fails ada's positions, at 8.
 func TestABatchCountsValidityAsIntrospectDoesAtTheSameMoment(t *testing.T) {
+	t.Parallel()
 	d := newHoldDispatch(t, nil, person, servedBob)
 	moment := time.Now().Add(time.Hour).Truncate(time.Second).Add(500 * time.Millisecond)
 	f := newExchangeFixture(t, func(c *oauth.Config) {

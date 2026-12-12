@@ -757,6 +757,7 @@ func TestNewUserCodeIsTheBrokersFormat(t *testing.T) {
 //   - a malformed credential_id reaches machine.Service.TokenHooks -> 400 invalid_grant;
 //   - a held operator beside another malformed claim still reaches heldRefusal -> 400 membership_held.
 func TestDeviceGrantMalformedClaimsReachTokenHooks(t *testing.T) {
+	t.Parallel()
 	postForm := func(t *testing.T, target string, form url.Values, key *ecdsa.PrivateKey, extraHeaders map[string]string) (int, map[string]any) {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(form.Encode()))

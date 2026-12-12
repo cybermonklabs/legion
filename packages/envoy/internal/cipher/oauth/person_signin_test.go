@@ -530,6 +530,7 @@ func TestASignInTradeIsRefusedWhatItCannotDecide(t *testing.T) {
 // Control: New without its DPoPAllowedJWSAlgorithms, and the library takes the ES384 proof and
 // the reread refuses it, 500 server_error: the row fails naming it.
 func TestAnES384DPoPProofIsRefusedAtTheTokenEndpoint(t *testing.T) {
+	t.Parallel()
 	f := newSignInFixture(t)
 	form := func() url.Values {
 		return signInForm(f.personToken(t, person, deviceAudience, true, signInDomain),

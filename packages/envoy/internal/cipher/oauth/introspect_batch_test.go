@@ -38,6 +38,7 @@ func (k standingThatPanics) PersonStanding(ctx context.Context, person string) (
 //
 // Control: the batch's hold check without its recover ends the test binary with the panic.
 func TestAHoldCheckThatPanicsLeavesItsPersonUncheckable(t *testing.T) {
+	t.Parallel()
 	d := newHoldDispatch(t, nil, person, servedBob)
 	d.access.Keep(standingThatPanics{Keeper: d.store, person: person}, nil, nil)
 	f := newExchangeFixture(t, d.configure)
