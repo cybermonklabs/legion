@@ -1,5 +1,5 @@
 diff --git a/dev/lib/attention.js b/dev/lib/attention.js
-index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..2d6bdc90d728a4e9cf081a1ca0bac92e08a14232 100644
+index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..3e4653594622dd8cede61edde8447caea68ef629 100644
 --- a/dev/lib/attention.js
 +++ b/dev/lib/attention.js
 @@ -31,7 +31,17 @@ export const attention = {
@@ -74,7 +74,200 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..2d6bdc90d728a4e9cf081a1ca0bac92e
          ) {
            // If the opening can close or the closing can open,
            // and the close size *is not* a multiple of three,
-@@ -182,11 +207,15 @@ function resolveAllAttention(events, context) {
+@@ -92,101 +117,141 @@ function resolveAllAttention(events, context) {
+             continue
+           }
+ 
+-          // Number of markers to use from the sequence.
+-          use =
+-            events[open][1].end.offset - events[open][1].start.offset > 1 &&
+-            events[index][1].end.offset - events[index][1].start.offset > 1
+-              ? 2
+-              : 1
+-
+-          const start = {...events[open][1].end}
+-          const end = {...events[index][1].start}
+-          movePoint(start, -use)
+-          movePoint(end, use)
+-
+-          openingSequence = {
+-            type: use > 1 ? types.strongSequence : types.emphasisSequence,
+-            start,
+-            end: {...events[open][1].end}
+-          }
+-          closingSequence = {
+-            type: use > 1 ? types.strongSequence : types.emphasisSequence,
+-            start: {...events[index][1].start},
+-            end
+-          }
+-          text = {
+-            type: use > 1 ? types.strongText : types.emphasisText,
+-            start: {...events[open][1].end},
+-            end: {...events[index][1].start}
+-          }
+-          group = {
+-            type: use > 1 ? types.strong : types.emphasis,
+-            start: {...openingSequence.start},
+-            end: {...closingSequence.end}
+-          }
++          const opener = events[open][1]
++          const closer = events[index][1]
+ 
+-          events[open][1].end = {...openingSequence.start}
+-          events[index][1].start = {...closingSequence.end}
++          // Always populated by defaults.
++          assert(
++            context.parser.constructs.insideSpan.null,
++            'expected `insideSpan` to be populated'
++          )
++
++          // The inside of a span is resolved once. When both runs still hold markers, the
++          // next walk from the closer passes only the span just built, which holds no attention
++          // sequence, and reaches the opener first. Its match wraps that span, and the span
++          // resolvers this parser registers (attention, text and GFM strikethrough) leave a
++          // resolved span unchanged. Building each wrapper here and splicing once gives the same
++          // events without walking, copying and splicing the growing span at every level.
++          const inside = resolveAll(
++            context.parser.constructs.insideSpan.null,
++            events.slice(open + 1, index),
++            context
++          )
++          /** @type {Array<Array<Event>>} */
++          const openings = []
++          /** @type {Array<Array<Event>>} */
++          const closings = []
++          let openerLeft = 0
++          let closerLeft = 0
++
++          while (true) {
++            // Number of markers to use from the sequence.
++            use =
++              opener.end.offset - opener.start.offset > 1 &&
++              closer.end.offset - closer.start.offset > 1
++                ? 2
++                : 1
++
++            const start = {...opener.end}
++            const end = {...closer.start}
++            movePoint(start, -use)
++            movePoint(end, use)
++
++            openingSequence = {
++              type: use > 1 ? types.strongSequence : types.emphasisSequence,
++              start,
++              end: {...opener.end}
++            }
++            closingSequence = {
++              type: use > 1 ? types.strongSequence : types.emphasisSequence,
++              start: {...closer.start},
++              end
++            }
++            text = {
++              type: use > 1 ? types.strongText : types.emphasisText,
++              start: {...opener.end},
++              end: {...closer.start}
++            }
++            group = {
++              type: use > 1 ? types.strong : types.emphasis,
++              start: {...openingSequence.start},
++              end: {...closingSequence.end}
++            }
++
++            opener.end = {...openingSequence.start}
++            closer.start = {...closingSequence.end}
++            openings.push([
++              ['enter', group, context],
++              ['enter', openingSequence, context],
++              ['exit', openingSequence, context],
++              ['enter', text, context]
++            ])
++            closings.push([
++              ['exit', text, context],
++              ['enter', closingSequence, context],
++              ['exit', closingSequence, context],
++              ['exit', group, context]
++            ])
++            openerLeft = opener.end.offset - opener.start.offset
++            closerLeft = closer.end.offset - closer.start.offset
++
++            if (
++              !openerLeft ||
++              !closerLeft ||
++              ((opener._close || closer._open) &&
++                closerLeft % 3 &&
++                !((openerLeft + closerLeft) % 3))
++            ) {
++              break
++            }
++          }
+ 
+           nextEvents = []
+ 
+           // If there are more markers in the opening, add them before.
+-          if (events[open][1].end.offset - events[open][1].start.offset) {
++          if (openerLeft) {
+             nextEvents = push(nextEvents, [
+-              ['enter', events[open][1], context],
+-              ['exit', events[open][1], context]
++              ['enter', opener, context],
++              ['exit', opener, context]
+             ])
+           }
+ 
+-          // Opening.
+-          nextEvents = push(nextEvents, [
+-            ['enter', group, context],
+-            ['enter', openingSequence, context],
+-            ['exit', openingSequence, context],
+-            ['enter', text, context]
+-          ])
++          // Opening, outermost first.
++          let level = openings.length
+ 
+-          // Always populated by defaults.
+-          assert(
+-            context.parser.constructs.insideSpan.null,
+-            'expected `insideSpan` to be populated'
+-          )
++          while (level--) {
++            nextEvents = push(nextEvents, openings[level])
++          }
+ 
+           // Between.
+-          nextEvents = push(
+-            nextEvents,
+-            resolveAll(
+-              context.parser.constructs.insideSpan.null,
+-              events.slice(open + 1, index),
+-              context
+-            )
+-          )
++          nextEvents = push(nextEvents, inside)
+ 
+-          // Closing.
+-          nextEvents = push(nextEvents, [
+-            ['exit', text, context],
+-            ['enter', closingSequence, context],
+-            ['exit', closingSequence, context],
+-            ['exit', group, context]
+-          ])
++          // Closing, innermost first.
++          for (const closing of closings) {
++            nextEvents = push(nextEvents, closing)
++          }
+ 
+           // If there are more markers in the closing, add them after.
+-          if (events[index][1].end.offset - events[index][1].start.offset) {
++          if (closerLeft) {
+             offset = 2
+             nextEvents = push(nextEvents, [
+-              ['enter', events[index][1], context],
+-              ['exit', events[index][1], context]
++              ['enter', closer, context],
++              ['exit', closer, context]
+             ])
+           } else {
+             offset = 0
            }
  
            splice(events, open - 1, index - open + 3, nextEvents)
@@ -90,7 +283,7 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..2d6bdc90d728a4e9cf081a1ca0bac92e
      }
    }
  
-@@ -198,8 +227,8 @@ function resolveAllAttention(events, context) {
+@@ -198,8 +263,8 @@ function resolveAllAttention(events, context) {
        events[index][1].type = 'data'
      }
    }
@@ -436,7 +629,7 @@ index 55671e12ec43194115cecf4e58c23bc4b2e5fcb5..0de401bc8b59d4015292292e490a6f16
    /** @type {State} */
    function onBlank(code) {
 diff --git a/lib/attention.js b/lib/attention.js
-index 1040eb0498e88cae2a24997296689f56add69a0c..3cb857dda917ea779bdc2c015e5717f79ebf969f 100644
+index 1040eb0498e88cae2a24997296689f56add69a0c..4417e8078dc5217d09f6c669195b8fa8cf6e71d3 100644
 --- a/lib/attention.js
 +++ b/lib/attention.js
 @@ -28,7 +28,17 @@ export const attention = {
@@ -496,7 +689,146 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..3cb857dda917ea779bdc2c015e5717f7
            // If the opening can close or the closing can open,
            // and the close size *is not* a multiple of three,
            // but the sum of the opening and closing size *is* multiple of three,
-@@ -144,10 +163,14 @@ function resolveAllAttention(events, context) {
+@@ -70,84 +89,90 @@ function resolveAllAttention(events, context) {
+             continue;
+           }
+ 
+-          // Number of markers to use from the sequence.
+-          use = events[open][1].end.offset - events[open][1].start.offset > 1 && events[index][1].end.offset - events[index][1].start.offset > 1 ? 2 : 1;
+-          const start = {
+-            ...events[open][1].end
+-          };
+-          const end = {
+-            ...events[index][1].start
+-          };
+-          movePoint(start, -use);
+-          movePoint(end, use);
+-          openingSequence = {
+-            type: use > 1 ? "strongSequence" : "emphasisSequence",
+-            start,
+-            end: {
+-              ...events[open][1].end
++          const opener = events[open][1];
++          const closer = events[index][1];
++          // The inside of a span is resolved once. When both runs still hold markers, the
++          // next walk from the closer passes only the span just built, which holds no attention
++          // sequence, and reaches the opener first. Its match wraps that span, and the span
++          // resolvers this parser registers (attention, text and GFM strikethrough) leave a
++          // resolved span unchanged. Building each wrapper here and splicing once gives the same
++          // events without walking, copying and splicing the growing span at every level.
++          const inside = resolveAll(context.parser.constructs.insideSpan.null, events.slice(open + 1, index), context);
++          /** @type {Array<Array<Event>>} */
++          const openings = [];
++          /** @type {Array<Array<Event>>} */
++          const closings = [];
++          let openerLeft = 0;
++          let closerLeft = 0;
++          while (true) {
++            // Number of markers to use from the sequence.
++            use = opener.end.offset - opener.start.offset > 1 && closer.end.offset - closer.start.offset > 1 ? 2 : 1;
++            const start = { ...opener.end };
++            const end = { ...closer.start };
++            movePoint(start, -use);
++            movePoint(end, use);
++            openingSequence = {
++              type: use > 1 ? "strongSequence" : "emphasisSequence",
++              start,
++              end: { ...opener.end }
++            };
++            closingSequence = {
++              type: use > 1 ? "strongSequence" : "emphasisSequence",
++              start: { ...closer.start },
++              end
++            };
++            text = {
++              type: use > 1 ? "strongText" : "emphasisText",
++              start: { ...opener.end },
++              end: { ...closer.start }
++            };
++            group = {
++              type: use > 1 ? "strong" : "emphasis",
++              start: { ...openingSequence.start },
++              end: { ...closingSequence.end }
++            };
++            opener.end = { ...openingSequence.start };
++            closer.start = { ...closingSequence.end };
++            openings.push([['enter', group, context], ['enter', openingSequence, context], ['exit', openingSequence, context], ['enter', text, context]]);
++            closings.push([['exit', text, context], ['enter', closingSequence, context], ['exit', closingSequence, context], ['exit', group, context]]);
++            openerLeft = opener.end.offset - opener.start.offset;
++            closerLeft = closer.end.offset - closer.start.offset;
++            if (!openerLeft || !closerLeft || ((opener._close || closer._open) && closerLeft % 3 && !((openerLeft + closerLeft) % 3))) {
++              break;
+             }
+-          };
+-          closingSequence = {
+-            type: use > 1 ? "strongSequence" : "emphasisSequence",
+-            start: {
+-              ...events[index][1].start
+-            },
+-            end
+-          };
+-          text = {
+-            type: use > 1 ? "strongText" : "emphasisText",
+-            start: {
+-              ...events[open][1].end
+-            },
+-            end: {
+-              ...events[index][1].start
+-            }
+-          };
+-          group = {
+-            type: use > 1 ? "strong" : "emphasis",
+-            start: {
+-              ...openingSequence.start
+-            },
+-            end: {
+-              ...closingSequence.end
+-            }
+-          };
+-          events[open][1].end = {
+-            ...openingSequence.start
+-          };
+-          events[index][1].start = {
+-            ...closingSequence.end
+-          };
++          }
+           nextEvents = [];
+-
+           // If there are more markers in the opening, add them before.
+-          if (events[open][1].end.offset - events[open][1].start.offset) {
+-            nextEvents = push(nextEvents, [['enter', events[open][1], context], ['exit', events[open][1], context]]);
++          if (openerLeft) {
++            nextEvents = push(nextEvents, [['enter', opener, context], ['exit', opener, context]]);
++          }
++          // Opening, outermost first.
++          let level = openings.length;
++          while (level--) {
++            nextEvents = push(nextEvents, openings[level]);
+           }
+-
+-          // Opening.
+-          nextEvents = push(nextEvents, [['enter', group, context], ['enter', openingSequence, context], ['exit', openingSequence, context], ['enter', text, context]]);
+-
+-          // Always populated by defaults.
+-
+           // Between.
+-          nextEvents = push(nextEvents, resolveAll(context.parser.constructs.insideSpan.null, events.slice(open + 1, index), context));
+-
+-          // Closing.
+-          nextEvents = push(nextEvents, [['exit', text, context], ['enter', closingSequence, context], ['exit', closingSequence, context], ['exit', group, context]]);
+-
++          nextEvents = push(nextEvents, inside);
++          // Closing, innermost first.
++          for (const closing of closings) {
++            nextEvents = push(nextEvents, closing);
++          }
+           // If there are more markers in the closing, add them after.
+-          if (events[index][1].end.offset - events[index][1].start.offset) {
++          if (closerLeft) {
+             offset = 2;
+-            nextEvents = push(nextEvents, [['enter', events[index][1], context], ['exit', events[index][1], context]]);
++            nextEvents = push(nextEvents, [['enter', closer, context], ['exit', closer, context]]);
+           } else {
              offset = 0;
            }
            splice(events, open - 1, index - open + 3, nextEvents);
@@ -511,7 +843,7 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..3cb857dda917ea779bdc2c015e5717f7
      }
    }
  
-@@ -158,7 +181,8 @@ function resolveAllAttention(events, context) {
+@@ -158,7 +183,8 @@ function resolveAllAttention(events, context) {
        events[index][1].type = 'data';
      }
    }

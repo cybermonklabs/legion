@@ -1,0 +1,150 @@
+diff --git a/dev/lib/edit-map.js b/dev/lib/edit-map.js
+index 983d0556e2713dc92982faa6a09b1093ef4d02db..0da29799150b81a3d7181db962a9241370f9f646 100644
+--- a/dev/lib/edit-map.js
++++ b/dev/lib/edit-map.js
+@@ -34,6 +34,15 @@ export class EditMap {
+      * @type {Array<Change>}
+      */
+     this.map = []
++
++    /**
++     * The change of `map` at each index, so an edit at an index finds its change without
++     * walking `map`: a table adds an edit for every cell, so that walk cost the square of its
++     * cells.
++     *
++     * @type {Map<number, Change>}
++     */
++    this.changes = new Map()
+   }
+ 
+   /**
+@@ -124,6 +133,7 @@ export class EditMap {
+ 
+     // Truncate everything.
+     this.map.length = 0
++    this.changes.clear()
+   }
+ }
+ 
+@@ -137,32 +147,31 @@ export class EditMap {
+  * @returns {undefined}
+  */
+ function addImplementation(editMap, at, remove, add) {
+-  let index = 0
+-
+   /* c8 ignore next 3 -- `resolve` is never called without tables, so without edits. */
+   if (remove === 0 && add.length === 0) {
+     return
+   }
+ 
+-  while (index < editMap.map.length) {
+-    if (editMap.map[index][0] === at) {
+-      editMap.map[index][1] += remove
++  const change = editMap.changes.get(at)
+ 
+-      // To do: before not used by tables, use when moving to micromark.
+-      // if (before) {
+-      //   add.push(...editMap.map[index][2])
+-      //   editMap.map[index][2] = add
+-      // } else {
+-      editMap.map[index][2].push(...add)
+-      // }
++  if (change) {
++    change[1] += remove
+ 
+-      return
+-    }
++    // To do: before not used by tables, use when moving to micromark.
++    // if (before) {
++    //   add.push(...change[2])
++    //   change[2] = add
++    // } else {
++    change[2].push(...add)
++    // }
+ 
+-    index += 1
++    return
+   }
+ 
+-  editMap.map.push([at, remove, add])
++  /** @type {Change} */
++  const created = [at, remove, add]
++  editMap.map.push(created)
++  editMap.changes.set(at, created)
+ }
+ 
+ // /**
+diff --git a/lib/edit-map.js b/lib/edit-map.js
+index ecc8bce784d29a48e0869be1c4a2dd5ccf1d3d01..86d9b8d513649490163721c0896f568eb4a214db 100644
+--- a/lib/edit-map.js
++++ b/lib/edit-map.js
+@@ -34,6 +34,15 @@ export class EditMap {
+      * @type {Array<Change>}
+      */
+     this.map = [];
++
++    /**
++     * The change of `map` at each index, so an edit at an index finds its change without
++     * walking `map`: a table adds an edit for every cell, so that walk cost the square of its
++     * cells.
++     *
++     * @type {Map<number, Change>}
++     */
++    this.changes = new Map();
+   }
+ 
+   /**
+@@ -117,6 +126,7 @@ export class EditMap {
+ 
+     // Truncate everything.
+     this.map.length = 0;
++    this.changes.clear();
+   }
+ }
+ 
+@@ -130,29 +140,28 @@ export class EditMap {
+  * @returns {undefined}
+  */
+ function addImplementation(editMap, at, remove, add) {
+-  let index = 0;
+-
+   /* c8 ignore next 3 -- `resolve` is never called without tables, so without edits. */
+   if (remove === 0 && add.length === 0) {
+     return;
+   }
+-  while (index < editMap.map.length) {
+-    if (editMap.map[index][0] === at) {
+-      editMap.map[index][1] += remove;
+-
+-      // To do: before not used by tables, use when moving to micromark.
+-      // if (before) {
+-      //   add.push(...editMap.map[index][2])
+-      //   editMap.map[index][2] = add
+-      // } else {
+-      editMap.map[index][2].push(...add);
+-      // }
++  const change = editMap.changes.get(at);
++  if (change) {
++    change[1] += remove;
++
++    // To do: before not used by tables, use when moving to micromark.
++    // if (before) {
++    //   add.push(...change[2])
++    //   change[2] = add
++    // } else {
++    change[2].push(...add);
++    // }
+ 
+-      return;
+-    }
+-    index += 1;
++    return;
+   }
+-  editMap.map.push([at, remove, add]);
++  /** @type {Change} */
++  const created = [at, remove, add];
++  editMap.map.push(created);
++  editMap.changes.set(at, created);
+ }
+ 
+ // /**

@@ -22,7 +22,9 @@
  *   document's first block, which the service words itself.
  * - Nesting past the service's bounds is refused before anything else, as the service refuses it
  *   while it parses. Every other refusal here, of the strict reader's typed-block and
- *   paragraph-line rules included, is the first the tree holds in document order.
+ *   paragraph-line rules included, is the first the tree holds in document order. The parse counts
+ *   inline marks before images flatten their labels, and builds no more delimiter marks than the
+ *   refusal needs (`capInlineNesting`).
  * - A typed block whose content breaks its content rule is kept as written, and a node Milkdown
  *   cannot build around its children is built without the content check (`closeUnchecked`), so the
  *   service holds the tree to its rules itself and refuses it in its own words.
@@ -30,6 +32,7 @@
 
 import type { NodeType, Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { htmlBlockNames, htmlRawNames } from "micromark-util-html-tag-name";
+import type { Processor } from "unified";
 import { type BlockSchema, typedBlockRefusal, unsupportedDirectiveReason } from "./block-schema.js";
 import { firstRefusedParagraphLine, TYPED_BLOCK_OPENING } from "./paragraph-lines.js";
 import {
@@ -119,6 +122,26 @@ const INLINE_MARKS: Record<string, true> = {
   inlineCode: true,
 };
 
+/** The cap on nested marks the parse of a strict read sets (`capInlineNesting`): an emphasis, a
+ *  strong or a strikethrough, by their token types, opened inside `depth` others builds no node. */
+const INLINE_NESTING_CAP: {
+  readonly depth: number;
+  readonly tokens: Readonly<Record<string, true>>;
+} = {
+  depth: MAX_INLINE_NESTING + 1,
+  tokens: { emphasis: true, strong: true, strikethrough: true },
+};
+
+/** Compiler token types counted before an image flattens its label into alternative text. */
+const COUNTED_INLINE_TOKENS: Record<string, true> = {
+  emphasis: true,
+  strong: true,
+  strikethrough: true,
+  link: true,
+  image: true,
+  codeText: true,
+};
+
 /** The mdast blocks that hold inline content. */
 const TEXTBLOCKS: Record<string, true> = { paragraph: true, heading: true, tableCell: true };
 
@@ -145,12 +168,12 @@ function inlineDepth(node: BlockNode): number {
  * reading the bound changed is refused rather than stored. The refusal names the line of the
  * opener or the textblock.
  */
-function refuseNesting(tree: BlockNode, source: string): void {
+function refuseNesting(tree: BlockNode, source: string, pastInlineBound: WeakSet<object>): void {
   const visit = (node: BlockNode, blocks: number): void => {
     for (const child of node.children ?? []) {
       const at = child.position?.start?.offset;
       if (TEXTBLOCKS[child.type] === true) {
-        if (inlineDepth(child) > MAX_INLINE_NESTING) {
+        if (pastInlineBound.has(child) || inlineDepth(child) > MAX_INLINE_NESTING) {
           throw readRefusal(
             `line ${lineAt(source, at ?? 0)}: text nested past the inline bound`,
             "inlineNesting"
@@ -216,17 +239,53 @@ function refuseLabelMatches(tree: BlockNode): void {
 }
 
 /**
+ * Measures a strict read's inline nesting before images flatten their labels, and caps how deep
+ * it builds emphasis, strong and strikethrough nodes. The compiler counts links, images, code and
+ * those marks before either handler runs, so an image inside a link counts two, including all
+ * marks inside the image's label. It records each textblock that passes the bound by identity.
+ * `refuseNesting` checks those blocks in document order, alongside its post-tree depth check.
+ *
+ * The cap keeps 101 emphasis, strong or strikethrough ancestors and leaves out deeper wrappers.
+ * Every textblock it changes has already passed the measured bound and will be refused. All
+ * other textblocks are unchanged. No earlier refusal depends on those wrappers: the element
+ * budget is weighed by `ReadTrace.enterRoot` after the remark plugins and the nesting refusal.
+ * The cap prevents recursive tree transforms before that refusal from walking the entire depth.
+ */
+function capInlineNesting(processor: Processor): WeakSet<object> {
+  const pastInlineBound = new WeakSet<object>();
+  const data = processor.data();
+  data.fromMarkdownExtensions ??= [];
+  data.fromMarkdownExtensions.push({
+    inlineNestingCap: INLINE_NESTING_CAP,
+    inlineNestingBound: {
+      depth: MAX_INLINE_NESTING,
+      tokens: COUNTED_INLINE_TOKENS,
+      past(node): undefined {
+        pastInlineBound.add(node);
+      },
+    },
+  });
+  return pastInlineBound;
+}
+
+/**
  * remark transformer: refuses the first block of the tree, in document order, that the service
  * refuses and the editor reads (the module's doc says which). It runs after the mark plugins,
  * which read a record mark's spans standing on lines of their own, and before
  * `remarkHtmlBlockParagraphs` and `remark-inline-links`, which would read an HTML block as a
- * paragraph and drop a definition.
+ * paragraph and drop a definition. It caps the nesting `processor`'s parse builds
+ * (`capInlineNesting`).
  */
-export function remarkServerRefusals(checks: ServerChecks, blockSchema: BlockSchema | undefined) {
+export function remarkServerRefusals(
+  processor: Processor,
+  checks: ServerChecks,
+  blockSchema: BlockSchema | undefined
+) {
+  const pastInlineBound = capInlineNesting(processor);
   const declared = new Set((blockSchema?.types ?? []).map((type) => type.name));
   return (tree: BlockNode, file: { toString(): string }): void => {
     const source = markdownSource(file);
-    refuseNesting(tree, source);
+    refuseNesting(tree, source, pastInlineBound);
     const bound = typedNestingBoundRefusal(tree, file);
     if (bound !== undefined) throw new Error(bound);
     const paragraph = firstRefusedParagraphLine(tree, source, unsupportedDirectiveReason);

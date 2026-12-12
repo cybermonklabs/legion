@@ -15,18 +15,29 @@
  * checks (`splicedElementsOf`). A correctness row parses a small body whose output the patch's
  * rewrite must keep exactly as the unpatched package gives it: the patch is a cache, or a deferred
  * write, and a fault in either is a wrong tree, not a slow one.
+ *
+ * The second patch also adds a measured inline bound and a cap on nested emphasis, strong and
+ * strikethrough marks. Only the Go server's strict read sets them, and three engine-host rows test
+ * them: within the bound the strict read matches an assembly without either; past it, every depth
+ * gets the same refusal, including marks inside an image's label; and the refusal grows linearly
+ * from an eighth of its full size to the full size (`refusalWithinCostBounds`). The cost row also
+ * tests the hunk of `patches/micromark-core-commonmark@2.0.3.patch` that builds nested emphasis
+ * events once rather than once per level.
  */
 
 import { expect, test } from "bun:test";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
+import { createEngineHost, type EngineAnswer, type EngineHost } from "../src/engine-host.js";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless.js";
+import { serverBlockSchema } from "./block-schema-fixture";
 import {
   costGrewTooFast,
   linearSlack,
   measuredRowCeilingMs,
   parsedWithinCostBoundsAtThreeSizes,
+  refusalWithinCostBounds,
 } from "./cpu-time";
 
 /** The three sizes a cost row reads its shape at: the largest is 16 times the smallest. */
@@ -204,3 +215,138 @@ test("mdast-util-from-markdown: nested lists preserve exact item exit ordering",
       'bullet_list(list_item(paragraph("c")))), list_item(paragraph("d")))), list_item(paragraph("e"))))'
   );
 });
+
+/** The Go server's strict read (`ReadPolicy` of src/engine-host.ts), minting no id. */
+const strict = {
+  softBreaks: "space",
+  rawHtml: "refuse",
+  typedBlocks: "strict",
+  mintIds: false,
+} as const;
+
+/** The engine host the Go server reads through, built once. */
+let strictHost: Promise<EngineHost> | undefined;
+
+function engineHost(): Promise<EngineHost> {
+  strictHost ??= (async () => {
+    const host = createEngineHost(serverBlockSchema);
+    await host.ready;
+    return host;
+  })();
+  return strictHost;
+}
+
+function strictRead(host: EngineHost, markdown: string): EngineAnswer {
+  return host.call({ op: "read", markdown, policy: strict });
+}
+
+/** `marks` strong marks around `x`: two `*` either side open one. */
+function nestedMarks(marks: number): string {
+  const run = "**".repeat(marks);
+  return `${run}x${run}`;
+}
+
+/** Text nested `depth` marks deep as the inline bound counts them: strong, emphasis and
+ *  strikethrough in turn, a link halfway down, and innermost a code span beside an image. */
+function mixedNesting(depth: number): string {
+  const delimiters = ["**", "_", "~~", "*"];
+  const levels = depth - 1;
+  let inner = "`code` ![a b](i)";
+  for (let level = levels - 1; level >= 0; level--) {
+    if (level === Math.floor(levels / 2)) {
+      inner = `[w${level} ${inner} w${level}](u${level})`;
+    } else {
+      const delimiter = delimiters[level % delimiters.length];
+      inner = `${delimiter}w${level} ${inner} w${level}${delimiter}`;
+    }
+  }
+  return inner;
+}
+
+/** `marks` strong marks inside an image's label inside a link: `marks + 2` marks deep. */
+function imageInLink(marks: number): string {
+  return `[![${nestedMarks(marks)}](u)](v)`;
+}
+
+test("mdast-util-from-markdown: a strict read's cap on nested marks builds every tree it keeps as without it", async () => {
+  // A strict read counts links, images, code and the three delimiter marks while it compiles, and
+  // leaves an emphasis, a strong or a strikethrough opened inside 101 others unbuilt
+  // (`capInlineNesting`, src/server-checks.ts); an assembly with no server checks does neither.
+  // Within the bound they read the same document.
+  const host = await engineHost();
+  const uncapped = await createHeadlessProof({ blockSchema: serverBlockSchema, blockId: null });
+  const bodies = [
+    ...Array.from({ length: 100 }, (_, index) => mixedNesting(index + 1)),
+    imageInLink(98),
+  ];
+  for (const markdown of bodies) {
+    const answer = strictRead(host, markdown);
+    expect({ markdown, doc: "doc" in answer ? answer.doc : answer }).toEqual({
+      markdown,
+      doc: uncapped.parseMarkdown(markdown).toJSON(),
+    });
+  }
+});
+
+test("mdast-util-from-markdown: a strict read refuses marks nested past the bound in the same words at every depth", async () => {
+  // Marks in an image's label count while the parse compiles, though the image keeps them only as
+  // text, and so do marks a record mark's legacy code pair drops later. Each refusal names the
+  // first textblock past the bound in document order.
+  const host = await engineHost();
+  const refusedOn = (line: number) => ({
+    refusal: {
+      message: `line ${line}: text nested past the inline bound`,
+      line,
+      kind: "inlineNesting",
+    },
+  });
+  const run = nestedMarks(101);
+  const cases: [string, number][] = [
+    [mixedNesting(101), 1],
+    [imageInLink(99), 1],
+    [imageInLink(100), 1],
+    [imageInLink(10_000), 1],
+    [`a\n\n${imageInLink(10_000)}`, 3],
+    [`${imageInLink(10_000)}\n\n${run}`, 1],
+    [`${run}\n\n${imageInLink(10_000)}`, 1],
+    [`${run}\n\n[^a]: ${imageInLink(10_000)}`, 1],
+    [`${imageInLink(10_000)}\n\n[^a]: ${imageInLink(10_000)}`, 1],
+    [`${"**".repeat(60)}![${nestedMarks(60)}](i)${"**".repeat(60)}`, 1],
+    [
+      `<span data-proof="comment" data-id="c1" data-by="ai:x"><code>a${nestedMarks(150)}b</code></span>`,
+      1,
+    ],
+  ];
+  for (const marks of [101, 201, 65_536]) {
+    cases.push(
+      [nestedMarks(marks), 1],
+      [`Before.\n\n${nestedMarks(marks)}\n\n${nestedMarks(marks)}\n`, 3]
+    );
+  }
+  for (const [markdown, line] of cases) {
+    expect({ start: markdown.slice(0, 80), answer: strictRead(host, markdown) }).toEqual({
+      start: markdown.slice(0, 80),
+      answer: refusedOn(line),
+    });
+  }
+});
+
+test(
+  "mdast-util-from-markdown: a strict read refuses 262,144 nested marks at a cost proportional to their length",
+  async () => {
+    // The strict read counts the run while it compiles, builds at most 101 delimiter marks, and
+    // refuses the paragraph before any later recursive transform can walk the whole run.
+    const host = await engineHost();
+    refusalWithinCostBounds(
+      "the strict read's refusal of nested marks",
+      { name: "262,144 nested strong marks", grow: nestedMarks, full: 1 << 18 },
+      (markdown) => {
+        const answer = strictRead(host, markdown);
+        if ("refusal" in answer) throw new Error(answer.refusal.message);
+        return answer;
+      },
+      /^line 1: text nested past the inline bound$/
+    );
+  },
+  measuredRowCeilingMs
+);

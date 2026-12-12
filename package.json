@@ -92,6 +92,10 @@
     "@biomejs/biome@2.5.15": "patches/@biomejs%2Fbiome@2.5.15.patch",
     "y-prosemirror@1.3.7": "patches/y-prosemirror@1.3.7.patch",
     "mdast-util-find-and-replace@3.0.2": "patches/mdast-util-find-and-replace@3.0.2.patch",
-    "remark-inline-links@7.0.0": "patches/remark-inline-links@7.0.0.patch"
+    "remark-inline-links@7.0.0": "patches/remark-inline-links@7.0.0.patch",
+    "micromark-util-subtokenize@2.1.0": "patches/micromark-util-subtokenize@2.1.0.patch",
+    "micromark-extension-gfm-autolink-literal@2.1.0": "patches/micromark-extension-gfm-autolink-literal@2.1.0.patch",
+    "micromark-extension-gfm-table@2.1.1": "patches/micromark-extension-gfm-table@2.1.1.patch",
+    "mdast-util-gfm-autolink-literal@2.0.1": "patches/mdast-util-gfm-autolink-literal@2.0.1.patch"
   }
 }

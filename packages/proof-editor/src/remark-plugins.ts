@@ -34,7 +34,7 @@ import { remarkProofMarks } from "proof-sdk-upstream/src/formats/remark-proof-ma
 import remarkFrontmatter from "remark-frontmatter";
 import remarkGfm from "remark-gfm";
 import remarkInlineLinks from "remark-inline-links";
-import type { Pluggable, PluggableList } from "unified";
+import type { Pluggable, PluggableList, Processor } from "unified";
 import { type BlockSchema, remarkTypedBlocks } from "./block-schema.js";
 import { remarkEscapeDirectiveLikeLines } from "./directive-like-lines.js";
 import { remarkDispatchMarks } from "./dispatch-marks.js";
@@ -115,15 +115,18 @@ interface ParseRemarkOptions {
 
 /** remark plugin: the raw-HTML step of the list (`RawHtmlPolicy`), which refuses an HTML block
  *  and the other blocks the document service refuses under its checks (`remarkServerRefusals`). */
-function remarkRawHtmlPolicy(options: {
-  readonly rawHtml: RawHtmlPolicy;
-  readonly serverChecks?: ServerChecks;
-  readonly blockSchema?: BlockSchema;
-}) {
+function remarkRawHtmlPolicy(
+  this: Processor,
+  options: {
+    readonly rawHtml: RawHtmlPolicy;
+    readonly serverChecks?: ServerChecks;
+    readonly blockSchema?: BlockSchema;
+  }
+) {
   if (options.rawHtml === "text") return remarkRawHtmlAsText();
   return options.serverChecks === undefined
     ? undefined
-    : remarkServerRefusals(options.serverChecks, options.blockSchema);
+    : remarkServerRefusals(this, options.serverChecks, options.blockSchema);
 }
 
 /** The part of an mdast node `remarkSoftBreakAsInline` reads and writes. */

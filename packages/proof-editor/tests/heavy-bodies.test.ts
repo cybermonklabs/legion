@@ -91,8 +91,63 @@ const calloutLabel = ":::callout[";
 /** The address the text package's closing-run rows put before each run (`refs_test.go`). */
 const dashboardIssue = "https://dispatch.example/issues/CORE-1";
 
+const quotedDeclarationLines = Math.floor((1 << 20) / "> <!a\n".length);
+
+/** The GitHub address the web unfurl row puts before its closing run. */
+const githubPull = "https://github.com/owner/repository/pull/3";
+
+/** The width of the padded table: the widest a stored span writes a row (`maxColspan`). */
+const paddedColumns = 1_000;
+
 /** The shapes, at the body cap unless a larger draft or document exercises the cost. */
 const shapes: HeavyShape[] = [
+  {
+    name: "a mebibyte of a_ pairs",
+    grow: (size) => "a_".repeat(size),
+    full: 1 << 19,
+    expectDoc: (doc) => {
+      expect(doc.childCount).toBe(1);
+      expect(doc.textContent).toBe("a_".repeat(1 << 19));
+      expect(doc.firstChild?.firstChild?.marks).toEqual([]);
+    },
+  },
+  {
+    name: "a table of 1,000 columns and 101 padded rows",
+    grow: (size) =>
+      `| ${Array(paddedColumns).fill("x").join(" | ")} |\n` +
+      `| ${Array(paddedColumns).fill("---").join(" | ")} |\n` +
+      `| x ${"|  ".repeat(paddedColumns - 1)}|\n`.repeat(size),
+    full: 101,
+    expectDoc: (doc) => {
+      expect(doc.childCount).toBe(1);
+      expect(doc.firstChild?.childCount).toBe(102);
+      expect(doc.firstChild?.lastChild?.childCount).toBe(paddedColumns);
+      expect(doc.textContent).toBe("x".repeat(paddedColumns + 101));
+    },
+  },
+  {
+    name: "174,762 quoted declaration lines",
+    grow: (size) => `${"> <!a\n".repeat(size)}\nb>`,
+    full: quotedDeclarationLines,
+    expectDoc: (doc) => {
+      expect(doc.childCount).toBe(2);
+      expect(doc.firstChild?.type.name).toBe("blockquote");
+      expect(doc.firstChild?.firstChild?.firstChild?.attrs.value).toBe(
+        "<!a\n".repeat(quotedDeclarationLines).trimEnd()
+      );
+      expect(doc.lastChild?.textContent).toBe("b>");
+    },
+  },
+  {
+    name: "a GitHub link then 65,536 closing parentheses and a letter",
+    grow: (size) => `${githubPull}${")".repeat(size)}x`,
+    full: 65_536,
+    expectDoc: (doc) => {
+      const text = `${githubPull}${")".repeat(65_536)}x`;
+      expect(doc.textContent).toBe(text);
+      expect(doc.firstChild?.firstChild?.marks[0]?.attrs.href).toBe(text);
+    },
+  },
   {
     name: "a plain list of 8,000 items",
     grow: (size) => "- x\n".repeat(size),

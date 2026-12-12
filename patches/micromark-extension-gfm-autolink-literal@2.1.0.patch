@@ -1,0 +1,84 @@
+diff --git a/dev/lib/syntax.js b/dev/lib/syntax.js
+index 904e27200ae4980183beda525d33feef70c2e7f7..c1850668b3ff2704328d572204715238d89abb67 100644
+--- a/dev/lib/syntax.js
++++ b/dev/lib/syntax.js
+@@ -708,7 +708,18 @@ function tokenizePath(effects, ok) {
+  * @type {Tokenizer}
+  */
+ function tokenizeTrail(effects, ok, nok) {
+-  return trail
++  const self = this
++  const start = self.now().offset
++  const failed = self._gfmAutolinkTrailFailed
++  // Whether the trail has met no `&`: a reference's states are the only ones a later start
++  // within a failed trail can read differently.
++  let plain = true
++  // A trail of punctuation, `]` and line content that fails at an offset in its `trail` state
++  // fails from every later start up to that offset: each one is in that same state, before the
++  // same characters. A path's next punctuation would otherwise scan the whole run again.
++  return failed !== undefined && failed.from <= start && start <= failed.to
++    ? nok
++    : trail
+ 
+   /**
+    * In trail of domain or path.
+@@ -744,6 +755,7 @@ function tokenizeTrail(effects, ok, nok) {
+     // as a whole considered as trailing punctuation.
+     // In all other cases, it is considered as continuation of the URL.
+     if (code === codes.ampersand) {
++      plain = false
+       effects.consume(code)
+       return trailCharacterReferenceStart
+     }
+@@ -767,6 +779,10 @@ function tokenizeTrail(effects, ok, nok) {
+       return ok(code)
+     }
+ 
++    if (plain) {
++      self._gfmAutolinkTrailFailed = {from: start, to: self.now().offset}
++    }
++
+     return nok(code)
+   }
+ 
+diff --git a/lib/syntax.js b/lib/syntax.js
+index dffbaf15146b34d3b3f634286629ccb148866f4c..d9c00d6c7b8ce6c86223ac4cc63d33dab0c7b947 100644
+--- a/lib/syntax.js
++++ b/lib/syntax.js
+@@ -627,7 +627,16 @@ function tokenizePath(effects, ok) {
+  * @type {Tokenizer}
+  */
+ function tokenizeTrail(effects, ok, nok) {
+-  return trail;
++  const self = this;
++  const start = self.now().offset;
++  const failed = self._gfmAutolinkTrailFailed;
++  // Whether the trail has met no `&`: a reference's states are the only ones a later start
++  // within a failed trail can read differently.
++  let plain = true;
++  // A trail of punctuation, `]` and line content that fails at an offset in its `trail` state
++  // fails from every later start up to that offset: each one is in that same state, before the
++  // same characters. A path's next punctuation would otherwise scan the whole run again.
++  return failed !== undefined && failed.from <= start && start <= failed.to ? nok : trail;
+ 
+   /**
+    * In trail of domain or path.
+@@ -650,6 +659,7 @@ function tokenizeTrail(effects, ok, nok) {
+     // as a whole considered as trailing punctuation.
+     // In all other cases, it is considered as continuation of the URL.
+     if (code === 38) {
++      plain = false;
+       effects.consume(code);
+       return trailCharacterReferenceStart;
+     }
+@@ -668,6 +678,10 @@ function tokenizeTrail(effects, ok, nok) {
+     code === null || markdownLineEndingOrSpace(code) || unicodeWhitespace(code)) {
+       return ok(code);
+     }
++    if (plain) self._gfmAutolinkTrailFailed = {
++      from: start,
++      to: self.now().offset
++    };
+     return nok(code);
+   }
+ 
