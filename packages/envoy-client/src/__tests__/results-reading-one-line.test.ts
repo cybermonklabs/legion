@@ -10,7 +10,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 setDefaultTimeout(fileLimit(60_000 + ROW_MARGIN_MS));
 
 // `dispatch results --issue` is the read the reviewer's gate decides by, under each check's own
-// line saying whether a pass stands (skills/legion-worker/references/merge-gate.md). A role's
+// line saying whether a pass stands (packages/daemon/internal/prompts/roles/reviewer.md). A role's
 // reading is text from outside it, such as the output of the change's own tests that a tester
 // copied. Printed one line of the reading to a line, a line of it reads as a line of the
 // command's own: the head line of another check ("- k1 (before_merge). A pass stands: yes, from
