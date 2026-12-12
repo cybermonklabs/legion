@@ -278,7 +278,7 @@ func TestASecondDaemonOfAProjectIsRefusedNamingTheLiveOne(t *testing.T) {
 		name      string
 		config    func(t *testing.T) config.Config
 		overrides func(t *testing.T) overrides
-		// migrationHeld has a foreign session hold the migration lock (store's migrateLock) once
+		// migrationHeld has a foreign session hold the migration lock (pg.KeyMigrate) once
 		// the live daemon serves.
 		migrationHeld bool
 	}{

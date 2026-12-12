@@ -707,7 +707,7 @@ type commentWrite struct {
 // contracts.MaxCommentMentions.
 // The lookups share the request's tracking mark because they call only the listener and never
 // take a pooled connection; one that read the database would need a mark of its own, as each
-// send on the mention sender's lanes takes (store.WithTransactionTracking in sendCommentMention).
+// send on the mention sender's lanes takes (poolguard.WithTransactionTracking in sendCommentMention).
 func (s *server) resolveCommentDeliveries(
 	ctx context.Context, owner owner, input commentInput, targets []string, delivery string,
 ) (commentResolution, error) {

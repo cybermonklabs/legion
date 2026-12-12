@@ -19,6 +19,18 @@ func TestIsName(t *testing.T) {
 	}
 }
 
+func TestParseRefusesNulAndInvalidUTF8(t *testing.T) {
+	t.Parallel()
+	for _, repository := range []string{"a\x00/b", "a\xff/b", "a/b\x00", "a/b\xff"} {
+		if got, err := Parse("--repo", repository); err == nil {
+			t.Errorf("Parse(%q) = %v, want refusal", repository, got)
+		}
+	}
+	if _, err := Parse("--repo", "valid-owner/valid.name"); err != nil {
+		t.Errorf("Parse of valid ASCII repository: %v", err)
+	}
+}
+
 // Parse holds every input to one rule: exactly `<owner>/<name>`, both non-empty, no whitespace,
 // no `.` or `..` segment, and GitHub's own grammar for each name, and each refusal names the input
 // and the value. The names GitHub allows parse, dotted and underscored ones included.

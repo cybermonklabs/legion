@@ -27,6 +27,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 	"github.com/reearth/ygo/provider/websocket"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -35,9 +36,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/poolguard"
 )
-
-import "github.com/sjawhar/envoy/internal/clock"
 
 var (
 	// ErrIssueClosed rejects a document mutation after its issue is closed.
@@ -2697,7 +2697,7 @@ type BlockIDBackfill struct {
 // BackfillBlockIDs runs the identity closure against every document. A document
 // failure is reported with that document so later documents can still be stamped.
 func (s *Service) BackfillBlockIDs(ctx context.Context) ([]BlockIDBackfill, error) {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	rows, err := s.store.Pool.Query(ctx, `select id::text from artifacts where kind = 'doc' order by id`)
 	if err != nil {
 		return nil, fmt.Errorf("list documents: %w", err)
@@ -3111,7 +3111,7 @@ func (s *Service) refuseClosedIssueAppend(room string, instance *roomInstance) {
 		if s.beforeRefusedAppendClose != nil {
 			s.beforeRefusedAppendClose(room)
 		}
-		ctx := store.WithTransactionTracking(context.Background())
+		ctx := poolguard.WithTransactionTracking(context.Background())
 		if instance == nil {
 			s.setRoomIssueOpen(ctx, room, false, true)
 			return
@@ -3252,7 +3252,7 @@ func (s *Service) closeRoomOnReplacedHistory(room string, instance *roomInstance
 				return
 			}
 		}
-		closed, err := s.closeRoomBehindHead(store.WithTransactionTracking(context.Background()), room, live)
+		closed, err := s.closeRoomBehindHead(poolguard.WithTransactionTracking(context.Background()), room, live)
 		switch {
 		case err != nil:
 			if s.srv.GetDoc(room) == live {
@@ -3760,7 +3760,7 @@ func WithoutRecoveryWait(ctx context.Context) context.Context {
 
 // queryFrom returns the caller's transaction when it is inside one. A document read made while
 // an API write transaction is open must go through that transaction: a second connection from
-// the shared pool is what deadlocks it (store.ErrNestedAcquire).
+// the shared pool is what deadlocks it (poolguard.ErrNestedAcquire).
 func (s *Service) queryFrom(ctx context.Context) store.Queryer {
 	if tx, ok := txFromContext(ctx); ok {
 		return tx

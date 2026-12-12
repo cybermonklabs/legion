@@ -901,7 +901,7 @@ const (
 //
 // It opens a transaction of its own for each settlement, which takes the issue's owner lock, so it
 // is refused inside a transaction: a joined context's, or, for a context the pool tracks, any
-// (store.ErrNestedAcquire).
+// (poolguard.ErrNestedAcquire).
 func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) error {
 	if ledgerFrom(ctx).inTransaction() {
 		return errSettleJoined

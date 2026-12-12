@@ -6,7 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // SettlementResumeInterval is how often the server arms the settlements documents still owe that no
@@ -77,7 +77,7 @@ func (s *Service) RunSettlementResumption(ctx context.Context, leases duty.Lease
 // The rows come back in no order, and none is needed: every document of the pass is armed with
 // the same settle delay.
 func (s *Service) resumeOwedSettlements(ctx context.Context, age time.Duration) error {
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	rows, err := s.store.Pool.Query(ctx, `
 		with picked as (
 			select artifact_id from doc_settlements_pending

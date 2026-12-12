@@ -18,6 +18,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 const (
@@ -156,14 +157,14 @@ func onThePool(way statementWay) func(context.Context, *Pool, string, ...any) er
 func inATransaction(marked bool, way statementWay) func(context.Context, *Pool, string, ...any) error {
 	return func(ctx context.Context, pool *Pool, insert string, args ...any) error {
 		if marked {
-			ctx = WithTransactionTracking(ctx)
+			ctx = poolguard.WithTransactionTracking(ctx)
 		}
 		tx, err := pool.BeginTx(ctx, pgx.TxOptions{})
 		if err != nil {
 			return err
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
-		if marked && !holdsConnection(ctx) {
+		if marked && !poolguard.HoldsPooledConnection(ctx) {
 			return errors.New("the open transaction does not hold the context's mark")
 		}
 		if err := way(ctx, tx, insert, args...); err != nil {
@@ -172,7 +173,7 @@ func inATransaction(marked bool, way statementWay) func(context.Context, *Pool, 
 		if err := tx.Commit(ctx); err != nil {
 			return err
 		}
-		if marked && holdsConnection(ctx) {
+		if marked && poolguard.HoldsPooledConnection(ctx) {
 			return errors.New("the committed transaction left the context's mark held")
 		}
 		return nil

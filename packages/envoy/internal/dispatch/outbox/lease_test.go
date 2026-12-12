@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // stagedAhead leaves a row live for the whole test, until the test makes it due.
@@ -1434,7 +1435,7 @@ func publishedCopies(t *testing.T, database *store.Store, commentID string) int 
 // batch, until nothing is left.
 func TestAFallbackPassThatFilledItsClaimLeavesTheHolderDueAgain(t *testing.T) {
 	t.Parallel()
-	ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 	database := storetest.Open(t)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
@@ -1469,8 +1470,8 @@ func TestAFallbackPassWhoseClaimFailedBacksTheHolderOff(t *testing.T) {
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
 	outbox := New(deps)
 	// A claim the pool refuses, as it refuses every read a caller makes while it holds a
-	// connection of its own (store.ErrNestedAcquire).
-	held, release := store.HoldsConnection(store.WithTransactionTracking(context.Background()))
+	// connection of its own (poolguard.ErrNestedAcquire).
+	held, release := poolguard.HoldsConnection(poolguard.WithTransactionTracking(context.Background()))
 	defer release()
 
 	full, failed, _ := outbox.publishFallbackCopies(held, unfenced{})
@@ -1536,7 +1537,7 @@ func failedClaims(logged *lockedBuffer) int {
 func TestAFallbackPassWhoseClaimFailedHasTheHolderPassAgain(t *testing.T) {
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
-	ctx, cancel := context.WithCancel(store.WithTransactionTracking(context.Background()))
+	ctx, cancel := context.WithCancel(poolguard.WithTransactionTracking(context.Background()))
 	defer cancel()
 	database := storetest.Open(t)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}

@@ -25,13 +25,10 @@ import (
 
 	"github.com/sjawhar/envoy/pgdsn"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/tlsalert"
 )
-
-// migrateLock is the advisory lock two daemons migrating the same database take
-// turns on. The number is arbitrary and fixed: only agreement matters.
-const migrateLock int64 = 1208001
 
 // pingAfterIdle is how long a connection sits idle in the pool before an acquire pings it, which
 // is pgxpool's own default (pgx v5.13.0 pgxpool/pool.go:278-279). PoolConfig's ShouldPing keeps it
@@ -511,7 +508,7 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 	}()
 	ran := false
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "select pg_advisory_xact_lock($1)", migrateLock); err != nil {
+		if err := pg.TakeLock(ctx, tx, pg.KeyMigrate); err != nil {
 			return fmt.Errorf("lock the schema: %w", err)
 		}
 		recorded, err := versionRecorded(ctx, tx, migration.Version)

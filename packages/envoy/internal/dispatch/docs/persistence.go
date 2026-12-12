@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // misreadWarning is the shared prefix a compaction (compactRoom) and a load (stateThrough,
@@ -544,9 +545,9 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 		return nil, nil
 	}
 	// A version read opens its own transaction, so it marks its context like every other
-	// opener: the pool refuses a second connection taken under it (store.ErrNestedAcquire). It reads
+	// opener: the pool refuses a second connection taken under it (poolguard.ErrNestedAcquire). It reads
 	// one snapshot, as Load does, since stateThrough can read the room's updates twice.
-	ctx = store.WithTransactionTracking(ctx)
+	ctx = poolguard.WithTransactionTracking(ctx)
 	tx, err := p.pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("begin materialize document: %w", err)
@@ -977,7 +978,7 @@ func freeRoomLock(logger *slog.Logger, conn *pgxpool.Conn, room string) {
 
 // holdRoom takes what every writer of room holds before it sends a statement under the room's
 // advisory lock (lockRoom, appendRoomTx): room's in-process lock and the connection acquire hands
-// it, and ctx marked as holding that connection (store.HoldsConnection), so the work holds this
+// it, and ctx marked as holding that connection (poolguard.HoldsConnection), so the work holds this
 // connection and the room's advisory lock and anything it reads reads through them, never through
 // a second pooled connection. A caller that waits takes the in-process lock first, so the callers
 // of one room queue on it rather than on the pool. A caller that does not wait takes its
@@ -1008,7 +1009,7 @@ func (p *PgVersioned) holdRoom(ctx context.Context, room string, wait bool, acqu
 		p.releaseRoomLock(room, lock)
 		return nil, ctx, nil, errRoomLockBusy
 	}
-	marked, releaseMark := store.HoldsConnection(ctx)
+	marked, releaseMark := poolguard.HoldsConnection(ctx)
 	return conn, marked, func() {
 		releaseMark()
 		conn.Release()

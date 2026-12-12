@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // renamePassSummary is the summary line the boot's rename pass logs at every boot.
@@ -44,7 +45,7 @@ func issueRepo(t *testing.T, ctx context.Context, database *store.Store) string 
 // its summary at INFO, with the pair and the row it wrote.
 func TestTheBootRenamePassWritesTheNewNameAndLogsItsSummary(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	seedRenamedIssue(t, ctx, database)
 	pairs, err := store.ReadRepoRenames(ctx, database.Pool)
@@ -65,7 +66,7 @@ func TestTheBootRenamePassWritesTheNewNameAndLogsItsSummary(t *testing.T) {
 // writes nothing, the rows left on an old name are unknown, and the summary is at ERROR.
 func TestTheBootRenamePassCountsAFailedReadOfThePairsAsAFailure(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	seedRenamedIssue(t, ctx, database)
 	var logs logtest.Buffer
@@ -85,7 +86,7 @@ func TestTheBootRenamePassCountsAFailedReadOfThePairsAsAFailure(t *testing.T) {
 // left are unknown, at ERROR, while the lines that could write wrote.
 func TestTheBootRenamePassLogsLeftUnknownWhenItsCountFails(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	seedRenamedIssue(t, ctx, database)
 	// The count reads every table of the pass, so a dropped one fails it, as it fails that
@@ -111,7 +112,7 @@ func TestTheBootRenamePassLogsLeftUnknownWhenItsCountFails(t *testing.T) {
 // pass writes nothing and logs its summary at INFO with pairs=0.
 func TestTheBootRenamePassLogsNoPairsOnceRepoProjectsIsDropped(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
-	ctx := store.WithTransactionTracking(context.Background())
+	ctx := poolguard.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
 	seedRenamedIssue(t, ctx, database)
 	if _, err := database.Pool.Exec(ctx, `drop table repo_projects`); err != nil {

@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/poolguard"
 )
 
 // postSystemMessage posts message as an untargeted message on its issue under its own id, written
@@ -42,7 +42,7 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 		return "", err
 	}
 	issueKey := message.IssueKey
-	stored, _, err := s.createStoredMessage(store.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor)
+	stored, _, err := s.createStoredMessage(poolguard.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor)
 	if isUniqueViolation(err) {
 		if posted, readErr := s.systemMessagePosted(ctx, actor, message); readErr != nil || posted {
 			return message.ID, readErr
