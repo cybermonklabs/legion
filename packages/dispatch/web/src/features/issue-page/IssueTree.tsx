@@ -1627,6 +1627,9 @@ export function focusedNodeOf(node: TreeNode): FocusedNode {
  * outline, so the row's controls in Details' facts are reached by Tab too (decision 570): the
  * focus leaving the box is read as leaving the tree, kept for Details and let go for anywhere
  * else but the tree, whose row the focus comes back to sets its own facts.
+ *
+ * A kept slot's blur (`blurForKeptSlot`, `stage.tsx`'s `KeptSlot`) lets go of nothing, neither
+ * the row nor the panel's facts: the hidden tree goes with its box, and Details keeps its node.
  */
 export function useReleaseFocus({
   editing,

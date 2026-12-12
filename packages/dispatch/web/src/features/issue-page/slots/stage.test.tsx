@@ -407,16 +407,95 @@ test("a switch keeps the view it leaves in the page, hidden and drawn no more, u
   }
 });
 
+/** The page's focused node as `FocusedNodeProbe` last read it, by its id. */
+const focused: { id: string | undefined } = { id: undefined };
+
+/** Reads the page's focused node into `focused` at each draw. Drawn after the stage, above
+ *  `KeptSlot` and under the page's `FocusedNodeProvider`, it sees a blur that clears the node
+ *  even while the view that set it is kept. */
+function FocusedNodeProbe(): ReactNode {
+  focused.id = useFocusedNode()?.id;
+  return null;
+}
+
+/** Threads for the cases below: it draws no tree to take the focus or set another node. */
+function Threads(): ReactNode {
+  return <p>Threads mounted</p>;
+}
+
+/**
+ * The script both cases below run at a view drawn with frames held (`atViewWithFramesHeld`) and
+ * `FocusedNodeProbe` after the stage. `target`, which makes `id` the page's focused node as it
+ * takes the focus, takes it and loses it to a blur while its view is active, which clears the
+ * node. It takes the focus again, and a click of `control` switches to Threads, which keeps the
+ * view hidden until Threads mounts a frame later. Native `focusout` listeners hear the switch's
+ * blur as they heard the first, and `id` stays the focused node through the switch and after it.
+ */
+async function blurThenSwitchToThreads({
+  control,
+  frames,
+  id,
+  target,
+  view,
+}: {
+  readonly control: HTMLElement;
+  readonly frames: HeldFrames;
+  readonly id: string;
+  readonly target: HTMLElement;
+  readonly view: RenderResult;
+}): Promise<void> {
+  let nativeBlurs = 0;
+  const onFocusOut = (event: FocusEvent) => {
+    if (event.target === target) nativeBlurs += 1;
+  };
+  document.addEventListener("focusout", onFocusOut);
+  try {
+    act(() => target.focus());
+    expect(document.activeElement).toBe(target);
+    expect(focused.id).toBe(id);
+    expect(nativeBlurs).toBe(0);
+
+    act(() => target.blur());
+    expect(document.activeElement).toBe(document.body);
+    expect(nativeBlurs).toBe(1);
+    expect(focused.id, "a blur out of the active view kept its focused node").toBeUndefined();
+    expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
+
+    act(() => target.focus());
+    expect(document.activeElement).toBe(target);
+    expect(focused.id).toBe(id);
+    act(() => control.click());
+    expect(view.getByRole("status", { name: PRESET_NAMES.threads })).toHaveAttribute(
+      "aria-busy",
+      "true"
+    );
+    expect(target.isConnected).toBe(true);
+    expect(target.closest("[hidden]")).not.toBeNull();
+    expect(document.activeElement).toBe(document.body);
+    expect(nativeBlurs).toBe(2);
+    expect(focused.id, "keeping the view let go of its focused node").toBe(id);
+
+    await waitInAct(0, frames.runNow);
+    expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
+    expect(view.queryByText("Threads mounted")).not.toBeNull();
+    expect(target.isConnected).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+    expect(nativeBlurs).toBe(2);
+    expect(focused.id).toBe(id);
+  } finally {
+    document.removeEventListener("focusout", onFocusOut);
+  }
+}
+
 // Keeping the old tree releases DOM focus, and native focusout listeners still hear the blur.
-// `useReleaseFocus` ignores it while `isBlurringKeptSlot()` is true. The probe stays above
-// KeptSlot, under the page's FocusedNodeProvider, so it sees a blur that clears the facts even
-// while the old tree is suspended. Threads draws no tree to take the focus or set another node.
+// `useReleaseFocus` ignores it while `isBlurringKeptSlot()` is true, so the tree lets go of its
+// row once, at the active blur (`released`). With the tree letting go at every blur, the switch's
+// blur clears the focused node, and the case fails there.
 test.each(["toggle press", "route follow"] as const)(
   "switching to Threads by %s blurs DOM focus but keeps the focused node, while an active-tree blur clears it",
   async (opening) => {
     const threads = presetPath(KEY, "threads");
     const node = { id: "focused-comment", text: "Focused comment", type: "comment" } as const;
-    const focused: { id: string | undefined } = { id: undefined };
     let released = 0;
     function FocusedTree(): ReactNode {
       const setFocusedNode = useSetFocusedNode();
@@ -441,65 +520,20 @@ test.each(["toggle press", "route follow"] as const)(
         </div>
       );
     }
-    function Threads(): ReactNode {
-      return <p>Threads mounted</p>;
-    }
-    function FocusedNodeProbe(): ReactNode {
-      focused.id = useFocusedNode()?.id;
-      return null;
-    }
     await atViewWithFramesHeld(
       async ({ frames, view }) => {
-        const row = view.getByRole("treeitem");
-        let nativeBlurs = 0;
-        const onFocusOut = (event: FocusEvent) => {
-          if (event.target === row) nativeBlurs += 1;
-        };
-        document.addEventListener("focusout", onFocusOut);
-        try {
-          act(() => row.focus());
-          expect(document.activeElement).toBe(row);
-          expect(focused.id).toBe(node.id);
-          expect(nativeBlurs).toBe(0);
-          expect(released).toBe(0);
-
-          act(() => row.blur());
-          expect(document.activeElement).toBe(document.body);
-          expect(nativeBlurs).toBe(1);
-          expect(focused.id).toBeUndefined();
-          expect(released).toBe(1);
-          expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
-
-          act(() => row.focus());
-          expect(document.activeElement).toBe(row);
-          expect(focused.id).toBe(node.id);
-          const control =
-            opening === "toggle press"
-              ? view.getByRole("button", { name: PRESET_NAMES.threads, pressed: false })
-              : view.getByRole("link", { name: "Follow Threads" });
-          act(() => control.click());
-          expect(view.getByRole("status", { name: PRESET_NAMES.threads })).toHaveAttribute(
-            "aria-busy",
-            "true"
-          );
-          expect(row.isConnected).toBe(true);
-          expect(row.closest("[hidden]")).not.toBeNull();
-          expect(document.activeElement).toBe(document.body);
-          expect(nativeBlurs).toBe(2);
-          expect(focused.id).toBe(node.id);
-          expect(released).toBe(1);
-
-          await waitInAct(0, frames.runNow);
-          expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
-          expect(view.queryByText("Threads mounted")).not.toBeNull();
-          expect(row.isConnected).toBe(false);
-          expect(document.activeElement).toBe(document.body);
-          expect(nativeBlurs).toBe(2);
-          expect(focused.id).toBe(node.id);
-          expect(released).toBe(1);
-        } finally {
-          document.removeEventListener("focusout", onFocusOut);
-        }
+        const control =
+          opening === "toggle press"
+            ? view.getByRole("button", { name: PRESET_NAMES.threads, pressed: false })
+            : view.getByRole("link", { name: "Follow Threads" });
+        await blurThenSwitchToThreads({
+          control,
+          frames,
+          id: node.id,
+          target: view.getByRole("treeitem"),
+          view,
+        });
+        expect(released).toBe(1);
       },
       {
         children: (
@@ -509,7 +543,7 @@ test.each(["toggle press", "route follow"] as const)(
           </>
         ),
         preset: "conversation",
-        views: { ...VIEW_SLOTS, conversation: FocusedTree, threads: Threads },
+        views: { conversation: FocusedTree, threads: Threads },
       }
     );
   }
@@ -519,16 +553,14 @@ test.each(["toggle press", "route follow"] as const)(
 // releases its row's, and native focusout listeners still hear the blur. The ask item ignores it
 // while `isBlurringKeptSlot()` is true (`WaitingList.tsx`'s `AskItem`), so the ask stays the
 // page's focused node, whose facts Details draws, while a blur out of the item in the active view
-// hands the page back to the issue. The probe stays above KeptSlot, as in the case above. With the
-// item letting go of the ask at every blur, the switch's blur clears the ask, and the case fails
-// there.
+// hands the page back to the issue. With the item letting go of the ask at every blur, the
+// switch's blur clears the ask, and the case fails there.
 test("switching from Dashboard to Threads blurs an ask item's DOM focus but keeps its ask as the focused node, while an active-view blur clears it", async () => {
   const ask = {
     ...(asksOpenBody[0] as unknown as IssueAskRow),
     issue_key: KEY,
   } satisfies IssueAskRow;
   const items: WaitingItem[] = [{ ask, at: ask.created_at, id: ask.id, kind: "question" }];
-  const focused: { id: string | undefined } = { id: undefined };
   function AskDashboard({ issue }: ViewSlotProps): ReactNode {
     return (
       <WaitingList
@@ -542,66 +574,24 @@ test("switching from Dashboard to Threads blurs an ask item's DOM focus but keep
       />
     );
   }
-  function Threads(): ReactNode {
-    return <p>Threads mounted</p>;
-  }
-  function FocusedNodeProbe(): ReactNode {
-    focused.id = useFocusedNode()?.id;
-    return null;
-  }
   await atViewWithFramesHeld(
     async ({ frames, view }) => {
       const answer = view
         .getByTestId(`dashboard-item-question-${ask.id}`)
         .querySelector<HTMLElement>("[data-ask-answer]");
       if (answer === null) throw new Error("the question's item draws no answer box");
-      let nativeBlurs = 0;
-      const onFocusOut = (event: FocusEvent) => {
-        if (event.target === answer) nativeBlurs += 1;
-      };
-      document.addEventListener("focusout", onFocusOut);
-      try {
-        act(() => answer.focus());
-        expect(document.activeElement).toBe(answer);
-        expect(focused.id).toBe(ask.id);
-        expect(nativeBlurs).toBe(0);
-
-        act(() => answer.blur());
-        expect(document.activeElement).toBe(document.body);
-        expect(nativeBlurs).toBe(1);
-        expect(focused.id, "a blur out of the active ask item kept the ask").toBeUndefined();
-        expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
-
-        act(() => answer.focus());
-        expect(document.activeElement).toBe(answer);
-        expect(focused.id).toBe(ask.id);
-        const control = view.getByRole("button", { name: PRESET_NAMES.threads, pressed: false });
-        act(() => control.click());
-        expect(view.getByRole("status", { name: PRESET_NAMES.threads })).toHaveAttribute(
-          "aria-busy",
-          "true"
-        );
-        expect(answer.isConnected).toBe(true);
-        expect(answer.closest("[hidden]")).not.toBeNull();
-        expect(document.activeElement).toBe(document.body);
-        expect(nativeBlurs).toBe(2);
-        expect(focused.id, "keeping Dashboard let go of the ask").toBe(ask.id);
-
-        await waitInAct(0, frames.runNow);
-        expect(view.queryByRole("status", { name: PRESET_NAMES.threads })).toBeNull();
-        expect(view.queryByText("Threads mounted")).not.toBeNull();
-        expect(answer.isConnected).toBe(false);
-        expect(document.activeElement).toBe(document.body);
-        expect(nativeBlurs).toBe(2);
-        expect(focused.id).toBe(ask.id);
-      } finally {
-        document.removeEventListener("focusout", onFocusOut);
-      }
+      await blurThenSwitchToThreads({
+        control: view.getByRole("button", { name: PRESET_NAMES.threads, pressed: false }),
+        frames,
+        id: ask.id,
+        target: answer,
+        view,
+      });
     },
     {
       children: <FocusedNodeProbe />,
       preset: "dashboard",
-      views: { ...VIEW_SLOTS, dashboard: AskDashboard, threads: Threads },
+      views: { dashboard: AskDashboard, threads: Threads },
     }
   );
 });
@@ -703,9 +693,9 @@ test("a switch's destination mounts with its stage's effects in the task that mo
 /** Draws the page's view row and stage at `preset`'s address, Spec by default (`ViewRowAndStage`),
  *  at 1440 px, where the row draws its seven toggles, over reads that answer nothing, with the
  *  frames held by hand (`framesByHand`); `body` runs against them, and each is taken away after
- *  it. The page's root logs the address of each draw to `located`. Unless `views` is supplied,
- *  each view logs the address of its mount and each address it draws after it to `mounted`
- *  (`raceViews`). The page draws `children` after the stage, under the same providers. */
+ *  it. The page's root logs the address of each draw to `located`. Each view logs the address
+ *  of its mount and each address it draws after it to `mounted` (`raceViews`), except one that
+ *  `views` replaces. The page draws `children` after the stage, under the same providers. */
 async function atViewWithFramesHeld(
   body: (page: {
     readonly frames: HeldFrames;
@@ -720,7 +710,7 @@ async function atViewWithFramesHeld(
   }: {
     readonly children?: ReactNode;
     readonly preset?: Preset;
-    readonly views?: ViewSlots;
+    readonly views?: Partial<ViewSlots>;
   } = {}
 ): Promise<void> {
   const restoreReads = stubViewRowReads();
@@ -735,7 +725,7 @@ async function atViewWithFramesHeld(
             <ViewRowAndStage
               issue={issueDetails()}
               located={located}
-              views={views ?? raceViews(mounted)}
+              views={{ ...raceViews(mounted), ...views }}
             >
               {children}
             </ViewRowAndStage>
