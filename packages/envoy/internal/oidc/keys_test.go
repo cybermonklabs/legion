@@ -202,16 +202,19 @@ func TestAKeysDeadlineCutsTheReadOfAnOldSetToTheCachedKey(t *testing.T) {
 	issuer.HoldKeys(t)
 	deadline, cancel := fake.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	ctx := WithKeysDeadline(context.Background(), deadline)
+	waiting := make(chan struct{})
+	ctx := &heldWait{Context: WithKeysDeadline(context.Background(), deadline), hold: func() { close(waiting) }}
 	type answer struct {
-		key crypto.PublicKey
-		err error
+		key         crypto.PublicKey
+		err         error
+		deadlineErr error
 	}
 	answered := make(chan answer, 1)
 	go func() {
 		key, err := keys.Key(ctx, "exchange-key", testAlgorithm)
-		answered <- answer{key, err}
+		answered <- answer{key, err, deadline.Err()}
 	}()
+	testwait.Receive(t, "the old-set caller to join its held key-set read", waiting)
 	testwait.Until(t, "the old set's refresh to reach the held issuer", func() (int, bool) {
 		fetches := issuer.JWKSFetches()
 		return fetches, fetches >= 2
@@ -221,8 +224,8 @@ func TestAKeysDeadlineCutsTheReadOfAnOldSetToTheCachedKey(t *testing.T) {
 	if got.err != nil || got.key == nil {
 		t.Fatalf("Key on a set past Lifetime + MinRefresh, its read held past the keys deadline: %v, want the cached key", got.err)
 	}
-	if ctx.Err() != nil || !errors.Is(deadline.Err(), context.DeadlineExceeded) || inFlight(keys) == nil {
-		t.Fatalf("Key answered with caller error %v, keys deadline %v and read in flight %t, want a live caller, a passed deadline and the held read", ctx.Err(), deadline.Err(), inFlight(keys) != nil)
+	if ctx.Err() != nil || !errors.Is(got.deadlineErr, context.DeadlineExceeded) || inFlight(keys) == nil {
+		t.Fatalf("Key returned with caller error %v, keys deadline %v and read in flight %t, want a live caller, a passed deadline at return and the held read", ctx.Err(), got.deadlineErr, inFlight(keys) != nil)
 	}
 }
 
@@ -421,6 +424,7 @@ func TestCallersWithAKeysDeadlineShareOneReadThatIsKept(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make([]error, callers)
 	live := make([]error, callers)
+	deadlineErrs := make([]error, callers)
 	start := make(chan struct{})
 	waiting := make(chan struct{}, callers)
 	for i := range callers {
@@ -434,6 +438,7 @@ func TestCallersWithAKeysDeadlineShareOneReadThatIsKept(t *testing.T) {
 			defer wg.Done()
 			<-start
 			_, errs[i] = keys.Key(ctx, "exchange-key", testAlgorithm)
+			deadlineErrs[i] = deadline.Err()
 			live[i] = ctx.Err()
 		}()
 	}
@@ -451,8 +456,8 @@ func TestCallersWithAKeysDeadlineShareOneReadThatIsKept(t *testing.T) {
 		t.Fatal("the shared key-set read ended before the issuer released it")
 	}
 	for i, err := range errs {
-		if !errors.Is(err, ErrKeySet) || live[i] != nil {
-			t.Fatalf("caller %d past its keys deadline: err = %v and its context %v, want ErrKeySet and a live context", i, err, live[i])
+		if !errors.Is(err, ErrKeySet) || live[i] != nil || !errors.Is(deadlineErrs[i], context.DeadlineExceeded) {
+			t.Fatalf("caller %d returned with err = %v, context %v and keys deadline %v, want ErrKeySet, a live context and a passed deadline at return", i, err, live[i], deadlineErrs[i])
 		}
 	}
 	if fetches := issuer.JWKSFetches(); fetches != 1 {
@@ -940,26 +945,32 @@ func TestAKeysDeadlineEndsTheWaitAsUnavailable(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	deadline, cancel := fake.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	ctx := WithKeysDeadline(context.Background(), deadline)
-	answered := make(chan error, 1)
+	waiting := make(chan struct{})
+	ctx := &heldWait{Context: WithKeysDeadline(context.Background(), deadline), hold: func() { close(waiting) }}
+	type answer struct {
+		err         error
+		deadlineErr error
+	}
+	answered := make(chan answer, 1)
 	go func() {
 		_, err := verifier.Verify(ctx, sound)
-		answered <- err
+		answered <- answer{err, deadline.Err()}
 	}()
+	testwait.Receive(t, "the verification to join its held key-set read", waiting)
 	testwait.Until(t, "the verification's key-set read to reach the held issuer", func() (int, bool) {
 		fetches := issuer.JWKSFetches()
 		return fetches, fetches >= 1
 	})
 	fake.Advance(200 * time.Millisecond)
-	err := testwait.Receive(t, "the verification to leave at its keys deadline", answered)
-	if !errors.Is(err, ErrIssuerUnavailable) || errors.Is(err, ErrCancelled) || errors.Is(err, ErrSignature) {
-		t.Fatalf("Verify past its keys deadline = %v, want ErrIssuerUnavailable and neither ErrCancelled nor ErrSignature", err)
+	got := testwait.Receive(t, "the verification to leave at its keys deadline", answered)
+	if !errors.Is(got.err, ErrIssuerUnavailable) || errors.Is(got.err, ErrCancelled) || errors.Is(got.err, ErrSignature) {
+		t.Fatalf("Verify past its keys deadline = %v, want ErrIssuerUnavailable and neither ErrCancelled nor ErrSignature", got.err)
 	}
 	if ctx.Err() != nil {
 		t.Fatalf("the keys deadline ended the caller's context: %v", ctx.Err())
 	}
-	if !errors.Is(deadline.Err(), context.DeadlineExceeded) || inFlight(keys) == nil {
-		t.Fatalf("Verify answered with keys deadline %v and read in flight %t, want a passed deadline and the held read", deadline.Err(), inFlight(keys) != nil)
+	if !errors.Is(got.deadlineErr, context.DeadlineExceeded) || inFlight(keys) == nil {
+		t.Fatalf("Verify returned with keys deadline %v and read in flight %t, want a passed deadline at return and the held read", got.deadlineErr, inFlight(keys) != nil)
 	}
 }
 

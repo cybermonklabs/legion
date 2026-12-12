@@ -236,15 +236,23 @@ func TestDiscoverOutlivesACallerThatGoesAway(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	impatient, cancel := fake.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
-	left := make(chan error, 1)
-	go func() { left <- flow.Discover(impatient) }()
+	waiting := make(chan struct{})
+	ctx := &heldWait{Context: impatient, hold: func() { close(waiting) }}
+	type answer struct {
+		err         error
+		deadlineErr error
+	}
+	left := make(chan answer, 1)
+	go func() { left <- answer{flow.Discover(ctx), impatient.Err()} }()
+	testwait.Receive(t, "the impatient caller to join its held discovery read", waiting)
 	testwait.Until(t, "the impatient caller's discovery read to reach the issuer", func() (int, bool) {
 		got := issuer.DiscoveryRequests()
 		return got, got >= 1
 	})
 	fake.Advance(50 * time.Millisecond)
-	if err := testwait.Receive(t, "the impatient caller to leave at its deadline", left); !errors.Is(err, ErrIssuerUnavailable) || !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Discover on a context that ends mid-read: err = %v, want ErrIssuerUnavailable from the context's deadline", err)
+	got := testwait.Receive(t, "the impatient caller to leave at its deadline", left)
+	if !errors.Is(got.err, ErrIssuerUnavailable) || !errors.Is(got.err, context.DeadlineExceeded) || !errors.Is(got.deadlineErr, context.DeadlineExceeded) {
+		t.Fatalf("Discover returned err = %v and caller deadline = %v, want ErrIssuerUnavailable from a deadline passed at return", got.err, got.deadlineErr)
 	}
 	release()
 	if err := flow.Discover(context.Background()); err != nil {
@@ -291,20 +299,24 @@ func TestAKeysDeadlineEndsTheDiscoveryWaitAsUnavailable(t *testing.T) {
 			defer disarm()
 			waiting := make(chan struct{})
 			ctx := &heldWait{Context: WithKeysDeadline(bound, deadline), hold: func() { close(waiting) }}
-			answered := make(chan error, 1)
-			go func() { answered <- caller.check(ctx) }()
+			type answer struct {
+				err         error
+				deadlineErr error
+			}
+			answered := make(chan answer, 1)
+			go func() { answered <- answer{caller.check(ctx), deadline.Err()} }()
 			testwait.Receive(t, "the caller to wait on the shared discovery read", waiting)
 			testwait.Until(t, "the shared discovery read to reach the held issuer", func() (int, bool) {
 				got := hung.DiscoveryRequests()
 				return got, got >= 1
 			})
 			fake.Advance(100 * time.Millisecond)
-			err := testwait.Receive(t, "the caller to leave at its keys deadline while discovery is held", answered)
-			if !errors.Is(err, ErrIssuerUnavailable) || errors.Is(err, ErrCancelled) || errors.Is(err, ErrSignature) {
-				t.Fatalf("past its keys deadline while the discovery read hangs = %v, want ErrIssuerUnavailable and neither ErrCancelled nor ErrSignature", err)
+			got := testwait.Receive(t, "the caller to leave at its keys deadline while discovery is held", answered)
+			if !errors.Is(got.err, ErrIssuerUnavailable) || errors.Is(got.err, ErrCancelled) || errors.Is(got.err, ErrSignature) {
+				t.Fatalf("past its keys deadline while the discovery read hangs = %v, want ErrIssuerUnavailable and neither ErrCancelled nor ErrSignature", got.err)
 			}
-			if bound.Err() != nil || !errors.Is(deadline.Err(), context.DeadlineExceeded) {
-				t.Fatalf("caller context = %v, keys deadline = %v, want a live caller past its keys deadline", bound.Err(), deadline.Err())
+			if bound.Err() != nil || !errors.Is(got.deadlineErr, context.DeadlineExceeded) {
+				t.Fatalf("caller context = %v, keys deadline at return = %v, want a live caller past its keys deadline at return", bound.Err(), got.deadlineErr)
 			}
 		})
 	}
