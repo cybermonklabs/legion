@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A reviewer can start before its issue has a recorded pull request. Its launch has no review commits until a pull request is recorded; the daemon then resumes the reviewer on the same session at the recorded head before delivering the next task.'
+time: 2026-12-12T07:54:47Z
+custom:
+    Issue: INFRA-8837

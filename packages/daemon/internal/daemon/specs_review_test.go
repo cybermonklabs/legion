@@ -176,8 +176,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	}
 }
 
-// Delivery can read an empty head before an issue has a pull request.
-// A repository reviewer cannot launch without that record.
+// Delivery and a reviewer launch can both read an empty head before an issue has a pull request.
 func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -185,8 +184,8 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "" {
 		t.Fatalf("the head of an issue with no pull request recorded = %q, %v; want none", head, err)
 	}
-	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1"); err == nil || errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {
-		t.Fatalf("review launch without a pull request = %q..%q, %v; want a refusal that is no wait", base, head, err)
+	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1"); err != nil || head != "" || base != "" {
+		t.Fatalf("review launch without a pull request = %q..%q, %v; want no commits", base, head, err)
 	}
 	seedCapture(t, pool, phase.Reviewing, "in_progress")
 	if head, err := w.reviewHead(context.Background(), "CAPTURE-1"); err != nil || head != "code" {
