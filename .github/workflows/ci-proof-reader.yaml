@@ -21,7 +21,7 @@ on:
         default: ''
         type: string
       reading:
-        description: The manifest is a window reading, which runs with the longer reading limits and keeps its cache when it stops
+        description: The manifest is a window reading, which runs with the long reading limits; a reading that stops fails and publishes nothing
         required: false
         default: false
         type: boolean
@@ -32,9 +32,10 @@ jobs:
   read:
     runs-on: ubuntu-24.04
     # One manually authorized reader, including setup/build; no consumer test suite runs here. A
-    # window reading resumes across dispatches, so its limits are its own: a 40-minute reading
-    # (about 3,400 run-list calls at the 0.7 s a call measured in the pod), 45 for the step, 55 here.
-    timeout-minutes: ${{ inputs.reading && 55 || 10 }}
+    # window reading runs once, whole, with its own limits: in the pod a v18 100-merge reading took
+    # 2,646 s for 3,949 calls (0.67 s a call), so a 7-day reading of about 7 times that needs about
+    # 5.1 h. It may read for 340 minutes inside a 350-minute step and GitHub's 360-minute job limit.
+    timeout-minutes: ${{ inputs.reading && 360 || 10 }}
     permissions:
       actions: read
       contents: read
@@ -107,7 +108,7 @@ jobs:
 
       - name: Read the bound proof inputs with this job's token
         id: reader
-        timeout-minutes: ${{ inputs.reading && 45 || 5 }}
+        timeout-minutes: ${{ inputs.reading && 350 || 5 }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -118,7 +119,7 @@ jobs:
           MANIFEST_PATH: ${{ inputs.source-path }}
           MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
           INDEPENDENT_OF_RUN: ${{ inputs.independent-of-run }}
-          READING_LIMIT: ${{ inputs.reading && '40m' || '0s' }}
+          READING_LIMIT: ${{ inputs.reading && '340m' || '0s' }}
         run: |
           umask 077
           "$RUNNER_TEMP/ci-test-results" proof --output "$REPORT_DIR" \

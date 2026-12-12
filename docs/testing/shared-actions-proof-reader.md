@@ -43,19 +43,23 @@ Version 25 is not bound, and no other reader or captured count substitutes for a
 
 Use `profile: "ci-reading-v18"` or `"ci-reading-v23"`, `options: {}`, a `binding` with only `consumer` and `population`, and `reading`.
 `reading` holds exactly one merge-relative window: `end` and `days`, or `start` and `merges`, each time in UTC seconds.
-The provider runs the embedded copy of that version over the window, with those window arguments and every other option at the reader's default, under the job's own token, with its cache directory and a core-budget floor of a third of the job token's hourly limit, read from `rate_limit` at the start, so the rest of CI keeps that third.
+The provider runs the embedded copy of that version once over the window, with those window arguments and every other option at the reader's default, under the job's own token.
+Its core-budget floor is a third of the job token's hourly limit, read from `rate_limit` at the start, plus 5: the reader checks the budget it last saw against its floor before it takes one of its 4 call slots, so up to 4 calls in flight and the one it is about to make may be charged after that check, and what is left never drops below a third for the rest of CI.
 
-A reading does not fit the kept profile's limits: in the pod, the version 23 train window from 2026-12-08T15:08:03Z (100 merges) listed 30,371 runs in 361 run-list calls (503 MB) in 254 s before any job or log read, and a version 18 seven-day reading made 996 calls in 10 minutes without finishing.
-So a window reading is dispatched with the workflow's `reading` input, which gives it its own limits: the reading runs at most 40 minutes, about 3,400 calls at the measured 0.7 s a call, inside a 45-minute step and a 55-minute job; `proof` refuses a window reading without that input and any other profile with it.
-When the reading stops below its floor (exit 3) or at its 40 minutes, the invocation keeps its cache, scrubbed of files left half written, with the chain it belongs to as `reading-cache.tar.gz` in its report artifact, names it in `reading.json` as `kept_cache` with the run, attempt, digest and length, and publishes no report.
-A later dispatch of the same workflow, profile, copy and window binds `reading.resume`: the earlier `run_id`, `attempt`, `cache_sha256` and `cache_bytes`.
-The provider checks that the run is a dispatch of this workflow on `main`, takes the cache from that attempt's artifact, checks its digest and length, refuses it if its chain names another workflow, profile, copy or window or another keeper, restores it and goes on.
-The invocation that completes publishes the report, and `reading.json` lists every link of the chain as `chain`.
+A reading does not fit the kept profile's limits.
+In the pod, the version 23 train window from 2026-12-08T15:08:03Z (100 merges) took 1,413 s for 2,524 calls, and the version 18 window of 100 merges from 2026-12-05T00:04:25Z took 2,646 s for 3,949 calls, 0.67 s a call; a version 18 seven-day reading of about 7 times that needs about 5.1 hours.
+So a window reading is dispatched with the workflow's `reading` input, which gives it its own limits: the reading may run 340 minutes, inside a 350-minute step and GitHub's 360-minute job limit; `proof` refuses a window reading without that input and any other profile with it.
+A reading that stops below its floor (exit 3) or at its 340 minutes fails and publishes nothing, and a later dispatch starts it again from nothing.
+No cache, raw API answer or job log leaves the runner: the reading's cache holds whole run lists, whose branch names carry this deployment's issue keys, and whole job logs, so it stays in the runner's temporary directory.
+The uploaded directory holds only the manifest, `invocation.json`, `reading.json`, `report.txt`, `reader.stderr`, `diagnostic.log` and, when bound, `train-lines.txt`.
 Each embedded copy is the Dispatch version of `ci-reading.py` with one mechanical change: each issue key of this deployment's projects reads `ACME-<n>`, so the repository holds no such key.
 `report.txt` is the copy's own report.
-`reading.json` keeps it with the exit status and the state (`complete`, `stopped` at exit 3, `pending` at exit 4, else `failed`), the window the report's first line names, the reading's run time in seconds, and the pull requests merged into `main` in that window.
-Before anything is kept, a scan refuses the reading when a printed line holds an issue key, a hostname or a session id that the copy's own source does not spell.
-The Actions job cannot read the list of this deployment's projects, so the scan does not ask whose key it found: it refuses every key-shaped text the copy does not spell, which is at least every key of those projects that `check-private-names.sh` rule 6 would refuse.
+`reading.json` keeps it with the exit status and the state (`complete`, `stopped` at exit 3 or at the limit, `pending` at exit 4, else `failed`), the window the report's first line names, the reading's run time in seconds, and the pull requests merged into `main` in that window.
+
+The summary holds only numbers, text the copy's own source spells, the reduced train lines, and names read from GitHub's public API for this public repository, so its scan looks for what would be new in public.
+Before anything is kept, it refuses the reading when a printed line holds an issue key, a `dispatch://` link or a session id that the copy's source does not spell; the Actions job cannot read the list of this deployment's projects, so it refuses every key-shaped text the copy does not spell, which is at least every key `check-private-names.sh` rule 6 would refuse.
+It then runs `check-private-names.sh` in its public-only mode over the summary's lines, and refuses the reading if the script refuses them.
+It refuses no hostname as such: the reports print test and workflow file names such as `code-pass.json`, `workflow-expressions.test.sh` and a job's `matrix.model.id`, which any hostname rule, even one bound to IANA's top-level domains, takes for hosts; the script's own host rules cover private and Tailscale hosts.
 
 Version 23 reads the merge train's lines from the train issue's Dispatch comments.
 The public run reads no Dispatch: a manifest may bind `reading.train_lines`, a file of this repository at the manifest's commit, with its `path`, `sha256` and `bytes`, which the private adapter wrote.

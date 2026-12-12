@@ -1,9 +1,8 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -112,19 +111,36 @@ func TestAcmeKeysChangesOnlyTheProjectsStandaloneKeys(t *testing.T) {
 	}
 }
 
-func TestSummaryLeakRefusesWhatTheCopyDoesNotSpell(t *testing.T) {
+func TestSummaryScanRefusesWhatWouldBeNewInPublic(t *testing.T) {
 	t.Parallel()
 	source := readingSources["ci-reading-v23"]
 	for _, c := range []struct{ line, want string }{
 		{"lines read from dispatch://ACME-8297's comments", ""},
 		{"see https://docs.github.com/ for the budget; ci.yaml and go_legs.py ran", ""},
+		{"job `test (${{ matrix.model.id }})` and code-pass.json on runner.private.uk", ""},
 		{"a title naming KEY-7", "an issue key"},
-		{"a runner on reader.internal", "a hostname"},
+		{"a reply at dispatch://KEY-7/comment/a", "an issue key"},
+		{"see dispatch://projects/legion", "a Dispatch link"},
 		{"session 00000000-0000-4000-8000-000000000000", "a session id"},
 	} {
 		if got := summaryLeak(c.line, source); got != c.want {
 			t.Errorf("%q: %q, want %q", c.line, got, c.want)
 		}
+	}
+	// The repository's own check runs over the summary too; outside a checkout, as in Bazel's
+	// sandbox, there is no script to run.
+	script, err := privateNamesScript(context.Background())
+	if err != nil {
+		t.Skipf("no check-private-names.sh here: %v", err)
+	}
+	dir := t.TempDir()
+	if err := privateNames(context.Background(), script, dir, []string{"a job on main, 12 runs, docs.github.com"}); err != nil {
+		t.Errorf("a plain summary is refused: %v", err)
+	}
+	// The planted host is built from parts, so the repository's own text names no such host.
+	planted := "a job on runner.tail0a1b2c." + strings.Join([]string{"ts", "net"}, ".")
+	if err := privateNames(context.Background(), script, dir, []string{planted}); err == nil {
+		t.Error("a Tailscale MagicDNS host check-private-names.sh refuses is published")
 	}
 }
 
@@ -180,59 +196,15 @@ func TestValidateReadingTakesOneMergeRelativeWindow(t *testing.T) {
 	}
 }
 
-func TestRestoreCacheRefusesAnotherChain(t *testing.T) {
+func TestReadingFloorKeepsAThird(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	cache := filepath.Join(dir, "cache")
-	if err := os.MkdirAll(filepath.Join(cache, "logs"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	for name, content := range map[string]string{"a.json": `{"kept": true}`, "half.json": `{"cut`, "logs/1.log.gz": "not gzip"} {
-		if err := os.WriteFile(filepath.Join(cache, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	chain := readingChain{Workflow: "diagnose", Profile: "ci-reading-v23", Copy: readingPins["ci-reading-v23"].SHA256, Arguments: []string{"--start", "2026-12-08T15:08:03Z", "--merges", "100"},
-		Links: []readingLink{{Attempt: 1}}}
-	archive := filepath.Join(dir, cacheArchive)
-	digest, size, err := packCache(cache, archive, chain)
-	if err != nil {
-		t.Fatal(err)
-	}
-	link := readingLink{Attempt: 1, CacheSHA256: digest, CacheBytes: size}
-	restored := filepath.Join(dir, "restored")
-	links, err := restoreCache(archive, link, chain, restored)
-	if err != nil || len(links) != 1 || links[0] != link {
-		t.Fatalf("restored links %v (%v)", links, err)
-	}
-	if _, err := os.Stat(filepath.Join(restored, "a.json")); err != nil {
-		t.Errorf("the whole file was not kept: %v", err)
-	}
-	for _, name := range []string{"half.json", "logs/1.log.gz"} {
-		if _, err := os.Stat(filepath.Join(restored, name)); err == nil {
-			t.Errorf("the half-written %s was kept", name)
-		}
-	}
-	other := func(change func(*readingChain)) readingChain {
-		c := chain
-		change(&c)
-		return c
-	}
-	for _, c := range []struct {
-		name  string
-		link  readingLink
-		chain readingChain
-		want  string
-	}{
-		{"a wrong digest", readingLink{Attempt: 1, CacheSHA256: strings.Repeat("0", 64), CacheBytes: size}, chain, "not the"},
-		{"another window", link, other(func(c *readingChain) { c.Arguments = []string{"--start", "2026-12-05T00:04:25Z", "--merges", "100"} }), "window"},
-		{"another copy", link, other(func(c *readingChain) { c.Profile, c.Copy = "ci-reading-v18", readingPins["ci-reading-v18"].SHA256 }), "ci-reading-v23 at"},
-		{"another workflow", link, other(func(c *readingChain) { c.Workflow = chainWorkflow("proof") }), "workflow"},
-		{"another keeper", readingLink{Attempt: 2, CacheSHA256: digest, CacheBytes: size}, chain, "not kept by"},
-	} {
-		_, err := restoreCache(archive, c.link, c.chain, filepath.Join(dir, "r-"+strings.ReplaceAll(c.name, " ", "-")))
-		if err == nil || !strings.Contains(err.Error(), c.want) {
-			t.Errorf("%s: %v, want a refusal naming %q", c.name, err, c.want)
+	for _, limit := range []int{1000, 5000, 5001, 15000} {
+		floor := readingFloor(limit)
+		// A reader that last saw exactly the floor may still have its 4 calls in flight charged and
+		// make one more; what is left must stay at or above a third of the limit.
+		left := floor - readerInFlight - 1
+		if 3*left < limit || 3*(left-1) >= limit {
+			t.Errorf("limit %d: floor %d leaves %d at worst, want the least count at or above a third", limit, floor, left)
 		}
 	}
 }

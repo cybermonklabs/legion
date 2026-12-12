@@ -57,15 +57,13 @@ func isReadingProfile(profile string) bool {
 }
 
 // readingInput is a reading's window, in one of the two merge-relative forms the consumers'
-// checks name, for version 23 the reduced train lines the private adapter wrote, and the earlier
-// invocation whose kept cache this one resumes.
+// checks name, and for version 23 the reduced train lines the private adapter wrote.
 type readingInput struct {
-	End        string       `json:"end,omitempty"`
-	Days       int          `json:"days,omitempty"`
-	Start      string       `json:"start,omitempty"`
-	Merges     int          `json:"merges,omitempty"`
-	TrainLines *boundFile   `json:"train_lines,omitempty"`
-	Resume     *readingLink `json:"resume,omitempty"`
+	End        string     `json:"end,omitempty"`
+	Days       int        `json:"days,omitempty"`
+	Start      string     `json:"start,omitempty"`
+	Merges     int        `json:"merges,omitempty"`
+	TrainLines *boundFile `json:"train_lines,omitempty"`
 }
 
 // boundFile is a file of this repository at the manifest's commit, bound by its digest and length.
@@ -116,9 +114,6 @@ func (m *proofManifest) validateReading() error {
 		if !validMember(t.Path) || !digestPattern.MatchString(t.SHA256) || t.Bytes < 1 {
 			return fmt.Errorf("train_lines needs a repository path, its sha256 and its positive length")
 		}
-	}
-	if l := w.Resume; l != nil && (l.RunID < 0 || l.Attempt < 1 || !digestPattern.MatchString(l.CacheSHA256) || l.CacheBytes < 1) {
-		return fmt.Errorf("resume needs the earlier run, attempt, cache sha256 and positive cache length")
 	}
 	return nil
 }
@@ -318,14 +313,18 @@ func readKeys(name string) (map[string]string, error) {
 }
 
 // summaryLeaks are what a public summary line may hold only where the embedded copy's own source
-// spells the same text: the copy holds no key of this deployment's projects, so any other
-// key-shaped text may be one. A hostname here ends in a host suffix, so file names pass.
+// spells the same text. The summary holds numbers, text the copy spells, the reduced train lines
+// and names read from GitHub's public API for this public repository, so the scan looks for what
+// would be new in public: an issue key (the copy holds only ACME-<n> forms of this deployment's
+// keys), a Dispatch link and a session id. It refuses no hostname as such: the report prints test
+// and workflow file names (`code-pass.json`, `matrix.model.id`) that any hostname rule takes for
+// hosts, and check-private-names.sh's own host rules run over the summary instead.
 var summaryLeaks = []struct {
 	kind    string
 	pattern *regexp.Regexp
 }{
 	{"an issue key", issueKey},
-	{"a hostname", regexp.MustCompile(`(?i)\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|dev|app|ai|co|cloud|internal|local|lan|corp|example)\b`)},
+	{"a Dispatch link", regexp.MustCompile(`(?i)dispatch://[^\s)\]"'` + "`" + `,]*`)},
 	{"a session id", regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)},
 }
 
@@ -338,6 +337,39 @@ func summaryLeak(line string, source []byte) string {
 		}
 	}
 	return ""
+}
+
+// privateNamesScript is the repository's check-private-names.sh: in Actions in the checkout the
+// workflow made, elsewhere in the repository the command runs in.
+func privateNamesScript(ctx context.Context) (string, error) {
+	root := os.Getenv("GITHUB_WORKSPACE")
+	if root == "" {
+		out, err := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel").Output()
+		if err != nil {
+			return "", fmt.Errorf("check-private-names.sh: no checkout of this repository holds it: %w", err)
+		}
+		root = strings.TrimSpace(string(out))
+	}
+	name := filepath.Join(root, ".github", "scripts", "check-private-names.sh")
+	if _, err := os.Stat(name); err != nil {
+		return "", fmt.Errorf("check-private-names.sh: %w", err)
+	}
+	return name, nil
+}
+
+// privateNames runs check-private-names.sh's public-only rules over the summary's printed lines,
+// written to a private file in scratch. It names no match: the script's output may quote one.
+func privateNames(ctx context.Context, script, scratch string, lines []string) error {
+	name := filepath.Join(scratch, "summary-scan.txt")
+	if err := writePrivate(name, []byte(strings.Join(lines, "\n")+"\n")); err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, "bash", script, name)
+	cmd.Env = append(childEnv(), "PRIVATE_NAME_PUBLIC_ONLY=yes")
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("check-private-names.sh refuses the reading's summary (%v); nothing is published", err)
+	}
+	return nil
 }
 
 func printedLines(raw string) []string {
@@ -367,8 +399,6 @@ type readingSummary struct {
 	Python         string        `json:"python"`
 	Seconds        float64       `json:"seconds"`
 	Differential   string        `json:"differential,omitempty"`
-	Links          []readingLink `json:"chain,omitempty"`
-	Kept           *readingLink  `json:"kept_cache,omitempty"`
 }
 
 // readingHeader is the reader's own first line, which names the window it computed.
@@ -411,11 +441,10 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 		return 2, err
 	}
 	summary := readingSummary{Profile: m.Profile, Reader: pin, Arguments: m.Reading.arguments(), Merges: []windowMerge{}}
-	chain := readingChain{Workflow: chainWorkflow(mode), Profile: m.Profile, Copy: pin.SHA256, Arguments: summary.Arguments}
 	cache := filepath.Join(scratch, "reading-cache")
 	if mode == "record" {
-		if m.Reading.Resume != nil || o.cacheDir == "" {
-			return 2, fmt.Errorf("record resumes from its own --cache-dir, never from a kept cache")
+		if o.cacheDir == "" {
+			return 2, fmt.Errorf("record needs its own --cache-dir, from which a stopped recording resumes")
 		}
 		cache = o.cacheDir
 	}
@@ -439,6 +468,10 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 			return 1, fmt.Errorf("train lines: %w", err)
 		}
 		summary.TrainLines, summary.TrainLineCount = t, bytes.Count(trainLines, []byte("\n"))
+		// The reduced train file is public already; the uploaded directory keeps it beside the summary.
+		if err := writePrivate(filepath.Join(r.output, "train-lines.txt"), trainLines); err != nil {
+			return 1, err
+		}
 	}
 	// The train data a version 23 run reads from its Dispatch cache: the reduced lines bound in the
 	// manifest, or in the pod the train issue's full Dispatch read, taken outside the recording.
@@ -494,20 +527,6 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	script, gh := source, "gh"
 	arguments := summary.Arguments
 	var env []string
-	if l := m.Reading.Resume; l != nil {
-		if !l.valid(mode) {
-			return 2, fmt.Errorf("resume names run %d attempt %d, which is no %s link", l.RunID, l.Attempt, mode)
-		}
-		archive := captures["cache"]
-		if mode == "proof" {
-			if archive, err = downloadCache(ctx, append(childEnv(), "GH_TOKEN="+os.Getenv("GITHUB_TOKEN")), *l, scratch); err != nil {
-				return 1, err
-			}
-		}
-		if summary.Links, err = restoreCache(archive, *l, chain, cache); err != nil {
-			return 1, err
-		}
-	}
 	switch mode {
 	case "proof":
 		// The reading's gh calls are the job's own: its token goes to gh alone.
@@ -579,19 +598,10 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	}
 	summary.Report, summary.Stderr = printedLines(run.stdout), printedLines(run.stderr)
 	if status == 3 && mode != "record" {
-		// A stopped reading publishes no report: it keeps its cache for the next link.
+		// A stopped reading fails and publishes nothing: no report, and no cache or raw answer
+		// leaves the runner; a later dispatch starts again from nothing.
 		summary.Report = []string{}
 		run.stdout = ""
-		link := readingLink{Attempt: len(summary.Links) + 1}
-		if mode == "proof" {
-			fmt.Sscan(r.RunID, &link.RunID)
-			fmt.Sscan(r.Attempt, &link.Attempt)
-		}
-		chain.Links = append(slices.Clone(summary.Links), link)
-		if link.CacheSHA256, link.CacheBytes, err = packCache(cache, filepath.Join(r.output, cacheArchive), chain); err != nil {
-			return status, err
-		}
-		summary.Kept = &link
 	}
 	if mode != "record" {
 		for name, lines := range map[string][]string{"report": summary.Report, "stderr": summary.Stderr} {
@@ -600,6 +610,13 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 					return status, fmt.Errorf("the reading's %s line %d holds %s that the embedded copy does not spell; nothing is published", name, i+1, kind)
 				}
 			}
+		}
+		script, err := privateNamesScript(ctx)
+		if err != nil {
+			return status, err
+		}
+		if err := privateNames(ctx, script, scratch, append(slices.Clone(summary.Report), summary.Stderr...)); err != nil {
+			return status, err
 		}
 	}
 	if len(summary.Report) > 0 {
@@ -614,7 +631,7 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 			return status, fmt.Errorf("the window's merges into main: %w", err)
 		}
 	}
-	if mode == "diagnose" && original != nil && m.Reading.Resume == nil {
+	if mode == "diagnose" && original != nil {
 		index := filepath.Join(scratch, "session-original")
 		if _, _, err := indexSession(captures["gh-session"], index); err != nil {
 			return status, err
@@ -651,11 +668,6 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	}
 	if err := r.inventory("reading-summary", "", "reading.json", filepath.Join(r.output, "reading.json")); err != nil {
 		return status, err
-	}
-	if summary.Kept != nil {
-		if err := r.inventory("reading-cache", "", cacheArchive, filepath.Join(r.output, cacheArchive)); err != nil {
-			return status, err
-		}
 	}
 	if summary.Differential != "" && summary.Differential != "equal" {
 		return 1, fmt.Errorf("differential: %s", summary.Differential)
@@ -785,9 +797,6 @@ func readingCaptures(mode string, m *proofManifest, capturesPath, output string)
 	}
 	if _, ok := captures["train-comments"]; ok && mode != "proof" {
 		want = append(want, "train-comments")
-	}
-	if m.Reading.Resume != nil && mode == "diagnose" {
-		want = append(want, "cache")
 	}
 	if len(captures) != len(want) {
 		return nil, fmt.Errorf("captures must name exactly %v", want)
@@ -1113,4 +1122,54 @@ func windowMerges(ctx context.Context, gh string, env []string, start, end strin
 	}
 	slices.SortFunc(merges, func(a, b windowMerge) int { return int(a.Number - b.Number) })
 	return merges, nil
+}
+
+// readingOptions are an invocation's reading limits: how long the reading may run before it stops
+// and fails, and in record mode the persistent cache directory a recording resumes from.
+type readingOptions struct {
+	limit    time.Duration
+	cacheDir string
+}
+
+// readerInFlight is how many calls a pinned reader has open at once. Each reader checks the
+// budget it last saw against its floor before it takes one of its 4 call slots, so by the time a
+// call is charged up to 4 others may be charged too.
+const readerInFlight = 4
+
+// readingFloor is the --floor of a proof reading for a job token with this hourly core limit: a
+// third of the limit, rounded up, plus the calls that may be charged after the reader last saw the
+// budget at the floor (the 4 in flight and the one it is about to make), so what is left never
+// drops below a third.
+func readingFloor(limit int) int {
+	return (limit+2)/3 + readerInFlight + 1
+}
+
+// coreFloor reads the job token's hourly core limit from rate_limit at the start of a proof
+// reading and returns its floor.
+func coreFloor(ctx context.Context, env []string) (int, error) {
+	cmd := exec.CommandContext(ctx, "gh", "api", "rate_limit", "--jq", ".resources.core.limit")
+	cmd.Env = env
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, fmt.Errorf("gh api rate_limit: %w", err)
+	}
+	var limit int
+	if _, err := fmt.Sscan(string(out), &limit); err != nil || limit < 1 {
+		return 0, fmt.Errorf("the job token's core limit is %q", strings.TrimSpace(string(out)))
+	}
+	return readingFloor(limit), nil
+}
+
+// sessionClock is the frozen clock of a recorded session, its first line.
+func sessionClock(name string) (string, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var c sessionCall
+	if err := json.NewDecoder(f).Decode(&c); err != nil || c.Tool != "clock" || !readingTime.MatchString(c.Now) {
+		return "", fmt.Errorf("session %s does not begin with its frozen clock", name)
+	}
+	return c.Now, nil
 }

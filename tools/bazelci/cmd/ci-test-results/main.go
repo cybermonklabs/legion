@@ -110,7 +110,7 @@ func command(ctx context.Context, args []string) (int, error) {
 	capturesPath := flags.String("captures", "", "JSON map of source key to captured archive/log path (diagnose and record only)")
 	session := flags.String("session", "", "the recorded gh session of a reading, appended to when it exists (record only)")
 	cacheDir := flags.String("cache-dir", "", "a reading's persistent cache directory, from which a stopped recording resumes (record only)")
-	limit := flags.Duration("reading-limit", 0, "how long a window reading may run before it keeps its cache (a window reading in proof needs it; no other profile takes it)")
+	limit := flags.Duration("reading-limit", 0, "how long a window reading may run before it stops and fails (a window reading in proof needs it; no other profile takes it)")
 	digest := flags.String("manifest-sha256", "", "exact submitted manifest SHA256")
 	output := flags.String("output", "", "retained report directory, separate from input captures")
 	commit := flags.String("source-commit", "", "exact same-repository manifest commit (proof only)")
