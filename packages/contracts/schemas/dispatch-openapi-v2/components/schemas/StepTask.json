@@ -1,0 +1,38 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "needs": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
+    "planned": {
+      "items": {
+        "$ref": "#/components/schemas/PlannedStep"
+      },
+      "type": "array"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/components/schemas/StepRecord"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "task": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "needs",
+    "steps"
+  ],
+  "type": "object"
+}

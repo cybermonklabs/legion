@@ -10,17 +10,18 @@
 //   - every other request that names an id, `abort` among them, is answered with a refusal naming
 //     the frame type the bridge does not support;
 //   - each user message's `result` ends one step of the turn, and the turn ends (`agent_end`) once
-//     no Envoy delivery waits, with a `prompt_result` behind the `agent_end` of a turn a `prompt`
-//     started, which is what names the prompt that turn ran;
+//     no Envoy delivery waits or a stop is pending, with a `prompt_result` behind the `agent_end`
+//     of a turn a `prompt` started, which is what names the prompt that turn ran;
 //   - a turn Claude Code starts by itself, when a background task it had left running finishes, is
 //     a turn of the daemon's too: the `system` `init` line Claude Code writes at the start of every
-//     turn is `agent_start` when it arrives between turns, and that turn's one `result` is
-//     `agent_end`. Claude Code's background tasks are on under either runtime
-//     (`claudelaunch.Environment`), so a role may leave work running past a turn's end and read
-//     its result in the turn it starts.
+//     turn starts a turn (`agent_start`) between turns only outside startup hold and a command's
+//     init allowance (`systemInit`), and that turn's one `result` is `agent_end`. Claude Code's
+//     background tasks are on under either runtime (`claudelaunch.Environment`), so a role may
+//     leave work running past a turn's end and read its result in the turn it starts.
 //   - a turn the provider failed ends with an error in that `prompt_result`, and a turn that
-//     ended any other way with none (bridge.go's result), which is what tells the daemon the
-//     turn it must send the task again for from the turn it may retire the task on.
+//     ended any other way with none (bridge.go's result). Supervise resends the task only for
+//     an error that can clear, and fails the claim on one that cannot. A turn with no error is
+//     one the daemon may retire the task on.
 //
 // The bridge is transport: the phase-stall machine — a worker whose turn ends with its phase still
 // open is reminded — runs in the pane's `legion` MCP server
@@ -32,6 +33,25 @@
 // as user turns over the inbox socket the bridge opens and names to Claude Code, and so to its MCP
 // servers, as LEGION_CLAUDE_INBOX (inbox.go), since Claude Code's print mode delivers no channel
 // notification.
+// A resumed session starts with a transcript-neutral `initialize`; both starts hold prompts and
+// deliveries until ready.
+//
+// The inbox serves newline-delimited JSON. A delivery line has no kind.
+// LEGION_CLAUDE_INBOX_STOP advertises Stop only when it names the same socket as
+// LEGION_CLAUDE_INBOX. Use a separate connection for a watch or a stop.
+//
+//   - {"id":"<request-id>","kind":"turns"} opens a watch. The bridge reports the request id
+//     and running state at subscription and at each turn's start and end. A running report
+//     includes the turn id in the turn field.
+//   - {"id":"<request-id>","kind":"stop","turn":"<turn-id>"} stops only the named turn.
+//     A reply with ok:true has outcome stopped, nothing, or not_taken. A stopped reply
+//     includes withdrawn, a possibly empty list of Dispatch message ids, not inbox ids.
+//     A stale or idle request returns nothing. If the stop does not settle within three
+//     seconds, the bridge returns not_taken. A refusal returns ok:false and error.
+//   - Each untaken delivery that the stop withdraws gets its own reply with ok:false
+//     and code:"withdrawn". A delivery the stop did not withdraw keeps its usual reply.
+//
+// The shim's abort request is still refused.
 package claudebridge
 
 import (
@@ -48,7 +68,7 @@ type Config struct {
 	// Argv is the `claude` invocation, which names its session with exactly one of --session-id
 	// (a fresh session) and --resume.
 	Argv []string
-	// Env is the environment Claude Code runs under (the bridge's own); Run adds InboxVariable.
+	// Env is the environment Claude Code runs under; Run adds InboxVariable and InboxStopVariable.
 	Env []string
 	// SessionID is the session Argv names; Seed is whether it is fresh and so seeded with Title.
 	SessionID string
@@ -66,10 +86,9 @@ type Config struct {
 	Stdin  io.Reader
 	Stdout io.Writer
 	Log    io.Writer
-	// Clock is what every timer of the bridge runs on: its stop's Grace, drainTimeout,
-	// inboxFlushTimeout and flushTimeout, and a turn report's reportTimeout. Nil is the wall
-	// clock, which is what a pane's bridge runs on; a test gives a clock of its own, so a row reads
-	// the stop against those bounds by moving the clock, not by how long a loaded machine took.
+	// Clock is what every timer of the bridge runs on: start and turn stop, process shutdown,
+	// and the turn report. Nil is the wall clock. A test gives a clock of its own so it can
+	// read a bound by moving the clock, not by how long a loaded machine took.
 	// No other wall-clock wait is in the bridge (TestTheBridgeWaitsOnlyOnItsClock).
 	Clock Clock
 }

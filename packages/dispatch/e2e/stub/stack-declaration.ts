@@ -7,9 +7,10 @@
  *  line's leading `*`, join the lines, and replace runs of whitespace with one space.
  *  Doc text may stand before the tag.
  *
- *  The `.stub.e2e.ts` suffix is what routes a file to the `stub` and `stub-phone` projects
- *  (e2e/playwright.config.ts), so the reader refuses a choice the name does not agree with, and a
- *  file cannot run in one layer while it declares the other.
+ *  The `.stub.e2e.ts` suffix is what routes a file to the stubbed layer's projects, `stub` and
+ *  `stub-phone`, or `stub-layout` for the layout rows (e2e/playwright.config.ts), so the reader
+ *  refuses a choice the name does not agree with, and a file cannot run in one layer while it
+ *  declares the other.
  *
  *  `bun e2e/stub/stack-declaration.ts` prints each spec file with its choice and its text as JSON,
  *  each file named from `packages/dispatch`, as `git ls-files 'e2e/*.e2e.ts'` names it. */
@@ -60,7 +61,7 @@ function stackDeclaration(file: string, source: string): StackDeclaration | { fa
     return {
       fault:
         "The @stack real tag disagrees with .stub.e2e.ts; Playwright routes this name to " +
-        `the ${stubProjectNames.join(" and ")} projects.`,
+        `the stubbed layer's projects (${stubProjectNames.join(", ")}).`,
     };
   }
   if (choice === "stub" && !stubFile) {

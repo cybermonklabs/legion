@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "testgolden",
+    srcs = ["testgolden.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/testgolden",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "testgolden_test",
+    srcs = ["testgolden_test.go"],
+    embed = [":testgolden"],
+)

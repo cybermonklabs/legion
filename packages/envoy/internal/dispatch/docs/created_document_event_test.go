@@ -69,7 +69,7 @@ func TestACreatedDocumentsEventNamesItAndCausesItsNodeAndBlocks(t *testing.T) {
 		t.Errorf("event %d names document %q version %d, want %q version 1", eventID, namedID, namedVersion, artifact.ID)
 	}
 
-	node, found, err := graphstore.ReadNode(ctx, pool, graphstore.KindArtifact, artifact.RefKey)
+	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, pool, graphstore.KindArtifact, artifact.RefKey)
 	if err != nil {
 		t.Fatalf("read the document's node: %v", err)
 	}

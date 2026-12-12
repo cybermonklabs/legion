@@ -14,7 +14,7 @@
 #                  implementer's own running subagent holds its own task, and the hold names the
 #                  implementer; (c) the tester's report that nothing runs, while another turn still
 #                  holds the task, leaves the task pending and the hold gone from it; (d) the client
-#                  of the contract before the hold's entry, from the tree of the base commit below
+#                  of the contract before the hold's entry, from the tree of older_client below
 #                  with its own `bun install --frozen-lockfile`, is served the task without the hold
 #                  and parses it.
 #   holder-told    TestBackgroundHoldHolderIsToldLive: (a) one plain message reaches the tester's
@@ -55,20 +55,20 @@
 # its own, and writes nothing to the checkout's git.
 #
 # --case <case> runs that case on this checkout: one run of lib/live-rig.sh, whose last line is
-# `background hold <case> e2e: PASS|FAIL …`. hold-named first takes the tree of the base commit
-# (baseline, below) for its row (d)'s client.
+# `background hold <case> e2e: PASS|FAIL …`. hold-named first takes the tree of the commit this
+# change began from (older_client, below) for its row (d)'s client.
 #
 # --case <case> --control-commit <sha> is that case's negative control: the tree of <sha>, a full
 # commit, fetched one commit deep (live_rig_fetch, which fetches from the public repository a
 # commit a hosted checkout one commit deep lacks), with this checkout's files of control_files
 # laid over it and its own `bun install --frozen-lockfile`. No production file of the change is
-# laid: the daemon, `legion` and both plugins are that commit's, and only the rig, this driver,
-# the client and the rig's pins are this checkout's, so the driver checks the same listener and
-# grants as this checkout's run builds. The run is lib/live-rig.sh's over that tree, expecting the
-# driver to fail: its last line, `background hold <case> control at <sha> e2e: PASS …`, says only
-# that the driver ran there, past every prerequisite, the pinned listener's build, its own build
-# and the teardown, and was not skipped. Whether it failed where the control must is read from its
-# proof.log by the run with no --case.
+# laid: the daemon, `legion` and both plugins are that commit's, and only the rig's files this
+# proof changes, this driver and the client are this checkout's; the tree pins the listener and
+# the grants this checkout pins, so the driver checks the same ones. The run is lib/live-rig.sh's
+# over that tree, expecting the driver to fail: its last line, `background hold <case> control at
+# <sha> e2e: PASS …`, says only that the driver ran there, past every prerequisite, the pinned
+# listener's build, its own build and the teardown, and was not skipped. Whether it failed where
+# the control must is read from its proof.log by the run with no --case.
 #
 # With no argument, the script runs itself again, in a child process with an evidence directory of
 # its own under the evidence directory, once for each case on this checkout and once for each
@@ -85,17 +85,21 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib/live-rig.sh
 . "$root/scripts/e2e/lib/live-rig.sh"
 
-# The commit before the change, the head of main this issue began from: the controls' tree and the
-# tree of the client of the contract before the hold's entry.
-baseline=213d0c339d6b936cf04434e3537654369fa8be38
+# The commit before the change, the head of main this branch last merged: the controls' tree. A
+# merge of main moves it to the merged head, so a control's tree differs from this checkout's by
+# the change alone.
+baseline=398b70c60159342a5175dc81bf6a27d3dfde8aac
+
+# The commit this change began from, whose client states a contract below the hold's entry
+# whichever order a build numbers the entries in: an unstamped driver numbers them by id, and
+# entries main merged after this commit can carry later ids than the hold's.
+older_client=213d0c339d6b936cf04434e3537654369fa8be38
 
 cases=(hold-named holder-told clear-resends)
 
-# The files a control lays over its tree: the drivers, the rig's files this proof changes and the
-# untagged reader they read with, the client, and the rig's grants reader; then every file but its
-# changelog fragment that the rig's pin companion (cybermonklabs/legion#7542) changes, which is
-# test environment and no feature code, so the control's driver checks the listener and the grants
-# this checkout's pins name rather than stopping at a pin check.
+# The files a control lays over its tree: the drivers, the rig's files this proof changes, the
+# untagged reader they read with, and the client. The tree's own pins are the ones this checkout
+# names, so the control's driver checks the same listener and grants.
 control_files=(
   packages/daemon/internal/daemon/background_hold_live_test.go
   packages/daemon/internal/daemon/rig_live_test.go
@@ -103,12 +107,6 @@ control_files=(
   packages/daemon/internal/daemon/localruntime_live_test.go
   packages/daemon/internal/daemon/rig_role_message_test.go
   scripts/e2e/background-hold-client.ts
-  scripts/e2e/lib/live-rig-grants.go
-  packages/daemon/internal/testenvoy/pinned.go
-  packages/daemon/internal/testenvoy/listener.go
-  packages/daemon/internal/daemon/RIG.md
-  scripts/e2e/live-rig-smoke.sh
-  scripts/e2e/README.md
 )
 
 # case_test CASE prints the driver's test of CASE.
@@ -221,7 +219,7 @@ run_case() {
   if [ -z "$control_commit" ]; then
     if [ "$case_name" = hold-named ]; then
       begin older-client
-      archived_tree "$baseline" bare "$evidence/older-client.log"
+      archived_tree "$older_client" bare "$evidence/older-client.log"
       export BACKGROUND_HOLD_OLDER_CLIENT_ROOT="$tree"
       pass
     fi

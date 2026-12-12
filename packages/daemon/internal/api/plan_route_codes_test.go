@@ -14,6 +14,8 @@ import (
 
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The packages that say what register_plan and stop_task answer of their own: this one, whose
@@ -98,12 +100,15 @@ type censusFunc struct {
 	info *types.Info
 }
 
-// loadCodeCensus type-checks this package, the workflow and intake from their non-test source.
+// loadCodeCensus type-checks this package, the workflow and intake from their non-test source. The
+// go command it runs works in the checkout's directory of this package (testcheckout): under
+// Bazel the working directory is the runfiles tree, which holds no module and whose links go:embed
+// refuses.
 func loadCodeCensus(t *testing.T) codeCensus {
 	t.Helper()
 	config := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Dir:  ".",
+		Dir:  testcheckout.Dir(t),
 	}
 	pkgs, err := packages.Load(config, ".", planRouteWorkflow, planRouteIntake)
 	if err != nil {

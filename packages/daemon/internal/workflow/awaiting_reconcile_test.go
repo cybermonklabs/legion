@@ -242,15 +242,15 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 				"Waiting on you: ask ask-yours", "Still with the person: ask ask-still", "Continue."},
 		},
 		{
-			// A deployment that gates the decisions step first stands on that step, not on the
-			// spec: the task names the decisions document, whose version it prints.
-			name:    "an approval of the decisions document, the step the work stands on",
+			// A deployment that gates the criteria step first stands on that step, not on the
+			// spec: the task names the Verification document, whose version it prints.
+			name:    "an approval of the Verification document, the step the work stands on",
 			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval, AnsweredDetail: "version 3"},
-			step:    record.DesignStepDecisions,
-			gate: &record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepDecisions, ArtifactID: "artifact-decisions",
+			step:    record.DesignStepCriteria,
+			gate: &record.DesignGate{Issue: "LEGION-208", Step: record.DesignStepCriteria, ArtifactID: "artifact-criteria",
 				LatestVersion: 3, ApprovedVersion: &version},
-			want: []string{"Your decisions document version 3 on LEGION-208 was approved.",
-				"Your decisions document is approved at version 3", DesignApprovedWake},
+			want: []string{"Your Verification document version 3 on LEGION-208 was approved.",
+				"Your Verification document is approved at version 3", DesignApprovedWake},
 			not: []string{"spec"},
 		},
 		{
@@ -408,6 +408,42 @@ func TestTheResumeTaskNamesNoReviewAnApprovalFollowed(t *testing.T) {
 		if !strings.Contains(control, want) {
 			t.Fatalf("control resume task %q, want it to name %q", control, want)
 		}
+	}
+}
+
+// The design-approved resume always tells the architect it now owns the work. A newer version
+// that closes the gate makes the resume no design-approved wake and adds no ownership message.
+func TestTheDesignApprovedResumeTellsARebuiltArchitectItOwnsTheWork(t *testing.T) {
+	t.Parallel()
+	answered := time.Date(2026, 11, 11, 20, 31, 58, 0, time.UTC)
+	approved := 13
+	waiting := record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: "ask-q", Since: record.EventMark{Seq: 8}}
+	open := record.DesignGate{Issue: "LEGION-208", ArtifactID: "artifact-208", LatestVersion: 13, ApprovedVersion: &approved, ApprovedMark: record.EventMark{Seq: 23}}
+	closed := open
+	closed.LatestVersion = 14
+	steps := []record.DesignStep{record.DesignStepSpec}
+	for _, tc := range []struct {
+		name string
+		gate record.DesignGate
+		wake bool
+	}{
+		{name: "the gate open", gate: open, wake: true},
+		{name: "the gate closed by a newer version", gate: closed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gates := specGates(tc.gate)
+			mains := resumeTask("LEGION-208", waiting, record.DesignStepSpec, gates, nil, true)
+			if strings.Contains(mains, DesignApprovedWake) != tc.wake {
+				t.Fatalf("main's resume task %q is the design-approved wake: %t, want %t", mains, !tc.wake, tc.wake)
+			}
+			want := mains
+			if tc.wake {
+				want += " " + ownsTheWork
+			}
+			if got := resumeTaskFor("LEGION-208", waiting, steps, gates, nil); got != want {
+				t.Fatalf("the resume task under rebuilt = %q, want %q", got, want)
+			}
+		})
 	}
 }
 

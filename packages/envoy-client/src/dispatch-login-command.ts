@@ -4,8 +4,7 @@
  * command itself is `dispatch-commands/login.ts`.
  *
  * This module imports nothing: the docs generator's program is `dispatch-command.ts`'s, which
- * imports this module and holds no `@legion/cipher-client` source (`.github/scripts/ci_job_reads.py`,
- * the docs gate's read of envoy-client's sources). So the help writes out the variables and the
+ * imports this module and holds no `@legion/cipher-client` source. So the help writes out the variables and the
  * command that `@legion/cipher-client` names, the scopes a Dispatch sign-in may ask for
  * (`DISPATCH_SIGN_IN_SCOPES`) and the reason's bound (`BROKER_REQUEST_REASON_MAX`) that
  * `@legion/contracts` names, and `__tests__/device-login.test.ts` holds each to its constant.

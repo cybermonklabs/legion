@@ -198,7 +198,8 @@ func (r *backgroundRig) wantClearLine(holder claim.Token, generation uint64, rep
 // set has a row; a restart between the hold and the clear has its own test
 // (TestAClearAfterARestartStillReachesTheHeldClaim). The clear is the route's store and the hook
 // it calls, with no wake between it and what is read; the claims are supervised in the order
-// implementer, tester, reviewer.
+// implementer, tester, then the third a row readies. A third claim whose task a hold is to hold
+// is a planner: a reviewer's task adopts no working copy (supervise's adopts), so no hold holds it.
 func TestAClearingReportPostsADecisionToEveryClaimItsHoldHeld(t *testing.T) {
 	t.Parallel()
 	t.Run("the tester's report held the implementer's task: the implementer decides", func(t *testing.T) {
@@ -245,16 +246,16 @@ func TestAClearingReportPostsADecisionToEveryClaimItsHoldHeld(t *testing.T) {
 	t.Run("two held roles, one holder: both decide", func(t *testing.T) {
 		t.Parallel()
 		r := newBackgroundRig(t)
-		reviewer, reviewing := r.ready(claim.RoleReviewer, fake.NewConn())
+		planner, planning := r.ready(claim.RolePlanner, fake.NewConn())
 		launch := r.runs(r.implementer, r.writing)
 		r.deliverTesterTask()
-		r.deliver(reviewer, reviewing, phase.Reviewing)
+		r.deliver(planner, planning, phase.Planning)
 		mark := r.fedCount()
 		reported, received := r.clear(r.implementer, launch)
-		r.settle(r.implementer, r.tester, reviewer)
-		r.wantDecided(mark, r.implementer, launch, r.tester, reviewer)
-		r.wantClearLine(r.implementer, launch, reported, received, r.tester, reviewer)
-		for _, token := range []claim.Token{r.tester, reviewer} {
+		r.settle(r.implementer, r.tester, planner)
+		r.wantDecided(mark, r.implementer, launch, r.tester, planner)
+		r.wantClearLine(r.implementer, launch, reported, received, r.tester, planner)
+		for _, token := range []claim.Token{r.tester, planner} {
 			if hold := r.recorded(token); hold != nil {
 				t.Fatalf("%s's task still records %+v", token, hold)
 			}
@@ -263,26 +264,26 @@ func TestAClearingReportPostsADecisionToEveryClaimItsHoldHeld(t *testing.T) {
 	t.Run("a claim whose task names another holder does not decide", func(t *testing.T) {
 		t.Parallel()
 		r := newBackgroundRig(t)
-		reviewer, reviewing := r.ready(claim.RoleReviewer, fake.NewConn())
+		planner, planning := r.ready(claim.RolePlanner, fake.NewConn())
 		testerLaunch := r.runs(r.tester, r.waiting)
 		r.deliver(r.implementer, r.writing, phase.Implementing)
-		// The implementer's work runs too now, and is read first: the reviewer's task records it.
+		// The implementer's work runs too now, and is read first: the planner's task records it.
 		r.runs(r.implementer, r.writing)
-		r.deliver(reviewer, reviewing, phase.Reviewing)
+		r.deliver(planner, planning, phase.Planning)
 		if hold := r.recorded(r.implementer); hold == nil || hold.Holder != r.tester {
 			t.Fatalf("the implementer's task records %+v, want the tester's hold", hold)
 		}
-		other := r.recorded(reviewer)
+		other := r.recorded(planner)
 		if other == nil || other.Holder != r.implementer {
-			t.Fatalf("the reviewer's task records %+v, want the implementer's hold", other)
+			t.Fatalf("the planner's task records %+v, want the implementer's hold", other)
 		}
 		mark := r.fedCount()
 		reported, received := r.clear(r.tester, testerLaunch)
-		r.settle(r.implementer, r.tester, reviewer)
+		r.settle(r.implementer, r.tester, planner)
 		r.wantDecided(mark, r.tester, testerLaunch, r.implementer)
 		r.wantClearLine(r.tester, testerLaunch, reported, received, r.implementer)
-		if hold := r.recorded(reviewer); hold == nil || hold.Episode != other.Episode {
-			t.Fatalf("the reviewer's task records %+v, want its hold of another holder untouched (%+v)", hold, other)
+		if hold := r.recorded(planner); hold == nil || hold.Episode != other.Episode {
+			t.Fatalf("the planner's task records %+v, want its hold of another holder untouched (%+v)", hold, other)
 		}
 		// The implementer's own work still runs, so its task's hold is its own now.
 		if hold := r.recorded(r.implementer); hold == nil || hold.Holder != r.implementer {

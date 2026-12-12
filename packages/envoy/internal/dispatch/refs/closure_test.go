@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -206,13 +207,31 @@ func closureStatementRows(t *testing.T, database *store.Store, statement string,
 	return got
 }
 
+// documentMember is the member the references read answers for the document stored at refKey,
+// read through q, reached at depth 1 through via: kind artifact at the document's own address
+// (ArtifactRef).
+func documentMember(t *testing.T, q store.Queryer, refKey string, via model.ReferenceVia) Member {
+	t.Helper()
+	var issue, session *string
+	var project, slug, kind string
+	var primary bool
+	if err := q.QueryRow(context.Background(), `
+		select issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary from artifacts where ref_key = $1
+	`, refKey).Scan(&issue, &project, &session, &slug, &kind, &primary); err != nil {
+		t.Fatalf("read the document at %s: %v", refKey, err)
+	}
+	return Member{Kind: graphstore.KindArtifact, Address: ArtifactRef(issue, project, session, slug, kind, primary),
+		RefKey: refKey, Depth: 1, Via: via}
+}
+
 // Closure's members are main's rows of depth 1 over the same data, each at depth 1 with main's
 // via: a block its document still holds reaches that document, one no version holds reaches
 // nothing, and the documents of the chain past its first, which main's walk answered at depths
-// two to nine, are no member. It reads as somebody who proves no author, and no node of this data
-// is reserved for one, so the predicates it binds leave every member main answered. Main's rows
-// here are its whole walk's, and the cut the other comparisons read (mainDepthOneQuery) answers
-// the same rows of depth 1 over the chain's rows past depth 1 (requireTheCutAgrees).
+// two to nine, are no member. No document of this data moved, so each member is the document of
+// kind artifact at its own address. It reads as somebody who proves no author, and no node of
+// this data is reserved for one, so the predicates it binds leave every row main answered. Main's
+// rows here are its whole walk's, and the cut the other comparisons read (mainDepthOneQuery)
+// answers the same rows of depth 1 over the chain's rows past depth 1 (requireTheCutAgrees).
 func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
 	t.Parallel()
 	fixture := newClosureFixture(t)
@@ -254,7 +273,7 @@ func TestTheClosureProbesDocumentBlocksThroughItsNodeIndex(t *testing.T) {
 		t.Fatalf("set local enable_seqscan = off: %v", err)
 	}
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+linksOutQuery(), "CORE-1", VisibilityArg(model.Actor{})).Scan(&raw); err != nil {
+	if err := tx.QueryRow(ctx, "explain (format json) "+linksOutQuery(), closureArgs("CORE-1", model.Actor{})...).Scan(&raw); err != nil {
 		t.Fatalf("explain the out statement: %v", err)
 	}
 	plan := explaintest.OnePlan(t, raw)
@@ -324,11 +343,12 @@ func lineDiff(got, want []string) string {
 	return fmt.Sprintf("%d missing [%s], %d unexpected [%s]", len(missing), first(missing), len(unexpected), first(unexpected))
 }
 
-// memberLines is each member as "<ref_key> depth <depth> via <kind> <id>", sorted.
+// memberLines is each member as "<ref_key> <kind> <address> depth <depth> via <kind> <id>",
+// sorted.
 func memberLines(members []Member) []string {
 	lines := make([]string, len(members))
 	for index, member := range members {
-		lines[index] = fmt.Sprintf("%s depth %d via %s %s", member.RefKey, member.Depth, member.Via.Kind, member.Via.ID)
+		lines[index] = fmt.Sprintf("%s %s %s depth %d via %s %s", member.RefKey, member.Kind, member.Address, member.Depth, member.Via.Kind, member.Via.ID)
 	}
 	slices.Sort(lines)
 	return lines
@@ -352,35 +372,6 @@ func membersDiff(members, want []Member, wantName string) (string, []Member) {
 	return strings.Join(problems, "; "), got
 }
 
-// writeOutsideStoreNodes writes n session nodes into graph_nodes, each live and visible to its
-// project, and one value of each into graph_tuples, none of which any read of these tests
-// reaches, and analyzes both tables. Every read of the graph binds the visibility registry's
-// predicates (visibility.go), each a probe of graph_nodes by its key, and graph_edges' own tuple
-// arm reads graph_tuples by its far end, so both are tables the statements read, and a test that
-// holds every table its statements read to a real size holds these two to one too. A value is no
-// relation, so no arm of graph_edges answers one.
-func writeOutsideStoreNodes(t *testing.T, pool *store.Pool, n int) {
-	t.Helper()
-	ctx := context.Background()
-	if _, err := pool.Exec(ctx, `
-		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		select 'session', 'outside-session-' || i, 'session', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0
-		from generate_series(1, $1::int) i
-	`, n); err != nil {
-		t.Fatalf("write %d outside nodes into graph_nodes: %v", n, err)
-	}
-	if _, err := pool.Exec(ctx, `
-		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select 'session', 'outside-session-' || i, 'name', 'value', 'Outside session ' || i, now(), '{"kind":"user","id":"alice"}', 0
-		from generate_series(1, $1::int) i
-	`, n); err != nil {
-		t.Fatalf("write a value of each of %d outside nodes into graph_tuples: %v", n, err)
-	}
-	if _, err := pool.Exec(ctx, "analyze graph_nodes, graph_tuples"); err != nil {
-		t.Fatalf("analyze graph_nodes and graph_tuples: %v", err)
-	}
-}
-
 // The references read reads one hop in each direction, keyed by the issue and its own content,
 // however large the graph beyond them. On a graph of the size and shape of a real issue's closure
 // (newOneHopFixture), Closure answers under the route's 2 s bound: its links hold the 25
@@ -399,9 +390,7 @@ func writeOutsideStoreNodes(t *testing.T, pool *store.Pool, n int) {
 // are at most 20 times the issue's own content, its links out and in and the rows of both fields;
 // and every table is read through an index by its first key column, artifacts by ref_key, id or
 // the issue's key. Every table a statement reads holds oneHopMinimumRows or more, so the planner
-// plans the default settings on tables of a real size; graph_nodes, which each visibility
-// predicate of the statements probes by its key, is filled to that size with nodes no read of the
-// test reaches (writeOutsideStoreNodes).
+// plans the default settings on tables of a real size.
 //
 // Closure's members are then held to main's rows of depth 1 over the same fixture (depthOneDiff),
 // which hold each document of the first layer: main's statement reads no typed pointer, but the
@@ -417,7 +406,6 @@ func writeOutsideStoreNodes(t *testing.T, pool *store.Pool, n int) {
 func TestTheReferencesReadReadsOnlyTheIssuesOwnLinks(t *testing.T) {
 	t.Parallel()
 	fixture := newOneHopFixture(t)
-	writeOutsideStoreNodes(t, fixture.database.Pool, oneHopMinimumRows)
 	ctx := context.Background()
 	sizes := fixture.sizes(t)
 	bound := sizes.out + sizes.in + sizes.held
@@ -584,15 +572,18 @@ func mainsDepthOneMembers(t *testing.T, database *store.Store, issueKey string) 
 			t.Fatalf("mainDepthOneQuery answered %+v for %s, a row of depth %d", row, issueKey, row.depth)
 		}
 	}
-	return depthOneMembers(rows)
+	return depthOneMembers(t, database, rows)
 }
 
-// depthOneMembers is the members rows of depth 1 make, by ref_key.
-func depthOneMembers(rows []closureRow) []Member {
+// depthOneMembers is the members rows of depth 1 make, by ref_key: no document a fixture
+// compares on moved, so each is the document of kind artifact at its own address, read from
+// database (documentMember).
+func depthOneMembers(t *testing.T, database *store.Store, rows []closureRow) []Member {
+	t.Helper()
 	members := []Member{}
 	for _, row := range rows {
 		if row.depth == 1 {
-			members = append(members, Member{RefKey: row.refKey, Depth: 1, Via: model.ReferenceVia{Kind: row.viaKind, ID: row.viaID}})
+			members = append(members, documentMember(t, database.Pool, row.refKey, model.ReferenceVia{Kind: row.viaKind, ID: row.viaID}))
 		}
 	}
 	sort.Slice(members, func(left, right int) bool { return members[left].RefKey < members[right].RefKey })
@@ -609,7 +600,7 @@ func requireTheCutAgrees(t *testing.T, database *store.Store, issueKey string) [
 	if !slices.ContainsFunc(walk, func(row closureRow) bool { return row.depth > 1 }) {
 		t.Fatalf("main's walk answers no row past depth 1 for %s, so the cut has nothing to leave out; its rows: %+v", issueKey, walk)
 	}
-	want := depthOneMembers(walk)
+	want := depthOneMembers(t, database, walk)
 	if len(want) == 0 {
 		t.Fatalf("main's walk answers no row of depth 1 for %s, so the cut has nothing to keep; its rows: %+v", issueKey, walk)
 	}
@@ -923,6 +914,66 @@ func TestTheReferencesReadAnswersMainsDepthOneMembers(t *testing.T) {
 			})
 		}
 	})
+}
+
+// A retired document's address names its issue (loadArtifactNodes). A comment of CORE-1 links
+// both CORE-2 and CORE-2's retired decisions document, and the references read lists CORE-2 once
+// among the links out, with the kinds of both links; two retired documents of CORE-2 each link
+// CORE-1, and the read lists CORE-2 once among the links in. Each list holds one row for each
+// node, so a client keying its rows by node draws each once.
+func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
+	t.Parallel()
+	tx := prefixFixture(t)
+	ctx := context.Background()
+	if _, err := tx.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('CORE-2', 'CORE', 2, 'Retired its documents', '{"kind":"user","id":"alice"}', 'V')
+	`); err != nil {
+		t.Fatalf("create issue CORE-2: %v", err)
+	}
+	retired := func(slug string) (string, string) {
+		t.Helper()
+		var id, refKey string
+		if err := tx.QueryRow(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			values ('CORE-2', 'CORE', $1, $1, 'doc', false, '{"kind":"user","id":"alice"}')
+			returning id::text, ref_key
+		`, slug).Scan(&id, &refKey); err != nil {
+			t.Fatalf("create the retired document %s: %v", slug, err)
+		}
+		if _, err := tx.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, id); err != nil {
+			t.Fatalf("retire document %s: %v", slug, err)
+		}
+		return id, refKey
+	}
+	decisions, decisionsKey := retired(RetiredDecisionsSlug)
+	notes, _ := retired("notes")
+	comment := createReferenceComment(t, tx, "CORE-1")
+	insertReference(t, tx, "comment", comment, "issue", "CORE-2")
+	insertReference(t, tx, "comment", comment, "artifact", decisionsKey)
+	insertReference(t, tx, "artifact", decisions, "issue", "CORE-1")
+	insertReference(t, tx, "artifact", notes, "issue", "CORE-1")
+
+	references, err := Closure(ctx, tx, model.Actor{}, "CORE-1", text.Origins{})
+	if err != nil {
+		t.Fatalf("read the references of CORE-1: %v", err)
+	}
+	listed := func(links []model.ReferenceLink) []string {
+		rows := []string{}
+		for _, link := range links {
+			rows = append(rows, fmt.Sprintf("%s %s %v via %s %s", link.Node.Kind, link.Node.ID, link.Kinds, link.Via.Kind, link.Via.ID))
+		}
+		return rows
+	}
+	if got, want := listed(references.Links), []string{"issue CORE-2 [mentions] via comment " + comment}; !slices.Equal(got, want) {
+		t.Errorf("the links out of CORE-1 = %q; want %q, the issue once for its own address and its retired document's", got, want)
+	}
+	if got, want := listed(references.LinkedFrom), []string{"issue CORE-2 [mentions] via issue CORE-1"}; !slices.Equal(got, want) {
+		t.Errorf("the links into CORE-1 = %q; want %q, the issue once for its two retired documents", got, want)
+	}
+	if len(references.Members) != 0 {
+		t.Errorf("the members of CORE-1 = %#v; want none, since a retired document's address names its issue", references.Members)
+	}
 }
 
 // randomGraph is one graph loadRandomGraphs writes: its issue, and the document its comment cites

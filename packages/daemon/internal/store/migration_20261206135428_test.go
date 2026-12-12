@@ -122,8 +122,13 @@ func TestTheDeliveryBackgroundHoldMigrationRunsForwardAndBack(t *testing.T) {
 	if got := rowsAsText(t, st, columns); len(got) != 0 {
 		t.Fatalf("hold columns before the migration = %q, want none", got)
 	}
+	// The claim is written as the release before writes it, naming each column it writes: this
+	// release's PutClaim names columns that migrations above this one add.
 	c := tmuxClaim("legion-LEGION-209-implementer")
-	if err := st.PutClaim(ctx, c); err != nil {
+	if _, err := st.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, 0, 0, 0, 0)`,
+		string(c.Token), c.Project, c.Tree, c.Issue, string(c.Role), int64(c.Generation), c.Session, c.SessionFile, string(c.State)); err != nil {
 		t.Fatalf("put claim before the migration: %v", err)
 	}
 	const insert = `insert into pending_task_deliveries (claim_token, delivery_id, task, phase, generation, queued_at)

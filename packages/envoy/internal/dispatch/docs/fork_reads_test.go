@@ -294,7 +294,7 @@ func TestForkReadsAMarkQuoteAnswersItsAnchorAndAVersionAfterItReusesItsRendering
 	checks := checkRenderings(service)
 	topLevel := map[string]bool{}
 	for _, block := range persistedProofTree(t, service.store, artifactID).Children {
-		if id, _ := block.Attrs[pmdoc.BlockIDAttr].(string); id != "" {
+		if id := block.ID(); id != "" {
 			topLevel[id] = true
 		}
 	}

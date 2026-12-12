@@ -128,7 +128,7 @@ func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	answer, ok := s.compact(w, r, target.machine, target.token, target.by)
+	answer, ok := s.compact(w, target.request, target.machine, target.token, target.by)
 	if !ok {
 		return
 	}
@@ -169,8 +169,7 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // It is what a claim whose provider keeps refusing its session reaches for first. The session,
 // its workspace and everything the worker knows of its issue stay where they are, and what goes
 // is the length of the transcript the provider is asked to read — where a fresh session keeps
-// nothing at all. The controller's skill has it try this one first and ask for a fresh session
-// only when the claim is still refused after it (skills/legion-controller).
+// nothing at all.
 //
 // It reaches a claim whose agent is ready or idle and no suspension is held over, which is the
 // pair of states the machine itself takes a compaction in (supervise's onCompact rows). The
@@ -224,7 +223,8 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // is the daemon's controller keeper's to do in every state the controller is in, and a compaction
 // stops nothing — the session, its process and everything the controller holds stay, and only
 // the transcript gets shorter. The controller's own door still cannot name it, since that door
-// takes only the six workflow roles (claimCompact).
+// names a claim by an issue and a role of it, or by the token of an agent of that issue, and the
+// controller's claim belongs to no issue (agentDoor, claimCompact).
 //
 // So what the refusals of this door name as starting a controller claim again is never the fresh
 // session: it is that keeper for a controller suspended, failed or retired, and the operator's own
@@ -384,7 +384,8 @@ func boundReason(text string) string {
 // A claim the machine refused as working that the view, read after that refusal, no longer
 // shows working — its turn ended, or another request suspended it — is answered as one that
 // moved under the request, with nothing of it changed (refuseMovedClaim), rather than read:
-// every answer of the shared read says the claim "is stored working", which it no longer is.
+// the shared read is for claims still stored working (its answers assume a working claim, or
+// report that its own running read left it no longer working).
 //
 // Where that shared read finds no process behind the claim, this door has no agent to ask and
 // no session to compact, so it answers as it answers every claim that runs none: the code of a

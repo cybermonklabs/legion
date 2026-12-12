@@ -1,0 +1,8 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "tlsalerttest",
+    srcs = ["tlsalerttest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/tlsalert/tlsalerttest",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

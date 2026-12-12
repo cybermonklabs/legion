@@ -58,9 +58,11 @@ function parallelModeOf(suite: Suite): ParallelMode {
  *  which Playwright packs with other such rows of its file (:2421-2423 and :2443-2450) and which
  *  this places alone. Playwright's own split spreads those rows over the legs too, so placing
  *  them one by one cuts no group that must stay on one machine (e2e/shard-split.ts says why).
- *  Every project of this config is `fullyParallel` and no spec file sets a mode, so every row of
- *  it is its own unit today; e2e/__tests__/shard-split.test.ts lists a fixture config that holds
- *  the other shapes. */
+ *  Every project of this config is `fullyParallel`, and one spec file sets a mode:
+ *  e2e/conversation-large.e2e.ts runs its three rows as one `serial` describe, so in its project,
+ *  `chromium-alone`, which the shard lane does not run, they are one unit. Every other row of the
+ *  config is its own unit today; e2e/__tests__/shard-split.test.ts lists a fixture config that
+ *  holds the other shapes. */
 function groupOf(test: TestCase): { holder: TestCase | Suite; kind: UnitKind } {
   let insideParallel = false;
   let outermostSequential: Suite | undefined;

@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "status"
+  ],
+  "type": "object"
+}

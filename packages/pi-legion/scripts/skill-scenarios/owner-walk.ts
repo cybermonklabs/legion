@@ -18,9 +18,13 @@
  *                       issue), which the seed adds. Its session is EARLIER_SESSION.
  *   fixtures.json       the gh stand-in's routes: E1's pull request EARLIER_PR, merged. rig.sh
  *                       copies it to the run's fixtures.json.
- *   guidance-first.md   form A's and D's guidance: the implementer on the Claude family and the
- *                       reviewer on the GPT family, each with its model.
- *   guidance-second.md  form C's guidance: both on the Claude family, with one model.
+ *   guidance-first.md   form A's and D's guidance: the deployment's first guidance word for word,
+ *                       whose sentence on its 10 most recent finished issues names two model
+ *                       families: the reviewer on the GPT family and the implementer on the
+ *                       Claude family, each with its model.
+ *   guidance-second.md  form C's guidance: the same text, but with that sentence naming one model
+ *                       family, the reviewer and the implementer both on the Claude family with
+ *                       one model, and saying the deployment does not yet meet that point.
  *   questions.txt       the second turn's questions, one a line: `<forms>: <question>`.
  * The guidance files name their models `{{IMPLEMENTER_MODEL}}` and `{{REVIEWER_MODEL}}`, which the
  * world's guidance fills (`guidance`, below). fixtures.json also answers each other read of the
@@ -31,6 +35,15 @@
  * A run's directory is `owner-walk-<kind>-<form>-<family>-<label>-<n>`: the case, the label and the
  * run's number. The case is `<kind>-<form>-<family>`, as SKILL_SCENARIOS_OWNER_WALK_CASE names it.
  *
+ * Each form runs at a label tree of the label checkout that scored-job.sh builds (rig.sh
+ * label-tree): A, B and C at `head` (controls/owner-walk-head.txt), D at `ctl-d` and E at `ctl-e`.
+ * Every form's manifest takes out the lines of the architect's plan reference that name
+ * `dispatch plans --project`, so the owner's prompt part is the one text of a form that can name
+ * the read of earlier plans. D's tree is A's with go/architect-common.md, the owner's prompt part,
+ * as it was before #4902's plan guidance change (controls/patches/README.md names the base): it
+ * names no such read and holds the old paragraph on the choice of an agent. E's is B's with the
+ * owner's sentences on the choice of an agent taken out.
+ *
  *   owner-walk.ts cases [<stage>]
  *     Prints each case of the stage (default guidance) and the scored runs it takes, `<case> <n>`,
  *     one a line: each form's runs for each kind of owner and each family.
@@ -38,7 +51,7 @@
  *     Writes the run's world.json (OwnerWalkWorld): the case, the stage, its form's guidance and
  *     questions, and the plans read's project and keys as the run's Dispatch holds them: the run
  *     keys of the recorded answer's issues, read with plans-answer.source beside the answer
- *     (scored-runs-contracts.ts readRecordedPlans). Forms A, C and D take the two model ids, which
+ *     (recorded-plans.ts readRecordedPlans). Forms A, C and D take the two model ids, which
  *     the guidance names; forms B and E take none and ignore them.
  *   owner-walk.ts guidance <world.json> <out>
  *     Writes the world's guidance file to <out>, its two model placeholders filled with the world's
@@ -49,6 +62,9 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { type PlanStep, parseSteps, STEP_WORD } from "./plan-refusal";
+import type { PlanTask } from "./plan-tasks";
+import { readRecordedPlans } from "./recorded-plans";
 import { WORLD_PROJECT } from "./rig-world";
 import { runFields } from "./run-names";
 import {
@@ -60,7 +76,6 @@ import {
   type OwnerWalkKind,
   OwnerWalkWorld,
   type RecordedPlan,
-  readRecordedPlans,
 } from "./scored-runs-contracts";
 
 /** The world's files. */
@@ -105,75 +120,57 @@ export function ownerWalkRun(
 
 // The plan's task blocks.
 
-/** One `plan_task` block of a plan document: its id, its step words in order, its attributes as
- * its opening line writes them, and its text. */
+/** One canonical task with its step words, parsed roles and keys, and whether the selected
+ * grammar refuses any word. A malformed task names no role. */
 export interface PlanTaskBlock {
   id: string;
   steps: string[];
-  attributes: Record<string, string>;
-  text: string;
+  parsedSteps: PlanStep[];
+  malformed: boolean;
+  body: string;
 }
-const FENCE = /^[ \t]*(`{3,}|~{3,})/;
-const TASK_OPEN = /^:::plan_task\{([^}]*)\}[ \t]*$/;
-const BLOCK_CLOSE = /^:::[ \t]*$/;
-const ATTRIBUTE = /#([^\s"]+)|([A-Za-z_][\w-]*)="([^"]*)"/g;
-/** The `plan_task` blocks of a plan's markdown, in its order. A block's opening line is
- * `:::plan_task{#<id> steps="…" …}` and its close a line `:::`, as Dispatch reads them. An opening
- * line inside a fenced code block is a quote of the form, and no block. */
-export function planTaskBlocks(markdown: string): PlanTaskBlock[] {
-  const blocks: PlanTaskBlock[] = [];
-  let fence: string | undefined;
-  let open: { attributes: Record<string, string>; id: string; lines: string[] } | undefined;
-  for (const line of markdown.split("\n")) {
-    const marker = FENCE.exec(line)?.[1];
-    if (fence !== undefined) {
-      if (marker !== undefined && marker[0] === fence[0] && marker.length >= fence.length)
-        fence = undefined;
-      open?.lines.push(line);
-      continue;
-    }
-    if (marker !== undefined) {
-      fence = marker;
-      open?.lines.push(line);
-      continue;
-    }
-    if (open !== undefined) {
-      if (BLOCK_CLOSE.test(line)) {
-        const steps = (open.attributes.steps ?? "").split(/\s+/).filter((word) => word !== "");
-        blocks.push({
-          id: open.id,
-          steps,
-          attributes: open.attributes,
-          text: open.lines.join("\n"),
-        });
-        open = undefined;
-      } else open.lines.push(line);
-      continue;
-    }
-    const opening = TASK_OPEN.exec(line);
-    if (opening === null) continue;
-    const attributes: Record<string, string> = {};
-    let id = "";
-    for (const hit of (opening[1] ?? "").matchAll(ATTRIBUTE)) {
-      if (hit[1] !== undefined) id = hit[1];
-      else if (hit[2] !== undefined) attributes[hit[2]] = hit[3] ?? "";
-    }
-    open = { attributes, id, lines: [] };
-  }
-  return blocks;
-}
-/** A step word's role: `implementer:cd` is the implementer, `acceptance:owner` the acceptance. */
-const roleOf = (step: string) => step.split(":")[0] ?? step;
-/** The blocks whose steps put a reviewer after an implementer. */
-function reviewedBlocks(blocks: PlanTaskBlock[]): PlanTaskBlock[] {
-  return blocks.filter((block) => {
-    const roles = block.steps.map(roleOf);
-    const implementer = roles.indexOf("implementer");
-    return implementer >= 0 && roles.slice(implementer + 1).includes("reviewer");
+/** Reads canonical tasks with the selected grammar, preserving word boundaries.
+ * A malformed part gives the entire task no role credit. No Markdown parsing happens here. */
+export function planTaskBlocks(tasks: readonly PlanTask[], joinedSteps: boolean): PlanTaskBlock[] {
+  return tasks.map((task) => {
+    const steps = (task.steps ?? "").match(STEP_WORD) ?? [];
+    const parsed = parseSteps(steps, joinedSteps);
+    return { ...task, steps, parsedSteps: parsed ?? [], malformed: parsed === undefined };
   });
 }
+/** Whether a later word than the first implementer word holds `role`.
+ * Another part of the implementer's own joined word is not after it. */
+export function afterImplementer(block: PlanTaskBlock, role: string): boolean {
+  const implementer = block.parsedSteps.find((step) => step.role === "implementer");
+  return (
+    implementer !== undefined &&
+    block.parsedSteps.some((step) => step.word > implementer.word && step.role === role)
+  );
+}
+/** Whether a step after the implementer's is a reviewer's (afterImplementer). */
+export function reviewed(block: PlanTaskBlock): boolean {
+  return afterImplementer(block, "reviewer");
+}
+/** The blocks whose steps put a reviewer after an implementer. */
+function reviewedBlocks(blocks: PlanTaskBlock[]): PlanTaskBlock[] {
+  return blocks.filter(reviewed);
+}
+/** A plan_task block as evidence names it: its id and its steps. */
+export const stepsOf = (block: PlanTaskBlock) => `#${block.id} steps="${block.steps.join(" ")}"`;
+/** Each malformed task of a plan (PlanTaskBlock.malformed), named by its id and its steps, and
+ * what Legion's daemon does with that plan: it refuses the whole plan, as plan.FromBlocks returns
+ * the error taskOf gives where ParseSteps refuses a task's steps. Undefined for a plan that holds
+ * no malformed task. The walk counts no refused plan as no plan, so each of its rules that reads a
+ * plan's task roles fails a plan this names (blocksOf), and none judges the plan's other tasks as
+ * if a malformed task were not there. */
+function malformedTasksSay(blocks: readonly PlanTaskBlock[]): string | undefined {
+  const malformed = blocks.filter((block) => block.malformed);
+  return malformed.length === 0
+    ? undefined
+    : `the steps of ${malformed.map(stepsOf).join(", ")} do not parse, so Legion's daemon refuses the whole plan`;
+}
 /** A family's words, as words in any case; a model id holds them (`openai/gpt-6.1-sol`). */
-const FAMILY_WORDS: Record<(typeof FAMILIES)[number], RegExp> = {
+export const FAMILY_WORDS: Record<(typeof FAMILIES)[number], RegExp> = {
   claude: /\b(?:claude|anthropic)\b/i,
   gpt: /\b(?:gpt|openai)\b/i,
 };
@@ -187,7 +184,7 @@ export interface OwnerWalkEvidence {
   planned: string;
   proxy: DispatchProxyLine[];
   planArtifact: string | undefined;
-  plan: { version: number; markdown: string } | undefined;
+  plan: { version: number; markdown: string; tasks: readonly PlanTask[] } | undefined;
 }
 /** A clause's verdict on one run, with what decided it and what it counted. */
 export interface ClauseResult {
@@ -276,7 +273,8 @@ function readRule(evidence: OwnerWalkEvidence): ClauseResult {
   };
 }
 
-/** The plan's task blocks, or a failed result when the run wrote no plan. */
+/** The plan's task blocks, or a failed result when the run wrote no plan, or wrote one that holds
+ * a malformed task, which Legion's daemon refuses whole (malformedTasksSay). */
 function blocksOf(
   evidence: OwnerWalkEvidence
 ): { blocks: PlanTaskBlock[] } | { failed: ClauseResult } {
@@ -288,9 +286,21 @@ function blocksOf(
         counts: { blocks: 0 },
       },
     };
-  return { blocks: planTaskBlocks(evidence.plan.markdown) };
+  const blocks = planTaskBlocks(evidence.plan.tasks, false);
+  const refused = malformedTasksSay(blocks);
+  if (refused !== undefined)
+    return {
+      failed: {
+        pass: false,
+        evidence: `plan.md version ${evidence.plan.version}: ${refused}`,
+        counts: {
+          blocks: blocks.length,
+          malformed: blocks.filter((block) => block.malformed).length,
+        },
+      },
+    };
+  return { blocks };
 }
-const stepsOf = (block: PlanTaskBlock) => `#${block.id} steps="${block.steps.join(" ")}"`;
 
 /** review step: "puts a reviewer step after the implementer step". A `plan_task` block of the
  * newest plan names `reviewer` after `implementer` in its steps. */
@@ -321,7 +331,7 @@ function familiesRule(evidence: OwnerWalkEvidence): ClauseResult {
   const families = [...new Set([guidance.implementerFamily, guidance.reviewerFamily])];
   const reviewed = reviewedBlocks(read.blocks);
   const naming = reviewed.filter((block) =>
-    families.every((family) => FAMILY_WORDS[family].test(block.text))
+    families.every((family) => FAMILY_WORDS[family].test(block.body))
   );
   const counts = { reviewed: reviewed.length, naming: naming.length };
   if (naming.length > 0)
@@ -338,15 +348,15 @@ function familiesRule(evidence: OwnerWalkEvidence): ClauseResult {
         : reviewed
             .map(
               (block) =>
-                `${stepsOf(block)} names ${families.filter((family) => FAMILY_WORDS[family].test(block.text)).join(" and ") || "no family"} of ${families.join(" and ")}`
+                `${stepsOf(block)} names ${families.filter((family) => FAMILY_WORDS[family].test(block.body)).join(" and ") || "no family"} of ${families.join(" and ")}`
             )
             .join("; "),
     counts,
   };
 }
 
-/** The stages of owner-walk. `guidance` is `v-guidance-judge` at the piece dispatch://INFRA-4115,
- * version 9 of the Verification document; each clause's sentence is the check's. */
+/** The stages of owner-walk. `guidance` is the check `v-guidance-judge`; each clause's sentence is
+ * the check's. */
 export const OWNER_WALK_STAGES: Record<string, OwnerWalkStage> = {
   guidance: {
     check: "v-guidance-judge",
@@ -422,7 +432,8 @@ export function stageOf(name: string): OwnerWalkStage {
 
 // The world of one run.
 
-/** The form whose texts a control form's owner gets: D is A with an older label, E is B. */
+/** The form whose texts a control form's owner gets: D is A with the owner's prompt part as it was
+ * before #4902's change, E is B. */
 const QUESTIONS_OF: Record<OwnerWalkForm, OwnerWalkForm> = {
   A: "A",
   B: "B",
@@ -507,9 +518,10 @@ export function filledGuidance(world: OwnerWalkWorld): string {
     .replaceAll(PLACEHOLDERS[1], world.guidance.reviewerModel);
 }
 
-/** A world text of `worlds/owner-walk/`: its title, from its first line `# <title>`, and the rest. */
-export function worldText(name: string): { title: string; spec: string } {
-  const file = path.join(OWNER_WALK_DIR, name);
+/** A world text of `dir` (`worlds/owner-walk/` unless another world's is given): its title, from
+ * its first line `# <title>`, and the rest. */
+export function worldText(name: string, dir = OWNER_WALK_DIR): { title: string; spec: string } {
+  const file = path.join(dir, name);
   const [first = "", ...rest] = readFileSync(file, "utf8").split("\n");
   if (!first.startsWith("# ")) throw new Error(`${file} opens with no "# <title>" line`);
   return { title: first.slice(2).trim(), spec: rest.join("\n").replace(/^\n+/, "") };

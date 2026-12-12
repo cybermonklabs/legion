@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "procgroup",
+    srcs = ["procgroup.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/procgroup",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/programbound"],
+)
+
+go_test(
+    name = "procgroup_test",
+    srcs = ["procgroup_test.go"],
+    embed = [":procgroup"],
+    deps = ["//packages/daemon/internal/testwait"],
+)

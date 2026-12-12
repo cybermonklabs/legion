@@ -85,11 +85,8 @@ func TestVerifyDoesNotCallAnEndedRequestAForgery(t *testing.T) {
 // on callers that merely hung up.
 func TestEndedRequestOutranksTheTokensOwnFault(t *testing.T) {
 	issuer := oidctest.New(t)
-	signing := issuer.PublishKey(t, "signing-key")
-	verifier, err := New(context.Background(), issuer.URL(), testAudience)
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+	keys, signing := keysFor(t, issuer, "signing-key")
+	verifier := NewWithKeys(issuer.URL(), testAudience, keys)
 	// Same key id as the published key, different key material: a forgery.
 	forged := issuer.Mint(t, oidctest.NewKey(t, signing.KeyID()),
 		issuer.Claims(testSubject, testAudience))

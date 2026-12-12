@@ -10,6 +10,7 @@ import (
 	gws "github.com/gorilla/websocket"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -24,15 +25,15 @@ func upgradedPair(t *testing.T) (served, client *gws.Conn) {
 		}
 		upgraded <- conn
 	}))
-	t.Cleanup(server.Close)
+	testcleanup.Add(t, server.Close)
 	client, response, err := dialLive(t, gws.DefaultDialer, "ws"+strings.TrimPrefix(server.URL, "http"), nil)
 	if err != nil {
 		t.Fatalf("dial the test server: %v", err)
 	}
 	_ = response.Body.Close()
-	t.Cleanup(func() { _ = client.Close() })
+	testcleanup.Add(t, func() { _ = client.Close() })
 	served = testwait.Receive(t, "the server's end of the upgraded connection", upgraded)
-	t.Cleanup(func() { _ = served.Close() })
+	testcleanup.Add(t, func() { _ = served.Close() })
 	return served, client
 }
 
@@ -47,7 +48,7 @@ func TestARenewedLiveSocketReadDeadlineLiftsTheOneItsTimerApplied(t *testing.T) 
 	served, client := upgradedPair(t)
 	deadlines := clocktest.New(time.Now())
 	socket := newLiveSocket(t.Context(), served, nil, deadlines)
-	t.Cleanup(socket.stopReadDeadline)
+	testcleanup.Add(t, socket.stopReadDeadline)
 
 	const wait = time.Second
 	socket.awaitPong(wait)

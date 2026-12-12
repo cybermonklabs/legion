@@ -1,0 +1,59 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "anchor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AnchorInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "asked_of": {
+      "description": "A signed-in person's email; it stays selected even if the issue's assignee changes. When absent the issue assignee or project default receives the ask.",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "multiple": {
+      "type": [
+        "null",
+        "boolean"
+      ]
+    },
+    "options": {
+      "items": {
+        "$ref": "#/components/schemas/AskOption"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "question": {
+      "type": "string"
+    },
+    "urgency": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "question"
+  ],
+  "type": "object"
+}

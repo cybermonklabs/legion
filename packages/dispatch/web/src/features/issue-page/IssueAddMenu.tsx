@@ -9,6 +9,7 @@ import {
 } from "react";
 
 import type { IssueDetails } from "../../api/types";
+import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
 import { pageHeaderControl, pageMenu, pageMenuItem } from "../../theme/classes";
 import { placeInView } from "../doc/readers-place";
 import { assigneeControlName } from "../issue/AssigneeControl";
@@ -162,7 +163,23 @@ export function IssueAddMenu({
     read();
   });
   useEffect(() => {
-    const watching = new MutationObserver(read);
+    // Details' history holds no control an entry reaches: it is drawn after every row of Details
+    // (`IssueMarginPanel`), and a long one keeps drawing into its entries while its reads answer,
+    // a reference's name or an agent's name at a time. A read asks of a control whether it is
+    // drawn (`checkVisibility()`), which lays the page out, so a batch of changes made inside the
+    // history alone reads nothing. A change of the history's own element, or of anything outside
+    // it, is read as before.
+    const watching = new MutationObserver((records) => {
+      const history = (drawerBox ?? panel.current)?.querySelector(HISTORY_SECTION);
+      if (
+        history != null &&
+        records.length > 0 &&
+        records.every((record) => history.contains(record.target) && record.target !== history)
+      ) {
+        return;
+      }
+      read();
+    });
     let header: Element | null = null;
     const watch = () => {
       header = document.querySelector(ISSUE_HEADER);
@@ -299,8 +316,10 @@ export function IssueAddMenu({
           };
           const inHeader = control?.closest(ISSUE_HEADER) != null;
           const shut = control?.closest("[hidden]") != null;
+          // The reader's own press opens or closes Details here, so an opening of the page's own
+          // after it reverses no close of theirs (`useMarginDrawerState`).
           if (drawer !== undefined && (inHeader ? drawer.open : shut && !drawer.open)) {
-            drawer.setOpen(!inHeader);
+            drawer.setOpen(!inHeader, "reader");
             requestAnimationFrame(() => requestAnimationFrame(reach));
             return;
           }
@@ -423,21 +442,36 @@ interface AddableField {
 /** The issue page's header, which draws the assignee's control. */
 const ISSUE_HEADER = "[data-issue-header]";
 
+/** Details' history (`IssueHistory.tsx`), drawn under the panel after every control an entry
+ *  reaches, and none of them inside it. */
+const HISTORY_SECTION = '[data-testid="issue-history"]';
+
+/** The attributes a control's name is found in: `aria-label`, or, on a single pick's trigger,
+ *  which `MultiSelect` names through `aria-labelledby`, the same words in
+ *  `CONTROL_NAME_ATTRIBUTE` (the header's assignee picker is one). Both the lookup
+ *  (`controlNamed`) and the watch (`WATCHED`) read this one list, so a way of naming added here
+ *  is found and watched at once, as `USABLE_CONTROL_ATTRIBUTES` is for `usableControl`. */
+const NAMING_ATTRIBUTES = ["aria-label", CONTROL_NAME_ATTRIBUTE] as const;
+
 /** What Add watches under Details and the header: each element drawn or removed, and each
- *  attribute that names a control or that `usableControl` reads. */
+ *  attribute that names a control (`NAMING_ATTRIBUTES`) or that `usableControl` reads. */
 const WATCHED: MutationObserverInit = {
-  attributeFilter: ["aria-label", ...USABLE_CONTROL_ATTRIBUTES],
+  attributeFilter: [...NAMING_ATTRIBUTES, ...USABLE_CONTROL_ATTRIBUTES],
   attributes: true,
   childList: true,
   subtree: true,
 };
 
-/** The control named `name`, anywhere on the page, while it takes a press (`usableControl`),
- *  else `null`: the one lookup both an entry's listing and its press read, so Add lists an entry
- *  exactly while a press on it opens its control. A control in the closed drawer still takes a
- *  press, and the press opens Details first. The fields the panel draws are edited by their own
- *  controls; this is how the add menu reaches one instead of drawing it twice. */
+/** The control named `name` in any of `NAMING_ATTRIBUTES`, anywhere on the page, while it takes
+ *  a press (`usableControl`), else `null`: the one lookup both an entry's listing and its press
+ *  read, so Add lists an entry exactly while a press on it opens its control. A control in the
+ *  closed drawer still takes a press, and the press opens Details first. The fields the panel
+ *  draws are edited by their own controls; this is how the add menu reaches one instead of
+ *  drawing it twice. */
 function controlNamed(name: string): HTMLElement | null {
-  const control = document.querySelector<HTMLElement>(`[aria-label="${CSS.escape(name)}"]`);
+  const named = CSS.escape(name);
+  const control = document.querySelector<HTMLElement>(
+    NAMING_ATTRIBUTES.map((attribute) => `[${attribute}="${named}"]`).join(", ")
+  );
   return usableControl(control) ? control : null;
 }

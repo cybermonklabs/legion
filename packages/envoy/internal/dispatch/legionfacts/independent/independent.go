@@ -24,14 +24,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-// Querier is the database connection this reading needs: one that answers a query. A pool, a
-// connection or a transaction is one.
-type Querier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
 
 // Scope is what one reading covers: the project whose issues it reads. A reading names the scope
 // it read (Reading.Scope), so a caller can print it.
@@ -117,7 +111,7 @@ type Reading struct {
 
 // Read answers the facts of every issue the scope has Legion phase work for, open or closed, as
 // of the window's end, read in one repeatable-read snapshot when db can begin a transaction.
-func Read(ctx context.Context, db Querier, scope Scope, window Window) (Reading, error) {
+func Read(ctx context.Context, db store.Queryer, scope Scope, window Window) (Reading, error) {
 	if !window.From.IsZero() {
 		return Reading{}, fmt.Errorf("independent.Read covers the whole history up to To; non-zero Window.From %s is unsupported", window.From.UTC().Format(time.RFC3339))
 	}

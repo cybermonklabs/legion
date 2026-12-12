@@ -198,16 +198,18 @@ func TestBackgroundHoldHolderIsToldLive(t *testing.T) {
 // report grace, with the runtime's observation period and the daemon's probe interval past the run
 // (holdQuietPeriod), so what decides inside a window is the clearing report and nothing else, and
 // each window is read for a turn, an observation, a probe or a pane's post (quietWindow). The first
-// issue's tester holds its implementer's task in rows (a), (c) and (d), where its reviewer's turn
-// is the other turn of (c); the second's implementer holds its own task and its tester's (b).
+// issue's tester holds its implementer's task in rows (a), (c) and (d), where its planner's turn
+// is the other turn of (c); the second's implementer holds its own task and its tester's (b). The
+// other turn is a planner's, not a reviewer's: a reviewer launches only at a recorded pull
+// request's head (specs' reviewCommits), and the rig's issues record none.
 func TestBackgroundHoldClearDecidesLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	h := startHoldRig(t, holdQuietPeriod)
 	h.cfg.ProbeInterval = holdQuietPeriod
 	shared, both := h.cfg.Project+"-1", h.cfg.Project+"-2"
-	h.seed(holdSeed(shared, claim.RoleTester, claim.RoleReviewer), holdSeed(both, claim.RoleTester))
+	h.seed(holdSeed(shared, claim.RoleTester, claim.RolePlanner), holdSeed(both, claim.RoleTester))
 	h.boot()
-	h.started(h.token(shared, claim.RoleImplementer), h.token(shared, claim.RoleTester), h.token(shared, claim.RoleReviewer),
+	h.started(h.token(shared, claim.RoleImplementer), h.token(shared, claim.RoleTester), h.token(shared, claim.RolePlanner),
 		h.token(both, claim.RoleImplementer), h.token(both, claim.RoleTester))
 	// Each holder's real job runs to the end of the run: nothing writes the file it waits for.
 	h.startsAJob(h.token(shared, claim.RoleTester), h.jobFile(shared, "tester"), "UNREACHED-"+randomSuffix(t))
@@ -690,10 +692,10 @@ func (h *holdLive) toldNothingWhileAReportIsOwed(issue string) {
 // bound of the receipt (sent-within), after the line (decision-before-send), and nothing else came
 // between the report and the send (quiet-window).
 func (h *holdLive) clearSendsTheTask(issue string) {
-	implementer, tester, reviewer := h.token(issue, claim.RoleImplementer), h.token(issue, claim.RoleTester), h.token(issue, claim.RoleReviewer)
+	implementer, tester, planner := h.token(issue, claim.RoleImplementer), h.token(issue, claim.RoleTester), h.token(issue, claim.RolePlanner)
 	delivery := h.holdByPostedReport(issue, tester, claim.RoleImplementer, "CLEAR-SENDS-")
-	h.pastGrace(implementer, tester, reviewer)
-	before := h.observed(implementer, tester, reviewer)
+	h.pastGrace(implementer, tester, planner)
+	before := h.observed(implementer, tester, planner)
 	mark := h.daemon.count()
 	posted, answered := h.post(tester, false)
 	line := h.awaitDecision(mark, tester, posted, answered, implementer)
@@ -704,7 +706,7 @@ func (h *holdLive) clearSendsTheTask(issue string) {
 	if line.at.After(sent) {
 		h.fails("decision-before-send", "the task went at %s, before the decision line at %s", clockAt(sent), clockAt(line.at))
 	}
-	h.quietWindow(posted, sent, before, implementer, tester, reviewer)
+	h.quietWindow(posted, sent, before, implementer, tester, planner)
 	if lines := h.linesFrom(mark, isDecision); len(lines) != 1 {
 		h.fails("decision-line", "the daemon logged %d decision lines for the one clearing report, want one: %v", len(lines), recordAttrs(lines))
 	}
@@ -778,21 +780,21 @@ func (h *holdLive) clearDecidesBoth(issue string) {
 }
 
 // clearUnderAnotherTurn is row (c): the tester's posted report holds the implementer's phase task
-// (gate), and the reviewer's turn, held open, holds it too. The tester's clearing report makes one
+// (gate), and the planner's turn, held open, holds it too. The tester's clearing report makes one
 // decision line naming the implementer (decision-line); the implementer's task is not sent, and
-// supervise's line that the reviewer's turn holds it comes (not-sent), with nothing else between
-// (quiet-window); and once the reviewer's turn ends the task goes (sent-at-turn-end).
+// supervise's line that the planner's turn holds it comes (not-sent), with nothing else between
+// (quiet-window); and once the planner's turn ends the task goes (sent-at-turn-end).
 func (h *holdLive) clearUnderAnotherTurn(issue string) {
-	implementer, tester, reviewer := h.token(issue, claim.RoleImplementer), h.token(issue, claim.RoleTester), h.token(issue, claim.RoleReviewer)
+	implementer, tester, planner := h.token(issue, claim.RoleImplementer), h.token(issue, claim.RoleTester), h.token(issue, claim.RolePlanner)
 	delivery := h.holdByPostedReport(issue, tester, claim.RoleImplementer, "CLEAR-UNDER-")
-	h.pastGrace(implementer, tester, reviewer)
-	marker := "REVIEWER-TURN-" + randomSuffix(h.t)
+	h.pastGrace(implementer, tester, planner)
+	marker := "PLANNER-TURN-" + randomSuffix(h.t)
 	turn := h.scripted.hold(promptCarrying(marker))
 	defer turn.let()
-	h.deliver(reviewer, "Say the word "+marker+" and nothing else.")
-	started := h.awaitHeld(turn, "the reviewer's turn", time.Minute)
-	h.await("the daemon to read the reviewer working", time.Minute, func() bool { return h.claim(reviewer).State == string(supervise.StateWorking) })
-	before := h.observed(implementer, tester, reviewer)
+	h.deliver(planner, "Say the word "+marker+" and nothing else.")
+	started := h.awaitHeld(turn, "the planner's turn", time.Minute)
+	h.await("the daemon to read the planner working", time.Minute, func() bool { return h.claim(planner).State == string(supervise.StateWorking) })
+	before := h.observed(implementer, tester, planner)
 	mark := h.daemon.count()
 	posted, answered := h.post(tester, false)
 	line := h.awaitDecision(mark, tester, posted, answered, implementer)
@@ -806,22 +808,22 @@ func (h *holdLive) clearUnderAnotherTurn(issue string) {
 		h.fails("not-sent", "within %s of the receipt the daemon logged no line that another claim's turn holds the implementer's task %s", holdDecisionWithin, delivery)
 	}
 	if sent, ok := h.sentAfter(implementer, delivery, posted); ok {
-		h.fails("not-sent", "the implementer's task went at %s, while the reviewer's turn begun at %s still ran", clockAt(sent), clockAt(started))
+		h.fails("not-sent", "the implementer's task went at %s, while the planner's turn begun at %s still ran", clockAt(sent), clockAt(started))
 	}
-	h.quietWindow(posted, gated.at, before, implementer, tester, reviewer)
+	h.quietWindow(posted, gated.at, before, implementer, tester, planner)
 	turn.let()
-	ended, ok := h.awaitTurnFrame(reviewer, shimwire.TypeAgentEnd, started, time.Minute)
+	ended, ok := h.awaitTurnFrame(planner, shimwire.TypeAgentEnd, started, time.Minute)
 	if !ok {
-		h.t.Fatalf("the reviewer's turn did not end within a minute of the stand-in letting it go")
+		h.t.Fatalf("the planner's turn did not end within a minute of the stand-in letting it go")
 	}
 	sent, ok := h.awaitSent(implementer, delivery, posted, ended.Add(time.Minute))
 	if !ok || sent.Before(ended) {
-		h.fails("sent-at-turn-end", "the implementer's task was sent at %s, want once the reviewer's turn ended at %s", clockAt(sent), clockAt(ended))
+		h.fails("sent-at-turn-end", "the implementer's task was sent at %s, want once the planner's turn ended at %s", clockAt(sent), clockAt(ended))
 	}
-	h.note("the decision line named %v %s after the receipt; the reviewer's turn (%v) held the task; that turn ended at %s and the task went at %s",
+	h.note("the decision line named %v %s after the receipt; the planner's turn (%v) held the task; that turn ended at %s and the task went at %s",
 		line.decide, line.at.Sub(line.received).Round(time.Millisecond), gated.Attrs["inTurn"], clockAt(ended), clockAt(sent))
 	h.quiet(implementer, 2*time.Minute)
-	h.quiet(reviewer, 2*time.Minute)
+	h.quiet(planner, 2*time.Minute)
 }
 
 // clearOfNoHold is row (d): with the tester's posted report holding the implementer's phase task
@@ -830,10 +832,10 @@ func (h *holdLive) clearUnderAnotherTurn(issue string) {
 // claim of the issue is sent anything and the held task keeps its hold (nothing-decided). The
 // tester's clearing report then lets the task go.
 func (h *holdLive) clearOfNoHold(issue string) {
-	implementer, tester, reviewer := h.token(issue, claim.RoleImplementer), h.token(issue, claim.RoleTester), h.token(issue, claim.RoleReviewer)
+	implementer, tester, planner := h.token(issue, claim.RoleImplementer), h.token(issue, claim.RoleTester), h.token(issue, claim.RolePlanner)
 	delivery := h.holdByPostedReport(issue, tester, claim.RoleImplementer, "NO-HOLD-")
-	h.pastGrace(implementer, tester, reviewer)
-	before := h.observed(implementer, tester, reviewer)
+	h.pastGrace(implementer, tester, planner)
+	before := h.observed(implementer, tester, planner)
 	mark := h.daemon.count()
 	posted, _ := h.post(implementer, false)
 	time.Sleep(holdDecisionWithin + time.Second)
@@ -841,7 +843,7 @@ func (h *holdLive) clearOfNoHold(issue string) {
 		h.fails("no-decision", "a report of a claim that held nothing logged %d decision lines: %v", len(lines), recordAttrs(lines))
 	}
 	waited := time.Now()
-	for _, token := range []claim.Token{implementer, tester, reviewer} {
+	for _, token := range []claim.Token{implementer, tester, planner} {
 		for _, conn := range h.relay.connsOfClaim(token) {
 			for _, frame := range conn.toShim {
 				if frame.typ == shimwire.TypePrompt && frame.at.After(posted) {
@@ -850,7 +852,7 @@ func (h *holdLive) clearOfNoHold(issue string) {
 			}
 		}
 	}
-	h.quietWindow(posted, waited, before, implementer, tester, reviewer)
+	h.quietWindow(posted, waited, before, implementer, tester, planner)
 	pending := h.pendingVia("", "state", issue, claim.RoleImplementer, "nothing-decided")
 	if hold, held := holdIn(pending.parsed); !held || hold.Role != string(claim.RoleTester) {
 		h.fails("nothing-decided", "after a report of a claim that held nothing the implementer's pendingTask reads %s, want it still held by the tester", pending.parsed)
@@ -870,7 +872,7 @@ func (h *holdLive) clearOfNoHold(issue string) {
 // (noticeSettled), and that turn's report grace (pastGrace). It answers the task's delivery.
 func (h *holdLive) holdByPostedReport(issue string, holder claim.Token, role claim.Role, marker string) string {
 	h.t.Helper()
-	tokens := []claim.Token{h.token(issue, claim.RoleImplementer), h.token(issue, claim.RoleTester), h.token(issue, claim.RoleReviewer)}
+	tokens := []claim.Token{h.token(issue, claim.RoleImplementer), h.token(issue, claim.RoleTester), h.token(issue, claim.RolePlanner)}
 	h.pastGrace(tokens...)
 	session, told := h.toldSoFar(holder, issue)
 	h.post(holder, true, "async-job")

@@ -131,7 +131,7 @@ func linksAreReferences(t *testing.T, boot bootConfig, pages ...string) {
 // bootRefusal is what a server started with env refuses its start with, in main's order: the
 // settings read alone (resolveBootConfig), then, once the canonical origin resolves from them
 // (loadEnvoyConfig, with no envoy.json of the machine's), the addresses beside it
-// (checkServedOrigins). It is nil for a start the server takes.
+// (checkAddresses). It is nil for a start the server takes.
 func bootRefusal(t *testing.T, env settingValues) error {
 	t.Helper()
 	boot, err := resolveBootConfig(env)
@@ -146,7 +146,7 @@ func bootRefusal(t *testing.T, env settingValues) error {
 	if envoyConfig.Dispatch != nil {
 		serverURL = envoyConfig.Dispatch.ServerURL
 	}
-	return checkServedOrigins(boot, serverURL)
+	return checkAddresses(boot, serverURL)
 }
 
 // TestServedAndFormerAddressesAreRefusedAtBoot: the server refuses to start, naming the setting and

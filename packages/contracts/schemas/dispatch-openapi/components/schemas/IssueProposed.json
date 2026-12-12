@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "issue": {
+      "type": "string"
+    },
+    "nodes": {
+      "items": {
+        "$ref": "#/components/schemas/ProposedNode"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "issue",
+    "nodes"
+  ],
+  "type": "object"
+}

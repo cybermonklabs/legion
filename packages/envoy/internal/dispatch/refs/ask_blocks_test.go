@@ -127,7 +127,7 @@ func (row askPartRow) summary() string {
 }
 
 // readAskParts reads every part row of the ask, current ones in order, then removed ones.
-func readAskParts(t *testing.T, q Queryer, askID string) []askPartRow {
+func readAskParts(t *testing.T, q store.Queryer, askID string) []askPartRow {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select block_id, node_id, type, excerpt, coalesce(position, -1), changed_revision,
@@ -150,7 +150,7 @@ func readAskParts(t *testing.T, q Queryer, askID string) []askPartRow {
 }
 
 // askPartSummaries is every part row of the ask as summary writes it.
-func askPartSummaries(t *testing.T, q Queryer, askID string) []string {
+func askPartSummaries(t *testing.T, q store.Queryer, askID string) []string {
 	t.Helper()
 	parts := readAskParts(t, q, askID)
 	summaries := make([]string, len(parts))
@@ -162,7 +162,7 @@ func askPartSummaries(t *testing.T, q Queryer, askID string) []string {
 
 // askPartTexts is every ask_block_texts row of the ask as "<block id> r<revision> <text>", a
 // removed part's text written as "-".
-func askPartTexts(t *testing.T, q Queryer, askID string) []string {
+func askPartTexts(t *testing.T, q store.Queryer, askID string) []string {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select block_id || ' r' || revision || ' ' || coalesce(text, '-')
@@ -180,7 +180,7 @@ func askPartTexts(t *testing.T, q Queryer, askID string) []string {
 }
 
 // askPartState is the ask's indexed revision and the number of the next part id it mints.
-func askPartState(t *testing.T, q Queryer, askID string) (revision, next int) {
+func askPartState(t *testing.T, q store.Queryer, askID string) (revision, next int) {
 	t.Helper()
 	if err := q.QueryRow(context.Background(), `
 		select revision, next_block from ask_block_state where ask_id = $1::uuid and owed_at is null
@@ -616,7 +616,7 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 }
 
 // askPartTargets is every target the current parts of the ask link to, in part id order.
-func askPartTargets(t *testing.T, q Queryer, askID string) []Target {
+func askPartTargets(t *testing.T, q store.Queryer, askID string) []Target {
 	t.Helper()
 	rows, err := q.Query(context.Background(), `
 		select to_kind, to_id from ask_block_refs where ask_id = $1::uuid order by block_id
