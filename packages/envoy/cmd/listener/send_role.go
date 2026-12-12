@@ -86,7 +86,7 @@ func resolveMarkedKeepSend(ctx context.Context, w http.ResponseWriter, d *listen
 	targetHoldsRole := result.Holder == target
 	switch {
 	case targetHoldsRole && result.State == roles.Live:
-		item.HolderEpoch = envelopeHolderEpoch(result.HolderEpoch)
+		stampClaimEpoch(item, result.HolderEpoch)
 		return result, true
 	case request.ConnectedOnly && targetHoldsRole:
 		refuseConnectedRoleStopped(w, record, item.Role)

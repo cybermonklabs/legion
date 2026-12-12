@@ -967,7 +967,7 @@ func keepTakenRoleFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 	key := strings.TrimPrefix(item.DedupeKey, contracts.RoleForwardDedupePrefix)
 	kept := item
 	kept.DedupeKey = takenFrameDedupeKey(key, seq)
-	kept.HolderEpoch = nil
+	dropEpoch(&kept)
 	msgID := takenFrameMsgID(key, role, seq)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	ack, err := publishPastInProcess(ctx, cfg.clk(), func() (bus.StoredAck, error) {
@@ -986,7 +986,7 @@ const withdrawnFrameKeyPrefix = "withdrawn."
 // withdrawnFrame is the withdrawal mark of forwarded, the role message stored at seq on a session's
 // own subject, whose dedupe key without the forward mark is key: forwarded with the dedupe key of
 // the takeover copy of that frame (takenFrameDedupeKey) behind withdrawnFrameKeyPrefix, and with no
-// payload, as it is no message, and no holder epoch, as no copy on a kept lane carries one. It
+// payload, as it is no message, and no epoch pair (dropEpoch), as no copy on a kept lane carries one. It
 // keeps the event id, the topic, the sender and the summary, so a
 // reader of the kept lane sees which forward it withdrew; the forward itself stays on the
 // session's subject.
@@ -994,7 +994,7 @@ func withdrawnFrame(forwarded contracts.Envelope, key string, seq uint64) contra
 	mark := forwarded
 	mark.DedupeKey = withdrawnFrameKeyPrefix + takenFrameDedupeKey(key, seq)
 	mark.Payload = ""
-	mark.HolderEpoch = nil
+	dropEpoch(&mark)
 	return mark
 }
 

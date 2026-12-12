@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 func subscribeExceptionFrames(t *testing.T, client *bus.Client, subject string) <-chan *natsgo.Msg {
@@ -65,11 +66,11 @@ func requireFanoutException(t *testing.T, exceptions []contracts.Envelope, item 
 		t.Fatalf("exception source, source event and topic = %q, %q, %q; want %q, %q, %q",
 			exception.Source, exception.SourceEventID, exception.Topic, "envoy", item.EventID, bus.ExceptionTopicPrefix+item.Topic)
 	}
-	var got deliveryExceptionPayload
+	var got listenerwire.RoleLaneException
 	if err := json.Unmarshal([]byte(exception.Payload), &got); err != nil {
 		t.Fatalf("decode exception payload: %v", err)
 	}
-	want := deliveryExceptionPayload{
+	want := listenerwire.RoleLaneException{
 		OriginalTopic: item.Topic, EventID: item.EventID, Reason: "delivery_failed",
 		RecipientSession: sessionID, PayloadSummary: item.PayloadSummary, Payload: item.Payload,
 		DedupeKey: item.DedupeKey, Source: item.Source, SourceSession: item.SourceSession,

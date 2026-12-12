@@ -7,6 +7,7 @@ go_library(
         "envelope_generated.go",
         "expects_reply.go",
         "listenerwire.go",
+        "role_lane_exception.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
     visibility = ["//visibility:public"],
@@ -22,10 +23,12 @@ go_test(
         "fixtures_test.go",
         "health_test.go",
         "legion_handoff_test.go",
+        "notice_bodies_test.go",
         "outage_test.go",
     ],
     data = [
         ":commands_go_srcs",  # keep
+        "//packages/contracts:files_fixtures_role_notices_any",  # keep
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",  # keep
         "//packages/envoy/loadtest:files_any_go_but_all_any_test_go",  # keep
     ],

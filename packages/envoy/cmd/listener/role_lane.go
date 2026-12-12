@@ -86,7 +86,7 @@ func newRoleForwarder(cfg listenerDeliveryHandlerConfig) *roleForwarder {
 func (f roleForward) forwarded() contracts.Envelope {
 	forwarded := f.item
 	forwarded.DedupeKey = contracts.RoleForwardDedupeKey(f.item, f.sessionID)
-	forwarded.HolderEpoch = envelopeHolderEpoch(f.holderEpoch)
+	stampClaimEpoch(&forwarded, f.holderEpoch)
 	return forwarded
 }
 
@@ -103,6 +103,21 @@ func envelopeHolderEpoch(epoch uint64) *int64 {
 	}
 	value := int64(epoch)
 	return &value
+}
+
+// stampClaimEpoch gives item the epoch pair of a role claim whose holder epoch is epoch: the epoch
+// as envelopeHolderEpoch writes it in holder_epoch, and no holder_generation, since a claim is no
+// lease and carries no generation. It writes both halves of the pair together, so an envelope
+// never carries a generation another writer gave it beside an epoch of the listener's.
+func stampClaimEpoch(item *contracts.Envelope, epoch uint64) {
+	item.HolderEpoch = envelopeHolderEpoch(epoch)
+	item.HolderGeneration = nil
+}
+
+// dropEpoch leaves out both halves of item's epoch pair, holder_epoch and holder_generation, as
+// every copy on a role's kept lane and every answer that names no holder leaves them out.
+func dropEpoch(item *contracts.Envelope) {
+	item.HolderEpoch, item.HolderGeneration = nil, nil
 }
 
 // msgID is the forward's Nats-Msg-Id on subject: the name under which the stream keeps one copy

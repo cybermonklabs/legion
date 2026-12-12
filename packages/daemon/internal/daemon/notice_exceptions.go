@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/roleholder"
 	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/envoy/subjectforms"
@@ -68,19 +69,6 @@ var noticeReholdDelays = [...]time.Duration{30 * time.Second, pluginHeartbeat, m
 // a notice.
 var errNoticeException = errors.New("malformed role-lane exception")
 
-// roleLaneException is the listener's report of one failed role-lane forward, the payload of its
-// exception envelope: the original envelope's topic, summary, payload and dedupe key, the session
-// the forward went to, and why it failed.
-type roleLaneException struct {
-	OriginalTopic    string `json:"original_topic"`
-	EventID          string `json:"event_id"`
-	Reason           string `json:"reason"`
-	RecipientSession string `json:"recipient_session"`
-	PayloadSummary   string `json:"payload_summary"`
-	Payload          string `json:"payload"`
-	DedupeKey        string `json:"dedupe_key"`
-}
-
 // subscribeNoticeExceptions subscribes rehold to every role-lane exception on conn.
 func subscribeNoticeExceptions(conn *nats.Conn, rehold func(data []byte)) (*nats.Subscription, error) {
 	sub, err := conn.Subscribe(noticeExceptionSubjects, func(msg *nats.Msg) { rehold(msg.Data) })
@@ -130,7 +118,7 @@ func (r *outbox) rehold(ctx context.Context, data []byte) error {
 	if envelope.Source != "envoy" || strings.TrimSpace(envelope.EventID) == "" {
 		return fmt.Errorf("%w: envelope %q from source %q", errNoticeException, envelope.EventID, envelope.Source)
 	}
-	var exception roleLaneException
+	var exception listenerwire.RoleLaneException
 	if err := json.Unmarshal([]byte(envelope.Payload), &exception); err != nil {
 		return fmt.Errorf("%w: decode exception %s: %w", errNoticeException, envelope.EventID, err)
 	}
@@ -635,7 +623,7 @@ type reportedNotice struct {
 // summary is the executor's own "<kind> on <issue>" for an issue of this project and whose payload
 // is that notice. ok is false for a report about anything else, a lane of another project
 // among them.
-func (r *outbox) exceptionNotice(exception roleLaneException) (reportedNotice, bool) {
+func (r *outbox) exceptionNotice(exception listenerwire.RoleLaneException) (reportedNotice, bool) {
 	row, ok := record.ParseOutboxKey(exception.DedupeKey)
 	if !ok {
 		return reportedNotice{}, false

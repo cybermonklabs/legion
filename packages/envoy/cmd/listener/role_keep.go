@@ -720,7 +720,7 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 // listener's clock just before the publish, logged at debug: the store time is no earlier than
 // that, so the answer never promises more than the walk keeps.
 func storeKeptRoleCopy(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, item contracts.Envelope, publish keptRolePublish, keep bus.Keep) (keptRoleCopy, error) {
-	item.HolderEpoch = nil
+	dropEpoch(&item)
 	subject := (keptLane{role: role, keepFor: keep.For}).subject()
 	first := bus.KeptMsgID(item.DedupeKey, role)
 	msgID := first
@@ -1471,7 +1471,7 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		if err != nil || !withdrawn {
 			return err
 		}
-		frame.HolderEpoch = forward.HolderEpoch
+		frame.HolderEpoch, frame.HolderGeneration = forward.HolderEpoch, forward.HolderGeneration
 		forward, msgID = frame, withdrawnForwardMsgID(msgID, seq)
 		ack, err := cfg.forwardAndWait(subject, forward, msgID, roleForwardBound(), stored.Keep)
 		if err != nil || !ack.Duplicate {

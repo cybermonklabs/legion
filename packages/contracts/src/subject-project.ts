@@ -131,9 +131,17 @@ const SUBJECT_PROJECT_ROWS: readonly SubjectProjectRow[] = [
         : { project: NO_PROJECT };
     },
   },
+  // The listener's kept role messages and their drain cursors, each a role lane's, and the stored
+  // notices to a project's daemon and to a session, each named under its project as the token
+  // after its kind (`notifications.envoy.kept.daemon.<PROJECT>.<role>`,
+  // `notifications.envoy.kept.session.<PROJECT>.<session>`): the project is that token alone,
+  // never read from the role or the session, and a name without both tokens names none.
   {
     family: "notifications.envoy.kept.>",
     read: (rest) => {
+      if ((rest[0] === "daemon" || rest[0] === "session") && rest.length >= 3) {
+        return { project: projectOfToken(rest[1]) };
+      }
       const start = rest[0] === "for" && rest.length >= 4 ? 2 : 0;
       return rest[start] === "role" || rest[start] === "cursor"
         ? { project: roleLaneProject(rest.slice(start + 1)) }

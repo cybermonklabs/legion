@@ -870,9 +870,16 @@ type RoleHolder struct {
 	// (store.RoleClaim.HolderEpoch): only a change of the role's holder raises it. It is left out
 	// for a claim that carries none, one the build before the holder epoch granted and no renewal
 	// has bound an epoch to.
-	HolderEpoch uint64       `json:"holder_epoch,omitempty"`
-	HolderState SessionState `json:"holder_state"`
-	Host        string       `json:"host"`
+	HolderEpoch uint64 `json:"holder_epoch,omitempty"`
+	// HolderGeneration is the holder generation of the role's lease, beside HolderEpoch: the epoch
+	// is the pair (holder_generation, holder_epoch), compared in that order, and only a recovery
+	// that can lose the lease's writes raises the generation. The listener answers for claims,
+	// which are no lease, and writes none. It is left out where absent and kept as it came by a
+	// reader that passes the answer on; a reader that interprets an epoch reads an absent
+	// generation as 0, below the generation of every lease.
+	HolderGeneration *uint64      `json:"holder_generation,omitempty"`
+	HolderState      SessionState `json:"holder_state"`
+	Host             string       `json:"host"`
 	// LastSeen is the holder's last registration (Unix ms). It is a pointer, which the listener
 	// always sets, so a reader tells an answer that names it from one that does not.
 	LastSeen  *int64 `json:"last_seen"`
@@ -902,8 +909,13 @@ type RoleRefusal struct {
 	// HolderEpoch is the holder epoch of the claim the lapsed holder still holds
 	// (store.RoleClaim.HolderEpoch), as the 200 reports it beside the live holder. Absent for a
 	// role no claim stands for, and for a claim that carries no epoch.
-	HolderEpoch uint64       `json:"holder_epoch,omitempty"`
-	HolderState SessionState `json:"holder_state,omitempty"`
+	HolderEpoch uint64 `json:"holder_epoch,omitempty"`
+	// HolderGeneration is the holder generation of the role's lease beside HolderEpoch, as the
+	// 200 reports it (RoleHolder.HolderGeneration): the listener writes none, and a reader that
+	// passes the answer on keeps it as it came. Absent for every answer the listener makes, read
+	// as 0 by a reader that interprets an epoch.
+	HolderGeneration *uint64      `json:"holder_generation,omitempty"`
+	HolderState      SessionState `json:"holder_state,omitempty"`
 	// ClientInstanceID is the process the lapsed holder's claim names
 	// (store.RoleClaim.ClientInstanceID), as the 200 reports it beside the live holder: it is
 	// how a client reading this answer sees that the role is held under its own session id by

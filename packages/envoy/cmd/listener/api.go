@@ -1146,7 +1146,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
 				return
 			}
-			item.HolderEpoch = envelopeHolderEpoch(holderEpoch)
+			stampClaimEpoch(&item, holderEpoch)
 		}
 		// The cache alone cannot say a session is gone: it trails the bucket it follows, and is
 		// still being refilled after a reconnect, so a miss is read through to the bucket itself.

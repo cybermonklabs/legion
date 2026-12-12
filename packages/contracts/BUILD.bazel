@@ -673,6 +673,20 @@ filegroup(
     ],
 )
 
+# The producer-written stored role notices: //packages/envoy/internal/bus writes and holds them,
+# listenerwire's round trip reads them, and the daemon's stored-notice readers read them.
+# keep
+filegroup(
+    name = "files_fixtures_role_notices_any",
+    srcs = glob(["fixtures/role-notices/*"]),
+    visibility = [
+        "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/internal/bus:__pkg__",
+        "//packages/envoy/listenerwire:__pkg__",
+    ],
+)
+
 # Files the tests of other packages read, each named in the data of that test, and the step
 # target of //.github/ci/jobs whose job's openapi --check step reads the committed entries of both
 # documents (envoy-go-build_steps) and that step's own target

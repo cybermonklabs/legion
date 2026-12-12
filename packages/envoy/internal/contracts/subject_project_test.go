@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -149,6 +150,46 @@ func TestEachFamilysNameIsReadForItsProject(t *testing.T) {
 		if project != row.Project || repo != row.Repo || ok != row.OK {
 			t.Errorf("SubjectProject(%q) = %q, %q, %v; want %q, %q, %v", row.Subject, project, repo, ok, row.Project, row.Repo, row.OK)
 		}
+	}
+}
+
+// A stored notice to a project's daemon, notifications.envoy.kept.daemon.<PROJECT>.<role>, names
+// its project as the token after daemon. and by nothing else. The shared table holds names of the
+// family that name a project, each the very token after daemon., and names that name none: a
+// missing project token, NoProject and a wildcard, one of them beside a role whose own name gives
+// a project (RoleProject), which the reader must not take. Each reads as the table says.
+//
+// It fails if the kept row stops reading the daemon family (the rows naming INFRA and PRIV then
+// read as no project), and if it reads a name without a project token from its role (the row
+// without one then reads as INFRA).
+func TestTheKeptDaemonFamilyNamesItsProject(t *testing.T) {
+	t.Parallel()
+	const family = "notifications.envoy.kept.daemon."
+	named, unnamed, roleWouldName := 0, 0, 0
+	for _, row := range readSubjectProjectFixture(t).SubjectProject {
+		rest, ok := strings.CutPrefix(row.Subject, family)
+		if !ok {
+			continue
+		}
+		if project, repo, read := SubjectProject(row.Subject); project != row.Project || repo != row.Repo || read != row.OK {
+			t.Errorf("SubjectProject(%q) = %q, %q, %v; want %q, %q, %v", row.Subject, project, repo, read, row.Project, row.Repo, row.OK)
+		}
+		tokens := strings.Split(rest, ".")
+		if row.Project != NoProject {
+			named++
+			if len(tokens) < 2 || tokens[0] != row.Project {
+				t.Errorf("the shared table reads %q as project %q, which is not the token after %s", row.Subject, row.Project, family)
+			}
+			continue
+		}
+		unnamed++
+		if RoleProject(tokens[len(tokens)-1]) != NoProject {
+			roleWouldName++
+		}
+	}
+	if named < 2 || unnamed < 3 || roleWouldName < 1 {
+		t.Fatalf("the shared table holds %d names of %s that name a project, %d that name none and %d of those beside a role that names one; want at least 2, 3 and 1",
+			named, family, unnamed, roleWouldName)
 	}
 }
 

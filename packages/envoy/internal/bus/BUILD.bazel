@@ -135,6 +135,7 @@ go_test(
         "keeper_test.go",
         "kept_cursor_test.go",
         "kept_expiry_test.go",
+        "kept_notice_lanes_test.go",
         "kept_test.go",
         "kv_catchup_test.go",
         "kv_create_test.go",
@@ -196,6 +197,7 @@ go_test(
         "restart_test.go",
         "role_lane_limits_test.go",
         "role_lane_test.go",
+        "role_notice_fixtures_test.go",
         "rooms_connection_test.go",
         "rooms_test.go",
         "send_core_reconnect_test.go",
@@ -261,7 +263,9 @@ go_test(
         "window_request_test.go",
         "write_deadline_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_role_notices_any",  # keep
+    ],
     embed = [":bus"],
     # Under --config=natslive its live tests start NATS containers through testcontainers.
     tags = [

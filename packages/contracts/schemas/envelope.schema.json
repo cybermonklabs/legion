@@ -26,6 +26,8 @@
     "expires_at": { "type": "integer" },
     "kept_at": { "type": "integer" },
     "holder_epoch": { "type": "integer" },
+    "holder_generation": { "type": "integer" },
+    "read_state": { "type": "string", "x-empty-is-present": true },
     "mention_dedupe_keys": { "type": "object", "additionalProperties": { "type": "string" } },
     "role": { "type": "string", "minLength": 1 },
     "payload_summary": { "type": "string", "minLength": 1 },
