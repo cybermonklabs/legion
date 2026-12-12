@@ -20,5 +20,8 @@ go_test(
     ],
     embed = [":omplaunch"],
     tags = ["x86_64"],
-    deps = ["//packages/daemon/internal/envlisting"],
+    deps = [
+        "//packages/daemon/internal/envlisting",
+        "//packages/daemon/internal/runtime/shellprefix",
+    ],
 )
