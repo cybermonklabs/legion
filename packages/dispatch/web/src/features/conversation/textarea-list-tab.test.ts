@@ -25,6 +25,331 @@ import { changesNothing } from "./textarea-list-move";
 import { TABLES } from "./textarea-list-source";
 import { listSelectionTabEdit, listTabEdit } from "./textarea-list-tab";
 
+for (const [before, after] of [
+  ["- z\n|- a|\n  - >\t-\tb", "- z\n  - |a|\n    - >   -   b"],
+  ["- z\n|- a|\n   > > p\n   >\tq", "- z\n  - |a|\n     > > p\n     >    q"],
+] as const) {
+  test(`selected nested prefixes preserve their parser columns: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const { value, selectionStart, selectionEnd } = field;
+    const edit = listSelectionTabEdit(value, selectionStart, selectionEnd, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(value, edit);
+    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
+    expectMarked(field, after);
+  });
+}
+
+for (const [id, block, moved] of [
+  ["B-fence", "  ```\n  x\n  ```", "    ```\n    x\n    ```"],
+  ["B-quote", "  > q", "    > q"],
+  ["B-indented", "      code", "        code"],
+  ["B-heading", "  # h", "    # h"],
+  ["B-html", "  <div>\n  x\n  </div>", "    <div>\n    x\n    </div>"],
+  ["B-table", "  | a |\n  | - |\n  | b |", "    | a |\n    | - |\n    | b |"],
+  ["B-break", "  ***", "    ***"],
+  ["B-list2", "  2. kid", "    2. kid"],
+] as const) {
+  test(`${id}: Tab writes the plain move without a new blank line before the marker`, () => {
+    const before = `- z\n-\n${block}`;
+    const edit = listTabEdit(before, 5, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(`- z\n  - \n${moved}`);
+    expect(edit.map(5)).toBe(8);
+  });
+}
+
+for (const [kind, block, moved] of [
+  ["fence", "  ```\n  x\n  ```", "    ```\n    x\n    ```"],
+  ["quote", "  > q", "    > q"],
+  ["indented code", "      code", "        code"],
+  ["heading", "  # h", "    # h"],
+  ["HTML", "  <div>\n  x\n  </div>", "    <div>\n    x\n    </div>"],
+  ["table", "  | a |\n  | - |\n  | b |", "    | a |\n    | - |\n    | b |"],
+  ["thematic break", "  ***", "    ***"],
+  ["list starting at 2", "  2. kid", "    2. kid"],
+] as const) {
+  test(`Tab still moves a bare marker before a ${kind} after an existing blank line`, () => {
+    const before = `- z\n\n-\n${block}`;
+    const edit = listTabEdit(before, 6, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(`- z\n\n  - \n${moved}`);
+    expect(edit.map(6)).toBe(9);
+  });
+}
+
+for (const [id, before, caret, after, placed] of [
+  ["J-words", "- z\n-\n  more", 5, "- z\n  - more", 8],
+  ["J-box", "- z\n- [ ]\n  more", 9, "- z\n  - [ ] more", 12],
+  ["J-list", "- z\n-\n  - kid", 5, "- z\n  - - kid", 8],
+] as const) {
+  test(`${id}: an existing marker-line join remains available`, () => {
+    const edit = listTabEdit(before, caret, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(after);
+    expect(edit.map(caret)).toBe(placed);
+  });
+}
+
+for (const [id, before, caret, after, placed] of [
+  ["E-empty", "- z\n-", 5, "- z\n  - ", 8],
+  ["C-chain", "- z\n- -", 4, "- z\n  - -", 8],
+  ["C-chain-quote", "- z\n- -\n    > q", 4, "- z\n  - -\n      > q", 8],
+  [
+    "C-chain-fence",
+    "- z\n- -\n    ```\n    x\n    ```",
+    4,
+    "- z\n  - -\n      ```\n      x\n      ```",
+    8,
+  ],
+] as const) {
+  test(`${id}: the boxed chain bound depends only on the marker line`, () => {
+    const edit = listTabEdit(before, caret, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(applyEdit(before, edit)).toBe(after);
+    expect(edit.map(caret)).toBe(placed);
+  });
+}
+
+for (const [id, before, caret] of [
+  ["C-chain-inner", "- z\n- -", 7],
+  ["C-chain-quote-inner", "- z\n- -\n    > q", 7],
+  ["A1-1-inner", "- z\n-\t- b", 9],
+] as const) {
+  test(`${id}: Tab leaves the first inner item and its caret unchanged`, () => {
+    const edit = listTabEdit(before, caret, false);
+    if (edit === undefined) throw new Error("The key was not taken");
+    expect(changesNothing(edit)).toBe(true);
+    expect(applyEdit(before, edit)).toBe(before);
+    expect(edit.map(caret)).toBe(caret);
+  });
+}
+
+for (const [key, before, after, items, quoteWords] of [
+  [
+    "Tab",
+    "- z\n-|\t- b",
+    "- z\n  -   |- b",
+    [
+      ["z", null, 1, null],
+      ["", "z", 2, null],
+      ["b", "", 3, null],
+    ],
+    "",
+  ],
+  [
+    "Shift+Tab",
+    "- z\n  - a|\n    -\t-\tb",
+    "- z\n- a|\n  -   -   b",
+    [
+      ["z", null, 1, null],
+      ["a", null, 1, null],
+      ["", "a", 2, null],
+      ["b", "", 3, null],
+    ],
+    "",
+  ],
+  [
+    "Tab",
+    "- z\n- a|\n  > -\t> q",
+    "- z\n  - a|\n    > -   > q",
+    [
+      ["z", null, 1, null],
+      ["a", "z", 2, null],
+      ["", "a", 3, null],
+    ],
+    "q",
+  ],
+  [
+    "Tab",
+    "- z\n- a|\n  - >\t-\tb",
+    "- z\n  - a|\n    - >   -   b",
+    [
+      ["z", null, 1, null],
+      ["a", "z", 2, null],
+      ["", "a", 3, null],
+      ["b", "", 4, null],
+    ],
+    "",
+  ],
+  [
+    "Tab",
+    "- z\n- a|\n    >\t> q",
+    "- z\n  - a|\n      >   > q",
+    [
+      ["z", null, 1, null],
+      ["a", "z", 2, null],
+    ],
+    "q",
+  ],
+  [
+    "Tab",
+    "- z\n|- a|\n  > -\t> q",
+    "- z\n  - |a|\n    > -   > q",
+    [
+      ["z", null, 1, null],
+      ["a", "z", 2, null],
+      ["", "a", 3, null],
+    ],
+    "q",
+  ],
+  [
+    "Tab",
+    "- z\n-|\n  1.\t-\tkid",
+    "- z\n  - |1.    -   kid",
+    [
+      ["z", null, 1, null],
+      ["", "z", 2, null],
+      ["", "", 3, null],
+      ["kid", "", 4, null],
+    ],
+    "",
+  ],
+  [
+    "Tab",
+    "- z\n- a|\n  > p\n        >\tq",
+    "- z\n  - a|\n    > p\n          >\tq",
+    [
+      ["z", null, 1, null],
+      ["a", "z", 2, null],
+    ],
+    "p\n>\tq",
+  ],
+  [
+    "Shift+Tab",
+    "- z\n  - a|\n    > p\n          >\tq",
+    "- z\n- a|\n  > p\n        >\tq",
+    [
+      ["z", null, 1, null],
+      ["a", null, 1, null],
+    ],
+    "p\n>\tq",
+  ],
+  [
+    "Tab",
+    "- z\n- a|\n    > p\n          >\tq",
+    "- z\n  - a|\n      > p\n            >\tq",
+    [
+      ["z", null, 1, null],
+      ["a", "z", 2, null],
+    ],
+    "p\n>\tq",
+  ],
+  [
+    "Tab",
+    "- z\n- a|\n   > > p\n   >\tq",
+    "- z\n  - a|\n     > > p\n     >    q",
+    [
+      ["z", null, 1, null],
+      ["a", "z", 2, null],
+    ],
+    "p\nq",
+  ],
+] as const) {
+  test(`${key} keeps containers and literal quote words through tab padding: ${JSON.stringify(before)}`, () => {
+    const field = markedBox(before);
+    const { selectionEnd, selectionStart, value } = field;
+    const edit =
+      selectionStart === selectionEnd
+        ? listTabEdit(value, selectionStart, key === "Shift+Tab")
+        : listSelectionTabEdit(value, selectionStart, selectionEnd, key === "Shift+Tab");
+    if (edit === undefined) throw new Error("The key was not taken");
+    field.value = applyEdit(value, edit);
+    field.setSelectionRange(edit.map(selectionStart), edit.map(selectionEnd));
+    expectMarked(field, after);
+    expect(gfmItems(field.value)).toEqual(items);
+    if (quoteWords !== "") {
+      expect(outline(field.value)).toContain(`quote[p:${JSON.stringify(quoteWords)}]`);
+    }
+  });
+}
+
+for (const [first, token, indent, kidIndent] of [
+  ["-", "-", "  ", "    "],
+  ["1.", "2.", "   ", "      "],
+] as const) {
+  for (const padding of ["\t", "  ", "   ", "    "]) {
+    for (const key of ["Tab", "Shift+Tab"]) {
+      test(`${key} keeps an empty ${token} item's words at its content column with ${JSON.stringify(padding)}`, () => {
+        const before =
+          key === "Tab"
+            ? `${first} Parent\n\n${token}${padding}\n${indent}kid`
+            : `${first} Parent\n\n${indent}${token}${padding}\n${kidIndent}kid`;
+        const after =
+          key === "Tab"
+            ? `${first} Parent\n\n${indent}${token === "2." ? "1." : token}${padding}\n${kidIndent}kid`
+            : `${first} Parent\n\n${token}${padding}\n${indent}kid`;
+        const at = before.indexOf("\n\n") + 2 + (key === "Tab" ? 0 : indent.length);
+        const edit = listTabEdit(before, at, key === "Shift+Tab");
+        if (edit === undefined) throw new Error("The key was not taken");
+        const moved = applyEdit(before, edit);
+        expect(moved).toBe(after);
+        expect(gfmItems(moved)).toEqual([
+          ["Parent", null, 1, null],
+          ["kid", key === "Tab" ? "Parent" : null, key === "Tab" ? 2 : 1, null],
+        ]);
+        expect(edit.map(before.indexOf("kid") + 1)).toBe(after.indexOf("kid") + 1);
+      });
+    }
+  }
+}
+
+for (const [key, before, after, depth] of [
+  ["Tab", ">\t>\t- z\n>\t>\t- b", ">\t>\t- z\n>   >     - b", 2],
+  ["Tab", ">\t- z\n>\t- b", ">\t- z\n>     - b", 2],
+  ["Shift+Tab", ">\t- z\n>\t  - b", ">\t- z\n>   - b", 1],
+  ["Shift+Tab", ">\t- - b", ">\t-\n>   - b", 1],
+  ["Tab", ">\t- b\n>\t- z", ">\t- b\n>\t- z", 1],
+  ["Shift+Tab", ">\t- z\n>\t- b", ">\t- z\n>\t- b", 1],
+] as const) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} ${key} expands only a moved line's outer quote tabs: ${JSON.stringify(before)}`, () => {
+      const from = before.indexOf("b");
+      const to = from + 1;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, from, key === "Shift+Tab")
+          : listSelectionTabEdit(before, from, to, key === "Shift+Tab");
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(moved.slice(edit.map(from), edit.map(to))).toBe("b");
+      expect(itemDepth(moved, "b")).toBe(depth);
+    });
+  }
+}
+
+for (const [key, before, after] of [
+  ["Tab", "> - z\n> - b\n>\tmore", "> - z\n>   - b\n>     more"],
+  ["Shift+Tab", "> - z\n>   - b\n>\t  more", "> - z\n> - b\n>   more"],
+] as const) {
+  for (const mode of ["caret", "selection"] as const) {
+    test(`${mode} ${key} expands the outer quote tab of a moved continuation: ${JSON.stringify(before)}`, () => {
+      const from = before.indexOf("b");
+      const to = from + 1;
+      const edit =
+        mode === "caret"
+          ? listTabEdit(before, from, key === "Shift+Tab")
+          : listSelectionTabEdit(before, from, to, key === "Shift+Tab");
+      if (edit === undefined) throw new Error("The key was not taken");
+      const moved = applyEdit(before, edit);
+      expect(moved).toBe(after);
+      expect(gfmItems(moved)).toEqual(
+        key === "Tab"
+          ? [
+              ["z", null, 1, null],
+              ["b\nmore", "z", 2, null],
+            ]
+          : [
+              ["z", null, 1, null],
+              ["b\nmore", null, 1, null],
+            ]
+      );
+      expect(moved.slice(edit.map(from), edit.map(to))).toBe("b");
+    });
+  }
+}
+
 for (const [before, after, outdent] of [
   ["- Parent\n  - Child\n- Target", "- Parent\n  - Child\n  - Target", false],
   ["9. Parent\n   1. Child\n10. Target", "9. Parent\n   1. Child\n   10. Target", false],
@@ -1545,17 +1870,8 @@ test("Tab puts an item's marked words on its marker line and the caret inside th
   ]);
 });
 
-// The shapes whose first block is no paragraph, each one's bare marker line Tab or Shift+Tab puts
-// right under the words of the item before it, written as the editor writes them: a sublist that
-// can interrupt a paragraph goes on the marker line, as the editor stores `* Zero\n  * * kid\n*
-// Bravo`, and the caret from the marker line ends before its marker, the item's own place, where
-// words typed go before the sublist (`listTypingEdit`); fenced code and a quote keep the bare
-// marker after a blank line, as the editor stores `* Zero\n\n  *\n    > q\n* Bravo`. The editor
-// stores a heading on the marker line, `* Zero\n  * # h\n* Bravo`, while the item's first
-// paragraph is empty, and the box writes the blank line instead: on the marker line the heading
-// would leave no place for words typed into that paragraph, which the editor writes before the
-// heading, `* Zed\n    # h`. GFM reads the items as the editor's. `|` marks the caret, before and
-// after the key.
+// A first paragraph, task's words, or first list item can join a moved bare marker line.
+// Other first blocks keep their lines and get the plain move with no new blank line.
 for (const [key, before, after, items] of [
   [
     "Tab",
@@ -1605,30 +1921,27 @@ for (const [key, before, after, items] of [
   [
     "Tab",
     "- Zero\n- |\n  ```\n  x\n  ```\n- Bravo",
-    "- Zero\n\n  - |\n    ```\n    x\n    ```\n- Bravo",
+    "- Zero\n  - |\n    ```\n    x\n    ```\n- Bravo",
     [
-      ["Zero", null, 1, null],
-      ["", "Zero", 2, null],
+      ["", null, 1, null],
       ["Bravo", null, 1, null],
     ],
   ],
   [
     "Tab",
     "- Zero\n- |\n  > q\n- Bravo",
-    "- Zero\n\n  - |\n    > q\n- Bravo",
+    "- Zero\n  - |\n    > q\n- Bravo",
     [
-      ["Zero", null, 1, null],
-      ["", "Zero", 2, null],
+      ["", null, 1, null],
       ["Bravo", null, 1, null],
     ],
   ],
   [
     "Tab",
     "- Zero\n- |\n  # h\n- Bravo",
-    "- Zero\n\n  - |\n    # h\n- Bravo",
+    "- Zero\n  - |\n    # h\n- Bravo",
     [
-      ["Zero", null, 1, null],
-      ["", "Zero", 2, null],
+      ["", null, 1, null],
       ["Bravo", null, 1, null],
     ],
   ],

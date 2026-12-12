@@ -2,12 +2,13 @@ import {
   blankStart,
   boxBlocks,
   caretLineItem,
+  holdsTwoMarkers,
   innerLead,
-  innerMarker,
   interruptsParagraph,
   type ListMarker,
   type Located,
   lineStart,
+  markerAt,
   markerLine,
   type NewlineEdit,
   probeAfter,
@@ -40,13 +41,13 @@ function opensSublist({ found, head }: { found: Located; head: ListMarker }, pla
  *  and the inner marker that stands there, `inner`. Undefined anywhere else. */
 function sublistOpening(text: string, caret: number) {
   const start = lineStart(text, caret);
+  const end = text.indexOf("\n", start);
+  if (!holdsTwoMarkers(text.slice(start, end === -1 ? text.length : end))) return undefined;
   const candidate = markerLine(text, start);
   if (candidate === undefined) return undefined;
-  // Every insertion of typing comes here, so the place is read from the line alone before any
-  // parse: a marker right at the place, past the line's first. A caret before the words of the
-  // line's first marker stands at their start.
+  // Nomination reads the line alone; only the whole-box reading below admits its containers.
   const place = Math.max(caret, candidate.at + candidate.token.length + candidate.padding.length);
-  const next = markerLine(text, place, 0);
+  const next = markerAt(text, place);
   if (next?.at !== place) return undefined;
   // The item whose words start at the place, an inner one where three markers share the line.
   let located = caretLineItem(text, start, place);
@@ -74,7 +75,7 @@ function sublistOpening(text: string, caret: number) {
       return undefined;
     }
   }
-  const inner = innerMarker(text, start, place, located.found.quotes);
+  const inner = markerAt(text, place, located.found.quotes);
   return inner === undefined ? undefined : { inner, place, start };
 }
 

@@ -49,7 +49,7 @@ for (const [before, caret, after] of [
   ["- One", 5, "- One\n- "],
   ["* One", 5, "* One\n* "],
   ["+ One", 5, "+ One\n+ "],
-  ["-   One", 7, "-   One\n-   "],
+  ["-   One", 7, "-   One\n- "],
   ["1. One", 6, "1. One\n2. "],
   ["9. Nine", 7, "9. Nine\n10. "],
   ["1) One", 6, "1) One\n2) "],

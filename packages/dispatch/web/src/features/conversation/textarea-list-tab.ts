@@ -28,7 +28,6 @@ import {
   type List,
   type ListMarker,
   lineStart,
-  markerBefore,
   markerLine,
   needsSpaceAt,
   ownLineItem,
@@ -83,7 +82,6 @@ export function listTabEdit(
 ): ListTabEdit | undefined {
   const start = lineStart(text, caret);
   const candidate = markerLine(text, start);
-  if (candidate === undefined && !markerBefore(text, start)) return undefined;
   const blocks = tree ?? boxBlocks(text);
   if (blockLines(text, blocks).has(start)) return undefined;
   const continued = continuedLine(text, start, blocks, true);
@@ -272,7 +270,7 @@ function sinkItem(
   }
   const token = target.joins === false ? `1${head.token.at(-1)}` : head.token;
   const opening = itemOpening(text, item, head, target.paragraphEnd, quotes);
-  const placed = moveItem(text, item, head, by, token, quotes, edits, opening);
+  const placed = moveItem(text, item, head, by, token, edits, opening);
   if (placed === undefined) return false;
   if (blanks !== undefined) edits.push(blanks);
   moved.push({ at: head.at, to: { item: otherHead.at, kind: "into" } });

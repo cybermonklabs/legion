@@ -1,4 +1,10 @@
-import { type Block, boxBlocks, columns, lineStart, type SourceEdit } from "./textarea-list-source";
+import {
+  type Block,
+  boxBlocks,
+  lineStart,
+  type SourceEdit,
+  sourceLine,
+} from "./textarea-list-source";
 
 /**
  * The read-back each plan of a list key passes before the key writes it (`readsBack`): Tab and
@@ -54,13 +60,11 @@ interface ReadBlock {
  *  later line's tab or the tag does not. */
 function leafReading(text: string, node: Block, start: number): string {
   if (node.type === "html") {
-    const indent = /^[ \t]*/.exec(node.value)?.[0] ?? "";
-    const column = columns(text.slice(lineStart(text, start), start));
-    const width = columns(indent, column) - column;
+    const indent = sourceLine(text, start).pieces.find((piece) => piece.role === "html");
     return JSON.stringify({
-      indent: width,
+      indent: indent?.columns ?? 0,
       type: node.type,
-      value: node.value.slice(indent.length),
+      value: node.value.slice(indent?.bytes.length ?? 0),
     });
   }
   return JSON.stringify(node, function (this: { readonly type?: unknown }, key: string, value) {

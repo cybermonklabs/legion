@@ -3,6 +3,7 @@ import { fromMarkdown, type Options, type Transform } from "mdast-util-from-mark
 import { gfmAutolinkLiteralFromMarkdown } from "mdast-util-gfm-autolink-literal";
 import { gfmStrikethroughFromMarkdown } from "mdast-util-gfm-strikethrough";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
+import { parse, postprocess, preprocess } from "micromark";
 import { gfmAutolinkLiteral } from "micromark-extension-gfm-autolink-literal";
 import { gfmStrikethrough } from "micromark-extension-gfm-strikethrough";
 import { gfmTable } from "micromark-extension-gfm-table";
@@ -19,8 +20,8 @@ import { gfmTable } from "micromark-extension-gfm-table";
  * of markers alone the box reads as empty items under an item's words (`emptyItemChain`), the
  * paragraph an item's line opens right after or continues (`lineParagraph`,
  * `lineContinuesParagraph`), the blank line inside a line's quotes (`quotedBlankLine`), the
- * lines that are no list item line (`blockLines`), and the column past which a line of a block
- * CommonMark keeps as written, code or HTML, is content (`verbatimColumn`). It plans no edit, but
+ * lines that are no list item line (`blockLines`), and every line's structural pieces and block
+ * content start (`sourceLine`). It plans no edit, but
  * names the shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys plan
  * with are in `textarea-list-move.ts`, the places in an item's words in `textarea-list-inline.ts`,
  * and each key's plan in `textarea-list-tab.ts`, `textarea-list-newline.ts` and
@@ -69,11 +70,9 @@ const BOX_READING: Options = {
 function itemWords(text: string, node: Block): boolean {
   if (node.type === "paragraph") return true;
   const end = node.position?.end.offset;
-  return (
-    node.type === "heading" &&
-    end !== undefined &&
-    markerLine(text, lineStart(text, end))?.empty === true
-  );
+  if (node.type !== "heading" || end === undefined) return false;
+  const line = sourceLine(text, end);
+  return emptyItemChain(text.slice(line.contentStart, line.end));
 }
 
 /** Where each line of `text` that is no list item line starts: a list item line is a line of one
@@ -131,117 +130,6 @@ export function blockEnd(text: string, node: Block): number | undefined {
   return end > start && text[end - 1] === "\n" ? lineEndAt(text, end - 1) : end;
 }
 
-/** A block that CommonMark keeps as written, code or HTML (`verbatimBlocks`): where its content
- *  lines start and end, and the column, counted from where its lines' quotes end, past which each
- *  of those lines is the block's content. */
-interface VerbatimBlock {
-  readonly from: number;
-  readonly to: number;
-  readonly column: number;
-}
-
-/** The code block of `text` that starts at `from` and ends at `to` (`blockEnd`), in an item whose
- *  content starts at `content` inside `quotes` quotes, as a block kept as written. Every line of
- *  indented code, whose start lies in the indent of its first line, is content past four columns
- *  past that content column. The lines of fenced code after its opening fence, up to but not
- *  including its closing fence, are content past the column of the opening fence's first
- *  character, tabs expanded from the start of the line, counted from where the fence line's quotes
- *  end, past the markers of items that open on that line before them (`containerPrefix`), as in
- *  `- > - ```js`: the fences' own indent is no code. The last line is that closing fence where,
- *  after its quotes, it stands less than four columns past the content column and holds the
- *  opening fence's character, at least as many as the opening fence, then only spaces or tabs,
- *  read from the source, as the code's value cannot tell an empty last line from none. An unclosed
- *  fence runs to its item's end, and its last line is content. */
-function codeBlock(
-  text: string,
-  from: number,
-  to: number,
-  content: number,
-  quotes: number
-): VerbatimBlock {
-  const opening = /`+|~+/y;
-  opening.lastIndex = from;
-  const fence = opening.exec(text)?.[0];
-  if (fence === undefined) return { column: content + 4, from, to };
-  const before = text.slice(lineStart(text, from), from);
-  const { indent: column } = containerPrefix(before, quotes);
-  const last = lineStart(text, to);
-  const line = text.slice(last, lineEndAt(text, last));
-  const indent = indentation(line, quotes);
-  const closing = line.slice(indent.indentEnd).replace(/[ \t]+$/, "");
-  const closes =
-    last > from &&
-    indent.indent < content + 4 &&
-    closing.length >= fence.length &&
-    closing === fence[0].repeat(closing.length);
-  return { column, from: lineEndAt(text, from), to: closes ? last - 1 : to };
-}
-
-/** Each block of `blocks` that CommonMark keeps as written, as the box reads it (`boxBlocks`):
- *  code, fenced or indented, and HTML, in an item of `text` whose content starts at `column`
- *  inside `quotes` quotes, with its content lines and the column past which they are content
- *  (`codeBlock`). The lines of an HTML block after its first are content past the content column
- *  of the item that holds it, as HTML strips nothing past it; its first line, whose node micromark
- *  starts at that column while the line's own indent before the `<` is no content, is none. An
- *  item among `blocks` holds its blocks at its own content column. The blocks in a quote among
- *  them are left out: their lines' indent ends at the quote's `>`, and none of it is their
- *  content. A line of only spaces or tabs inside one of these blocks is a line of that block, not
- *  a blank line: it stands inside code, or inside an HTML block that only its end condition ends,
- *  as a `<pre>`, a comment or CDATA does. A blank line ends any other HTML block, as a `<div>`, so
- *  that block's lines hold no such line. */
-function verbatimBlocks(
-  text: string,
-  blocks: readonly Block[],
-  column: number,
-  quotes: number
-): readonly VerbatimBlock[] {
-  const found: VerbatimBlock[] = [];
-  const visit = (nodes: readonly Block[], content: number) => {
-    for (const node of nodes) {
-      if (node.type === "list") visit(node.children, content);
-      else if (node.type === "listItem") {
-        const head = selectionMarker(text, node, quotes);
-        if (head !== undefined) visit(node.children, contentIndent(head));
-      } else if (node.type === "code" || node.type === "html") {
-        const from = node.position?.start.offset;
-        const to = blockEnd(text, node);
-        if (from === undefined || to === undefined) continue;
-        found.push(
-          node.type === "code"
-            ? codeBlock(text, from, to, content, quotes)
-            : { column: content, from: lineEndAt(text, from), to }
-        );
-      }
-    }
-  };
-  visit(blocks, column);
-  return found;
-}
-
-/** A reader of the column past which the bytes of a line are content of a block that CommonMark
- *  keeps as written (`verbatimBlocks` of `blocks`, in an item of `text` whose content starts at
- *  `column` inside `quotes` quotes): given where the line starts (`at`) and where its indent ends
- *  in it (`indentEnd`, `indentation`), that column, counted from where the line's quotes end,
- *  where the line is a content line of such a block. Those lines are every line of indented code,
- *  content past four columns past the content column of the item that holds it; the lines of
- *  fenced code after its opening fence, up to but not including its closing fence, content past
- *  the opening fence's column; and the lines of an HTML block after its first, content past the
- *  content column of the item that holds it; a line of only spaces or tabs among them included.
- *  Undefined for an opening or a closing fence, for an HTML block's first line and for any other
- *  line: CommonMark reads only the columns of its leading spaces and tabs. */
-export function verbatimColumn(
-  text: string,
-  blocks: readonly Block[],
-  column: number,
-  quotes: number
-): (at: number, indentEnd: number) => number | undefined {
-  const found = verbatimBlocks(text, blocks, column, quotes);
-  return (at, indentEnd) => {
-    const end = at + indentEnd;
-    return found.find(({ from, to }) => from < end && end <= to)?.column;
-  };
-}
-
 export interface Located {
   readonly item: Item;
   readonly previous: Item | undefined;
@@ -292,60 +180,425 @@ function locate(
   return undefined;
 }
 
-/** The column `text` ends at where it starts at `column`, a tab reaching the next multiple of 4. */
-export function columns(text: string, column = 0): number {
-  for (const character of text) column += character === "\t" ? 4 - (column % 4) : 1;
-  return column;
+type DocumentEntry = ReturnType<typeof parse>["constructs"]["document"][string];
+type Construct = Exclude<DocumentEntry, unknown[] | undefined>;
+type Resolver = NonNullable<Construct["resolve"]>;
+type Event = Parameters<Resolver>[0][number];
+type Tokenizer = Parameters<Resolver>[1];
+type Token = Event[1];
+type Chunks = Parameters<Tokenizer["write"]>[0];
+
+/** A part of a line before its block's content, as micromark reads it (`sourceLine`): a quote's
+ *  `>` (`quote`), an item's number and marker (`list`), or a run of spaces and tabs (`space`). A
+ *  run is the blank a quote takes after its `>` (`quoteSpace`), the columns an open item takes on
+ *  a later line (`itemIndent`), the indent of an HTML block's first line, which micromark reads as
+ *  part of the block (`html`), or any other: the indent before a container or a leaf, a leaf's own
+ *  included, and the blanks after a marker. `start` and `end` are its bytes in the text: where two
+ *  pieces share a tab, the first holds the tab and the second's columns hold no byte. `bytes` is
+ *  what they hold. `width`, of a marker, is the columns from its start to its item's content, as
+ *  the parser sets them, and of any other piece its own columns. */
+export interface PrefixPiece {
+  readonly kind: "quote" | "list" | "space";
+  readonly role?: "quoteSpace" | "itemIndent" | "html";
+  readonly start: number;
+  readonly end: number;
+  readonly bytes: string;
+  readonly column: number;
+  readonly columns: number;
+  readonly width: number;
 }
 
-export function quotePrefixLength(line: string, count: number): number {
-  let end = 0;
-  for (let quote = 0; quote < count; quote++) {
-    let at = end;
-    while (line[at] === " " || line[at] === "\t") at++;
-    if (line[at] !== ">") break;
-    at++;
-    if (line[at] === " " || line[at] === "\t") at++;
-    end = at;
+/** A line of the text as the box reads it (`sourceLine`): where it starts and ends, its pieces
+ *  before its block's content, in order, where that content starts and its column, the columns of a
+ *  tab that its last piece cuts and the content holds (`remainder`), and whether code or an HTML
+ *  block holds the line (`verbatim`). Leading blanks inside an inline code token are content,
+ *  not structural pieces; `codeBlanks` measures them without making the shared writer move them. */
+export interface SourceLine {
+  readonly start: number;
+  readonly end: number;
+  readonly pieces: readonly PrefixPiece[];
+  readonly contentStart: number;
+  readonly contentColumn: number;
+  readonly remainder: number;
+  readonly verbatim: boolean;
+  readonly codeBlanks?: { readonly end: number; readonly columns: number };
+}
+
+interface Reading {
+  readonly blocks: readonly Block[];
+  readonly lines: ReadonlyMap<number, SourceLine>;
+}
+
+/** The last readings made: a key reads its text many times while it plans, and its read-back
+ *  reads the text it writes too. */
+const readings = new Map<string, Reading>();
+const KEPT_READINGS = 4;
+
+/** The columns `chunks` span: micromark reads a tab as its own code and one virtual space for each
+ *  further column it reaches, so each code is one column. */
+function chunkColumns(chunks: Chunks): number {
+  let width = 0;
+  for (const chunk of chunks) width += typeof chunk === "string" ? chunk.length : 1;
+  return width;
+}
+
+/** The columns of the indent micromark read right before the marker whose prefix is `prefix`,
+ *  which a list's state counts with the marker. */
+function indentBefore(events: readonly Event[], prefix: Token): number {
+  let at = events.length - 1;
+  while (at >= 0 && !(events[at][0] === "enter" && events[at][1] === prefix)) at--;
+  for (at--; at >= 0 && events[at][0] === "enter"; at--) {
+    const { type } = events[at][1];
+    if (type !== "listOrdered" && type !== "listUnordered") break;
   }
-  return end;
+  const before = events[at];
+  return before?.[0] === "exit" && before[1].type === "linePrefix"
+    ? chunkColumns(before[2].sliceStream(before[1]))
+    : 0;
 }
 
-/** A line's quotes and indent (`indentation`): where its quotes end (`prefixEnd`) and the column
- *  there (`baseColumn`), where the spaces and tabs after them end (`indentEnd`) and the columns
- *  those span (`indent`), and whether the last quote has no blank after it (`needsQuoteSpace`). */
-export interface Indentation {
-  readonly baseColumn: number;
-  readonly indent: number;
-  readonly indentEnd: number;
-  readonly needsQuoteSpace: boolean;
-  readonly prefixEnd: number;
+/** micromark's events for `text`, read with `extensions`, and the columns from each item's marker
+ *  to its content, by the token of the marker's prefix. The parser holds those columns only in its
+ *  list's state, which the list's next item overwrites, so the list construct and its
+ *  continuation, which go on tokenizing as they do, get a resolver that changes no event and runs
+ *  as either succeeds. A token of a lookahead the parser takes back is kept too, but no event
+ *  holds it. */
+function readEvents(text: string, extensions: Options["extensions"]) {
+  const parser = parse({ extensions });
+  const widths = new WeakMap<Token, number>();
+  const observe: Resolver = (events, context) => {
+    const size = context.containerState?.size;
+    for (const [kind, token] of events) {
+      if (kind === "enter" && token.type === "listItemPrefix" && size !== undefined) {
+        widths.set(token, size - indentBefore(context.events, token));
+      }
+    }
+    return events;
+  };
+  const wrapped = new Map<Construct, Construct>();
+  const observeList = (construct: Construct): Construct => {
+    if (construct.name !== "list") return construct;
+    const kept = wrapped.get(construct);
+    if (kept !== undefined) return kept;
+    const continuation = construct.continuation;
+    if (continuation === undefined) throw new Error("The list tokenizer has no continuation");
+    const observed: Construct = {
+      ...construct,
+      continuation: { ...continuation, resolve: observe },
+      resolve: observe,
+    };
+    wrapped.set(construct, observed);
+    return observed;
+  };
+  const document = parser.constructs.document;
+  for (const code of Object.keys(document)) {
+    const entry = document[code];
+    document[code] = Array.isArray(entry)
+      ? entry.map(observeList)
+      : entry === undefined
+        ? undefined
+        : observeList(entry);
+  }
+  const events = postprocess(parser.document().write(preprocess()(text, undefined, true)));
+  return { events, widths };
 }
 
-export function indentation(line: string, quotes: number): Indentation {
-  const prefixEnd = quotePrefixLength(line, quotes);
-  let indentEnd = prefixEnd;
-  while (line[indentEnd] === " " || line[indentEnd] === "\t") indentEnd++;
-  const baseColumn = columns(line.slice(0, prefixEnd));
+/** A token's leading blanks in micromark's chunks, including virtual columns of a cut tab. */
+function leadingBlanks(chunks: Chunks) {
+  let columns = 0;
+  let bytes = 0;
+  for (const chunk of chunks) {
+    if (typeof chunk === "string") {
+      const blanks = /^ */.exec(chunk)?.[0].length ?? 0;
+      columns += blanks;
+      bytes += blanks;
+      if (blanks < chunk.length) break;
+    } else if (chunk === -2 || chunk === -1) {
+      columns++;
+      if (chunk === -2) bytes++;
+    } else break;
+  }
+  return { bytes, columns };
+}
+
+/** What each line of `text` holds as micromark reads `source`: `text` itself, or `text` with
+ *  probes put in, whose offsets `original` maps back onto `text` and whose own lines `inserted`
+ *  tells apart (`withProbes`). */
+function readLines(
+  text: string,
+  source = text,
+  original: (offset: number) => number = (offset) => offset,
+  inserted: (offset: number) => boolean = () => false
+): ReadonlyMap<number, SourceLine> {
+  const { events, widths } = readEvents(source, BOX_READING.extensions);
+  const starts = [0];
+  for (let at = source.indexOf("\n"); at !== -1; at = source.indexOf("\n", at + 1)) {
+    starts.push(at + 1);
+  }
+  interface Facts {
+    readonly pieces: PrefixPiece[];
+    last?: { readonly index: number; readonly end: number };
+    remainder: number;
+    verbatim: boolean;
+    codeBlanks?: SourceLine["codeBlanks"];
+  }
+  const facts = new Map<number, Facts>();
+  const lineFacts = (line: number) => {
+    const start = starts[line - 1];
+    if (inserted(start)) return undefined;
+    const key = original(start);
+    const found = facts.get(key);
+    if (found !== undefined) return found;
+    const made: Facts = { pieces: [], remainder: 0, verbatim: false };
+    facts.set(key, made);
+    return made;
+  };
+  let prefix: Token | undefined;
+  for (let index = 0; index < events.length; index++) {
+    const [kind, token, context] = events[index];
+    if (kind !== "enter") continue;
+    const { type } = token;
+    if (type === "listItemPrefix") prefix = token;
+    if (type === "codeTextData") {
+      const found = lineFacts(token.start.line);
+      const contentStart = found?.pieces.at(-1)?.end ?? original(starts[token.start.line - 1]);
+      if (found !== undefined && original(token.start.offset) === contentStart) {
+        const blanks = leadingBlanks(context.sliceStream(token));
+        if (blanks.columns > 0) {
+          found.codeBlanks = {
+            columns: blanks.columns,
+            end: original(token.start.offset + blanks.bytes),
+          };
+        }
+      }
+    }
+    if (type === "codeFenced" || type === "codeIndented" || type === "htmlFlow") {
+      const endsAtLine = token.end.offset === starts[token.end.line - 1];
+      const last = token.end.line - (endsAtLine && token.end.line > token.start.line ? 1 : 0);
+      for (let line = token.start.line; line <= last; line++) {
+        const found = lineFacts(line);
+        if (found !== undefined) found.verbatim = true;
+      }
+    }
+    const role =
+      type === "blockQuotePrefixWhitespace"
+        ? "quoteSpace"
+        : type === "listItemIndent"
+          ? "itemIndent"
+          : type === "htmlFlow"
+            ? "html"
+            : undefined;
+    const space =
+      role !== undefined || type === "linePrefix" || type === "listItemPrefixWhitespace";
+    const marker = type === "listItemMarker" && prefix !== undefined ? prefix : undefined;
+    if (!space && marker === undefined && type !== "blockQuoteMarker") continue;
+    const start = marker?.start ?? token.start;
+    let end = token.end.offset;
+    let columns = chunkColumns(context.sliceStream({ end: token.end, start }));
+    if (role === "html") {
+      const indent = leadingBlanks(context.sliceStream(token));
+      if (indent.columns === 0) continue;
+      columns = indent.columns;
+      end = start.offset + indent.bytes;
+    }
+    const found = lineFacts(start.line);
+    if (found === undefined) continue;
+    const previous = found.pieces.at(-1);
+    const column = previous === undefined ? 0 : previous.column + previous.columns;
+    const width = marker === undefined ? columns : widths.get(marker);
+    if (width === undefined) throw new Error("The parser gave a list marker no content column");
+    found.pieces.push({
+      bytes: source.slice(start.offset, end),
+      column,
+      columns,
+      end: original(end),
+      kind: marker !== undefined ? "list" : space ? "space" : "quote",
+      role,
+      start: original(start.offset),
+      width,
+    });
+    found.last = role === "html" ? undefined : { end, index };
+  }
+  // The content after a tab the last piece cuts starts with that tab's virtual spaces.
+  for (const found of facts.values()) {
+    if (found.last === undefined) continue;
+    for (let index = found.last.index + 1; index < events.length; index++) {
+      const [kind, token, context] = events[index];
+      if (kind !== "enter" || token.start.offset < found.last.end) continue;
+      if (token.start.offset > found.last.end) break;
+      const chunks = context.sliceStream(token);
+      if (chunks.length === 0) continue;
+      while (chunks[found.remainder] === -1) found.remainder++;
+      break;
+    }
+  }
+  const lines = new Map<number, SourceLine>();
+  for (let start = 0; ; ) {
+    const found = facts.get(start);
+    const pieces = found?.pieces ?? [];
+    const last = pieces.at(-1);
+    lines.set(start, {
+      codeBlanks: found?.codeBlanks,
+      contentColumn: last === undefined ? 0 : last.column + last.columns,
+      contentStart: last?.end ?? start,
+      end: lineEndAt(text, start),
+      pieces,
+      remainder: found?.remainder ?? 0,
+      start,
+      verbatim: found?.verbatim ?? false,
+    });
+    const next = text.indexOf("\n", start);
+    if (next === -1) break;
+    start = next + 1;
+  }
+  return lines;
+}
+
+/** `text` as the box reads it (`boxBlocks`, `sourceLine`). A line right under an item's words
+ *  that, read alone from its first marker or its content, is a chain of empty items
+ *  (`emptyItemChain`), and that CommonMark reads as more of those words, as a setext underline or
+ *  as an item whose words are the markers after its own, holds the chain of empty items the box
+ *  reads there, and the items and blocks after it stand where that chain puts them: a blank line
+ *  inside that line's quotes goes before it in the source read. Reading the line alone decides
+ *  the chain's own bound (`emptyItemChain`); the reading of the whole text with those blank lines
+ *  keeps each chain only where its first marker then stands in another item. The read-back reads
+ *  through this same reading. Every line's pieces are read from that text and placed back in
+ *  `text` (`withProbes`). */
+function sourceReading(text: string): Reading {
+  const kept = readings.get(text);
+  if (kept !== undefined) return kept;
+  const tree = fromMarkdown(text, BOX_READING).children;
+  let lines = readLines(text);
+  const candidates: { readonly at: number; readonly probe: Probe }[] = [];
+  let number = 0;
+  for (const line of lines.values()) {
+    number++;
+    const at = line.pieces.find((piece) => piece.kind === "list")?.start ?? line.contentStart;
+    if (!underItemWords(tree, number) || !emptyItemChain(text.slice(at, line.end))) continue;
+    const quote = line.pieces.findLast((piece) => piece.kind === "quote" && piece.end <= at);
+    const quotes = text.slice(line.start, quote?.end ?? line.start);
+    candidates.push({ at, probe: { at: line.start, text: `${quotes}\n` } });
+  }
+  let blocks: readonly Block[] = tree;
+  if (candidates.length > 0) {
+    const probed = probedBlocks(
+      text,
+      candidates.map(({ probe }) => probe)
+    );
+    const nested = nestedItems(probed);
+    const accepted = candidates.filter(({ at }) => nested.has(at)).map(({ probe }) => probe);
+    if (accepted.length > 0) {
+      blocks = accepted.length === candidates.length ? probed : probedBlocks(text, accepted);
+      const { inserted, original, source } = withProbes(text, accepted);
+      lines = readLines(text, source, original, inserted);
+    }
+  }
+  const reading = { blocks, lines };
+  for (const old of readings.keys()) {
+    if (readings.size < KEPT_READINGS) break;
+    readings.delete(old);
+  }
+  readings.set(text, reading);
+  return reading;
+}
+
+/** The line of `text` that holds `offset`, as the box reads it (`sourceReading`): the one reading
+ *  of the columns of quotes, markers and indents that every key plans and writes with. */
+export function sourceLine(text: string, offset: number): SourceLine {
+  const line = sourceReading(text).lines.get(lineStart(text, offset));
+  if (line === undefined) throw new Error("The box's reading holds no line at the offset");
+  return line;
+}
+
+/** The first `quotes` quotes of `line`, each with the blank it takes: where they end in the line
+ *  (`prefixEnd`) and the column there (`baseColumn`), how many the line holds (`quotes`), whether
+ *  the last one takes no blank (`needsQuoteSpace`), and the columns past them to the line's next
+ *  marker or, where none, its content (`indent`). */
+export function lineView(line: SourceLine, quotes: number) {
+  let prefixEnd = 0;
+  let baseColumn = 0;
+  let count = 0;
+  let needsQuoteSpace = false;
+  for (let index = 0; index < line.pieces.length && count < quotes; index++) {
+    const piece = line.pieces[index];
+    if (piece.kind !== "quote") continue;
+    const blank = line.pieces[index + 1];
+    const end = blank?.role === "quoteSpace" ? blank : piece;
+    count++;
+    prefixEnd = end.end - line.start;
+    baseColumn = end.column + end.columns;
+    needsQuoteSpace = end === piece;
+  }
+  const next = line.pieces.find(
+    (piece) => piece.kind !== "space" && piece.start >= line.start + prefixEnd
+  );
+  const column = next?.column ?? line.contentColumn;
+  return { baseColumn, indent: column - baseColumn, needsQuoteSpace, prefixEnd, quotes: count };
+}
+
+/** What goes before a marker at `to` on a new line of `line`'s containers: each quote's `>` as
+ *  written, and every other piece before `to` as spaces of its columns. A piece that starts at `to`
+ *  is past it even where it holds no byte: the columns of a tab after a quote's blank are counted
+ *  in the indent the caller writes after this lead. */
+export function sourceLead(line: SourceLine, to: number): string {
+  let lead = "";
+  for (const piece of line.pieces) {
+    if (piece.start >= to) break;
+    lead += piece.kind === "quote" ? piece.bytes : " ".repeat(piece.columns);
+  }
+  return lead;
+}
+
+/** The marker `piece` of `line`, read inside its first `quotes` quotes. */
+function readMarker(
+  text: string,
+  line: SourceLine,
+  piece: PrefixPiece,
+  quotes: number
+): ListMarker {
+  const index = line.pieces.indexOf(piece);
+  const before = { ...line, pieces: line.pieces.slice(0, index) };
+  const { baseColumn, needsQuoteSpace, prefixEnd } = lineView(before, quotes);
+  let paddingEnd = piece.end;
+  for (const after of line.pieces.slice(index + 1)) {
+    if (after.kind !== "space") break;
+    paddingEnd = after.end;
+  }
+  let blanks = index;
+  while (blanks > 0 && line.pieces[blanks - 1].kind === "space") blanks--;
+  const earlier = before.pieces.some((part) => part.kind === "list");
   return {
+    at: piece.start,
     baseColumn,
-    indent: columns(line.slice(prefixEnd, indentEnd), baseColumn) - baseColumn,
-    indentEnd,
-    needsQuoteSpace: prefixEnd > 0 && line[prefixEnd - 1] === ">",
+    contentColumn: piece.column + piece.width,
+    empty: /^(?:\[[ x]\][ \t]*)?$/.test(text.slice(paddingEnd, line.end)),
+    end: line.end,
+    indent: piece.column - baseColumn,
+    indentEnd: piece.start - line.start,
+    needsQuoteSpace,
+    padding: text.slice(piece.end, paddingEnd),
     prefixEnd,
+    split: earlier
+      ? { prefix: sourceLead(line, line.start + prefixEnd), start: line.pieces[blanks].start }
+      : undefined,
+    token: piece.bytes,
+    width: piece.width,
   };
 }
 
-export function markerWidth(token: string, padding: string, column: number): number {
-  const after = column + token.length;
-  const width = columns(padding, after) - after;
-  // CommonMark treats more than four padding columns as one, followed by code indentation.
-  return token.length + (width >= 1 && width <= 4 ? width : 1);
-}
-
+/** An item's marker on its line, as the box reads it (`sourceLine`): where it starts (`at`) and
+ *  its line ends (`end`), the marker itself (`token`) and the blanks after it (`padding`), the
+ *  item's first `quotes` quotes, where they end in the line (`prefixEnd`), the column there
+ *  (`baseColumn`) and whether the last takes no blank (`needsQuoteSpace`), the columns from there
+ *  to the marker (`indent`), where the marker starts in its line (`indentEnd`), the columns from
+ *  the marker to the item's content (`width`) and that content's column (`contentColumn`), as the
+ *  parser sets them, and, where another item's marker comes before it on the line, where the
+ *  blanks before it start and the quotes, written with spaces for the rest, that go before it on
+ *  a line of its own (`split`). */
 export interface ListMarker {
   readonly at: number;
   readonly baseColumn: number;
+  readonly contentColumn: number;
   /** Whether the line holds nothing after its marker but maybe a task's box alone, `[ ]` or `[x]`:
    *  the empty item, or the empty task, that the Proof editor's own keys make there. `[X]` alone
    *  asks for no task in the editor (`taskFromBox`), which holds it as the item's words; GFM reads
@@ -362,25 +615,44 @@ export interface ListMarker {
   readonly width: number;
 }
 
+/** The first marker of the line that starts at `start`, where only its first `quotes` quotes and
+ *  blanks come before it. */
 export function markerLine(
   text: string,
   start: number,
   quotes = Number.POSITIVE_INFINITY
 ): ListMarker | undefined {
-  const end = lineEndAt(text, start);
-  const line = text.slice(start, end);
-  const indent = indentation(line, quotes);
-  const match = /^([-+*]|\d{1,9}[.)])([ \t]*)(.*)$/.exec(line.slice(indent.indentEnd));
-  if (match === null || (match[2] === "" && match[3] !== "")) return undefined;
-  return {
-    ...indent,
-    at: start + indent.indentEnd,
-    empty: /^(?:\[[ x]\][ \t]*)?$/.test(match[3]),
-    end,
-    padding: match[2],
-    token: match[1],
-    width: markerWidth(match[1], match[2], indent.baseColumn + indent.indent),
-  };
+  const line = sourceLine(text, start);
+  let seen = 0;
+  for (const piece of line.pieces) {
+    if (piece.kind === "list") return readMarker(text, line, piece, quotes);
+    if (piece.kind === "quote" && ++seen > quotes) return undefined;
+  }
+  return undefined;
+}
+
+/** The marker that starts at `at`, also one after another marker on its line, read inside its
+ *  first `quotes` quotes. */
+export function markerAt(
+  text: string,
+  at: number,
+  quotes = Number.POSITIVE_INFINITY
+): ListMarker | undefined {
+  const line = sourceLine(text, at);
+  const piece = line.pieces.find((part) => part.kind === "list" && part.start === at);
+  return piece === undefined ? undefined : readMarker(text, line, piece, quotes);
+}
+
+/** Whether `line`, read alone at a block's start with no indent read as code, holds two list
+ *  markers: only the line of an item that opens with its sublist's marker does, so typing on any
+ *  other line reads no more than that line (`listTypingEdit`). */
+export function holdsTwoMarkers(line: string): boolean {
+  const extensions = [...(BOX_READING.extensions ?? []), { disable: { null: ["codeIndented"] } }];
+  let markers = 0;
+  for (const [kind, token] of readEvents(line, extensions).events) {
+    if (kind === "enter" && token.type === "listItemMarker") markers++;
+  }
+  return markers > 1;
 }
 
 /** Where the line that holds `offset` starts. Offset 0 takes a case of its own: `lastIndexOf`
@@ -411,27 +683,8 @@ export function marker(text: string, item: Item, quotes: number) {
  *  Those markers become continuation spaces, leaving the quotes and their content indentation.
  *  A lift separates the line at `split`; its other lines still move by their content columns. */
 export function selectionMarker(text: string, item: Item, quotes: number): ListMarker | undefined {
-  const ownLine = marker(text, item, quotes);
-  if (ownLine !== undefined) return ownLine;
-  const offset = item.position?.start.offset;
-  if (offset === undefined) return undefined;
-  const head = markerLine(text, offset, 0);
-  if (head === undefined || head.at !== offset) return undefined;
-  const start = lineStart(text, offset);
-  const line = text.slice(start, offset);
-  const { baseColumn, containers, indent, prefixEnd } = containerPrefix(line, quotes);
-  let split = offset;
-  while (split > start && (text[split - 1] === " " || text[split - 1] === "\t")) split--;
-  return {
-    ...head,
-    baseColumn,
-    indent,
-    indentEnd: offset - start,
-    needsQuoteSpace: false,
-    prefixEnd,
-    split: { prefix: containers.slice(0, prefixEnd), start: split },
-    width: markerWidth(head.token, head.padding, baseColumn + indent),
-  };
+  const at = item.position?.start.offset;
+  return at === undefined ? undefined : markerAt(text, at, quotes);
 }
 
 /** A change of a box's text that a list edit is made of: `text` for `start`..`end`. */
@@ -482,7 +735,9 @@ export function withProbes(text: string, probes: readonly Probe[]) {
     const index = low - 1;
     return Math.max(probes[index].at, offset - shifts[index]);
   };
-  return { original, source: pieces.join("") };
+  const inserted = (offset: number) =>
+    starts.some((start, index) => start <= offset && offset < start + probes[index].text.length);
+  return { inserted, original, source: pieces.join("") };
 }
 
 /** The content a probe puts after the bare marker `candidate` reads: a space first where the marker
@@ -503,7 +758,7 @@ interface Placed {
 /** `text` with `probes` put in (`withProbes`), read as the box reads it (`BOX_READING`), and each
  *  node's place written back as the place in `text` it stands at: its offset, and its line and
  *  column there, so the blocks read as `text`'s own. A probe puts in a blank line, which holds no
- *  node (`chainProbe`). */
+ *  node (`sourceReading`). */
 function probedBlocks(text: string, probes: readonly Probe[]): readonly Block[] {
   const { original, source } = withProbes(text, probes);
   const blocks = fromMarkdown(source, BOX_READING).children;
@@ -612,7 +867,7 @@ export function lineContinuesParagraph(
   let words = head.at + head.token.length + head.padding.length;
   if (words === head.end) return true;
   for (;;) {
-    const inner = markerLine(text, words, 0);
+    const inner = markerAt(text, words);
     if (inner?.at !== words) return false;
     if (!interruptsParagraph(inner)) return true;
     words = inner.at + inner.token.length + inner.padding.length;
@@ -638,9 +893,13 @@ export function nextMarker(token: string): string | undefined {
  *  words on the next line is still a task's box to GFM, as `[X]` in `- [X]\n  words`, and
  *  `openingWords` reads it. */
 export function afterTaskBox(text: string, words: number, end: number): number {
-  const box = /\[[ xX]\](?:[ \t]*\r?\n[ \t>]*|[ \t](?=[ \t]*[^ \t\r\n]))/y;
+  const box = /\[[ xX]\](?:[ \t]*(\r?\n)|[ \t](?=[ \t]*[^ \t\r\n]))/y;
   box.lastIndex = words;
-  return box.test(text) && box.lastIndex < end ? box.lastIndex : words;
+  const match = box.exec(text);
+  if (match === null) return words;
+  const after =
+    match[1] === undefined ? box.lastIndex : sourceLine(text, box.lastIndex).contentStart;
+  return after < end ? after : words;
 }
 
 /** The marker, on the marker line whose marker `head` reads, of the item whose place `offset`
@@ -650,7 +909,7 @@ function placeMarker(text: string, head: ListMarker, offset: number): ListMarker
   let item = head;
   let words = item.at + item.token.length + item.padding.length;
   while (!item.empty && offset > words) {
-    const inner = markerLine(text, words, 0);
+    const inner = markerAt(text, words);
     if (inner?.at !== words) break;
     item = inner;
     words = item.at + item.token.length + item.padding.length;
@@ -843,17 +1102,15 @@ function continuedItem(
   return undefined;
 }
 
-/** Whether the line from `candidate`, its first marker, on holds only list markers, one or more,
- *  that CommonMark, reading them alone at the start of a block, takes as a chain of list items,
- *  each holding only the next, the last holding nothing: the empty items Tab writes for an item it
- *  nests under an item's words, or for an item whose sublist opens with an empty item on its
- *  marker line (`- - `), whichever markers they are. A line that CommonMark reads otherwise even
- *  alone, as a thematic break (`- - -`) or as code after a marker and five spaces, is none. */
-function emptyItemChain(text: string, candidate: ListMarker): boolean {
-  // Only a line whose first marker has nothing after it, or another marker, holds markers alone.
-  const words = candidate.at + candidate.token.length + candidate.padding.length;
-  if (words < candidate.end && markerLine(text, words, 0)?.at !== words) return false;
-  let blocks: readonly Block[] = fromMarkdown(text.slice(candidate.at, candidate.end)).children;
+/** Whether `line`, a line's text from its first marker or its content on, holds only list markers,
+ *  one or more, that CommonMark, reading them alone at the start of a block, takes as a chain of
+ *  list items, each holding only the next, the last holding nothing: the empty items Tab writes
+ *  for an item it nests under an item's words, or for an item whose sublist opens with an empty
+ *  item on its marker line (`- - `), whichever markers they are. A line that CommonMark reads
+ *  otherwise even alone, as a thematic break (`- - -`) or as code after a marker and five spaces,
+ *  is none. */
+function emptyItemChain(line: string): boolean {
+  let blocks: readonly Block[] = fromMarkdown(line).children;
   for (;;) {
     const list = blocks.length === 1 ? blocks[0] : undefined;
     if (list?.type !== "list" || list.children.length !== 1) return false;
@@ -874,39 +1131,6 @@ function underItemWords(tree: readonly Block[], line: number): boolean {
     before?.type === "paragraph" &&
     before.position?.end.line === line - 1
   );
-}
-
-/** Whether the line `line` of `text`, whose first marker `candidate` reads, holds markers alone
- *  right under an item's words in `tree`, `text`'s own (`underItemWords`), that the box reads as a
- *  chain of empty items (`emptyItemChain`), where CommonMark reads a lone marker as more of those
- *  words, or `-` as a setext underline, and the markers after the first as the first item's words.
- *  The box reads the empty items where its probe puts them in another item (`chainProbe`,
- *  `boxBlocks`). */
-function emptyItemsLine(
-  text: string,
-  line: number,
-  candidate: ListMarker,
-  tree: readonly Block[]
-): boolean {
-  return emptyItemChain(text, candidate) && underItemWords(tree, line);
-}
-
-/** A blank line inside the quotes of the line that starts at `start`, whose first marker
- *  `candidate` reads, put before that line (`withProbes`): CommonMark then ends the words above it
- *  there and reads each marker of a line of empty items (`emptyItemsLine`) as an item, the last
- *  holding nothing, which a blank line right after it ends, as an empty item. */
-function chainProbe(text: string, start: number, candidate: ListMarker): Probe {
-  return { at: start, text: quotedBlankLine(text, start, candidate) };
-}
-
-/** Whether a line before the one that starts at `start` reads as a list marker's line
- *  (`markerLine`). Only a line after an item's marker line can go on with its words
- *  (`continuedLine`), so where none does, a key on that line need not read the text's tree. */
-export function markerBefore(text: string, start: number): boolean {
-  for (let at = 0; at < start; at = text.indexOf("\n", at) + 1) {
-    if (markerLine(text, at) !== undefined) return true;
-  }
-  return false;
 }
 
 /** The list item whose words the line that starts at `start` goes on with after their first
@@ -943,40 +1167,11 @@ function nestedItems(
   return found;
 }
 
-/** The blocks of the whole of `text` as the box reads them (`BOX_READING`), each in its place in
- *  `text`: the one reading each key plans its moves in and the read-back reads, tables included,
- *  so a key's plan and its read-back end each item at the same line. A line of markers alone right
- *  under an item's words (`emptyItemsLine`), which CommonMark reads as more of those words, as a
- *  setext underline or as an item whose words are the markers after its own, holds the chain of
- *  empty items the box reads there, and the items and blocks after it stand where that chain puts
- *  them: a blank line inside that line's quotes goes before it in the source read (`chainProbe`).
- *  Markers that are then no item in another item, as ones indented as far as code, stay what
- *  CommonMark reads. */
+/** The blocks of the whole of `text` as the box reads them (`sourceReading`), each in its place
+ *  in `text`: the one reading each key plans its moves in and the read-back reads, tables
+ *  included, so a key's plan and its read-back end each item at the same line. */
 export function boxBlocks(text: string): readonly Block[] {
-  const tree = fromMarkdown(text, BOX_READING).children;
-  const candidates: { readonly at: number; readonly probe: Probe }[] = [];
-  for (let start = 0, line = 1; ; line++) {
-    const candidate = markerLine(text, start);
-    if (candidate !== undefined && emptyItemsLine(text, line, candidate, tree)) {
-      candidates.push({ at: candidate.at, probe: chainProbe(text, start, candidate) });
-    }
-    const newline = text.indexOf("\n", start);
-    if (newline === -1) break;
-    start = newline + 1;
-  }
-  if (candidates.length === 0) return tree;
-  const probed = probedBlocks(
-    text,
-    candidates.map(({ probe }) => probe)
-  );
-  const nested = nestedItems(probed);
-  const kept = candidates.filter(({ at }) => nested.has(at));
-  if (kept.length === candidates.length) return probed;
-  if (kept.length === 0) return tree;
-  return probedBlocks(
-    text,
-    kept.map(({ probe }) => probe)
-  );
+  return sourceReading(text).blocks;
 }
 
 /** Whether `node` and every block in it stay within `maxBlockNesting` with `node` `depth` blocks
@@ -994,71 +1189,16 @@ export function blankStart(head: ListMarker): boolean {
   return head.at + head.token.length + head.padding.length === head.end;
 }
 
-/** The column, after its quotes, where the content of the item whose marker `head` reads starts:
- *  CommonMark puts it one column past a marker that ends its line (`blankStart`). For a moved
- *  marker, `indent`, `token` and `width` are its new indent, token and width. */
-export function contentIndent(
-  head: ListMarker,
-  indent = head.indent,
-  token = head.token,
-  width = head.width
-): number {
-  return indent + (blankStart(head) ? token.length + 1 : width);
+/** All keys use the parser's content column, including for a marker with no words. */
+export function contentIndent(head: ListMarker): number {
+  return head.contentColumn - head.baseColumn;
 }
 
 /** Whether the line that starts at `at` holds anything after its first `quotes` quotes. */
 export function holdsWords(text: string, at: number, quotes: number): boolean {
-  const newline = text.indexOf("\n", at);
-  const line = text.slice(at, newline === -1 ? text.length : newline);
-  return !/^[ \t]*\r?$/.test(line.slice(indentation(line, quotes).indentEnd));
-}
-
-/** The marker at `at` of an item that stands in the item whose marker opens the line that starts
- *  at `start`, inside `quotes` quotes, as `markerLine` reads a marker that opens its line: the
- *  markers before it count as the spaces of its indent, and as the spaces of a quote's prefix
- *  where a quote that holds it opens the item before it on that line. */
-export function innerMarker(
-  text: string,
-  start: number,
-  at: number,
-  quotes: number
-): ListMarker | undefined {
-  const own = markerLine(text, at, 0);
-  if (own?.at !== at) return undefined;
-  const line = text.slice(start, at);
-  const { baseColumn, indent, prefixEnd } = containerPrefix(line, quotes);
-  return {
-    ...own,
-    baseColumn,
-    indent,
-    indentEnd: at - start,
-    needsQuoteSpace: prefixEnd > 0 && line[prefixEnd - 1] === ">",
-    prefixEnd,
-    width: markerWidth(own.token, own.padding, baseColumn + indent),
-  };
-}
-
-/** `prefix`, the part of a line before an item's marker that other markers share, with each of
- *  their characters a space, so that only the line's quotes and spaces stay. */
-function containerColumns(prefix: string): string {
-  return prefix.replace(/[^ \t>]/g, " ");
-}
-
-/** Where the first `quotes` quotes of `line`, the part of a line before an item's marker, end,
- *  where other markers may stand before them or after them (`containerColumns`), the column
- *  there and the columns past it. A marker's character right after a `>` is no space the quote
- *  takes. */
-function containerPrefix(line: string, quotes: number) {
-  const containers = containerColumns(line);
-  let prefixEnd = quotePrefixLength(containers, quotes);
-  if (containers[prefixEnd - 1] !== line[prefixEnd - 1]) prefixEnd--;
-  const baseColumn = columns(containers.slice(0, prefixEnd));
-  return {
-    baseColumn,
-    containers,
-    indent: columns(line) - baseColumn,
-    prefixEnd,
-  };
+  const line = sourceLine(text, at);
+  const view = lineView(line, quotes);
+  return /[^ \t]/.test(text.slice(line.start + view.prefixEnd, line.end));
 }
 
 /** The item whose words the caret at `caret` stands in, on the line that starts at `start`,
@@ -1096,9 +1236,7 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
       const inner = list?.type === "list" ? list.children[0] : undefined;
       const at = inner?.position?.start.offset;
       const innerHead =
-        at === undefined || at > lineEndAt(text, start)
-          ? undefined
-          : innerMarker(text, start, at, quotes);
+        at === undefined || at > lineEndAt(text, start) ? undefined : markerAt(text, at, quotes);
       if (list?.type !== "list" || inner === undefined || innerHead === undefined) break;
       item = {
         after: quote.children.slice(1),
@@ -1117,7 +1255,7 @@ function caretItem(text: string, start: number, caret: number, found: Located, h
     if (itemHead.empty || caret <= words || first?.type !== "list") break;
     const inner = first.children[0];
     if (inner?.position?.start.offset !== words) break;
-    const innerHead = innerMarker(text, start, words, item.quotes);
+    const innerHead = markerAt(text, words, item.quotes);
     if (innerHead === undefined) break;
     item = {
       after: item.item.children.slice(1),
@@ -1158,7 +1296,7 @@ export function caretLineItem(text: string, start: number, caret: number, tree?:
  *  marker there, or where such a caret stands in another item, as in a quote inside an item. */
 export function ownLineItem(text: string, item: Item, tree: readonly Block[]) {
   const at = item.position?.start.offset;
-  const head = at === undefined ? undefined : markerLine(text, at, 0);
+  const head = at === undefined ? undefined : markerAt(text, at);
   if (at === undefined || head === undefined) return undefined;
   const start = lineStart(text, at);
   const candidate = markerLine(text, start);
@@ -1169,12 +1307,12 @@ export function ownLineItem(text: string, item: Item, tree: readonly Block[]) {
 }
 
 /** What goes before a marker of the list of the item whose marker `head` reads, where that marker
- *  follows other markers on the line that starts at `start` (`innerMarker`): the line's quotes,
- *  the markers before them as spaces, and the markers before it as spaces, so a marker after them
- *  stands at its column. */
+ *  follows other markers on the line that starts at `start`: the line's quotes, every piece before
+ *  them as spaces of its columns, and the item's indent, where a quote that takes no blank first
+ *  takes one, so a marker after them stands at the item's column past its quotes. */
 export function innerLead(text: string, start: number, head: ListMarker): string {
+  const quotes = sourceLead(sourceLine(text, start), start + head.prefixEnd);
   const quoteSpace = head.needsQuoteSpace && head.indent > 0 ? 1 : 0;
-  const quotes = containerColumns(text.slice(start, start + head.prefixEnd));
   return `${quotes}${" ".repeat(head.indent + quoteSpace)}`;
 }
 

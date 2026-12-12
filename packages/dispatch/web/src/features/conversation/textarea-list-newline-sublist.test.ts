@@ -8,6 +8,7 @@ import { expect, test } from "bun:test";
 
 import {
   blockValues,
+  blockWords,
   firstItem,
   gfmItems,
   gfmTree,
@@ -15,6 +16,202 @@ import {
 } from "../../__tests__/markdown-list-items";
 import { listBlocks, pressNewline, typeMore } from "./textarea-list-fixture";
 import { listTypingEdit } from "./textarea-list-typing";
+
+for (const [family, beforeHead, newMarker, at, innerIndent, numKidIndent, bulKidIndent] of [
+  ["bullet-p1", "- Zed", "- ", 5, "     ", "        ", "       "],
+  ["bullet-p2", "-  Zed", "- ", 6, "      ", "         ", "        "],
+  ["bullet-p3", "-   Zed", "- ", 7, "       ", "          ", "         "],
+  ["bullet-p4", "-    Zed", "- ", 8, "        ", "           ", "          "],
+  ["numbered-p1", "1. Zed", "2. ", 6, "      ", "         ", "        "],
+  ["numbered-p2", "1.  Zed", "2. ", 7, "       ", "          ", "         "],
+  ["numbered-p3", "1.   Zed", "2. ", 8, "        ", "           ", "          "],
+  ["numbered-p4", "1.    Zed", "2. ", 9, "         ", "            ", "           "],
+] as const) {
+  for (const [kind, token] of [
+    ["num", "2."],
+    ["bul", "-"],
+  ] as const) {
+    for (const [pad, padding] of [
+      ["tab", "\t"],
+      ["s2", "  "],
+      ["s3", "   "],
+      ["s4", "    "],
+    ] as const) {
+      test(`A3-${family}-${kind}-${pad}: Enter keeps the empty item's continuation`, () => {
+        const kidIndent = kind === "num" ? numKidIndent : bulKidIndent;
+        const before = `${beforeHead}\n\n${innerIndent}${token}${padding}\n${kidIndent}kid`;
+        const afterIndent =
+          newMarker === "- "
+            ? kind === "num"
+              ? "     "
+              : "    "
+            : kind === "num"
+              ? "      "
+              : "     ";
+        const after = `${beforeHead}\n${newMarker}${token}${padding}\n${afterIndent}kid`;
+        expect(pressNewline(before, at)).toEqual({ caret: at + 1 + newMarker.length, text: after });
+        expect(gfmItems(before)).toEqual([
+          ["Zed", null, 1, null],
+          ["kid", "Zed", 2, null],
+        ]);
+        expect(gfmItems(after)).toEqual([
+          ["Zed", null, 1, null],
+          ["", null, 1, null],
+          ["kid", "", 2, null],
+        ]);
+      });
+    }
+  }
+}
+
+for (const [before, after] of [
+  ["9. a\n   > p\n         >\tq", "9. a\n10. \n    > p\n          >\tq"],
+  ["9. a\n     > p\n           >\tq", "9. a\n10. \n      > p\n            >\tq"],
+] as const) {
+  test(`the newline key keeps an indented literal quote marker's tab: ${JSON.stringify(before)}`, () => {
+    const made = pressNewline(before, 4);
+    expect(made).toEqual({ caret: 9, text: after });
+    if (made === undefined) throw new Error("The newline key was not taken");
+    expect(gfmItems(made.text)).toEqual([
+      ["a", null, 1, null],
+      ["", null, 1, null],
+    ]);
+    const item = firstItem(gfmTree(made.text), (node) => itemWords(node) === "");
+    const quote = item?.children?.find((node) => node.type === "blockquote");
+    expect(blockWords(quote)).toEqual(["p\n>\tq"]);
+  });
+}
+
+for (const [token, kidIndent, movedIndent] of [
+  ["2.", "         ", "     "],
+  ["-", "        ", "    "],
+] as const) {
+  for (const padding of ["\t", "  ", "   ", "    "]) {
+    test(`the newline key moves an empty ${token} item's continuation by its content column: ${JSON.stringify(padding)}`, () => {
+      const before = `-  Zed\n\n      ${token}${padding}\n${kidIndent}kid`;
+      const after = `-  Zed\n- ${token}${padding}\n${movedIndent}kid`;
+      const made = pressNewline(before, 6);
+      expect(made).toEqual({ caret: 9, text: after });
+      if (made === undefined) throw new Error("The newline key was not taken");
+      expect(gfmItems(before)).toEqual([
+        ["Zed", null, 1, null],
+        ["kid", "Zed", 2, null],
+      ]);
+      expect(gfmItems(made.text)).toEqual([
+        ["Zed", null, 1, null],
+        ["", null, 1, null],
+        ["kid", "", 2, null],
+      ]);
+      expect(listBlocks(made.text, "Zed")).toEqual([["Zed"], ["list"]]);
+      const inner = firstItem(gfmTree(made.text), (node) => itemWords(node) === "kid");
+      expect(blockWords(inner)).toEqual(["kid"]);
+    });
+  }
+}
+
+for (const [line, marker, indent, codeIndent, nextIndent, caret, checked] of [
+  ["-\tb", "- ", "    ", "\t    ", "  ", 7, null],
+  ["-  b", "- ", "   ", "\t   ", "  ", 8, null],
+  ["-   b", "- ", "    ", "\t    ", "  ", 9, null],
+  ["-    b", "- ", "     ", "\t\t ", "  ", 10, null],
+  ["1.\tb", "2. ", "    ", "\t    ", "   ", 9, null],
+  ["1.  b", "2. ", "    ", "\t    ", "   ", 10, null],
+  ["1.   b", "2. ", "     ", "\t\t ", "   ", 11, null],
+  ["1.    b", "2. ", "      ", "\t\t  ", "   ", 12, null],
+  ["-\t[x] b", "- [ ] ", "    ", "\t    ", "  ", 15, true],
+  ["-  [x] b", "- [ ] ", "   ", "\t   ", "  ", 16, true],
+  ["-   [x] b", "- [ ] ", "    ", "\t    ", "  ", 17, true],
+  ["-    [x] b", "- [ ] ", "     ", "\t\t ", "  ", 18, true],
+] as const) {
+  for (const [kind, beforeBlock, afterBlock, value] of [
+    ["code", `${codeIndent}code`, `${nextIndent}    code`, "code"],
+    [
+      "fence",
+      `${indent}   \`\`\`\n${indent}   \tx\n${indent}   \`\`\``,
+      `${nextIndent}   \`\`\`\n${nextIndent}   \tx\n${nextIndent}   \`\`\``,
+      "\tx",
+    ],
+    [
+      "html",
+      `${indent}<pre>\n${indent}\tx\n${indent}</pre>`,
+      `${nextIndent}<pre>\n${nextIndent}\tx\n${nextIndent}</pre>`,
+      "<pre>\n\tx\n</pre>",
+    ],
+  ] as const) {
+    test(`the newline key gives a padded marker one space and keeps its ${kind}: ${JSON.stringify(line)}`, () => {
+      const before = `${line}\n\n${beforeBlock}`;
+      const after = `${line}\n\n${marker}\n${checked === null ? "" : "\n"}${afterBlock}`;
+      const made = pressNewline(before, line.length);
+      expect(made).toEqual({ caret, text: after });
+      if (made === undefined) throw new Error("The newline key was not taken");
+      expect(gfmItems(before)).toEqual([["b", null, 1, checked]]);
+      expect(gfmItems(made.text)).toEqual([
+        ["b", null, 1, checked],
+        [checked === null ? "" : "[ ]", null, 1, null],
+      ]);
+      expect(blockValues(before)).toEqual([value]);
+      expect(blockValues(made.text)).toEqual([value]);
+      expect(listBlocks(made.text, "b")).toEqual(
+        checked === null
+          ? [["b"], [kind === "html" ? "html" : "code"]]
+          : [["b"], ["[ ]", kind === "html" ? "html" : "code"]]
+      );
+      if (checked !== null) {
+        const typed = typeMore(made.text, made.caret);
+        expect(gfmItems(typed)).toEqual([
+          ["b", null, 1, true],
+          ["More", null, 1, false],
+        ]);
+        expect(blockValues(typed)).toEqual([value]);
+      }
+    });
+  }
+}
+
+for (const [before, after, caret, value, checked, words] of [
+  ["-\tb\n\n\t    \tcode", "-\tb\n\n- \n      \tcode", 7, "\tcode", null, "b"],
+  [
+    "-   b\n\n    <pre>\n     x\n    </pre>",
+    "-   b\n\n- \n  <pre>\n   x\n  </pre>",
+    9,
+    "<pre>\n x\n</pre>",
+    null,
+    "b",
+  ],
+  ["- [ ]\tb\n\n      code", "- [ ]\tb\n\n- [ ]\t\n\n      code", 15, "code", false, "b"],
+  ["- [ ]  b\n\n      code", "- [ ]  b\n\n- [ ]  \n\n      code", 17, "code", false, " b"],
+] as const) {
+  test(`the newline key preserves block bytes and task separators after a padded marker: ${JSON.stringify(before)}`, () => {
+    const made = pressNewline(before, before.indexOf("\n"));
+    expect(made).toEqual({ caret, text: after });
+    if (made === undefined) throw new Error("The newline key was not taken");
+    expect(gfmItems(before)).toEqual([[words, null, 1, checked]]);
+    expect(gfmItems(made.text)).toEqual([
+      [words, null, 1, checked],
+      [checked === null ? "" : "[ ]", null, 1, null],
+    ]);
+    expect(blockValues(before)).toEqual([value]);
+    expect(blockValues(made.text)).toEqual([value]);
+  });
+}
+
+test("the newline key narrows a new nested marker without changing its code", () => {
+  const before = "- z\n- a\n  - -\tb\n\n\t\t    code";
+  const after = "- z\n- a\n  - -\tb\n\n    - \n          code";
+  const made = pressNewline(before, before.indexOf("b") + 1);
+  expect(made).toEqual({ caret: 23, text: after });
+  if (made === undefined) throw new Error("The newline key was not taken");
+  expect(gfmItems(made.text)).toEqual([
+    ["z", null, 1, null],
+    ["a", null, 1, null],
+    ["", "a", 2, null],
+    ["b", "", 3, null],
+    ["", "", 3, null],
+  ]);
+  expect(blockValues(before)).toEqual(["code"]);
+  expect(blockValues(made.text)).toEqual(["code"]);
+  expect(listBlocks(made.text, "b")).toEqual([["b"], ["code"]]);
+});
 
 // A number wider than the item's moves the new item's content column right by the width it gains,
 // so the item's later lines at or past its content column move as far and stay in the new item,
@@ -598,8 +795,8 @@ test("the newline key at the end of a paragraph's later line puts the new marker
 // words before the blank lines ends at them, as an empty item that a blank line follows does, and
 // one after them would read that first item as more of the words typed on it. So the newline key
 // at the end of the item's words puts the new marker on the item's next line with that first
-// item's marker after it, in place of the blank lines, right after the new marker and the item's
-// own padding, at the new item's content column, as the document service writes the editor's new
+// item's marker after it, in place of the blank lines, right after the new marker and its one
+// space, at the new item's content column, as the document service writes the editor's new
 // item, an empty paragraph and the sublist, with the sublist on the marker's line. The sublist's
 // other lines move as far as its first marker, so an item of the sublist keeps its own sublist,
 // and a sublist that stood five columns or more past the new marker comes to its content column
@@ -747,8 +944,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "-  Zed\n\n      - \n- Charlie",
-    "-  Zed\n-  - \n- Charlie",
-    10,
+    "-  Zed\n- - \n- Charlie",
+    9,
     [
       ["Zed", null, 1, null],
       ["", null, 1, null],
@@ -764,8 +961,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "-  Zed\n\n      2. Kid\n         - Deep\n- Charlie",
-    "-  Zed\n-  2. Kid\n      - Deep\n- Charlie",
-    10,
+    "-  Zed\n- 2. Kid\n     - Deep\n- Charlie",
+    9,
     [
       ["Zed", null, 1, null],
       ["", null, 1, null],
@@ -783,8 +980,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "> -  Zed\n>\n>       2. Kid\n>          - Deep\n> - Charlie",
-    "> -  Zed\n> -  2. Kid\n>       - Deep\n> - Charlie",
-    14,
+    "> -  Zed\n> - 2. Kid\n>      - Deep\n> - Charlie",
+    13,
     [
       ["Zed", null, 1, null],
       ["", null, 1, null],
@@ -802,8 +999,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "9.   Zed\n\n        2. Kid\n           - Deep\n10. Charlie",
-    "9.   Zed\n10.   2. Kid\n         - Deep\n10. Charlie",
-    15,
+    "9.   Zed\n10. 2. Kid\n       - Deep\n10. Charlie",
+    13,
     [
       ["Zed", null, 1, null],
       ["", null, 1, null],
@@ -859,8 +1056,8 @@ for (const [before, after, caret, items, typed] of [
   ],
   [
     "-  Zed\n\n      2. Kid\n     3. Next\n- Charlie",
-    "-  Zed\n-  2. Kid\n   3. Next\n- Charlie",
-    10,
+    "-  Zed\n- 2. Kid\n  3. Next\n- Charlie",
+    9,
     [
       ["Zed", null, 1, null],
       ["", null, 1, null],
@@ -892,19 +1089,19 @@ for (const [before, after, caret, items, typed] of [
 for (const [before, after, code] of [
   [
     "-  Zed\n\n      2. Kid\n\n         ```\n         x\n             \n         ```\n- Charlie",
-    "-  Zed\n-  2. Kid\n\n      ```\n      x\n          \n      ```\n- Charlie",
+    "-  Zed\n- 2. Kid\n\n     ```\n     x\n         \n     ```\n- Charlie",
     "x\n    ",
   ],
   [
     "-  Zed\n\n      2. Kid\n\n         ```\n         \tx\n         ```\n- Charlie",
-    "-  Zed\n-  2. Kid\n\n      ```\n      \tx\n      ```\n- Charlie",
+    "-  Zed\n- 2. Kid\n\n     ```\n     \tx\n     ```\n- Charlie",
     "\tx",
   ],
-  ["-  Zed\n\n      2.\tKid\n\n\t\t\t\tcode", "-  Zed\n-  2.    Kid\n\n             code", "code"],
+  ["-  Zed\n\n      2.\tKid\n\n\t\t\t\tcode", "-  Zed\n- 2.    Kid\n\n            code", "code"],
 ] as const) {
   test(`the newline key keeps the code of a sublist's first item when moving its marker: ${JSON.stringify(before)}`, () => {
     const made = pressNewline(before, before.indexOf("Zed") + 3);
-    expect(made).toEqual({ caret: 10, text: after });
+    expect(made).toEqual({ caret: 9, text: after });
     if (made === undefined) throw new Error("The newline key was not taken");
     for (const text of [before, made.text]) {
       const kid = firstItem(gfmTree(text), (item) => itemWords(item) === "Kid");
@@ -947,7 +1144,7 @@ for (const [box, checked] of [
 for (const [before, after, caret, inner] of [
   ["- Zed\n\n  - \n\n  Para\n- Charlie", "- Zed\n- - \n\n  Para\n- Charlie", 8, ""],
   ["- Zed\n\n    - \n\n  Para\n- Charlie", "- Zed\n- - \n\n  Para\n- Charlie", 8, ""],
-  ["-  Zed\n\n      - \n\n   Para\n- Charlie", "-  Zed\n-  - \n\n   Para\n- Charlie", 10, ""],
+  ["-  Zed\n\n      - \n\n   Para\n- Charlie", "-  Zed\n- - \n\n  Para\n- Charlie", 9, ""],
   [
     "> - Zed\n>\n>     - \n>\n>   Para\n> - Charlie",
     "> - Zed\n> - - \n>\n>   Para\n> - Charlie",

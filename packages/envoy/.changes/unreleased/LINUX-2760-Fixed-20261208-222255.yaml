@@ -2,7 +2,10 @@ kind: Fixed
 body: |-
   Dispatch's writing boxes continue a list on the box's newline key, as the document editor's
   Enter does at the same place: the next item keeps its indent and marker, a numbered item counts
-  on up to 999999999, and a task item gets an empty box. Inside an item's words the new item
+  on up to 999999999, and a task item gets an empty box. The new marker has one space after it,
+  rather than copied tabs or extra spaces; the original marker keeps its spelling. Later blocks
+  move by the difference between the new and old content columns, including left when the new
+  marker's padding is narrower. Inside an item's words the new item
   takes the rest of the line. In bold, italic, struck-through or linked words each part keeps
   its formatting, a reference link written `[words][label]` as two links with that label, and
   the spaces right after the cursor start the new item's words, outside the formatting and after
@@ -86,6 +89,19 @@ body: |-
   This includes code and HTML that began on an earlier line. A tab cut by a boundary keeps its
   remaining columns as spaces too; every byte past the last boundary, a tab after a task box
   included, stays as written. An empty item's tab outside code and HTML stays as written.
+  All three keys read marker, quote, whitespace and block-content boundaries from the whole box's
+  Markdown, including lazy continuations, rather than recognizing prefixes again on each line.
+  A literal `>` in paragraph text and its following tab stay literal. Existing blanks after a
+  newline split stay, and their parsed content column sets how later blocks move.
+  A newline split writes each missing quote once on lazy lines. Lifting an item whose marker
+  shares its parent's line keeps the parent's quoted tab.
+  A newline split aligns a paragraph continuation at the new item's content column without
+  treating an inline code span's leading blanks as structural indentation.
+  Tab no longer inserts a blank line before a moved empty marker whose first block cannot join
+  that marker line. It writes the plain move; the box reads the moved marker as an empty item
+  holding the block, even where Markdown reads the words above as a heading. An existing blank
+  line stays and keeps the paragraph separate. Existing joins of a first paragraph, a task's
+  words and a first list item remain.
   An item that ends in an unclosed fence or HTML block right before a later item moves with only
   its own lines, and the later item stays where it is. Where the moved item is empty, the blank lines
   between it and the first later sibling it takes in, or, where none follows it, the parent's
