@@ -31,7 +31,8 @@
  *   document twice, once before `boundBlockNesting()` and once after, and every document whose
  *   reading changed is put to the service's own read: the engine's strict read with a write's
  *   element budget and pmdoc's block schema, the read `pmdoc.Parse` and `pmdoc.ParseForWrite`
- *   make of caller markdown, must refuse it. Any other document the bound changed fails the run.
+ *   make of caller markdown, must refuse it; that read runs in this process, so the run needs no
+ *   Go. Any other document the bound changed fails the run.
  *
  * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
  * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
