@@ -6,7 +6,10 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
-export type Rendering = { markdown: string } | { error: string };
+/** A live writing: the Markdown, the error the writer threw, or, in the Chromium rows only,
+ *  `stalled`: the live editor did not finish writing the tree within that many seconds, so its
+ *  live writing is unobserved. A stalled tree has no writing and nothing reads one. */
+export type Rendering = { markdown: string } | { error: string } | { stalled: number };
 export type Reading = { tree: DocumentJSON } | { error: string };
 /** A document the comparison writes whole and then block by block. */
 export interface FixtureInput {
@@ -47,11 +50,13 @@ export interface FixtureWriting {
   input: string;
   rendering: Rendering;
 }
-/** That file: the Go golden's `inputs`, the collection's counts with its entries and units, and
- *  every unit's writing in `fixtureUnits` order. */
+/** That file: the Go golden's `inputs`, the collection's counts with its entries and units, the
+ *  bound in seconds on each call that wrote units (a unit not written within it alone is
+ *  `{ stalled: stallSeconds }`), and every unit's writing in `fixtureUnits` order. */
 export interface FixtureWritings {
   inputs: string;
   counts: Record<string, number>;
+  stallSeconds: number;
   writings: FixtureWriting[];
 }
 /** Markdown to read, or a tree to build, through the engine's schema; `want`, when given, is
@@ -111,7 +116,8 @@ export function inputFingerprint(doc: DocumentJSON): string {
 }
 
 /** Refuses a writing file unless it holds exactly `collection`'s units, in `fixtureUnits` order,
- *  each with the fingerprint of the tree that unit gives `setDocumentJSON`. */
+ *  each with the fingerprint of the tree that unit gives `setDocumentJSON`, under a positive bound
+ *  that each stalled unit names. */
 export function validateFixtureWritings(
   file: FixtureWritings,
   collection: FixtureCollection
@@ -119,6 +125,11 @@ export function validateFixtureWritings(
   if (file.inputs !== collection.inputs) {
     throw new Error(
       `fixture writings name inputs ${file.inputs}, the collection ${collection.inputs}`
+    );
+  }
+  if (typeof file.stallSeconds !== "number" || !(file.stallSeconds > 0)) {
+    throw new Error(
+      `fixture writings name the bound ${JSON.stringify(file.stallSeconds)}, not a positive number of seconds`
     );
   }
   let index = 0;
@@ -129,7 +140,11 @@ export function validateFixtureWritings(
       writing?.entry !== unit.entry ||
       writing.block !== unit.block ||
       writing.input !== input ||
-      !("markdown" in writing.rendering || "error" in writing.rendering)
+      !(
+        "markdown" in writing.rendering ||
+        "error" in writing.rendering ||
+        ("stalled" in writing.rendering && writing.rendering.stalled === file.stallSeconds)
+      )
     ) {
       throw new Error(
         `fixture writing ${index}: ${JSON.stringify(writing)}, want ${unit.entry} ${unit.block} ${input}`

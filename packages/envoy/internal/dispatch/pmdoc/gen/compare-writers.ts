@@ -36,7 +36,11 @@
 //                   `fixture-writings` file the Chromium row (html-first-line.e2e.ts, row 4)
 //                   writes against a build of each commit. Each must hold exactly the
 //                   collection's units in order, each with its input's fingerprint
-//                   (validateFixtureWritings); the two flags go together.
+//                   (validateFixtureWritings); the two flags go together. Each file states the
+//                   bound, in seconds, its row put on each call into the live editor
+//                   (`stallSeconds`), and both must state the same one; a unit the editor did not
+//                   finish writing alone within it is `{ stalled: <the bound> }`, which holds no
+//                   writing.
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
 // A checkout without render_blocks_test.go or read_markdown_test.go runs this script's copy, put
 // in its pmdoc so that it compiles against that checkout's own pmdoc, and removed again however
@@ -70,6 +74,14 @@
 //                    was, an edit of another form, an error at one side, which is what the
 //                    comparison is there to catch.
 //
+// A live-chromium unit stalled at both checkouts has no writing to compare: no bytes are compared
+// and nothing of it is read, and it is no refusal (it never counts as refused at both). It is
+// named as "live writing unobserved at base and head: the live editor's load did not return
+// within N s", with how the go and headless writers' writings of it compared at both checkouts,
+// and it leaves the comparison incomplete: a pass needs Verification v3's live-load exception,
+// whose other conditions this script does not check. A unit stalled at one checkout only fails
+// the comparison, whatever the other writing is. The other writers write and compare every unit.
+//
 // Reader pass. Every corpus file of the head's testdata/corpus and every writing of every unit by
 // every writer at both checkouts, each distinct Markdown once, is read by each checkout's Go
 // reader (Parse, through read_markdown_test.go's TestReadMarkdown) and its engine (the headless
@@ -79,12 +91,14 @@
 //
 // Output. The two commits (each checkout's HEAD; the files compared are its working tree), the
 // counts of entries, units, distinct documents, writings and reader inputs, one line per changed
-// unit and writer with its class (an `other` one with both writings and why), a count per writer
-// and class, each reading that differs with every case it came from, and the verdict. Exit
-// status: 1 for an `other` difference or a reading that differs; 2 for a setup error or an input
-// that is missing or invalid, and for an incomplete comparison (--fixtures, or no Chromium
-// writings) that found nothing; 0 only for a complete comparison that found nothing but
-// html-first-line edits.
+// unit and writer with its class (an `other` one with both writings and why), one line per
+// live-chromium unit stalled at one checkout only, a count per writer and class, each reading that
+// differs with every case it came from, each live-chromium unit stalled at both checkouts with
+// the go and headless comparisons of it, and the verdict. Exit status: 1 for an `other`
+// difference, a unit stalled at one checkout only or a reading that differs; 2 for a setup error
+// or an input that is missing or invalid, and for an incomplete comparison (--fixtures, no
+// Chromium writings, or a unit stalled at both checkouts) that found nothing; 0 only for a
+// complete comparison that found nothing but html-first-line edits.
 import { createHash } from "node:crypto";
 import {
   copyFileSync,
@@ -150,6 +164,11 @@ if (chromiumFiles !== undefined && values.fixtures !== undefined) {
 }
 
 type Rendering = { markdown: string } | { error: string };
+/** A live-chromium unit the live editor did not finish writing within that many seconds: no
+ *  writing. */
+type Stalled = { stalled: number };
+/** A unit's rendering in a Chromium row's writings. */
+type CaptureRendering = Rendering | Stalled;
 type Side = "base" | "head";
 const sides: readonly Side[] = ["base", "head"];
 type Writer = "go" | "headless" | "live-happy-dom" | "live-chromium";
@@ -167,10 +186,12 @@ const pmdocPath = (checkout: string, ...path: string[]) =>
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
-const show = (rendering: Rendering) =>
-  "error" in rendering
-    ? `error ${JSON.stringify(rendering.error)}`
-    : JSON.stringify(rendering.markdown);
+const show = (rendering: CaptureRendering) =>
+  "stalled" in rendering
+    ? `not finished within ${rendering.stalled} s`
+    : "error" in rendering
+      ? `error ${JSON.stringify(rendering.error)}`
+      : JSON.stringify(rendering.markdown);
 
 /** The commit `checkout` stands at, which the result names. */
 function commitOf(checkout: string): string {
@@ -482,7 +503,13 @@ type Unit = { entry: string; block: number | "whole"; doc: DocumentJSON };
 type CaptureFile = {
   inputs: string;
   counts: Record<string, number>;
-  writings: { entry: string; block: number | "whole"; input: string; rendering: Rendering }[];
+  stallSeconds: number;
+  writings: {
+    entry: string;
+    block: number | "whole";
+    input: string;
+    rendering: CaptureRendering;
+  }[];
 };
 /** The head's packages/dispatch/e2e/html-first-line-fixtures.ts, as far as this script uses it. */
 type FixtureModule = {
@@ -506,7 +533,8 @@ function readFixtures(path: string): Entry[] {
 }
 
 /** A Chromium row's writings, refused unless they hold exactly `collection`'s units, in order,
- *  each with its input's fingerprint and one writing or one error. */
+ *  each with its input's fingerprint and one writing, one error, or the file's bound for a unit
+ *  the live editor did not finish writing within it. */
 function readCapture(path: string, fixtures: FixtureModule, collection: Collection): CaptureFile {
   let file: CaptureFile;
   try {
@@ -515,14 +543,23 @@ function readCapture(path: string, fixtures: FixtureModule, collection: Collecti
   } catch (error) {
     setupError(`${path}: ${error instanceof Error ? error.message : String(error)}`);
   }
+  if (typeof file.stallSeconds !== "number" || !(file.stallSeconds > 0)) {
+    setupError(
+      `${path}: the bound ${JSON.stringify(file.stallSeconds)} is not a positive number of seconds`
+    );
+  }
   for (const [index, { rendering }] of file.writings.entries()) {
     const one =
       "markdown" in rendering
-        ? typeof rendering.markdown === "string" && !("error" in rendering)
-        : typeof rendering.error === "string";
+        ? typeof rendering.markdown === "string" &&
+          !("error" in rendering) &&
+          !("stalled" in rendering)
+        : "error" in rendering
+          ? typeof rendering.error === "string" && !("stalled" in rendering)
+          : rendering.stalled === file.stallSeconds;
     if (!one) {
       setupError(
-        `${path}: writing ${index} holds ${JSON.stringify(rendering)}, not one Markdown or one error`
+        `${path}: writing ${index} holds ${JSON.stringify(rendering)}, not one Markdown, one error or the file's bound of ${file.stallSeconds} s`
       );
     }
   }
@@ -670,6 +707,11 @@ const captures =
       };
 const writers: readonly Writer[] = captures === undefined ? ownWriters : writerOrder;
 const complete = values.fixtures === undefined && captures !== undefined;
+if (captures !== undefined && captures.base.stallSeconds !== captures.head.stallSeconds) {
+  setupError(
+    `the base's Chromium writings were bounded at ${captures.base.stallSeconds} s a call and the head's at ${captures.head.stallSeconds} s: both commits are written under one bound`
+  );
+}
 
 // The values of an accepted class, as the head's Go golden records them.
 const goldenPath = pmdocPath(checkouts.head, "testdata", "html-first-line-grid.json");
@@ -746,7 +788,7 @@ try {
 }
 
 /** `writer`'s writing at `side` of unit `unit`. */
-function renderingOf(writer: Writer, side: Side, unit: number): Rendering {
+function renderingOf(writer: Writer, side: Side, unit: number): CaptureRendering {
   if (writer === "live-chromium") {
     if (captures === undefined) throw new Error("no Chromium writings");
     return captures[side].writings[unit].rendering;
@@ -854,10 +896,21 @@ const refusedAtBoth = Object.fromEntries(writers.map((writer) => [writer, 0])) a
   Writer,
   number
 >;
+/** The live-chromium units the live editor did not finish writing at both checkouts, and those it
+ *  did not finish at one only: no other writer's rendering is ever stalled. */
+const stalledAtBoth: number[] = [];
+const stalledAtOne: { unit: number; side: Side; base: CaptureRendering; head: CaptureRendering }[] =
+  [];
 for (const writer of writers) {
   for (const unit of units.keys()) {
     const base = renderingOf(writer, "base", unit);
     const head = renderingOf(writer, "head", unit);
+    // A stalled unit has no writing: its bytes are not compared and it is no refusal.
+    if ("stalled" in base || "stalled" in head) {
+      if ("stalled" in base && "stalled" in head) stalledAtBoth.push(unit);
+      else stalledAtOne.push({ unit, side: "stalled" in base ? "base" : "head", base, head });
+      continue;
+    }
     if (show(base) === show(head)) {
       if ("error" in base) refusedAtBoth[writer] += 1;
       continue;
@@ -1162,11 +1215,14 @@ const counts = Object.fromEntries(
   writers.map((writer) => [writer, Object.fromEntries(classes.map((name) => [name, 0]))])
 ) as Record<Writer, Record<Class, number>>;
 const failures: string[] = [];
+/** The class each difference was given, by writer and unit. */
+const kindOf = new Map<string, Class>();
 for (const plan of plans) {
   const { writer, unit, base, head } = plan.difference;
   const { entry, block } = units[unit];
   const { kind, detail } = verdictOf(plan);
   counts[writer][kind] += 1;
+  kindOf.set(`${writer} ${unit}`, kind);
   if (kind === "html-first-line") {
     console.log(`${entry} block ${block} ${writer} html-first-line: ${detail}`);
   } else {
@@ -1175,6 +1231,21 @@ for (const plan of plans) {
     );
     failures.push(`${entry} block ${block} (${writer})`);
   }
+}
+for (const { unit, side, base, head } of stalledAtOne) {
+  const { entry, block } = units[unit];
+  console.log(
+    `${entry} block ${block} live-chromium stalled at the ${side} only: base ${show(base)} head ${show(head)}`
+  );
+}
+const stallSeconds = captures?.base.stallSeconds;
+
+/** How the comparison above judged `writer`'s writings of `unit` at base and head. */
+function comparedAs(writer: OwnWriter, unit: number): string {
+  const base = renderingOf(writer, "base", unit);
+  const head = renderingOf(writer, "head", unit);
+  if (show(base) !== show(head)) return `a difference classed ${kindOf.get(`${writer} ${unit}`)}`;
+  return "error" in base ? "refused at both" : "the same writing at both";
 }
 
 const gridEntries = collection.grid.length;
@@ -1185,24 +1256,53 @@ console.log(`  base ${checkouts.base} at ${commits.base}`);
 console.log(`  head ${checkouts.head} at ${commits.head}`);
 if (captures !== undefined && chromiumFiles !== undefined) {
   console.log(
-    `  live-chromium base ${chromiumFiles.base}, head ${chromiumFiles.head}: ${captures.base.writings.length} writings each`
+    `  live-chromium base ${chromiumFiles.base}, head ${chromiumFiles.head}: ${captures.base.writings.length} writings each, each call into the live editor bounded at ${stallSeconds} s`
   );
 }
 for (const writer of writers) {
   const line = classes.map((name) => `${name} ${counts[writer][name]}`).join(", ");
+  const stalls =
+    writer === "live-chromium"
+      ? `; stalled at both: ${stalledAtBoth.length}; stalled at one side: ${stalledAtOne.length}`
+      : "";
   console.log(
-    `  ${writer}: ${units.length} writings at each side; ${line}; refused at both: ${refusedAtBoth[writer]}`
+    `  ${writer}: ${units.length} writings at each side; ${line}; refused at both: ${refusedAtBoth[writer]}${stalls}`
   );
 }
 console.log(
   `  reader pass: ${readings} readings of ${inputs.length} distinct inputs (${corpus.length} corpus files), each read by Go's reader and the engine at both checkouts; differing: Go ${readerMismatches.go}, engine ${readerMismatches.engine}`
 );
-if (failures.length > 0 || readerFailures.length > 0) {
+if (stalledAtBoth.length > 0) {
+  console.log(
+    `\nunobserved: ${stalledAtBoth.length} inputs whose live writing is unobserved at base and head:`
+  );
+  for (const unit of stalledAtBoth) {
+    const { entry, block } = units[unit];
+    console.log(
+      `  ${entry} block ${block}: live writing unobserved at base and head: the live editor's load did not return within ${stallSeconds} s`
+    );
+    for (const writer of ["go", "headless"] as const) {
+      console.log(
+        `    ${writer}: written at base and head and compared: ${comparedAs(writer, unit)}`
+      );
+    }
+  }
+}
+if (failures.length > 0 || stalledAtOne.length > 0 || readerFailures.length > 0) {
   if (failures.length > 0) {
     console.log(
       `\nFAIL: ${failures.length} writings changed other than by an html-first-line edit:`
     );
     for (const failure of failures) console.log(`  ${failure}`);
+  }
+  if (stalledAtOne.length > 0) {
+    console.log(
+      `\nFAIL: ${stalledAtOne.length} units the live editor did not finish writing within ${stallSeconds} s at one side only:`
+    );
+    for (const { unit, side } of stalledAtOne) {
+      const { entry, block } = units[unit];
+      console.log(`  ${entry} block ${block} (live-chromium, stalled at the ${side})`);
+    }
   }
   if (readerFailures.length > 0) {
     console.log(
@@ -1215,6 +1315,12 @@ if (failures.length > 0 || readerFailures.length > 0) {
 if (!complete) {
   console.log(
     `\nINCOMPLETE: no writing changed other than by an html-first-line edit and every reading agrees, but ${values.fixtures !== undefined ? "--fixtures names a bounded comparison" : "no Chromium writings were given (--live-chromium-base, --live-chromium-head)"}`
+  );
+  process.exit(2);
+}
+if (stalledAtBoth.length > 0) {
+  console.log(
+    `\nINCOMPLETE: no writing changed other than by an html-first-line edit and every reading agrees, but the live writings of ${stalledAtBoth.length} inputs are unobserved at base and head: the live editor's load did not return within ${stallSeconds} s (unobserved, above). The Go writer and the headless engine wrote each of them at base and head, and their comparisons hold (above). A pass needs Verification v3's live-load exception, whose conditions on the browser-writer modules and the hang-fix child are checked outside this script.`
   );
   process.exit(2);
 }
