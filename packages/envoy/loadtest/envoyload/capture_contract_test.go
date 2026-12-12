@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -43,7 +44,7 @@ import (
 // so this capture writes none: a reader's negative copies are derived from these files later.
 const (
 	contractCaptureDirEnv  = "ENVOY_CONTRACT_CAPTURE_DIR"
-	contractCaptureCommand = `DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" ENVOY_CONTRACT_CAPTURE_DIR="$RUN/contract" go test -count=1 -run '^TestCaptureConsumerContractShapes$' ./loadtest/envoyload -capture`
+	contractCaptureCommand = `ENVOY_CONTRACT_CAPTURE_DIR="$RUN/contract" go test -count=1 -v -timeout 60m -run '^TestCaptureConsumerContractShapes$' ./loadtest/envoyload -capture`
 	// contractPassword and contractToken are public fixture values, as the spike's users' are.
 	contractPassword = "test"
 	contractToken    = "contract-shared-token"
@@ -824,46 +825,82 @@ func (c *contractCapture) release(t *testing.T, name string, l *listenertest.Lis
 	c.control(t, name, l, http.MethodPost, "/test/holds/"+url.PathEscape(hold.ID)+"/release", "")
 }
 
-// censusStartAndCount: the C6 records as the census writes them. The holder A counts a batch of
-// three messages, stored while it waits before a fetch, and is held at census-before-commit; B is
-// armed at census-after-start; A is killed holding the batch; B's start commit awaits the batch,
-// held at census-after-start; once released, B counts and commits. The bucket's frontier entry,
-// each listener's served record and /metrics are kept at each step.
+// censusStartAndCount: the C6 records as the census writes them. The parts before this one ran
+// listeners of the default build, whose census made the census durable with the deployment's 30 s
+// PinnedTTL; a census build's create of its own 5 s one is refused over it and leaves it so, and the
+// last of those listeners' pin stands for 30 s after its stop. So with no listener running the
+// durable is deleted and its record kept: census-a, started alone, makes it again with the census
+// build's PinnedTTL, counts nothing at or below the record's frontier, and holds the count, which
+// its log says, before census-b starts. Only the pinned listener counts, and both fetch, so a reach
+// of census-before-fetch names no holder. B is held before its fetch, so it sends no pull while
+// A counts. The holder A counts a batch of three messages, stored while it waits before a fetch,
+// and is held at census-before-commit; A is killed holding the batch; B is armed at
+// census-after-start and released before its fetch, so its pull gains the pin, and its start
+// commit awaits the batch, held at census-after-start; once released, B counts and commits. The
+// bucket's frontier entry, each listener's served record and /metrics are kept at each step.
 func (c *contractCapture) censusStartAndCount(t *testing.T) {
 	c.part(t)
 	d := "census-start-and-count"
+	c.deleteCensusDurable(t, d+"/0-delete-durable")
 	a := c.listener(t, c.census, "census-a")
 	c.store(t, d+"/0-first-message", 1)
+	a.WaitForOutput(t, `"msg":"the census holds the count"`)
 	b := c.listener(t, c.census, "census-b")
 	time.Sleep(3 * time.Second)
 	c.censusRecord(t, d+"/1-both-running", "census-a", "census-b")
-	fetchA := c.arm(t, d+"/2-arm-fetch-a", a, listenertest.BarrierCensusBeforeFetch)
-	fetchB := c.arm(t, d+"/2-arm-fetch-b", b, listenertest.BarrierCensusBeforeFetch)
-	holder, holderName, other, otherName, fetch, otherFetch := a, "census-a", b, "census-b", fetchA, fetchB
-	if !c.reachedWithin(t, d+"/2-fetch-a", a, fetchA, 30*time.Second) {
-		holder, holderName, other, otherName, fetch, otherFetch = b, "census-b", a, "census-a", fetchB, fetchA
-		c.reached(t, d+"/2-fetch-b", b, fetchB)
-	}
-	c.control(t, d+"/2-holds-"+otherName, other, http.MethodGet, "/test/holds", "")
-	c.release(t, d+"/2-release-fetch-"+otherName, other, otherFetch)
+	otherFetch := c.arm(t, d+"/2-arm-fetch-census-b", b, listenertest.BarrierCensusBeforeFetch)
+	c.reached(t, d+"/2-fetch-census-b", b, otherFetch)
+	fetch := c.arm(t, d+"/2-arm-fetch-census-a", a, listenertest.BarrierCensusBeforeFetch)
+	c.reached(t, d+"/2-fetch-census-a", a, fetch)
 	batch := c.store(t, d+"/3-batch", 3)
-	counting := c.arm(t, d+"/3-arm-commit-"+holderName, holder, listenertest.BarrierCensusBeforeCommit)
-	c.release(t, d+"/3-release-fetch-"+holderName, holder, fetch)
-	held := c.reached(t, d+"/3-commit-"+holderName, holder, counting)
+	counting := c.arm(t, d+"/3-arm-commit-census-a", a, listenertest.BarrierCensusBeforeCommit)
+	c.release(t, d+"/3-release-fetch-census-a", a, fetch)
+	held := c.reached(t, d+"/3-commit-census-a", a, counting)
 	c.writeJSON(t, d+"/3-held-batch.json", map[string]any{"stored": batch, "census": held.Census}, "the batch the holder held at census-before-commit", time.Now().UTC(), time.Now().UTC())
-	c.censusRecord(t, d+"/3-before-the-kill", holderName, otherName)
-	started := c.arm(t, d+"/4-arm-start-"+otherName, other, listenertest.BarrierCensusAfterStart)
+	c.censusRecord(t, d+"/3-before-the-kill", "census-a", "census-b")
 	c.store(t, d+"/4-rest", 2)
-	c.stopped(t, holderName, syscall.SIGKILL)
-	c.reached(t, d+"/4-start-"+otherName, other, started)
-	c.censusRecord(t, d+"/4-start-commit-awaiting", otherName)
-	c.release(t, d+"/5-release-start-"+otherName, other, started)
+	c.stopped(t, "census-a", syscall.SIGKILL)
+	started := c.arm(t, d+"/4-arm-start-census-b", b, listenertest.BarrierCensusAfterStart)
+	c.release(t, d+"/4-release-fetch-census-b", b, otherFetch)
+	c.reached(t, d+"/4-start-census-b", b, started)
+	c.censusRecord(t, d+"/4-start-commit-awaiting", "census-b")
+	c.release(t, d+"/5-release-start-census-b", b, started)
 	time.Sleep(5 * time.Second)
-	c.censusRecord(t, d+"/5-after-the-count", otherName)
-	c.events(t, d+"/5-events-"+otherName, other)
+	c.censusRecord(t, d+"/5-after-the-count", "census-b")
+	c.events(t, d+"/5-events-census-b", b)
 	copyFile(t, c, d+"/4-start-commit-awaiting/bucket-frontier.json", "census-frontier-awaiting.json")
 	copyFile(t, c, d+"/5-after-the-count/bucket-frontier.json", "census-committed.json")
-	c.stopped(t, otherName, syscall.SIGTERM)
+	c.stopped(t, "census-b", syscall.SIGTERM)
+}
+
+// deleteCensusDurable keeps the census durable's info and then deletes the durable as the
+// harness's admin, keeping the census record, with no listener running: the next census start
+// makes the durable again (docs/architecture.md, "A new baseline and a lost record"). Where no
+// census durable stands, or no stream, as when this part runs alone, the read's answer is kept and
+// nothing is deleted.
+func (c *contractCapture) deleteCensusDurable(t *testing.T, name string) {
+	t.Helper()
+	c.mu.Lock()
+	running := len(c.processes)
+	c.mu.Unlock()
+	if running != 0 {
+		t.Fatalf("%d listeners still run; the census durable is deleted only with none running", running)
+	}
+	started := time.Now().UTC()
+	consumer, err := c.js.Consumer(testwait.Context(t), bus.Stream, bus.CensusDurable)
+	if errors.Is(err, jetstream.ErrConsumerNotFound) || errors.Is(err, jetstream.ErrStreamNotFound) {
+		c.writeJSON(t, name+"/census-consumer-info.json", map[string]string{"error": err.Error()}, "Consumer "+bus.CensusDurable, started, time.Now().UTC())
+		return
+	}
+	if err != nil {
+		t.Fatalf("read %s before its delete: %v", bus.CensusDurable, err)
+	}
+	c.writeJSON(t, name+"/census-consumer-info.json", consumer.CachedInfo(), "Consumer "+bus.CensusDurable, started, time.Now().UTC())
+	started = time.Now().UTC()
+	if err := c.js.DeleteConsumer(testwait.Context(t), bus.Stream, bus.CensusDurable); err != nil {
+		t.Fatalf("delete %s: %v", bus.CensusDurable, err)
+	}
+	c.writeJSON(t, name+"/deleted.json", map[string]string{"stream": bus.Stream, "consumer": bus.CensusDurable}, "DeleteConsumer "+bus.CensusDurable, started, time.Now().UTC())
 }
 
 // reachedWithin reports whether hold caught a reach on l within d, keeping each read.

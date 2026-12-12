@@ -11,6 +11,7 @@
 //
 //	capture-rig cluster -spec <spec.json> -template <nats.conf.tmpl> -out <dir>
 //	capture-rig session -nats <url> -listener <base url> -token-file <file> -session <id> [-instance <id>]
+//	capture-rig broker -bearer-file <file> -template <introspection.json> -project <KEY>
 //
 // cluster writes <dir>/auth/<ACCOUNT>.conf, <dir>/nats-<n>.conf for each server of the spec and
 // <dir>/users.json, each user's name, account, program, instance, machine id and inbox prefix with
@@ -35,6 +36,14 @@
 //	sleep <duration>      wait
 //	quit                  close and end
 //
+// broker runs side A's broker stand-in (envoyload.BrokerStandIn) on a loopback port, with two
+// live identities built from a captured introspection answer (envoyload.IdentityAs): a session's
+// broker token, and a Legion daemon's own token (session legion-daemon:<KEY>, its one project KEY,
+// scope legion-status), each bound to a key of its own. It writes {"event":"listening","url"} and
+// then, for each line `publish <listener url> <session|daemon> <role>` on standard input, one role
+// publish as that identity with a DPoP proof of its key, and the call whole; `quit` ends it. The
+// tokens and keys never leave the process.
+//
 // A connection probe of the relay subject is answered done and is no frame. The session's resume
 // point moves past each frame it answers done, as a client's does.
 package main
@@ -42,6 +51,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -49,6 +59,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -61,7 +72,10 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/envoyload"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
@@ -76,6 +90,8 @@ func main() {
 	switch os.Args[1] {
 	case "cluster":
 		err = cluster(os.Args[2:])
+	case "broker":
+		err = broker(os.Args[2:])
 	case "session":
 		err = session(os.Args[2:])
 	default:
@@ -563,4 +579,133 @@ func (r *sessionRig) call(method, path string, body any) (httpAnswer, error) {
 		return answer, fmt.Errorf("%s %s answered %d", method, path, response.StatusCode)
 	}
 	return answer, nil
+}
+
+// brokerIdentity is one token the stand-in answers live: its session and the key its proofs are
+// signed with.
+type brokerIdentity struct {
+	token, session string
+	key            *ecdsa.PrivateKey
+}
+
+func broker(args []string) error {
+	fs := flag.NewFlagSet("broker", flag.ContinueOnError)
+	bearerFile := fs.String("bearer-file", "", "the account bearer the listener presents to the broker")
+	templatePath := fs.String("template", "", "a captured live introspection answer")
+	project := fs.String("project", "CAPTURE", "the daemon token's one project")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	bearer, err := os.ReadFile(*bearerFile)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(*templatePath)
+	if err != nil {
+		return err
+	}
+	var template oauthwire.Introspection
+	if err := json.Unmarshal(data, &template); err != nil {
+		return err
+	}
+	cfg := envoyload.BrokerStandInConfig{BearerToken: strings.TrimSpace(string(bearer)), Identities: map[string]oauthwire.Introspection{}}
+	identities := map[string]brokerIdentity{}
+	for _, class := range []string{"session", "daemon"} {
+		key, err := proof.NewKey()
+		if err != nil {
+			return err
+		}
+		thumbprint, err := proof.Thumbprint(&key.PublicKey)
+		if err != nil {
+			return err
+		}
+		session := "cap-broker-session"
+		if class == "daemon" {
+			session = oauthwire.LegionDaemonSessionPrefix + *project
+		}
+		answer, err := envoyload.IdentityAs(template, session, thumbprint, time.Now().Add(6*time.Hour))
+		if err != nil {
+			return err
+		}
+		if class == "daemon" {
+			// A daemon's own token names its Kubernetes service account, never a person.
+			answer.Person, answer.Service = "", "system:serviceaccount:legion:legion-daemon-"+strings.ToLower(*project)
+			answer.ProjectScope, answer.Projects, answer.Scope = "named", []string{*project}, oauthwire.ScopeLegionStatus
+		}
+		token := "capture-" + class + "-token-" + mint()
+		cfg.Identities[token] = answer
+		identities[class] = brokerIdentity{token: token, session: session, key: key}
+	}
+	standIn, err := envoyload.NewBrokerStandIn(cfg)
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	server := &http.Server{Handler: standIn, ReadHeaderTimeout: 5 * time.Second}
+	go func() { _ = server.Serve(ln) }()
+	defer server.Close()
+	out := json.NewEncoder(os.Stdout)
+	answers := map[string]any{}
+	for class, id := range identities {
+		answer, _ := standIn.Answer(id.token)
+		answer.ExpiresAt = 0
+		answers[class] = answer
+	}
+	_ = out.Encode(map[string]any{"event": "listening", "url": "http://" + ln.Addr().String(), "identities": answers, "at": time.Now().UTC()})
+	client := &http.Client{Timeout: 30 * time.Second}
+	lines := bufio.NewScanner(os.Stdin)
+	for lines.Scan() {
+		fields := strings.Fields(lines.Text())
+		if len(fields) == 0 {
+			continue
+		}
+		if fields[0] == "quit" {
+			return nil
+		}
+		if fields[0] != "publish" || len(fields) != 4 {
+			_ = out.Encode(map[string]any{"event": "command", "command": lines.Text(), "error": "want publish <listener url> <session|daemon> <role>"})
+			continue
+		}
+		id, ok := identities[fields[2]]
+		if !ok {
+			_ = out.Encode(map[string]any{"event": "command", "command": lines.Text(), "error": "no identity " + fields[2]})
+			continue
+		}
+		body := listenerwire.PublishRequest{Topic: "notifications.role." + fields[3],
+			MessageBody: listenerwire.MessageBody{Message: "capture role send as the " + fields[2] + "'s broker token"}}
+		if fields[2] == "session" {
+			body.SourceSession = id.session
+		}
+		answer := httpAnswer{Method: http.MethodPost, URL: fields[1] + "/v1/messages/publish"}
+		data, err := json.Marshal(body)
+		if err == nil {
+			answer.Request = data
+			var request *http.Request
+			if request, err = http.NewRequest(http.MethodPost, answer.URL, bytes.NewReader(data)); err == nil {
+				var signed string
+				if signed, err = dpopproof.Sign(id.key, http.MethodPost, answer.URL, "", dpopproof.TokenHash(id.token)); err == nil {
+					request.Header.Set("Content-Type", "application/json")
+					request.Header.Set("Authorization", "DPoP "+id.token)
+					request.Header.Set("DPoP", signed)
+					answer.StartedAt = time.Now().UTC()
+					var response *http.Response
+					if response, err = client.Do(request); err == nil {
+						reply, _ := io.ReadAll(response.Body)
+						_ = response.Body.Close()
+						answer.Status, answer.Body = response.StatusCode, string(reply)
+					}
+					answer.EndedAt = time.Now().UTC()
+				}
+			}
+		}
+		event := map[string]any{"event": "command", "command": lines.Text(), "class": fields[2], "session": id.session, "result": answer, "at": time.Now().UTC()}
+		if err != nil {
+			event["error"] = err.Error()
+		}
+		_ = out.Encode(event)
+	}
+	return lines.Err()
 }

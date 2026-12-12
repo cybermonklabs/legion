@@ -48,7 +48,20 @@
 #                            discard, and the same registration timing without arming once
 #   listener-relay-events/   the relay log records of the steps on listener-0 and listener-1 with
 #                            ENVOY_RELAY_LOG=1 and a third listener with it off, the stream's last
-#                            sequence read just before and after each step, and the stop tries
+#                            sequence read just before and after each step, and the stop tries.
+#                            Its step pull-end makes forget pull_end: the listener's session-consumer
+#                            connection is closed by its server's KICK while a frame is held. Its
+#                            step binding-lost makes relay_end binding_lost and bind same: a hold of
+#                            listener-before-health-check catches the self-health probe, the
+#                            harness deletes the machine's binding durable, and the released probe
+#                            finds it gone, which is the one path that clears a held binding (a
+#                            stop cancels the monitor before the relay loop ends the relays as
+#                            listener_stopping, so the stop tries rarely, if ever, make it). Its
+#                            step run-returning makes run_replaced returning: a hold of
+#                            relay-after-exit-before-done keeps the session's run returning on its
+#                            own (its consumer deleted) with its done channel open, and the session
+#                            registers while it holds; steps/<n>-run-returning/run-replaced.jsonl
+#                            keeps the record, and a step with no such record fails the case.
 #   binding-reads/           the binding durable's info, every server's /connz?subs=1 pages and
 #                            /varz at each step of the rolling restart, between host clock reads
 #   relay-frames/            the frames one session takes from listener-0 and then listener-1, and
@@ -72,7 +85,8 @@
 # render resolved (`commit: baseline`, `before_counters: true`), with an absent program or route
 # recorded as absent. The contract case: the inherited J1 to J10 test with its API proof sink, the
 # catalogue capture, the producer's other capture helpers and TestCaptureConsumerContractShapes,
-# each with its whole standard output and error and the testdata each wrote.
+# each with its whole standard output and error and the testdata each wrote; postgres/ is the
+# case's own Postgres, which the J test runs against: its CI settings, their read-back and its log.
 # No -e and no -u: a step that fails, or a process that never started, is an error of errors.txt
 # and the steps after it still run, so each fixture keeps what it reached.
 set -o pipefail
@@ -314,6 +328,16 @@ head, sep, tail = text.rpartition("\n]")
 open(path, "w").write(head + ",\n" + extra.rstrip("\n") + sep + tail)
 ' "$WORK/cluster/auth/ENVOY.conf" "$WORK/open-users.conf" || { err "the open users were not added"; return 1; }
 	fi
+	# capture-sys-kick in SYS asks a server to close one client connection by its id
+	# ($SYS.REQ.SERVER.<id>.KICK): the pull-end steps end a listener's pull this way.
+	printf '  {user: "capture-sys-kick", password: "%s", permissions: {publish: {allow: ["$SYS.REQ.SERVER.*.KICK"]}, subscribe: {allow: ["_INBOX.capture.>"]}}}\n' "$PASSWORD" >"$WORK/kick-user.conf"
+	cap cluster/kick-user.txt python3 -c '
+import sys
+path, extra = sys.argv[1], open(sys.argv[2]).read()
+text = open(path).read()
+head, sep, tail = text.rpartition("\n]")
+open(path, "w").write(head + ",\n" + extra.rstrip("\n") + sep + tail)
+' "$WORK/cluster/auth/SYS.conf" "$WORK/kick-user.conf" || { err "the kick user was not added"; return 1; }
 	cap cluster/users.json cat "$WORK/cluster/users.json"
 	for f in AUDIT ENVOY SYS; do
 		cap "cluster/auth/$f.conf" cat "$WORK/cluster/auth/$f.conf"
@@ -393,6 +417,25 @@ connz_pages() {
 		offset=$((offset + limit))
 		[ "$offset" -lt "$total" ] || break
 	done
+}
+
+# kick <dir> <instance>: closes the listener generation's session-consumer connection (the one
+# named envoy-session-consumers under its user) on the server that holds it, through that server's
+# $SYS.REQ.SERVER.<id>.KICK, so each pull on it ends with the connection; each server's /connz
+# with auth=true just before and the server's answer are kept.
+kick() {
+	local dir=$1 inst=$2 n cid id
+	for n in 0 1 2; do
+		cap "$dir/kick-connz-server-$n.json" curl -sS -m 30 "http://127.0.0.1:${MON[n]}/connz?auth=true&limit=1024"
+		cid=$(jq -r --arg u "envoy-listener-$inst" '[.connections[]? | select(.name == "envoy-session-consumers" and .authorized_user == $u) | .cid][0] // empty' \
+			"$OUT/$dir/kick-connz-server-$n.json" 2>/dev/null)
+		[ -n "$cid" ] || continue
+		id=$(jq -r '.server_id // empty' "$OUT/$dir/kick-connz-server-$n.json")
+		raw "$dir/kick-server-$n-cid-$cid.wire" "$n" capture-sys-kick "\$SYS.REQ.SERVER.$id.KICK" "{\"cid\":$cid}"
+		return
+	done
+	err "kick: no server holds an envoy-session-consumers connection of envoy-listener-$inst"
+	return 1
 }
 
 # ---- programs ----
@@ -568,10 +611,11 @@ register_raw() {
 
 # ---- the head case ----
 
-# The head's listener processes: instance, machine, port. m1c to m1v are the stop tries.
+# The head's listener processes: instance, machine, port. m6a is the binding-loss step's process;
+# m1c to m1v are the stop tries.
 LISTENER_SPECS=(c0a:ctl-0:18400 n0a:ctl-1:18401 n0x:ctl-9:18412 m0a:machine-0:18402 m1a:machine-1:18403
 	m1b:machine-1:18404 m2a:machine-2:18405 m3a:machine-3:18406 m3b:machine-3:18407 m5a:machine-5:18408
-	m4a:machine-4:18409 m4b:machine-4:18410)
+	m4a:machine-4:18409 m4b:machine-4:18410 m6a:machine-6:18413 r0a:role-0:18414)
 # The stop tries' instances, m1c to m1v.
 TRY_LETTERS=cdefghijklmnopqrstuv
 for i in $(seq 0 19); do
@@ -588,7 +632,7 @@ done
 DENIED_SUBJECTS='$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.denied,notifications.team.capture_denied,$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.denied'
 HEAD_SESSIONS=(cap-rel-a cap-rel-b cap-rel-c cap-ack-done cap-ack-received cap-ack-nak cap-ack-received-nak
 	cap-ack-received-pull-end cap-ack-progress-pull-end-done cap-ack-eleven cap-ref-3 cap-ref-4 cap-ref-5
-	cap-role-holder cap-row cap-probe)
+	cap-role-holder cap-row cap-probe cap-rel-d)
 
 head_case() {
 	local l
@@ -814,7 +858,7 @@ api_maps() {
 # steps of one session on listener-0 and listener-1, a rolling restart of listener-1, a session's
 # clean stop and the stop tries.
 head_relay_events() {
-	local d=listener-relay-events b=binding-reads f=relay-frames step=0 try inst found=0 cid mark n
+	local d=listener-relay-events b=binding-reads f=relay-frames step=0 try inst found=0 lost=0 hid cid mark n
 	session_start "$d" rel-a cap-rel-a m0a
 	rstep() {
 		step=$((step + 1))
@@ -851,6 +895,38 @@ head_relay_events() {
 		cap listener-missing-consumer.log bash -c 'cat "$1" "$2" | grep -F "$3"' _ "$OUT/processes/m0a/stdout" "$OUT/processes/m0a/stderr" cap-rel-a
 	say rel-a register resume
 	rend
+	rstep run-returning
+	# relay-after-exit-before-done, armed on listener-0 for cap-rel-a, holds the session's run once it
+	# returned on its own, its consumer deleted again, after it marked itself returning and before
+	# its done channel closes. The registration sent while it holds makes the relay loop start a run
+	# in its place, which writes run_replaced with cause returning. The barrier makes the cause, not
+	# a race: a step that armed it and got no returning record fails the case.
+	ctl "$d/steps/$STEP/arm.http" POST "${CTL[m0a]}" /test/holds '{"barrier":"relay-after-exit-before-done","session_id":"cap-rel-a"}'
+	hid=$(body_of "$d/steps/$STEP/arm.http" | jq -r '.id // empty')
+	if [ -z "$hid" ]; then
+		err "run-returning: relay-after-exit-before-done was not armed on listener-0: $d/steps/$STEP/arm.http"
+	else
+		replacements() { relay_records m0a '.event == "run_replaced" and .session_id == "cap-rel-a"' | tail -n +"$1"; }
+		n=$(replacements 1 | wc -l)
+		natscli "$d/steps/$STEP/consumer-rm.txt" consumer rm ENVOY_NOTIFICATIONS s-cap-rel-a -f
+		exit_held() { curl -sS -m 5 "http://${CTL[m0a]}/test/holds" 2>/dev/null | jq -e --arg id "$hid" '.holds[] | select(.id == $id) | .reached | length > 0' >/dev/null; }
+		wait_for 90 exit_held || err "run-returning: relay-after-exit-before-done held no run of cap-rel-a within 90 s"
+		ctl "$d/steps/$STEP/holds-reached.http" GET "${CTL[m0a]}" /test/holds
+		say rel-a register resume
+		replaced() { [ "$(replacements $((n + 1)) | wc -l)" -gt 0 ]; }
+		wait_for 30 replaced
+		ctl "$d/steps/$STEP/events-held.http" GET "${CTL[m0a]}" '/test/events?after=0'
+		CAP_NOTE="listener-0's run_replaced records of cap-rel-a that this step's registration made while relay-after-exit-before-done held the run (replacements <first new line>); the whole log is processes/m0a" \
+			cap "$d/steps/$STEP/run-replaced.jsonl" replacements $((n + 1))
+		if [ "$(jq -sc 'map(.cause)' "$OUT/$d/steps/$STEP/run-replaced.jsonl")" != '["returning"]' ]; then
+			err "run-returning: the held run's replacement wrote $(jq -sc 'map(.cause)' "$OUT/$d/steps/$STEP/run-replaced.jsonl"), not one run_replaced of cause returning: $d/steps/$STEP/run-replaced.jsonl"
+		fi
+		ctl "$d/steps/$STEP/release.http" POST "${CTL[m0a]}" "/test/holds/$hid/release"
+		mark=$(count_events rel-a frame)
+		say rel-a send 1 after-returning
+		frames_at_least rel-a $((mark + 1)) 30
+	fi
+	rend
 	rstep register-at-listener-1
 	mark=$(count_events rel-a frame)
 	say rel-a send 1 before-move
@@ -879,8 +955,17 @@ head_relay_events() {
 	natscli "$b/4-moved-session/consumer-info-s-cap-rel-a.json" consumer info ENVOY_NOTIFICATIONS s-cap-rel-a --json
 	binding_read "$b" 4-moved-session machine-1
 	rend
-	rstep pull-expiry
-	sleep 35
+	# A forget at a pull's end: the pull's own 30-second expiry renews it and forgets nothing, so the
+	# step ends the pull with its connection while the relay holds a frame answered received; the
+	# relay forgets that frame (pull_end) once its restart starts a new pull.
+	rstep pull-end
+	say rel-a answers received
+	mark=$(count_events rel-a frame)
+	say rel-a send 1 pull-end
+	frames_at_least rel-a $((mark + 1)) 30
+	kick "$d/steps/$STEP" m1b
+	pull_end_forget() { relay_records m1b '.event == "forget" and .cause == "pull_end" and .session_id == "cap-rel-a"' | grep -q .; }
+	wait_for 60 pull_end_forget || err "m1b wrote no forget of cause pull_end for cap-rel-a within 60 s of its connection's kick"
 	rend
 	rstep sigterm
 	scrape "$d/steps/$STEP/m1b-before-sigterm.prom" m1b
@@ -900,9 +985,52 @@ head_relay_events() {
 	sleep 3
 	rend
 	session_end rel-b
+	# binding_lost, made while the process runs and relays one session. Only the self-health
+	# monitor's probe clears a held binding (setOwned(false) where the durable is gone or unbound),
+	# and a stop cancels that monitor before the relay loop's own stopAll, which names
+	# listener_stopping, so no stop orders it (the tries below keep trying). Here a hold of
+	# listener-before-health-check catches the monitor's next probe, the harness's admin deletes
+	# the machine's binding durable, and the release lets the probe find it gone: the relay loop
+	# ends the relay with cause binding_lost, and the monitor's rebuild binds again (branch same)
+	# and starts the relay again (cause binding).
+	rstep binding-lost
+	start_listener "$d" m6a machine-6 "${LPORT[m6a]}" "$TAGGED_LISTENER" 1 1
+	session_start "$d" rel-d cap-rel-d m6a
+	say rel-d register
+	mark=$(count_events rel-d frame)
+	say rel-d send 1 before-loss
+	frames_at_least rel-d $((mark + 1)) 30
+	natscli "$d/steps/$STEP/consumer-info-listener-machine-6-before.json" consumer info ENVOY_NOTIFICATIONS listener-machine-6 --json
+	ctl "$d/steps/$STEP/arm-health-check.http" POST "${CTL[m6a]}" /test/holds '{"barrier":"listener-before-health-check"}'
+	hid=$(body_of "$d/steps/$STEP/arm-health-check.http" | jq -r '.id // empty')
+	health_held() {
+		curl -sS -m 5 "http://${CTL[m6a]}/test/holds" 2>/dev/null | jq -e --arg id "$hid" '.holds[] | select(.id == $id) | .reached | length > 0' >/dev/null
+	}
+	wait_for 90 health_held || err "m6a's self-health probe did not reach listener-before-health-check within 90 s"
+	ctl "$d/steps/$STEP/health-check-held.http" GET "${CTL[m6a]}" /test/holds
+	stream_read "$d/steps/$STEP/stream-before-delete.wire"
+	natscli "$d/steps/$STEP/consumer-rm-listener-machine-6.txt" consumer rm ENVOY_NOTIFICATIONS listener-machine-6 -f
+	ctl "$d/steps/$STEP/release-health-check.http" POST "${CTL[m6a]}" "/test/holds/$hid/release"
+	lost_end() { relay_records m6a '.event == "relay_end" and .cause == "binding_lost"' | grep -q .; }
+	if wait_for 60 lost_end; then
+		lost=1
+	else
+		err "m6a wrote no relay_end of cause binding_lost within 60 s of its binding durable's delete"
+	fi
+	stream_read "$d/steps/$STEP/stream-after-loss.wire"
+	rebound() { relay_records m6a '.event == "bind" and .branch == "same"' | grep -q .; }
+	wait_for 90 rebound || err "m6a did not bind again (branch same) within 90 s of the loss"
+	natscli "$d/steps/$STEP/consumer-info-listener-machine-6-after.json" consumer info ENVOY_NOTIFICATIONS listener-machine-6 --json
+	mark=$(count_events rel-d frame)
+	say rel-d send 1 after-rebind
+	frames_at_least rel-d $((mark + 1)) 60
+	rend
+	session_end rel-d
+	scrape "$d/steps/$STEP/m6a-before-sigterm.prom" m6a
+	stop_program m6a
 
-	# Stop tries on machine-1, each a new process with one session relayed, until a relay end of
-	# cause binding_lost.
+	# Stop tries on machine-1, each a new process with one session relayed, kept for each stop's
+	# relay ends; a stop's binding_lost, where the drain clears the binding first, ends them.
 	session_start "$d" rel-c cap-rel-c m0a
 	for try in $(seq 0 19); do
 		inst=m1${TRY_LETTERS:try:1}
@@ -921,12 +1049,13 @@ head_relay_events() {
 			break
 		fi
 	done
-	[ "$found" = 1 ] || err "no stop try of the 20 wrote a relay_end of cause binding_lost"
+	[ "$found" = 1 ] || [ "$lost" = 1 ] || err "no step wrote a relay_end of cause binding_lost: neither the binding-loss step nor a stop try"
 	session_end rel-c
-	jq -n --argjson found "$found" --arg last "${inst:-}" '{binding_lost_seen: ($found == 1), last_try: $last}' >"$OUT/$d/stop-tries/result.json"
+	jq -n --argjson found "$found" --argjson lost "$lost" --arg last "${inst:-}" \
+		'{binding_lost_at_a_stop: ($found == 1), binding_lost_at_the_durables_delete: ($lost == 1), last_try: $last}' >"$OUT/$d/stop-tries/result.json"
 	record "$d/stop-tries/result.json" "$(stamp)" "$(stamp)" 0 "the stop tries' end"
-	for cid in cap-rel-a cap-rel-b cap-rel-c; do
-		for inst in m0a m1a m1b m2a; do
+	for cid in cap-rel-a cap-rel-b cap-rel-c cap-rel-d; do
+		for inst in m0a m1a m1b m2a m6a; do
 			CAP_NOTE="the lines of $inst's whole log naming $cid" cap "$d/grep/$inst-$cid.txt" bash -c 'cat "$1" "$2" | grep -F "$3"' \
 				_ "$OUT/${PDIR[$inst]}/stdout" "$OUT/${PDIR[$inst]}/stderr" "$cid"
 		done
@@ -985,15 +1114,20 @@ head_relay_acks() {
 	say a-received-nak reply 1 nak
 	sleep 2
 	ack_end a-received-nak
-	# A receipt, then the pull's end (bus's 30-second pull expiry) forgets the frame.
+	# A receipt, then the pull's end forgets the frame: the pull's own 30-second expiry renews it,
+	# so the listener's session-consumer connection is closed under it (kick), and the relay forgets
+	# the frame (pull_end) once its restart starts a new pull.
 	ack_case a-received-pull-end cap-ack-received-pull-end 1 answers received
 	frames_at_least a-received-pull-end 1 30
-	sleep 35
+	kick "$d/kick-a-received-pull-end" m0a
+	sleep 10
 	ack_end a-received-pull-end
-	# A frame held unwritten (progress, no receipt) past the pull's end, then answered done.
+	# A frame held unwritten (progress, no receipt), forgotten at the pull's end the same way, then
+	# answered done on its first frame's reply subject.
 	ack_case a-progress-pull-end-done cap-ack-progress-pull-end-done 1 answers progress
 	frames_at_least a-progress-pull-end-done 1 30
-	sleep 35
+	kick "$d/kick-a-progress-pull-end-done" m0a
+	sleep 10
 	say a-progress-pull-end-done reply 1 'done'
 	sleep 2
 	ack_end a-progress-pull-end-done
@@ -1009,9 +1143,25 @@ head_relay_acks() {
 		_ "$OUT/processes/m0a/stdout" "$OUT/processes/m0a/stderr"
 }
 
-# role-send/: role sends as the shared bearer's caller, and the listener's role-send caller lines.
+# role-send/: role sends of each caller class the capture can make, and the listeners' role-send
+# caller lines (censusSeries.roleRequest): shared_token from the shared bearer at listener-0, and
+# session from a broker token with its DPoP proof at r0a, a listener that takes broker tokens from
+# side A's broker stand-in (capture-rig broker). Four classes no harness run makes, each for its
+# reason:
+#   daemon    needs a broker token of a Legion daemon's own session (legion-daemon:<project>,
+#             scope legion-status); the stand-in's daemon identity, built from the one captured
+#             introspection answer, is refused not_a_session by the listener's broker-token
+#             verifier, so its send is kept as that 401 and r0a's refusal line, and no harness run
+#             holds a real daemon's token.
+#   service   needs an identity token that an OIDC issuer the listener trusts proves
+#             (ENVOY_OIDC_ISSUER, ENVOY_OIDC_AUDIENCE); no harness run serves such an issuer.
+#   dispatch  needs that same proof of the principal ENVOY_DISPATCH_PRINCIPAL names; the harness's
+#             Dispatch presents the shared bearer (ENVOY_TOKEN), so its role sends are shared_token.
+#   other     is a request the open /v1 admits with no credential it knows (credential none or
+#             none_broker_token), which only a listener with no shared token and no broker serves;
+#             every harness listener runs with ENVOY_API_TOKEN.
 head_role_send() {
-	local d=role-send
+	local d=role-send bfd
 	session_start "$d" holder cap-role-holder m0a
 	say holder register
 	post "$d/role-set.http" "http://${ADDR[m0a]}/v1/roles/set" '{"session_id":"cap-role-holder","role":"capture-role","client_instance_id":"cap-role-holder-instance"}'
@@ -1023,10 +1173,36 @@ head_role_send() {
 		'{"target_session":"cap-role-holder","role":"capture-role","source_session":"cap-role-sender","message":"capture role-marked send"}'
 	post "$d/publish-role-unclaimed.http" "http://${ADDR[m0a]}/v1/messages/publish" \
 		'{"topic":"notifications.role.capture-role-unclaimed","source_session":"cap-role-sender","message":"capture unclaimed role send"}'
+	# The broker classes, at r0a, to the same claimed role.
+	mkfifo "$WORK/fifo-broker"
+	BG_START[$d/broker.jsonl]=$(stamp)
+	BG_CMD[$d/broker.jsonl]=$(quote "$BIN/capture-rig" broker -bearer-file "$WORK/token" -template "$here/testdata/introspection-active.json" -project CAPTURE)
+	"$BIN/capture-rig" broker -bearer-file "$WORK/token" -template "$here/testdata/introspection-active.json" -project CAPTURE \
+		<"$WORK/fifo-broker" >"$OUT/$d/broker.jsonl" 2>"$OUT/$d/broker.jsonl.stderr" &
+	BG_PID[$d/broker.jsonl]=$!
+	exec {bfd}>"$WORK/fifo-broker"
+	broker_url() { jq -r 'select(.event == "listening") | .url' "$OUT/$d/broker.jsonl" 2>/dev/null | head -n1; }
+	broker_listening() { [ -n "$(broker_url)" ]; }
+	broker_sent() { [ "$(grep -c '"event":"command"' "$OUT/$d/broker.jsonl" 2>/dev/null)" -ge 2 ]; }
+	if wait_for 30 broker_listening; then
+		start_listener "$d" r0a role-0 "${LPORT[r0a]}" "$TAGGED_LISTENER" 1 1 ENVOY_AGENT_SECRETS_URL="$(broker_url)" \
+			ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$WORK/token" ENVOY_PUBLIC_URL="http://127.0.0.1:${LPORT[r0a]}"
+		printf 'publish http://127.0.0.1:%s session capture-role\n' "${LPORT[r0a]}" >&"$bfd"
+		printf 'publish http://127.0.0.1:%s daemon capture-role\n' "${LPORT[r0a]}" >&"$bfd"
+		wait_for 60 broker_sent || err "the broker stand-in's role sends had no answers within 60 s"
+	else
+		err "the broker stand-in named no address within 30 s"
+	fi
+	printf 'quit\n' >&"$bfd"
+	exec {bfd}>&-
+	bg_wait "$d/broker.jsonl"
+	rm -f "$WORK/fifo-broker"
 	sleep 3
 	session_end holder
-	CAP_NOTE="the role-send caller lines of listener-0's whole log, which processes/m0a keeps" \
-		cap listener-role-send.txt bash -c 'cat "$1" "$2" | grep -F "\"msg\":\"listener role send caller\""' _ "$OUT/processes/m0a/stdout" "$OUT/processes/m0a/stderr"
+	running r0a && stop_program r0a
+	CAP_NOTE="the role-send caller lines of listener-0's and r0a's whole logs, which processes/m0a and role-send/processes/r0a keep" \
+		cap listener-role-send.txt bash -c 'cat "$@" | grep -F "\"msg\":\"listener role send caller\""' _ \
+		"$OUT/processes/m0a/stdout" "$OUT/processes/m0a/stderr" "$OUT/$d/processes/r0a/stdout" "$OUT/$d/processes/r0a/stderr"
 	cp "$OUT/listener-role-send.txt" "$OUT/$d/listener-role-send.txt"
 	record "$d/listener-role-send.txt" "$(stamp)" "$(stamp)" 0 "cp listener-role-send.txt"
 }
@@ -1367,6 +1543,72 @@ baseline_case() {
 
 # ---- the contract case ----
 
+# PG_BIN and PG_DIR are the contract case's own Postgres (contract_postgres), which finish stops.
+PG_BIN='' PG_DIR=''
+# PG_PORT is its port, which only names its socket file: it listens on no TCP address. It is not
+# side A's attempt Postgres's 55433, so the J test's templates name a server of their own.
+PG_PORT=55434
+
+# contract_postgres starts the contract case's private Postgres and exports its DSN as
+# DISPATCH_TEST_DATABASE_URL, which the J test's Dispatch processes use. Side A's attempt
+# Postgres (postgres.go) starts with the server's defaults, 100 connections, which the J test
+# refuses (testlimits: it needs 183 or more, and from 1023, as every CI lane's server allows,
+# PoolBudget gives no budget). So this one is made by initdb under $WORK/postgres, listens on its
+# Unix socket only, preloads pg_textsearch, as side A's does, and starts with CI's own settings,
+# the line .github/scripts/postgres-service-settings.sh --command prints (max_connections=1030
+# among them). pgvector is installed as side A's postgres.go installs it. postgres/ keeps the
+# command line, the settings the server reads back and, at the case's end, its whole log.
+contract_postgres() {
+	local ctl dir settings
+	ctl=$(command -v pg_ctl || find /usr/lib/postgresql -path '*/bin/pg_ctl' 2>/dev/null | sort -V | tail -n1)
+	if [ ! -x "$ctl" ]; then
+		err "pg_ctl is not installed: the contract case has no Postgres of its own"
+		return 1
+	fi
+	dir=$WORK/postgres
+	# A Unix socket's path holds at most 107 bytes.
+	if [ "${#dir}" -gt 90 ]; then
+		dir=$(mktemp -d /tmp/capture-pg.XXXXXX)
+	fi
+	mkdir -p "$dir"
+	cap postgres/initdb.txt "$(dirname "$ctl")/initdb" -D "$dir/data" -U postgres --auth=trust --encoding=UTF8 --locale=C.UTF-8 --no-sync || {
+		err "initdb of the contract case's Postgres failed: postgres/initdb.txt"
+		return 1
+	}
+	cap postgres/ci-settings.txt bash "$(git -C "$SRC" rev-parse --show-toplevel)/.github/scripts/postgres-service-settings.sh" --command || {
+		err "postgres-service-settings.sh --command failed: postgres/ci-settings.txt"
+		return 1
+	}
+	settings=$(cat "$OUT/postgres/ci-settings.txt")
+	PG_BIN=$(dirname "$ctl") PG_DIR=$dir
+	cap postgres/pg_ctl-start.txt "$ctl" -D "$dir/data" -l "$dir/server.log" -w -t 120 \
+		-o "-k $dir -c listen_addresses= -p $PG_PORT -c shared_preload_libraries=pg_textsearch ${settings#postgres }" start || {
+		err "the contract case's Postgres did not start: postgres/pg_ctl-start.txt and postgres/server.log"
+		return 1
+	}
+	cap postgres/vector.txt "$PG_BIN/psql" -h "$dir" -p "$PG_PORT" -U postgres -d postgres -v ON_ERROR_STOP=1 \
+		-c 'CREATE EXTENSION IF NOT EXISTS vector' || {
+		err "pgvector did not install in the contract case's Postgres: postgres/vector.txt"
+		return 1
+	}
+	cap postgres/settings-read-back.txt "$PG_BIN/psql" -h "$dir" -p "$PG_PORT" -U postgres -d postgres -XA -v ON_ERROR_STOP=1 \
+		-c "select name, setting from pg_settings where name in ('max_connections', 'superuser_reserved_connections', 'fsync', 'full_page_writes', 'synchronous_commit', 'max_prepared_transactions', 'pg_textsearch.compress_segments', 'shared_preload_libraries', 'listen_addresses', 'unix_socket_directories', 'port', 'shared_memory_size') order by name" \
+		-c 'select version()' -c "select extname, extversion from pg_extension order by extname"
+	DISPATCH_TEST_DATABASE_URL="postgres://postgres@localhost:$PG_PORT/postgres?host=$(jq -rn --arg d "$dir" '$d | @uri')&sslmode=disable"
+	export DISPATCH_TEST_DATABASE_URL
+	printf '%s\n' "$DISPATCH_TEST_DATABASE_URL" >"$OUT/postgres/dsn.txt"
+	record postgres/dsn.txt "$(stamp)" "$(stamp)" 0 "the DSN given to the J test as DISPATCH_TEST_DATABASE_URL"
+}
+
+# contract_postgres_stop stops the contract case's Postgres and keeps its whole log.
+contract_postgres_stop() {
+	[ -n "$PG_BIN" ] || return 0
+	cap postgres/pg_ctl-stop.txt "$PG_BIN/pg_ctl" -D "$PG_DIR/data" -m fast -w -t 60 stop ||
+		err "the contract case's Postgres did not stop: postgres/pg_ctl-stop.txt"
+	CAP_NOTE="the contract case's Postgres's whole log, written by pg_ctl -l" cap postgres/server.log cat "$PG_DIR/server.log"
+	PG_BIN=
+}
+
 contract_case() {
 	local pkg
 	record_env
@@ -1383,9 +1625,9 @@ contract_case() {
 		cap "$rel" bash -c 'cd "$1" && shift && exec "$@"' _ "$SRC" "$@"
 		grep -q -- "^--- PASS: $test " "$OUT/$rel" || err "$test did not pass: $rel"
 	}
-	if [ -z "${DISPATCH_TEST_DATABASE_URL:-}" ]; then
-		err "DISPATCH_TEST_DATABASE_URL is unset: the run file sets it to \$LEGION_TEST_PG_DSN"
-	fi
+	# The J test's Dispatch processes run against the case's own Postgres, which finish stops.
+	unset DISPATCH_TEST_DATABASE_URL
+	contract_postgres
 	go_test go-test/jetstream-request-observations.txt TestJetStreamRequestObservationsKeepTheirSourcesAndCuts env ENVOY_API_PROOF_DIR="$OUT" \
 		go test -count=1 -v -run '^TestJetStreamRequestObservationsKeepTheirSourcesAndCuts$' ./cmd/dispatch
 	[ -s "$OUT/api-proof.jsonl" ] || err "the J1 to J10 test wrote no api-proof.jsonl"
@@ -1420,7 +1662,7 @@ contract_case() {
 declare -A FIXTURES=(
 	[head]="env tools cluster servers processes listener-control probe-control binding-never-relayed listener-relay-events binding-reads relay-frames relay-acks api metrics role-send recipient-row-observed binding-read-settled metric-clock"
 	[baseline]="env tools cluster servers processes metrics routes probe role-send"
-	[contract]="env provenance go-test"
+	[contract]="env provenance go-test postgres"
 )
 
 finish() {
@@ -1454,6 +1696,7 @@ finish() {
 			record "servers/server-$n.log" "$(stamp)" "$(stamp)" 0 "the server's whole log, written by nats-server -l"
 		fi
 	done
+	contract_postgres_stop
 	[ -s "$ERRORS" ] && status=failed
 	jq -n --arg case "$CASE" --arg status "$status" --arg at "$(stamp)" --rawfile errors "$ERRORS" \
 		'{case: $case, status: $status, ended_at: $at, errors: ($errors | split("\n") | map(select(length > 0)))}' >"$OUT/status.json"
