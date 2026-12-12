@@ -23,12 +23,14 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -92,6 +94,7 @@ type legionIssueState struct {
 	// daemon stored them, and [] where it names none: never null, so a page reads the list and
 	// needs no second rule for its absence.
 	BlockedBy []string `json:"blocked_by"`
+	Needs     []string `json:"needs"`
 	// WaitingOn is what the issue waits on from a person, the daemon's stored waitingOn under the
 	// API's names (legionIssueWaitOf), null where it waits on nothing and where that object does
 	// not decode or names no kind.
@@ -197,6 +200,11 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 		if err != nil {
 			return legionIssueResponse{}, err
 		}
+		if current.Recorded {
+			if current.Admission, err = maskLegionAdmission(ctx, tx, current.Admission); err != nil {
+				return legionIssueResponse{}, err
+			}
+		}
 		answer.State = legionIssueStateOf(key, current)
 	}
 	if answer.RunsRevision, err = workflowstore.IssueRunsRevision(ctx, tx, key); err != nil {
@@ -206,6 +214,51 @@ func (s *server) readLegionIssue(ctx context.Context, key string) (legionIssueRe
 		return legionIssueResponse{}, err
 	}
 	return answer, nil
+}
+
+// maskLegionAdmission gives every projection the same visible blockers and waiting keys before
+// it computes a column, place, child count or waiting reason. The stored snapshot stays whole:
+// only lists that change are copied, and kept keys retain their order.
+func maskLegionAdmission(ctx context.Context, q queryer, admission *legion.Admission) (*legion.Admission, error) {
+	viewer, ok := store.ViewerFrom(ctx)
+	if admission == nil || !ok || viewer.SeesEveryProject() {
+		return admission, nil
+	}
+	count := len(admission.Waiting)
+	for _, blocked := range admission.Blocked {
+		count += len(blocked.BlockedBy)
+	}
+	if count == 0 {
+		return admission, nil
+	}
+	keys := make([]string, 0, count)
+	keys = append(keys, admission.Waiting...)
+	for _, blocked := range admission.Blocked {
+		keys = append(keys, blocked.BlockedBy...)
+	}
+	sight, err := hiddenReferences(ctx, q, keys, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	if len(sight.issues) == 0 {
+		return admission, nil
+	}
+	masked := *admission
+	if slices.ContainsFunc(admission.Waiting, sight.hidesIssue) {
+		masked.Waiting = slices.DeleteFunc(slices.Clone(admission.Waiting), sight.hidesIssue)
+	}
+	copiedBlocked := false
+	for index, blocked := range admission.Blocked {
+		if !slices.ContainsFunc(blocked.BlockedBy, sight.hidesIssue) {
+			continue
+		}
+		if !copiedBlocked {
+			masked.Blocked = slices.Clone(admission.Blocked)
+			copiedBlocked = true
+		}
+		masked.Blocked[index].BlockedBy = slices.DeleteFunc(slices.Clone(blocked.BlockedBy), sight.hidesIssue)
+	}
+	return &masked, nil
 }
 
 // legionIssueStateOf is the answer's state of key as legion.ReadIssue read it, nil where the daemon
@@ -221,6 +274,7 @@ func legionIssueStateOf(key string, current legion.IssueCurrent) *legionIssueSta
 		Roles: current.State.Roles(), Slot: current.State.Slot,
 		BlockedBy: current.Admission.BlockersOf(key), WaitingOn: legionIssueWaitOf(key, current.State.WaitingOn),
 	}
+	state.Needs = state.BlockedBy
 	if place, length, ok := current.Admission.Place(key); ok {
 		state.WaitingLine = &legionIssueWaitingLine{Place: place, Length: length}
 	}

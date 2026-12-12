@@ -14,8 +14,8 @@ var _ = declareRoute(routeDecl{
 		"The update may instead name the token's project list, or name both {scopes?, projects?}: projects is the whole list it is to hold, with the mint's list refusals, " +
 		"and a field the update leaves out keeps its value. " +
 		"An update naming neither is 400 TOKEN_SCOPES_INPUT, since scopes is required: it is the whole set the token is to hold, unless the update names projects. " +
-		"A set that names a scope the caller does not hold itself is 403 OAUTH_SCOPE_REQUIRED: only a credential that holds p0 names p0 in a set, " +
-		"also for a token that holds it already, since the set sent is the whole set. " +
+		"A set that names a scope the caller does not hold itself is 403 OAUTH_SCOPE_REQUIRED: only a credential holding p0 or issue-create can grant that scope, even to a token that already holds it, since the set sent is the whole set. " +
+		"Either scope can be held alone and can be removed by omitting it. " +
 		"No token changes to or from read only: a set holding read, and any set for a read-only token, is 400 TOKEN_SCOPES_INPUT, since a person makes a new token for that, " +
 		"though a read-only token can change its project list. " +
 		"A personal token cannot edit a token whose current list includes a project the caller cannot see (400 TOKEN_PROJECTS_INPUT), and that refusal names no project. " +

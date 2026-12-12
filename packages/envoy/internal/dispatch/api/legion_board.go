@@ -55,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -115,8 +116,8 @@ type legionBoardResponse struct {
 
 // legionBoardFacts is one issue's stored Legion facts on the wire: the issue_facts row
 // legionfacts.Row holds, less the project the board names and the issue the map is keyed by,
-// closed at the moment of the read (legionfacts.Row.At). Every value is the one the facts
-// consumer computed and stored, and the one thing the board adds to any of them is the growth
+// closed at the moment of the read (legionfacts.Row.At). Values are the facts consumer's stored
+// values, except for a waiting reason whose line the viewer's sight changed. The board adds growth
 // of the facts that still grow, from the newest input they read to the moment of the read, which
 // is what the computation itself answers at that moment: an open issue's, and the slot hours of a
 // closed issue for a slot it never gave up.
@@ -405,6 +406,7 @@ type legionBoardCard struct {
 	WaitingPlace *int             `json:"waiting_place"`
 	Roles        []string         `json:"roles"`
 	BlockedBy    []string         `json:"blocked_by"`
+	Needs        []string         `json:"needs"`
 	WaitingOn    *legionBoardWait `json:"waiting_on"`
 	// SlotUse is what the slot this issue holds of its own is used for (legion.SlotUse); null for
 	// an issue holding no slot of its own.
@@ -435,6 +437,7 @@ type legionBoardWaiting struct {
 	Reason    string     `json:"reason"`
 	Since     *time.Time `json:"since"`
 	BlockedBy []string   `json:"blocked_by"`
+	Needs     []string   `json:"needs"`
 }
 
 // getLegionBoard answers GET /api/v1/projects/{key}/legion/board and GET
@@ -496,9 +499,9 @@ type legionBoardPopulation struct {
 	// cards is every card the board draws, by column id, placed once the daemon's state and the
 	// project's issues are read (placeCards): what the stored facts the answer carries follow.
 	cards map[string][]legionBoardCard
-	// facts is the stored Legion facts the answer carries, by key, as the board's two reads of
-	// them answered them at the moment of the read, joined (legionfacts.Join): the rows of the
-	// open issues and of the issues the board shows, and no computation of this server's own.
+	// facts is the stored Legion facts the answer carries, by key, joined (legionfacts.Join):
+	// the open issues and those the board shows. A waiting reason whose line the viewer's sight
+	// changed is recomputed from that same filtered line; every other stored value stays whole.
 	facts map[string]legionfacts.Row
 	// cursorAge is the facts consumer's age (legionfacts.CursorAge, FactsCursorAgeSeconds), in
 	// seconds, measured when this population was read; nil where the consumer holds no cursor row.
@@ -659,7 +662,15 @@ func (s *server) readLegionBoard(ctx context.Context, project string, now time.T
 	if err := population.readPhaseWork(ctx, pool); err != nil {
 		return nil, err
 	}
-	population.cards = population.placeCards()
+	var err error
+	unmaskedAdmission := population.admission
+	if population.admission, err = maskLegionAdmission(ctx, pool, population.admission); err != nil {
+		return nil, err
+	}
+	line := legion.NewWaitingLine(legion.WaitingLineInput{
+		Admission: population.admission, Issue: population.lineIssue, Tree: population.treeNode,
+	})
+	population.cards = population.placeCards(line)
 	keys, roots := population.shown()
 	population.times.cards = setting + max(recorded, listed) + time.Since(placing)
 	reading := time.Now()
@@ -669,8 +680,48 @@ func (s *server) readLegionBoard(ctx context.Context, project string, now time.T
 	}
 	population.times.grow, population.times.facts = grow, time.Since(reading)-grow
 	population.facts = legionfacts.Join(open, closed)
+	if population.admission != unmaskedAdmission {
+		population.maskFactWaitingReasons(unmaskedAdmission, line)
+	}
 	population.times.wait = pool.Stat().AcquireDuration() - acquired
 	return population, nil
+}
+
+// maskFactWaitingReasons changes only the stored reason of an issue whose waiting inputs changed
+// when hidden keys left the admission block. CardWaiting reads the same filtered line as placement
+// and the cards, including the empty column of a child counted on its ancestor rather than drawn.
+func (p *legionBoardPopulation) maskFactWaitingReasons(admission *legion.Admission, line *legion.WaitingLine) {
+	if len(p.facts) == 0 {
+		return
+	}
+	before := legion.NewWaitingLine(legion.WaitingLineInput{
+		Admission: admission, Issue: p.lineIssue, Tree: p.treeNode,
+	})
+	for key, fact := range p.facts {
+		oldPlace, place := before.Place(key), line.Place(key)
+		samePlace := oldPlace == nil && place == nil ||
+			oldPlace != nil && place != nil && *oldPlace == *place
+		if samePlace && before.Column(key) == line.Column(key) &&
+			slices.Equal(before.BlockedBy(key), line.BlockedBy(key)) {
+			continue
+		}
+		fact.WaitingReason = ""
+		if issue := p.issues[key]; issue != nil {
+			wait, _ := legion.ParseWait(issue.state.WaitingOn)
+			var since *time.Time
+			if !issue.state.PhaseSince.IsZero() {
+				at := issue.state.PhaseSince.UTC()
+				since = &at
+			}
+			if waiting := legion.CardWaiting(legion.WaitingInput{
+				Phase: issue.state.Phase, Column: line.Column(key), WaitingPlace: place,
+				BlockedBy: line.BlockedBy(key), PhaseSince: since, WaitingOn: wait,
+			}); waiting != nil {
+				fact.WaitingReason = waiting.Reason
+			}
+		}
+		p.facts[key] = fact
+	}
 }
 
 // readRecorded reads what the intake writes of the project — its legion_reads and its cursor, the
@@ -963,12 +1014,9 @@ func (p *legionBoardPopulation) lineIssue(key string) (legion.LineIssue, bool) {
 // Every one of those answers is the waiting line's (legion.WaitingLine), which the stored
 // per-issue facts read as well: the card and the stored row of one issue cannot disagree about
 // the column it stands in or about why it waits.
-func (p *legionBoardPopulation) placeCards() map[string][]legionBoardCard {
+func (p *legionBoardPopulation) placeCards(line *legion.WaitingLine) map[string][]legionBoardCard {
 	cards := map[string][]legionBoardCard{}
 	placed := map[string]bool{}
-	line := legion.NewWaitingLine(legion.WaitingLineInput{
-		Admission: p.admission, Issue: p.lineIssue, Tree: p.treeNode,
-	})
 	// The board's keys in the order it draws them, which is Dispatch's rank order, and the Queue
 	// column's cards: the line's own order first, then the rest of the issues the column rule
 	// queues, by rank.
@@ -1172,9 +1220,7 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 	if wait, read := legion.ParseWait(issue.state.WaitingOn); read {
 		card.WaitingOn = (*legionBoardWait)(wait)
 	}
-	if card.BlockedBy == nil {
-		card.BlockedBy = []string{}
-	}
+	model.NormalizeIssueDependencies(&card.BlockedBy, &card.Needs)
 	if !issue.state.PhaseSince.IsZero() {
 		since := issue.state.PhaseSince.UTC()
 		card.PhaseSince = &since
@@ -1187,10 +1233,17 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 // to hand (legion.CardWaiting); this is its one wire mapping. The wait it reads is the one the
 // card was made from, never a second read of the issue.
 func cardWaiting(card *legionBoardCard, column string) *legionBoardWaiting {
-	return (*legionBoardWaiting)(legion.CardWaiting(legion.WaitingInput{
+	waiting := legion.CardWaiting(legion.WaitingInput{
 		Phase: card.Phase, Column: column, WaitingPlace: card.WaitingPlace,
 		BlockedBy: card.BlockedBy, PhaseSince: card.PhaseSince, WaitingOn: (*legion.Wait)(card.WaitingOn),
-	}))
+	})
+	if waiting == nil {
+		return nil
+	}
+	return &legionBoardWaiting{
+		Reason: waiting.Reason, Since: waiting.Since,
+		BlockedBy: waiting.BlockedBy, Needs: waiting.BlockedBy,
+	}
 }
 
 // sortedKeys is every issue the daemon reported, in Dispatch's rank order, with the issues

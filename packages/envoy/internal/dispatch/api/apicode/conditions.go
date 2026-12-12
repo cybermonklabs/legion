@@ -466,6 +466,7 @@ var (
 	AssigneeNotSignedIn      = Condition{"assignee nobody signed in as"}
 	DefaultAssigneeNotFull   = Condition{"default assignee is not a full member"}
 	BlockedByInvalid         = Condition{"blocked_by invalid"}
+	NeedsInvalid             = Condition{"needs invalid"}
 	ComponentsInvalid        = Condition{"components invalid"}
 	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}

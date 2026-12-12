@@ -252,8 +252,8 @@ var apiOwnWork = map[string]apiWorkSite{
 	"test_hooks_fanout.go testHookFanout.acknowledge lifetime#1":                    {apiSystemWork, whyTestHooks},
 	"test_hooks_fanout.go testHookFanout.dial context.Background#1":                 {apiSystemWork, "the close of the test hooks' listening connection: " + whyTestHooks},
 	"test_hooks_fanout.go testHookFanout.heard lifetime#1":                          {apiSystemWork, whyTestHooks},
-	"text_trees.go displayTreeReader.storeOf ForConcurrentWorker#1":                 {apiRequestWork, "the store of a display tree (text_trees, class N), detached from the read: " + whyRequestCopy},
-	"text_trees.go displayTreeReader.storeOf Go#1":                                  {apiRequestWork, "a display tree store on its own hold mark over the detached request's context and viewer"},
+	"text_trees.go server.storeTreesDetached ForConcurrentWorker#1":                 {apiRequestWork, "the store of a display tree (text_trees, class N), detached from its read or committed write: " + whyRequestCopy},
+	"text_trees.go server.storeTreesDetached Go#1":                                  {apiRequestWork, "a display tree store on its own hold mark over the detached caller's context and viewer, or the server's marked lifetime for system work"},
 
 	// The system-work marks: each context the server marks as its own work.
 	"server.go register WithSystemWork#1":                                       {apiSystemWork, "the server's lifetime, so every context taken from it is system work (plan D3)"},

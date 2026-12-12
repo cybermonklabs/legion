@@ -1278,10 +1278,11 @@ func TestAPullOnAHeldPullClockDoesNotCallItselfStalled(t *testing.T) {
 	}
 }
 
-// A pull whose connection reconnected ends at once: the server drops a pull request with the
-// connection it was sent on and delivers nothing for it, so a pull that waited for it would hand
-// its caller nothing until twice the idle heartbeat of silence ended it (ErrSessionPullStalled),
-// which is a 30 s stall of the relay of that session's consumer after an outage of 2 s.
+// A pull whose connection reconnected ends at once: the pull sends nothing more for its request,
+// which the server drops once it reads the old connection's close, so a pull that waited for it
+// could hand its caller nothing until twice the idle heartbeat of silence ended it
+// (ErrSessionPullStalled), which is a 30 s stall of the relay of that session's consumer after an
+// outage of 2 s.
 //
 // The pull's stall runs on a fake clock nothing moves (pullClock), so silence can never end it:
 // only the reconnect (watch.lost) can end Next with ErrSessionPullReconnected, and a pull that

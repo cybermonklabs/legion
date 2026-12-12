@@ -49,17 +49,18 @@ func (h Hidden) reference(reference model.ChangedReference) bool {
 // IssuePayload holds the reference names and decoded fields of one event payload.
 // ReadIssues reads it once. Mask uses it without changing it.
 type IssuePayload struct {
-	Issues, Asks, Artifacts   []string
-	HasAdvances               bool
-	members                   map[string]json.RawMessage
-	references                []model.ChangedReference
-	referencesRaw             []json.RawMessage
-	parent, priorityFrom      *string
-	ancestors, blockedBy      []string
-	hasAncestors, hasBlockers bool
-	advances                  []model.IssueAdvance
-	advancesRaw               []json.RawMessage
-	hasInherited              bool
+	Issues, Asks, Artifacts     []string
+	HasAdvances                 bool
+	members                     map[string]json.RawMessage
+	references                  []model.ChangedReference
+	referencesRaw               []json.RawMessage
+	parent, priorityFrom        *string
+	ancestors, blockedBy, needs []string
+	hasAncestors                bool
+	advances                    []model.IssueAdvance
+	advancesRaw                 []json.RawMessage
+	hasInherited                bool
+	reasonIssues                []string
 }
 
 func issueState(eventType string) bool {
@@ -134,7 +135,10 @@ func ReadIssues(eventType string, payload []byte) (IssuePayload, error) {
 		if read.ancestors, read.hasAncestors, err = keys("ancestors"); err != nil {
 			return IssuePayload{}, err
 		}
-		if read.blockedBy, read.hasBlockers, err = keys("blocked_by"); err != nil {
+		if read.blockedBy, _, err = keys("blocked_by"); err != nil {
+			return IssuePayload{}, err
+		}
+		if read.needs, _, err = keys("needs"); err != nil {
 			return IssuePayload{}, err
 		}
 		if raw, held := read.members["advances"]; held {
@@ -157,6 +161,14 @@ func ReadIssues(eventType string, payload []byte) (IssuePayload, error) {
 	case eventType == delivery.AttributionEventType:
 		if _, err = key("from"); err == nil {
 			_, err = key("to")
+		}
+		if raw, held := read.members["reason"]; held {
+			var reason string
+			if err := json.Unmarshal(raw, &reason); err != nil {
+				return IssuePayload{}, fmt.Errorf("read attribution reason: %w", err)
+			}
+			read.reasonIssues = delivery.AttributionReasonIssueKeys(reason)
+			read.Issues = append(read.Issues, read.reasonIssues...)
 		}
 	}
 	if err != nil {
@@ -234,7 +246,13 @@ func (read IssuePayload) Mask(eventType string, eventID int64, hidden Hidden, wi
 		for _, member := range []string{"from", "to"} {
 			if hides(member) {
 				set[member] = null
+				if _, held := read.members["reason"]; held {
+					removed["reason"] = true
+				}
 			}
+		}
+		if slices.ContainsFunc(read.reasonIssues, hidden.issueKey) {
+			removed["reason"] = true
 		}
 	case issueAncestryEvent(eventType):
 		if hidden.Priorities && read.HasAdvances {
@@ -279,10 +297,18 @@ func (read IssuePayload) Mask(eventType string, eventID int64, hidden Hidden, wi
 				set["resolved_priority"] = null
 			}
 		}
-		if read.hasBlockers && slices.ContainsFunc(read.blockedBy, hidden.issueKey) {
-			// The clone of a list that holds a hidden key is not nil, so an emptied list reads [].
-			if set["blocked_by"], err = json.Marshal(slices.DeleteFunc(slices.Clone(read.blockedBy), hidden.issueKey)); err != nil {
-				return nil, false, false, err
+		for _, dependencies := range []struct {
+			field string
+			keys  []string
+		}{
+			{"blocked_by", read.blockedBy},
+			{"needs", read.needs},
+		} {
+			if slices.ContainsFunc(dependencies.keys, hidden.issueKey) {
+				// The clone of a list that holds a hidden key is not nil, so an emptied list reads [].
+				if set[dependencies.field], err = json.Marshal(slices.DeleteFunc(slices.Clone(dependencies.keys), hidden.issueKey)); err != nil {
+					return nil, false, false, err
+				}
 			}
 		}
 	}

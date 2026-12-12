@@ -26,7 +26,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -48,6 +51,7 @@ type hiddenParentRow struct {
 	ResolvedPriority *int     `json:"resolved_priority"`
 	ResolvedRepo     *string  `json:"resolved_repo"`
 	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs"`
 	Components       struct {
 		InheritedFrom *string `json:"inherited_from"`
 	} `json:"components"`
@@ -267,8 +271,14 @@ func TestAHiddenParentAndBlockerAreNamedInNoAnswer(t *testing.T) {
 		if row := bob["PUBA-4"]; !slices.Equal(row.BlockedBy, []string{"PUBA-1"}) {
 			t.Errorf("bob's %s gives PUBA-4 blocked_by %v, want [PUBA-1]", target, row.BlockedBy)
 		}
+		if row := bob["PUBA-4"]; !slices.Equal(row.Needs, []string{"PUBA-1"}) {
+			t.Errorf("bob's %s gives PUBA-4 needs %v, want [PUBA-1]", target, row.Needs)
+		}
 		if row := alice["PUBA-4"]; !slices.Equal(row.BlockedBy, []string{"PRIV-1", "PUBA-1"}) {
 			t.Errorf("alice's %s gives PUBA-4 blocked_by %v, want [PRIV-1 PUBA-1]", target, row.BlockedBy)
+		}
+		if row := alice["PUBA-4"]; !slices.Equal(row.Needs, []string{"PRIV-1", "PUBA-1"}) {
+			t.Errorf("alice's %s gives PUBA-4 needs %v, want [PRIV-1 PUBA-1]", target, row.Needs)
 		}
 		if row := alice["PUBA-5"]; keyOf(row.PriorityFrom) != "PRIV-1" {
 			t.Errorf("alice's %s gives PUBA-5 its priority from %q, want PRIV-1", target, keyOf(row.PriorityFrom))
@@ -526,6 +536,391 @@ func TestAnOpenReadersFeedAndIssueReadKeepAdvances(t *testing.T) {
 			}
 			if !slices.Equal(payload.Advances, want) {
 				t.Errorf("%s's %s event advances %v, want %v", person, version, payload.Advances, want)
+			}
+		}
+	}
+}
+
+func TestANeedsWriteNamesAHiddenTargetAsAMissingIssue(t *testing.T) {
+	t.Parallel()
+	w := newHiddenParentWorld(t, true)
+	for _, version := range []string{"v1", "v2"} {
+		for _, method := range []string{http.MethodPost, http.MethodPatch} {
+			t.Run(version+" "+method, func(t *testing.T) {
+				target := "/api/" + version + "/issues"
+				if method == http.MethodPatch {
+					target += "/PUBA-4"
+				}
+				awaitBackgroundWrites(t, w.served)
+				before := issueCreateRowCounts(t, w.database)
+				send := func(key string) *httptest.ResponseRecorder {
+					body := map[string]any{"needs": []string{key}}
+					if method == http.MethodPost {
+						body["project"], body["title"], body["force"] = "PUBA", "A refused dependency", true
+					}
+					return w.send(t, "bob", method, target, body)
+				}
+				missing, hidden := send("NOPE-1"), send("PRIV-1")
+				requireRefused(t, missing, http.StatusBadRequest, "NEEDS_INPUT")
+				requireRefused(t, hidden, http.StatusBadRequest, "NEEDS_INPUT")
+				if got, want := strings.ReplaceAll(hidden.Body.String(), "PRIV-1", "NOPE-1"), missing.Body.String(); got != want {
+					t.Errorf("hidden needs target answers %s, want the missing target's %s", got, want)
+				}
+				awaitBackgroundWrites(t, w.served)
+				after := issueCreateRowCounts(t, w.database)
+				for table, want := range before {
+					if got := after[table]; got != want {
+						t.Errorf("refused needs write changed %s from %d rows to %d", table, want, got)
+					}
+				}
+				if got := w.storedBlockers(t, "PUBA-4"); !slices.Equal(got, []string{"PRIV-1", "PUBA-1"}) {
+					t.Errorf("refused needs write changed the stored dependencies to %v", got)
+				}
+			})
+		}
+	}
+}
+
+func TestAttributionReasonsNameNoHiddenIssueInEitherEventFeed(t *testing.T) {
+	t.Parallel()
+	w := newHiddenParentWorld(t, false)
+	rows := []struct {
+		name, to, reason string
+		omit             bool
+		id               int64
+	}{
+		{name: "visible old and hidden new", to: "PRIV-1", reason: "PRIV-1 mentioned in the title", omit: true},
+		{name: "visible endpoints and hidden third citation", to: "PUBA-2", reason: `the body's trailer "Dispatch: PUBA-2 PRIV-1"`, omit: true},
+		{name: "a lower-case branch with a hidden third key", to: "PUBA-2", reason: "the head branch fix/puba-2-priv-1", omit: true},
+		{name: "all named issues visible", to: "PUBA-2", reason: `the body's trailer "Dispatch: PUBA-2 PUBA-3"`},
+	}
+	for index := range rows {
+		row := &rows[index]
+		from := "PUBA-1"
+		tx, err := w.database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		event, err := w.served.deps.Events.Append(t.Context(), tx, model.Event{
+			IssueKey: &from, Type: delivery.AttributionEventType, Actor: delivery.AttributionEventActor,
+			Payload: delivery.IssuePullRequestAttributionEventPayload{
+				Repo: "acme/widgets", Number: index + 1, URL: fmt.Sprintf("https://github.com/acme/widgets/pull/%d", index+1),
+				From: &from, To: &row.to, Source: "title_body", Reason: row.reason,
+			},
+		})
+		if err != nil {
+			_ = tx.Rollback(t.Context())
+			t.Fatalf("append %s: %v", row.name, err)
+		}
+		if err := tx.Commit(t.Context()); err != nil {
+			t.Fatalf("commit %s: %v", row.name, err)
+		}
+		row.id = event.ID
+	}
+	for _, version := range []string{"v1", "v2"} {
+		events, _ := w.feedEvents(t, "bob", feedTarget(version, "PUBA-1"))
+		for _, row := range rows {
+			if got := events[row.id].Payload; !sameJSON(got, w.storedPayload(t, row.id)) {
+				t.Errorf("all-public %s %s changed the stored payload: %s", version, row.name, got)
+			}
+		}
+	}
+	makeRLSPrivate(t, w.database, w.served.deps.Events, "PRIV")
+	for _, version := range []string{"v1", "v2"} {
+		bob, _ := w.feedEvents(t, "bob", feedTarget(version, "PUBA-1"))
+		alice, _ := w.feedEvents(t, "alice", feedTarget(version, "PUBA-1"))
+		for _, row := range rows {
+			var got struct {
+				Reason *string `json:"reason"`
+			}
+			if err := json.Unmarshal(bob[row.id].Payload, &got); err != nil {
+				t.Fatalf("read bob's %s %s: %v", version, row.name, err)
+			}
+			if row.omit {
+				if got.Reason != nil {
+					t.Errorf("bob's %s %s keeps the hidden reason %q", version, row.name, *got.Reason)
+				}
+			} else if got.Reason == nil || *got.Reason != row.reason {
+				t.Errorf("bob's %s %s changed its visible reason: %s", version, row.name, bob[row.id].Payload)
+			}
+			stored := w.storedPayload(t, row.id)
+			if !sameJSON(alice[row.id].Payload, stored) {
+				t.Errorf("alice's %s %s changed the stored payload: %s, want %s", version, row.name, alice[row.id].Payload, stored)
+			}
+			if err := json.Unmarshal(stored, &got); err != nil || got.Reason == nil || *got.Reason != row.reason {
+				t.Errorf("%s no longer stores its complete reason: %s, error=%v", row.name, stored, err)
+			}
+		}
+	}
+}
+
+func TestLegionDependencyAliasesNameNoHiddenIssue(t *testing.T) {
+	t.Parallel()
+	w := newHiddenParentWorld(t, false)
+	nameLegionDaemon(t, w.handler, "PUBA", "http://127.0.0.1:1")
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	seedLegionObservation(t, w.database, "PUBA", "PUBA-4", legion.FieldPhase, `"admitted"`, now)
+	seedLegionObservation(t, w.database, "PUBA", legion.AdmissionKey, legion.FieldAdmission,
+		`{"cap":1,"active":[],"waiting":["PUBA-4"],"blocked":[{"issue":"PUBA-4","blockedBy":["PRIV-1","PUBA-1"]}]}`, now)
+	seedLegionRead(t, w.database, "PUBA", now, "")
+	legionExec(t, w.database, `
+		insert into issue_facts (project_key, issue_key, opened_at, hours_by_phase, work_hours,
+		                         review_rounds, root_key, tree_depth, slot_hours, waiting_reason, updated_at)
+		select 'PUBA', key, $1, '{}'::jsonb, 0, 0, key, 0, 0, 'blocked', $1
+		from unnest(array['PUBA-3', 'PUBA-4']) as given(key)
+	`, now)
+	whole := []string{"PRIV-1", "PUBA-1"}
+	baseline := map[string][]byte{}
+	check := func(private bool) {
+		for _, login := range []string{"alice", "bob"} {
+			want := whole
+			if private && login == "bob" {
+				want = []string{"PUBA-1"}
+			}
+			for _, target := range []string{
+				"/api/v1/issues/PUBA-4/legion", "/api/v2/issues/PUBA-4?include=legion",
+				"/api/v1/projects/PUBA/legion/board", "/api/v2/projects/PUBA/legion/board",
+			} {
+				t.Run(fmt.Sprintf("private=%t %s %s", private, login, target), func(t *testing.T) {
+					response := w.ok(t, login, http.MethodGet, target, nil, http.StatusOK)
+					var nonkeys any
+					if strings.Contains(target, "/board") {
+						board := decodeBody[legionBoardResponse](t, response)
+						card := legionCard(t, board, "PUBA-4")
+						if fact, held := board.Issues["PUBA-4"]; !held || fact.WaitingReason != "blocked" {
+							t.Errorf("the mixed-blocker facts lost their stored reason: %+v, held=%t", fact, held)
+						}
+						if !slices.Equal(card.BlockedBy, want) || !slices.Equal(card.Needs, want) {
+							t.Errorf("board blockers=%v needs=%v, want both %v", card.BlockedBy, card.Needs, want)
+						}
+						if card.Waiting == nil {
+							t.Fatal("the blocked card lost its waiting state")
+						}
+						if card.Waiting.Reason != "blocked" || !slices.Equal(card.Waiting.BlockedBy, want) || !slices.Equal(card.Waiting.Needs, want) {
+							t.Errorf("waiting=%+v, want blocked with both lists %v", card.Waiting, want)
+						}
+						card.BlockedBy, card.Needs = nil, nil
+						card.Waiting.BlockedBy, card.Waiting.Needs = nil, nil
+						nonkeys = card
+					} else {
+						raw := response.Body.Bytes()
+						if strings.HasPrefix(target, "/api/v2/") {
+							var answer struct {
+								Legion json.RawMessage `json:"legion"`
+							}
+							if err := json.Unmarshal(raw, &answer); err != nil {
+								t.Fatal(err)
+							}
+							raw = answer.Legion
+						}
+						var answer legionIssueResponse
+						if err := json.Unmarshal(raw, &answer); err != nil {
+							t.Fatal(err)
+						}
+						if answer.State == nil || !slices.Equal(answer.State.BlockedBy, want) || !slices.Equal(answer.State.Needs, want) {
+							t.Fatalf("issue state=%+v, want both dependency aliases %v", answer.State, want)
+						}
+						answer.State.BlockedBy = nil
+						answer.State.Needs = nil
+						nonkeys = answer
+					}
+					encoded, err := json.Marshal(nonkeys)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if before, held := baseline[target]; held {
+						if !sameJSON(before, encoded) {
+							t.Errorf("mask changed non-key fields: %s, want %s", encoded, before)
+						}
+					} else {
+						baseline[target] = encoded
+					}
+				})
+			}
+		}
+	}
+	check(false)
+	makeRLSPrivate(t, w.database, w.served.deps.Events, "PRIV")
+	check(true)
+	stored, err := legion.ReadIssue(t.Context(), w.database.Pool, "PUBA", "PUBA-4")
+	if err != nil || !slices.Equal(stored.Admission.BlockersOf("PUBA-4"), whole) {
+		t.Errorf("stored admission blockers=%v, error=%v, want %v", stored.Admission.BlockersOf("PUBA-4"), err, whole)
+	}
+	hiddenOnly := map[string][]byte{}
+	for index, blocked := range []string{`[{"issue":"PUBA-4","blockedBy":["PRIV-1"]}]`, `[]`} {
+		if index == 1 {
+			legionExec(t, w.database, `update issue_facts set waiting_reason = 'ready' where issue_key = 'PUBA-4'`)
+		}
+		seedLegionObservation(t, w.database, "PUBA", legion.AdmissionKey, legion.FieldAdmission,
+			`{"cap":1,"active":[],"waiting":["PUBA-4"],"blocked":`+blocked+`}`, now.Add(time.Duration(index+1)*time.Minute))
+		for _, target := range []string{
+			"/api/v1/issues/PUBA-4/legion", "/api/v2/issues/PUBA-4?include=legion",
+			"/api/v1/projects/PUBA/legion/board", "/api/v2/projects/PUBA/legion/board",
+		} {
+			t.Run(fmt.Sprintf("hidden-only stage=%d %s", index, target), func(t *testing.T) {
+				response := w.ok(t, "bob", http.MethodGet, target, nil, http.StatusOK)
+				var projected any
+				if strings.Contains(target, "/board") {
+					board := decodeBody[legionBoardResponse](t, response)
+					card := legionCard(t, board, "PUBA-4")
+					if fact, held := board.Issues["PUBA-4"]; !held || fact.WaitingReason != "ready" {
+						t.Errorf("the hidden-only facts did not use the filtered line: %+v, held=%t", fact, held)
+					}
+					if len(card.BlockedBy) != 0 || len(card.Needs) != 0 || card.Waiting == nil || card.Waiting.Reason != "ready" ||
+						len(card.Waiting.BlockedBy) != 0 || len(card.Waiting.Needs) != 0 {
+						t.Fatalf("hidden-only blocker did not project as no blocker: %+v, waiting=%+v", card, card.Waiting)
+					}
+					projected = card
+				} else {
+					raw := response.Body.Bytes()
+					if strings.HasPrefix(target, "/api/v2/") {
+						var answer struct {
+							Legion json.RawMessage `json:"legion"`
+						}
+						if err := json.Unmarshal(raw, &answer); err != nil {
+							t.Fatal(err)
+						}
+						raw = answer.Legion
+					}
+					var answer legionIssueResponse
+					if err := json.Unmarshal(raw, &answer); err != nil {
+						t.Fatal(err)
+					}
+					if answer.State == nil || len(answer.State.BlockedBy) != 0 || len(answer.State.Needs) != 0 {
+						t.Fatalf("hidden-only issue state did not project as no blocker: %+v", answer.State)
+					}
+					projected = answer
+				}
+				encoded, err := json.Marshal(projected)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if index == 0 {
+					hiddenOnly[target] = encoded
+				} else if !sameJSON(encoded, hiddenOnly[target]) {
+					t.Errorf("no-blocker projection %s differs from hidden-only %s", encoded, hiddenOnly[target])
+				}
+			})
+		}
+		if index == 0 {
+			for _, version := range []string{"v1", "v2"} {
+				board := decodeBody[legionBoardResponse](t, w.ok(t, "alice", http.MethodGet,
+					"/api/"+version+"/projects/PUBA/legion/board", nil, http.StatusOK))
+				if fact := board.Issues["PUBA-4"]; fact.WaitingReason != "blocked" {
+					t.Errorf("full sight changed the stored hidden-only reason: %+v", fact)
+				}
+			}
+		}
+	}
+	seedLegionObservation(t, w.database, "PUBA", "PUBA-1", legion.FieldPhase, `"implementing"`, now)
+	seedLegionObservation(t, w.database, "PUBA", "PUBA-1", legion.FieldSlot, `0`, now)
+	seedLegionObservation(t, w.database, "PUBA", "PUBA-1", legion.FieldTree, `"PUBA-1"`, now)
+	seedLegionObservation(t, w.database, "PUBA", "PUBA-3", legion.FieldPhase, `"admitted"`, now)
+	seedLegionObservation(t, w.database, "PUBA", "PUBA-3", legion.FieldTree, `"PUBA-1"`, now)
+	noPlace := map[string][]byte{}
+	for index, blocked := range []string{`[{"issue":"PUBA-3","blockedBy":["PRIV-1"]}]`, `[]`} {
+		if index == 1 {
+			legionExec(t, w.database, `update issue_facts set waiting_reason = '' where issue_key = 'PUBA-3'`)
+		}
+		seedLegionObservation(t, w.database, "PUBA", legion.AdmissionKey, legion.FieldAdmission,
+			`{"cap":1,"active":["PUBA-1"],"waiting":[],"blocked":`+blocked+`}`, now.Add(time.Duration(index+3)*time.Minute))
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(fmt.Sprintf("no slot or place stage=%d %s", index, version), func(t *testing.T) {
+				target := "/api/" + version + "/projects/PUBA/legion/board"
+				board := decodeBody[legionBoardResponse](t, w.ok(t, "bob", http.MethodGet, target, nil, http.StatusOK))
+				if _, held := legionCardHeld(board, "PUBA-3"); held {
+					t.Fatal("an admitted child with only a hidden blocker acquired an artificial Queue card")
+				}
+				if parent := legionCard(t, board, "PUBA-1"); parent.Children != 1 {
+					t.Errorf("the ancestor counts %d unstarted children, want 1", parent.Children)
+				}
+				fact, held := board.Issues["PUBA-3"]
+				if !held || fact.WaitingReason != "" {
+					t.Errorf("an unstarted child still has its hidden-only stored reason: %+v, held=%t", fact, held)
+				}
+				encoded, err := json.Marshal(board.Columns)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if index == 0 {
+					noPlace[version] = encoded
+				} else if !sameJSON(encoded, noPlace[version]) {
+					t.Errorf("the no-blocker cards %s differ from hidden-only %s", encoded, noPlace[version])
+				}
+				if index == 0 {
+					full := decodeBody[legionBoardResponse](t, w.ok(t, "alice", http.MethodGet, target, nil, http.StatusOK))
+					if card := legionCard(t, full, "PUBA-3"); card.Waiting == nil || card.Waiting.Reason != "blocked" {
+						t.Errorf("full sight lost its blocked child's card: %+v", card)
+					}
+					if fact := full.Issues["PUBA-3"]; fact.WaitingReason != "blocked" {
+						t.Errorf("full sight changed its stored blocked-child reason: %+v", fact)
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestLegionWaitingPlacesNameNoHiddenIssue(t *testing.T) {
+	t.Parallel()
+	w := newHiddenParentWorld(t, false)
+	nameLegionDaemon(t, w.handler, "PUBA", "http://127.0.0.1:1")
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	seedLegionObservation(t, w.database, "PUBA", "PUBA-4", legion.FieldPhase, `"admitted"`, now)
+	seedLegionObservation(t, w.database, "PUBA", legion.AdmissionKey, legion.FieldAdmission,
+		`{"cap":1,"active":[],"waiting":["PRIV-1","PUBA-4"],"blocked":[]}`, now)
+	seedLegionRead(t, w.database, "PUBA", now, "")
+	legionExec(t, w.database, `
+		insert into issue_facts (project_key, issue_key, opened_at, hours_by_phase, work_hours,
+		                         review_rounds, root_key, tree_depth, slot_hours, waiting_reason, updated_at)
+		values ('PUBA', 'PUBA-4', $1, '{}'::jsonb, 0, 0, 'PUBA-4', 0, 0, 'blocked', $1)
+	`, now)
+	for stage := range 3 {
+		if stage == 1 {
+			makeRLSPrivate(t, w.database, w.served.deps.Events, "PRIV")
+		} else if stage == 2 {
+			seedLegionObservation(t, w.database, "PUBA", legion.AdmissionKey, legion.FieldAdmission,
+				`{"cap":1,"active":[],"waiting":["PUBA-4"],"blocked":[]}`, now.Add(time.Minute))
+			legionExec(t, w.database, `update issue_facts set waiting_reason = 'ready' where issue_key = 'PUBA-4'`)
+		}
+		for _, login := range []string{"alice", "bob"} {
+			place, reason := 2, "blocked"
+			if stage == 2 || stage == 1 && login == "bob" {
+				place, reason = 1, "ready"
+			}
+			for _, version := range []string{"v1", "v2"} {
+				t.Run(fmt.Sprintf("stage=%d %s %s", stage, login, version), func(t *testing.T) {
+					target := "/api/" + version + "/issues/PUBA-4"
+					if version == "v1" {
+						target += "/legion"
+					} else {
+						target += "?include=legion"
+					}
+					raw := w.ok(t, login, http.MethodGet, target, nil, http.StatusOK).Body.Bytes()
+					if version == "v2" {
+						var answer struct {
+							Legion json.RawMessage `json:"legion"`
+						}
+						if err := json.Unmarshal(raw, &answer); err != nil {
+							t.Fatal(err)
+						}
+						raw = answer.Legion
+					}
+					issue := decodeLegionIssue(t, raw)
+					if issue.State == nil || issue.State.WaitingLine == nil ||
+						issue.State.WaitingLine.Place != place || issue.State.WaitingLine.Length != place {
+						t.Fatalf("waiting line=%+v, want place and length %d", issue.State, place)
+					}
+					board := decodeBody[legionBoardResponse](t, w.ok(t, login, http.MethodGet,
+						"/api/"+version+"/projects/PUBA/legion/board", nil, http.StatusOK))
+					card := legionCard(t, board, "PUBA-4")
+					if card.WaitingPlace == nil || *card.WaitingPlace != place {
+						t.Errorf("board waiting place=%v, want %d", card.WaitingPlace, place)
+					}
+					if fact, held := board.Issues["PUBA-4"]; !held || fact.WaitingReason != reason {
+						t.Errorf("facts=%+v held=%t, want waiting reason %q", fact, held, reason)
+					}
+				})
 			}
 		}
 	}
