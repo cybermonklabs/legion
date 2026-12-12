@@ -89,7 +89,8 @@ func appliedFactKinds(t *testing.T) []string {
 			CheckWakeDue ClaimFailed ClaimLaunched ClaimReady ClaimWriteRefused CloseChecksRead CloseRoot
 			ConflictConfirmDone ControllerMemoryGuardKill ControllerTick CutoverMergerRepair DaemonBooted
 			DefectReport DefectWithdrawal DispatchApprovalMoved DispatchArtifact DispatchAskClosed
-			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchIssue DispatchResultChanged
+			DispatchAskOpened DispatchAskReply DispatchAskRestored DispatchCheckState DispatchIssue
+			DispatchResultChanged
 			EntrySweep ForwardMergeComputed GateAboveDispatch GateRegistered GateRequestFound HandoffComplete
 			LingerExpired ListenerWake MemoryGuardKill MergeQueueReadDone MergeSnapshotRead
 			OwnersAcceptanceRepair PendingBasisRead PlanGiven PodBackstopDue PullRequestBranchReadDone
