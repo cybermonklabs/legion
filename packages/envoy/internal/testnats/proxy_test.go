@@ -213,7 +213,8 @@ func echoListener(t *testing.T) string {
 				return
 			}
 			go func() {
-				defer conn.Close()
+				// The peer ended the echo; closing its socket sends no result the test reads.
+				defer func() { _ = conn.Close() }()
 				_, _ = io.Copy(conn, conn)
 			}()
 		}
@@ -334,7 +335,8 @@ func sinkListener(t *testing.T) (string, *atomic.Int64) {
 				return
 			}
 			go func() {
-				defer conn.Close()
+				// The peer ended the writes the sink counts; its close cannot change that count.
+				defer func() { _ = conn.Close() }()
 				buffer := make([]byte, 32<<10)
 				for {
 					read, err := conn.Read(buffer)

@@ -285,7 +285,7 @@ func (c *Cluster) AwaitReady(t testing.TB) {
 // awaitReplyRoutes waits, until testDeadline (until), for replyRoutesReady.
 func (c *Cluster) awaitReplyRoutes(t testing.TB) {
 	t.Helper()
-	until(t, boundOf(t), "every running member's routes to hold every other running member's JetStream reply wildcard", func() (error, bool) {
+	untilErr(t, boundOf(t), "every running member's routes to hold every other running member's JetStream reply wildcard", func() (error, bool) {
 		err := c.replyRoutesReady()
 		return err, err == nil
 	})
@@ -407,7 +407,7 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 	// listening is when the wait began listening for the members: its call, or its last restart.
 	listening := time.Now()
 	restarts := 0
-	until(t, boundOf(t), "the JetStream meta group to be ready on every running member", func() (error, bool) {
+	untilErr(t, boundOf(t), "the JetStream meta group to be ready on every running member", func() (error, bool) {
 		err := c.metaReady()
 		if err == nil {
 			return nil, true
@@ -453,7 +453,7 @@ func (c *Cluster) MetaLeader() int {
 func (c *Cluster) AwaitMetaApplied(t testing.TB) {
 	t.Helper()
 	var commit uint64
-	until(t, boundOf(t), "the JetStream meta group's committed entries to be applied by every running member", func() (error, bool) {
+	untilErr(t, boundOf(t), "the JetStream meta group's committed entries to be applied by every running member", func() (error, bool) {
 		err := c.metaApplied(&commit)
 		return err, err == nil
 	})
@@ -476,7 +476,7 @@ func (c *Cluster) AwaitMetaApplied(t testing.TB) {
 func (c *Cluster) AwaitStreamApplied(t testing.TB, account, stream string) {
 	t.Helper()
 	var commit uint64
-	until(t, boundOf(t), fmt.Sprintf("stream %s to be applied by every running member and led by one", stream), func() (error, bool) {
+	untilErr(t, boundOf(t), fmt.Sprintf("stream %s to be applied by every running member and led by one", stream), func() (error, bool) {
 		err := c.streamApplied(account, stream, &commit)
 		return err, err == nil
 	})
@@ -534,7 +534,7 @@ func (c *Cluster) metaApplied(commit *uint64) error {
 // stream can lag the leader's last sequence; a member that does not host it counts for nothing.
 func (c *Cluster) AwaitStreamStored(t testing.TB, account, stream string, copies int, seq uint64) {
 	t.Helper()
-	until(t, boundOf(t), fmt.Sprintf("stream %s to be stored through sequence %d by %d members", stream, seq, copies), func() (error, bool) {
+	untilErr(t, boundOf(t), fmt.Sprintf("stream %s to be stored through sequence %d by %d members", stream, seq, copies), func() (error, bool) {
 		err := c.streamStored(account, stream, copies, seq)
 		return err, err == nil
 	})

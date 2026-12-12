@@ -316,7 +316,7 @@ func (l FileStoreLimit) startClusterWithCallout(t testing.TB, n int, keys Callou
 func awaitSeed(t testing.TB, uri, seed string) {
 	t.Helper()
 	end := boundOf(t)
-	until(t, end, fmt.Sprintf("NATS at %s to admit the auth service's user", uri), func() (error, bool) {
+	untilErr(t, end, fmt.Sprintf("NATS at %s to admit the auth service's user", uri), func() (error, bool) {
 		conn, err := ConnectSeed(t, uri, seed, endDial(end))
 		if err != nil {
 			return err, false

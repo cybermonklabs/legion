@@ -49,6 +49,7 @@ func TestAClientDialingThisServersPortOnTheSharedLoopbackDoesNotReachIt(t *testi
 				}
 				nc.Close()
 			}
+			// The spacing models a stray client's reconnect cadence, not a server's readiness.
 			time.Sleep(200 * time.Millisecond)
 		}
 		return reached

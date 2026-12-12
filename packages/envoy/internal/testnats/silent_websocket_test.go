@@ -78,11 +78,15 @@ func silentServer(t *testing.T) string {
 		}
 	}()
 	t.Cleanup(func() {
-		listener.Close()
+		if err := listener.Close(); err != nil {
+			t.Errorf("close the silent server's listener: %v", err)
+		}
 		mu.Lock()
 		defer mu.Unlock()
 		for _, conn := range held {
-			conn.Close()
+			if err := conn.Close(); err != nil {
+				t.Errorf("close a connection held by the silent server: %v", err)
+			}
 		}
 	})
 	return listener.Addr().String()

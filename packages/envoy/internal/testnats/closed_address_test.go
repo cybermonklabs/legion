@@ -11,7 +11,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
-	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A closed gate, and a terminated server's URL, refuse every dial while the test binary starts
@@ -86,6 +87,7 @@ func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.
 					starting.Wait()
 				}()
 				answered := 0
+				ctx := Context(t)
 				for round := range closer.rounds {
 					address, reopen := closeOne()
 					// The dial waits for the kernel's answer, to the end of the test's waits
@@ -93,16 +95,25 @@ func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.
 					// at once, but a dial bounded by a second of its own can end on a loaded
 					// machine with "i/o timeout" before the process reads that answer, in the
 					// control row as in the row with children.
-					conn, err := (&net.Dialer{}).DialContext(Context(t), "tcp", address)
+					conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 					switch {
 					case err == nil, errors.Is(err, syscall.ECONNRESET):
 						if err == nil {
 							_ = conn.Close()
 						}
 						answered++
-						// The child that held the listener drops it at its exec; let it go before
-						// the address listens again.
-						time.Sleep(100 * time.Millisecond)
+						// The child that held the listener drops it at its exec, and the address
+						// listens again only once no process holds the old listener: a dial is
+						// refused then. Only the probe's answer is read, so its connection's close
+						// says nothing.
+						testwait.Until(t, "the child that held the listener at "+address+" to drop it at its exec", func() (string, bool) {
+							probe, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
+							if err == nil {
+								_ = probe.Close()
+								return "connected", false
+							}
+							return err.Error(), errors.Is(err, syscall.ECONNREFUSED)
+						})
 					case !errors.Is(err, syscall.ECONNREFUSED):
 						t.Fatalf("round %d: a dial of the closed address %s: %v, want connection refused", round, address, err)
 					}
