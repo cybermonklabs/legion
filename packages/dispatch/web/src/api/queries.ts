@@ -289,10 +289,10 @@ export const myRepliesCountQuery = () =>
 export const inboxThreadsKey = [...myRepliesKey, "inbox"] as const;
 
 /** Every thread row in the reader's Inbox, in one unpaged read: the Reply and Agent rows of the
- *  list, read or not, less what they have dismissed explicitly or by their own answer or reply.
- *  Reading a thread does not take it away. The Inbox page and its drawer read this and
- *  nothing else does - a surface that wants one owner's unread set reads `myRepliesOwnerQuery`
- *  below. */
+ *  list, read or not, less what they have dismissed with Dismiss or by their own answer, review or
+ *  decline of an ask. Reading a thread, or replying in it, does not take it away. The Inbox page
+ *  and its drawer read this and nothing else does - a surface that wants one owner's unread set
+ *  reads `myRepliesOwnerQuery` below. */
 export const inboxThreadsQuery = () =>
   queryOptions({
     queryKey: [...inboxThreadsKey, "inbox"],

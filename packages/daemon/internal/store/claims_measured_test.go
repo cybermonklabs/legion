@@ -780,7 +780,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		// The read of one issue's holds a decision of that issue's pod makes, on an issue whose
 		// hold stands (measuredSeedHolds).
 		"internal/store Store.PausePodHoldsSince 1": func() error {
-			_, err := nowStore.PausePodHoldsSince(ctx, "ALPHA", sweepAt.Add(-time.Hour), sweepAt, nil, []string{"ALPHA-7"})
+			_, err := nowStore.PausePodHoldsSince(ctx, "ALPHA", sweepAt.Add(-time.Hour), sweepAt, []string{"ALPHA-7"})
 			return err
 		},
 	}

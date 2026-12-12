@@ -90,7 +90,6 @@ import { taskCheckboxesPlugin } from "proof-sdk-upstream/src/editor/plugins/task
 import { codeBlockExtPlugins } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
 import { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
-import { proofMarkHandler } from "proof-sdk-upstream/src/formats/remark-proof-marks";
 import remarkParse from "remark-parse";
 import { unified } from "unified";
 import { yCursorPluginKey, ySyncPluginKey } from "y-prosemirror";
@@ -99,6 +98,7 @@ import type * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
+import { autolinkHandlers } from "./autolink-address";
 import {
   assertCreatable,
   type BlockSchema,
@@ -171,6 +171,7 @@ import {
   type ProsemirrorMapping,
   readThePage,
 } from "./progressive-build";
+import { proofMarkHandler } from "./proof-mark-writer";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
 import type { RemarkOutcome, RetypeOutcome } from "./record-mark-retype";
 import {
@@ -190,6 +191,7 @@ import {
   referencePickerPlugin,
 } from "./reference-picker";
 import { applyParseRemarkPlugins, milkdownRemarkPlugins } from "./remark-plugins";
+import { type ScrollerLabels, scrollerNamesPlugin } from "./scroller-names";
 import {
   connectWithLocalUndo,
   connectWithSharedUndo,
@@ -275,6 +277,7 @@ export type {
   ReferenceInsertion,
   ReferencePickerCaret,
 } from "./reference-picker";
+export type { ScrollerLabels } from "./scroller-names";
 export type {
   TypedBlockAttributes,
   TypedBlockAttributeValue,
@@ -407,6 +410,9 @@ export interface CreateProofEditorOptions {
    *  mark the editor wrote: for a host whose text takes no comment, suggestion or ask - a field
    *  it saves as markdown. */
   proofMarks?: boolean;
+  /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
+   *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
+  scrollerLabels?: ScrollerLabels;
 }
 
 /**
@@ -903,8 +909,9 @@ async function theConstruction(
   const editor = await builder
     .use(findHighlightsPlugin)
     .use(taskCheckboxesPlugin)
-    .use(mermaidCodeBlockPlugin(opts.drawMermaid))
+    .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.scrollerLabels))
     .use(codeHighlightingPlugin(opts.highlightCode))
+    .use(scrollerNamesPlugin(opts.scrollerLabels))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin
     .use(marksPlugins)
@@ -945,11 +952,14 @@ async function theConstruction(
         ...prev,
         handlers: {
           ...(prev.handlers ?? {}),
+          // Text under a mark span takes the writer's own escapes (./proof-mark-writer.ts).
           proofMark: proofMarkHandler,
           dispatchMark: dispatchMarkHandler,
           // A hard break keeps its line ending before inline HTML, and after a backslash is two
           // spaces and a line ending, as the Go renderer writes it (./hard-break-before-html.ts).
           ...hardBreakHandlers,
+          // An autolink's address is written without escapes (./autolink-address.ts).
+          ...autolinkHandlers,
         },
         // A blank line goes between an item's paragraph holding text and a sublist right after it
         // that cannot interrupt it (./empty-list-paragraph.ts).

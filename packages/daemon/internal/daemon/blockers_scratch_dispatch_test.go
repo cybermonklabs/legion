@@ -998,10 +998,14 @@ func blockersDatabase(t *testing.T) string {
 }
 
 // blockersGitHub is GitHub's REST API as this daemon's boot and its outbox call it: a repository's
-// default branch, the ref of that branch, and the create of an issue branch, for any repository.
-// The issue-branch row admission queues runs before the tree's architect starts, so a daemon whose
-// GitHub answers nothing would never launch the architect whose grant this test needs. Any other
-// request is a 404, logged rather than failed: nothing this test asserts on reads GitHub.
+// default branch, the ref of that branch, the create of an issue branch, and the root tree of the
+// branch's commit, for any repository. The issue-branch row admission queues runs before the
+// tree's architect starts, so a daemon whose GitHub answers nothing would never launch the
+// architect whose grant this test needs. The controller's capability reads its default
+// repository's role file and skills at that commit (repositoryRoles.fetch): the role file is a 404,
+// no file, and the root tree holds neither `.omp` nor `.claude`, a repository with no skills, as a
+// public repository without them answers. Any other request is a 404, logged rather than failed:
+// nothing this test asserts on reads GitHub.
 func blockersGitHub(t *testing.T) string {
 	t.Helper()
 	const head = "c0ffee0123456789abcdef0123456789abcdef01"
@@ -1023,6 +1027,8 @@ func blockersGitHub(t *testing.T) string {
 			_, _ = io.WriteString(w, `{"full_name":"`+owner+"/"+name+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && tail == "git/ref/heads/main":
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+head+`","type":"commit"}}`)
+		case r.Method == http.MethodGet && tail == "git/trees/"+head:
+			_, _ = io.WriteString(w, `{"sha":"`+head+`","tree":[],"truncated":false}`)
 		case r.Method == http.MethodPost && tail == "git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/legion","object":{"sha":"`+head+`"}}`)

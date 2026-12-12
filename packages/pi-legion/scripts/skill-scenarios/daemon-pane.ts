@@ -12,13 +12,14 @@
  * `workerPane` builds a phase worker's whole pane environment over it, and `composeRolePrompt` the
  * prompt a launch of any role starts with.
  */
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { LegionRole } from "@legion/contracts";
 import { DEFAULT_ENVOY_URL } from "@legion/envoy-client/envoy-settings";
 import { sessionConfigFile, sessionEnvoySettings } from "@legion/envoy-client/session-settings";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { withGoOverlay } from "./go-overlay";
 import { RIG_WORLD } from "./rig-world";
 
 /** This checkout's daemon module, the one the rig reads unless a run names another checkout's. */
@@ -35,7 +36,7 @@ const PROGRAM = path.join(import.meta.dir, "daemon-pane.go");
  * that differs from this checkout's in that file alone. The
  * `cmd/daemon-pane` directory is the overlay's alone, never made in the checkout, and `go test`
  * runs a test binary and its vet in the package's directory on disk, so a test is built with vet
- * off and its binary run in the run's scratch directory. */
+ * off and its binary run in the run's scratch directory, which holds the overlay file too. */
 export function goInDaemonModule(
   module: string,
   files: Record<string, string>,
@@ -44,29 +45,33 @@ export function goInDaemonModule(
   input?: string
 ): string {
   const scratch = mkdtempSync(path.join(os.tmpdir(), "daemon-pane-"));
+  const replace = Object.fromEntries(
+    Object.entries(files).map(([name, file]) => [path.join(module, name), file])
+  );
   try {
-    const overlay = path.join(scratch, "overlay.json");
-    const replace = Object.fromEntries(
-      Object.entries(files).map(([name, file]) => [path.join(module, name), file])
+    return withGoOverlay(
+      replace,
+      (overlay) => {
+        if (command === "run") {
+          return spawnOrThrow(
+            ["go", "run", "-overlay", overlay, "./cmd/daemon-pane", ...args],
+            module,
+            input
+          );
+        }
+        const binary = path.join(scratch, "daemon-pane.test");
+        const built = spawnOrThrow(
+          ["go", "test", "-c", "-vet=off", "-o", binary, "-overlay", overlay, "./cmd/daemon-pane"],
+          module
+        );
+        // `go test -c` exits 0 and writes no binary for a package with no test file.
+        if (!existsSync(binary)) {
+          throw new Error(`go test -c in ${module} wrote no test binary: ${built.trim()}`);
+        }
+        return spawnOrThrow([binary, ...args], scratch, input);
+      },
+      scratch
     );
-    writeFileSync(overlay, JSON.stringify({ Replace: replace }));
-    if (command === "run") {
-      return spawnOrThrow(
-        ["go", "run", "-overlay", overlay, "./cmd/daemon-pane", ...args],
-        module,
-        input
-      );
-    }
-    const binary = path.join(scratch, "daemon-pane.test");
-    const built = spawnOrThrow(
-      ["go", "test", "-c", "-vet=off", "-o", binary, "-overlay", overlay, "./cmd/daemon-pane"],
-      module
-    );
-    // `go test -c` exits 0 and writes no binary for a package with no test file.
-    if (!existsSync(binary)) {
-      throw new Error(`go test -c in ${module} wrote no test binary: ${built.trim()}`);
-    }
-    return spawnOrThrow([binary, ...args], scratch, input);
   } finally {
     rmSync(scratch, { recursive: true, force: true });
   }

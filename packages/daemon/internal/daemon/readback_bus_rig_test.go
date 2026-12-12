@@ -73,13 +73,25 @@ func (r *busRig) key(n int) string {
 	return r.cfg.Project + "-" + strconv.Itoa(n)
 }
 
-// boot starts the daemon over the seeded store, writing its own log to logs.
-func (r *busRig) boot() {
+// boot starts the daemon over the seeded store, writing its own log to logs. tune sets only
+// this boot's overrides, as liveIssueProof.boot does.
+func (r *busRig) boot(tune ...func(*overrides)) {
+	r.t.Helper()
+	o := r.bootOverrides()
+	for _, change := range tune {
+		change(&o)
+	}
+	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
+}
+
+// bootOverrides is the bus rig's runtime and integrations, also used by a test that calls run
+// directly to stop it before it serves.
+func (r *busRig) bootOverrides() overrides {
 	r.t.Helper()
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = admissionIssuesGitHub(r.t)
-	r.d = startDaemonLogging(r.t, r.cfg, o, slog.New(slog.NewJSONHandler(r.logs, nil)))
+	return o
 }
 
 // restart stops the daemon and boots it again on the same configuration and store, with a fresh
@@ -616,9 +628,15 @@ func (r *busRig) waitingOnAsk(key, ask string) {
 	root := r.rootAt(key, phase.AwaitingPerson)
 	root.Awaiting = &record.Awaiting{Ask: ask, Since: record.EventMark{Seq: 1}}
 	r.seedRoot(root)
+	r.openQuestion(key, ask, 1)
+}
+
+// openQuestion mirrors an open question of key's tree, with the person since seq.
+func (r *busRig) openQuestion(key, ask string, seq int64) {
+	r.t.Helper()
 	r.seed("the ask "+ask+" of "+key, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutRootAsk(ctx, tx, record.RootAsk{Issue: key, Ask: ask, Kind: record.AskQuestion, Open: true, Seq: 1,
-			WaitingOn: "human", WaitingOnSeq: 1, ByTree: true})
+		return r.records.PutRootAsk(ctx, tx, record.RootAsk{Issue: key, Ask: ask, Kind: record.AskQuestion, Open: true, Seq: seq,
+			WaitingOn: "human", WaitingOnSeq: seq, ByTree: true})
 	})
 }
 

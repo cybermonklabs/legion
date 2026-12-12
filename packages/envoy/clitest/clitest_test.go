@@ -565,7 +565,7 @@ func TestConformanceRefusesACaseItCannotCheck(t *testing.T) {
 	for _, row := range []struct{ child, says string }{
 		{"case-without-commands", "Case.Commands lists no command, so there is nothing to check: UNKNOWN"},
 		{"case-without-server", "Case.Server is nil, so no request a typo makes can be counted: UNKNOWN"},
-		{"case-not-pointed-at-server", "Case.Env holds no value that names Case.Server's address 127.0.0.1:"},
+		{"case-not-pointed-at-server", "Case.Env holds no value that names Case.Server's address "},
 		{"case-without-group", `Case.Commands lists "group child" but not "group", the group it is in`},
 		{"case-hidden-under-nothing", `Case.Hidden lists "nowhere x", but neither list holds "nowhere", the group it is in`},
 		{"case-listing-twice", `"alpha" is listed twice`},
@@ -575,6 +575,16 @@ func TestConformanceRefusesACaseItCannotCheck(t *testing.T) {
 		t.Run(row.child, func(t *testing.T) {
 			t.Parallel()
 			out := requireFails(t, row.child, "", nil, "clitest: "+row.says)
+			if row.child == "case-not-pointed-at-server" {
+				matches := regexp.MustCompile("(?m)^clitest recorder address: (\\S+)\\r?$").FindAllStringSubmatch(out, -1)
+				if len(matches) != 1 {
+					t.Fatalf("Conformance on %s printed %d recorder addresses, want exactly one\n%s", row.child, len(matches), out)
+				}
+				addr := matches[0][1]
+				if want := "clitest: Case.Env holds no value that names Case.Server's address " + addr + ", so no contact a run makes can be counted: UNKNOWN"; !strings.Contains(out, want) {
+					t.Errorf("the report on %s does not say %q\n%s", row.child, want, out)
+				}
+			}
 			if strings.Contains(out, "=== RUN   TestConformanceChild/") {
 				t.Errorf("Conformance on %s started a check, want a refusal before any run\n%s", row.child, out)
 			}
@@ -598,6 +608,7 @@ func TestConformanceChild(t *testing.T) {
 		c.Server = nil
 	case "case-not-pointed-at-server":
 		c.Env = []string{fakeEnv + "=" + noDefect}
+		fmt.Printf("clitest recorder address: %s\n", rec.address())
 	case "case-without-group":
 		c.Commands = [][]string{{"alpha"}, {"group", "child"}}
 	case "case-hidden-under-nothing":

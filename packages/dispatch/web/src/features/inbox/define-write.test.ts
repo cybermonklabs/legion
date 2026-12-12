@@ -1,0 +1,283 @@
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, render, screen } from "@testing-library/react";
+import { createElement } from "react";
+
+import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
+import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
+import type { Definition } from "../../api/types";
+import { WriteBoundError } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { plainWrite, Writes, writesOf } from "../writes/write-store";
+import { DEFINE_BOUND_MS, DefineFailedError, runningDefine } from "./define-write";
+
+const restores: { mockRestore: () => void }[] = [];
+
+afterEach(() => {
+  cleanup();
+  for (const restore of restores.splice(0)) restore.mockRestore();
+});
+
+function signedIn(login = "alice") {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
+  return client;
+}
+
+function definitionOf(words = "lease"): Definition {
+  return {
+    agent: { state: "none" },
+    artifact_id: null,
+    ask_id: "ask-1",
+    calls: null,
+    created_at: "2026-10-08T00:00:00Z",
+    definitions: [{ links: null, meaning: "A timed claim on a shard.", words }],
+    id: `definition-${words}`,
+    inputs: null,
+    person: "alice",
+    version: null,
+    words: [words],
+  };
+}
+
+test("a second press of the same words in the same place joins the running Define", async () => {
+  const answer = Promise.withResolvers<Definition>();
+  const send = spyOn(api, "defineWords").mockReturnValue(answer.promise);
+  restores.push(send);
+  const client = signedIn();
+  const first = runningDefine(client, { ask_id: "ask-1" }, "lease");
+  const second = runningDefine(client, { ask_id: "ask-1" }, "lease");
+  expect(send).toHaveBeenCalledTimes(1);
+  const definition = definitionOf();
+  answer.resolve(definition);
+  expect(await first.definition).toBe(definition);
+  expect(await second.definition).toBe(definition);
+});
+
+test("other words start their own Define while the first is running", async () => {
+  const lease = Promise.withResolvers<Definition>();
+  const shard = Promise.withResolvers<Definition>();
+  const send = spyOn(api, "defineWords")
+    .mockReturnValueOnce(lease.promise)
+    .mockReturnValueOnce(shard.promise);
+  restores.push(send);
+  const client = signedIn();
+  const first = runningDefine(client, { ask_id: "ask-1" }, "lease");
+  const second = runningDefine(client, { ask_id: "ask-1" }, "shard");
+  expect(send).toHaveBeenCalledTimes(2);
+  const firstAnswer = definitionOf("lease");
+  const secondAnswer = definitionOf("shard");
+  lease.resolve(firstAnswer);
+  shard.resolve(secondAnswer);
+  expect(await first.definition).toBe(firstAnswer);
+  expect(await second.definition).toBe(secondAnswer);
+});
+
+test("a press after the Define settles asks Dispatch anew under a new key", async () => {
+  const send = spyOn(api, "defineWords").mockResolvedValue(definitionOf());
+  restores.push(send);
+  const client = signedIn();
+  await runningDefine(client, { ask_id: "ask-1" }, "lease").definition;
+  await runningDefine(client, { ask_id: "ask-1" }, "lease").definition;
+  expect(send).toHaveBeenCalledTimes(2);
+  expect(send.mock.calls[0]?.[1].key).not.toBe(send.mock.calls[1]?.[1].key);
+});
+
+test("a running Define belongs to its login, store, place and document version", async () => {
+  const send = spyOn(api, "defineWords").mockImplementation(async () => definitionOf());
+  restores.push(send);
+  const client = signedIn();
+  const requests = [
+    runningDefine(client, { ask_id: "ask-1" }, "lease"),
+    runningDefine(client, { ask_id: "ask-2" }, "lease"),
+    runningDefine(client, { document: "doc-1", version: 1 }, "lease"),
+    runningDefine(client, { document: "doc-1", version: 2 }, "lease"),
+    runningDefine(client, { ask_id: "ask-1", version: 1 }, "lease"),
+    runningDefine(signedIn(), { ask_id: "ask-1" }, "lease"),
+  ];
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "bob" });
+  requests.push(runningDefine(client, { ask_id: "ask-1" }, "lease"));
+  await Promise.all(requests.map((request) => request.definition));
+  expect(send).toHaveBeenCalledTimes(7);
+  expect(send.mock.calls[6]?.[1].login).toBe("bob");
+});
+
+for (const status of [500, 503]) {
+  test(`a Dispatch ${status} ends the Define with its reason after one request`, async () => {
+    await onFakeClock(async () => {
+      const reason = "Dispatch could not save the definition.";
+      const send = spyOn(api, "defineWords").mockRejectedValue(
+        new ApiError(status, { code: "INTERNAL", error: reason })
+      );
+      restores.push(send);
+      const client = signedIn();
+      const ended = runningDefine(client, { ask_id: "ask-1" }, "lease").definition.catch(
+        (error: unknown) => error
+      );
+      const error = await ended;
+      expect(error).toBeInstanceOf(DefineFailedError);
+      expect((error as Error).message).toBe(reason);
+      expect(writesOf(client).rows()).toEqual([]);
+      await tick(DEFINE_BOUND_MS + 30_000);
+      expect(send).toHaveBeenCalledTimes(1);
+    });
+  });
+}
+
+for (const [failure, error] of [
+  ["a network failure", new NetworkError("/api/v1/definitions", new TypeError("Failed to fetch"))],
+  ["silence", new RequestTimeoutError("/api/v1/definitions", 15_000)],
+  ["a 408", new ApiError(408, { error: "Request timed out" })],
+  ["a 429", new ApiError(429, { error: "Try later" }, 1_000)],
+  ["KEY_IN_FLIGHT", new ApiError(409, { code: "KEY_IN_FLIGHT", error: "Still running" }, 1_000)],
+] as const) {
+  test(`${failure} is resent under the Define's same key`, async () => {
+    await onFakeClock(async () => {
+      const answer = definitionOf();
+      const send = spyOn(api, "defineWords").mockRejectedValueOnce(error).mockResolvedValue(answer);
+      restores.push(send);
+      const requested = runningDefine(signedIn(), { ask_id: "ask-1" }, "lease");
+      await settle();
+      await tick(1_000);
+      expect(await requested.definition).toBe(answer);
+      expect(send).toHaveBeenCalledTimes(2);
+      const firstKey = send.mock.calls[0]?.[1].key;
+      expect(firstKey).toBeTruthy();
+      expect(send.mock.calls[1]?.[1].key).toBe(firstKey);
+    });
+  });
+}
+
+for (const landing of ["null", "KEY_COMMITTED"] as const) {
+  test(`a ${landing} landing ends the Define with the lost-answer failure`, async () => {
+    const send = spyOn(api, "defineWords");
+    if (landing === "null") send.mockResolvedValue(null as never);
+    else send.mockRejectedValue(new ApiError(409, { code: "KEY_COMMITTED", error: "Made" }));
+    restores.push(send);
+    const client = signedIn();
+    const error = await runningDefine(client, { ask_id: "ask-1" }, "lease").definition.catch(
+      (error: unknown) => error
+    );
+    expect(error).toBeInstanceOf(DefineFailedError);
+    expect((error as Error).message).toBe("Dispatch made the definition but did not give it back.");
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(writesOf(client).rows()).toEqual([]);
+  });
+}
+
+test("a re-press shares the first Define's 145-second bound and ignores its late answer", async () => {
+  await onFakeClock(async () => {
+    const held = Promise.withResolvers<Definition>();
+    const send = spyOn(api, "defineWords").mockReturnValue(held.promise);
+    restores.push(send);
+    const client = signedIn();
+    const first = runningDefine(client, { ask_id: "ask-1" }, "lease").definition.catch(
+      (error: unknown) => error
+    );
+    await tick(35_000);
+    const second = runningDefine(client, { ask_id: "ask-1" }, "lease").definition.catch(
+      (error: unknown) => error
+    );
+    await tick(110_000);
+    const error = await first;
+    expect(error).toBeInstanceOf(WriteBoundError);
+    expect((error as Error).message).toBe("Dispatch did not answer within 145 seconds");
+    expect(await second).toBe(error);
+    expect(writesOf(client).rows()).toEqual([]);
+    held.resolve(definitionOf());
+    await tick(60_000);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(writesOf(client).rows()).toEqual([]);
+  });
+});
+
+test("a running Define has no Pending changes row at 30 seconds", async () => {
+  await onFakeClock(async () => {
+    const held = Promise.withResolvers<Definition>();
+    const send = spyOn(api, "defineWords").mockReturnValue(held.promise);
+    restores.push(send);
+    const client = signedIn();
+    const view = render(
+      createElement(QueryClientProvider, { client }, createElement(PendingWritesIndicator))
+    );
+    try {
+      let defined: Promise<Definition> | undefined;
+      act(() => {
+        defined = runningDefine(client, { ask_id: "ask-1" }, "lease").definition;
+      });
+      await tick(30_000);
+      expect(screen.queryByRole("region", { name: "Pending changes" })).toBeNull();
+      expect(writesOf(client).rows()).toHaveLength(1);
+      const other = Promise.withResolvers<unknown>();
+      act(() => {
+        void writesOf(client)
+          .run({
+            detail: null,
+            kind: plainWrite,
+            label: "Other change",
+            method: "PATCH",
+            presentation: "indicator",
+            write: () => other.promise,
+          })
+          .catch(() => {});
+      });
+      await tick(30_000);
+      const pending = screen.getByRole("region", { name: "Pending changes" });
+      expect(pending.textContent).toContain("1 change");
+      expect(pending.textContent).toContain("Other change");
+      expect(pending.textContent).not.toContain("Definition");
+      await act(async () => {
+        held.resolve(definitionOf());
+        await defined;
+        other.resolve({});
+        await settle();
+      });
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
+test("a reload sends no kept Define again", async () => {
+  const held = Promise.withResolvers<Definition>();
+  const send = spyOn(api, "defineWords").mockImplementation((input, bounds) => {
+    bounds.sent?.({ body: input, method: "POST", path: "/api/v1/definitions" });
+    return held.promise;
+  });
+  const replay = spyOn(api, "send").mockResolvedValue(definitionOf() as never);
+  restores.push(send, replay);
+  const client = signedIn();
+  const first = runningDefine(client, { ask_id: "ask-1" }, "lease");
+  const reloaded = new Writes(client);
+  reloaded.resume("alice");
+  await settle();
+  expect(send).toHaveBeenCalledTimes(1);
+  expect(replay).not.toHaveBeenCalled();
+  expect(reloaded.rows()).toEqual([]);
+  held.resolve(definitionOf());
+  await first.definition;
+});
+
+test("sign-out drops the running Define and the next press starts anew", async () => {
+  const held = Promise.withResolvers<Definition>();
+  const next = Promise.withResolvers<Definition>();
+  const send = spyOn(api, "defineWords")
+    .mockReturnValueOnce(held.promise)
+    .mockReturnValueOnce(next.promise);
+  restores.push(send);
+  const client = signedIn();
+  const first = runningDefine(client, { ask_id: "ask-1" }, "lease").definition.catch(
+    (error: unknown) => error
+  );
+  writesOf(client).signedOut("alice");
+  const second = runningDefine(client, { ask_id: "ask-1" }, "lease");
+  expect(await first).toBeInstanceOf(Error);
+  const joined = runningDefine(client, { ask_id: "ask-1" }, "lease");
+  expect(send).toHaveBeenCalledTimes(2);
+  const definition = definitionOf();
+  next.resolve(definition);
+  expect(await second.definition).toBe(definition);
+  expect(await joined.definition).toBe(definition);
+  held.resolve(definition);
+  await settle();
+});
