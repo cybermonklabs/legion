@@ -39,6 +39,10 @@ func (s fixedClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervis
 	return s.claim, s.found, nil
 }
 
+func (fixedClaimStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return supervise.Claim{}, 0, false, nil
+}
+
 // An unknown boot token — no claim this daemon's store holds minted it — is rejected at once,
 // bounded by its own resolve timeout, never held waiting for restoration: the worker-stream port
 // is plaintext and reachable from any pod, so holding an unresolved connection with no deadline
@@ -150,6 +154,10 @@ func (s *flakyClaimStore) ClaimByBootTokenHash(context.Context, []byte) (supervi
 	return s.claim, true, nil
 }
 
+func (*flakyClaimStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return supervise.Claim{}, 0, false, nil
+}
+
 // A store that fails to read a hello's claim says nothing about the boot token, so the hello is not
 // refused as an unknown one: the daemon closes the connection unacked and logs the failed read,
 // and the shim's redial, which follows any hello it gets no ack for, is accepted once the store
@@ -221,6 +229,10 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 		return s.current, true, nil
 	}
 	return supervise.Claim{}, false, nil
+}
+
+func (*relaunchingStore) ClaimByPriorBootTokenHash(context.Context, []byte) (supervise.Claim, uint64, bool, error) {
+	return supervise.Claim{}, 0, false, nil
 }
 
 func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) error {

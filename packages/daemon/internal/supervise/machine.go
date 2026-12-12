@@ -1465,6 +1465,8 @@ type Deps struct {
 	Log      *slog.Logger
 	Limits   Limits
 	Timeouts Timeouts
+	// An older connection can prevent a healthy launch from registering; nil holds no deadline.
+	LockedOut func(claim.Token) bool
 	// ControllerSessionMaxAge is `controller_session_max_age_hours`: the age, read from its id (a
 	// UUIDv7), past which the project controller's recorded session is forgotten by a relaunch the
 	// daemon makes, so that relaunch spawns a fresh agent (replaceAgedSession,
@@ -4251,6 +4253,11 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		}
 		if m.launchRecordsNoProcess() {
 			m.dropStale("StreamHello", "process", fmt.Sprint(ev.Generation), "none")
+			return false, nil
+		}
+	case StreamClosed:
+		if ev.Generation != 0 && ev.Generation != m.claim.Generation {
+			m.dropStale("StreamClosed", "generation", fmt.Sprint(ev.Generation), fmt.Sprint(m.claim.Generation))
 			return false, nil
 		}
 	case StreamAnswered:

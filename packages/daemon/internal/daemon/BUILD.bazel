@@ -540,6 +540,7 @@ go_test(
         "live_issue_proof_test.go",
         "live_proof_test.go",
         "localruntime_live_test.go",
+        "lockout_live_test.go",
         "look_id_boot_order_test.go",
         "look_names_its_check_live_test.go",
         "look_task_ends_test.go",

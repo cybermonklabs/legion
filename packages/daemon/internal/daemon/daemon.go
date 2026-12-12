@@ -2880,7 +2880,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
 	listener, err := stream.Listen(draining, p.stream,
-		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen})
+		sup.helloResolver(tokens, cfg.WorkerRPCTimeout), stream.Options{
+			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Alerts: alerts,
+		})
 	if err != nil {
 		cancel()
 		endDrain()
@@ -2944,6 +2946,10 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Clock:                     p.clock,
 		Log:                       log,
 		ClaimWriteRefused:         p.claimWriteRefused,
+		LockedOut: func(token claim.Token) bool {
+			_, locked := listener.LockedOut(token)
+			return locked
+		},
 		// A timer that fires and a prompt's send each apply their decision on a goroutine of
 		// their own, beside the machine's feeding goroutine, so each takes a hold mark of its own.
 		Worker: store.ForConcurrentWorker,

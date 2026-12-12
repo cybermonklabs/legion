@@ -725,7 +725,7 @@ func superviseEvent(ev stream.Event) (supervise.Event, error) {
 	case stream.Answered:
 		return supervise.StreamAnswered{Claim: ev.Claim, Model: shimwire.ModelName(ev.Provider, ev.Model), Generation: ev.Generation}, nil
 	case stream.Closed:
-		return supervise.StreamClosed{Claim: ev.Claim}, nil
+		return supervise.StreamClosed{Claim: ev.Claim, Generation: ev.Generation}, nil
 	}
 	return nil, fmt.Errorf("worker stream: no supervise event for a %T", ev)
 }

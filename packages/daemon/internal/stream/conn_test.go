@@ -101,7 +101,7 @@ func TestPromptReturnsATransportErrorWhenTheConnectionClosesFirst(t *testing.T) 
 		t.Fatalf("Prompt = %v, want ErrClosed", err)
 	}
 	// And after the close, at once, with nothing written.
-	if event := h.next(); event != (Closed{Claim: testClaim}) {
+	if event := h.next(); event != (Closed{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want Closed", event)
 	}
 	if err := conn.Prompt(context.Background(), "delivery-2", "again"); !isClosed(err) {
@@ -336,7 +336,7 @@ func TestEventsCarryTheTurnInWireOrderAndNoAck(t *testing.T) {
 		ToolStep{Claim: testClaim, Tool: "bash", CallID: "toolu_turn1_0",
 			ArgsBytes: 21, ArgsHash: "1eab1ef18bb109ae", ConnSequence: conn.Sequence()},
 		TurnEnd{Claim: testClaim},
-		Closed{Claim: testClaim},
+		Closed{Claim: testClaim, Generation: testGeneration},
 	}
 	var got []Event
 	for range want {
@@ -364,7 +364,7 @@ func TestAToolStepEventRecordsACallsEndAndAnUnmodelledFrameIsDropped(t *testing.
 	if got := h.next(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("event = %#v, want %#v", got, want)
 	}
-	if got := h.next(); got != (Closed{Claim: testClaim}) {
+	if got := h.next(); got != (Closed{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event after the unmodelled frame = %#v, want the close: that frame is no event", got)
 	}
 	if rest := h.stop(); len(rest) != 0 {
@@ -388,7 +388,7 @@ func TestAMessageEndNamesTheModelThatAnswered(t *testing.T) {
 	if got := h.next(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("event = %#v, want %#v: the user's and the synthetic message name no model that answered", got, want)
 	}
-	if got := h.next(); got != (Closed{Claim: testClaim}) {
+	if got := h.next(); got != (Closed{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event after the answer = %#v, want the close", got)
 	}
 	if rest := h.stop(); len(rest) != 0 {
@@ -414,7 +414,7 @@ func TestAMessageEndNamingAModelNoStoreTakesAnswersWithNoModel(t *testing.T) {
 		Answered{Claim: testClaim, Generation: testGeneration},
 		Answered{Claim: testClaim, Generation: testGeneration},
 		Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration},
-		Closed{Claim: testClaim},
+		Closed{Claim: testClaim, Generation: testGeneration},
 	} {
 		if got := h.next(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("event = %#v, want %#v: a model or a provider holding U+0000 answers with no model", got, want)
@@ -446,7 +446,7 @@ func TestAWorkersExtensionErrorIsLogged(t *testing.T) {
 	p.expect(shimwire.TypeHelloAck)
 	p.send(shimwire.Raw{Type: "extension_error", JSON: json.RawMessage(`{"type":"extension_error","extensionPath":"/opt/legion/pi-legion/dist/legion.js","event":"session_start","error":"LEGION_DAEMON_URL is required for Legion"}`)})
 	p.conn.Close()
-	for _, want := range []Event{Hello{Claim: testClaim, Generation: testGeneration}, Closed{Claim: testClaim}} {
+	for _, want := range []Event{Hello{Claim: testClaim, Generation: testGeneration}, Closed{Claim: testClaim, Generation: testGeneration}} {
 		if got := h.next(); got != want {
 			t.Fatalf("event = %#v, want %#v", got, want)
 		}
@@ -612,7 +612,7 @@ func TestALateRefusalIsOneEventCarryingTheDeliveryID(t *testing.T) {
 		TurnStart{Claim: testClaim},
 		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is busy", Outcome: runtime.OutcomeUnrecognised,
 			ConnSequence: conn.Sequence()},
-		Closed{Claim: testClaim},
+		Closed{Claim: testClaim, Generation: testGeneration},
 	}
 	var got []Event
 	for range want {
@@ -677,7 +677,7 @@ func TestARefusalForNoAcknowledgedPromptEmitsNothingAndLogsOnce(t *testing.T) {
 			p, id := test.drive(h, h.connect(testToken))
 			p.send(refusal(id))
 			p.conn.Close()
-			if event := h.next(); event != (Closed{Claim: testClaim}) {
+			if event := h.next(); event != (Closed{Claim: testClaim, Generation: testGeneration}) {
 				t.Fatalf("event = %#v, want only Closed", event)
 			}
 			logs := h.logs.Lines()
@@ -702,7 +702,7 @@ func TestARefusalReplayedOnAReplacementConnectionNamesItsDelivery(t *testing.T) 
 	}
 	first := h.conn()
 	p.conn.Close()
-	if event := h.next(); event != (Closed{Claim: testClaim}) {
+	if event := h.next(); event != (Closed{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want Closed", event)
 	}
 	replacement := h.connect(testToken)
@@ -712,7 +712,7 @@ func TestARefusalReplayedOnAReplacementConnectionNamesItsDelivery(t *testing.T) 
 	want := []Event{
 		LateRefusal{Claim: testClaim, DeliveryID: "delivery-1", Error: "Agent is busy", Outcome: runtime.OutcomeUnrecognised,
 			Replayed: true, ConnSequence: replaced.Sequence()},
-		Closed{Claim: testClaim},
+		Closed{Claim: testClaim, Generation: testGeneration},
 	}
 	var got []Event
 	for range want {
@@ -903,7 +903,7 @@ func TestShutdownWritesTheFrame(t *testing.T) {
 	}
 	p.expect(shimwire.TypeShutdown)
 	p.conn.Close()
-	if event := h.next(); event != (Closed{Claim: testClaim}) {
+	if event := h.next(); event != (Closed{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want Closed", event)
 	}
 	if err := conn.Shutdown(context.Background()); !isClosed(err) {
@@ -1458,7 +1458,7 @@ func TestTheCannotReadAnswerBelongsToItsConnection(t *testing.T) {
 		t.Fatalf("the first connection's read = %v, want runtime.ErrShimCannotReadWorkspace", err)
 	}
 	first.conn.Close()
-	if event := h.next(); event != (Closed{Claim: testClaim}) {
+	if event := h.next(); event != (Closed{Claim: testClaim, Generation: testGeneration}) {
 		t.Fatalf("event = %#v, want Closed", event)
 	}
 
@@ -1662,7 +1662,7 @@ func TestAFinalTotalsFrameIsAnEventOfItsLaunch(t *testing.T) {
 	p.conn.Close()
 	for _, want := range []Event{
 		FinalTotals{Claim: testClaim, Generation: testGeneration, Totals: someTotals()},
-		Closed{Claim: testClaim},
+		Closed{Claim: testClaim, Generation: testGeneration},
 	} {
 		if got := h.next(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("event = %#v, want %#v", got, want)
@@ -1729,7 +1729,7 @@ func pipeConn(t *testing.T, rpcTimeout time.Duration) (*Conn, net.Conn) {
 		shimEnd.Close()
 		events.close()
 	})
-	conn := newConn(daemonEnd, testClaim, rpcTimeout, slog.New(&logRecorder{}), events)
+	conn := newConn(daemonEnd, testClaim, testGeneration, rpcTimeout, slog.New(&logRecorder{}), events)
 	conn.modelTotals = true
 	return conn, shimEnd
 }

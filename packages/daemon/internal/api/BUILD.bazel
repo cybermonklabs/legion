@@ -177,6 +177,7 @@ go_test(
         "awaiting_children_narrow_test.go",
         "backward_entry_test.go",
         "backward_moves_test.go",
+        "boottoken_prior_test.go",
         "cause_times_test.go",
         "check_role_retry_test.go",
         "child_status_record_test.go",

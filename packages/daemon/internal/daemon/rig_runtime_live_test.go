@@ -174,19 +174,19 @@ func killGroup(pid int) error { return syscall.Kill(-pid, syscall.SIGKILL) }
 
 // ---- the worker-stream relay ---------------------------------------------------------------------
 
-// rigRelay carries every shim's connection to the daemon's worker stream: it accepts on a socket
-// of its own, which every shim of the rig dials, reads the shim's hello, dials the daemon's stream
-// (whatever address the daemon booted last bound it at) and copies each line both ways, recording
-// each frame the daemon sends the shim. It changes nothing it carries.
+// The relay can hide a bound shim's shutdown without hiding a stale redial's
+// shutdown before hello_ack, so the proof can end the lock-out through a cut.
 type rigRelay struct {
 	address  string
 	upstream atomic.Value
 	resolve  func(string) (claim.Token, uint64, bool)
 	ln       net.Listener
 
-	mu    sync.Mutex
-	links []*relayLink
-	seq   int
+	mu       sync.Mutex
+	links    []*relayLink
+	stubborn map[string]bool
+	held     map[string]bool
+	seq      int
 }
 
 // relayConn is the record of one connection the relay carried, named by the launch its boot
@@ -200,8 +200,12 @@ type relayConn struct {
 	known      bool
 	opened     time.Time
 	helloAt    time.Time
+	held       bool
 	ackAt      time.Time
+	closedAt   time.Time
+	cut        bool
 	toShim     []relayFrame
+	toDaemon   []relayFrame
 }
 
 // relayLink is one connection while the relay carries it: its record and its two sockets. Its
@@ -214,10 +218,12 @@ type relayLink struct {
 	shim, daemon net.Conn
 }
 
-// relayFrame is one line the daemon sent a shim: when the relay carried it, and its type.
 type relayFrame struct {
-	at  time.Time
-	typ string
+	at      time.Time
+	typ     string
+	id      string
+	command string
+	dropped bool
 }
 
 // label names a connection as a note prints it.
@@ -237,7 +243,7 @@ func newRigRelay(t *testing.T) *rigRelay {
 	if err != nil {
 		t.Fatalf("listen for the rig's worker-stream relay: %v", err)
 	}
-	r := &rigRelay{address: "unix://" + path, ln: ln}
+	r := &rigRelay{address: "unix://" + path, ln: ln, stubborn: map[string]bool{}, held: map[string]bool{}}
 	r.upstream.Store("")
 	t.Cleanup(r.close)
 	go r.accept()
@@ -292,8 +298,7 @@ func (c *relayLink) withDaemon(daemon net.Conn) bool {
 	return true
 }
 
-// carry reads the shim's hello, names the connection by its boot token, dials the daemon, and
-// copies both ways until either side ends.
+// A held redial never reaches the daemon, so the newer shim can bind first.
 func (r *rigRelay) carry(shim net.Conn) {
 	c := &relayLink{shim: shim, rec: relayConn{opened: time.Now()}}
 	r.mu.Lock()
@@ -307,7 +312,7 @@ func (r *rigRelay) carry(shim net.Conn) {
 	hello, err := fromShim.ReadBytes('\n')
 	_ = shim.SetReadDeadline(time.Time{})
 	if err != nil {
-		c.end()
+		r.finish(c)
 		return
 	}
 	token := ""
@@ -322,51 +327,61 @@ func (r *rigRelay) carry(shim net.Conn) {
 	claimToken, generation, known := r.resolve(token)
 	r.mu.Lock()
 	c.rec.bootToken, c.rec.claim, c.rec.generation, c.rec.known, c.rec.helloAt = token, claimToken, generation, known, time.Now()
+	held := r.held[token]
+	c.rec.held = held
 	r.mu.Unlock()
+	if held {
+		r.finish(c)
+		return
+	}
 	address, _ := r.upstream.Load().(string)
 	network, at, ok := strings.Cut(address, "://")
 	if !ok {
-		c.end()
+		r.finish(c)
 		return
 	}
 	daemon, err := net.DialTimeout(network, at, 10*time.Second)
 	if err != nil {
-		c.end()
+		r.finish(c)
 		return
 	}
 	if !c.withDaemon(daemon) {
 		_ = daemon.Close()
-		c.end()
+		r.finish(c)
 		return
 	}
 	if _, err := daemon.Write(hello); err != nil {
-		c.end()
+		r.finish(c)
 		return
 	}
 	done := make(chan struct{}, 2)
 	go func() { r.copyLines(c, bufio.NewReaderSize(daemon, 64*1024), shim, true); done <- struct{}{} }()
 	go func() { r.copyLines(c, fromShim, daemon, false); done <- struct{}{} }()
 	<-done
-	c.end()
+	r.finish(c)
 	<-done
 }
 
-// copyLines copies one direction line by line, and records each frame of the daemon's to the shim.
 func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toShim bool) {
 	for {
 		line, err := from.ReadBytes('\n')
 		if len(line) > 0 {
+			frame := relayFrameOf(line)
+			r.mu.Lock()
 			if toShim {
-				frame := relayFrameOf(line)
-				r.mu.Lock()
 				if frame.typ == shimwire.TypeHelloAck && c.rec.ackAt.IsZero() {
 					c.rec.ackAt = frame.at
 				}
+				frame.dropped = frame.typ == shimwire.TypeShutdown && !c.rec.ackAt.IsZero() && r.stubborn[c.rec.bootToken]
 				c.rec.toShim = append(c.rec.toShim, frame)
-				r.mu.Unlock()
+			} else {
+				c.rec.toDaemon = append(c.rec.toDaemon, frame)
 			}
-			if _, werr := to.Write(line); werr != nil {
-				return
+			r.mu.Unlock()
+			if !frame.dropped {
+				if _, werr := to.Write(line); werr != nil {
+					return
+				}
 			}
 		}
 		if err != nil {
@@ -375,14 +390,63 @@ func (r *rigRelay) copyLines(c *relayLink, from *bufio.Reader, to net.Conn, toSh
 	}
 }
 
-// relayFrameOf is the record of one line: its type, read without the frame's own rules, so a line
-// no frame decodes is still recorded.
+// Read the header without decoding a frame, so malformed lines remain visible.
 func relayFrameOf(line []byte) relayFrame {
 	var head struct {
-		Type string `json:"type"`
+		Type    string `json:"type"`
+		ID      any    `json:"id"`
+		Command string `json:"command"`
 	}
 	_ = json.Unmarshal(line, &head)
-	return relayFrame{at: time.Now(), typ: head.Type}
+	id := ""
+	if head.ID != nil {
+		id = fmt.Sprint(head.ID)
+	}
+	return relayFrame{at: time.Now(), typ: head.Type, id: id, command: head.Command}
+}
+
+func (r *rigRelay) finish(c *relayLink) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if c.rec.closedAt.IsZero() {
+		c.rec.closedAt = time.Now()
+	}
+	c.end()
+}
+
+func (r *rigRelay) makeStubborn(bootToken string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stubborn[bootToken] = true
+}
+
+func (r *rigRelay) hold(bootToken string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.held[bootToken] = true
+}
+
+func (r *rigRelay) release(bootToken string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.held, bootToken)
+}
+
+func (r *rigRelay) cut(bootToken string) (time.Time, int) {
+	r.mu.Lock()
+	var open []*relayLink
+	for _, c := range r.links {
+		if c.rec.bootToken == bootToken && c.rec.closedAt.IsZero() {
+			c.rec.cut = true
+			open = append(open, c)
+		}
+	}
+	r.mu.Unlock()
+	at := time.Now()
+	for _, c := range open {
+		r.finish(c)
+	}
+	return at, len(open)
 }
 
 // connsOf is a copy of the record of every connection bootToken's shims made, oldest first.
@@ -394,6 +458,7 @@ func (r *rigRelay) connsOf(bootToken string) []relayConn {
 		if c.rec.bootToken == bootToken {
 			copied := c.rec
 			copied.toShim = slices.Clone(c.rec.toShim)
+			copied.toDaemon = slices.Clone(c.rec.toDaemon)
 			conns = append(conns, copied)
 		}
 	}
@@ -408,6 +473,21 @@ func (c relayConn) firstFrame(typ string) (relayFrame, bool) {
 		}
 	}
 	return relayFrame{}, false
+}
+
+func (c relayConn) typesToShim() string {
+	var types []string
+	for _, f := range c.toShim {
+		word := f.typ
+		if f.dropped {
+			word += "(dropped)"
+		}
+		types = append(types, word)
+	}
+	if len(types) == 0 {
+		return "none"
+	}
+	return strings.Join(types, ",")
 }
 
 // ---- the listener's front ------------------------------------------------------------------------

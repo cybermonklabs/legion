@@ -1349,7 +1349,7 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 			Replayed: true, ConnSequence: 3},
 			supervise.StreamLateRefusal{Claim: token, DeliveryID: "d2", Error: "Agent is already processing.", Outcome: runtime.OutcomeAgentBusy,
 				Replayed: true, ConnSequence: 3}},
-		{stream.Closed{Claim: token}, supervise.StreamClosed{Claim: token}},
+		{stream.Closed{Claim: token, Generation: 3}, supervise.StreamClosed{Claim: token, Generation: 3}},
 		{stream.Answered{Claim: token, Provider: "second", Model: "second-model", Generation: 3},
 			supervise.StreamAnswered{Claim: token, Model: "second/second-model", Generation: 3}},
 		{stream.Answered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4},
