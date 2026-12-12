@@ -19,7 +19,7 @@ var tool_dispatch_check_result = dispatchToolEntry{
 			{Name: "surface", Kind: ToolFieldString, Description: "Where a person reaches the change."},
 			{Name: "run", Kind: ToolFieldString, Description: "The command that proved it."},
 			{Name: "observed", Kind: ToolFieldString, Description: "What the command printed."},
-			{Name: "negative_control", Kind: ToolFieldString, Description: "The deliberately broken input and the refusal seen. A pass of a before_merge check requires it."},
+			{Name: "negative_control", Kind: ToolFieldString, Description: "How you broke the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Required for a before_merge pass."},
 			{Name: "failed", Kind: ToolFieldNumber, Description: "Cases the run failed; 0 by default.", Min: new(float64(0))},
 			{Name: "skipped", Kind: ToolFieldNumber, Description: "Cases the run skipped; 0 by default.", Min: new(float64(0))},
 			{Name: "excluded", Kind: ToolFieldNumber, Description: "Cases the run excluded; 0 by default.", Min: new(float64(0))},

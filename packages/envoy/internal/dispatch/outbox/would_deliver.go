@@ -30,19 +30,18 @@ const wouldDeliverRoutingSQL = `
 `
 
 // WouldDeliver reports whether event, were its actor to write it now, would reach an agent
-// session: whether the destinations eventDestinations lists for it hold a session's own subject or
-// a role's topic. It is answered by eventDestinations itself, over the routing a batch would read
-// of the event's owner now and the recipients the batch's lookups would read, with the payload
-// decoded from JSON as the batch decodes the stored event's, so the two cannot disagree. routeSet
-// is the route the write that appends event sets on its issue ("" clears it), nil for a write that
-// sets none: a batch reads the route when it publishes the event, not when the event was written
-// (routing), so such a write's own event goes to the route it sets (suppressesCurrentRoute), and
-// eventDestinations is read over that route in place of the one stored. Notify is set as broker
-// sets it at the event's append (events.Broker.Notify). It writes nothing: eventDestinations lists
-// the fallback rows the batch would hold without writing them, and a new comment's mentions are
-// left out of the payload, as their own sends reach the sessions they name and their settle
-// writes, so no mention is read and no copy is left to such a row. An event that names no issue,
-// document or project reaches nobody.
+// session: whether the destinations the publisher selects for it hold a session's own subject or
+// a role's topic. It is answered by the publisher's own selection (selectEventDestinations), over
+// the routing a batch would read of the event's owner now and the recipients the batch's lookups
+// would read, with the payload decoded from JSON as the batch decodes the stored event's, so the
+// two cannot disagree. routeSet is the route the write that appends event sets on its issue (""
+// clears it), nil for a write that sets none: a batch reads the route when it publishes the event,
+// not when the event was written (routing), so such a write's own event goes to the route it sets
+// (suppressesCurrentRoute), and the selection reads that route in place of the one stored. Notify
+// is set as broker sets it at the event's append (events.Broker.Notify). It writes nothing: the
+// selection settles no mention attempt and keeps no fallback copy, and a new comment's mentions are
+// left out of the payload, as their own sends reach the sessions they name, so no mention is read.
+// An event that names no issue, document or project reaches nobody.
 func WouldDeliver(ctx context.Context, database *store.Store, broker *events.Broker, event model.Event, routeSet *string) (bool, error) {
 	if event.IssueKey == nil && event.ArtifactID == nil && event.ProjectKey == nil && event.Project == "" {
 		return false, nil
@@ -83,12 +82,12 @@ func WouldDeliver(ctx context.Context, database *store.Store, broker *events.Bro
 		item.item = envelope
 	}
 	want := newWanted()
-	_, _ = eventDestinations(ctx, Deps{Store: database}, item, want)
+	_, _ = selectEventDestinations(item, want)
 	found, err := loadLookups(ctx, database.Pool, want)
 	if err != nil {
 		return false, fmt.Errorf("read the recipients of a %s event: %w", event.Type, err)
 	}
-	reading, err := eventDestinations(ctx, Deps{Store: database}, item, found)
+	reading, err := selectEventDestinations(item, found)
 	if err != nil {
 		return false, fmt.Errorf("list the destinations of a %s event: %w", event.Type, err)
 	}
