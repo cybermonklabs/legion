@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -29,6 +30,7 @@ const writeRecipientAnswerDescription = "The optional write_recipients member na
 	"It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. " +
 	"Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. " +
 	"Recipients the requesting viewer cannot see are omitted from every field; an omission that makes the audience incomplete sets known to false. " +
+	"event_ids keeps only the events the requesting viewer may read, and a recipient reached only through events that viewer may not read is left out with known false. " +
 	"For an array or bodiless success, Prefer: " + recipientPreference + " requests an object with value holding the original answer and optional write_recipients beside it. " +
 	"A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. " +
 	"Preference changes neither the write's idempotency identity nor its canonical recovery answer."
@@ -460,10 +462,12 @@ func (s *server) maskWriteAudience(ctx context.Context, answer *model.WriteRecip
 	}
 	if slices.ContainsFunc(origins, func(origin writeOrigin) bool { return !mayRead(origin.event) }) {
 		items := foldWriteRecipients(origins, mayRead)
+		folded := make(map[string]bool, len(items))
+		for _, item := range items {
+			folded[writeRecipientKey(item)] = true
+		}
 		for _, item := range answer.Items {
-			if !slices.ContainsFunc(items, func(kept model.WriteRecipient) bool {
-				return kept.Kind == item.Kind && kept.ID == item.ID
-			}) {
+			if !folded[writeRecipientKey(item)] {
 				answer.Known = false
 				break
 			}
@@ -582,7 +586,7 @@ func (s *server) readableWriteEvents(ctx context.Context, answer *model.WriteRec
 	if len(answer.EventIDs) == 0 {
 		return nil
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, writeRecipientEventsQuery, answer.EventIDs)
+	rows, err := s.deps.Store.Pool.Query(ctx, cmp.Or(s.writeRecipientEventsStatement, writeRecipientEventsQuery), answer.EventIDs)
 	var readable []int64
 	if err == nil {
 		readable, err = pgx.CollectRows(rows, pgx.RowTo[int64])
@@ -605,7 +609,8 @@ func (s *server) readableWriteEvents(ctx context.Context, answer *model.WriteRec
 	return readable
 }
 
-// writeRecipientEventsQuery is the ids of $1 whose events the viewer may read, in id order.
+// writeRecipientEventsQuery is the ids of $1 whose events the viewer may read, in id order; only a
+// test runs another (server.writeRecipientEventsStatement).
 const writeRecipientEventsQuery = `select id from events where id = any($1::bigint[]) order by id`
 
 // These are the existing person and role rules. The role function reads its holders as owner,
@@ -763,22 +768,35 @@ func deliverWriteAnswer(w http.ResponseWriter, r *http.Request, status int, head
 // again (replayedWriteRecipients), and every other byte as the key kept it, its members' order and
 // its last newline among them: a replay whose audience has not moved since is its first answer
 // byte for byte. A body whose top level holds no such member, or holds null there, is answered as
-// it is.
+// it is. A member that does not decode, or an audience read again that does not encode, is
+// replaced by the unknown empty audience (unknownWriteAudience), every other byte still as kept,
+// and the error is logged: the kept member is the write's own record, unmasked (writeKept), so
+// it is never answered as the key kept it.
 func (s *server) refreshWriteRecipients(ctx context.Context, body []byte) []byte {
 	start, end, found := topLevelMember(body, "write_recipients")
 	if !found {
 		return body
 	}
 	var stored *model.WriteRecipients
-	if json.Unmarshal(body[start:end], &stored) != nil || stored == nil {
+	if err := json.Unmarshal(body[start:end], &stored); err != nil {
+		slog.Warn("dispatch: a replayed write answer could not decode the audience its key kept, so it names an unknown one", "error", err)
+		return slices.Concat(body[:start], []byte(unknownWriteAudience), body[end:])
+	}
+	if stored == nil {
 		return body
 	}
 	fresh, err := json.Marshal(s.replayedWriteRecipients(ctx, stored))
 	if err != nil {
-		return body
+		slog.Warn("dispatch: a replayed write answer could not encode the audience it read again, so it names an unknown one", "error", err)
+		fresh = []byte(unknownWriteAudience)
 	}
 	return slices.Concat(body[:start], fresh, body[end:])
 }
+
+// unknownWriteAudience is the write_recipients member a replay answers where it cannot answer the
+// audience it read again (refreshWriteRecipients): model.WriteRecipients encoded unknown, with no
+// item and no event id.
+const unknownWriteAudience = `{"known":false,"items":[],"event_ids":[]}`
 
 // replayedWriteRecipients is the audience a replay of an answer answers, where that answer stored
 // the audience stored: read again from the event ids stored names against the routing as it stands

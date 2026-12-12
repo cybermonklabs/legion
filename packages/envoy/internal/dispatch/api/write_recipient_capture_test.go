@@ -602,6 +602,141 @@ func TestWriteRecipientSessionSightFailureNamesNoSession(t *testing.T) {
 	}
 }
 
+// refusedEventRead is a statement Postgres refuses, which a row stands in for the read of which
+// events of a write its reader may read (server.writeRecipientEventsStatement), so that read alone
+// fails while the request around it answers.
+const refusedEventRead = `select id from no_such_relation_for_the_write_answer where id = any($1::bigint[])`
+
+// eventReadWrites is twoProjectWrites on a world whose HUSH is private, so every audience
+// rlsMember is answered is masked for him, with a selector stub that has OPEN's event alone reach
+// rlsOwner, a person PersonClause passes to him, a full member. With a working read of which
+// events he may read, his answer names her, OPEN's event alone and a known audience, and the key
+// keeps the write's own record: both events, her named and known.
+func eventReadWrites(t *testing.T) (world *actorSightWorld, send func(key string) (*httptest.ResponseRecorder, model.WriteRecipients), open, hushed int64) {
+	t.Helper()
+	world = newActorSightWorld(t)
+	world.hush(t)
+	send, open, hushed = twoProjectWrites(t, world)
+	world.served.deps.ResolveWriteDestinations = func(_ context.Context, _ *store.Store, ids []int64) ([]model.WriteEventDestinations, error) {
+		selected := make([]model.WriteEventDestinations, 0, len(ids))
+		for _, id := range ids {
+			destinations := model.WriteEventDestinations{Event: model.Event{ID: id}}
+			if id == open {
+				destinations.Items = []model.WriteRecipient{{Kind: "person", ID: rlsOwner, State: "inbox"}}
+			}
+			selected = append(selected, destinations)
+		}
+		return selected, nil
+	}
+	return world, send, open, hushed
+}
+
+// namesPerson is whether audience names the person login.
+func namesPerson(audience model.WriteRecipients, login string) bool {
+	return slices.ContainsFunc(audience.Items, func(item model.WriteRecipient) bool {
+		return item.Kind == "person" && item.ID == login
+	})
+}
+
+// A fresh answer whose read of which events of the write its writer may read fails names nobody:
+// no event id, no recipient and known false, though an answer of the same write whose read works
+// names rlsOwner, whom an event the writer may read reached. Postgres refuses that read alone
+// (refusedEventRead), so the write still answers 201. The key keeps the write's own record whole,
+// so a replay once the read works again names her again.
+func TestWriteRecipientsFreshAnswerWhoseEventReadFailsNamesNobody(t *testing.T) {
+	t.Parallel()
+	world, send, open, hushed := eventReadWrites(t)
+	if _, working := send("event-read-works"); !slices.Equal(working.EventIDs, []int64{open}) || !namesPerson(working, rlsOwner) || !working.Known {
+		t.Fatalf("rlsMember's answer with a working event read = %+v, want %s named, event ids [%d] and known true: the row would prove nothing", working, rlsOwner, open)
+	}
+	const key = "fresh-event-read-fails"
+	world.served.writeRecipientEventsStatement = refusedEventRead
+	_, failed := send(key)
+	world.served.writeRecipientEventsStatement = ""
+	if failed.Known {
+		t.Errorf("rlsMember's fresh answer under a failed event read reads known true, want false: %+v", failed)
+	}
+	if failed.EventIDs == nil || len(failed.EventIDs) != 0 {
+		t.Errorf("rlsMember's fresh answer under a failed event read keeps event ids %v, want an empty list: %+v", failed.EventIDs, failed)
+	}
+	if len(failed.Items) != 0 {
+		t.Errorf("rlsMember's fresh answer under a failed event read names %+v, want nobody", failed.Items)
+	}
+	if record := keptWriteRecipients(t, world, rlsMember, key); !slices.Equal(record.EventIDs, []int64{open, hushed}) || !namesPerson(record, rlsOwner) || !record.Known {
+		t.Errorf("the kept answer's audience = %+v, want the write's own record: event ids [%d %d], %s named and known true", record, open, hushed, rlsOwner)
+	}
+	response, replay := send(key)
+	if !replayed(response) {
+		t.Fatalf("rlsMember's repeat was run again, want it replayed: %s", response.Body)
+	}
+	if !slices.Equal(replay.EventIDs, []int64{open}) || !namesPerson(replay, rlsOwner) || !replay.Known {
+		t.Errorf("rlsMember's replay once the event read works = %+v, want %s named, event ids [%d] and known true", replay, rlsOwner, open)
+	}
+}
+
+// A keyed replay whose read of which events of the write its writer may read fails names nobody:
+// no event id, no recipient and known false, though the first answer under the same key, whose
+// read worked, named rlsOwner, whom an event the writer may read reached. Postgres refuses that
+// read alone (refusedEventRead), so the replay still answers 201. The key keeps the write's own
+// record whole, so a later replay whose read works names her again.
+func TestWriteRecipientsReplayWhoseEventReadFailsNamesNobody(t *testing.T) {
+	t.Parallel()
+	world, send, open, hushed := eventReadWrites(t)
+	const key = "replay-event-read-fails"
+	if _, first := send(key); !slices.Equal(first.EventIDs, []int64{open}) || !namesPerson(first, rlsOwner) || !first.Known {
+		t.Fatalf("rlsMember's first answer with a working event read = %+v, want %s named, event ids [%d] and known true: the row would prove nothing", first, rlsOwner, open)
+	}
+	world.served.writeRecipientEventsStatement = refusedEventRead
+	response, failed := send(key)
+	world.served.writeRecipientEventsStatement = ""
+	if !replayed(response) {
+		t.Fatalf("rlsMember's repeat under a failed event read was run again, want it replayed: %s", response.Body)
+	}
+	if failed.Known {
+		t.Errorf("rlsMember's replay under a failed event read reads known true, want false: %+v", failed)
+	}
+	if failed.EventIDs == nil || len(failed.EventIDs) != 0 {
+		t.Errorf("rlsMember's replay under a failed event read keeps event ids %v, want an empty list: %+v", failed.EventIDs, failed)
+	}
+	if len(failed.Items) != 0 {
+		t.Errorf("rlsMember's replay under a failed event read names %+v, want nobody", failed.Items)
+	}
+	if record := keptWriteRecipients(t, world, rlsMember, key); !slices.Equal(record.EventIDs, []int64{open, hushed}) || !namesPerson(record, rlsOwner) || !record.Known {
+		t.Errorf("the kept answer's audience = %+v, want the write's own record: event ids [%d %d], %s named and known true", record, open, hushed, rlsOwner)
+	}
+	response, again := send(key)
+	if !replayed(response) {
+		t.Fatalf("rlsMember's repeat once the event read works was run again, want it replayed: %s", response.Body)
+	}
+	if !slices.Equal(again.EventIDs, []int64{open}) || !namesPerson(again, rlsOwner) || !again.Known {
+		t.Errorf("rlsMember's replay once the event read works = %+v, want %s named, event ids [%d] and known true", again, rlsOwner, open)
+	}
+}
+
+// A kept answer whose write_recipients member does not decode is replayed with the unknown empty
+// audience in that member's place and every other byte as the key kept it, never as it was kept:
+// the kept member is the write's own record, unmasked (writeKept), here one that names rlsOwner
+// and an event. A body with no such member, or null there, is answered as it is. Neither path
+// reads a store, so the server is a bare one.
+func TestWriteRecipientsReplayOfAKeptAudienceThatDoesNotDecodeIsUnknownAndEmpty(t *testing.T) {
+	t.Parallel()
+	unknown, err := json.Marshal(model.WriteRecipients{Known: false, Items: []model.WriteRecipient{}, EventIDs: []int64{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const before, after = `{"made":"two events","write_recipients":`, `,"tail":[1,2]}` + "\n"
+	kept := before + `{"known":"yes","items":[{"kind":"person","id":"` + rlsOwner + `","state":"inbox"}],"event_ids":[7]}` + after
+	want := before + string(unknown) + after
+	if got := (&server{}).refreshWriteRecipients(t.Context(), []byte(kept)); string(got) != want {
+		t.Errorf("the replay of a kept answer whose audience does not decode = %s, want %s", got, want)
+	}
+	for _, body := range []string{`{"made":"two events","write_recipients":null}` + "\n", `{"made":"two events"}` + "\n"} {
+		if got := (&server{}).refreshWriteRecipients(t.Context(), []byte(body)); string(got) != body {
+			t.Errorf("the replay of the kept answer %q = %q, want it as it is", body, got)
+		}
+	}
+}
+
 // Row 5 (direct-thread root author): the real POST /api/v1/messages/{id}/reply uses keyedRereads
 // (rereadMessageReply), so once the viewer loses the thread's private source_project the HTTP
 // replay answers 404 before building an audience. This test proves both: the HTTP replay returns
