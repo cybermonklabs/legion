@@ -16,7 +16,7 @@
  	s.createIssueFrom(w, r, input)
  }
  
-@@ -98,10 +107,6 @@
+@@ -101,8 +110,4 @@
  		return
  	}
  	input.Project = strings.TrimSpace(input.Project)
@@ -25,5 +25,3 @@
 -		return
 -	}
  	actor := caller.actor
- 	blockers, err := normalizeIssueBlockers(input.BlockedBy)
- 	if err != nil {
