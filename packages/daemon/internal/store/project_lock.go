@@ -411,6 +411,7 @@ func (h *ProjectLock) take(ctx context.Context) (heldSession, error) {
 func (h *ProjectLock) dial(ctx context.Context) (*pg.Conn, error) {
 	config := h.config.Copy()
 	config.RuntimeParams["application_name"] = h.name()
+	_, _ = pgx.ConnectConfig(ctx, config)
 	conn, err := pg.Dial(ctx, config, pg.ClassHold, h.counts)
 	if err != nil {
 		return nil, fmt.Errorf("store: dial a session for project %s's hold: %w", h.project, err)
