@@ -309,7 +309,7 @@ func (o *Owner) RefreshFences(ctx context.Context) error {
 		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
 	} {
 		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
-		seq, err := install(ctx, o.h.js, fence.f, version, o.cfg.admission(fence.f.Stream), o.log)
+		seq, err := install(ctx, o.h, fence.f, version, o.cfg.admission(fence.f.Stream), o.log)
 		if err != nil {
 			return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
 		}
@@ -364,14 +364,14 @@ func (o *Owner) RenewLiveness(ctx context.Context) error {
 // partition's durable until the durable's acknowledgement wait lapses; the owner's arm reads them
 // so, and processes them in order, rather than wait for their delivery. A stopped owner reads
 // nothing and answers its stop.
-func (o *Owner) ReadSkipped(ctx context.Context, filter string, after, before uint64) ([]*jetstream.RawStreamMsg, error) {
+func (o *Owner) ReadSkipped(ctx context.Context, filter string, after, before uint64) ([]bus.SubjectMessage, error) {
 	if err := o.Err(); err != nil {
 		return nil, err
 	}
-	var skipped []*jetstream.RawStreamMsg
+	var skipped []bus.SubjectMessage
 	for next := after + 1; next < before; {
-		msg, err := bus.NextBySubject(ctx, o.h.js, bus.Stream, filter, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := o.h.client.NextBySubject(ctx, bus.Stream, filter, next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			break
 		}
 		if err != nil {

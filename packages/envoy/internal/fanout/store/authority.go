@@ -91,7 +91,7 @@ type AuthorityConfig struct {
 //
 // A pass then stores a change record of each key whose set changed, those that only take projects
 // out of a set first, each conditional on the owner's copy fence and carrying no Nats-Msg-Id
-// (bus.PublishIfLastSubjectSequence), and lastly one pass record naming each project read, each
+// (bus.Client.PublishIfLastSubjectSequence), and lastly one pass record naming each project read, each
 // failed, and for a failed one the sequence of its newest successful pass. So no partition, applying
 // the records at their sequences, holds a project's keys of two answers together. The first pass of
 // an activation, and each pass after the last rewrite stored half of RewriteEvery before, stores a
@@ -478,7 +478,7 @@ func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte
 		if err != nil {
 			return 0, fmt.Errorf("admit the record on %s: %w", subject, err)
 		}
-		seq, err := bus.PublishIfLastSubjectSequence(ctx, a.owner.h.js, fence.Stream, &nats.Msg{Subject: subject, Data: body}, fence.Subject, fence.Seq)
+		seq, err := a.owner.h.client.PublishIfLastSubjectSequence(ctx, fence.Stream, bus.SubjectWrite{Subject: subject, Data: body}, fence.Subject, fence.Seq)
 		answer(admitted, err)
 		var refusal *jetstream.APIError
 		switch {
@@ -508,16 +508,17 @@ func (a *AuthorityWriter) write(ctx context.Context, subject string, body []byte
 // same copy fence, stored after the fence's version and after the writer's own newest record on
 // the subject; and its sequence.
 func (a *AuthorityWriter) readBack(ctx context.Context, subject string, body []byte, fence Fence) (bool, uint64, error) {
-	msg, err := bus.LastBySubject(ctx, a.owner.h.js, fence.Stream, subject)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := a.owner.h.client.LastBySubject(ctx, fence.Stream, subject)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return false, 0, nil
 	}
 	if err != nil {
 		return false, 0, err
 	}
+	header := nats.Header(msg.Header)
 	ours := msg.Sequence > fence.Seq && msg.Sequence > a.written[subject] && bytes.Equal(msg.Data, body) &&
-		msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader) == strconv.FormatUint(fence.Seq, 10) &&
-		msg.Header.Get(jetstream.ExpectedLastSubjSeqSubjHeader) == fence.Subject
+		header.Get(jetstream.ExpectedLastSubjSeqHeader) == strconv.FormatUint(fence.Seq, 10) &&
+		header.Get(jetstream.ExpectedLastSubjSeqSubjHeader) == fence.Subject
 	return ours, msg.Sequence, nil
 }
 

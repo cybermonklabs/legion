@@ -13,21 +13,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // NextBySubjectSince answers the first message on a wildcard filter that the stream stored at or
 // after a time, passing over the messages of other subjects stored between, with one stream
 // message get naming start_time and next_by_subj and no direct get, although the stream is
-// AllowDirect; past the filter's last stored time it is jetstream.ErrMsgNotFound; and an empty
-// filter is refused before anything is sent.
+// AllowDirect; past the filter's last stored time it is ErrNoMessage; and an empty filter is
+// refused before anything is sent.
 func TestNextBySubjectSinceReadsTheFirstMessageStoredAtOrAfterATimeOnAFilter(t *testing.T) {
 	t.Parallel()
 	const stream = "SUBJECT_SINCE"
 	const filter = "catchup.authority.>"
-	js := subjectStream(t, stream, "catchup.>")
+	client, js := subjectStream(t, stream, "catchup.>")
 	ctx := testwait.Context(t)
 	first := storeMessage(t, js, "catchup.authority.acme.a", nil, "a1")
 	other := storeMessage(t, js, "catchup.context.ses_a.ctx_1", nil, "another family")
@@ -35,13 +33,13 @@ func TestNextBySubjectSinceReadsTheFirstMessageStoredAtOrAfterATimeOnAFilter(t *
 	third := storeMessage(t, js, "catchup.authority.acme.a", nil, "a2")
 	stored := map[uint64]time.Time{}
 	for _, seq := range []uint64{first, other, second, third} {
-		message, err := NextBySubject(ctx, js, stream, ">", seq)
+		message, err := client.MessageAt(ctx, stream, seq)
 		if err != nil || message.Sequence != seq {
 			t.Fatalf("read the message at %d: %v, %v", seq, message, err)
 		}
 		stored[seq] = message.Time
 	}
-	requests := watchAPIRequests(t, js.Conn())
+	requests := watchAPIRequests(t, client.Connection())
 
 	for _, row := range []struct {
 		name    string
@@ -56,7 +54,7 @@ func TestNextBySubjectSinceReadsTheFirstMessageStoredAtOrAfterATimeOnAFilter(t *
 		{"the other family's stored time", stored[other], second, "catchup.authority.acme.b", "b1"},
 		{"the last message's stored time", stored[third], third, "catchup.authority.acme.a", "a2"},
 	} {
-		message, err := NextBySubjectSince(ctx, js, stream, filter, row.since)
+		message, err := client.NextBySubjectSince(ctx, stream, filter, row.since)
 		if err != nil {
 			t.Fatalf("NextBySubjectSince(%s, %s), %s: %v", filter, row.since, row.name, err)
 		}
@@ -68,12 +66,12 @@ func TestNextBySubjectSinceReadsTheFirstMessageStoredAtOrAfterATimeOnAFilter(t *
 	}
 
 	after := stored[third].Add(time.Nanosecond)
-	if message, err := NextBySubjectSince(ctx, js, stream, filter, after); !errors.Is(err, jetstream.ErrMsgNotFound) {
-		t.Fatalf("NextBySubjectSince(%s) past the filter's last stored time = %v, %v; want jetstream.ErrMsgNotFound", filter, message, err)
+	if message, err := client.NextBySubjectSince(ctx, stream, filter, after); !errors.Is(err, ErrNoMessage) {
+		t.Fatalf("NextBySubjectSince(%s) past the filter's last stored time = %v, %v; want ErrNoMessage", filter, message, err)
 	}
 	requests.requireOneMessageGet(t, stream, map[string]any{"start_time": after.UTC().Format(time.RFC3339Nano), "next_by_subj": filter})
 
-	if message, err := NextBySubjectSince(ctx, js, stream, "", stored[first]); !errors.Is(err, ErrInvalidSubject) {
+	if message, err := client.NextBySubjectSince(ctx, stream, "", stored[first]); !errors.Is(err, ErrInvalidSubject) {
 		t.Fatalf("NextBySubjectSince(\"\") = %v, %v; want ErrInvalidSubject", message, err)
 	}
 	if directGets, messageGets := requests.sent(t); len(directGets)+len(messageGets) != 0 {

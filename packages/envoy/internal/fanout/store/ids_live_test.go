@@ -39,7 +39,7 @@ type writeKindRow struct {
 	// write makes one write of the kind and answers the stored message, the id its Nats-Msg-Id must
 	// name after envoy-fanout: (for idDerived), and the subject and sequence its condition must
 	// name, the subject "" where it is the write's own.
-	write func(t *testing.T) (msg *jetstream.RawStreamMsg, id, subject string, seq uint64)
+	write func(t *testing.T) (msg *bus.SubjectMessage, id, subject string, seq uint64)
 	// held says why no code writes the kind, where the plan holds its writer.
 	held string
 }
@@ -62,8 +62,8 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 	notifications, mailboxes := w.streamID(t, bus.Stream), w.streamID(t, native.MailboxStream)
 	source := w.storedSource(t, w.source(t, p))
 
-	mailboxFenced := func(write func(t *testing.T) (uint64, string)) func(t *testing.T) (*jetstream.RawStreamMsg, string, string, uint64) {
-		return func(t *testing.T) (*jetstream.RawStreamMsg, string, string, uint64) {
+	mailboxFenced := func(write func(t *testing.T) (uint64, string)) func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
+		return func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
 			seq, id := write(t)
 			return w.messageAt(t, native.MailboxStream, seq), id, native.MailboxFenceSubject(p), a.MailboxFence().Seq
 		}
@@ -85,7 +85,7 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 	fence := func(stream string, subject func(uint64) string) writeKindRow {
 		return writeKindRow{
 			form: idNone, condition: "its own subject's last sequence",
-			write: func(t *testing.T) (*jetstream.RawStreamMsg, string, string, uint64) {
+			write: func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
 				if err := a.RefreshFences(testnats.Context(t)); err != nil {
 					t.Fatalf("refresh the fences: %v", err)
 				}
@@ -98,8 +98,8 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 	cipher.dispatch.answer(project, "acme/kinds")
 	authority := authorityWriter(t, a, cipher, store.AuthorityConfig{}, project)
 	// authorityWrite makes one authority pass and answers the record of it that pick chooses.
-	authorityWrite := func(pick func(records []authorityRecord) authorityRecord) func(t *testing.T) (*jetstream.RawStreamMsg, string, string, uint64) {
-		return func(t *testing.T) (*jetstream.RawStreamMsg, string, string, uint64) {
+	authorityWrite := func(pick func(records []authorityRecord) authorityRecord) func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
+		return func(t *testing.T) (*bus.SubjectMessage, string, string, uint64) {
 			after := w.lastSeq(t)
 			pass(t, authority)
 			return pick(w.authorityRecords(t, after)).msg, "", native.CopyFenceSubject(p), a.CopyFence().Seq
@@ -169,7 +169,7 @@ func TestEveryFanoutWriteKindHasItsIdFormAndCondition(t *testing.T) {
 					t.Errorf("the %s carries Nats-Msg-Id %q, want none", kind, msgID)
 				}
 			}
-			if got := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader); got != native.FormatSequence(seq) {
+			if got := natsgo.Header(msg.Header).Get(jetstream.ExpectedLastSubjSeqHeader); got != native.FormatSequence(seq) {
 				t.Errorf("the %s expects the last sequence %q, want %d (%s)", kind, got, seq, row.condition)
 			}
 			gotSubject, named := msg.Header[jetstream.ExpectedLastSubjSeqSubjHeader]
@@ -241,10 +241,11 @@ func TestADuplicateAnswerFromAForeignMessageIsStoredAgainUnderARecordedNonce(t *
 		t.Fatalf("the copy's store: %v", first.err)
 	}
 	msg := w.requireOneMessage(t, write.Mailbox, first.seq)
-	if got := msg.Header.Get(jetstream.MsgIDHeader); got != native.FanoutMsgIDPrefix+copyID+":"+nonce {
+	header := natsgo.Header(msg.Header)
+	if got := header.Get(jetstream.MsgIDHeader); got != native.FanoutMsgIDPrefix+copyID+":"+nonce {
 		t.Fatalf("B's copy carries Nats-Msg-Id %q, want %s:%s", got, native.FanoutMsgIDPrefix+copyID, nonce)
 	}
-	if got := msg.Header.Get(native.HeaderPublicationDigest); got != digest.String() {
+	if got := header.Get(native.HeaderPublicationDigest); got != digest.String() {
 		t.Fatalf("B's copy carries the digest %q, want %s", got, digest)
 	}
 	w.requireStored(t, native.MailboxStream, "the role copy", foreign)
@@ -382,10 +383,11 @@ func TestAPositionAndAMessageIdOfTheSameTextGetDifferentCopyIds(t *testing.T) {
 		write := copyTo(src, sid(p), ctxN(1))
 		stored := storeOne(t, cw, write, src)
 		msg := w.messageAt(t, native.MailboxStream, stored)
-		if got := msg.Header.Get(native.HeaderPublicationDigest); got != want[i].String() {
+		header := natsgo.Header(msg.Header)
+		if got := header.Get(native.HeaderPublicationDigest); got != want[i].String() {
 			t.Fatalf("the copy of the source at %d carries the digest %q, want %s", seq, got, want[i])
 		}
-		if got := msg.Header.Get(jetstream.MsgIDHeader); got != native.FanoutMsgIDPrefix+copyIDOf(t, want[i], write.Mailbox) {
+		if got := header.Get(jetstream.MsgIDHeader); got != native.FanoutMsgIDPrefix+copyIDOf(t, want[i], write.Mailbox) {
 			t.Fatalf("the copy of the source at %d carries Nats-Msg-Id %q, want its own copy id", seq, got)
 		}
 		seqs = append(seqs, stored)
@@ -458,7 +460,7 @@ func TestThreeHundredForeignDuplicatesOfOneSourceSettleAcrossATakeover(t *testin
 		if i < half && bSeqs[i] != aSeqs[i] {
 			t.Fatalf("B stored the copy into %s at %d, want the one A stored at %d", write.Mailbox, bSeqs[i], aSeqs[i])
 		}
-		nonce := msg.Header.Get(jetstream.MsgIDHeader)
+		nonce := natsgo.Header(msg.Header).Get(jetstream.MsgIDHeader)
 		if i <= half && nonce != native.FanoutMsgIDPrefix+ids[i]+":"+recorded[ids[i]].Nonce {
 			t.Fatalf("the copy into %s carries Nats-Msg-Id %q, want its id and the nonce A recorded, %s", write.Mailbox, nonce, recorded[ids[i]].Nonce)
 		}

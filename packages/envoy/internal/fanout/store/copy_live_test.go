@@ -24,9 +24,9 @@ import (
 )
 
 // requireHeader fails the test unless msg carries name with the one value want.
-func requireHeader(t *testing.T, what string, msg *jetstream.RawStreamMsg, name, want string) {
+func requireHeader(t *testing.T, what string, msg *bus.SubjectMessage, name, want string) {
 	t.Helper()
-	if got := msg.Header.Values(name); !slices.Equal(got, []string{want}) {
+	if got := natsgo.Header(msg.Header).Values(name); !slices.Equal(got, []string{want}) {
 		t.Fatalf("%s carries %s %q, want %q", what, name, got, want)
 	}
 }
@@ -259,7 +259,7 @@ func TestEachCopyCarriesTheSessionContextsOfItsSourceAndNoMarkerDoes(t *testing.
 		requireHeader(t, "the copy into "+write.Mailbox, msg, native.HeaderSessionContexts, want[write.Mailbox])
 	}
 	for _, msg := range w.messagesOn(t, native.MailboxStream, mailboxOf(t, sidS, c3)) {
-		if msg.Header.Get(native.HeaderMarker) == "" {
+		if natsgo.Header(msg.Header).Get(native.HeaderMarker) == "" {
 			t.Fatalf("c3, which followed the topic only after the source, holds a copy at %d", msg.Sequence)
 		}
 	}
@@ -268,7 +268,7 @@ func TestEachCopyCarriesTheSessionContextsOfItsSourceAndNoMarkerDoes(t *testing.
 	}
 	for _, seq := range markers {
 		msg := w.messageAt(t, native.MailboxStream, seq)
-		if msg.Header.Get(native.HeaderMarker) != native.MarkerRegistration {
+		if natsgo.Header(msg.Header).Get(native.HeaderMarker) != native.MarkerRegistration {
 			t.Fatalf("the message at %d is no registration marker: %v", seq, msg.Header)
 		}
 		if values, ok := msg.Header[native.HeaderSessionContexts]; ok {
@@ -514,9 +514,9 @@ func TestEachAppliedRegistrationAppendsOneRegistrationMarker(t *testing.T) {
 	}
 	for i, msg := range got {
 		what := "the registration marker of the record at " + native.FormatSequence(registrations[i])
-		requireHeader(t, what, msg, native.HeaderMarker, native.MarkerRegistration)
-		requireHeader(t, what, msg, native.HeaderSourceSeq, native.FormatSequence(registrations[i]))
-		requireHeader(t, what, msg, jetstream.MsgIDHeader, native.FanoutMsgIDPrefix+markerIDOf(t, native.FanoutMarker{
+		requireHeader(t, what, &msg, native.HeaderMarker, native.MarkerRegistration)
+		requireHeader(t, what, &msg, native.HeaderSourceSeq, native.FormatSequence(registrations[i]))
+		requireHeader(t, what, &msg, jetstream.MsgIDHeader, native.FanoutMsgIDPrefix+markerIDOf(t, native.FanoutMarker{
 			Kind: native.MarkerRegistration, MailboxSubject: mailbox, SourceStreamID: notifications, SourceSeq: registrations[i],
 		}))
 	}
@@ -586,7 +586,7 @@ func TestAPublishersOriginHeadersNeverReachACopy(t *testing.T) {
 	requireHeader(t, "the copy", msg, native.HeaderOriginProject, project)
 	for name := range msg.Header {
 		if strings.HasPrefix(name, "Envoy-Origin-") && name != native.HeaderOriginSubject && name != native.HeaderOriginProject {
-			t.Fatalf("the copy carries the publisher's %s %q", name, msg.Header.Values(name))
+			t.Fatalf("the copy carries the publisher's %s %q", name, natsgo.Header(msg.Header).Values(name))
 		}
 	}
 }

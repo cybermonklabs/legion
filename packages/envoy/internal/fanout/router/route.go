@@ -43,6 +43,9 @@ type Router struct {
 	clock clock.Clock
 	conn  *nats.Conn
 	js    jetstream.JetStream
+	// client makes the leader-answered reads of single subjects on conn (bus.Client.LastBySubject,
+	// NextBySubject).
+	client *bus.Client
 
 	owner   *store.Owner
 	durable jetstream.Consumer
@@ -114,7 +117,7 @@ func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, 
 	}
 	running, halt := context.WithCancel(context.Background())
 	r := &Router{
-		cfg: cfg, log: cfg.logger().With("router", cfg.Holder), clock: cfg.clock(), conn: conn, js: js,
+		cfg: cfg, log: cfg.logger().With("router", cfg.Holder), clock: cfg.clock(), conn: conn, js: js, client: &bus.Client{Conn: conn},
 		running: running, halt: halt, halted: make(chan struct{}),
 		follows: map[protocol.ContextKey][]string{}, last: map[uint32]uint64{},
 	}
@@ -213,8 +216,8 @@ func streamIdentity(ctx context.Context, js jetstream.JetStream, stream string) 
 // 0 with none, or where it names another identity of ENVOY_NOTIFICATIONS than the stream's now,
 // whose sequences a restore made another stream's.
 func (r *Router) readCheckpoint(ctx context.Context) (uint64, error) {
-	msg, err := bus.LastBySubject(ctx, r.js, stateStream, stateSubject(store.CheckpointKey(store.RouterSlot)))
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := r.client.LastBySubject(ctx, stateStream, stateSubject(store.CheckpointKey(store.RouterSlot)))
+	if errors.Is(err, bus.ErrNoMessage) {
 		return 0, nil
 	}
 	if err != nil {
@@ -242,8 +245,8 @@ func (r *Router) readCheckpoint(ctx context.Context) (uint64, error) {
 func (r *Router) readFollows(ctx context.Context) error {
 	prefix := stateSubject("context.")
 	for next := uint64(1); ; {
-		msg, err := bus.NextBySubject(ctx, r.js, stateStream, prefix+">", next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := r.client.NextBySubject(ctx, stateStream, prefix+">", next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return nil
 		}
 		if err != nil {
@@ -255,7 +258,7 @@ func (r *Router) readFollows(ctx context.Context) error {
 			continue
 		}
 		key := protocol.ContextKey{Session: sid, Context: ctxID}
-		if msg.Header.Get(kvOperationHeader) != "" {
+		if nats.Header(msg.Header).Get(kvOperationHeader) != "" {
 			delete(r.follows, key)
 			continue
 		}

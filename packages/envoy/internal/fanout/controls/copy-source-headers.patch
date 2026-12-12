@@ -5,7 +5,7 @@ It must fail TestACopyOfASourceWithA64KiBHeaderBlockCarriesABoundedRebuiltHeader
 
 --- a/packages/envoy/internal/fanout/store/copy.go
 +++ b/packages/envoy/internal/fanout/store/copy.go
-@@ -278,7 +278,21 @@ func (w *CopyWriter) copyOf(write protocol.Write, src protocol.Source) (mailboxW
+@@ -332,7 +332,21 @@ func (w *CopyWriter) copyOf(ctx context.Context, write protocol.Write, src protocol.Source) (mailboxW
  		source:  write.Source.Seq,
  		header: func(identity string, fenceSeq uint64, nonce string) (native.Headers, error) {
  			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
@@ -27,4 +27,4 @@ It must fail TestACopyOfASourceWithA64KiBHeaderBlockCarriesABoundedRebuiltHeader
 +			return headers, err
  		},
  		data: src.Data,
- 		ours: func(msg *jetstream.RawStreamMsg) bool {
+ 		ours: func(msg bus.SubjectMessage) bool {

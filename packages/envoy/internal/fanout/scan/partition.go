@@ -35,6 +35,9 @@ type Partition struct {
 	log       *slog.Logger
 	clock     clock.Clock
 	js        jetstream.JetStream
+	// client makes the leader-answered reads of single subjects on the same connection
+	// (bus.Client.NextBySubject).
+	client *bus.Client
 
 	owner     *store.Owner
 	cw        *store.CopyWriter
@@ -163,7 +166,7 @@ func activate(ctx context.Context, conn *nats.Conn, cfg Config, partition uint32
 	running, halt := context.WithCancel(context.Background())
 	p := &Partition{
 		cfg: cfg, partition: partition, log: cfg.logger().With("partition", partition, "holder", cfg.Holder),
-		clock: cfg.clock(), js: js, halt: halt, halted: make(chan struct{}),
+		clock: cfg.clock(), js: js, client: &bus.Client{Conn: conn}, halt: halt, halted: make(chan struct{}),
 	}
 	var runs sync.WaitGroup
 	go func() {
@@ -838,8 +841,8 @@ func (p *Partition) resolve(ctx context.Context) error {
 // pass record stored after it, and each authority change record between, in stored order, each
 // read at ENVOY_NOTIFICATIONS' leader. With no pass record after it yet the read holds nothing.
 func (p *Partition) readPass(ctx context.Context, pending protocol.Pending) (protocol.Read, error) {
-	pass, err := bus.NextBySubject(ctx, p.js, bus.Stream, native.AuthorityPassSubject, pending.After+1)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	pass, err := p.client.NextBySubject(ctx, bus.Stream, native.AuthorityPassSubject, pending.After+1)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return protocol.Read{}, nil
 	}
 	if err != nil {
@@ -847,8 +850,8 @@ func (p *Partition) readPass(ctx context.Context, pending protocol.Pending) (pro
 	}
 	var read protocol.Read
 	for next := pending.After + 1; next < pass.Sequence; {
-		msg, err := bus.NextBySubject(ctx, p.js, bus.Stream, native.AuthorityRecordPrefix+">", next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := p.client.NextBySubject(ctx, bus.Stream, native.AuthorityRecordPrefix+">", next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			break
 		}
 		if err != nil {

@@ -89,9 +89,12 @@ const stateStream = "KV_" + topology.FanoutStateBucket
 // stateSubject is key's subject in envoy_fanout.
 func stateSubject(key string) string { return "$KV." + topology.FanoutStateBucket + "." + key }
 
-// handles are the JetStream of a storage connection and the buckets an owner writes.
+// handles are the JetStream of a storage connection, a client on that same connection for the
+// leader-answered reads and the fenced writes of single subjects (bus.Client.LastBySubject,
+// NextBySubject, PublishIfLastSubjectSequence), and the buckets an owner writes.
 type handles struct {
 	js       jetstream.JetStream
+	client   *bus.Client
 	state    jetstream.KeyValue
 	liveness jetstream.KeyValue
 }
@@ -109,7 +112,7 @@ func open(ctx context.Context, conn *nats.Conn) (handles, error) {
 	if err != nil {
 		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutLivenessBucket, err)
 	}
-	return handles{js: js, state: state, liveness: liveness}, nil
+	return handles{js: js, client: &bus.Client{Conn: conn}, state: state, liveness: liveness}, nil
 }
 
 // copyFenceOf and mailboxFenceOf are partition's two fences, at no sequence. The router slot's copy
@@ -224,7 +227,7 @@ func (c *Contender) TakeOwnerKey(ctx context.Context) error {
 		}
 		term := current.Term
 		for _, f := range fencesOf(c.cfg.Partition) {
-			version, err := currentVersion(ctx, c.h.js, f)
+			version, err := currentVersion(ctx, c.h.client, f)
 			if err != nil {
 				return fmt.Errorf("store: read partition %d's fence %s: %w", c.cfg.Partition, f.Subject, err)
 			}
@@ -295,7 +298,7 @@ func (c *Contender) install(ctx context.Context, f Fence) (uint64, error) {
 		return 0, fmt.Errorf("store: partition %d's contender installs %s before it takes the owner key", c.cfg.Partition, f.Subject)
 	}
 	version := listenerwire.FanoutFence{Term: c.record.Term, Holder: c.cfg.Holder, Phase: listenerwire.FanoutPhaseAcquiring}
-	seq, err := install(ctx, c.h.js, f, version, c.cfg.admission(f.Stream), logger(c.cfg))
+	seq, err := install(ctx, c.h, f, version, c.cfg.admission(f.Stream), logger(c.cfg))
 	if err != nil {
 		return 0, fmt.Errorf("store: install partition %d's fence %s at term %d: %w: %w", c.cfg.Partition, f.Subject, c.record.Term, ErrFenceWriteFailed, err)
 	}
@@ -317,7 +320,7 @@ func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
 		return refused(fmt.Errorf("the owner key (revision %d), the copy fence (at %d) and the mailbox fence (at %d) are not all this term's",
 			c.revision, c.copySeq, c.mailboxSeq))
 	}
-	nonces, err := readNonces(ctx, c.h.js, c.cfg.Partition)
+	nonces, err := readNonces(ctx, c.h.client, c.cfg.Partition)
 	if err != nil {
 		return refused(fmt.Errorf("read the partition's nonce keys: %w", err))
 	}

@@ -86,10 +86,11 @@ type WriterConfig struct {
 // stored; and no answer as neither, so the write stays counted until its store again, under the
 // same Nats-Msg-Id, takes its place.
 type CopyWriter struct {
-	owner *Owner
-	js    jetstream.JetStream
-	conn  *nats.Conn
-	cfg   WriterConfig
+	owner  *Owner
+	js     jetstream.JetStream
+	client *bus.Client
+	conn   *nats.Conn
+	cfg    WriterConfig
 	// records reads the chains of recovery records (WriterConfig.Records).
 	records RecoveryRecords
 	// ttl is the Nats-TTL each write carries in place of the builders' native.FanoutCopyTTL; "" for
@@ -128,7 +129,7 @@ func (o *Owner) CopyWriter(ctx context.Context, cfg WriterConfig) (*CopyWriter, 
 	if cfg.TTL != 0 && cfg.TTL < time.Second {
 		return nil, fmt.Errorf("store: a copy writer's TTL is %s, below the second a stream takes", cfg.TTL)
 	}
-	w := &CopyWriter{owner: o, js: o.h.js, conn: o.h.js.Conn(), cfg: cfg, records: cfg.Records}
+	w := &CopyWriter{owner: o, js: o.h.js, client: o.h.client, conn: o.h.js.Conn(), cfg: cfg, records: cfg.Records}
 	if w.records == nil {
 		w.records = StreamRecords(o.h.js)
 	}
@@ -260,8 +261,8 @@ func (w *CopyWriter) StoreMarker(ctx context.Context, m Marker) (uint64, error) 
 			in.MailboxStreamID, in.FenceSeq, in.Nonce = identity, fenceSeq, nonce
 			return native.BuildFanoutMarkerHeader(in)
 		},
-		ours: func(msg *jetstream.RawStreamMsg) bool {
-			rest, found := strings.CutPrefix(msg.Header.Get(jetstream.MsgIDHeader), native.FanoutMsgIDPrefix+markerID)
+		ours: func(msg bus.SubjectMessage) bool {
+			rest, found := strings.CutPrefix(nats.Header(msg.Header).Get(jetstream.MsgIDHeader), native.FanoutMsgIDPrefix+markerID)
 			return found && (rest == "" || strings.HasPrefix(rest, ":"))
 		},
 	})
@@ -278,7 +279,7 @@ type mailboxWrite struct {
 	class   softlimit.Class
 	header  func(identity string, fenceSeq uint64, nonce string) (native.Headers, error)
 	data    []byte
-	ours    func(msg *jetstream.RawStreamMsg) bool
+	ours    func(msg bus.SubjectMessage) bool
 }
 
 // copyOf is the copy write owes of src. Its position publication id names the identity of the
@@ -334,8 +335,8 @@ func (w *CopyWriter) copyOf(ctx context.Context, write protocol.Write, src proto
 			return native.BuildFanoutCopyHeader(in)
 		},
 		data: src.Data,
-		ours: func(msg *jetstream.RawStreamMsg) bool {
-			return msg.Header.Get(native.HeaderPublicationDigest) == digest.String()
+		ours: func(msg bus.SubjectMessage) bool {
+			return nats.Header(msg.Header).Get(native.HeaderPublicationDigest) == digest.String()
 		},
 	}, nil
 }
@@ -430,9 +431,9 @@ func (w *CopyWriter) storeUnder(ctx context.Context, mw mailboxWrite, nonce stri
 		admitted.Stored()
 		return ack.Sequence, nil
 	}
-	msg, err := bus.NextBySubject(ctx, w.js, native.MailboxStream, mw.mailbox, ack.Sequence)
+	msg, err := w.client.NextBySubject(ctx, native.MailboxStream, mw.mailbox, ack.Sequence)
 	switch {
-	case errors.Is(err, jetstream.ErrMsgNotFound):
+	case errors.Is(err, bus.ErrNoMessage):
 	case err != nil:
 		return 0, fmt.Errorf("store: read the message %s on %s was answered as a duplicate of, at %d: %w", mw.id, mw.mailbox, ack.Sequence, err)
 	case msg.Sequence == ack.Sequence && mw.ours(msg):

@@ -6,11 +6,11 @@ It must fail TestARefreshStoppedAfterItsStoreThenATakeoverNeverHoldsThreeVersion
 
 --- a/packages/envoy/internal/fanout/store/fence.go
 +++ b/packages/envoy/internal/fanout/store/fence.go
-@@ -46,9 +46,8 @@ func install(ctx context.Context, js jetstream.JetStream, f Fence, version liste
+@@ -57,9 +57,8 @@ func install(ctx context.Context, h handles, f Fence, version listenerwire.Fanou
  			if current.fence.Term > version.Term {
  				return 0, fmt.Errorf("%s holds term %d's version at %d: %w", f.Subject, current.fence.Term, current.seq, ErrSuperseded)
  			}
--			if err := deleteOlder(ctx, js, f, current.seq); err != nil {
+-			if err := deleteOlder(ctx, h, f, current.seq); err != nil {
 -				return 0, err
 -			}
 +			// Control skip-leftover: a store deletes no version older than the fence's current one,

@@ -13,17 +13,17 @@ It must fail TestEverySessionCopyAndMarkerCarriesTheTTLAndFencesCarryNone:
  )
  
  // fenceVersion is one stored version of a fence: its sequence and body.
-@@ -64,7 +65,12 @@ func install(ctx context.Context, js jetstream.JetStream, f Fence, version liste
+@@ -70,7 +71,12 @@ func install(ctx context.Context, h handles, f Fence, version listenerwire.Fanou
  		if err != nil {
  			return 0, fmt.Errorf("admit a version of %s: %w", f.Subject, err)
  		}
--		seq, err := bus.PublishIfLastSubjectSequence(ctx, js, f.Stream, &nats.Msg{Subject: f.Subject, Data: body}, "", version.FenceSeq)
-+		msg := &nats.Msg{Subject: f.Subject, Data: body}
+-		seq, err := h.client.PublishIfLastSubjectSequence(ctx, f.Stream, bus.SubjectWrite{Subject: f.Subject, Data: body}, "", version.FenceSeq)
++		msg := bus.SubjectWrite{Subject: f.Subject, Data: body}
 +		// Control ttl-on-fence: a mailbox-fence version carries the copies' Nats-TTL.
 +		if f.Stream == native.MailboxStream {
 +			msg.Header = nats.Header{native.HeaderNatsTTL: []string{native.FanoutCopyTTL}}
 +		}
-+		seq, err := bus.PublishIfLastSubjectSequence(ctx, js, f.Stream, msg, "", version.FenceSeq)
++		seq, err := h.client.PublishIfLastSubjectSequence(ctx, f.Stream, msg, "", version.FenceSeq)
  		answer(admitted, err)
  		if errors.Is(err, bus.ErrWrongLastSequence) {
  			moved = err

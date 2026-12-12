@@ -50,6 +50,8 @@ type world struct {
 	// leader, their fault injection, and the durables fan-out never creates.
 	operatorConn *natsgo.Conn
 	operator     jetstream.JetStream
+	// leader makes the operator's reads at each stream's leader, on operatorConn.
+	leader *bus.Client
 	// writer stores the test sources beside the fences, into both streams.
 	writer jetstream.JetStream
 }
@@ -66,6 +68,7 @@ func startWorld(t *testing.T, durables ...string) *world {
 		stores:       stores,
 		operatorConn: operatorConn,
 		operator:     jetStream(t, operatorConn),
+		leader:       &bus.Client{Conn: operatorConn},
 		writer:       jetStream(t, rig.Connect(t, 2, rig.Writer)),
 	}
 }
@@ -168,8 +171,8 @@ func installBoth(t *testing.T, c *store.Contender) {
 // ownerKey is partition's owner key read at envoy_fanout's leader, and whether it holds one.
 func (w *world) ownerKey(t *testing.T, partition uint32) (listenerwire.FanoutOwner, bool) {
 	t.Helper()
-	msg, err := bus.LastBySubject(testnats.Context(t), w.operator, stateStream, stateSubject(store.OwnerKey(partition)))
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := w.leader.LastBySubject(testnats.Context(t), stateStream, stateSubject(store.OwnerKey(partition)))
+	if errors.Is(err, bus.ErrNoMessage) {
 		return listenerwire.FanoutOwner{}, false
 	}
 	if err != nil {
@@ -200,8 +203,8 @@ func (w *world) requireOwner(t *testing.T, partition uint32, term uint64, holder
 // checkpoint is partition's checkpoint read at envoy_fanout's leader, and whether it holds one.
 func (w *world) checkpoint(t *testing.T, partition uint32) (listenerwire.FanoutCheckpoint, bool) {
 	t.Helper()
-	msg, err := bus.LastBySubject(testnats.Context(t), w.operator, stateStream, stateSubject(store.CheckpointKey(partition)))
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := w.leader.LastBySubject(testnats.Context(t), stateStream, stateSubject(store.CheckpointKey(partition)))
+	if errors.Is(err, bus.ErrNoMessage) {
 		return listenerwire.FanoutCheckpoint{}, false
 	}
 	if err != nil {
@@ -232,8 +235,8 @@ func (w *world) versions(t *testing.T, stream, subject string) []version {
 	t.Helper()
 	var out []version
 	for next := uint64(0); ; {
-		msg, err := bus.NextBySubject(testnats.Context(t), w.operator, stream, subject, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := w.leader.NextBySubject(testnats.Context(t), stream, subject, next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
 		if err != nil {
@@ -266,8 +269,8 @@ func (w *world) requireVersions(t *testing.T, stream, subject string, terms ...u
 // stored reports whether stream holds a message at seq, read at the stream's leader.
 func (w *world) stored(t *testing.T, stream string, seq uint64) bool {
 	t.Helper()
-	msg, err := bus.NextBySubject(testnats.Context(t), w.operator, stream, ">", seq)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := w.leader.NextBySubject(testnats.Context(t), stream, ">", seq)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return false
 	}
 	if err != nil {
@@ -379,12 +382,12 @@ func requireRefusedByFence(t *testing.T, what string, err error) {
 
 // controlUnder stores, as js, a control record on subject in ENVOY_NOTIFICATIONS under partition's
 // copy fence at fenceSeq, as fan-out writes its retirement, authority and pass records: no
-// Nats-Msg-Id, and the copy fence's last sequence its one condition. Its body is no record's: the
-// fence decides the write by its headers alone.
+// Nats-Msg-Id, and the copy fence's last sequence its one condition, through a client on js's
+// connection. Its body is no record's: the fence decides the write by its headers alone.
 func controlUnder(t *testing.T, js jetstream.JetStream, partition uint32, subject string, fenceSeq uint64) (uint64, error) {
 	t.Helper()
-	return bus.PublishIfLastSubjectSequence(testnats.Context(t), js, bus.Stream,
-		&natsgo.Msg{Subject: subject, Data: []byte(`{"test":"control"}`)}, native.CopyFenceSubject(uint64(partition)), fenceSeq)
+	return (&bus.Client{Conn: js.Conn()}).PublishIfLastSubjectSequence(testnats.Context(t), bus.Stream,
+		bus.SubjectWrite{Subject: subject, Data: []byte(`{"test":"control"}`)}, native.CopyFenceSubject(uint64(partition)), fenceSeq)
 }
 
 // durable is the name of partition's durable on ENVOY_NOTIFICATIONS, in the scan arm's canonical
@@ -561,8 +564,8 @@ func contextKey(t *testing.T, partition uint32) string {
 // stateAt reads key of envoy_fanout at its leader, and whether it holds a value.
 func (w *world) stateAt(t *testing.T, key string) ([]byte, uint64, bool) {
 	t.Helper()
-	msg, err := bus.LastBySubject(testnats.Context(t), w.operator, stateStream, stateSubject(key))
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := w.leader.LastBySubject(testnats.Context(t), stateStream, stateSubject(key))
+	if errors.Is(err, bus.ErrNoMessage) {
 		return nil, 0, false
 	}
 	if err != nil {

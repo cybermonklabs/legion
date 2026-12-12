@@ -59,6 +59,8 @@ type world struct {
 	// operator may ask anything of JetStream: the reads at each stream's leader and the purge of
 	// filler.
 	operator jetstream.JetStream
+	// leader makes the operator's reads at each stream's leader, on the operator's connection.
+	leader *bus.Client
 	// writer stores the test sources, context records and filler.
 	writer jetstream.JetStream
 	// role is the role-service stand-in, which publishes sender notices and the role service's own
@@ -76,6 +78,7 @@ func startWorld(t *testing.T) *world {
 	w := &world{
 		rig:      rig,
 		operator: jetStream(t, operatorConn),
+		leader:   &bus.Client{Conn: operatorConn},
 		writer:   jetStream(t, rig.Connect(t, 2, rig.Writer)),
 		role:     jetStream(t, rig.Connect(t, 1, rig.RoleService)),
 	}
@@ -329,28 +332,25 @@ func (w *world) registration(t *testing.T, sid, ctx string) protocol.Source {
 
 // messageAt is the message stream holds at seq, read at the stream's leader, or nil where it holds
 // none there.
-func (w *world) messageAt(t *testing.T, stream string, seq uint64) *jetstream.RawStreamMsg {
+func (w *world) messageAt(t *testing.T, stream string, seq uint64) *bus.SubjectMessage {
 	t.Helper()
-	msg, err := bus.NextBySubject(testnats.Context(t), w.operator, stream, ">", seq)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := w.leader.MessageAt(testnats.Context(t), stream, seq)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return nil
 	}
 	if err != nil {
 		t.Fatalf("read %s at %d at the leader: %v", stream, seq, err)
 	}
-	if msg.Sequence != seq {
-		return nil
-	}
-	return msg
+	return &msg
 }
 
 // messagesOn is every message stream holds on subject, oldest first, read at the stream's leader.
-func (w *world) messagesOn(t *testing.T, stream, subject string) []*jetstream.RawStreamMsg {
+func (w *world) messagesOn(t *testing.T, stream, subject string) []bus.SubjectMessage {
 	t.Helper()
-	var out []*jetstream.RawStreamMsg
+	var out []bus.SubjectMessage
 	for next := uint64(0); ; {
-		msg, err := bus.NextBySubject(testnats.Context(t), w.operator, stream, subject, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := w.leader.NextBySubject(testnats.Context(t), stream, subject, next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
 		if err != nil {
@@ -368,8 +368,9 @@ func (w *world) copiedSources(t *testing.T, sid, ctx string) []uint64 {
 	t.Helper()
 	var out []uint64
 	for _, msg := range w.messagesOn(t, native.MailboxStream, mailboxOf(t, sid, ctx)) {
-		seq := msg.Header.Get(native.HeaderSourceSeq)
-		if seq == "" || msg.Header.Get(native.HeaderMarker) != "" {
+		header := natsgo.Header(msg.Header)
+		seq := header.Get(native.HeaderSourceSeq)
+		if seq == "" || header.Get(native.HeaderMarker) != "" {
 			continue
 		}
 		n, err := strconv.ParseUint(seq, 10, 64)
@@ -395,8 +396,8 @@ func (w *world) requireCopies(t *testing.T, what, sid, ctx string, want ...uint6
 func (w *world) checkpoint(t *testing.T, partition uint32) uint64 {
 	t.Helper()
 	stream, key := "KV_"+topology.FanoutStateBucket, "$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(partition)
-	msg, err := bus.LastBySubject(testnats.Context(t), w.operator, stream, key)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := w.leader.LastBySubject(testnats.Context(t), stream, key)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return 0
 	}
 	if err != nil {

@@ -8,8 +8,6 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/nats-io/nats.go/jetstream"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -148,9 +146,9 @@ func (b *Backfill) readAuthority(ctx context.Context, pending protocol.Pending) 
 	}
 	read := protocol.Read{FirstSeq: state.FirstSeq}
 	if state.FirstSeq > 0 {
-		first, err := bus.NextBySubject(ctx, b.owner.h.js, bus.Stream, ">", state.FirstSeq)
+		first, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, ">", state.FirstSeq)
 		switch {
-		case errors.Is(err, jetstream.ErrMsgNotFound):
+		case errors.Is(err, bus.ErrNoMessage):
 		case err != nil:
 			return protocol.Read{}, fmt.Errorf("store: read %s's first message: %w", bus.Stream, err)
 		default:
@@ -170,16 +168,16 @@ func (b *Backfill) readAuthority(ctx context.Context, pending protocol.Pending) 
 	}
 	slices.SortStableFunc(subjects, func(a, b string) int { return cmp.Compare(rank(a), rank(b)) })
 	for _, subject := range subjects {
-		msg, err := bus.NextBySubjectSince(ctx, b.owner.h.js, bus.Stream, subject, pending.Since)
+		msg, err := b.owner.h.client.NextBySubjectSince(ctx, bus.Stream, subject, pending.Since)
 		for err == nil && (through == 0 || msg.Sequence <= through) {
 			records[msg.Sequence] = b.source(pending, msg)
 			if subject == native.AuthorityPassSubject && msg.Sequence > pending.Through {
 				through = msg.Sequence
 				break
 			}
-			msg, err = bus.NextBySubject(ctx, b.owner.h.js, bus.Stream, subject, msg.Sequence+1)
+			msg, err = b.owner.h.client.NextBySubject(ctx, bus.Stream, subject, msg.Sequence+1)
 		}
-		if err != nil && !errors.Is(err, jetstream.ErrMsgNotFound) {
+		if err != nil && !errors.Is(err, bus.ErrNoMessage) {
 			return protocol.Read{}, fmt.Errorf("store: read the authority records on %s: %w", subject, err)
 		}
 	}
@@ -193,8 +191,8 @@ func (b *Backfill) readAuthority(ctx context.Context, pending protocol.Pending) 
 // each among the backfill's sources.
 func (b *Backfill) readSubject(ctx context.Context, pending protocol.Pending, subject string, from, before uint64) error {
 	for next := from; next < before; {
-		msg, err := bus.NextBySubject(ctx, b.owner.h.js, bus.Stream, subject, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := b.owner.h.client.NextBySubject(ctx, bus.Stream, subject, next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return nil
 		}
 		if err != nil {
@@ -211,7 +209,7 @@ func (b *Backfill) readSubject(ctx context.Context, pending protocol.Pending, su
 
 // source is msg, read for pending, as the core takes a source: its stream's identity is the held
 // registration's.
-func (b *Backfill) source(pending protocol.Pending, msg *jetstream.RawStreamMsg) protocol.Source {
+func (b *Backfill) source(pending protocol.Pending, msg bus.SubjectMessage) protocol.Source {
 	return protocol.Source{
 		StreamID: pending.Source.StreamID,
 		Seq:      msg.Sequence,

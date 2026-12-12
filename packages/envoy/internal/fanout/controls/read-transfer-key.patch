@@ -12,9 +12,9 @@ It must fail TestTheBackfillReadsNoTransferKey:
  	"slices"
 +	"time"
  
- 	"github.com/nats-io/nats.go/jetstream"
- 
-@@ -129,6 +130,12 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+@@ -127,6 +128,12 @@
  	if err != nil {
  		return protocol.Read{}, err
  	}

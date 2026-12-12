@@ -249,11 +249,12 @@ func (r *restoreRig) mailboxLog(t *testing.T, mailbox string) []string {
 	t.Helper()
 	var out []string
 	for _, msg := range r.messagesOn(t, native.MailboxStream, mailbox) {
-		switch marker := msg.Header.Get(native.HeaderMarker); marker {
+		header := natsgo.Header(msg.Header)
+		switch marker := header.Get(native.HeaderMarker); marker {
 		case "":
-			out = append(out, copyAt(msg.Header.Get(native.HeaderSourceStreamID), msg.Header.Get(native.HeaderSourceSeq)))
+			out = append(out, copyAt(header.Get(native.HeaderSourceStreamID), header.Get(native.HeaderSourceSeq)))
 		case native.MarkerGap:
-			out = append(out, "gap "+msg.Header.Get(native.HeaderGapKind))
+			out = append(out, "gap "+header.Get(native.HeaderGapKind))
 		default:
 			out = append(out, marker)
 		}
@@ -276,13 +277,14 @@ func (r *restoreRig) requireLog(t *testing.T, mailbox string, want ...string) {
 
 // copyIn is the copy mailbox holds of the source at seq of stream, read at ENVOY_MAILBOXES'
 // leader, failing the test unless it holds exactly one.
-func (r *restoreRig) copyIn(t *testing.T, mailbox, stream string, seq uint64) *jetstream.RawStreamMsg {
+func (r *restoreRig) copyIn(t *testing.T, mailbox, stream string, seq uint64) *bus.SubjectMessage {
 	t.Helper()
-	var found []*jetstream.RawStreamMsg
+	var found []*bus.SubjectMessage
 	for _, msg := range r.messagesOn(t, native.MailboxStream, mailbox) {
-		if msg.Header.Get(native.HeaderMarker) == "" && msg.Header.Get(native.HeaderSourceStreamID) == stream &&
-			msg.Header.Get(native.HeaderSourceSeq) == native.FormatSequence(seq) {
-			found = append(found, msg)
+		header := natsgo.Header(msg.Header)
+		if header.Get(native.HeaderMarker) == "" && header.Get(native.HeaderSourceStreamID) == stream &&
+			header.Get(native.HeaderSourceSeq) == native.FormatSequence(seq) {
+			found = append(found, &msg)
 		}
 	}
 	if len(found) != 1 {
@@ -299,7 +301,7 @@ func (r *restoreRig) requireMarkerID(t *testing.T, mailbox string, m native.Fano
 	m.MailboxSubject = mailbox
 	want := native.FanoutMsgIDPrefix + markerIDOf(t, m)
 	for _, msg := range r.messagesOn(t, native.MailboxStream, mailbox) {
-		if msg.Header.Get(jetstream.MsgIDHeader) == want {
+		if natsgo.Header(msg.Header).Get(jetstream.MsgIDHeader) == want {
 			return
 		}
 	}
@@ -334,7 +336,8 @@ func TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuil
 	for _, mailbox := range mailboxes {
 		for _, seq := range []uint64{s2, s3} {
 			msg := r.copyIn(t, mailbox, notifications, seq)
-			ids[mailbox+copyAt(notifications, seq)] = msg.Header.Get(jetstream.MsgIDHeader) + " " + msg.Header.Get(native.HeaderPublicationDigest)
+			header := natsgo.Header(msg.Header)
+			ids[mailbox+copyAt(notifications, seq)] = header.Get(jetstream.MsgIDHeader) + " " + header.Get(native.HeaderPublicationDigest)
 		}
 	}
 	const restored, recovery = "mailboxes-restored", "restore-mailboxes-1"
@@ -353,7 +356,8 @@ func TestAMailboxRestoreOlderThanTheCheckpointRebuildsEveryMissingCopyThenRebuil
 			native.MarkerRebuildComplete)
 		for _, seq := range []uint64{s2, s3} {
 			msg := r.copyIn(t, mailbox, notifications, seq)
-			if got := msg.Header.Get(jetstream.MsgIDHeader) + " " + msg.Header.Get(native.HeaderPublicationDigest); got != ids[mailbox+copyAt(notifications, seq)] {
+			header := natsgo.Header(msg.Header)
+			if got := header.Get(jetstream.MsgIDHeader) + " " + header.Get(native.HeaderPublicationDigest); got != ids[mailbox+copyAt(notifications, seq)] {
 				t.Fatalf("the rebuilt copy of %d in %s carries %q, want the copy id and digest before the restore, %q", seq, mailbox, got, ids[mailbox+copyAt(notifications, seq)])
 			}
 			requireHeader(t, "the rebuilt copy", msg, native.HeaderMailboxStreamID, restored)
@@ -617,13 +621,13 @@ func TestANewMailboxIdentityPutsStreamReplacedBeforeLaterCopies(t *testing.T) {
 			native.MarkerRegistration, copyAt(notifications, s1),
 			"gap "+native.GapKindStreamReplaced,
 			copyAt(notifications, s2), native.MarkerRebuildComplete, copyAt(notifications, s3))
-		var above []*jetstream.RawStreamMsg
+		var above []*bus.SubjectMessage
 		for _, msg := range r.messagesOn(t, native.MailboxStream, mailbox) {
 			if msg.Sequence > link.RestoredThrough {
-				above = append(above, msg)
+				above = append(above, &msg)
 			}
 		}
-		if len(above) == 0 || above[0].Header.Get(native.HeaderGapKind) != native.GapKindStreamReplaced {
+		if len(above) == 0 || natsgo.Header(above[0].Header).Get(native.HeaderGapKind) != native.GapKindStreamReplaced {
 			t.Fatalf("the first message of %s above the restored tail %d is not the stream_replaced marker", mailbox, link.RestoredThrough)
 		}
 		requireHeader(t, "the stream_replaced marker", above[0], native.HeaderMailboxStreamID, restored)
@@ -675,7 +679,7 @@ func TestANewSourceIdentityReusesNoCheckpointAndMarksTheGap(t *testing.T) {
 			native.MarkerRebuildComplete)
 		r.requireMarkerID(t, mailbox, native.FanoutMarker{Kind: native.GapKindStreamReplaced, GapStreamID: old, GapFirstSeq: s2 + 1})
 		lost, later := r.copyIn(t, mailbox, old, s2), r.copyIn(t, mailbox, restored, n1)
-		if lost.Header.Get(native.HeaderPublicationDigest) == later.Header.Get(native.HeaderPublicationDigest) {
+		if natsgo.Header(lost.Header).Get(native.HeaderPublicationDigest) == natsgo.Header(later.Header).Get(native.HeaderPublicationDigest) {
 			t.Fatalf("n1's copy in %s carries the digest of s2's, which the restore lost", mailbox)
 		}
 	}

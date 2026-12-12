@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
-	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -34,7 +33,9 @@ type Owner struct {
 	log       *slog.Logger
 	clock     clock.Clock
 	conn      *nats.Conn
-	js        jetstream.JetStream
+	// client makes the leader-answered reads of single subjects on conn (bus.Client.LastBySubject,
+	// NextBySubject).
+	client *bus.Client
 
 	sub *nats.Subscription
 	// routes are the copy and commit steps the subscription received, for Run's goroutine; done is
@@ -67,16 +68,12 @@ func ActivateOwner(ctx context.Context, conn *nats.Conn, cfg Config, partition u
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
-	js, err := jetstream.New(conn)
-	if err != nil {
-		return nil, fmt.Errorf("router: open JetStream: %w", err)
-	}
 	p, err := scan.ActivateRouted(ctx, conn, cfg.Config, partition)
 	if err != nil {
 		return nil, err
 	}
 	o := &Owner{
-		p: p, cfg: cfg, partition: partition, conn: conn, js: js, clock: cfg.clock(),
+		p: p, cfg: cfg, partition: partition, conn: conn, client: &bus.Client{Conn: conn}, clock: cfg.clock(),
 		log:    cfg.logger().With("partition", partition, "holder", cfg.Holder, "term", p.Term()),
 		routes: make(chan *nats.Msg, 64), done: make(chan struct{}),
 	}
@@ -217,8 +214,8 @@ func (o *Owner) admit(ctx context.Context, term uint64) (string, bool) {
 // readRouterTerm is the term the router's owner key holds, read at envoy_fanout's leader; 0 where
 // the router never had an owner.
 func (o *Owner) readRouterTerm(ctx context.Context) (uint64, error) {
-	msg, err := bus.LastBySubject(ctx, o.js, stateStream, stateSubject(store.OwnerKey(store.RouterSlot)))
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := o.client.LastBySubject(ctx, stateStream, stateSubject(store.OwnerKey(store.RouterSlot)))
+	if errors.Is(err, bus.ErrNoMessage) {
 		return 0, nil
 	}
 	if err != nil {
@@ -304,8 +301,8 @@ func (o *Owner) answer() {
 // read is the source at seq of ENVOY_NOTIFICATIONS, read at the stream's leader, and false where
 // the stream no longer holds it.
 func (o *Owner) read(ctx context.Context, seq uint64) (protocol.Source, bool, error) {
-	msg, err := bus.NextBySubject(ctx, o.js, bus.Stream, ">", seq)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := o.client.NextBySubject(ctx, bus.Stream, ">", seq)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return protocol.Source{}, false, nil
 	}
 	if err != nil {

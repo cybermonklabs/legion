@@ -39,15 +39,15 @@ func (w *world) nonceKeys(t *testing.T, partition uint32) map[string]listenerwir
 	prefix := stateSubject(store.NonceKey(partition, ""))
 	out := map[string]listenerwire.FanoutNonce{}
 	for next := uint64(0); ; {
-		msg, err := bus.NextBySubject(testnats.Context(t), w.operator, stateStream, prefix+">", next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := w.leader.NextBySubject(testnats.Context(t), stateStream, prefix+">", next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
 		if err != nil {
 			t.Fatalf("read partition %d's nonce keys at envoy_fanout's leader: %v", partition, err)
 		}
 		next = msg.Sequence + 1
-		if msg.Header.Get("KV-Operation") != "" {
+		if natsgo.Header(msg.Header).Get("KV-Operation") != "" {
 			continue
 		}
 		value, err := listenerwire.DecodeFanout[listenerwire.FanoutNonce](msg.Data)
@@ -250,10 +250,10 @@ func markerIDOf(t *testing.T, m native.FanoutMarker) string {
 
 // messageAt is the message stream holds at seq, read at the stream's leader, or nil where it holds
 // none there.
-func (w *world) messageAt(t *testing.T, stream string, seq uint64) *jetstream.RawStreamMsg {
+func (w *world) messageAt(t *testing.T, stream string, seq uint64) *bus.SubjectMessage {
 	t.Helper()
-	msg, err := bus.NextBySubject(testnats.Context(t), w.operator, stream, ">", seq)
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+	msg, err := w.leader.NextBySubject(testnats.Context(t), stream, ">", seq)
+	if errors.Is(err, bus.ErrNoMessage) {
 		return nil
 	}
 	if err != nil {
@@ -262,16 +262,16 @@ func (w *world) messageAt(t *testing.T, stream string, seq uint64) *jetstream.Ra
 	if msg.Sequence != seq {
 		return nil
 	}
-	return msg
+	return &msg
 }
 
 // messagesOn is every message stream holds on subject, oldest first, read at the stream's leader.
-func (w *world) messagesOn(t *testing.T, stream, subject string) []*jetstream.RawStreamMsg {
+func (w *world) messagesOn(t *testing.T, stream, subject string) []bus.SubjectMessage {
 	t.Helper()
-	var out []*jetstream.RawStreamMsg
+	var out []bus.SubjectMessage
 	for next := uint64(0); ; {
-		msg, err := bus.NextBySubject(testnats.Context(t), w.operator, stream, subject, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := w.leader.NextBySubject(testnats.Context(t), stream, subject, next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
 		if err != nil {
@@ -284,7 +284,7 @@ func (w *world) messagesOn(t *testing.T, stream, subject string) []*jetstream.Ra
 
 // requireOneMessage fails the test unless mailbox holds exactly one message, at seq, and returns
 // it.
-func (w *world) requireOneMessage(t *testing.T, mailbox string, seq uint64) *jetstream.RawStreamMsg {
+func (w *world) requireOneMessage(t *testing.T, mailbox string, seq uint64) *bus.SubjectMessage {
 	t.Helper()
 	got := w.messagesOn(t, native.MailboxStream, mailbox)
 	var seqs []uint64
@@ -294,7 +294,7 @@ func (w *world) requireOneMessage(t *testing.T, mailbox string, seq uint64) *jet
 	if !slices.Equal(seqs, []uint64{seq}) {
 		t.Fatalf("%s holds messages at %v, want one at %d", mailbox, seqs, seq)
 	}
-	return got[0]
+	return &got[0]
 }
 
 // advanceTo has owner advance to a checkpoint of the partition's last source seq and commit it,

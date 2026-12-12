@@ -189,7 +189,7 @@ func pass(t *testing.T, a *store.AuthorityWriter) {
 // authorityRecord is one record an authority writer stored, read at ENVOY_NOTIFICATIONS' leader:
 // a change record's key and set, or a pass record's projects.
 type authorityRecord struct {
-	msg    *jetstream.RawStreamMsg
+	msg    *bus.SubjectMessage
 	key    string
 	set    []string
 	pass   bool
@@ -202,8 +202,8 @@ func (w *world) authorityRecords(t *testing.T, after uint64) []authorityRecord {
 	t.Helper()
 	var out []authorityRecord
 	for next := after + 1; ; {
-		msg, err := bus.NextBySubject(testnats.Context(t), w.operator, bus.Stream, "notifications.envoy.authority.>", next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := w.leader.NextBySubject(testnats.Context(t), bus.Stream, "notifications.envoy.authority.>", next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return out
 		}
 		if err != nil {
@@ -215,7 +215,7 @@ func (w *world) authorityRecords(t *testing.T, after uint64) []authorityRecord {
 			if err != nil {
 				t.Fatalf("the pass record at %d: %v", msg.Sequence, err)
 			}
-			out = append(out, authorityRecord{msg: msg, pass: true, passed: rec.Projects})
+			out = append(out, authorityRecord{msg: &msg, pass: true, passed: rec.Projects})
 			continue
 		}
 		rec, err := listenerwire.DecodeCatchup[listenerwire.CatchupRepositoryAuthorityRecord](msg.Data)
@@ -225,7 +225,7 @@ func (w *world) authorityRecords(t *testing.T, after uint64) []authorityRecord {
 		if want := native.AuthorityRecordPrefix + rec.Owner + "." + rec.Repo; msg.Subject != want {
 			t.Errorf("the change record at %d is on %s, but names %s/%s, whose subject is %s", msg.Sequence, msg.Subject, rec.Owner, rec.Repo, want)
 		}
-		out = append(out, authorityRecord{msg: msg, key: rec.Owner + "." + rec.Repo, set: rec.Projects})
+		out = append(out, authorityRecord{msg: &msg, key: rec.Owner + "." + rec.Repo, set: rec.Projects})
 	}
 }
 
@@ -255,10 +255,11 @@ func requirePass(t *testing.T, what string, records []authorityRecord, fence sto
 		if !rec.pass {
 			got = append(got, change{rec.key, rec.set})
 		}
-		if ids := rec.msg.Header.Values(jetstream.MsgIDHeader); len(ids) > 0 {
+		header := natsgo.Header(rec.msg.Header)
+		if ids := header.Values(jetstream.MsgIDHeader); len(ids) > 0 {
 			t.Errorf("%s: the record on %s carries Nats-Msg-Id %q, want none", what, rec.msg.Subject, ids)
 		}
-		if seq, subject := rec.msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader), rec.msg.Header.Get(jetstream.ExpectedLastSubjSeqSubjHeader); seq != native.FormatSequence(fence.Seq) || subject != fence.Subject {
+		if seq, subject := header.Get(jetstream.ExpectedLastSubjSeqHeader), header.Get(jetstream.ExpectedLastSubjSeqSubjHeader); seq != native.FormatSequence(fence.Seq) || subject != fence.Subject {
 			t.Errorf("%s: the record on %s expects %s at %s, want the copy fence %s at %d", what, rec.msg.Subject, subject, seq, fence.Subject, fence.Seq)
 		}
 	}
@@ -632,7 +633,7 @@ func TestAProjectPastItsAuthorityStateBoundKeepsItsLastAuthorityAndIsWithheld(t 
 	wantID := native.FanoutMsgIDPrefix + markerIDOf(t, native.FanoutMarker{
 		Kind: native.GapKindRepositoryWithheld, MailboxSubject: mailbox, GapStreamID: src.StreamID, GapFirstSeq: src.Seq,
 	})
-	if got := marker.Header.Get(jetstream.MsgIDHeader); got != wantID {
+	if got := natsgo.Header(marker.Header).Get(jetstream.MsgIDHeader); got != wantID {
 		t.Errorf("the context's mailbox holds %s, want the repository_withheld marker of the source at %d, %s", got, src.Seq, wantID)
 	}
 }

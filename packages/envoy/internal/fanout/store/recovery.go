@@ -13,6 +13,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -319,7 +320,7 @@ func (w *CopyWriter) Recover(ctx context.Context) (*Recovery, error) {
 	if err != nil {
 		return nil, err
 	}
-	checkpoint, checkpointSeq, err := readCheckpoint(ctx, w.js, w.owner.cfg.Partition)
+	checkpoint, checkpointSeq, err := readCheckpoint(ctx, w.client, w.owner.cfg.Partition)
 	if err != nil {
 		return nil, err
 	}
@@ -392,7 +393,7 @@ func (w *CopyWriter) recoverCheckpoint(ctx context.Context, rec *Recovery, strea
 		}
 		if linked {
 			gap.Gap.Seq = links[0].RestoredThrough + 1
-			newest, held, found, err := newestCopy(ctx, w.js, w.owner.cfg.Partition, through)
+			newest, held, found, err := newestCopy(ctx, w.client, w.owner.cfg.Partition, through)
 			if err != nil {
 				return false, err
 			}
@@ -447,8 +448,8 @@ func (w *CopyWriter) Rebuild(ctx context.Context, rec *Recovery, arm RebuildArm)
 		w.mu.Unlock()
 	}()
 	for next := rec.After.Seq + 1; next <= rec.Through; {
-		msg, err := bus.NextBySubject(ctx, w.js, bus.Stream, ">", next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := w.client.NextBySubject(ctx, bus.Stream, ">", next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			break
 		}
 		if err != nil {
@@ -509,15 +510,15 @@ func (w *CopyWriter) storeInRegistered(ctx context.Context, arm RebuildArm, mark
 
 // readCheckpoint is partition's checkpoint and the sequence of envoy_fanout's stream that holds it,
 // read at the stream's leader; nil and 0 where the partition has none.
-func readCheckpoint(ctx context.Context, js jetstream.JetStream, partition uint32) (*listenerwire.FanoutCheckpoint, uint64, error) {
-	msg, err := bus.LastBySubject(ctx, js, stateStream, stateSubject(CheckpointKey(partition)))
-	if errors.Is(err, jetstream.ErrMsgNotFound) {
+func readCheckpoint(ctx context.Context, client *bus.Client, partition uint32) (*listenerwire.FanoutCheckpoint, uint64, error) {
+	msg, err := client.LastBySubject(ctx, stateStream, stateSubject(CheckpointKey(partition)))
+	if errors.Is(err, bus.ErrNoMessage) {
 		return nil, 0, nil
 	}
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: read partition %d's checkpoint: %w", partition, err)
 	}
-	if msg.Header.Get(kvOperationHeader) != "" {
+	if nats.Header(msg.Header).Get(kvOperationHeader) != "" {
 		return nil, 0, nil
 	}
 	checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](msg.Data)
@@ -558,7 +559,7 @@ type heldCopy struct {
 // copies of its sources in their order, so every copy of that source lies above the partition's
 // newest copy of an earlier one. It reads the session mailboxes' messages at the stream's leader,
 // in stream order, in windows below seq that double in width, down to a copy of an earlier source.
-func newestCopy(ctx context.Context, js jetstream.JetStream, partition uint32, seq uint64) (protocol.Position, map[string]uint64, bool, error) {
+func newestCopy(ctx context.Context, client *bus.Client, partition uint32, seq uint64) (protocol.Position, map[string]uint64, bool, error) {
 	fence := native.MailboxFenceSubject(uint64(partition))
 	var newest protocol.Position
 	held := map[string]uint64{}
@@ -570,8 +571,8 @@ func newestCopy(ctx context.Context, js jetstream.JetStream, partition uint32, s
 		}
 		var copies []heldCopy
 		for next := low; next <= high; {
-			msg, err := bus.NextBySubject(ctx, js, native.MailboxStream, native.SessionMailboxPrefix+">", next)
-			if errors.Is(err, jetstream.ErrMsgNotFound) {
+			msg, err := client.NextBySubject(ctx, native.MailboxStream, native.SessionMailboxPrefix+">", next)
+			if errors.Is(err, bus.ErrNoMessage) {
 				break
 			}
 			if err != nil {
@@ -602,13 +603,14 @@ func newestCopy(ctx context.Context, js jetstream.JetStream, partition uint32, s
 // partitionCopy is msg, a message of a session mailbox, as a copy conditional on fence: the source
 // position it records, its copy id, its Nats-Msg-Id with no envoy-fanout: before it and no nonce
 // after it, and its sequence; false for a marker or another partition's copy.
-func partitionCopy(msg *jetstream.RawStreamMsg, fence string) (heldCopy, bool) {
-	if msg.Header.Get(native.HeaderNatsExpectedLastSubjectSequenceSubject) != fence || msg.Header.Get(native.HeaderPublicationDigest) == "" {
+func partitionCopy(msg bus.SubjectMessage, fence string) (heldCopy, bool) {
+	header := nats.Header(msg.Header)
+	if header.Get(native.HeaderNatsExpectedLastSubjectSequenceSubject) != fence || header.Get(native.HeaderPublicationDigest) == "" {
 		return heldCopy{}, false
 	}
-	stream := msg.Header.Get(native.HeaderSourceStreamID)
-	seq, ok := native.ParseSequence(msg.Header.Get(native.HeaderSourceSeq))
-	id, isFanout := strings.CutPrefix(msg.Header.Get(jetstream.MsgIDHeader), native.FanoutMsgIDPrefix)
+	stream := header.Get(native.HeaderSourceStreamID)
+	seq, ok := native.ParseSequence(header.Get(native.HeaderSourceSeq))
+	id, isFanout := strings.CutPrefix(header.Get(jetstream.MsgIDHeader), native.FanoutMsgIDPrefix)
 	id, _, _ = strings.Cut(id, ":")
 	if !ok || !native.ValidStreamID(stream) || !isFanout || id == "" {
 		return heldCopy{}, false

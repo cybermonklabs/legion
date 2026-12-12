@@ -6,15 +6,17 @@ It must fail TestTheBackfillTakesNoStartFromTheClient:
 
 --- a/packages/envoy/internal/fanout/store/backfill.go
 +++ b/packages/envoy/internal/fanout/store/backfill.go
-@@ -7,6 +7,7 @@
+@@ -7,6 +7,9 @@
  	"fmt"
  	"maps"
  	"slices"
 +	"time"
++
++	"github.com/nats-io/nats.go/jetstream"
  
- 	"github.com/nats-io/nats.go/jetstream"
- 
-@@ -129,6 +130,11 @@
+ 	"github.com/sjawhar/envoy/internal/bus"
+ 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+@@ -127,6 +130,11 @@
  	if err != nil {
  		return protocol.Read{}, err
  	}
@@ -26,7 +28,7 @@ It must fail TestTheBackfillTakesNoStartFromTheClient:
  	for _, subject := range pending.Subjects {
  		if err := b.readSubject(ctx, pending, subject, pending.After+1, pending.Before); err != nil {
  			return protocol.Read{}, err
-@@ -137,6 +143,30 @@
+@@ -135,6 +143,30 @@
  	return protocol.Read{Sources: b.inOrder(), FirstSeq: state.FirstSeq}, nil
  }
  

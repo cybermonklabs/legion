@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
+	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
@@ -145,9 +145,9 @@ func (p *Partition) contextState(ctx context.Context, key protocol.ContextKey, v
 	if err != nil {
 		return protocol.ContextState{}, false, fmt.Errorf("scan: the context subject of %s/%s: %w", key.Session, key.Context, err)
 	}
-	msg, err := bus.NextBySubject(ctx, p.js, bus.Stream, subject, value.RecordSeq)
+	msg, err := p.client.NextBySubject(ctx, bus.Stream, subject, value.RecordSeq)
 	switch {
-	case errors.Is(err, jetstream.ErrMsgNotFound) || err == nil && msg.Sequence != value.RecordSeq:
+	case errors.Is(err, bus.ErrNoMessage) || err == nil && msg.Sequence != value.RecordSeq:
 		p.log.Warn("the stream no longer holds a context's record in force; the context takes nothing until its next record",
 			"session", key.Session, "context", key.Context, "record_seq", value.RecordSeq)
 		return protocol.ContextState{}, false, nil
@@ -176,8 +176,8 @@ func (p *Partition) readKeys(ctx context.Context, prefix string) (map[string][]b
 	filter := stateSubject(prefix) + ">"
 	out := map[string][]byte{}
 	for next := uint64(1); ; {
-		msg, err := bus.NextBySubject(ctx, p.js, stateStream, filter, next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := p.client.NextBySubject(ctx, stateStream, filter, next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return out, nil
 		}
 		if err != nil {
@@ -185,7 +185,7 @@ func (p *Partition) readKeys(ctx context.Context, prefix string) (map[string][]b
 		}
 		next = msg.Sequence + 1
 		key := strings.TrimPrefix(msg.Subject, stateSubject(prefix))
-		if msg.Header.Get(kvOperationHeader) != "" {
+		if nats.Header(msg.Header).Get(kvOperationHeader) != "" {
 			delete(out, key)
 			continue
 		}

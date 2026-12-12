@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -67,8 +68,8 @@ type recordedNonce struct {
 
 // heldNonce is the nonce msg, the newest message on a nonce key's subject, holds, and whether it
 // holds one: a message that deletes or purges its key (kvOperationHeader) holds none.
-func heldNonce(msg *jetstream.RawStreamMsg) (recordedNonce, bool, error) {
-	if msg.Header.Get(kvOperationHeader) != "" {
+func heldNonce(msg bus.SubjectMessage) (recordedNonce, bool, error) {
+	if nats.Header(msg.Header).Get(kvOperationHeader) != "" {
 		return recordedNonce{}, false, nil
 	}
 	value, err := listenerwire.DecodeFanout[listenerwire.FanoutNonce](msg.Data)
@@ -80,14 +81,15 @@ func heldNonce(msg *jetstream.RawStreamMsg) (recordedNonce, bool, error) {
 
 // readNonces reads every nonce key of partition that holds a value, by the copy or marker id each
 // names, at envoy_fanout's leader: each message on the partition's nonce subjects in the stream's
-// order, one read each (bus.NextBySubject), until none is left. A key keeps one message, its value
-// or the marker that purged it, and a key a later message on its subject purges holds no value.
-func readNonces(ctx context.Context, js jetstream.JetStream, partition uint32) (map[string]recordedNonce, error) {
+// order, one read each (bus.Client.NextBySubject), until none is left. A key keeps one message, its
+// value or the marker that purged it, and a key a later message on its subject purges holds no
+// value.
+func readNonces(ctx context.Context, client *bus.Client, partition uint32) (map[string]recordedNonce, error) {
 	prefix := stateSubject(noncePrefix(partition))
 	nonces := map[string]recordedNonce{}
 	for next := uint64(1); ; {
-		msg, err := bus.NextBySubject(ctx, js, stateStream, prefix+">", next)
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := client.NextBySubject(ctx, stateStream, prefix+">", next)
+		if errors.Is(err, bus.ErrNoMessage) {
 			return nonces, nil
 		}
 		if err != nil {
@@ -158,8 +160,8 @@ func (o *Owner) recordNonce(ctx context.Context, id, nonce string, source uint64
 		if !errors.Is(err, jetstream.ErrKeyRevisionMismatch) {
 			return "", fmt.Errorf("store: create partition %d's nonce key %s: %w", o.cfg.Partition, key, err)
 		}
-		msg, err := bus.LastBySubject(ctx, o.h.js, stateStream, stateSubject(key))
-		if errors.Is(err, jetstream.ErrMsgNotFound) {
+		msg, err := o.h.client.LastBySubject(ctx, stateStream, stateSubject(key))
+		if errors.Is(err, bus.ErrNoMessage) {
 			last = 0
 			continue
 		}
