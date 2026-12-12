@@ -5,7 +5,12 @@ import {
   TextSelection,
   type Transaction,
 } from "@milkdown/kit/prose/state";
-import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
+import type {
+  EditorView,
+  NodeView,
+  NodeViewConstructor,
+  ViewMutationRecord,
+} from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { emptyInlineFormula } from "./math";
 import { drawFormula } from "./math-dom";
@@ -47,14 +52,11 @@ class MathView implements NodeView {
     this.status.setAttribute("role", "status");
     this.dom.append(this.contentDOM, this.preview, this.status);
     this.preview.addEventListener("mousedown", this.enterSource);
-    const label = node.isInline ? undefined : scrollerLabels?.formula;
-    if (label !== undefined && label !== "") {
-      this.scrollerLabel = label;
+    this.scrollerLabel = node.isInline ? undefined : scrollerLabels?.formula;
+    if (this.scrollerLabel !== undefined && this.scrollerLabel !== "") {
       const ResizeObs = resizeObserverOf(view);
       if (ResizeObs !== undefined) {
-        this.sizes = new ResizeObs(() =>
-          syncScrollBoxName(this.preview, label, !this.preview.hidden)
-        );
+        this.sizes = new ResizeObs(() => this.syncName());
         this.sizes.observe(this.dom);
         this.sizes.observe(this.preview);
       }
@@ -73,6 +75,10 @@ class MathView implements NodeView {
     this.view.focus();
   };
 
+  private syncName(): void {
+    syncScrollBoxName(this.preview, this.scrollerLabel, !this.preview.hidden);
+  }
+
   syncSelection(): void {
     const pos = this.getPos();
     const selection = this.view.state.selection;
@@ -87,7 +93,7 @@ class MathView implements NodeView {
     this.preview.hidden = hidden;
     // The preview carries its name only while it shows. A redraw hides it until the drawing
     // settles, so this also measures each new drawing.
-    syncScrollBoxName(this.preview, this.scrollerLabel, !hidden);
+    this.syncName();
   }
 
   update(node: ProseMirrorNode): boolean {
@@ -238,6 +244,8 @@ function holdWholeFormulas(
 /** The live editor's formula views and the keys and transactions that keep each formula whole;
  *  `scrollerLabels.formula` names a display formula's preview while it overflows. */
 export function mathViewPlugin(scrollerLabels: ScrollerLabels | undefined) {
+  const formulaView: NodeViewConstructor = (node, view, getPos) =>
+    mathNodeView(node, view, getPos, scrollerLabels);
   return $prose(() => {
     return new Plugin({
       // ProseMirror runs this again after a transaction it returns, so each runs in turn.
@@ -308,8 +316,8 @@ export function mathViewPlugin(scrollerLabels: ScrollerLabels | undefined) {
           return true;
         },
         nodeViews: {
-          math_inline: (node, view, getPos) => mathNodeView(node, view, getPos, scrollerLabels),
-          math_block: (node, view, getPos) => mathNodeView(node, view, getPos, scrollerLabels),
+          math_inline: formulaView,
+          math_block: formulaView,
         },
       },
       // The one pass that shows or hides this editor's formulas, its code-block view's among them.

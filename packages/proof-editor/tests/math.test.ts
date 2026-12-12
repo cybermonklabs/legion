@@ -15,12 +15,16 @@ import { createHeadlessProof } from "../src/lib-headless";
 import { drawFormula, drawMath } from "../src/math-dom";
 import { outlineFoldsKey } from "../src/outliner-folds";
 import {
+  serverBlockSchema as blockSchema,
+  mathBlockSchema as stagedSchema,
+} from "./block-schema-fixture";
+import {
   measuredRowCeilingMs,
   parsedWithinCostBounds,
   parsedWithinCostBoundsAtThreeSizes,
 } from "./cpu-time";
 import { withDomWindow } from "./dom-window";
-import { press, withMarksEditor } from "./marks-editor";
+import { formulasDrawn, press, withMarksEditor } from "./marks-editor";
 import { mathCanonicalData } from "./math-testdata";
 
 const table = JSON.parse(
@@ -29,13 +33,6 @@ const table = JSON.parse(
     "utf8"
   )
 ) as { name: string; markdown: string; pm_json: unknown }[];
-const blockSchema = JSON.parse(
-  readFileSync(
-    new URL("../../envoy/internal/dispatch/pmdoc/schema/blocks.json", import.meta.url),
-    "utf8"
-  )
-);
-const stagedSchema = { ...blockSchema, version: blockSchema.version + 1 };
 
 function formulas(doc: ProseMirrorNode): string[] {
   const result: string[] = [];
@@ -440,18 +437,14 @@ test("Markdown paints retain settled math and redraw only changed or cancelled f
     );
     const root = window.document.createElement("div") as unknown as HTMLElement;
     root.innerHTML = '<span data-math="inline"><span data-math-source>x_1</span></span>';
-    const settle = async () => {
-      await import("../src/math-katex");
-      await Promise.resolve();
-    };
     const first = drawMath(root);
-    await settle();
+    await formulasDrawn();
     const preview = root.querySelector("[data-math-preview]");
     const math = root.querySelector("math");
     expect(math).not.toBeNull();
     first();
     const second = drawMath(root);
-    await settle();
+    await formulasDrawn();
     expect(root.querySelector("[data-math-preview]")).toBe(preview);
     expect(root.querySelector("math")).toBe(math);
     second();
@@ -461,19 +454,19 @@ test("Markdown paints retain settled math and redraw only changed or cancelled f
     const cancelled = drawMath(root);
     cancelled();
     const retry = drawMath(root);
-    await settle();
+    await formulasDrawn();
     expect(root.querySelector("[data-math]")?.getAttribute("data-math-state")).toBe("error");
     expect(source.hidden).toBe(false);
     const error = root.querySelector("[data-math-error]");
     expect(error?.textContent).toContain("KaTeX");
     retry();
     const unchangedError = drawMath(root);
-    await settle();
+    await formulasDrawn();
     expect(root.querySelector("[data-math-error]")).toBe(error);
     unchangedError();
     source.textContent = "x_2";
     const recovered = drawMath(root);
-    await settle();
+    await formulasDrawn();
     expect(root.querySelector("annotation")?.textContent).toBe("x_2");
     expect(source.hidden).toBe(true);
     expect(root.querySelector("[data-math-error]")).toBeNull();
@@ -814,12 +807,6 @@ test("each edge of an inline formula is one caret stop for arrow keys, Backspace
   await withMarksEditor(
     "Before $q_1$ after.\n",
     async ({ view, handle }) => {
-      // The view draws through math-dom's lazy import of the renderer: wait for that same
-      // module, then for the drawing callback it queued.
-      const settle = async () => {
-        await import("../src/math-katex");
-        await Promise.resolve();
-      };
       const shell = view.dom.querySelector<HTMLElement>('[data-math="inline"]');
       const source = shell?.querySelector<HTMLElement>("[data-math-source]");
       let start = -1;
@@ -851,7 +838,7 @@ test("each edge of an inline formula is one caret stop for arrow keys, Backspace
         [end, "ArrowLeft", end - 1, end - 1, "Before $q_1Z$ after.\n"],
       ] as const) {
         view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, edge)));
-        await settle();
+        await formulasDrawn();
         expect(shell?.dataset.mathState).toBe("ready");
         expect(source?.hidden).toBe(true);
         // Shift still extends a range over the formula, as selection formatting needs.
@@ -882,7 +869,7 @@ test("each edge of an inline formula is one caret stop for arrow keys, Backspace
         expect(view.state.selection.empty).toBe(true);
         expect(view.state.selection.from).toBe(edge);
         expect(handle.getMarkdown()).toBe("Before $q_1$ after.\n");
-        await settle();
+        await formulasDrawn();
         expect(source?.hidden).toBe(true);
         typeAt(edge);
         let paragraph = "";

@@ -6,9 +6,9 @@ import * as Y from "yjs";
 import { createProofEditor } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import type { MermaidDrawer, MermaidDrawing } from "../src/mermaid-svg";
-import { serverBlockSchema } from "./block-schema-fixture";
+import { mathBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
-import { withMarksEditor } from "./marks-editor";
+import { formulasDrawn, withMarksEditor } from "./marks-editor";
 
 afterEach(() => {
   mock.restore();
@@ -25,10 +25,6 @@ const TABLE_MD = "| col1 | col2 |\n| --- | --- |\n| val1 | val2 |\n";
 const MERMAID_MD = "```mermaid\ngraph LR\n  A --> B\n```\n";
 const CODE_MD = "```text\nvery long line of code\n```\n";
 const FORMULA_MD = "Words $x_1$ here.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n";
-
-/** The server's block schema one version on, whose editor may create math: there `$$` draws as
- *  a display formula, and so does a stored `math` fence. */
-const MATH_SCHEMA = { ...serverBlockSchema, version: serverBlockSchema.version + 1 };
 
 /** A display formula's preview, the box that scrolls sideways (`../src/math-katex.css`). */
 const DISPLAY_PREVIEW = '[data-math="block"] > [data-math-preview]';
@@ -101,13 +97,6 @@ function flushMicrotasks(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   queueMicrotask(() => queueMicrotask(resolve));
   return promise;
-}
-
-/** Waits for the formulas the editor drew to settle: the view draws through math-dom's lazy
- *  import of the renderer, so this awaits that same import, then the drawing callback it queued. */
-async function formulasDrawn(): Promise<void> {
-  await import("../src/math-katex");
-  await Promise.resolve();
 }
 
 test("an overflowing table gets aria-label via Decoration.node without changing role, tabindex, or undo depth, and drops it when it fits", async () => {
@@ -308,7 +297,7 @@ test("an editor code block pre stays unnamed while fitting and takes region + co
 });
 
 test("a wide display formula's preview takes role region and the formula label only while it shows and overflows, and drops both once it fits", async () => {
-  const { parseMarkdown } = await createHeadlessProof({ blockSchema: MATH_SCHEMA });
+  const { parseMarkdown } = await createHeadlessProof({ blockSchema: mathBlockSchema });
   const ydoc = new Y.Doc();
   prosemirrorToYXmlFragment(parseMarkdown(FORMULA_MD), ydoc.getXmlFragment("prosemirror"));
   await withDomWindow(async (win) => {
@@ -317,7 +306,7 @@ test("a wide display formula's preview takes role region and the formula label o
     let restoreOverflow = setOverflowing("[data-math-preview]");
     const root = win.document.body.appendChild(win.document.createElement("div"));
     const handle = await createProofEditor(root as unknown as HTMLElement, {
-      blockSchema: MATH_SCHEMA,
+      blockSchema: mathBlockSchema,
       heatMapMode: "hidden",
       onMarkClick: () => {},
       onMarkHover: () => {},
@@ -414,7 +403,7 @@ test("without a formula label an overflowing display formula's preview stays unn
       }
     },
     {
-      blockSchema: MATH_SCHEMA,
+      blockSchema: mathBlockSchema,
       scrollerLabels: { code: LABELS.code, diagram: LABELS.diagram, table: LABELS.table },
     }
   );

@@ -163,6 +163,13 @@ export async function withMarksEditor(
   });
 }
 
+/** Waits for the formulas the editor drew to settle: the view draws through math-dom's lazy
+ *  import of the renderer, so this awaits that same import, then the drawing callback it queued. */
+export async function formulasDrawn(): Promise<void> {
+  await import("../src/math-katex");
+  await Promise.resolve();
+}
+
 /** The clipboard a reader's copy of a table's cells writes: `markdown` loaded by `setMarkdown`
  *  into an editor of the document service's block schema, and the cell selection a drag from the
  *  cell holding `from` to the cell holding `to` makes, copied (`copySelection`). */

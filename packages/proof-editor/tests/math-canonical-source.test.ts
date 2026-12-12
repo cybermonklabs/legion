@@ -4,7 +4,7 @@ import { Fragment, type Node as ProseMirrorNode, Slice } from "@milkdown/kit/pro
 import { type DocumentJSON, documentFromJSON } from "../src/document-json";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
 import { canonicalInlineSource, inlineFormulaMarkdown, readsBackAsItself } from "../src/math";
-import { serverBlockSchema } from "./block-schema-fixture";
+import { serverBlockSchema, mathBlockSchema as stagedSchema } from "./block-schema-fixture";
 import { type CostShape, growthStep, parsedWithinCostBounds } from "./cpu-time";
 import {
   type MathWrittenTree,
@@ -14,7 +14,6 @@ import {
   mathTakenDelimiterRows,
 } from "./math-testdata";
 
-const stagedSchema = { ...serverBlockSchema, version: serverBlockSchema.version + 1 };
 let blockNumber = 0;
 const creatingEngine = () =>
   createHeadlessProof({ blockSchema: stagedSchema, blockId: () => `b-${++blockNumber}` });

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
 import { createHeadlessProof, type HeadlessProofEditor } from "../src/lib-headless";
 import { canonicalInlineSource, inlineFormulaMarkdown } from "../src/math";
-import { serverBlockSchema } from "./block-schema-fixture";
+import { mathBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { drawingException, drawn } from "./math-canonical-drawing";
 
@@ -390,7 +390,7 @@ test("seeded sources keep their canonical form and KaTeX drawing, and read back 
   }
   const random = new MathSourceRandom(seed);
   const engine = await createHeadlessProof({
-    blockSchema: { ...serverBlockSchema, version: serverBlockSchema.version + 1 },
+    blockSchema: mathBlockSchema,
   });
   const counts = {
     sources: 0,
