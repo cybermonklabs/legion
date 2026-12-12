@@ -452,7 +452,7 @@ func TestWriteRecipientsDirectThreadRootAuthorReplay(t *testing.T) {
 		rowName      = "direct_thread_root_author_still_visible_to_full_member"
 		project      = "DMPRIV"
 		rootAuthor   = "alice"
-		viewerPerson = "bob"
+		viewerPerson = "direct-root-viewer@example.com"
 	)
 	listenerURL, _ := newRewriteListener(t, "btw", "steer")
 	rig := newBrokerTokenRigOn(t, testServerOptions{envoyURL: listenerURL})
