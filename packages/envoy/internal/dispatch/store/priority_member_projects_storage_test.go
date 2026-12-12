@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func pmNoise(size int) string {
@@ -187,7 +186,7 @@ func pmSourceToast(t *testing.T) {
 		t.Run(operation, func(t *testing.T) {
 			var fetched [2]int64
 			for control := range 2 {
-				db := storetest.OpenCopiesOff(t)
+				db := store.OpenMigratedForTest(t)
 				pmSeed(t, db)
 				key := pmNoise(2600)
 				var sql, table string
@@ -241,7 +240,7 @@ func pmWiderDelete(t *testing.T) {
 	pmSeed(t, base)
 	priority := pmNoise(1950)
 	for _, db := range []*store.Store{base, head} {
-		pmExec(t, db.Pool, `insert into projects(key,name) select 'P'||lpad(n::text,9,'0'),'Wide chain '||n from generate_series(1,33)n;
+		pmExec(t, db.Pool, `insert into projects(key,name,default_assignee) select 'P'||lpad(n::text,9,'0'),'Wide chain '||n,'owner@example.com' from generate_series(1,33)n;
 			insert into issues(key,project_key,number,title,parent_key,created_by,rank)
 			select 'WIDE-'||n,'P'||lpad(n::text,9,'0'),1,'Wide chain',
 				case when n>1 then 'WIDE-'||(n-1) end,'{"kind":"user","id":"reader"}'::jsonb,'a0'

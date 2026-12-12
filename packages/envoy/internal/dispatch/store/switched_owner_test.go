@@ -15,7 +15,8 @@ import (
 
 func TestASwitchedOwnerSectionRestoresItsPriorRole(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := store.OpenMigratedForTest(t)
+	storetest.CopiesActing(t, database)
 	request, err := store.OpenRequestPool(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)

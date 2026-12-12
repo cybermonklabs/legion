@@ -17,10 +17,12 @@ import (
 )
 
 func TestADeadlockRetryLogsEachAttempt(t *testing.T) {
+	// Setup can log; capture only the retries under test.
+	database := store.OpenMigratedForTest(t)
+	storetest.CopiesActing(t, database)
 	// Not parallel: the test captures the process's default logger.
 	logs := &logtest.Buffer{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-	database := storetest.Open(t)
 	ctx := t.Context()
 	if _, err := database.Pool.Exec(ctx, `create sequence deadlock_attempts`); err != nil {
 		t.Fatal(err)

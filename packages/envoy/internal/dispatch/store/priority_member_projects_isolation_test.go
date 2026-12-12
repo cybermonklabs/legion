@@ -23,7 +23,7 @@ func pmSourceIsolationCases(t *testing.T) {
 			t.Run(string(level)+"/"+operation.name, func(t *testing.T) {
 				base := store.OpenBeforePriorityMemberProjectsForTest(t)
 				pmSeed(t, base)
-				head := storetest.OpenCopiesOff(t)
+				head := store.OpenMigratedForTest(t)
 				pmSeed(t, head)
 				pmDrain(t, head)
 				var baseErr error
@@ -80,7 +80,7 @@ func pmSourceIsolationCases(t *testing.T) {
 	t.Run("truncate_levels", func(t *testing.T) {
 		for _, level := range []pgx.TxIsoLevel{pgx.RepeatableRead, pgx.Serializable} {
 			for _, acting := range []bool{false, true} {
-				db := storetest.OpenCopiesOff(t)
+				db := store.OpenMigratedForTest(t)
 				pmSeed(t, db)
 				pmDrain(t, db)
 				if acting {

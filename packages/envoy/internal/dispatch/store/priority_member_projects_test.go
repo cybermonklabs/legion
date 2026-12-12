@@ -33,7 +33,7 @@ func pmExec(t testing.TB, q pmExecer, sql string, args ...any) pgconn.CommandTag
 
 func pmSeed(t *testing.T, db *store.Store) {
 	t.Helper()
-	pmExec(t, db.Pool, `insert into projects(key,name) values ('ACME','ACME'),('BETA','BETA'),('GAMMA','GAMMA')`)
+	pmExec(t, db.Pool, `insert into projects(key,name,default_assignee) values ('ACME','ACME','owner@example.com'),('BETA','BETA','owner@example.com'),('GAMMA','GAMMA','owner@example.com')`)
 	pmExec(t, db.Pool, `insert into issues(key,project_key,number,title,parent_key,created_by,rank,status) values
 		('ACME-1','ACME',1,'Root',null,'{"kind":"user","id":"reader"}','a0','todo'),
 		('BETA-1','BETA',1,'Middle','ACME-1','{"kind":"user","id":"reader"}','a0','todo'),
@@ -43,9 +43,11 @@ func pmSeed(t *testing.T, db *store.Store) {
 	pmExec(t, db.Pool, `update issues set created_at='2000-01-01T00:00:00Z'; update priority_members set created_at='2000-01-01T00:00:00Z'`)
 }
 
+// This package owns a separate template ladder; storetest.Open requires a different TestMain.
 func pmOpen(t *testing.T) *store.Store {
 	t.Helper()
-	db := storetest.Open(t)
+	db := store.OpenMigratedForTest(t)
+	storetest.CopiesActing(t, db)
 	pmSeed(t, db)
 	pmExec(t, db.Pool, `update priority_member_projects_fill set migration_xid = '0'::xid8`)
 	pmDrain(t, db)
@@ -223,7 +225,7 @@ func TestEachPriorityMemberHoldsTheProjectsOfItsChain(t *testing.T) {
 	t.Run("an_advances_fact_changed_in_place", pmTupleChanges)
 	t.Run("a_truncate_of_issues_is_drained", pmTruncateIssues)
 	t.Run("a_project_change_with_the_copies_off", func(t *testing.T) {
-		db := storetest.OpenCopiesOff(t)
+		db := store.OpenMigratedForTest(t)
 		pmSeed(t, db)
 		pmDrain(t, db)
 		pmExec(t, db.Pool, `update issues set project_key='ACME',number=9 where key='BETA-1'`)

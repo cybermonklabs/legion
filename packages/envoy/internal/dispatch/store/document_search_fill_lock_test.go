@@ -17,7 +17,8 @@ import (
 func TestFillDocumentSearchLocksEachRoomBeforeItWrites(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	database := storetest.Open(t)
+	database := store.OpenMigratedForTest(t)
+	storetest.CopiesActing(t, database)
 	if _, err := database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('ACME', 'ACME', 'owner@example.com')`); err != nil {
 		t.Fatal(err)
 	}

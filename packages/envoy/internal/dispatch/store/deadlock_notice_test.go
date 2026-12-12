@@ -18,7 +18,8 @@ import (
 
 func TestEveryWritingPoolReceivesTheActingNotice(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := store.OpenMigratedForTest(t)
+	storetest.CopiesActing(t, database)
 	ctx := store.WithViewer(t.Context(), model.Viewer{Open: true})
 	var forwarded atomic.Int64
 	system := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -103,7 +104,8 @@ func TestEveryWritingPoolReceivesTheActingNotice(t *testing.T) {
 
 func TestADeadlockNoticeBelongsToOnlyItsAttempt(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := store.OpenMigratedForTest(t)
+	storetest.CopiesActing(t, database)
 	ctx := t.Context()
 	tries := 0
 	err := store.RetryDeadlock(ctx, database.Pool, "attempt isolation", func(tx pgx.Tx) error {
