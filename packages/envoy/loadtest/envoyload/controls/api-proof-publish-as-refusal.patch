@@ -7,9 +7,10 @@ The step names are those the native test's export writes (cmd/dispatch/jsapi_pro
 Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
 
 diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index e3f8949204..2dfea929a3 100644
 --- a/packages/envoy/internal/bus/jsapi.go
 +++ b/packages/envoy/internal/bus/jsapi.go
-@@ -559,6 +559,21 @@
+@@ -559,6 +559,21 @@ func (a RawAPIAttempt) Refused(sendErr error) {
  	observeAPI(b, "api-raw-refusal-accounted", a.family, originRaw, a.caller, codeNone)
  }
  
@@ -32,11 +33,12 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
  // outcome success, code none.
  func (b *JetStreamAPIBank) OperationSucceeded(caller JetStreamCaller, kind JetStreamOperationKind) {
 diff --git a/packages/envoy/internal/bus/nats.go b/packages/envoy/internal/bus/nats.go
+index 354449c09f..6f6cae3d4c 100644
 --- a/packages/envoy/internal/bus/nats.go
 +++ b/packages/envoy/internal/bus/nats.go
-@@ -4040,6 +4040,9 @@
- 	live := ctx.Err() == nil
- 	sentAt, sent, ack, err := send()
+@@ -4175,6 +4175,9 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
+ 	}
+ 	sentAt, sent, ack, err := sentAgain()
  	if errors.Is(err, ErrPublishDenied) {
 +		// The control counts the denied stream publish as a raw JetStream API attempt that its send
 +		// proved refused.

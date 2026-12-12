@@ -7,9 +7,10 @@ The step names are those the native test's export writes (cmd/dispatch/jsapi_pro
 Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
 
 diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index e3f8949204..51c39545fb 100644
 --- a/packages/envoy/internal/bus/jsapi.go
 +++ b/packages/envoy/internal/bus/jsapi.go
-@@ -479,6 +479,9 @@
+@@ -479,6 +479,9 @@ type JetStreamAPIBank struct {
  	// overflowed holds that a count went past the largest uint64 in this lifetime, so no later
  	// cut of it is valid.
  	overflowed bool
@@ -19,7 +20,7 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
  }
  
  // NewJetStreamAPIBank is the bank of the process whose one identity is process, at zero, with its
-@@ -518,6 +521,9 @@
+@@ -518,6 +521,9 @@ func (b *JetStreamAPIBank) RawAttempt(caller JetStreamCaller, subject string) Ra
  	}
  	attempt := RawAPIAttempt{bank: b, family: familyOf(subject), caller: caller.raw()}
  	b.countAttempt(attempt.family, originRaw, attempt.caller)
@@ -29,7 +30,7 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
  	return attempt
  }
  
-@@ -528,6 +534,8 @@
+@@ -528,6 +534,8 @@ type RawAPIAttempt struct {
  	bank   *JetStreamAPIBank
  	family uint8
  	caller JetStreamCaller
@@ -38,7 +39,7 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
  }
  
  // Answered counts the answer the request's boundary received, its payload and header, by its code
-@@ -550,10 +558,13 @@
+@@ -550,10 +558,13 @@ func (a RawAPIAttempt) Refused(sendErr error) {
  	observeAPI(b, "api-raw-refusal-before-accounting", a.family, originRaw, a.caller, codeNone)
  	if !apiCountsOff(b) {
  		b.mu.Lock()
@@ -56,9 +57,9 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
  		b.mu.Unlock()
  	}
  	observeAPI(b, "api-raw-refusal-accounted", a.family, originRaw, a.caller, codeNone)
-@@ -641,6 +652,7 @@
- // cut is a cut of the bank, the one event-consistent copy a scrape serves.
+@@ -643,6 +654,7 @@ type jetStreamCut struct {
  func (b *JetStreamAPIBank) cut() jetStreamCut {
+ 	observeAPICutBeforeCopy(b)
  	b.mu.Lock()
 +	b.cuts++
  	c := jetStreamCut{

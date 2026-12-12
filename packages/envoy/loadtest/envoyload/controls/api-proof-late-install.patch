@@ -7,9 +7,10 @@ The step names are those the native test's export writes (cmd/dispatch/jsapi_pro
 Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
 
 diff --git a/packages/envoy/cmd/listener/main.go b/packages/envoy/cmd/listener/main.go
+index c68e227273..c7a9b6d60d 100644
 --- a/packages/envoy/cmd/listener/main.go
 +++ b/packages/envoy/cmd/listener/main.go
-@@ -13,6 +13,7 @@
+@@ -13,6 +13,7 @@ import (
  	"os"
  	"os/signal"
  	"strconv"
@@ -17,7 +18,7 @@ diff --git a/packages/envoy/cmd/listener/main.go b/packages/envoy/cmd/listener/m
  	"sync"
  	"sync/atomic"
  	"syscall"
-@@ -1409,6 +1410,12 @@
+@@ -1409,6 +1410,12 @@ func main() {
  	// Constructor-time requests count too. Every client takes this bank in its connect options:
  	// main, role lane and session consumers through start.extra, and edge relay sockets directly.
  	apiBank := bus.NewJetStreamAPIBank(process)
@@ -31,9 +32,10 @@ diff --git a/packages/envoy/cmd/listener/main.go b/packages/envoy/cmd/listener/m
  	if cfg.InboxPrefix != "" {
  		// Applied after edge.connectOptions, so an unset value keeps the edge grant's root,
 diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index e3f8949204..4cb415bd27 100644
 --- a/packages/envoy/internal/bus/jsapi.go
 +++ b/packages/envoy/internal/bus/jsapi.go
-@@ -9,6 +9,7 @@
+@@ -9,6 +9,7 @@ import (
  	"strconv"
  	"strings"
  	"sync"
@@ -41,7 +43,7 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
  	"time"
  
  	"github.com/nats-io/nats.go"
-@@ -479,6 +480,15 @@
+@@ -479,6 +480,15 @@ type JetStreamAPIBank struct {
  	// overflowed holds that a count went past the largest uint64 in this lifetime, so no later
  	// cut of it is valid.
  	overflowed bool
@@ -57,7 +59,7 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
  }
  
  // NewJetStreamAPIBank is the bank of the process whose one identity is process, at zero, with its
-@@ -548,7 +558,7 @@
+@@ -548,7 +558,7 @@ func (a RawAPIAttempt) Refused(sendErr error) {
  	}
  	b := a.bank
  	observeAPI(b, "api-raw-refusal-before-accounting", a.family, originRaw, a.caller, codeNone)
@@ -66,7 +68,7 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
  		b.mu.Lock()
  		totals := &b.totals[a.family]
  		totals.refusals++
-@@ -584,7 +594,7 @@
+@@ -584,7 +594,7 @@ func (b *JetStreamAPIBank) OperationReturnedError(caller JetStreamCaller, kind J
  
  // countAttempt counts an attempt of family from origin and caller.
  func (b *JetStreamAPIBank) countAttempt(family, origin uint8, caller JetStreamCaller) {
@@ -75,7 +77,7 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
  		b.mu.Lock()
  		totals := &b.totals[family]
  		totals.attempts++
-@@ -598,7 +608,7 @@
+@@ -598,7 +608,7 @@ func (b *JetStreamAPIBank) countAttempt(family, origin uint8, caller JetStreamCa
  // countAnswer counts an answer to a request of family from origin and caller, by its code.
  func (b *JetStreamAPIBank) countAnswer(family, origin uint8, caller JetStreamCaller, code uint16) {
  	observeAPI(b, "api-answer-before-accounting", family, origin, caller, code)
@@ -84,16 +86,16 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
  		b.mu.Lock()
  		totals := &b.totals[family]
  		totals.answers++
-@@ -615,7 +625,7 @@
- 		return
+@@ -616,7 +626,7 @@ func (b *JetStreamAPIBank) countOperation(caller JetStreamCaller, kind JetStream
  	}
  	key := operationKey{caller: uint8(caller.raw()), kind: kind.kind(), outcome: outcome, code: code}
+ 	observeAPIOperationBeforeAccounting(b)
 -	if !apiCountsOff(b) {
 +	if !apiCountsOff(b) && !b.uninstalled.Load() {
  		b.mu.Lock()
  		wrapped := b.operations.add(key)
  		b.overflowed = b.overflowed || wrapped
-@@ -653,6 +663,7 @@
+@@ -655,6 +665,7 @@ func (b *JetStreamAPIBank) cut() jetStreamCut {
  		overflowed: b.overflowed,
  	}
  	b.mu.Unlock()

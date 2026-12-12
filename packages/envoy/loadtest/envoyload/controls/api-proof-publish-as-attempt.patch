@@ -7,11 +7,12 @@ The step names are those the native test's export writes (cmd/dispatch/jsapi_pro
 Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
 
 diff --git a/packages/envoy/internal/bus/nats.go b/packages/envoy/internal/bus/nats.go
+index 354449c09f..1d576b001a 100644
 --- a/packages/envoy/internal/bus/nats.go
 +++ b/packages/envoy/internal/bus/nats.go
-@@ -4040,6 +4040,8 @@
- 	live := ctx.Err() == nil
- 	sentAt, sent, ack, err := send()
+@@ -4175,6 +4175,8 @@ func (c *Client) sendStored(ctx context.Context, caller JetStreamCaller, msg *na
+ 	}
+ 	sentAt, sent, ack, err := sentAgain()
  	if errors.Is(err, ErrPublishDenied) {
 +		// The control counts the denied stream publish as a raw JetStream API attempt.
 +		c.apiBank().RawAttempt(caller, msg.Subject)

@@ -7,9 +7,10 @@ The step names are those the native test's export writes (cmd/dispatch/jsapi_pro
 Applied with git apply from the repository root of a separate jj workspace of the exact head, before compiling.
 
 diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/jsapi.go
+index e3f8949204..af5e8057b3 100644
 --- a/packages/envoy/internal/bus/jsapi.go
 +++ b/packages/envoy/internal/bus/jsapi.go
-@@ -615,6 +615,10 @@
+@@ -615,6 +615,10 @@ func (b *JetStreamAPIBank) countOperation(caller JetStreamCaller, kind JetStream
  		return
  	}
  	key := operationKey{caller: uint8(caller.raw()), kind: kind.kind(), outcome: outcome, code: code}
@@ -17,6 +18,6 @@ diff --git a/packages/envoy/internal/bus/jsapi.go b/packages/envoy/internal/bus/
 +	if key.kind <= uint8(OperationPublish) {
 +		key.kind ^= 1
 +	}
+ 	observeAPIOperationBeforeAccounting(b)
  	if !apiCountsOff(b) {
  		b.mu.Lock()
- 		wrapped := b.operations.add(key)
