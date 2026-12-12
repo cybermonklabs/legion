@@ -16,8 +16,9 @@
 #     `[bot]` suffix kept. The same login, in any letter case, takes the same <n> everywhere in
 #     the body, numbered in the order of the body's `login` and `username` values, then of its
 #     emails' local parts (below). Every occurrence of such a login
-#     as a word of its own in any other string (a URL's path, a `full_name`, a `label`, a
-#     comment's text) is rewritten to the same value. A word of its own is one with no letter,
+#     as a word of its own in any other string (a URL's path, query or fragment, a `full_name`,
+#     a `label`, a comment's text, but not a URL's scheme or authority) is rewritten to the same
+#     value, a `[bot]` after it kept. A word of its own is one with no letter,
 #     digit or `-` before it, no `.` right before it, and no letter, digit, `-` or `.`-and-a-letter
 #     or digit after it but a `.git` that ends there, so `example.invalid`, `octocoders-linter`
 #     or `api.github.com` is never taken for a login's word, and the `<login>` of a clone URL's
@@ -41,9 +42,11 @@
 #     new values after the field ids, in text order. Issue, pull request, milestone and attempt
 #     URL numbers, avatar versions, ports, diff hunk headers and SPDX version numbers in a
 #     repository's license URL stay, so a small id does not change those numbers.
-#     The id rewrite reads the text as it came in, as the id checks do, and keeps each login's
-#     word and each email whole, in a text or inside a URL, so an id never changes a login's or
-#     email's digits and no later rewrite reaches a number.
+#     The id rewrite reads the text as it came in, as the id checks do.
+#     It writes each login's word as the login's value and keeps each email whole, in a text or
+#     inside a URL, so an id never changes a login's or email's digits.
+#     The host and email rewrites that follow replace a whole host or email, and no login is
+#     rewritten after the id rewrite, so no later rewrite turns a number it wrote into another.
 #     SHA letter-and-digit runs and the hex references of a compare URL, even an all-digit
 #     reference, keep their bytes.
 #     A run of sentence or markdown punctuation (`.` `,` `)` `]` `'` `` ` `` `*` `!` `?` `;` `:`)
@@ -66,7 +69,15 @@
 #     .dev, .app, .ai, .co, .cloud, .me, .us, .info, .biz, .edu, .gov, .xyz, .tech) or in
 #     .internal or .local that is left in a string once its URLs, git addresses and emails are
 #     rewritten, such as `github.com/octocat` in a text, or the `github.com` of
-#     `<name>@github.com`, after an `@` that begins no email;
+#     `<name>@github.com`, after an `@` that begins no email.
+#     Such a name is found wherever it starts, after a `.`, a backtick or a `]` too, and its
+#     labels may be parted by `\.` (a backslash, then a period) as well as by `.`, so the rest of
+#     a host that a URL's rewritten host leaves (``https://example.invalid`.corp.mycompany.com``,
+#     `https://example.invalid\.corp-internal\.mycompany\.com`) is refused;
+#   - a login made only of digits (a `login` or `username` value, less a `[bot]` suffix), or an
+#     email in a text whose user, as the email rewrite reads it (less a `<digits>+` prefix and a
+#     `[bot]` suffix), is made only of digits: the scrub cannot tell its word from a number.
+#     The refusal prints no email;
 #   - a digits-only URL path segment or query value outside a known id or non-id context:
 #     the scrub cannot tell whether that number is an id;
 #   - a number in a field a consumer reads that equals an id outside a recognized id form;
@@ -128,7 +139,9 @@ def ipv6_url_re: "[A-Za-z][A-Za-z0-9+.-]*://(?:git@)?\\[";
 def ipv4_re: "(?<![0-9.])[0-9]{1,3}(?:\\.[0-9]{1,3}){3}(?![0-9]|\\.[0-9])";
 def scp_re: "(?<![A-Za-z0-9._%+-])(?<u>[A-Za-z0-9._%+-]+)@(?<h>[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?):(?=[A-Za-z0-9~/])";
 def email_re: "(?<![A-Za-z0-9._%+-])(?<!://)(?<e>[A-Za-z0-9._%+-]+(?:\\[bot\\])?@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)+)(?![A-Za-z0-9-]|\\.[A-Za-z0-9]|:[A-Za-z0-9~/])";
-def bare_host_re: "(?<![A-Za-z0-9.-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\.)+(?:com|net|org|io|dev|app|ai|co|cloud|me|us|info|biz|edu|gov|xyz|tech|internal|local)(?![A-Za-z0-9-]|\\.[A-Za-z0-9])";
+# No lookbehind bounds where a name starts: a URL's host rewrite can leave the rest of a host after
+# a `.`, and a `\.` parts the labels of an escaped host as a `.` does.
+def bare_host_re: "(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\\\\?\\.)+(?:com|net|org|io|dev|app|ai|co|cloud|me|us|info|biz|edu|gov|xyz|tech|internal|local)(?![A-Za-z0-9-]|\\\\?\\.[A-Za-z0-9])";
 def whole_url_re: "(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]*://[^\\s\"<>]*";
 def url_authority_re: "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*";
 def token_re: "(?<![A-Za-z0-9])[0-9]+(?![A-Za-z0-9])";
@@ -136,8 +149,9 @@ def token_re: "(?<![A-Za-z0-9])[0-9]+(?![A-Za-z0-9])";
 # markdown punctuation that reaches its end is no part of it.
 def url_end: "(?=[.,)\\]'`*!?;:]*$)";
 def path_end: "(?:(?![A-Za-z0-9._~%+-])|\(url_end))";
-# $login_re matches a login's word, and is null when the body holds no login. The id pass keeps
-# each login's word and each email whole, in a text and inside a URL.
+# $login_re matches a login's word, and is null when the body holds no login. The id pass writes
+# each login's word as the login's value and keeps each email whole, in a text and inside a URL,
+# so no rewrite after it turns a number it wrote into another.
 def text_ids_re($login_re):
   email_re
   + "|(?<url>\(whole_url_re))"
@@ -162,33 +176,39 @@ def url_ids_re($p; $login_re):
 # The id checks (form_ids, plain_ids, and unknown_url_ids with each URL's userinfo masked) read
 # the text as it came in, with the alternatives text_ids rewrites it by, so they judge the numbers
 # the rewrite reaches and no other: a protected number, or a digit of a login's word or an email,
-# is neither collected as an id nor rewritten.
+# is neither collected nor rewritten as an id.
 # Each text contributes its URL forms before its git and noreply users, left to right in each.
 def noreply_id: capture("^(?<id>[0-9]+)\\+[^@]+@users\\.noreply\\.github\\.com$"; "i") | .id;
 def form_ids($p; $login_re):
   [capture(text_ids_re($login_re); "g")] as $parts
   | ($parts[] | .url // empty | capture(url_ids_re($p; $login_re); "g") | .url_id // .fragment_id // .query_id // empty),
     ($parts[] | .org_id // (.e // empty | noreply_id) // empty);
-def url_ids($numbers; $p; $login_re):
+# Each login's word, in any letter case, written as the login's value.
+def logins_written($logins; $login_re): if $login_re == null then . else gsub($login_re; $logins[.login | ascii_downcase]) end;
+# The id pass also writes a login's word inside the URL forms it keeps or maps: a word such as
+# `compare`, `licenses`, `runs`, `pull` or `v`, or a query key. A fragment prefix holds none: the
+# `-` or the id after its last word keeps that word from being a login's word.
+# The authority keeps its scheme and `git@`, and the host rewrite writes its host.
+def url_ids($numbers; $logins; $p; $login_re):
   gsub(url_ids_re($p; $login_re);
     if .authority != null then .authority
-    elif .sha_compare != null then .sha_compare
-    elif .license != null then .license
+    elif .sha_compare != null then .sha_compare | logins_written($logins; $login_re)
+    elif .license != null then .license | logins_written($logins; $login_re)
     elif .e != null then .e
-    elif .login != null then .login
-    elif .url_id != null then "\(.id_prefix)\($numbers[.url_id])"
+    elif .login != null then $logins[.login | ascii_downcase]
+    elif .url_id != null then "\(.id_prefix | logins_written($logins; $login_re))\($numbers[.url_id])"
     elif .fragment_id != null then "\(.fragment_prefix)\($numbers[.fragment_id])"
-    elif .query_id != null then "\(.query_prefix)\($numbers[.query_id])"
-    elif .number != null then .number
-    elif .query_value != null then "\(.query_value_prefix)\($numbers[.query_value] // .query_value)"
+    elif .query_id != null then "\(.query_prefix | logins_written($logins; $login_re))\($numbers[.query_id])"
+    elif .number != null then .number | logins_written($logins; $login_re)
+    elif .query_value != null then "\(.query_value_prefix | logins_written($logins; $login_re))\($numbers[.query_value] // .query_value)"
     elif .path_id != null then "/\($numbers[.path_id] // .path_id)"
     else "\($numbers[.url_token] // .url_token)"
     end);
-def text_ids($numbers; $p; $login_re):
+def text_ids($numbers; $logins; $p; $login_re):
   gsub(text_ids_re($login_re);
     if .e != null then .e
-    elif .url != null then .url | url_ids($numbers; $p; $login_re)
-    elif .login != null then .login
+    elif .url != null then .url | url_ids($numbers; $logins; $p; $login_re)
+    elif .login != null then $logins[.login | ascii_downcase]
     elif .org_id != null then "org-\($numbers[.org_id])@"
     elif .hunk != null then .hunk
     else "\($numbers[.token] // .token)"
@@ -261,14 +281,15 @@ def unknown_url_ids($numbers; $p; $login_re):
 
 # The `git@` of an `ssh://git@<host>` URL is the one userinfo allowed, and only when the URL is
 # not glued to the character before it: url_re rewrites no glued URL's host.
-def refusals_of($p; $numbers; $mails; $login_re):
+def refusals_of($p; $numbers; $logins; $mails; $login_re):
   . as $s
   | [ (if any(match(userinfo_re; "g"); .string != "ssh://git@" or (.offset > 0 and ($s[.offset - 1:.offset] | test("[A-Za-z0-9+.-]")))) then "a URL that carries userinfo" else empty end),
       (if test(ipv6_url_re) then "an IP address as a URL's host" else empty end),
       (userinfo_masked | match(ipv4_re; "g") | "an IP address (\(.string))"),
       (userinfo_masked | match(scp_re; "g") | select(.captures[0].string | . != "git" and (test("^org-[0-9]+$") | not)) | "an address \(.captures[0].string)@<host>: whose user is not git"),
       ($s | userinfo_masked | hosts_rewritten | gsub(email_re; "e@example.invalid") | match(bare_host_re; "gi") | "a host outside a URL or an email (\(.string))"),
-      (if $s | text_ids($numbers; $p; $login_re) | hosts_rewritten | unmapped_email($mails) then "an email the scrub did not map" else empty end),
+      (if $s | text_ids($numbers; $logins; $p; $login_re) | hosts_rewritten | unmapped_email($mails) then "an email the scrub did not map" else empty end),
+      (if any(match(email_re; "g"); .string | email_local | test("^[0-9]+$")) then "an email whose user is made only of digits, which the scrub cannot tell from a number" else empty end),
       ($s | unknown_url_ids($numbers; $p; $login_re)) ]
   | map("\(field_of($p)): \(.)");
 
@@ -281,7 +302,7 @@ def refusals_of($p; $numbers; $mails; $login_re):
 | ( reduce (([ $strings[] | select(.k | login_key) | .s | bare_login | ascii_downcase | select(. != "") ] + [ $emails[] | email_local | select(. != "") ])[]) as $l
       ({}; if has($l) then . else . + {($l): "scrubbed-login-\(length + 1)"} end) ) as $logins
 | ( reduce ($emails[] | ascii_downcase) as $e ({}; if has($e) then . else . + {($e): "\($logins[$e | email_local])@example.invalid"} end) ) as $mails
-# A login's word in any letter case: the login rewrite replaces it, and the id pass keeps it whole.
+# A login's word in any letter case, which the id pass writes as the login's value.
 | ( $logins | keys | sort_by(-length) | map(escaped) | join("|") ) as $alternatives
 | ( if $alternatives == "" then null else "(?i:(?<![A-Za-z0-9.-])(?<login>\($alternatives))(?![A-Za-z0-9-]|\\.(?!git(?![A-Za-z0-9-]|\\.[A-Za-z0-9]))[A-Za-z0-9]))" end ) as $login_re
 | ( reduce (($ids[] | .n | tostring), ($texts[] | .p as $p | .s | form_ids($p; $login_re))) as $n ({}; if has($n) then . else . + {($n): (1000000 + length + 1)} end) ) as $numbers
@@ -292,7 +313,9 @@ def refusals_of($p; $numbers; $mails; $login_re):
     | (.s | capture("^GitHub Actions (?<id>[0-9]+)$") | .id) as $id
     | select(any($ids[]; .p[0:-1] == $p[0:-1] and (.p[-1] | ascii_downcase) == "runner_id" and (.n | tostring) == $id))
     | $p ] as $runner_names
-| [ ($texts[] | .s as $s | .p as $p | $s | refusals_of($p; $numbers; $mails; $login_re) | .[]),
+| [ ($strings[] | select((.k | login_key) and (.s | bare_login | test("^[0-9]+$")))
+     | "\(field_of(.p)): a login made only of digits, which the scrub cannot tell from a number"),
+    ($texts[] | .s as $s | .p as $p | $s | refusals_of($p; $numbers; $logins; $mails; $login_re) | .[]),
     ($texts[] | .p as $p
      | select(consumer_field($p; $consumer_fields))
      | select(all($runner_names[]; . != $p))
@@ -311,10 +334,9 @@ def refusals_of($p; $numbers; $mails; $login_re):
               elif ($x.k | node_key) then $nodes[$x.s]
               elif $nodes[$x.s] != null then $nodes[$x.s]
               else $x.s
-                | text_ids($numbers; $x.p; $login_re)
+                | text_ids($numbers; $logins; $x.p; $login_re)
                 | hosts_rewritten
                 | emails_rewritten($mails)
-                | if $login_re == null then . else gsub($login_re; $logins[.login | ascii_downcase]) end
               end))
           | reduce $ids[] as $x (.; setpath($x.p; $numbers[$x.n | tostring]))
         ) }
