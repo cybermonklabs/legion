@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 )
 
@@ -355,4 +356,53 @@ func TestRankLinesNameTheDecisionAnUnreadWriteCloses(t *testing.T) {
 	expired.WantValues(t, map[string]any{"askId": float64(ask.ID), "at": testlog.JSONTime(deadline), "reason": record.RankReasonExpired,
 		"setAside": false, "written": true})
 	wantUnread(t, expired, readTestRank(t, pool, a).Unread)
+}
+
+// onCommitFirst is a handler that registers its function on the transaction's commit hooks ahead
+// of every handler after it, so the function runs once the transaction has committed and before
+// those handlers' own hooks.
+type onCommitFirst func()
+
+func (f onCommitFirst) Apply(ctx context.Context, _ pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	store.OnCommit(ctx, f)
+	return intake.Result{}, nil
+}
+
+// The daemon's facts run one after another under the fact lock, which the take's transaction
+// releases at its commit, before that transaction's commit hooks have run. A fact that writes the
+// rank unread right after the take's commit, while the take's hooks have yet to run, closes the
+// decision the store holds, the one taken for the ask, and its unread line names that ask. Here the
+// expiry of the hidden-input decision runs between the take's commit and its hooks.
+func TestTheUnreadLineThatClosesADecisionNamesItsAskBeforeTheTakesHooksRun(t *testing.T) {
+	t.Parallel()
+	logs := &testlog.Buffer{}
+	pool, a := migratedPool(t), newAdmission(t, 1, testlog.ProductionLogger(logs))
+	seedSlotted(t, pool, "LEGION-9", "A")
+	seedWaiting(t, pool, rankFirst, "B")
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	answer.HiddenInputs, answer.RequestedAt = true, fixedNow
+	deadline := fixedNow.Add(record.HiddenRankTTL)
+	var expired error
+	expire := onCommitFirst(func() {
+		a.UseClock(func() time.Time { return deadline })
+		_, expired = intake.ApplyFact(context.Background(), pool, "rank-test", "expired-before-the-takes-hooks", intake.RankExpired{At: deadline}, a)
+	})
+	if _, err := intake.ApplyFact(context.Background(), pool, "test-rank", "take-whose-hooks-wait", intake.RankDecisionRead{Ask: ask, Answer: &answer},
+		expire, a); err != nil {
+		t.Fatalf("apply the take: %v", err)
+	}
+	if expired != nil {
+		t.Fatalf("apply the expiry: %v", expired)
+	}
+	stored := readTestRank(t, pool, a)
+	if stored.Unread == nil || stored.Unread.Reason != record.RankReasonExpired {
+		t.Fatalf("the rank state is %+v, want the expiry's unread state: the case's premise", stored)
+	}
+	lines := testlog.LoggedLines(t, logs.String(), RankUnreadLine)
+	if len(lines) != 2 {
+		t.Fatalf("%d unread lines, want the boot's and the expiry's:\n%s", len(lines), logs.String())
+	}
+	lines[1].WantValues(t, map[string]any{"askId": float64(ask.ID), "reason": record.RankReasonExpired, "setAside": false, "written": true})
 }
