@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -1234,8 +1235,10 @@ func (r *SessionRegistry) updateEntry(ctx context.Context, kv bus.KeyValue, epoc
 // which leaves the entry as that writer wrote it and is no error: the caller registers the session
 // in full. Any other failure is the error, a write whose answer did not come among them, which may
 // still land: it is fenced on revision, so it replaces only the entry the caller kept. sent is the
-// series the caller counts the attempt on, nil for none: it is counted as it is sent, a refused one
-// and one whose answer is lost included (writeEntryAt).
+// series the caller counts the registration on, nil for none: it is counted once for this call, on
+// the first send of the write that goes out, and never again in it, so a send again of one no
+// stream took is not counted again, while a refused one and one whose answer is lost are still
+// counted once (firstSend, writeEntryAt).
 func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry SessionEntry, revision uint64, sent bus.Sent) (written uint64, lost bool, err error) {
 	entry.SessionID = sessionID
 	if entry.MachineID == "" {
@@ -1243,11 +1246,34 @@ func (r *SessionRegistry) PutAt(ctx context.Context, sessionID string, entry Ses
 	}
 	entry.UpdatedAt = r.now().UnixMilli()
 	kv, epoch := r.watcher.Handle()
-	written, lost, err = r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision, sent)
+	written, lost, err = r.writeEntryAt(ctx, kv, epoch, sessionID, entry, revision, countedOnce(sent))
 	if err != nil {
 		return 0, false, fmt.Errorf("write session %s to the bucket: %w", sessionID, err)
 	}
 	return written, lost, nil
+}
+
+// firstSend is a series that counts only the first send of one write (countedOnce): its Inc moves
+// sent on its first call, and does nothing on every call after it, from any goroutine.
+type firstSend struct {
+	sent bus.Sent
+	done atomic.Bool
+}
+
+// Inc moves sent, with labels, on the first call alone.
+func (s *firstSend) Inc(labels ...[2]string) {
+	if s.done.CompareAndSwap(false, true) {
+		s.sent.Inc(labels...)
+	}
+}
+
+// countedOnce is sent counting only the first send it is given (firstSend), for one call's write.
+// A nil sent stays nil, so it counts nothing.
+func countedOnce(sent bus.Sent) bus.Sent {
+	if sent == nil {
+		return nil
+	}
+	return &firstSend{sent: sent}
 }
 
 // RewriteOutcome is how one attempt of RewriteUnchanged ended.
