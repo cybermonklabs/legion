@@ -875,7 +875,8 @@ if (!countsOnly) {
   for (const kind of ["b", "c", "a", "pending"] as const) {
     const held = [...classes].filter(([name]) => name.startsWith(`(${kind})`));
     if (held.length === 0) continue;
-    const heading = kind === "pending" ? "pending kind (a) spelling classes:" : `kind (${kind}) classes:`;
+    const heading =
+      kind === "pending" ? "pending kind (a) spelling classes:" : `kind (${kind}) classes:`;
     lines.push("", heading);
     for (const [name, entry] of held.sort(([, x], [, y]) => y.count - x.count)) {
       lines.push(`${String(entry.count).padStart(8)}  ${name}`);
