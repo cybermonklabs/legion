@@ -115,7 +115,7 @@ func TestTheDecodeReadsTheStateDocumentTheDaemonWrote(t *testing.T) {
 				t.Fatalf("daemon.stateSeq = %v, want the state sequence the state reflects: a whole read of a state without one is no starting point", state.Daemon.StateSeq)
 			}
 			// An intake with no bus client, as ReadWhole's, reads the address alone (fetchWhole).
-			read := newIntake(nil, nil).fetchWhole(t.Context(), Settings{Project: state.Daemon.Project, StateURL: server.URL}, time.Now())
+			read := newIntake(nil, nil).fetchWhole(t.Context(), ReadSource{Project: state.Daemon.Project, StateURL: server.URL}, time.Now())
 			if read.failure != nil || !read.observed || read.stateSeq == nil || *read.stateSeq != *state.Daemon.StateSeq {
 				t.Errorf("a whole read of the golden for project %s = failure %v, observed %v, stateSeq %v; want a good read at stateSeq %d",
 					state.Daemon.Project, read.failure, read.observed, read.stateSeq, *state.Daemon.StateSeq)

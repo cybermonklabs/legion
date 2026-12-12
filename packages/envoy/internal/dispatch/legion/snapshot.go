@@ -29,7 +29,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 )
@@ -406,7 +405,7 @@ func answeredWith(word string) error {
 	return fmt.Errorf("%w: %w: %s", ErrUnavailable, ErrSnapshotAnswerError, word)
 }
 
-// fetchSnapshot takes setting's project's state for read as a snapshot over the bus, or from the
+// fetchSnapshot takes source's project's state for read as a snapshot over the bus, or from the
 // project's address where no daemon accepts the request (unaccepted), and answers the state and
 // why it is none; read takes the transport, the request and the size. It takes one of the reads in
 // flight first (takeRead), and answers ErrReadsInFlight where none is left.
@@ -415,14 +414,14 @@ func answeredWith(word string) error {
 // within the accept bound, which runs from the publish (publishRequest). It then waits, up to that
 // bound, for the answer's first message: none, or a publish the bus refused, reads the address in
 // its place. A publish whose acknowledgement did not come may have reached the stream
-// (bus.ErrUnacknowledged), so the read waits for an answer to it all the same. Once an answer has
+// (errRequestUnacknowledged), so the read waits for an answer to it all the same. Once an answer has
 // come it waits up to the transfer bound for its end, and never reads the address: a daemon that
 // accepted is not one of an earlier release, so its error, a missing part or a slow transfer is
 // a failed read (snapshotWait.giveUp). An answer that is the error budget is logged with the
 // project and the reason (budgetLine). So a read waits the accept bound and then the transfer
 // bound, or RequestTimeout of the address read, at the most: 70 s. A ctx that ends answers its
 // error.
-func (in *Intake) fetchSnapshot(ctx context.Context, setting Settings, started time.Time, read *wholeRead) (State, error) {
+func (in *Intake) fetchSnapshot(ctx context.Context, source ReadSource, started time.Time, read *wholeRead) (State, error) {
 	read.transport = transportSnapshot
 	if !in.takeRead() {
 		return State{}, fmt.Errorf("%w: %d of them", ErrReadsInFlight, in.maxReads)
@@ -430,16 +429,16 @@ func (in *Intake) fetchSnapshot(ctx context.Context, setting Settings, started t
 	defer in.endRead()
 	request := uuid.NewString()
 	read.request = request
-	wait := in.awaitSnapshot(setting.Project, request)
+	wait := in.awaitSnapshot(source.Project, request)
 	defer in.forgetSnapshot(request)
 	accept, stop := context.WithTimeout(ctx, in.acceptBound)
 	defer stop()
-	if err := in.publishRequest(accept, setting.Project, request, started); err != nil && !errors.Is(err, bus.ErrUnacknowledged) {
+	if err := in.publishRequest(accept, source.Project, request, started); err != nil && !errors.Is(err, errRequestUnacknowledged) {
 		if ctx.Err() != nil {
 			return State{}, ctx.Err()
 		}
-		in.logger().Warn(unpublishedLine, "project", setting.Project, "request", request, "error", err)
-		return in.unaccepted(ctx, setting, read, fmt.Errorf("publish the request: %w", err))
+		in.logger().Warn(unpublishedLine, "project", source.Project, "request", request, "error", err)
+		return in.unaccepted(ctx, source, read, fmt.Errorf("publish the request: %w", err))
 	}
 	select {
 	case <-wait.answered:
@@ -451,7 +450,7 @@ func (in *Intake) fetchSnapshot(ctx context.Context, setting Settings, started t
 		if err := ctx.Err(); err != nil {
 			return State{}, err
 		}
-		return in.unaccepted(ctx, setting, read, fmt.Errorf("no daemon accepted the request within %s", in.acceptBound))
+		return in.unaccepted(ctx, source, read, fmt.Errorf("no daemon accepted the request within %s", in.acceptBound))
 	}
 	transfer := time.NewTimer(in.transferBound)
 	defer transfer.Stop()
@@ -464,30 +463,44 @@ func (in *Intake) fetchSnapshot(ctx context.Context, setting Settings, started t
 	}
 	state, err := wait.state(read)
 	if errors.Is(err, ErrSnapshotBudget) {
-		in.logger().Warn(budgetLine, "project", setting.Project, "request", request, "error", err.Error())
+		in.logger().Warn(budgetLine, "project", source.Project, "request", request, "error", err.Error())
 	}
 	return state, err
 }
 
 // unaccepted is the state of a read whose request no daemon accepted, for why: the project's
-// address read over HTTP (readAddress) where setting names one, and otherwise
+// address, typed or retired, read over HTTP (readAddress) where source names one, and otherwise
 // ErrSnapshotNotAccepted naming why.
-func (in *Intake) unaccepted(ctx context.Context, setting Settings, read *wholeRead, why error) (State, error) {
-	if setting.StateURL == "" {
+func (in *Intake) unaccepted(ctx context.Context, source ReadSource, read *wholeRead, why error) (State, error) {
+	if source.StateURL == "" {
 		return State{}, fmt.Errorf("%w: %w: %v", ErrUnavailable, ErrSnapshotNotAccepted, why)
 	}
 	read.unaccepted = why.Error()
-	return in.readAddress(ctx, setting, read)
+	return in.readAddress(ctx, source, read)
 }
 
+// requestPublisher publishes one snapshot request on Dispatch's lane, as the envelope envelope on
+// topic under the stream's message id id, and answers once the stream has stored it or ctx has
+// ended: an error that wraps errRequestUnacknowledged where the publish went out and its
+// acknowledgement did not come, so the stream may hold it. The intake's bus client is the one in a
+// program (busRequests, intake.go).
+type requestPublisher interface {
+	publish(ctx context.Context, topic string, envelope contracts.Envelope, id string) error
+}
+
+// errRequestUnacknowledged is a request whose publish went out and whose acknowledgement did not
+// come (requestPublisher): the stream may hold it, so its read waits for an answer to it all the
+// same (fetchSnapshot).
+var errRequestUnacknowledged = errors.New("the stream did not acknowledge the snapshot request, and may hold it")
+
 // publishRequest publishes the snapshot request request of project's daemon on Dispatch's lane
-// (contracts.LegionStateRequestedSubject) through the intake's bus client, and answers once the
-// stream has acknowledged it, or ctx has ended. It is an Envoy envelope of source dispatch, built
-// as the outbox builds the envelope of each Dispatch event, whose event id, source event id,
-// dedupe key and trace id are request, published under the message id request
-// (bus.Client.PublishStoredAck), so the stream keeps one copy of it and the daemon hands each id
-// to its answer once. at, the read's start, is its requestedAt: the daemon drops a request older
-// than contracts.LegionStateRequestMaxAge when it reaches it.
+// (contracts.LegionStateRequestedSubject) through the intake's requestPublisher, and answers once
+// the stream has acknowledged it, or ctx has ended. It is an Envoy envelope of source dispatch,
+// built as the outbox builds the envelope of each Dispatch event, whose event id, source event id,
+// dedupe key and trace id are request, published under the message id request, so the stream
+// keeps one copy of it and the daemon hands each id to its answer once. at, the read's start, is
+// its requestedAt: the daemon drops a request older than contracts.LegionStateRequestMaxAge when
+// it reaches it.
 func (in *Intake) publishRequest(ctx context.Context, project, request string, at time.Time) error {
 	payload, err := json.Marshal(snapshotRequest{Project: project, RequestID: request, RequestedAt: at.UTC().Format(time.RFC3339Nano)})
 	if err != nil {
@@ -505,8 +518,7 @@ func (in *Intake) publishRequest(ctx context.Context, project, request string, a
 		Payload:        string(payload),
 		TraceID:        request,
 	}
-	_, err = in.requests.PublishStoredAck(ctx, topic, envelope, request)
-	return err
+	return in.requests.publish(ctx, topic, envelope, request)
 }
 
 // deliverPart takes one message of a snapshot answer on its project's snapshot key

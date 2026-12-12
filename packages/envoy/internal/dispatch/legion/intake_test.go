@@ -697,8 +697,8 @@ func (r *intakeRig) wakeLanded(project string) {
 }
 
 // drainedAll queues a barrier on settingsKey that, once it runs, queues a barrier on the runner of
-// each project with a Legion setting (ListSettings), and waits for the last of them to run: a
-// settings read queued on settingsKey before it (SettingsChanged) has queued each project's
+// each project with a read source (readSourceProjects), and waits for the last of them to run: a
+// settings read queued on settingsKey before it (queueStartingPoints) has queued each project's
 // starting point before those barriers, and everything queued on a project's runner before its
 // barrier has run by then. barred, where a test set it, runs once the projects' barriers are
 // queued. It waits for the barriers until end, or until the binary's deadline where end is the
@@ -712,12 +712,12 @@ func (r *intakeRig) drainedAll(end time.Time) bool {
 	in, barred := r.intake, r.barred
 	listed := make(chan queued, 1)
 	r.queue(settingsKey, func(ctx context.Context) {
-		settings, err := ListSettings(ctx, in.pool)
+		projects, err := readSourceProjects(ctx, in.pool)
 		var barriers []<-chan struct{}
-		for _, setting := range settings {
+		for _, project := range projects {
 			ran := make(chan struct{})
-			if !in.durable.Queue(setting.Project, func(context.Context) { close(ran) }) {
-				err = fmt.Errorf("the intake took no work on the runner of %s", setting.Project)
+			if !in.durable.Queue(project, func(context.Context) { close(ran) }) {
+				err = fmt.Errorf("the intake took no work on the runner of %s", project)
 				break
 			}
 			barriers = append(barriers, ran)
@@ -1791,7 +1791,10 @@ func TestAWholeReadAfterEventsAheadOfDispatchsClockIsTheNewestState(t *testing.T
 // cursor, one at or below it under a run the cursor has not followed (a daemon of the same store
 // whose counter went back), and one whose schema version is not the starting point's each read the
 // project whole once; a boot that follows reads nothing, under the cursor's run or another, and
-// neither does a boot replayed under the run the cursor followed last.
+// neither does a boot replayed under the run the cursor followed last. The schema read is made
+// where no sequence gap stands, so it leaves the cursor below the boot and the boot is applied
+// after it as a batch of its own (cursor.keeps): the boot's read is the newest whole read, not the
+// newest legion_reads row.
 func TestABootThatDoesNotFollowMakesOneWholeRead(t *testing.T) {
 	t.Parallel()
 	const otherRun = "a7d1c0e2-6b8f-4c3a-9e51-0f2b8d4c6a19"
@@ -1890,7 +1893,8 @@ func TestABootThatDoesNotFollowMakesOneWholeRead(t *testing.T) {
 			if served := daemon.served(); served != 2 || wholeReads != 2 {
 				t.Fatalf("the daemon served %d reads and legion_reads holds %v, want the starting read and one for the boot", served, reads)
 			}
-			requireWholeRead(t, reads[len(reads)-1], tc.reason, true)
+			whole := wholeReadsOf(t, rig.database, "INFRA")
+			requireWholeRead(t, whole[len(whole)-1], tc.reason, true)
 			requireLastSeq(t, rig.database, "INFRA", int64(tc.stateSeq))
 			lines := rig.requireWholeReadLines("INFRA", ReadReasonStart, tc.reason)
 			if lines[1]["stateSeq"] != float64(tc.stateSeq) {
@@ -2228,24 +2232,34 @@ func TestAFailedWholeReadIsTriedAgainAtTheNextMessageAndNoSooner(t *testing.T) {
 	}
 }
 
-// TestAMessageForAProjectWithNoSettingIsDropped: a message of a project no legion_settings row
-// names is acknowledged and writes nothing, and the drop is logged once per project per
-// dropLogEvery: LINUX's second and third messages log nothing, and its first message after
-// dropLogEvery has passed on the intake's clock logs again. The intake then remembers only the
-// projects it logged in the last dropLogEvery, so GHOST, logged before it, is forgotten.
-func TestAMessageForAProjectWithNoSettingIsDropped(t *testing.T) {
+// TestAStateMessageForAKeyThatIsNoProjectIsDropped: every legion table references projects(key),
+// so a message whose key is no Dispatch project is dropped before any insert: it is acknowledged,
+// writes no row of any table, asks no daemon for a snapshot, and its drop is logged once per key
+// per dropLogEvery (noProjectLine). SPECTRE's second and third messages log nothing, and its first
+// message after dropLogEvery has passed on the intake's clock logs again. The intake then remembers
+// only the keys it logged in the last dropLogEvery, so GHOST, logged before it, is forgotten. A
+// project Dispatch holds with no address, LINUX, is no such key: its message asks its daemon for a
+// snapshot, which the responder answers, and LINUX is recorded from it.
+func TestAStateMessageForAKeyThatIsNoProjectIsDropped(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
+	rig.acceptBound = 20 * time.Second
 	seedProject(t, rig.database, "LINUX")
+	linux := daemonState("LINUX", 5, planning("LINUX"))
+	pieces := gzipPieces(t, strings.NewReader(linux), 1)
+	taken := rig.answerSnapshots(func(request snapshotRequestSeen) []map[string]any {
+		return append([]map[string]any{partZero(request, rigRun)}, bodyMessages(request, rigRun, pieces, len(linux), 5)...)
+	})
 	rig.start()
-	rig.publish("LINUX", change(1, "LINUX-1", moved("phase", "planning")))
-	// A project Dispatch does not hold at all.
+	rig.publish("SPECTRE", change(1, "SPECTRE-1", moved("phase", "planning")))
 	rig.publish("GHOST", change(1, "GHOST-1", moved("phase", "planning")))
-	rig.publish("LINUX", change(2, "LINUX-1", moved("phase", "implementing")))
-	rig.publish("LINUX", change(3, "LINUX-1", moved("phase", "testing")))
+	rig.publish("SPECTRE", change(2, "SPECTRE-1", moved("phase", "implementing")))
+	rig.publish("SPECTRE", change(3, "SPECTRE-1", moved("phase", "testing")))
+	// The control: LINUX is a Dispatch project, so its message makes its starting read.
+	rig.publish("LINUX", change(1, "LINUX-1", moved("phase", "planning")))
 	rig.settled()
 
-	for _, project := range []string{"LINUX", "GHOST"} {
+	for _, project := range []string{"SPECTRE", "GHOST"} {
 		if rows := observations(t, rig.database, project); len(rows) != 0 {
 			t.Errorf("%s's observations = %v, want none", project, rows)
 		}
@@ -2253,19 +2267,31 @@ func TestAMessageForAProjectWithNoSettingIsDropped(t *testing.T) {
 			t.Errorf("%s's legion_reads = %v, want none", project, reads)
 		}
 	}
-	var cursors int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from legion_event_cursors`).Scan(&cursors); err != nil {
-		t.Fatalf("count the cursors: %v", err)
+	var cursors []string
+	rows, err := rig.database.Pool.Query(t.Context(), `select project from legion_event_cursors order by project`)
+	if err == nil {
+		cursors, err = pgx.CollectRows(rows, pgx.RowTo[string])
 	}
-	if cursors != 0 {
-		t.Errorf("%d cursors, want none", cursors)
+	if err != nil {
+		t.Fatalf("list the cursors: %v", err)
+	}
+	if !slices.Equal(cursors, []string{"LINUX"}) {
+		t.Errorf("the cursors are %v, want LINUX's alone: a key that is no project is given none", cursors)
+	}
+	for _, request := range taken() {
+		if request.project != "LINUX" {
+			t.Errorf("the responder took a snapshot request of %s, which is no Dispatch project: %+v", request.project, request)
+		}
+	}
+	if c := cursorOf(t, rig.database, "LINUX"); c.stateURL != BusIdentity || c.lastSeq == nil || *c.lastSeq != 5 {
+		t.Errorf("LINUX's cursor is %s, want it to follow the bus at its snapshot's 5", c)
 	}
 
-	// Each drop is logged after its message is acknowledged. LINUX's runner takes its messages in
-	// turn, so once the third is acknowledged the first two have logged what they log.
+	// Each drop is logged after its message is acknowledged. SPECTRE's runner takes its messages
+	// in turn, so once the third is acknowledged the first two have logged what they log.
 	logged := func() map[string]int {
 		counts := map[string]int{}
-		for _, line := range rig.logRecords(droppedLine) {
+		for _, line := range rig.logRecords(noProjectLine) {
 			counts[fmt.Sprint(line["project"])]++
 		}
 		return counts
@@ -2273,35 +2299,34 @@ func TestAMessageForAProjectWithNoSettingIsDropped(t *testing.T) {
 	var counts map[string]int
 	rig.waitFor(5*time.Second, func() bool {
 		counts = logged()
-		return counts["LINUX"] > 0 && counts["GHOST"] > 0
-	}, func() string { return fmt.Sprintf("drops logged %v, want LINUX and GHOST", counts) })
-	if want := map[string]int{"LINUX": 1, "GHOST": 1}; !maps.Equal(counts, want) {
-		t.Fatalf("drops logged %v, want %v: one line per project inside dropLogEvery", counts, want)
+		return counts["SPECTRE"] > 0 && counts["GHOST"] > 0
+	}, func() string { return fmt.Sprintf("drops logged %v, want SPECTRE and GHOST", counts) })
+	if want := map[string]int{"SPECTRE": 1, "GHOST": 1}; !maps.Equal(counts, want) {
+		t.Fatalf("drops logged %v, want %v: one line per key inside dropLogEvery", counts, want)
 	}
 
 	rig.clock.advance(dropLogEvery)
-	rig.publish("LINUX", change(4, "LINUX-1", moved("phase", "reviewing")))
-	rig.settled()
+	rig.publish("SPECTRE", change(4, "SPECTRE-1", moved("phase", "reviewing")))
 	rig.waitFor(5*time.Second, func() bool {
 		counts = logged()
-		return counts["LINUX"] >= 2
+		return counts["SPECTRE"] >= 2
 	}, func() string {
-		return fmt.Sprintf("drops logged %v, want a second LINUX line once dropLogEvery passed", counts)
+		return fmt.Sprintf("drops logged %v, want a second SPECTRE line once dropLogEvery passed", counts)
 	})
-	if want := map[string]int{"LINUX": 2, "GHOST": 1}; !maps.Equal(counts, want) {
+	if want := map[string]int{"SPECTRE": 2, "GHOST": 1}; !maps.Equal(counts, want) {
 		t.Errorf("drops logged %v, want %v", counts, want)
 	}
 	rig.intake.mu.Lock()
 	var remembered []string
 	for key := range rig.intake.reported {
-		if key.line == droppedLine {
+		if key.line == noProjectLine {
 			remembered = append(remembered, key.project)
 		}
 	}
 	rig.intake.mu.Unlock()
 	slices.Sort(remembered)
-	if !slices.Equal(remembered, []string{"LINUX"}) {
-		t.Errorf("the intake remembers the drops of %v, want LINUX alone: GHOST's entry is older than dropLogEvery", remembered)
+	if !slices.Equal(remembered, []string{"SPECTRE"}) {
+		t.Errorf("the intake remembers the drops of %v, want SPECTRE alone: GHOST's entry is older than dropLogEvery", remembered)
 	}
 }
 
@@ -2614,7 +2639,7 @@ func TestEventsWriteTheRowsAWholeReadOfTheSameStatesWrites(t *testing.T) {
 	// its daemon is read only where the test reads it, on the test's goroutine.
 	readsDaemon := newFakeDaemon(t, `{}`)
 	seedLegionProject(t, rig.database, reads, readsDaemon.URL)
-	readsSetting := Settings{Project: reads, StateURL: readsDaemon.URL}
+	readsSource := ReadSource{Project: reads, StateURL: readsDaemon.URL}
 
 	wholeReads := func() []string {
 		var reasons []string
@@ -2642,7 +2667,7 @@ func TestEventsWriteTheRowsAWholeReadOfTheSameStatesWrites(t *testing.T) {
 		rig.settled()
 		readsDaemon.serves(stateOfProject(t, step.state, reads))
 		var pending *wholeRead
-		if _, err := rig.intake.readWhole(t.Context(), readOf(readsSetting, ReadReasonStart), &pending); err != nil {
+		if _, err := rig.intake.readWhole(t.Context(), readOf(readsSource, ReadReasonStart), &pending); err != nil {
 			t.Fatalf("%s: read its state whole for %s: %v", name, reads, err)
 		}
 		if last := readRecords(t, rig.database, reads); len(last) == 0 || !last[len(last)-1].ok || !last[len(last)-1].readAt.Equal(step.at) {

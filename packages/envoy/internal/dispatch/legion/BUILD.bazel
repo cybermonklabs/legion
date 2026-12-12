@@ -57,6 +57,7 @@ go_test(
         "observations_lock_test.go",
         "phase_work_test.go",
         "read_rule_model_test.go",
+        "read_source_test.go",
         "released_hold_test.go",
         "session_title_test.go",
         "setting_write_test.go",

@@ -81,18 +81,18 @@ func (in *Intake) finished(msg *natsgo.Msg) {
 // judgeCrowded is one attempt at a message on its project's crowded key (crowdedKey), which runs
 // beside the project's runner while stateMaxWaiting of the project's messages wait there, behind a
 // read in flight for example. It makes no read and waits for none. In one transaction that holds
-// the project's position (lockCursor), it answers outcomeDropped for a project with no setting,
-// finishes a message whose hold a write of the setting ended (cursor.releases, endHold), and
-// answers outcomeForgotten, writing nothing, for a message the cursor finishes unapplied
+// the project's position (lockCursor), it answers outcomeDropped for a key that is no Dispatch
+// project, finishes a message whose hold a write of the setting ended (cursor.releases, endHold),
+// and answers outcomeForgotten, writing nothing, for a message the cursor finishes unapplied
 // (cursor.finishesUnapplied, a message of a store the cursor drops) while no whole read of the
-// project is in flight (readsNow). A read in flight can find that store behind the setting's URL
-// (the same store behind a new URL, a marked store a redeploy started there), and the cursor it
-// leaves then applies that store's later events, so a message of it past the cap is judged as any
-// other: its events may be past that read's snapshot. Every other message owes a read:
-// ReadReasonStore for a message of another store than the one a read verified behind the
-// setting's URL, as judge answers it, unless the cursor drops it (cursor.drops); otherwise the one
-// its position calls for against the cursor as it stands (stateMessage.unfollowed: a boot that
-// does not follow calls for ReadReasonBoot), and ReadReasonGap where it calls for none, since its
+// project is in flight (readsNow). A read in flight can find that store behind the source (the
+// same store behind a new URL, a marked store a redeploy started there), and the cursor it leaves
+// then applies that store's later events, so a message of it past the cap is judged as any other:
+// its events may be past that read's snapshot. Every other message owes a read: ReadReasonStore
+// for a message of another store than the one a read verified behind the source, as judge answers
+// it, unless the cursor drops it (cursor.drops); otherwise the one its position calls for against
+// the cursor as it stands (stateMessage.unfollowed: a boot that does not follow calls for
+// ReadReasonBoot), and ReadReasonGap where it calls for none, since its
 // events may be past the snapshot of the read in flight. The read rule decides the rest as for a
 // delivery that has made its read already, with the read in flight that inFlight answers
 // (cursor.readFor), so it never makes the read now: which message holds the read and goes back to
@@ -111,22 +111,23 @@ func (in *Intake) judgeCrowded(ctx context.Context, attempt *messageAttempt) (ou
 		return outcomeDone, fmt.Errorf("open the transaction of the Legion state events of %s: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	stateURL, current, found, err := lockCursor(ctx, tx, project)
+	source, current, found, err := lockCursor(ctx, tx, project)
 	attempt.cursor = current
-	finishes, dropped := current.finishesUnapplied(message, stateURL, attempt.seq)
+	identity := source.Identity()
+	finishes, dropped := current.finishesUnapplied(message, identity, attempt.seq)
 	switch {
 	case err != nil:
 		return outcomeDone, err
 	case !found:
 		return outcomeDropped, nil
 	case current.releases(attempt.seq):
-		return endHold(ctx, tx, project, current, attempt.seq, message.StateID)
+		return endHold(ctx, tx, project, current, attempt.seq, message.StateID, source.StateURL != "")
 	case finishes && !in.readsNow(project):
 		return outcomeForgotten, nil
 	}
 	reason := ReadReasonGap
 	switch unfollowed := message.unfollowed(current, nil); {
-	case current.follows(stateURL) && current.stateID != nil && !current.holdsStore(message.StateID) &&
+	case current.follows(identity) && current.stateID != nil && !current.holdsStore(message.StateID) &&
 		!dropped:
 		reason = ReadReasonStore
 	case unfollowed != "":

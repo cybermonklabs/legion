@@ -724,26 +724,22 @@ func TestAWriteOfTheSameURLWhileAReadOfItIsInFlightTakesThatReadAsItsStartingPoi
 	}
 }
 
-// TestASettingDeletedDuringAHoldDropsTheHeldMessage: R3 applies no message of a project with no
-// setting, and a delete of the setting resets the project's cursor as a write of another URL does
-// and keeps its row (settingWritten; read-rule-cases row 6.5, the architect's ruling of
-// 2026-11-25T06:25Z). INFRA's daemon refuses every read after its good starting read, and a gap's
-// message holds the owed read, going back to the stream after each read it makes: the intake's
-// clock jumps ReadRetryAfter less holdAtLeast at each reading, so each hand-back is holdAtLeast
-// long. Once it has gone back, the setting is deleted: the message's next delivery is dropped and
-// acknowledged, which releases the durable's ack floor, and the message goes back no more. The
-// cursor stays. It follows no daemon, owes nothing, names no holder, counts no hand-back and holds
-// no part. It records the message's stream sequence as released (released_holders): the delete
-// ended the hold, and the message's delivery after it is dropped before the cursor is read, so the
-// record stays. It keeps the start of the project's newest whole read (last_read_started_at): the
-// one it had before the delete, or a later one where the holder's redelivery read in the second
-// before the delete. At cdc5fd84 the delete deleted the cursor row, and that start with it.
-//
-// The message's hand-back is armed on the rig's clock (park), which nothing moves before the delete
-// has committed, so the message is out at the delete; runUntil then moves the clock on to the end
-// of the hand-back once the rig is quiet. The message is the stream's only one, so each delivery of
-// the durable is one of its: the durable delivers once after the delete, the delivery that is
-// dropped.
+// TestASettingDeletedDuringAHoldDropsTheHeldMessage: a delete of the setting forgets the project's
+// daemon: it resets the project's cursor and keeps its row (settingWritten; read-rule-cases row
+// 6.5, the architect's ruling of 2026-11-25T06:25Z), and records no store as one of a daemon the
+// setting named before, since the project's source is the bus from then on (cursor.reset). INFRA's
+// daemon refuses every read after its good starting read, and a gap's message holds the owed read,
+// going back to the stream after each read it makes: the intake's clock jumps ReadRetryAfter less
+// holdAtLeast at each reading, so each hand-back is holdAtLeast long. Once it has gone back, the
+// setting is deleted: the message's next delivery is finished unapplied and acknowledged
+// (writeReleasedLine), which releases the durable's ack floor, and the message goes back no more.
+// The cursor stays. It follows no daemon, owes nothing, names no holder, counts no hand-back, holds
+// no part, records no store of the daemon named before and marks no store: the delete recorded the
+// message's stream sequence as released (released_holders), and its next delivery took the record
+// out and, the project's source being the bus, marked nothing (endHold). It keeps the start of the
+// project's newest whole read (last_read_started_at): the one it had before the delete, or a later
+// one where the holder's redelivery read in the second before the delete. At cdc5fd84 the delete
+// deleted the cursor row, and that start with it.
 func TestASettingDeletedDuringAHoldDropsTheHeldMessage(t *testing.T) {
 	t.Parallel()
 	rig := newIntakeRig(t)
@@ -778,15 +774,15 @@ func TestASettingDeletedDuringAHoldDropsTheHeldMessage(t *testing.T) {
 	if after := len(rig.heldValues(holder, "handBack")) - atDelete; after > 1 {
 		t.Errorf("the held message went back %d more times after the delete, want at most the one in flight at the delete", after)
 	}
-	if drops := rig.awaitLogRecords(droppedLine, 1); drops[0]["project"] != "INFRA" {
-		t.Errorf("the drops logged = %v, want one naming INFRA", drops)
+	if released := rig.awaitLogRecords(writeReleasedLine, 1); released[0]["project"] != "INFRA" || released[0]["streamSeq"] != float64(holder) {
+		t.Errorf("the releases logged = %v, want one naming INFRA and the held message at %d", released, holder)
 	}
 	if got := history(t, rig.database, "INFRA", "INFRA-1", FieldPhase); slices.Contains(got, `"merging"`) {
 		t.Errorf("the phase's history is %v: the held message was applied", got)
 	}
 	if c := cursorOf(t, rig.database, "INFRA"); c.stateURL != "" || c.readOwed || c.readHolder != nil || c.readHolds != 0 ||
-		!slices.Equal(c.releasedHolders, []int64{int64(holder)}) {
-		t.Errorf("INFRA's cursor after the delete of its setting is %s, want it kept and reset: following no daemon, nothing owed, no holder and no hand-back counted, with the held message's stream sequence %d recorded as released", c, holder)
+		len(c.releasedHolders) != 0 || c.previousStateID != nil || len(c.foreignStateIDs) != 0 {
+		t.Errorf("INFRA's cursor after the delete of its setting is %s, want it kept and reset: following no daemon, nothing owed, no holder and no hand-back counted, no store recorded or marked, and the held message's release taken out at its delivery", c)
 	}
 	if after := lastReadStartedAt(t, rig, "INFRA"); after.Before(started) {
 		t.Errorf("the start of INFRA's newest whole read is %s after the delete of its setting, want the %s it had before the delete, or a later one", after, started)

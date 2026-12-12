@@ -58,28 +58,28 @@ const holdAtLeast = time.Second
 // then goes (cursor.reset), so that message may hold a read again for about 11 minutes more.
 const stateMaxHolds = 10
 
-// owedRead is a whole read to make: the setting whose daemon it reads, the reason its legion_reads
-// row records, and every reason it is made for in the order they called for it, reason first
-// (joined), which its log line names (finishWhole). clears is the reasons the cursor owed when the
-// read was decided, which its record clears; what the record leaves of a reason that a message adds
-// while the read is in flight (judgeCrowded) is cursor.afterRead's rule.
+// owedRead is a whole read to make: the read source whose daemon it reads, the reason its
+// legion_reads row records, and every reason it is made for in the order they called for it,
+// reason first (joined), which its log line names (finishWhole). clears is the reasons the cursor
+// owed when the read was decided, which its record clears; what the record leaves of a reason that
+// a message adds while the read is in flight (judgeCrowded) is cursor.afterRead's rule.
 //
 // store is the store of the message that makes the read where that message is of another store
 // than the cursor's (ReadReasonStore), and "" for every other read, a read that no message makes
 // among them: a good read that finds the cursor's store unchanged marks it as no daemon of the
 // project (cursor.afterRead, foreign_state_ids).
 type owedRead struct {
-	setting Settings
-	reason  string
-	joined  []string
-	clears  []string
-	store   string
+	source ReadSource
+	reason string
+	joined []string
+	clears []string
+	store  string
 }
 
-// readOf is the whole read of setting's daemon made for reason alone, decided while the cursor owed
+// readOf is the whole read of source's daemon made for reason alone, decided while the cursor owed
 // no read: its record clears no reason.
-func readOf(setting Settings, reason string) owedRead {
-	return owedRead{setting: setting, reason: reason, joined: []string{reason}}
+func readOf(source ReadSource, reason string) owedRead {
+	return owedRead{source: source, reason: reason, joined: []string{reason}}
 }
 
 // owe records on project's cursor, through db (a batch's transaction, or the pool), what answer
@@ -246,16 +246,17 @@ type readAnswer struct {
 	hold    bool
 	release bool
 	holds   int
-	// later is, for a call no message makes, the time left until the starting read is due, where
-	// the call is for that read (ReadReasonStart), the read is not due and no message holds it: a
-	// wake's or a take-over's call then defers one call of the starting point for when the minute
-	// ends (startingPoint). It is 0 for every other call.
+	// later is, for a call no message makes, the time left until the read the call is for is due,
+	// where that read is the starting read (ReadReasonStart) or the read of a typed address
+	// (ReadReasonAddress), the read is not due and no message holds it: a wake's or a take-over's
+	// call then defers one call of the starting point for when the minute ends (startingPoint). It
+	// is 0 for every other call.
 	later time.Duration
 }
 
-// of is the read answer makes now, of setting's daemon.
-func (a readAnswer) of(setting Settings) owedRead {
-	return owedRead{setting: setting, reason: a.reason, joined: a.joined, clears: a.clears, store: a.store}
+// of is the read answer makes now, of source's daemon.
+func (a readAnswer) of(source ReadSource) owedRead {
+	return owedRead{source: source, reason: a.reason, joined: a.joined, clears: a.clears, store: a.store}
 }
 
 // readFor is the one rule of every whole read, which each call for one decides by: a message's
@@ -285,6 +286,9 @@ func (a readAnswer) of(setting Settings) owedRead {
 //     read, of any kind, began less than ReadRetryAfter ago (read-rule-cases v11, row 3.2): the
 //     starting read is owed and held as every read below. A call no message makes that finds it
 //     so, and that no message holds, answers the time left until it is due (readAnswer.later).
+//   - ReadReasonAddress is a read as any below, and a call no message makes that finds it not due,
+//     and that no message holds, answers the time left until it is due as for the starting read:
+//     the read of a typed address is deferred to the end of the minute, never dropped.
 //   - A call with no reason, where no read is owed, makes no read and owes none.
 //   - A call no message makes, where the cursor names a holder, makes no read, due or not,
 //     whatever its reason, ReadReasonStart included: it joins the holder's read, which the
@@ -322,9 +326,9 @@ func (a readAnswer) of(setting Settings) owedRead {
 // the most in all, across take-overs too, which make no read of their own meanwhile. A failed
 // read that no message holds, a starting point's or one whose message went back stateMaxHolds
 // times, is made at the project's next message, boot, settings change or take-over, once it is
-// due: the next message to call holds it. A starting read that a write's wake or a take-over finds
-// not due, and that no message holds, is made when it is due by one deferred call (startingPoint),
-// which readAnswer.later times.
+// due: the next message to call holds it. A starting read, or a read of a typed address, that a
+// write's wake or a take-over finds not due, and that no message holds, is made when it is due by
+// one deferred call (startingPoint), which readAnswer.later times.
 func (c cursor) readFor(reason string, now time.Time, seq int64, made bool, flight *readInFlight) readAnswer {
 	dueIn := c.readDueIn(now)
 	if flight != nil {
@@ -359,9 +363,10 @@ func (c cursor) readFor(reason string, now time.Time, seq int64, made bool, flig
 	back := min(max(dueIn, holdAtLeast), ReadRetryAfter)
 	switch {
 	case seq == 0:
-		// No message calls: none holds the read. A starting read that no message holds is due
-		// dueIn from now, and a wake defers its call for it that long (startingPoint).
-		if reason == ReadReasonStart && c.readHolder == nil {
+		// No message calls: none holds the read. A starting read, or a read of a typed address,
+		// that no message holds is due dueIn from now, and a wake or a take-over defers its call
+		// for it that long (startingPoint).
+		if (reason == ReadReasonStart || reason == ReadReasonAddress) && c.readHolder == nil {
 			answer.later = dueIn
 		}
 	case flight != nil && flight.pastCap == seq && !c.heldBy(seq):
@@ -380,22 +385,23 @@ func (c cursor) readFor(reason string, now time.Time, seq int64, made bool, flig
 	return answer
 }
 
-// follows reports whether the cursor follows the daemon at stateURL. A cursor that is missing, or
-// that follows another daemon than the setting names, or none at all, as a write of the setting
-// leaves it (settingWritten), is no starting point.
-func (c cursor) follows(stateURL string) bool {
-	return c.exists && c.stateURL == stateURL
+// follows reports whether the cursor follows identity, the daemon of a read source
+// (ReadSource.Identity): its address, or BusIdentity. A cursor that is missing, or that follows
+// another daemon than the source names, or none at all, as a write of the setting leaves it
+// (settingWritten), is no starting point.
+func (c cursor) follows(identity string) bool {
+	return c.exists && c.stateURL == identity
 }
 
-// forgets reports whether a message of the store stateID is one of a daemon the setting no longer
-// names: its store is the one recorded by a write that named another daemon or by a delete of the
-// setting (previousStateID), or one marked as no daemon of the project (foreignStateIDs), and the
-// cursor holds no store or another store. R3 applies no message of a daemon the setting named
-// before once the setting names another, and what such a message does is drops' rule. A write
-// back to the URL recorded with that store clears the record, every write that resets the cursor
-// clears the marks (settingWritten), and a good read whose store is that one clears the record or
-// the mark (afterRead): the daemon's messages are then the setting's daemon's again, taken as
-// every message of the cursor's store is.
+// forgets reports whether a message of the store stateID is one of a daemon the project's source no
+// longer names: its store is the one recorded by a write that named another daemon
+// (previousStateID), or one marked as no daemon of the project (foreignStateIDs), and the cursor
+// holds no store or another store. R3 applies no message of a daemon the setting named before once
+// the setting names another, and what such a message does is drops' rule. A write back to the URL
+// recorded with that store clears the record, every write that resets the cursor clears the marks
+// (settingWritten), a delete clears the record too (reset), and a good read whose store is that one
+// clears the record or the mark (afterRead): the daemon's messages are then the source's daemon's
+// again, taken as every message of the cursor's store is.
 func (c cursor) forgets(stateID string) bool {
 	if c.holdsStore(stateID) {
 		return false
@@ -403,13 +409,13 @@ func (c cursor) forgets(stateID string) bool {
 	return c.isPrevious(stateID) || c.marks(stateID)
 }
 
-// drops reports whether message is one of a daemon the setting no longer names: a message of a
-// store the cursor forgets, but a boot of such a store while the cursor follows stateURL, the
-// setting's URL, in a store a read verified (read-rule-cases row 3.5). Such a boot may say that a
-// redeploy started the setting's daemon in that store with no write of the setting. R3 reads
-// another store so that a daemon whose store was replaced is found again, so the boot is judged as
-// a message of another store (ReadReasonStore): on the runner (judge), past stateMaxWaiting
-// (judgeCrowded) and when the database refuses it (readRefused).
+// drops reports whether message is one of a daemon the project's source no longer names: a message
+// of a store the cursor forgets, but a boot of such a store while the cursor follows identity, the
+// source's (ReadSource.Identity), in a store a read verified (read-rule-cases row 3.5). Such a boot
+// may say that a redeploy started the source's daemon in that store with no write of the setting.
+// R3 reads another store so that a daemon whose store was replaced is found again, so the boot is
+// judged as a message of another store (ReadReasonStore): on the runner (judge), past
+// stateMaxWaiting (judgeCrowded) and when the database refuses it (readRefused).
 //
 // A dropped message is never applied, and on the project's runner (judge) and when the database
 // refuses it (readRefused) it calls for no read of its own, not even a starting read where the
@@ -423,8 +429,8 @@ func (c cursor) forgets(stateID string) bool {
 //
 // Otherwise it is finished unapplied, and on the project's runner it queues the call for the owed
 // read that callRead decides, whatever store the cursor holds.
-func (c cursor) drops(message stateMessage, stateURL string) bool {
-	return c.forgets(message.StateID) && !(message.boots() && c.follows(stateURL) && c.stateID != nil)
+func (c cursor) drops(message stateMessage, identity string) bool {
+	return c.forgets(message.StateID) && !(message.boots() && c.follows(identity) && c.stateID != nil)
 }
 
 // finishesUnapplied reports, for message at stream sequence seq, whether the cursor finishes it
@@ -435,8 +441,8 @@ func (c cursor) drops(message stateMessage, stateURL string) bool {
 // the holder beside drops. dropped is drops' answer alone, for the two callers that need it beside
 // finishes: judgeCrowded, which owes no store read for a message the cursor drops, and
 // readRefused, whose holder of a store the cursor drops calls for no reason.
-func (c cursor) finishesUnapplied(message stateMessage, stateURL string, seq int64) (finishes, dropped bool) {
-	dropped = c.drops(message, stateURL)
+func (c cursor) finishesUnapplied(message stateMessage, identity string, seq int64) (finishes, dropped bool) {
+	dropped = c.drops(message, identity)
 	return dropped && !c.heldBy(seq), dropped
 }
 
@@ -634,15 +640,22 @@ func writeCursor(ctx context.Context, tx pgx.Tx, project string, c cursor) error
 
 // endHold finishes, inside tx, the message at stream sequence seq whose hold of project's owed read
 // a write of the setting ended (cursor.releases): it takes seq out of released_holders and keeps
-// every other message recorded there, each of which its own next delivery finishes; it marks
-// stateID, the message's store, as no daemon of the project (foreign_state_ids, cursor.marking)
-// unless it is the store the write recorded or the cursor's own store, and commits. current is the
-// cursor tx locked, so no other write of the row lands between. The message is acknowledged
-// unapplied and holds no read (outcomeReleased).
-func endHold(ctx context.Context, tx pgx.Tx, project string, current cursor, seq int64, stateID string) (outcome, error) {
+// every other message recorded there, each of which its own next delivery finishes; where mark is
+// set, it marks stateID, the message's store, as no daemon of the project (foreign_state_ids,
+// cursor.marking) unless it is the store the write recorded or the cursor's own store; and it
+// commits. mark is whether the project has an address (ReadSource.StateURL): a project whose source
+// is the bus reads whichever daemon answers its snapshot request, so no store of it is one that is
+// no daemon of the project, and the message's store, after a delete, makes the starting read at its
+// next message. current is the cursor tx locked, so no other write of the row lands between. The
+// message is acknowledged unapplied and holds no read (outcomeReleased).
+func endHold(ctx context.Context, tx pgx.Tx, project string, current cursor, seq int64, stateID string, mark bool) (outcome, error) {
+	marks := current.foreignStateIDs
+	if mark {
+		marks = current.marking(stateID)
+	}
 	if _, err := tx.Exec(ctx, `
 		update legion_event_cursors set released_holders = $2, foreign_state_ids = $3 where project = $1
-	`, project, without(current.releasedHolders, seq), current.marking(stateID)); err != nil {
+	`, project, without(current.releasedHolders, seq), marks); err != nil {
 		return outcomeDone, fmt.Errorf("end the hold of a state message of %s: %w", project, err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -667,23 +680,22 @@ func writeSkipped(ctx context.Context, tx pgx.Tx, project string, stateIDs []str
 // writeReadStart writes started, the start of a whole read of project, on project's cursor through
 // db, the pool, before the read calls the daemon (readWhole): last_read_started_at takes the later
 // of the row's start and started, as every write of the start keeps it (writeCursor). It gives a
-// project that has a setting and no cursor yet a cursor that follows no daemon, as lockCursor does,
-// and a project with no setting no cursor. A project whose setting was deleted keeps its cursor
-// (read-rule-cases row 6.5), so its start is written as any project's. The start is written before
-// the call because a read that a stop of the intake cuts short records nothing else. The next
-// holder of the durable finds that start, at its take-over and at the redelivery of the message
-// that made the read, and makes no read until ReadRetryAfter after it (R3-g, read-rule-cases row
-// 7.6). The same statement empties the sequences the cursor skipped past stateMaxWaiting
-// (cursor.skippedStateIDs): the daemon commits each event before it publishes it, so the read holds
-// every event of a message published before it began, and only a message skipped while it is in
-// flight can be past its snapshot (recordWhole). So a read owes no gap read for a message skipped
-// before it, whatever sequence that message claims.
+// project that has no cursor yet a cursor that follows no daemon, as lockCursor does, and a key
+// that is no Dispatch project nothing, since every legion table references projects(key). A
+// project whose daemon a delete forgot keeps its cursor (read-rule-cases row 6.5), so its start is
+// written as any project's. The start is written before the call because a read that a stop of the
+// intake cuts short records nothing else. The next holder of the durable finds that start, at its
+// take-over and at the redelivery of the message that made the read, and makes no read until
+// ReadRetryAfter after it (R3-g, read-rule-cases row 7.6). The same statement empties the sequences
+// the cursor skipped past stateMaxWaiting (cursor.skippedStateIDs): the daemon commits each event
+// before it publishes it, so the read holds every event of a message published before it began, and
+// only a message skipped while it is in flight can be past its snapshot (recordWhole). So a read
+// owes no gap read for a message skipped before it, whatever sequence that message claims.
 func writeReadStart(ctx context.Context, db Execer, project string, started time.Time) error {
 	if _, err := db.Exec(ctx, `
 		insert into legion_event_cursors (project, state_url, last_read_started_at)
 		select $1, '', $2
-		where exists (select 1 from legion_settings where project = $1)
-			or exists (select 1 from legion_event_cursors where project = $1)
+		where exists (select 1 from projects where key = $1)
 		on conflict (project) do update set
 			last_read_started_at = greatest(legion_event_cursors.last_read_started_at,
 				excluded.last_read_started_at),
@@ -695,12 +707,17 @@ func writeReadStart(ctx context.Context, db Execer, project string, started time
 }
 
 // resetCursor is what settingWritten does to project's cursor for a write of stateURL, inside tx,
-// where before is the URL the setting named before the write ("" for a new setting) and stateURL
-// is "" for a delete. With cursor.reset it holds the whole rule of what a write of the setting, a
-// delete included, does to the cursor (read-rule-cases rows 6.1 to 6.5): it locks the cursor, and
-// then either leaves it as it is or writes the cursor the write resets it to (cursor.reset,
-// writeCursor) and deletes the parts held for it.
-//   - It writes nothing for a project with no cursor, which has no starting point already.
+// where before is the daemon the project's read source named before the write (its address, or
+// BusIdentity where it had none) and stateURL is "" for a delete. With cursor.reset it holds the
+// whole rule of what a write of the setting, a delete included, does to the cursor (read-rule-cases
+// rows 6.1 to 6.5): it locks the cursor, and then either leaves it as it is or writes the cursor the
+// write resets it to (cursor.reset, writeCursor) and deletes the parts held for it and the pending
+// snapshot of a read that kept the cursor where it stood (dropPending), whose events the reset
+// cursor no longer takes.
+//   - It writes nothing for a project with no cursor, which has no starting point already. The
+//     write took the project's read-source lock before it read the setting (PutSettings,
+//     DeleteSettings), so no transaction that inserts a cursor (lockCursor) is open meanwhile: it
+//     finds a cursor such a transaction committed.
 //   - It leaves the cursor as it is for a write of the URL the setting named already (before)
 //     while a message holds the owed read, whether the cursor follows that URL or no daemon yet
 //     (rows 6.1 and 6.1b): the cursor keeps its holder, its count of hand-backs, its reasons, its
@@ -709,22 +726,24 @@ func writeReadStart(ctx context.Context, db Execer, project string, started time
 //     and defers no call (cursor.readFor, Intake.startingPoint), and the hold's bound
 //     (stateMaxHolds) stands.
 //   - It resets the cursor for every other write: a write of the same URL that finds no holder
-//     (row 6.2), a write of another URL (rows 6.3, 6.3b and 6.4) and a delete (row 6.5). The
-//     cursor it leaves follows no daemon, so it is no starting point (cursor.follows), until a
-//     whole read of the setting's URL is recorded: the read the write's wake makes once it is due
-//     (ReadReasonStart), the read of a message that holds it meanwhile (Intake.startingPoint,
-//     cursor.readFor), or a read of that URL that was in flight as the write landed, which is
-//     recorded as any read (recordWhole). A delete resets the cursor as a write of another URL
-//     does, since the URL a setting names is never "", and keeps its row with what cursor.reset
-//     keeps. Its wake reads nothing, since the intake reads no project that has no setting, and a
-//     write after it is a new setting (before ""), which resets the cursor as a write of another
-//     URL does.
+//     (row 6.2), a write of another URL (rows 6.3, 6.3b and 6.4), a write of an address onto a
+//     project recorded from a snapshot, and a delete (row 6.5), which forgets the project's daemon
+//     whoever held the read. The cursor it leaves follows no daemon, so it is no starting point
+//     (cursor.follows), until a whole read of the source the write leaves is recorded: the read the
+//     write's wake makes once it is due (ReadReasonStart), the read of a message that holds it
+//     meanwhile (Intake.startingPoint, cursor.readFor), or a read of that source that was in flight
+//     as the write landed, which is recorded as any read (recordWhole). A delete keeps the row with
+//     what cursor.reset keeps; its wake queues nothing, since a cursor that follows no daemon is no
+//     read source's, and the project's next message makes its starting read, of the bus.
 func resetCursor(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
 	current, err := scanCursor(tx.QueryRow(ctx, lockedCursorQuery, project))
-	if err != nil || !current.exists || (before == stateURL && current.readHolder != nil) {
+	if err != nil || !current.exists || (stateURL != "" && before == stateURL && current.readHolder != nil) {
 		return err
 	}
 	if err := writeCursor(ctx, tx, project, current.reset(stateURL)); err != nil {
+		return err
+	}
+	if err := dropPending(ctx, tx, project); err != nil {
 		return err
 	}
 	_, err = tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project)
@@ -735,33 +754,34 @@ func resetCursor(ctx context.Context, tx pgx.Tx, project, before, stateURL strin
 // (resetCursor): a cursor that follows no daemon, with every column at its empty value
 // (emptyCursor) but these. Among the columns it empties are the marks of stores that are no
 // daemon of the project (foreignStateIDs), since a mark says only that its store is no daemon the
-// setting named before the write (read-rule-cases row 6.4b).
+// source named before the write (read-rule-cases row 6.4b).
 //   - lastReadStartedAt is c's. Whole reads of one project start ReadRetryAfter apart whatever
 //     their reasons (R3-g), so the starting read after a write within a minute of the project's
 //     newest whole read, with a delete between them or none, is made when that minute ends
 //     (Intake.startingPoint, rows 3.2 and 6.5).
 //   - releasedHolders is c's with c's readHolder added as the newest, where a message held the
 //     read, and c's otherwise. resetCursor resets a cursor that names a holder only for a write of
-//     another URL than the setting named, or for a delete, either of which ends that hold whatever
+//     another URL than the source named, or for a delete, either of which ends that hold whatever
 //     daemon c followed, none included (rows 6.3b and 6.5). That message is finished unapplied at
 //     its next delivery, which takes its own record out and no other, and marks its store as no
-//     daemon of the project unless it is the store recorded below or the cursor's own
-//     (cursor.releases, endHold). While the project has no setting, its messages are dropped
-//     before the cursor is read, so after a delete a record can stay until maxReleasedHolders
-//     newer records push it out; a take-over's replay can deliver its message again after a new
-//     setting, and that delivery takes the record out (endHold). Past maxReleasedHolders
-//     the oldest record goes (marked): that message is judged as any message at its next
-//     delivery, which applies nothing of a store other than the cursor's, and it may hold a read
-//     again from a count of 1.
-//   - previousStateID and previousStateURL are none where the write names the URL recorded there
-//     (row 6.4): the daemon recorded is the setting's again, and its messages are judged as the
-//     setting's daemon's. They are c's store and URL where c followed a URL other than the
-//     write's and held a store (rows 6.3 and 6.5), and c's own pair otherwise. The cursor forgets
-//     the store recorded there while it holds no store or another store (cursor.forgets, drops),
-//     and a good read that gives the cursor that store clears the pair (afterRead). A cursor holds
-//     a store only after a good read of the setting's URL, which is never "", so the URL recorded
-//     there is never "" either: a delete never clears the pair, and records c's store and URL
-//     where c held a store.
+//     daemon of the project unless it is the store recorded below, the cursor's own, or the
+//     project's source is the bus (cursor.releases, endHold). A take-over's replay can deliver it
+//     again after a later write, and that delivery takes the record out (endHold). Past
+//     maxReleasedHolders the oldest record goes (marked): that message is judged as any message at
+//     its next delivery, which applies nothing of a store other than the cursor's, and it may hold
+//     a read again from a count of 1.
+//   - previousStateID and previousStateURL are none for a delete: the project's source is the bus
+//     from then on, which reads whichever daemon answers its snapshot request, so no store is one
+//     of a daemon the source named before, and the next message of the store the cursor held makes
+//     a starting read rather than being dropped (drops). They are none too where the write names the
+//     URL recorded there (row 6.4): the daemon recorded is the source's again, and its messages are
+//     judged as the source's daemon's. They are c's store and the daemon c followed, a URL or
+//     BusIdentity, where c followed another daemon than the write's URL and held a store (row 6.3,
+//     and a write onto a project recorded from a snapshot), and c's own pair otherwise. The cursor
+//     forgets the store recorded there while it holds no store or another store (cursor.forgets,
+//     drops), and a good read that gives the cursor that store clears the pair (afterRead). A
+//     cursor holds a store only after a good read of its source, whose identity is never "", so the
+//     daemon recorded there is never "" either.
 func (c cursor) reset(stateURL string) cursor {
 	next := emptyCursor()
 	next.exists, next.lastReadStartedAt = true, c.lastReadStartedAt
@@ -771,6 +791,8 @@ func (c cursor) reset(stateURL string) cursor {
 	}
 	next.previousStateID, next.previousStateURL = c.previousStateID, c.previousStateURL
 	switch {
+	case stateURL == "":
+		next.previousStateID, next.previousStateURL = nil, nil
 	case c.previousStateURL != nil && *c.previousStateURL == stateURL:
 		next.previousStateID, next.previousStateURL = nil, nil
 	case c.stateURL != stateURL && c.stateID != nil:
@@ -779,71 +801,70 @@ func (c cursor) reset(stateURL string) cursor {
 	return next
 }
 
-// readPosition reads project's setting and then its cursor (cursorColumns, scanCursor) through db,
-// the pool or a transaction: inside a transaction with the setting `for share` and the
-// cursor `for update` where locked is set (lockPosition), and outside any transaction with no lock
-// otherwise (position). found is false for a project with no setting.
-func readPosition(ctx context.Context, db store.Queryer, project string, locked bool) (stateURL string, current cursor, found bool, err error) {
-	settingLock, query := "", cursorQuery
-	if locked {
-		settingLock, query = " for share", lockedCursorQuery
+// readPosition reads project's read source (readSource) and then its cursor (cursorColumns,
+// scanCursor) through db, the pool or a transaction: inside a transaction under the project's
+// read-source lock and with the cursor `for update` where locked is set (lockPosition), and
+// outside any transaction with no lock otherwise (position). found is false for a key that is no
+// Dispatch project.
+func readPosition(ctx context.Context, db store.Queryer, project string, locked bool) (source ReadSource, current cursor, found bool, err error) {
+	source, found, err = readSource(ctx, db, project, locked)
+	if err != nil || !found {
+		return ReadSource{}, cursor{}, false, err
 	}
-	switch err := db.QueryRow(ctx, `select state_url from legion_settings where project = $1`+settingLock, project).Scan(&stateURL); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return "", cursor{}, false, nil
-	case err != nil:
-		return "", cursor{}, false, fmt.Errorf("read the Legion setting of %s: %w", project, err)
+	query := cursorQuery
+	if locked {
+		query = lockedCursorQuery
 	}
 	current, err = scanCursor(db.QueryRow(ctx, query, project))
 	if err != nil {
-		return "", cursor{}, false, fmt.Errorf("read where the Legion events of %s stand: %w", project, err)
+		return ReadSource{}, cursor{}, false, fmt.Errorf("read where the Legion events of %s stand: %w", project, err)
 	}
-	return stateURL, current, true, nil
+	return source, current, true, nil
 }
 
-// position reads project's setting and its cursor outside any transaction (readPosition), for a
-// decision whether to read the daemon whole (startingPoint, readRefused), which the read's record
-// checks again under the locks it takes (recordWhole); found is false for a project with no
-// setting.
-func (in *Intake) position(ctx context.Context, project string) (setting Settings, current cursor, found bool, err error) {
-	stateURL, current, found, err := readPosition(ctx, in.pool, project, false)
-	if err != nil || !found {
-		return Settings{}, cursor{}, false, err
-	}
-	return Settings{Project: project, StateURL: stateURL}, current, true, nil
+// position reads project's read source and its cursor outside any transaction (readPosition), for
+// a decision whether to read the daemon whole (startingPoint, readRefused), which the read's record
+// checks again under the locks it takes (recordWhole); found is false for a key that is no
+// Dispatch project.
+func (in *Intake) position(ctx context.Context, project string) (source ReadSource, current cursor, found bool, err error) {
+	return readPosition(ctx, in.pool, project, false)
 }
 
-// lockPosition reads project's setting `for share` and its cursor `for update` inside tx
-// (readPosition), which is how each write of the project's observations opens (applyBatch,
-// recordWhole): a write of the setting (settingWritten) waits for the transaction, and so does
-// each other write of the cursor. found is false for a project with no setting.
-func lockPosition(ctx context.Context, tx pgx.Tx, project string) (stateURL string, current cursor, found bool, err error) {
+// lockPosition reads project's read source under the project's read-source lock and its cursor
+// `for update` inside tx (readPosition), which is how each write of the project's observations
+// opens (applyBatch, recordWhole): a write of the setting (PutSettings, DeleteSettings) waits for
+// the transaction, and so does each other write of the cursor. found is false for a key that is no
+// Dispatch project.
+func lockPosition(ctx context.Context, tx pgx.Tx, project string) (source ReadSource, current cursor, found bool, err error) {
 	return readPosition(ctx, tx, project, true)
 }
 
 // lockCursor is lockPosition for a write that needs the project's cursor row locked whether or not
-// the project has one yet (judgeCrowded, recordWhole). Where the project has a setting and no
-// cursor, it inserts one that follows no daemon (an empty state_url, as a write of the setting
-// leaves it), does nothing where another transaction inserted the row first, and locks the row
-// again. So two such writes of one project serialize on the row: neither computes what it writes
-// from no row while the other inserts one, so no write takes the place of the other.
-func lockCursor(ctx context.Context, tx pgx.Tx, project string) (stateURL string, current cursor, found bool, err error) {
-	stateURL, current, found, err = lockPosition(ctx, tx, project)
+// the project has one yet (judgeCrowded, recordWhole). Where the project has no cursor, it inserts
+// one that follows no daemon (an empty state_url, as a write of the setting leaves it), does
+// nothing where another transaction inserted the row first, and locks the row again. So two such
+// writes of one project serialize on the row: neither computes what it writes from no row while the
+// other inserts one, so no write takes the place of the other. The insert runs under the project's
+// read-source lock, which lockPosition took shared and a write of the setting takes alone, so the
+// write, which finds no cursor to reset where none is committed, waits for this transaction and
+// finds the cursor it inserts (resetCursor).
+func lockCursor(ctx context.Context, tx pgx.Tx, project string) (source ReadSource, current cursor, found bool, err error) {
+	source, current, found, err = lockPosition(ctx, tx, project)
 	if err != nil || !found || current.exists {
-		return stateURL, current, found, err
+		return source, current, found, err
 	}
 	if _, err := tx.Exec(ctx, `
 		insert into legion_event_cursors (project, state_url) values ($1, '') on conflict (project) do nothing
 	`, project); err != nil {
-		return "", cursor{}, false, fmt.Errorf("start where the Legion events of %s stand: %w", project, err)
+		return ReadSource{}, cursor{}, false, fmt.Errorf("start where the Legion events of %s stand: %w", project, err)
 	}
 	return lockPosition(ctx, tx, project)
 }
 
 // afterRead is the cursor that read, made for owed, leaves (recordWhole). c is the cursor as the
-// read's record finds it, and read.stateURL is the setting's URL: the cursor left follows the
-// setting's daemon. Every column that the rules below do not name keeps c's value,
-// released_holders among them.
+// read's record finds it, and read.source is the identity of the read source it was made of: the
+// cursor left follows that source's daemon. Every column that the rules below do not name keeps
+// c's value, released_holders among them.
 //
 // Every read clears the reasons the cursor owed when it was decided (owed.clears). A failed one
 // owes the read for retry (ReadReasonRetry), and after it each reason that a message added while
@@ -872,7 +893,8 @@ func lockCursor(ctx context.Context, tx pgx.Tx, project string) (stateURL string
 // comes back to make the read again ReadRetryAfter after this one began, until it has gone back
 // stateMaxHolds times (readFor).
 //
-// A good read sets the cursor to its stateSeq, its stateId and its schemaVersion. A failed read
+// A good read sets the cursor to its stateSeq, its stateId and its schemaVersion, but a read that
+// keeps the cursor where it stands (keeps), which sets none of the three and no run. A failed read
 // keeps the cursor's sequence, store and schema version where c follows the same daemon, and sets
 // none where it does not. A good read whose state serves a stateRun sets the cursor's run to it:
 // the run of the daemon that served the read, which is the run of every message that daemon run
@@ -880,6 +902,11 @@ func lockCursor(ctx context.Context, tx pgx.Tx, project string) (stateURL string
 // after the read, is one the read holds and not a daemon whose counter went back
 // (stateMessage.unfollowed). Any other read keeps the cursor's run where c follows the same
 // daemon, and sets none where it does not.
+//
+// A read that keeps the cursor owes the gap read where a message of the cursor's store skipped past
+// stateMaxWaiting carried a sequence above the cursor's, since the read recorded no event, and the
+// store read as any good read does. Its observations wait in legion_pending_observations until a
+// batch moves the cursor to its stateSeq (recordWhole, applyBatch).
 //
 // Every read, a good starting read's included, sets last_read_started_at to the read's start, and
 // the next read waits ReadRetryAfter after it (readDueIn). readWhole wrote that start before the
@@ -898,8 +925,8 @@ func lockCursor(ctx context.Context, tx pgx.Tx, project string) (stateURL string
 // message's store (marking), whose later messages the cursor then judges by drops' rule (drops).
 func (c cursor) afterRead(owed owedRead, read *wholeRead) cursor {
 	next := c
-	next.exists, next.stateURL, next.lastReadStartedAt = true, read.stateURL, &read.started
-	if !c.follows(read.stateURL) {
+	next.exists, next.stateURL, next.lastReadStartedAt = true, read.source, &read.started
+	if !c.follows(read.source) {
 		next.run, next.lastSeq, next.stateID, next.schemaVersion = nil, nil, nil, nil
 	}
 	since := owedSince(c.readReasons, owed.clears)
@@ -907,19 +934,24 @@ func (c cursor) afterRead(owed owedRead, read *wholeRead) cursor {
 		next.readReasons = append([]string{ReadReasonRetry}, without(since, ReadReasonRetry)...)
 		return next
 	}
-	next.lastSeq, next.stateID, next.schemaVersion = read.stateSeq, read.stateID, read.schemaVersion
-	if read.stateRun != nil {
-		next.run = read.stateRun
+	seq := *read.stateSeq
+	if c.keeps(owed, read) {
+		seq = *c.lastSeq
+	} else {
+		next.lastSeq, next.stateID, next.schemaVersion = read.stateSeq, read.stateID, read.schemaVersion
+		if read.stateRun != nil {
+			next.run = read.stateRun
+		}
 	}
 	if c.isPrevious(*read.stateID) {
 		next.previousStateID, next.previousStateURL = nil, nil
 	}
 	next.foreignStateIDs = without(c.foreignStateIDs, *read.stateID)
-	if owed.store != "" && c.follows(read.stateURL) && c.holdsStore(*read.stateID) {
+	if owed.store != "" && c.follows(read.source) && c.holdsStore(*read.stateID) {
 		next.foreignStateIDs = next.marking(owed.store)
 	}
 	var more []string
-	if c.skippedAbove(*read.stateID, *read.stateSeq) {
+	if c.skippedAbove(*read.stateID, seq) {
 		more = append(more, ReadReasonGap)
 	}
 	if c.skippedElsewhere(next) {
@@ -934,4 +966,43 @@ func (c cursor) afterRead(owed owedRead, read *wholeRead) cursor {
 	}
 	next.skippedStateIDs, next.skippedSeqs = []string{}, []int64{}
 	return next
+}
+
+// keeps reports whether read, a good read made for owed, leaves the cursor where it stands: a read
+// whose every reason is one made where no sequence gap stands (noGapReason), of the source the
+// cursor follows, in the store the cursor holds, at a stateSeq past the cursor's. Such a read is
+// made at a boot that follows the cursor, or at a take-over: to retire a typed address once its
+// daemon answers a snapshot request (ReadReasonAddress), or to take what a migration of the
+// daemon's store rewrote outside any event (ReadReasonSchema). The stream still holds every event
+// of the store above the cursor: the daemon commits each event before it publishes it, and
+// publishes every one. A snapshot carries each field at its current value alone
+// (State.Observations), and a cursor moved to its stateSeq would drop the events between
+// (eventsAfter), so recording it would keep only the last value of each field those events moved.
+// Kept where it stands, the cursor takes those events after the read in their order, each move
+// recorded as its own change. Such a read records its legion_reads row and the retirement of the
+// address it made, keeps its observations pending at its stateSeq (recordWhole, keepPending), and
+// keeps the parts held for the cursor; the batch that moves the cursor to that stateSeq records
+// the observations after the events at or below it, which writes only what the events did not
+// carry, a migration's rewrites (applyBatch). A read whose stateSeq is the cursor's records its
+// snapshot as every read does: no event stands between. A read made for another reason, or with
+// another joined to it, is the catch-up a gap, a boot, a store or a retry calls for, and records
+// its snapshot as every read does.
+func (c cursor) keeps(owed owedRead, read *wholeRead) bool {
+	if read.failure != nil || len(owed.joined) == 0 || !c.follows(read.source) || c.lastSeq == nil ||
+		read.stateID == nil || !c.holdsStore(*read.stateID) || read.stateSeq == nil || *read.stateSeq <= *c.lastSeq {
+		return false
+	}
+	for _, reason := range owed.joined {
+		if !noGapReason(reason) {
+			return false
+		}
+	}
+	return true
+}
+
+// noGapReason reports whether reason calls for a read where no sequence gap stands, so that the
+// stream still holds every event above the cursor when the read is made: the read of a typed
+// address (ReadReasonAddress) and of a boot that moved the store's schema (ReadReasonSchema).
+func noGapReason(reason string) bool {
+	return reason == ReadReasonAddress || reason == ReadReasonSchema
 }

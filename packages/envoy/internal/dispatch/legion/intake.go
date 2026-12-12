@@ -38,6 +38,7 @@ package legion
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -130,8 +131,9 @@ func consumerConfig() natsgo.ConsumerConfig {
 // point it does not take, each at INFO, once per line and project per dropLogEvery (reportEvery). A
 // message that goes back to the stream logs none of them (heldLine).
 const (
-	// droppedLine is a message for a project with no Legion setting.
-	droppedLine = "legion intake: a state message for a project with no Legion setting is dropped"
+	// noProjectLine is a message for a key that is no Dispatch project, which no legion table may
+	// hold a row of, since each references projects(key): it is dropped before any insert.
+	noProjectLine = "legion intake: a state message for a key that is no Dispatch project is dropped"
 	// noStoreLine is a message of a project whose cursor holds no store: every whole read since
 	// the setting was written failed, or the starting read is owed and not due yet, so no read has
 	// said which store its daemon counts in.
@@ -224,10 +226,10 @@ const settingsKey = ""
 type Intake struct {
 	pool    *store.Pool
 	durable *delivery.HeldDurable
-	// requests is the bus client a whole read publishes its snapshot request on (fetchSnapshot):
-	// the client NewIntake delivers the durable on. nil in ReadWhole's intake, whose read reads the
+	// requests publishes a whole read's snapshot request (fetchSnapshot): the bus client NewIntake
+	// delivers the durable on (busRequests). nil in ReadWhole's intake, whose read reads the
 	// address alone (fetchWhole).
-	requests *bus.Client
+	requests requestPublisher
 	// settingsWake is signalled on each write of a Legion setting (SettingsChannel); nil reads the
 	// settings only at each take-over.
 	settingsWake <-chan struct{}
@@ -305,9 +307,25 @@ type reportKey struct {
 // SettingsChannel.
 func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}) *Intake {
 	in := newIntake(pool, settingsWake)
-	in.requests = natsClient
+	in.requests = busRequests{client: natsClient}
 	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver)
 	return in
+}
+
+// busRequests is the intake's requestPublisher in a program: its bus client, whose stored publish
+// (bus.Client.PublishStoredAck) answers once the stream has stored the request, and whose
+// bus.ErrUnacknowledged, a publish that went out with no acknowledgement, it answers as
+// errRequestUnacknowledged.
+type busRequests struct {
+	client *bus.Client
+}
+
+func (b busRequests) publish(ctx context.Context, topic string, envelope contracts.Envelope, id string) error {
+	_, err := b.client.PublishStoredAck(ctx, topic, envelope, id)
+	if errors.Is(err, bus.ErrUnacknowledged) {
+		return fmt.Errorf("%w: %w", errRequestUnacknowledged, err)
+	}
+	return err
 }
 
 // newIntake is an intake on pool, reading the settings again on each signal of settingsWake, with
@@ -392,26 +410,35 @@ func (in *Intake) Run(ctx context.Context) {
 	wakes.Wait()
 }
 
-// SettingsChanged queues each configured project's starting point on the project's runner
-// (startingPoint). A write of a Legion setting wakes it (SettingsChannel), and each take-over
-// queues it (takenOver). A message that arrives meanwhile, a message of a store the project's
-// cursor drops included, waits on the runner behind that starting point and is judged against the
-// cursor it leaves. Whether the starting point reads the daemon whole, and when, is the read
-// rule's (startingPoint, cursor.readFor). A settings read that fails queues nothing: a project
-// with no starting point is read at its next message all the same, and the listener's wake fires
-// again once it listens again. A process that does not hold the durable queues nothing: the
-// process that holds it heard the same notification.
+// SettingsChanged queues the starting point of each project with a read source on the project's
+// runner (queueStartingPoints): a write of a Legion setting wakes it (SettingsChannel). A message
+// that arrives meanwhile, a message of a store the project's cursor drops included, waits on the
+// runner behind that starting point and is judged against the cursor it leaves. Whether the
+// starting point reads the daemon whole, and when, is the read rule's (startingPoint,
+// cursor.readFor). A process that does not hold the durable queues nothing: the process that holds
+// it heard the same notification.
 func (in *Intake) SettingsChanged(ctx context.Context) {
-	settings, err := ListSettings(ctx, in.pool)
+	in.queueStartingPoints(ctx, false)
+}
+
+// queueStartingPoints queues the starting point of each project with a read source on the
+// project's runner (startingPoint): each project with an address, typed or retired, and each whose
+// cursor follows BusIdentity (readSourceProjects). A write's wake (SettingsChanged) and each
+// take-over (takenOver, takeOver set) queue them; a take-over's asks too for the read of each typed
+// address (ReadReasonAddress), so an address whose daemon took the release that answers the
+// snapshot request while no process of this build held the durable retires. A read of the projects
+// that fails queues nothing: a project with no starting point is read at its next message all the
+// same, and the listener's wake fires again once it listens again.
+func (in *Intake) queueStartingPoints(ctx context.Context, takeOver bool) {
+	projects, err := readSourceProjects(ctx, in.pool)
 	if err != nil {
 		if ctx.Err() == nil {
-			in.logger().Warn("legion intake: read the Legion settings to check each project's starting point", "error", err)
+			in.logger().Warn("legion intake: read the projects of a Legion read source to check each project's starting point", "error", err)
 		}
 		return
 	}
-	for _, setting := range settings {
-		project := setting.Project
-		in.durable.Queue(project, func(ctx context.Context) { in.startingPoint(ctx, project, true) })
+	for _, project := range projects {
+		in.durable.Queue(project, func(ctx context.Context) { in.startingPoint(ctx, project, true, takeOver) })
 	}
 }
 
@@ -431,12 +458,14 @@ func (in *Intake) subscribing() {
 }
 
 // takenOver is the durable's take-over callback (delivery.NewHeldDurable): once a take-over has
-// bound the durable, its first creation included, it queues SettingsChanged on settingsKey's
-// runner. The callback runs on the durable's run loop, which waits for it, so it only queues the
-// settings read and does not make it. Where a test set takeOverHook, takenOver hands it that body
-// to run instead of running it.
+// bound the durable, its first creation included, it queues the starting points of a take-over
+// (queueStartingPoints) on settingsKey's runner. The callback runs on the durable's run loop, which
+// waits for it, so it only queues the read of the projects and does not make it. Where a test set
+// takeOverHook, takenOver hands it that body to run instead of running it.
 func (in *Intake) takenOver() {
-	body := func() { in.durable.Queue(settingsKey, in.SettingsChanged) }
+	body := func() {
+		in.durable.Queue(settingsKey, func(ctx context.Context) { in.queueStartingPoints(ctx, true) })
+	}
 	if in.takeOverHook != nil {
 		in.takeOverHook(body)
 		return
@@ -445,39 +474,46 @@ func (in *Intake) takenOver() {
 }
 
 // startingPoint reads project's daemon whole where its observations have no starting point
-// (ReadReasonStart), or where a read is owed and due and no message holds it, for the reasons it
-// is owed for, and reads nothing otherwise (cursor.readFor, called with no message): where a
-// message holds the owed read, the starting read included, the message's redelivery makes it. A
-// settings change and a take-over queue it (SettingsChanged), and so does a message of a store the
-// project's cursor drops (callRead). It takes no starting point while a Dispatch process of an
-// earlier build is in the fleet (startBlocked). It runs on the project's runner; a database step
-// that fails is tried again in place until it succeeds or the handling ends.
+// (ReadReasonStart), where address is set and the project's address is typed (ReadReasonAddress),
+// or where a read is owed and due and no message holds it, for the reasons it is owed for, and
+// reads nothing otherwise (cursor.readFor, called with no message): where a message holds the owed
+// read, the starting read included, the message's redelivery makes it. A settings change and a
+// take-over queue it (queueStartingPoints), and so does a message of a store the project's cursor
+// drops (callRead). It takes no starting point while a Dispatch process of an earlier build is in
+// the fleet (startBlocked). It runs on the project's runner; a database step that fails is tried
+// again in place until it succeeds or the handling ends. A key that is no Dispatch project is
+// read nothing.
 //
-// wake is whether a write's wake or a take-over calls it (SettingsChanged). Such a call that finds
-// the starting read not due, since the project's newest whole read began less than ReadRetryAfter
-// ago, and no message holding it, queues the starting point once more for when the minute ends
-// (startLater), so the read is made then and not at the project's next message alone: the read
-// rule answers such a call the time left until the read is due (readAnswer.later). Where a
-// message holds the starting read, it queues nothing: that message's redelivery makes the read
-// once it is due (R3: "its redelivery makes the read"), and a deferred call would only join it. A
-// wake or a take-over makes the starting read only where no message holds it (cursor.readFor). The
-// deferred call and a message's call (callRead) pass false: each wake and each take-over defers
-// one call at the most, and no timer recurs.
-func (in *Intake) startingPoint(ctx context.Context, project string, wake bool) {
+// wake is whether a write's wake or a take-over calls it (queueStartingPoints), and address
+// whether the call asks for the read of a typed address, as a take-over's does. Such a call that
+// finds the read it asks for, the starting read or the address's, not due, since the project's
+// newest whole read began less than ReadRetryAfter ago, and no message holding it, queues the
+// starting point once more for when the minute ends (startLater), asking for the same read, so the
+// read is made then and not at the project's next message alone: the read rule answers such a call
+// the time left until the read is due (readAnswer.later). Where a message holds the read, it
+// queues nothing: that message's redelivery makes the read once it is due (R3: "its redelivery
+// makes the read"), and a deferred call would only join it. A wake or a take-over makes the read
+// only where no message holds it (cursor.readFor). The deferred call and a message's call
+// (callRead) pass wake false: each wake and each take-over defers one call at the most, and no
+// timer recurs.
+func (in *Intake) startingPoint(ctx context.Context, project string, wake, address bool) {
 	var pending *wholeRead
 	in.untilDone(ctx, nil, project, func(ctx context.Context) (outcome, error) {
-		setting, current, found, err := in.position(ctx, project)
+		source, current, found, err := in.position(ctx, project)
 		if err != nil || !found {
 			return outcomeDone, err
 		}
 		reason := ""
-		if !current.follows(setting.StateURL) {
+		switch {
+		case !current.follows(source.Identity()):
 			reason = ReadReasonStart
+		case address && source.typed():
+			reason = ReadReasonAddress
 		}
 		answer := current.readFor(reason, in.clock.Now(), 0, false, nil)
 		if !answer.read {
 			if wake && answer.later > 0 {
-				in.startLater(project, answer.later)
+				in.startLater(project, answer.later, address)
 			}
 			return outcomeDone, nil
 		}
@@ -487,7 +523,7 @@ func (in *Intake) startingPoint(ctx context.Context, project string, wake bool) 
 			}
 			return outcomeDone, err
 		}
-		recorded, err := in.readWhole(ctx, answer.of(setting), &pending)
+		recorded, err := in.readWhole(ctx, answer.of(source), &pending)
 		if err != nil {
 			return outcomeDone, err
 		}
@@ -499,15 +535,15 @@ func (in *Intake) startingPoint(ctx context.Context, project string, wake bool) 
 }
 
 // startLater queues project's starting point on the project's runner once more, d from now on
-// the intake's clock (Intake.clock's AfterFunc): the call of a wake or a take-over that found the
-// starting read not due and held by no message (startingPoint). The deferred call defers no further
-// call, and makes no read where a message holds the starting read by the time it runs
-// (cursor.readFor). A process that no longer delivers from the durable when d ends queues nothing
-// (delivery.HeldDurable.Queue), and the process that took the durable over has queued the starting
-// point of its own take-over.
-func (in *Intake) startLater(project string, d time.Duration) {
+// the intake's clock (Intake.clock's AfterFunc), asking for the read of a typed address where
+// address is set: the call of a wake or a take-over that found the read it asks for not due and
+// held by no message (startingPoint). The deferred call defers no further call, and makes no read
+// where a message holds the read by the time it runs (cursor.readFor). A process that no longer
+// delivers from the durable when d ends queues nothing (delivery.HeldDurable.Queue), and the
+// process that took the durable over has queued the starting point of its own take-over.
+func (in *Intake) startLater(project string, d time.Duration, address bool) {
 	in.clock.AfterFunc(d, func() {
-		in.durable.Queue(project, func(ctx context.Context) { in.startingPoint(ctx, project, false) })
+		in.durable.Queue(project, func(ctx context.Context) { in.startingPoint(ctx, project, false, address) })
 	})
 }
 
@@ -578,7 +614,7 @@ const (
 	// outcomeDone is a message taken: its events above the position applied, or held while more of
 	// its transaction is to come (holdPart), or none of them above the position. Or work finished.
 	outcomeDone outcome = iota
-	// outcomeDropped is a message for a project with no Legion setting.
+	// outcomeDropped is a message for a key that is no Dispatch project (noProjectLine).
 	outcomeDropped
 	// outcomeNoStore is a message of a project whose cursor holds no store: its reads since the
 	// setting was written failed, or its starting read is owed and not due yet (judge).
@@ -675,7 +711,7 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 	case outcomeDone:
 		in.pruneHourly(ctx)
 	case outcomeDropped:
-		in.reportEvery(droppedLine, message.Project)
+		in.reportEvery(noProjectLine, message.Project)
 	case outcomeNoStore:
 		in.reportEvery(noStoreLine, message.Project, append(sequences, "stateId", message.StateID)...)
 	case outcomeForgotten:

@@ -610,18 +610,18 @@ func awaitWaiting(t *testing.T, rig *intakeRig, project string, want int) {
 	})
 }
 
-// keyedThrough publishes a message of project, which has no Legion setting, and waits for the
-// intake to drop it (droppedLine). The durable delivers the stream's messages in order, and the
+// keyedThrough publishes a message of project, a key that is no Dispatch project, and waits for the
+// intake to drop it (noProjectLine). The durable delivers the stream's messages in order, and the
 // subscription's callback keys each of them before it takes the next (nats.go runs one
 // subscription's callbacks one at a time), so once that message has been handled, every message
-// published before it has been keyed. droppedLine is logged once per project per dropLogEvery, so
-// each call names a project of its own.
+// published before it has been keyed. noProjectLine is logged once per key per dropLogEvery, so
+// each call names a key of its own.
 func keyedThrough(t *testing.T, rig *intakeRig, project string) {
 	t.Helper()
 	rig.publish(project, change(1, project+"-1", moved("phase", "planning")))
-	testwait.Until(t, fmt.Sprintf("the intake to drop the message of %s, which has no setting", project), func() (int, bool) {
+	testwait.Until(t, fmt.Sprintf("the intake to drop the message of %s, which is no Dispatch project", project), func() (int, bool) {
 		dropped := 0
-		for _, record := range rig.logRecords(droppedLine) {
+		for _, record := range rig.logRecords(noProjectLine) {
 			if record["project"] == project {
 				dropped++
 			}

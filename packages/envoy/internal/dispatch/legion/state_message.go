@@ -441,6 +441,20 @@ func (m stateMessage) boots() bool {
 	return false
 }
 
+// bootsAbove reports whether the message carries a boot above the position current and the parts
+// held for it stand at (standsAt), or any boot where the position holds no sequence: a daemon run
+// that started after what the cursor holds, not a boot the cursor holds already, delivered again.
+// judge asks it of a message that follows the position (ReadReasonAddress).
+func (m stateMessage) bootsAbove(current cursor, held []part) bool {
+	last, _ := standsAt(current, held)
+	for _, event := range m.Events {
+		if event.Kind == eventBoot && (last == nil || event.Seq > *last) {
+			return true
+		}
+	}
+	return false
+}
+
 // movesSchema reports whether the message carries a boot above the position current and the parts
 // held for it stand at (standsAt) whose schemaVersion is not the one the cursor holds, where the
 // cursor holds one and the position holds a sequence: the boot moved the store's schema, and a

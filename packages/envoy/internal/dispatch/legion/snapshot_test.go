@@ -378,7 +378,7 @@ func TestTheSnapshotWireTable(t *testing.T) {
 			}},
 	}
 	for _, row := range rows {
-		setting := Settings{Project: row.project}
+		setting := ReadSource{Project: row.project}
 		var daemon *fakeDaemon
 		if row.address {
 			daemon = newFakeDaemon(t, daemonState(row.project, 5, planning(row.project)))
@@ -490,41 +490,54 @@ func TestASnapshotPartIsKeyedApartFromItsProject(t *testing.T) {
 // TestABudgetAnswerReadsNoAddressAndLeavesTheReadOwed: a daemon whose snapshots took their stream
 // budget answers its request with the error budget, and Dispatch then logs the project and the
 // reason, reads no address and keeps the read owed: the daemon holds the budget, and a spent budget
-// is no reason to read an address. INFRA's setting names an address its daemon serves. The
-// take-over's starting read asks for a snapshot, which the daemon accepts and then answers budget.
-// The read is recorded as a failed read naming the budget, the budget line names INFRA and the
-// reason, the address is never read, and INFRA's cursor owes the read for retry.
+// is no reason to read an address, typed or retired. INFRA's address names a daemon that serves it,
+// retired in one row and typed in the other. The take-over's starting read asks for a snapshot,
+// which the daemon accepts and then answers budget. The read is recorded as a failed read naming
+// the budget, the budget line names INFRA and the reason, the address is never read, INFRA's cursor
+// owes the read for retry, and a typed address stays typed: a failed read retires nothing.
 func TestABudgetAnswerReadsNoAddressAndLeavesTheReadOwed(t *testing.T) {
 	t.Parallel()
-	rig := newIntakeRig(t)
-	rig.acceptBound = 20 * time.Second
-	daemon := newFakeDaemon(t, daemonState("INFRA", 5, planning("INFRA")))
-	seedLegionProject(t, rig.database, "INFRA", daemon.URL)
-	rig.answerSnapshots(func(request snapshotRequestSeen) []map[string]any {
-		return []map[string]any{partZero(request, rigRun), errorAnswer(request, rigRun, contracts.LegionStateSnapshotBudget)}
-	})
-	rig.start()
-	rig.awaitWholeReads(1)
-	reads := readRecords(t, rig.database, "INFRA")
-	if len(reads) != 1 {
-		t.Fatalf("INFRA's reads are %v, want the starting read alone", reads)
-	}
-	requireWholeRead(t, reads[0], ReadReasonStart, false)
-	if failure := reads[0].error; failure == nil || !strings.Contains(*failure, ErrSnapshotBudget.Error()) {
-		t.Errorf("the starting read is %s, want it failed naming the budget (%q)", reads[0], ErrSnapshotBudget)
-	}
-	lines := rig.awaitLogRecords(budgetLine, 1)
-	if line := lines[0]; line["level"] != "WARN" || line["project"] != "INFRA" || !strings.Contains(fmt.Sprint(line["error"]), ErrSnapshotBudget.Error()) {
-		t.Errorf("the budget line = %v, want WARN naming INFRA and the budget", line)
-	}
-	if line := rig.awaitLogRecords(wholeReadLine, 1)[0]; line["transport"] != transportSnapshot || line["ok"] != false {
-		t.Errorf("the starting read's line = %v, want a failed read of transport %s", line, transportSnapshot)
-	}
-	if served := daemon.served(); served != 0 {
-		t.Errorf("INFRA's address served %d reads, want none: a spent budget reads no address", served)
-	}
-	if c := cursorOf(t, rig.database, "INFRA"); !slices.Contains(c.readReasons, ReadReasonRetry) {
-		t.Errorf("INFRA's cursor after the budget answer is %s, want it owing the read for retry", c)
+	for _, retired := range []bool{true, false} {
+		t.Run(fmt.Sprintf("retired=%t", retired), func(t *testing.T) {
+			t.Parallel()
+			rig := newIntakeRig(t)
+			rig.acceptBound = 20 * time.Second
+			daemon := newFakeDaemon(t, daemonState("INFRA", 5, planning("INFRA")))
+			if retired {
+				seedLegionProject(t, rig.database, "INFRA", daemon.URL)
+			} else {
+				seedTypedProject(t, rig.database, "INFRA", daemon.URL)
+			}
+			rig.answerSnapshots(func(request snapshotRequestSeen) []map[string]any {
+				return []map[string]any{partZero(request, rigRun), errorAnswer(request, rigRun, contracts.LegionStateSnapshotBudget)}
+			})
+			rig.start()
+			rig.awaitWholeReads(1)
+			reads := readRecords(t, rig.database, "INFRA")
+			if len(reads) != 1 {
+				t.Fatalf("INFRA's reads are %v, want the starting read alone", reads)
+			}
+			requireWholeRead(t, reads[0], ReadReasonStart, false)
+			if failure := reads[0].error; failure == nil || !strings.Contains(*failure, ErrSnapshotBudget.Error()) {
+				t.Errorf("the starting read is %s, want it failed naming the budget (%q)", reads[0], ErrSnapshotBudget)
+			}
+			lines := rig.awaitLogRecords(budgetLine, 1)
+			if line := lines[0]; line["level"] != "WARN" || line["project"] != "INFRA" || !strings.Contains(fmt.Sprint(line["error"]), ErrSnapshotBudget.Error()) {
+				t.Errorf("the budget line = %v, want WARN naming INFRA and the budget", line)
+			}
+			if line := rig.awaitLogRecords(wholeReadLine, 1)[0]; line["transport"] != transportSnapshot || line["ok"] != false {
+				t.Errorf("the starting read's line = %v, want a failed read of transport %s", line, transportSnapshot)
+			}
+			if served := daemon.served(); served != 0 {
+				t.Errorf("INFRA's address served %d reads, want none: a spent budget reads no address", served)
+			}
+			if c := cursorOf(t, rig.database, "INFRA"); !slices.Contains(c.readReasons, ReadReasonRetry) {
+				t.Errorf("INFRA's cursor after the budget answer is %s, want it owing the read for retry", c)
+			}
+			if setting, err := GetSettings(t.Context(), rig.database.Pool, "INFRA"); err != nil || (setting.RetiredAt != nil) != retired {
+				t.Errorf("INFRA's setting after the budget answer is %+v (%v), want it retired %t as it was", setting, err, retired)
+			}
+		})
 	}
 }
 

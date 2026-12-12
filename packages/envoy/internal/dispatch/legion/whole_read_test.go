@@ -223,8 +223,25 @@ func seedProject(t *testing.T, database *store.Store, project string) {
 	}
 }
 
-// seedLegionProject writes project and its Legion setting, which names daemonURL.
+// seedLegionProject writes project and its address, which names daemonURL, retired as the first
+// good snapshot answer of its daemon retires it (retireAddress): the project's read source, its
+// cursor's identity and the address a read falls back to where no daemon accepts the snapshot
+// request, as none does unless the test starts the rig's responder (answerSnapshots). A retired
+// address is read as a typed one is, but for the read a typed one calls for at its daemon's boot
+// and at each take-over (ReadReasonAddress), so the read rule's tests read their project as they
+// always have. A test of a typed address seeds it with seedTypedProject.
 func seedLegionProject(t *testing.T, database *store.Store, project, daemonURL string) {
+	t.Helper()
+	seedTypedProject(t, database, project, daemonURL)
+	if _, err := database.Pool.Exec(context.Background(),
+		`update legion_settings set retired_at = now() where project = $1`, project); err != nil {
+		t.Fatalf("retire the Legion address of %s: %v", project, err)
+	}
+}
+
+// seedTypedProject writes project and its address, which names daemonURL, typed as a write of the
+// setting leaves it (PutSettings).
+func seedTypedProject(t *testing.T, database *store.Store, project, daemonURL string) {
 	t.Helper()
 	seedProject(t, database, project)
 	if _, err := PutSettings(context.Background(), database.Pool, project, daemonURL,

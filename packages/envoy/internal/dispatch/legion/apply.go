@@ -62,7 +62,7 @@ func (in *Intake) callRead(project string, current cursor) {
 	}
 	if !in.durable.Queue(project, func(ctx context.Context) {
 		defer called()
-		in.startingPoint(ctx, project, false)
+		in.startingPoint(ctx, project, false, false)
 	}) {
 		called()
 		return
@@ -168,17 +168,18 @@ func (in *Intake) applyMessage(ctx context.Context, attempt *messageAttempt) (ou
 // then decides again on the cursor the read left, the message calling for no read of its own once
 // one was made for it (ownRead). A read that is not due is recorded owed, and once that is written
 // the message goes back to the stream where it holds the owed read, and is acknowledged otherwise
-// (messageAttempt.answered). Nothing is read where the project has no setting, or a setting whose
-// starting point its change queues (a cursor that does not follow it), or where the cursor
-// finishes the message unapplied (cursor.finishesUnapplied); a holder of a store the cursor drops
-// calls for no reason (cursor.drops). Nothing is read either where the database refuses for good
+// (messageAttempt.answered). Nothing is read for a key that is no Dispatch project, or for a
+// project whose cursor does not follow its source (its starting point is the read a message or a
+// take-over makes), or where the cursor finishes the message unapplied
+// (cursor.finishesUnapplied); a holder of a store the cursor drops calls for no reason
+// (cursor.drops). Nothing is read either where the database refuses for good
 // the read's record as well, the record of the owed read, or the project's position itself (a key
 // it does not take): the message is acknowledged all the same. Any other failure of the database
 // is tried again in place, as every database step is.
 func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (outcome, error) {
-	setting, current, found, err := in.position(ctx, attempt.message.Project)
-	finishes, dropped := current.finishesUnapplied(attempt.message, setting.StateURL, attempt.seq)
-	if err != nil || !found || !current.follows(setting.StateURL) || finishes {
+	source, current, found, err := in.position(ctx, attempt.message.Project)
+	finishes, dropped := current.finishesUnapplied(attempt.message, source.Identity(), attempt.seq)
+	if err != nil || !found || !current.follows(source.Identity()) || finishes {
 		if refusedForGood(err) != nil {
 			err = nil
 		}
@@ -199,7 +200,7 @@ func (in *Intake) readRefused(ctx context.Context, attempt *messageAttempt) (out
 		attempt.answered(answer)
 		return outcomeDone, nil
 	}
-	result, err := in.makeRead(ctx, attempt, answer.of(setting))
+	result, err := in.makeRead(ctx, attempt, answer.of(source))
 	if refusedForGood(err) != nil {
 		return outcomeDone, nil
 	}
@@ -247,22 +248,24 @@ func (in *Intake) answerRead(ctx context.Context, db Execer, attempt *messageAtt
 // message calls for no read of its own other than a starting point:
 //
 //   - A message of a store the cursor drops (cursor.drops), the store recorded by a write that
-//     named another daemon or by a delete of the setting, or a store marked as no daemon of the
-//     project, is never applied, whatever else holds (outcomeForgotten), and calls for no read
-//     here, not even a starting point: the setting's daemon may not have published it, and R3
-//     says a failed starting read is one that no message holds. What it does from there is
-//     drops' rule, which applyBatch follows through cursor.finishesUnapplied.
-//   - A project with no starting point calls for a read (ReadReasonStart). It is due
-//     ReadRetryAfter after the project's newest whole read began, as every read is, and where it
-//     is not due it is owed and held as every read is (cursor.readFor). Nothing of the message
-//     is applied where no read is made first (outcomeNoStore): no read since the write has said
-//     which store the daemon the setting names counts in, and the starting read holds the
-//     message's events.
+//     named another daemon, or a store marked as no daemon of the project, is never applied,
+//     whatever else holds (outcomeForgotten), and calls for no read here, not even a starting
+//     point: the source's daemon may not have published it, and R3 says a failed starting read is
+//     one that no message holds. What it does from there is drops' rule, which applyBatch follows
+//     through cursor.finishesUnapplied.
+//   - A project whose cursor does not follow its source calls for a read (ReadReasonStart): a
+//     project with an address that no read has read since it was written, and a project with no
+//     address whose daemon no read has recorded from a snapshot, since it was created or since a
+//     delete forgot its daemon. It is due ReadRetryAfter after the project's newest whole read
+//     began, as every read is, and where it is not due it is owed and held as every read is
+//     (cursor.readFor). Nothing of the message is applied where no read is made first
+//     (outcomeNoStore): no read has said which store the source's daemon counts in, and the
+//     starting read holds the message's events.
 //   - A cursor that holds no store, one whose every read since the setting was written failed,
-//     takes no message (outcomeNoStore), since no good read has said which store the daemon the
-//     setting names counts in. The message may be of the daemon the setting named before, which
-//     still publishes under the same project, and R3 applies none of its messages after the
-//     setting names another. The read owed since the last one failed holds the message's events.
+//     takes no message (outcomeNoStore), since no good read has said which store the source's
+//     daemon counts in. The message may be of the daemon the setting named before, which still
+//     publishes under the same project, and R3 applies none of its messages after the setting
+//     names another. The read owed since the last one failed holds the message's events.
 //   - A message whose stateId is not the cursor's is counted in another store, and nothing of it
 //     is applied (outcomeOtherStore). It calls for a read (ReadReasonStore), so a daemon whose
 //     store was replaced is found again.
@@ -277,12 +280,19 @@ func (in *Intake) answerRead(ctx context.Context, db Execer, attempt *messageAtt
 //     its events, and taking it would move the cursor past events never applied: R1 applies no
 //     message beyond the starting point's stateSeq and what the stream has delivered since. A boot
 //     that follows the position and whose schema version moved (stateMessage.movesSchema) calls
-//     for a read (ReadReasonSchema) and is taken, as is every message that follows.
-func judge(current cursor, held []part, stateURL string, message stateMessage, readMade, readGood bool) (outcome, string) {
-	if current.drops(message, stateURL) {
+//     for a read (ReadReasonSchema) and is taken, as is every message that follows. A boot above
+//     the position of a project whose address is typed (ReadSource.typed) calls for a read
+//     (ReadReasonAddress) and is taken: the daemon that booted may be of a release that answers
+//     the snapshot request, whose answer retires the address (recordWhole). Either read is made
+//     where no sequence gap stands, so it keeps the cursor where it stands and its snapshot
+//     pending (cursor.keeps): the boot and the events after it are taken in their order, and the
+//     snapshot is recorded after the events at or below its sequence (applyBatch).
+func judge(current cursor, held []part, source ReadSource, message stateMessage, readMade, readGood bool) (outcome, string) {
+	identity := source.Identity()
+	if current.drops(message, identity) {
 		return outcomeForgotten, ""
 	}
-	if !current.follows(stateURL) {
+	if !current.follows(identity) {
 		return outcomeNoStore, ReadReasonStart
 	}
 	result, reason := outcomeDone, ""
@@ -302,6 +312,8 @@ func judge(current cursor, held []part, stateURL string, message stateMessage, r
 			result = outcomeUnfollowed
 		case message.movesSchema(current, held):
 			reason = ReadReasonSchema
+		case source.typed() && message.bootsAbove(current, held):
+			reason = ReadReasonAddress
 		}
 	}
 	return result, ownRead(reason, readMade)
@@ -323,10 +335,10 @@ func ownRead(reason string, readMade bool) string {
 
 // applyBatch takes the attempt's message in one transaction that holds the project's position
 // (lockPosition, and the parts held for it, heldParts). A message whose hold of the owed read a
-// write of the setting that named another URL, or a delete of the setting, ended (cursor.releases)
-// is finished unapplied at this delivery and holds no read, and its store is marked as no daemon of
-// the project (endHold). Any other message is judged (judge), and applyBatch hands the read it
-// calls for to the read rule (answerRead).
+// write of the setting that named another URL, or a delete, ended (cursor.releases) is finished
+// unapplied at this delivery and holds no read, and its store is marked as no daemon of the
+// project where the project has an address (endHold). Any other message is judged (judge), and
+// applyBatch hands the read it calls for to the read rule (answerRead).
 // A message the cursor finishes unapplied (cursor.finishesUnapplied) writes nothing, hands no
 // read to the rule, and queues on the project's runner behind it the call for the owed read that
 // callRead decides. A holder of a store the cursor drops goes on to the rule with no reason of its
@@ -336,16 +348,21 @@ func ownRead(reason string, readMade bool) string {
 // rule owes (answerRead, owe), and the message comes to judge's outcome: it is acknowledged once
 // its batch commits, or goes back to the stream where it holds the owed read, which is set once the
 // commit succeeds (messageAttempt.answered). A message judge leaves unapplied writes nothing else
-// (outcomeNoStore, outcomeOtherStore, outcomeUnfollowed, outcomeBeyond), and neither does one whose
-// project has no setting (outcomeDropped), one at or below the position, or one with more of its
-// transaction to come, which is held (holdPart).
+// (outcomeNoStore, outcomeOtherStore, outcomeUnfollowed, outcomeBeyond), and neither does one of a
+// key that is no Dispatch project (outcomeDropped), which no legion table may hold a row of, one
+// at or below the position, or one with more of its transaction to come, which is held (holdPart).
 //
 // The last message of a transaction applies every event of it above the cursor, the held parts'
 // and its own, each field at its last value in sequence order, written where it differs from
 // legion_current's (recordEvents); one legion_reads row of kind `events` at the message's `at`
 // with the bytes of every message of the transaction; the cursor moved to the message's sequence
 // and run, and to the schema version of a boot among the events; the parts deleted; and the
-// batch's announcement on StateChannel, which Postgres sends at the commit.
+// batch's announcement on StateChannel, which Postgres sends at the commit. Where the cursor moves
+// from below the sequence of a snapshot a read kept pending (cursor.keeps, keepPending) to it or
+// past it, in the snapshot's store, the batch records the snapshot's observations between the
+// events at or below that sequence and those above it (recordObservations), which writes only the
+// values the events did not carry, and deletes it (takePending); one the cursor stood at or past
+// already is deleted unrecorded.
 func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outcome, *owedRead, error) {
 	message := attempt.message
 	project := message.Project
@@ -354,7 +371,7 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		return outcomeDone, nil, fmt.Errorf("open the transaction of the Legion state events of %s: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	stateURL, current, found, err := lockPosition(ctx, tx, project)
+	source, current, found, err := lockPosition(ctx, tx, project)
 	if err != nil {
 		return outcomeDone, nil, err
 	}
@@ -363,16 +380,16 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 	}
 	if current.releases(attempt.seq) {
 		attempt.cursor = current
-		result, err := endHold(ctx, tx, project, current, attempt.seq, message.StateID)
+		result, err := endHold(ctx, tx, project, current, attempt.seq, message.StateID, source.StateURL != "")
 		return result, nil, err
 	}
 	held, err := heldParts(ctx, tx, project)
 	if err != nil {
 		return outcomeDone, nil, err
 	}
-	result, reason := judge(current, held, stateURL, message, attempt.readMade, attempt.readGood)
+	result, reason := judge(current, held, source, message, attempt.readMade, attempt.readGood)
 	attempt.cursor, attempt.reason = current, reason
-	if finishes, _ := current.finishesUnapplied(message, stateURL, attempt.seq); finishes {
+	if finishes, _ := current.finishesUnapplied(message, source.Identity(), attempt.seq); finishes {
 		in.callRead(project, current)
 		return result, nil, nil
 	}
@@ -381,7 +398,7 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		return outcomeDone, nil, err
 	}
 	if answer.read {
-		read := answer.of(Settings{Project: project, StateURL: stateURL})
+		read := answer.of(source)
 		return outcomeDone, &read, nil
 	}
 	// Every return from here commits: a read this batch recorded owed is part of it, and so is the
@@ -419,8 +436,43 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		}
 		return finish(outcomeDone)
 	}
-	if _, err := recordEvents(ctx, tx, project, message.At, lastValues(events)); err != nil {
+	// A snapshot a read kept pending (cursor.keeps) at a sequence this batch reaches is recorded
+	// between the events at or below that sequence and those above it, so each event is its own
+	// change and the snapshot writes only what the events did not carry. One the cursor stood at or
+	// past before the batch, as a process of an earlier release leaves it, or one of another store,
+	// is stale and dropped unrecorded; takePending deletes it either way.
+	pending, err := takePending(ctx, tx, project, message.Seq)
+	if err != nil {
 		return outcomeDone, nil, err
+	}
+	if pending != nil && (pending.stateID != message.StateID || (current.lastSeq != nil && *current.lastSeq >= pending.seq)) {
+		pending = nil
+	}
+	before, after := events, []stateEvent(nil)
+	if pending != nil {
+		cut := len(events)
+		for index, event := range events {
+			if event.Seq > pending.seq {
+				cut = index
+				break
+			}
+		}
+		before, after = events[:cut], events[cut:]
+	}
+	if len(before) > 0 {
+		if _, err := recordEvents(ctx, tx, project, message.At, lastValues(before)); err != nil {
+			return outcomeDone, nil, err
+		}
+	}
+	if pending != nil {
+		if _, err := recordObservations(ctx, tx, project, pending.at, pending.observations); err != nil {
+			return outcomeDone, nil, err
+		}
+		if len(after) > 0 {
+			if _, err := recordEvents(ctx, tx, project, message.At, lastValues(after)); err != nil {
+				return outcomeDone, nil, err
+			}
+		}
 	}
 	if _, err := tx.Exec(ctx, insertRead, project, message.At, true, nil, bytes, readKindEvents, nil); err != nil {
 		return outcomeDone, nil, fmt.Errorf("store the Legion state events of %s: %w", project, err)

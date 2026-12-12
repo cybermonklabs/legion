@@ -1,10 +1,14 @@
 package legion
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"math/rand/v2"
+	"net/http"
 	"os"
 	"slices"
 	"strconv"
@@ -27,13 +31,15 @@ import (
 // once the inputs stop.
 
 // readRuleRow is one sequence the test runs: the seed its steps are drawn from, how many steps it
-// draws, and whether it draws the compound steps of a held starting read too (heldStarts,
-// heldStartStep), from a second stream of the seed, so a row that leaves heldStarts off draws the
-// steps it drew before those compound steps were added.
+// draws, whether it draws the compound steps of a held starting read too (heldStarts,
+// heldStartStep), from a second stream of the seed, and whether it draws the steps of the
+// project's read source (sources, sourceStep), from a third, so a row that leaves either off draws
+// the steps it drew before those steps were added.
 type readRuleRow struct {
 	seed       uint64
 	steps      int
 	heldStarts bool
+	sources    bool
 }
 
 // readRuleRows is what the test runs with no variable set. Six rows are seeds that failed at
@@ -87,10 +93,18 @@ type readRuleRow struct {
 // were added: the six above and seed 1030 keep the steps of a recorded failure, and seeds 8 and 37
 // draw 40, as many as readRuleDefaultSteps. Each seed that LEGION_READ_RULE_SEED or
 // LEGION_READ_RULE_SEEDS names turns them on.
+//
+// Seeds 2 and 3 (40 steps each, sources on) draw the read source's steps (sourceStep): the
+// project's daemon takes the release that answers the snapshot request or rolls back from it, each
+// with a boot, and the setting is deleted. Each meets a snapshot answer, a read no daemon accepts
+// that reads the address in its place, the retirement of an address a write typed, a delete of a
+// project recorded from a snapshot and a write onto one. Every other row leaves sources off, and
+// each seed a variable names turns them on.
 var readRuleRows = []readRuleRow{
 	{seed: 7, steps: 5}, {seed: 18, steps: 7}, {seed: 36, steps: 24}, {seed: 29, steps: 25},
 	{seed: 12, steps: 27}, {seed: 5, steps: 40}, {seed: 8, steps: 40}, {seed: 37, steps: 40},
 	{seed: 1030, steps: 120}, {seed: 1, steps: 30, heldStarts: true},
+	{seed: 2, steps: 40, sources: true}, {seed: 3, steps: 40, sources: true},
 }
 
 // readRuleDefaultSteps is how many steps a seed named by LEGION_READ_RULE_SEED or
@@ -111,11 +125,16 @@ const readRuleDefaultSteps = 40
 // brings it back at once, to be judged on the cursor that caught up. It may hold a read of its own (a
 // store read of its store, say) until that read is due, ReadRetryAfter after the read before it
 // began; it then makes the read, which the daemon answers, and is acknowledged.
+// readRuleAcceptBound is the accept bound of a row that turns sources on (Intake.acceptBound): its
+// responder answers in a few milliseconds, and each read of a daemon that answers no request waits
+// it before it reads the address. An answer later than it is a part no read waits for, and the read
+// reads the address, or fails where the project names none: either is a read the rule allows.
 const (
-	readRuleWindow  = 3 * time.Second
-	readRuleCatchUp = 75 * time.Second
-	readRuleSettle  = 2 * time.Second
-	readRuleFloor   = 2*ReadRetryAfter + 15*time.Second
+	readRuleWindow      = 3 * time.Second
+	readRuleCatchUp     = 75 * time.Second
+	readRuleSettle      = 2 * time.Second
+	readRuleFloor       = 2*ReadRetryAfter + 15*time.Second
+	readRuleAcceptBound = time.Second
 )
 
 // readRuleInvariants is each invariant the test checks, by the number a failure names it with.
@@ -157,7 +176,14 @@ var readRuleInvariants = map[int]string{
 //     the same URL, the second once the intake is idle after the first's wake, and a message of the
 //     setting's daemon, which then holds the starting read where the cursor follows no daemon and
 //     that read is not due (read-rule-cases state S0h); then a third write of the same URL (row
-//     6.1b), or the intake's clock moving past the minute and a take-over (row 7.5).
+//     6.1b), or the intake's clock moving past the minute and a take-over (row 7.5);
+//   - where the row turns sources on, which every seed a variable names does, three steps of the
+//     project's read source drawn from a third stream of the seed (sourceStep), each one step in
+//     16: the project's daemon takes the release that answers the snapshot request, or rolls back
+//     to one that answers none, and boots; or a delete of the setting forgets the project's daemon,
+//     whose source is then the bus. A daemon whose release answers takes each request as its
+//     address would serve a read (snapshotOfModel), and one whose release answers none leaves the
+//     read to its address, or to nothing where the project names none.
 //
 // The model keeps each store's sequence, run, schema and INFRA-1's latest phase, and each fake
 // daemon serves the store it is behind (daemonStateIn): a daemon commits before it publishes, so no
@@ -189,11 +215,11 @@ var readRuleInvariants = map[int]string{
 //     the daemon answered (fetchWhole), not its start, so the start is last_read_started_at as
 //     the read's row finds it on the cursor when it is inserted (readStartsTrigger).
 //
-// With no variable set it runs readRuleRows, each with the heldStarts its row sets.
+// With no variable set it runs readRuleRows, each with the heldStarts and the sources its row sets.
 // LEGION_READ_RULE_SEED=<n> runs that seed alone, LEGION_READ_RULE_SEEDS=<from>-<to> each seed of
-// the range, both with heldStarts on, and LEGION_READ_RULE_STEPS=<n> sets the steps of every
-// sequence. A failure names the seed, the step, the invariant, every step drawn so far and how to
-// run the sequence alone.
+// the range, both with heldStarts and sources on, and LEGION_READ_RULE_STEPS=<n> sets the steps of
+// every sequence. A failure names the seed, the step, the invariant, every step drawn so far and
+// how to run the sequence alone.
 // Each seed is a parallel subtest: it holds a rig of its own — its own database (storetest.Open),
 // its own NATS account (testnats.URL), its own fake daemons and its own intake, whose clock,
 // logger and client window are the rig's (Intake.clock, Intake.log, Intake.stateOptions) — so the
@@ -240,7 +266,7 @@ func readRuleRowsOf(t *testing.T) []readRuleRow {
 	case one != "" && seeds != "":
 		t.Fatalf("LEGION_READ_RULE_SEED=%q and LEGION_READ_RULE_SEEDS=%q are both set: set one of them", one, seeds)
 	case one != "":
-		rows = []readRuleRow{{seed: parseSeed("LEGION_READ_RULE_SEED", one), heldStarts: true}}
+		rows = []readRuleRow{{seed: parseSeed("LEGION_READ_RULE_SEED", one), heldStarts: true, sources: true}}
 	case seeds != "":
 		from, to, found := strings.Cut(seeds, "-")
 		if !found {
@@ -251,7 +277,7 @@ func readRuleRowsOf(t *testing.T) []readRuleRow {
 			t.Fatalf("LEGION_READ_RULE_SEEDS=%q ends before it begins", seeds)
 		}
 		for seed := first; seed <= last; seed++ {
-			rows = append(rows, readRuleRow{seed: seed, heldStarts: true})
+			rows = append(rows, readRuleRow{seed: seed, heldStarts: true, sources: true})
 		}
 	default:
 		rows = append(rows, readRuleRows...)
@@ -294,47 +320,57 @@ func (s *modelStore) state() string {
 func runID(n int) string { return fmt.Sprintf("00000000-0000-4000-9000-%012x", n) }
 
 // modelDaemon is one fake daemon, the store it serves now, whether the setting ever named its URL,
-// and the generation of the outcome its reads have (reset), which a stall or a lag that re-arms
-// itself checks, so a later outcome is not undone by an earlier one.
+// whether its release answers the snapshot request (answers, which the rig's responder reads), and
+// the generation of the outcome its reads have (reset), which a stall or a lag that re-arms itself
+// checks, so a later outcome is not undone by an earlier one.
 type modelDaemon struct {
 	name       string
 	fake       *fakeDaemon
 	store      *modelStore
 	named      bool
+	answers    atomic.Bool
 	generation atomic.Uint64
 }
 
 // readRuleModel is one seed's rig and model: the steps drawn so far, each store and daemon, the
 // daemon behind the setting's URL, the daemon the setting named before the last write that named
 // another (old), every store a URL served while the setting named it (behind), and the store each
-// phase value names (values). random is the seed's stream every step kind is drawn from, and
-// heldRandom the second stream the held starting read's steps are drawn from (heldStartStep), nil
-// where the row leaves them off. valuesRead (the newest observation of INFRA-1's phase checked),
-// handBacks and lastRead (the newest whole read of INFRA checked, nil before the first) are what
-// checkValues, checkHandBacks and checkReadsApart carry from one step to the next, so each reads
-// only what the steps since added.
+// phase value names (values). random is the seed's stream every step kind is drawn from,
+// heldRandom the second stream the held starting read's steps are drawn from (heldStartStep), and
+// sourceRandom the third, the read source's steps' (sourceStep), each nil where the row leaves its
+// steps off. addressed is whether INFRA has an address, typed or retired, which a delete takes and
+// a write gives; where it has none its source is the bus. answering is the daemon the rig's
+// responder answers INFRA's snapshot requests as (snapshotOfModel): the setting's daemon, the
+// project's daemon whether or not an address names it. valuesRead (the newest observation of
+// INFRA-1's phase checked), handBacks and lastRead (the newest whole read of INFRA checked, nil
+// before the first) are what checkValues, checkHandBacks and checkReadsApart carry from one step to
+// the next, so each reads only what the steps since added.
 type readRuleModel struct {
 	t          *testing.T
 	rig        *intakeRig
 	random     *rand.Rand
 	heldRandom *rand.Rand
-	seed       uint64
-	total      int
-	steps      []string
-	took       []time.Duration
-	failed     bool
-	stores     []*modelStore
-	foreign    []*modelStore
-	daemons    []*modelDaemon
-	setting    *modelDaemon
-	old        *modelDaemon
-	behind     map[*modelStore]bool
-	values     map[string]*modelStore
-	commits    int
-	runs       int
-	valuesRead int64
-	handBacks  handBackLog
-	lastRead   *readRuleRead
+	// sourceRandom, addressed and answering are the read source's (sourceStep).
+	sourceRandom *rand.Rand
+	addressed    bool
+	answering    atomic.Pointer[modelDaemon]
+	seed         uint64
+	total        int
+	steps        []string
+	took         []time.Duration
+	failed       bool
+	stores       []*modelStore
+	foreign      []*modelStore
+	daemons      []*modelDaemon
+	setting      *modelDaemon
+	old          *modelDaemon
+	behind       map[*modelStore]bool
+	values       map[string]*modelStore
+	commits      int
+	runs         int
+	valuesRead   int64
+	handBacks    handBackLog
+	lastRead     *readRuleRead
 }
 
 // handBackLog is what checkHandBacks has read of the rig's log so far (read, in bytes, complete
@@ -359,11 +395,14 @@ func newReadRuleModel(t *testing.T, row readRuleRow) *readRuleModel {
 	seed := row.seed
 	m := &readRuleModel{
 		t: t, seed: seed, total: row.steps, random: rand.New(rand.NewPCG(seed, seed^0x9e3779b97f4a7c15)),
-		behind: map[*modelStore]bool{}, values: map[string]*modelStore{},
+		behind: map[*modelStore]bool{}, values: map[string]*modelStore{}, addressed: true,
 		handBacks: handBackLog{last: map[uint64]float64{}, lastAt: map[uint64]time.Time{}, ended: map[uint64]bool{}},
 	}
 	if row.heldStarts {
 		m.heldRandom = rand.New(rand.NewPCG(seed^0xd1b54a32d192ed03, seed))
+	}
+	if row.sources {
+		m.sourceRandom = rand.New(rand.NewPCG(seed^0x8bb84b93962eacc9, seed^0x2545f4914f6cdd1d))
 	}
 	t.Cleanup(func() {
 		if t.Failed() && !m.failed {
@@ -373,10 +412,14 @@ func newReadRuleModel(t *testing.T, row readRuleRow) *readRuleModel {
 	m.rig = newIntakeRig(t)
 	m.rig.windowed(readRuleWindow)
 	m.readStartsTrigger()
-	first := m.newStore(false, 10)
-	a := m.newDaemon(first)
-	seedLegionProject(t, m.rig.database, "INFRA", a.fake.URL)
-	a.named, m.setting, m.behind[first] = true, a, true
+	first := m.newDaemon(m.newStore(false, 10))
+	seedLegionProject(t, m.rig.database, "INFRA", first.fake.URL)
+	first.named, m.setting, m.behind[first.store] = true, first, true
+	m.answering.Store(first)
+	if row.sources {
+		m.rig.acceptBound = readRuleAcceptBound
+		m.rig.answerSnapshots(m.snapshotOfModel)
+	}
 	m.rig.start()
 	m.rig.awaitStartingRead("INFRA")
 	return m
@@ -503,7 +546,8 @@ func (m *readRuleModel) publishMalformed(s *modelStore, events []map[string]any)
 
 // write writes INFRA's setting naming d's URL and signals the write's wake (intakeRig.wakeUp),
 // unless a wake is signalled already, which reads the settings as they stand once it is heard. The
-// rig counts the wake, so the rig is quiet only once the intake has handled it.
+// rig counts the wake, so the rig is quiet only once the intake has handled it. INFRA has an address
+// from the write on, typed, and d is the daemon that answers its snapshot requests.
 func (m *readRuleModel) write(d *modelDaemon) {
 	if _, err := PutSettings(m.t.Context(), m.rig.database.Pool, "INFRA", d.fake.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
 		m.t.Fatalf("write INFRA's setting naming %s: %v", d.name, err)
@@ -513,6 +557,8 @@ func (m *readRuleModel) write(d *modelDaemon) {
 		m.old = m.setting
 	}
 	d.named, m.setting, m.behind[d.store] = true, d, true
+	m.addressed = true
+	m.answering.Store(d)
 }
 
 // earlier is a daemon the setting named before that is not behind its URL now, nil for none.
@@ -593,8 +639,9 @@ var readRuleSteps = []struct {
 // run draws and runs the sequence's steps, each followed by the cheap invariants once its messages
 // reach the intake and the rig is quiet (settle), and then ends the inputs and checks all four
 // (finish). Where the row turns heldStarts on, each step first draws from the second stream whether
-// it is one of the held starting read's (heldStartStep), and draws nothing from the seed's stream
-// where it is.
+// it is one of the held starting read's (heldStartStep), and where the row turns sources on, from
+// the third whether it is one of the read source's (sourceStep), and draws nothing from the seed's
+// stream where it is.
 func (m *readRuleModel) run() {
 	total := 0
 	for _, kind := range readRuleSteps {
@@ -602,7 +649,7 @@ func (m *readRuleModel) run() {
 	}
 	for index := range m.total {
 		began := time.Now()
-		if !m.heldStartStep() {
+		if !m.heldStartStep() && !m.sourceStep() {
 			draw := m.random.IntN(total)
 			for _, kind := range readRuleSteps {
 				if draw < kind.weight {
@@ -1053,21 +1100,154 @@ func (m *readRuleModel) idleAfterWake() {
 	m.settle()
 }
 
-// finish ends the inputs: the setting's daemon answers its reads, publishes its next message where
-// no message carried its last events, and the intake's clock moves past ReadRetryAfter. Then the
-// cursor must catch up (invariant 2, and the current value of invariant 1), the durable's ack floor
-// reach the last message (invariant 3), and invariants 1, 3 and 4 hold over the whole sequence.
-// Each wait for the ack floor moves the intake's clock on to each deadline armed on it once the rig
-// is quiet (runUntil), within readRuleSettle, and then readRuleFloor after the take-over, of such
-// moves and of real time: a message parked past those moves is not brought back by them.
+// sourceStep: where the row turns sources on, three steps in 16, drawn from the third stream
+// (sourceRandom), one in 16 each, are the read source's: the project's daemon takes the release that
+// answers the snapshot request and boots (releaseStep); it rolls back to a release that answers
+// none and boots; or a delete of the setting forgets the project's daemon (deleteStep). It reports
+// whether it ran one; a row that leaves sources off runs none and draws nothing.
+func (m *readRuleModel) sourceStep() bool {
+	if m.sourceRandom == nil {
+		return false
+	}
+	switch m.sourceRandom.IntN(16) {
+	case 0:
+		m.releaseStep(true)
+	case 1:
+		m.releaseStep(false)
+	case 2:
+		m.deleteStep()
+	default:
+		return false
+	}
+	return true
+}
+
+// releaseStep: the project's daemon, the setting's, takes the release that answers the snapshot
+// request where answers is set, or rolls back to one that answers none, and boots under a new run
+// at its next sequence. A boot of a typed address calls for its read (ReadReasonAddress), which a
+// snapshot answer retires.
+func (m *readRuleModel) releaseStep(answers bool) {
+	d, s := m.setting, m.setting.store
+	d.answers.Store(answers)
+	event := m.boot(s, false)
+	if answers {
+		m.record("%s takes the release that answers the snapshot request, and boots %s under run r%d at %d", d.name, s.name, s.run, s.seq)
+	} else {
+		m.record("%s rolls back to a release that answers no snapshot request, and boots %s under run r%d at %d", d.name, s.name, s.run, s.seq)
+	}
+	m.publish(s, false, event)
+}
+
+// deleteStep: a delete of INFRA's setting forgets the project's daemon (DeleteSettings), and signals
+// the write's wake: INFRA has no address from then on, and its source is the bus, which the
+// setting's daemon answers where its release answers the snapshot request. A delete of a project
+// with no address forgets the daemon a snapshot recorded, where one did.
+func (m *readRuleModel) deleteStep() {
+	deleted, err := DeleteSettings(m.t.Context(), m.rig.database.Pool, "INFRA")
+	if err != nil {
+		m.t.Fatalf("delete INFRA's setting: %v", err)
+	}
+	what := "an address"
+	if !m.addressed {
+		what = "no address"
+	}
+	m.record("delete of INFRA's setting, which has %s: forgot %t; %s's daemon answers on the bus where its release answers", what, deleted, m.setting.name)
+	m.addressed = false
+	m.rig.wakeUp()
+}
+
+// snapshotOfModel is the rig's responder's answer to a snapshot request of INFRA
+// (answerSnapshots): nothing where the daemon it answers as (answering) runs a release that answers
+// none, or where its next read stalls, lags or waits, which its address serves; otherwise the whole
+// state its next read of the address would serve (fakeDaemon.snapshot), as part 0 and one body part
+// of its store and run, or the error its refusal names. An answer the test holds (fakeDaemon.holds)
+// waits for the test to let it go.
+func (m *readRuleModel) snapshotOfModel(request snapshotRequestSeen) []map[string]any {
+	d := m.answering.Load()
+	if d == nil || !d.answers.Load() {
+		return nil
+	}
+	body, status, held, ok := d.fake.snapshot()
+	if !ok {
+		return nil
+	}
+	if held != nil {
+		select {
+		case <-held:
+		case <-m.t.Context().Done():
+			return nil
+		}
+	}
+	var head struct {
+		Daemon struct {
+			StateSeq int    `json:"stateSeq"`
+			StateID  string `json:"stateId"`
+			StateRun string `json:"stateRun"`
+		} `json:"daemon"`
+	}
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &head) != nil {
+		return []map[string]any{partZero(request, rigRun), errorAnswer(request, rigRun, fmt.Sprintf("the state route answered %d", status))}
+	}
+	var compressed bytes.Buffer
+	writer := gzip.NewWriter(&compressed)
+	if _, err := writer.Write([]byte(body)); err != nil || writer.Close() != nil {
+		return []map[string]any{partZero(request, rigRun), errorAnswer(request, rigRun, "gzip the state")}
+	}
+	piece := base64.StdEncoding.EncodeToString(compressed.Bytes())
+	messages := append([]map[string]any{partZero(request, head.Daemon.StateRun)},
+		bodyMessages(request, head.Daemon.StateRun, []string{piece}, len(body), head.Daemon.StateSeq)...)
+	for _, message := range messages {
+		message["stateId"] = head.Daemon.StateID
+	}
+	return messages
+}
+
+// snapshot is what the daemon answers a snapshot request with, as its next read of the address
+// would serve it: its body and status, a refusal it counts among its next refused reads included,
+// and the gate a held answer waits on (holds), the read counted as one it served. ok is false where
+// its next read stalls, lags or waits (stalls, lagsNext, slows), which only its address serves.
+func (d *fakeDaemon) snapshot() (body string, status int, held chan struct{}, ok bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.stall != nil || d.lag != nil || d.delay > 0 {
+		return "", 0, nil, false
+	}
+	body, status = d.body, d.status
+	if d.refusals > 0 {
+		d.refusals--
+		body, status = refusalBody, d.refusalStatus
+	}
+	d.reads++
+	return body, status, d.held, true
+}
+
+// finish ends the inputs: the setting's daemon answers its reads, over the bus too where INFRA has no
+// address, publishes its next message where no message carried its last events, and the intake's
+// clock moves past ReadRetryAfter. Then the cursor must catch up (invariant 2, and the current value
+// of invariant 1), the durable's ack floor reach the last message (invariant 3), and invariants 1, 3
+// and 4 hold over the whole sequence. Each wait for the ack floor moves the intake's clock on to each
+// deadline armed on it once the rig is quiet (runUntil), within readRuleSettle, and then
+// readRuleFloor after the take-over, of such moves and of real time: a message parked past those
+// moves is not brought back by them.
 func (m *readRuleModel) finish() {
 	d, s := m.setting, m.setting.store
 	index := m.total
 	m.record("end: %s answers its reads", d.name)
 	d.reset()
-	if s.published < s.seq {
+	if !m.addressed && !d.answers.Load() {
+		m.record("end: %s takes the release that answers the snapshot request, since INFRA names no address", d.name)
+		d.answers.Store(true)
+	}
+	switch {
+	case s.published < s.seq:
 		events := m.commit(s, 1)
 		m.record("end: %s publishes %s, since no message carried its events after %d", d.name, span(s, events), s.published)
+		m.publish(s, false, events...)
+	case !m.addressed:
+		// A project with no address is read at its next message: a delete leaves its cursor
+		// following no daemon, and no take-over or wake reads it.
+		events := m.commit(s, 1)
+		m.record("end: %s publishes %s, the next message a project with no address is read at", d.name, span(s, events))
 		m.publish(s, false, events...)
 	}
 	m.record("end: the intake's clock moves on %s", ReadRetryAfter+time.Second)
@@ -1089,8 +1269,13 @@ func (m *readRuleModel) finish() {
 	for _, handBacks := range m.rig.handBacksOf() {
 		mostHandBacks = max(mostHandBacks, handBacks)
 	}
-	m.t.Logf("seed %d: INFRA caught up %s after the inputs stopped, and the durable acknowledged its last message %s after that; %d whole reads, %d hand-backs, %d at the most of one message, %d released after %d",
+	transports := map[string]int{}
+	for _, line := range m.rig.logRecords(wholeReadLine) {
+		transports[fmt.Sprint(line["transport"])]++
+	}
+	m.t.Logf("seed %d: INFRA caught up %s after the inputs stopped, and the durable acknowledged its last message %s after that; %d whole reads (%d of a snapshot, %d of the address), %d retirements of a typed address, %d hand-backs, %d at the most of one message, %d released after %d",
 		m.seed, caughtUp.Round(time.Millisecond), (time.Since(ended) - caughtUp).Round(time.Millisecond), len(m.reads(0)),
+		transports[transportSnapshot], transports[transportAddress], len(m.rig.logRecords(retiredLine)),
 		len(m.rig.logRecords(heldLine)), mostHandBacks, len(m.rig.logRecords(releasedLine)), stateMaxHolds)
 	m.checkValues(index)
 	m.checkHandBacks(index)
@@ -1209,14 +1394,19 @@ func (m *readRuleModel) checkIdleCursor(index int) {
 			`select state_url from legion_event_cursors where project = 'INFRA'`).Scan(&stateURL); err != nil {
 			m.t.Fatalf("read the URL INFRA's cursor follows: %v", err)
 		}
-		// A cursor that follows no URL, a write's reset, is read at the next message, settings
-		// change or take-over.
-		if stateURL != m.setting.fake.URL {
+		// A cursor that follows no daemon, a write's reset or a delete's, is read at the next
+		// message, settings change or take-over. The project's source is the setting's URL, or the
+		// bus where INFRA names no address.
+		identity := m.setting.fake.URL
+		if !m.addressed {
+			identity = BusIdentity
+		}
+		if stateURL != identity {
 			return
 		}
 		unmoved()
-		m.fail(index, 2, "the intake is idle, and INFRA's cursor is %s: it follows %s's URL, holds no store and owes no read, so no message of the daemon is applied and none calls for a read. INFRA's whole reads: %s",
-			c, m.setting.name, m.readList())
+		m.fail(index, 2, "the intake is idle, and INFRA's cursor is %s: it follows %s, holds no store and owes no read, so no message of the daemon is applied and none calls for a read. INFRA's whole reads: %s",
+			c, identity, m.readList())
 	}
 	if c.lastSeq == nil {
 		return

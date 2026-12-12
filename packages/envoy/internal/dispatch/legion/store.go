@@ -15,22 +15,169 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Settings is one project's Legion setting: the daemon Dispatch reads that project's state from.
+// Settings is one project's Legion setting: the address of the daemon Dispatch reads that project's
+// state from where the daemon answers no snapshot request over the bus (ReadSource). RetiredAt is
+// when the daemon's first good snapshot answer retired the address (recordWhole), nil for an
+// address still typed: a retired address is still the project's read source, and a reader tells
+// the two apart by it. It is no member of the routes' answer, whose readers decide what a retired
+// address answers.
 type Settings struct {
 	Project   string      `json:"project"`
 	StateURL  string      `json:"state_url"`
 	CreatedBy model.Actor `json:"created_by"`
 	UpdatedAt time.Time   `json:"updated_at"`
+	RetiredAt *time.Time  `json:"-"`
 }
 
 // settingsColumns is the legion_settings select list scanSettings reads, in scan order; every
 // query that returns a setting selects exactly this.
-const settingsColumns = `project, state_url, created_by, updated_at`
+const settingsColumns = `project, state_url, created_by, updated_at, retired_at`
 
-// ErrNoSettings is "this project names no Legion daemon": the intake reads nothing for it and
-// drops its state events, the board has nothing to show, and an issue's own Legion read answers
-// `configured` false rather than refusing (api/legion_issue.go).
+// ErrNoSettings is "Dispatch reads no Legion daemon of this project" (ReadSourceOf): it has no
+// address, typed or retired, and no daemon of it has answered a snapshot request since it was
+// created or since a delete forgot its daemon (DeleteSettings). The board has nothing to show, and
+// an issue's own Legion read answers `configured` false rather than refusing (api/legion_issue.go).
+// GetSettings answers it for a project with no address.
 var ErrNoSettings = errors.New("this project has no Legion daemon configured")
+
+// BusIdentity is the daemon the cursor of a project with no address follows once a good read has
+// read it (legion_event_cursors.state_url): whichever daemon answers the project's snapshot request
+// over the bus (fetchSnapshot). It is no URL, and a setting holds only an absolute http(s) URL
+// (api/settings_legion.go, legionStateURL), so no write of the setting names it.
+const BusIdentity = "bus"
+
+// ReadSource is where Dispatch reads one project's daemon from (readSource, ReadSourceOf): the
+// project's address, the URL of its legion_settings row, typed or retired, or none. A whole read
+// asks the daemon for a snapshot over the bus first and reads the address over HTTP only where no
+// daemon accepts the request (fetchSnapshot), so a retired address is still the read's fallback,
+// for a daemon rolled back to a release that answers no request. What the project's cursor follows
+// from a good read on is Identity.
+type ReadSource struct {
+	Project string
+	// StateURL is the project's address, typed or retired, and "" where it has none. RetiredAt is
+	// when a good snapshot read retired it (Settings.RetiredAt), nil for a typed address and for
+	// none.
+	StateURL  string
+	RetiredAt *time.Time
+}
+
+// Identity is the daemon the project's cursor follows from a good read of the source on (cursor.follows):
+// its address where it has one, typed or retired, and BusIdentity where it has none. A retired
+// address is the identity as a typed one is, so the retirement moves no cursor and resets nothing.
+func (s ReadSource) Identity() string {
+	if s.StateURL == "" {
+		return BusIdentity
+	}
+	return s.StateURL
+}
+
+// typed reports whether the project's address is typed and not retired: the address a good
+// snapshot read retires (recordWhole), and that a boot of the project's daemon and each take-over
+// read the daemon whole for (ReadReasonAddress), so the address retires once the daemon answers.
+func (s ReadSource) typed() bool {
+	return s.StateURL != "" && s.RetiredAt == nil
+}
+
+// The project's read-source lock is a transaction advisory lock, two keys: a hash of
+// 'legion-read-source' and a hash of the project's key. A write of the project's setting takes it
+// alone (lockReadSourceWrite) before it reads the row it writes (PutSettings, DeleteSettings), and
+// each transaction that decides what it writes from the project's read source takes it shared
+// before it reads that source (readSource where locked is set: applyBatch, judgeCrowded,
+// recordWhole), so the two take turns whatever rows the project has. Each reads the source the
+// other committed, never one a write commits while it waits on another lock. A project with no
+// address has no legion_settings row a write could lock, and one with no cursor yet no cursor row
+// either (lockCursor's insert), so the rows' own locks cannot order them. Shared, it orders no
+// two applies of one project, which take turns on the cursor row. The lock of the address's row
+// (`for share`) stays beside it for a write of an earlier build, which takes no such lock. Two
+// projects whose keys hash alike take turns needlessly, and nothing else.
+const (
+	lockReadSourceShared = `select pg_advisory_xact_lock_shared(hashtext('legion-read-source'), hashtext($1))`
+	lockReadSourceWrite  = `select pg_advisory_xact_lock(hashtext('legion-read-source'), hashtext($1))`
+)
+
+// readSource reads project's read source through db, the pool or a transaction, and reports
+// whether project is a Dispatch project at all (found): every legion table references
+// projects(key), so a key that is none is given no row. Inside a transaction, where locked is set,
+// it takes the project's read-source lock shared first (lockReadSourceShared), and the address's
+// row `for share`. readPosition reads the cursor beside it, and every reader of what the intake
+// records takes it through ReadSourceOf.
+func readSource(ctx context.Context, db store.Queryer, project string, locked bool) (source ReadSource, found bool, err error) {
+	settingLock := ""
+	if locked {
+		if err := db.QueryRow(ctx, lockReadSourceShared, project).Scan(nil); err != nil {
+			return ReadSource{}, false, fmt.Errorf("take the Legion read-source lock of %s: %w", project, err)
+		}
+		settingLock = " for share"
+	}
+	var stateURL *string
+	err = db.QueryRow(ctx, `
+		select s.state_url, s.retired_at
+		from projects p
+		left join lateral (select state_url, retired_at from legion_settings where project = p.key`+settingLock+`) s on true
+		where p.key = $1
+	`, project).Scan(&stateURL, &source.RetiredAt)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return ReadSource{}, false, nil
+	case err != nil:
+		return ReadSource{}, false, fmt.Errorf("read the Legion read source of %s: %w", project, err)
+	}
+	source.Project = project
+	if stateURL != nil {
+		source.StateURL = *stateURL
+	}
+	return source, true, nil
+}
+
+// ReadSourceOf is project's read source for a reader of what the intake records (readSource): the
+// board, an issue's Legion read and the rest. A project is configured where it has an address,
+// typed or retired, or where its cursor follows BusIdentity with the store a good read gave it. A
+// project with neither, whose daemon has not answered a read since it was created or since a
+// delete forgot its daemon, answers ErrNoSettings, and so does a key that is no Dispatch project.
+// db is the pool, or a transaction a reader holds open so its other reads answer the same moment.
+func ReadSourceOf(ctx context.Context, db store.Queryer, project string) (ReadSource, error) {
+	source, found, err := readSource(ctx, db, project, false)
+	switch {
+	case err != nil:
+		return ReadSource{}, err
+	case !found:
+		return ReadSource{}, ErrNoSettings
+	case source.StateURL != "":
+		return source, nil
+	}
+	var recorded bool
+	if err := db.QueryRow(ctx, `
+		select exists (select from legion_event_cursors where project = $1 and state_url = $2 and state_id is not null)
+	`, project, BusIdentity).Scan(&recorded); err != nil {
+		return ReadSource{}, fmt.Errorf("read whether a snapshot recorded the Legion daemon of %s: %w", project, err)
+	}
+	if !recorded {
+		return ReadSource{}, ErrNoSettings
+	}
+	return source, nil
+}
+
+// readSourceProjects is the key of every project whose starting point a take-over and a write's
+// wake queue (Intake.queueStartingPoints): each project with an address, typed or retired, and each
+// whose cursor follows BusIdentity, recorded from a snapshot or owing the read that would record
+// it. A project with neither has nothing the read rule owes it: its next message makes its starting
+// read.
+func readSourceProjects(ctx context.Context, db store.Queryer) ([]string, error) {
+	rows, err := db.Query(ctx, `
+		select project from legion_settings
+		union
+		select project from legion_event_cursors where state_url = $1
+		order by project
+	`, BusIdentity)
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of a Legion read source: %w", err)
+	}
+	projects, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the projects of a Legion read source: %w", err)
+	}
+	return projects, nil
+}
 
 // StateChannel is the Postgres notification channel each record of a daemon's state announces
 // itself on, with the project as its payload, in the shape of delivery.SettingsChannel: a batch of
@@ -117,7 +264,7 @@ func insertObservations(ctx context.Context, tx pgx.Tx, insert string, args ...a
 func scanSettings(row pgx.Row) (Settings, error) {
 	var settings Settings
 	var createdBy []byte
-	if err := row.Scan(&settings.Project, &settings.StateURL, &createdBy, &settings.UpdatedAt); err != nil {
+	if err := row.Scan(&settings.Project, &settings.StateURL, &createdBy, &settings.UpdatedAt, &settings.RetiredAt); err != nil {
 		return Settings{}, err
 	}
 	if err := json.Unmarshal(createdBy, &settings.CreatedBy); err != nil {
@@ -126,29 +273,8 @@ func scanSettings(row pgx.Row) (Settings, error) {
 	return settings, nil
 }
 
-// ListSettings is every project's Legion setting, by project key; a deployment with none reads an
-// empty list.
-func ListSettings(ctx context.Context, pool *store.Pool) ([]Settings, error) {
-	rows, err := pool.Query(ctx, `select `+settingsColumns+` from legion_settings order by project`)
-	if err != nil {
-		return nil, fmt.Errorf("read the Legion settings: %w", err)
-	}
-	defer rows.Close()
-	listed := []Settings{}
-	for rows.Next() {
-		settings, err := scanSettings(rows)
-		if err != nil {
-			return nil, err
-		}
-		listed = append(listed, settings)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the Legion settings: %w", err)
-	}
-	return listed, nil
-}
-
-// GetSettings is one project's setting, or ErrNoSettings when it has none.
+// GetSettings is one project's setting, typed or retired (Settings.RetiredAt), or ErrNoSettings
+// when it has none.
 // A caller reading the setting alongside the intake's state passes its existing transaction
 // so both answers use the same snapshot (api/legion_issue.go's readLegionIssue).
 func GetSettings(ctx context.Context, db store.Queryer, project string) (Settings, error) {
@@ -162,15 +288,19 @@ func GetSettings(ctx context.Context, db store.Queryer, project string) (Setting
 	return settings, nil
 }
 
-// PutSettings sets the daemon a project is read from, and answers the row as it stands. created_by
-// is the actor that first set the project's setting: a later write changes the URL and the time
-// and keeps it.
+// PutSettings sets the address a project's daemon is read from where it answers no snapshot
+// request, and answers the row as it stands. A write names the address again: it clears the
+// retirement of the address it replaces (writeSetting). created_by is the actor that first set the
+// project's setting: a later write changes the URL and the time and keeps it.
 //
 // In the same transaction the write resets the project's cursor or leaves it as it is
 // (settingWritten), by the rule resetCursor holds whole, which says too when the intake then reads
-// the daemon whole. The write reads the URL the setting named before it under a lock of its row
-// (writeSetting), a new setting's included, so two writes of one project take turns and each
-// compares its URL with the one the write before it left.
+// the daemon whole. It takes the project's read-source lock first (lockReadSourceWrite), so it
+// takes turns with each write of the project's observations, and with each other write of the
+// setting. It reads the URL the setting named before it under a lock of its row (writeSetting), a
+// new setting's included, so two writes of one project, one of an earlier build among them, take
+// turns and each compares its URL with the one the write before it left. A project with no address
+// before the write had the bus as its source (BusIdentity).
 func PutSettings(ctx context.Context, pool *store.Pool, project, stateURL string, actor model.Actor) (Settings, error) {
 	createdBy, err := json.Marshal(actor)
 	if err != nil {
@@ -181,9 +311,15 @@ func PutSettings(ctx context.Context, pool *store.Pool, project, stateURL string
 		return Settings{}, fmt.Errorf("open the transaction of the Legion setting of %s: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tx.QueryRow(ctx, lockReadSourceWrite, project).Scan(nil); err != nil {
+		return Settings{}, fmt.Errorf("take the Legion read-source lock of %s: %w", project, err)
+	}
 	settings, before, err := writeSetting(ctx, tx, project, stateURL, createdBy)
 	if err != nil {
 		return Settings{}, err
+	}
+	if before == "" {
+		before = BusIdentity
 	}
 	if err := settingWritten(ctx, tx, project, before, stateURL); err != nil {
 		return Settings{}, err
@@ -194,21 +330,21 @@ func PutSettings(ctx context.Context, pool *store.Pool, project, stateURL string
 	return settings, nil
 }
 
-// writeSetting writes project's setting naming stateURL inside tx, and answers the row as it
-// stands and before, the URL the setting named before the write, "" for a new setting. It reads
-// before under the lock of the setting's row (`for update`), and writes the row while it holds that
-// lock. A project with no setting has no row to lock, so the write inserts one and holds the lock
-// of the row it inserted. Where another transaction inserted the row meanwhile, the insert waits
-// for it and does nothing, and writeSetting reads that row again under its lock. So no write takes
-// a setting another write left as new: two first writes of one URL take turns, and the second
-// finds the URL the first wrote.
+// writeSetting writes project's setting naming stateURL inside tx, typed (retired_at null), and
+// answers the row as it stands and before, the URL the setting named before the write, "" for a new
+// setting. It reads before under the lock of the setting's row (`for update`), and writes the row
+// while it holds that lock. A project with no setting has no row to lock, so the write inserts one
+// and holds the lock of the row it inserted. Where another transaction inserted the row meanwhile,
+// the insert waits for it and does nothing, and writeSetting reads that row again under its lock.
+// So no write takes a setting another write left as new: two first writes of one URL take turns,
+// and the second finds the URL the first wrote.
 func writeSetting(ctx context.Context, tx pgx.Tx, project, stateURL string, createdBy []byte) (Settings, string, error) {
 	for {
 		var before string
 		err := tx.QueryRow(ctx, `select state_url from legion_settings where project = $1 for update`, project).Scan(&before)
 		if err == nil {
 			settings, err := scanSettings(tx.QueryRow(ctx, `
-				update legion_settings set state_url = $2, updated_at = now() where project = $1
+				update legion_settings set state_url = $2, updated_at = now(), retired_at = null where project = $1
 				returning `+settingsColumns, project, stateURL))
 			if err != nil {
 				return Settings{}, "", fmt.Errorf("write the Legion setting of %s: %w", project, err)
@@ -232,23 +368,38 @@ func writeSetting(ctx context.Context, tx pgx.Tx, project, stateURL string, crea
 	}
 }
 
-// DeleteSettings removes a project's setting and reports whether it had one. The project's reads
-// and observations stay: they are what was observed, and nothing re-reads them. The delete reads
-// the URL the setting named as it deletes the row, under the row's lock, and where it had one it
-// resets the project's cursor in the same transaction (settingWritten), by the rule resetCursor and
-// cursor.reset hold whole (read-rule-cases row 6.5).
+// DeleteSettings forgets project's daemon, and reports whether it had one to forget: an address,
+// typed or retired, which it deletes, or a cursor that follows BusIdentity, a project recorded
+// from a snapshot. Either way it resets the project's cursor in the same transaction to follow no
+// daemon (settingWritten), by the rule resetCursor and cursor.reset hold whole: the project's
+// source is the bus from then on, and its next state message makes a starting read, so a project
+// whose daemon runs is recorded again with no write. The project's reads and observations stay:
+// they are what was observed. It takes the project's read-source lock first, as a write does
+// (PutSettings), and deletes the row under the row's lock.
 func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return false, fmt.Errorf("open the transaction of the Legion setting of %s: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if err := tx.QueryRow(ctx, lockReadSourceWrite, project).Scan(nil); err != nil {
+		return false, fmt.Errorf("take the Legion read-source lock of %s: %w", project, err)
+	}
 	var before string
 	err = tx.QueryRow(ctx, `delete from legion_settings where project = $1 returning state_url`, project).Scan(&before)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return false, nil
-	}
-	if err != nil {
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		var follows bool
+		if err := tx.QueryRow(ctx, `
+			select exists (select from legion_event_cursors where project = $1 and state_url = $2)
+		`, project, BusIdentity).Scan(&follows); err != nil {
+			return false, fmt.Errorf("read whether a snapshot recorded the Legion daemon of %s: %w", project, err)
+		}
+		if !follows {
+			return false, nil
+		}
+		before = BusIdentity
+	case err != nil:
 		return false, fmt.Errorf("delete the Legion setting of %s: %w", project, err)
 	}
 	if err := settingWritten(ctx, tx, project, before, ""); err != nil {
@@ -261,10 +412,10 @@ func DeleteSettings(ctx context.Context, pool *store.Pool, project string) (bool
 }
 
 // settingWritten is what every write of project's setting, a delete included, does in its own
-// transaction, before being the URL the setting named before the write ("" for a new setting) and
-// stateURL the daemon the setting names from the write on, "" for a delete. It resets the
-// project's cursor or leaves it as it is (resetCursor), by the rule that resetCursor and
-// cursor.reset hold whole (read-rule-cases rows 6.1 to 6.5), and notifies SettingsChannel, which
+// transaction, before being the daemon the project's read source named before the write (its
+// address, or BusIdentity where it had none: ReadSource.Identity) and stateURL the address the
+// write names, "" for a delete. It resets the project's cursor or leaves it as it is (resetCursor),
+// by the rule that resetCursor and cursor.reset hold whole, and notifies SettingsChannel, which
 // reaches the intake at the write's commit (Intake.SettingsChanged).
 func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL string) error {
 	err := resetCursor(ctx, tx, project, before, stateURL)
@@ -277,16 +428,30 @@ func settingWritten(ctx context.Context, tx pgx.Tx, project, before, stateURL st
 	return nil
 }
 
+// retireAddress retires project's typed address inside tx (retired_at), the transaction of the good
+// snapshot read that retires it (recordWhole), and reports whether it retired one: an address a
+// read retired before is left as it is. The row stays, so the address is still the project's
+// identity and its read's fallback (ReadSource).
+func retireAddress(ctx context.Context, tx pgx.Tx, project string) (bool, error) {
+	tag, err := tx.Exec(ctx, `update legion_settings set retired_at = now() where project = $1 and retired_at is null`, project)
+	if err != nil {
+		return false, fmt.Errorf("retire the typed Legion address of %s: %w", project, err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // recordRead is the step every whole read's record takes inside its transaction (recordWhole):
-// the read's observations where it observed them (recordObservations), its legion_reads row of
-// kind `read` at the read's time, naming reason, its failure and its size (readBytes), and its
-// announcement on StateChannel (NotifyRead). It answers how many observations it wrote.
+// the read's observations where it observed them and observe is set (recordObservations), its
+// legion_reads row of kind `read` at the read's time, naming reason, its failure and its size
+// (readBytes), and its announcement on StateChannel (NotifyRead). It answers how many observations
+// it wrote. A read that leaves the cursor where it stands records none: they wait pending until
+// the events reach the read's sequence (cursor.keeps, keepPending).
 //
 // The board's header reads the newest legion_reads row as the last read, and its columns read the
 // newest observations, so the two commit together or not at all: a read whose observations
 // Postgres refuses leaves no row saying it succeeded over data it did not store.
-func recordRead(ctx context.Context, tx pgx.Tx, project, reason string, read *wholeRead) (written int64, err error) {
-	if read.observed {
+func recordRead(ctx context.Context, tx pgx.Tx, project, reason string, read *wholeRead, observe bool) (written int64, err error) {
+	if read.observed && observe {
 		if written, err = recordObservations(ctx, tx, project, read.at, read.observations); err != nil {
 			return 0, err
 		}
@@ -435,6 +600,88 @@ func observationColumns(observations []Observation) (issueKeys, fields, values [
 	return issueKeys, fields, values
 }
 
+// pendingObservation is one observation as legion_pending_observations holds it, in the JSON array
+// of its observations column: the issue key, the field and the value as legion_observations holds
+// it.
+type pendingObservation struct {
+	IssueKey string          `json:"issue_key"`
+	Field    string          `json:"field"`
+	Value    json.RawMessage `json:"value"`
+}
+
+// pendingRead is the snapshot of a read that left the cursor where it stood (cursor.keeps), kept in
+// legion_pending_observations for the events the stream still holds before it: the store it was
+// taken in, its state sequence, the read's time and its observations.
+type pendingRead struct {
+	stateID      string
+	seq          int64
+	at           time.Time
+	observations []Observation
+}
+
+// keepPending writes read's snapshot as project's pending one inside tx, the transaction of the
+// read's record (recordWhole), over the one a read before it kept: read is a good read that left
+// the cursor where it stood (cursor.keeps), at a stateSeq above the cursor's. The batch that moves
+// the cursor to that sequence or past it records the observations after the events before them
+// (takePending, applyBatch).
+func keepPending(ctx context.Context, tx pgx.Tx, project string, read *wholeRead) error {
+	pending := make([]pendingObservation, len(read.observations))
+	for index, observation := range read.observations {
+		pending[index] = pendingObservation(observation)
+	}
+	encoded, err := json.Marshal(pending)
+	if err != nil {
+		return fmt.Errorf("encode the pending Legion observations of %s: %w", project, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into legion_pending_observations (project, state_id, seq, read_at, observations)
+		values ($1, $2, $3, $4, $5::jsonb)
+		on conflict (project) do update set state_id = excluded.state_id, seq = excluded.seq,
+			read_at = excluded.read_at, observations = excluded.observations
+	`, project, *read.stateID, *read.stateSeq, read.at, string(encoded)); err != nil {
+		return fmt.Errorf("keep the pending Legion observations of %s: %w", project, err)
+	}
+	return nil
+}
+
+// takePending deletes project's pending snapshot inside tx where its sequence is at or below
+// through, the sequence the batch of tx moves the cursor to (applyBatch), and answers it, or nil
+// where the project has none or one above through, which stays for a later batch. The caller
+// records what it answers or drops it, and either way the row is gone: a batch that reaches the
+// snapshot's sequence is the last that can record it.
+func takePending(ctx context.Context, tx pgx.Tx, project string, through int64) (*pendingRead, error) {
+	var pending pendingRead
+	var encoded []byte
+	err := tx.QueryRow(ctx, `
+		delete from legion_pending_observations where project = $1 and seq <= $2
+		returning state_id, seq, read_at, observations
+	`, project, through).Scan(&pending.stateID, &pending.seq, &pending.at, &encoded)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("take the pending Legion observations of %s: %w", project, err)
+	}
+	var observations []pendingObservation
+	if err := json.Unmarshal(encoded, &observations); err != nil {
+		return nil, fmt.Errorf("decode the pending Legion observations of %s: %w", project, err)
+	}
+	pending.observations = make([]Observation, len(observations))
+	for index, observation := range observations {
+		pending.observations[index] = Observation(observation)
+	}
+	return &pending, nil
+}
+
+// dropPending deletes project's pending snapshot inside tx, unrecorded: a later good read
+// supersedes it (recordWhole), and a reset of the cursor ends what it waited for (resetCursor).
+func dropPending(ctx context.Context, tx pgx.Tx, project string) error {
+	if _, err := tx.Exec(ctx, `delete from legion_pending_observations where project = $1`, project); err != nil {
+		return fmt.Errorf("drop the pending Legion observations of %s: %w", project, err)
+	}
+	return nil
+}
+
 // Newest is one field's newest value, never `null`, and when Dispatch recorded it: when the
 // field took that value, since a row is written only where a value moved.
 type Newest struct {
@@ -456,7 +703,7 @@ type AdmissionBlock struct {
 	ObservedAt *time.Time `json:"observed_at"`
 }
 
-// ListAdmissionBlocks reads the same projects as ListSettings and only their admission rows.
+// ListAdmissionBlocks reads every project with a legion_settings row and only their admission rows.
 func ListAdmissionBlocks(ctx context.Context, db Queryer) ([]AdmissionBlock, error) {
 	rows, err := db.Query(ctx, `
 		select s.project, c.value, c.observed_at
