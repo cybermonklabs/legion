@@ -44,13 +44,14 @@ type Fact interface{ namedIssue() (string, bool) }
 // the raw list rides on the fact as well (Labels), for the copy of Dispatch's issues, which is
 // its one reader (blockers.Mirror).
 type DispatchIssue struct {
-	Key    string
-	Seq    int64
-	Type   string
-	Status string
-	Title  string
-	Parent string
-	Rank   string
+	Key          string
+	Seq          int64
+	RankRevision *int64
+	Type         string
+	Status       string
+	Title        string
+	Parent       string
+	Rank         string
 	// HandedOver is whether the event's own labels carried dispatch.LegionLabel.
 	HandedOver bool
 	// Priority is the issue's own Dispatch priority as the observation showed it: an event's

@@ -175,7 +175,8 @@ func issuesShadow(cut string) string {
 		s.payload->>'repo' as repo,
 		null::timestamptz as last_event_at,
 		null::bigint as last_event_at_seq,
-		(s.payload->>'due_date')::date as due_date
+		(s.payload->>'due_date')::date as due_date,
+		coalesce((s.payload->>'rank_revision')::bigint, 0) as rank_revision
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s`
 }

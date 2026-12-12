@@ -411,7 +411,13 @@ func decodeProjectUpdate(subject string, payload []byte) (dispatchDecoded, error
 	if !claim.IsProjectKey(event.Project) || event.Seq <= 0 || subject != projectUpdatedSubject(event.Project) || !isJSONObject(event.Payload) {
 		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch project.updated event")
 	}
-	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq}, id: event.ID, seq: event.Seq}, nil
+	var project struct {
+		RankRevision *int64 `json:"rank_revision"`
+	}
+	if err := json.Unmarshal(event.Payload, &project); err != nil {
+		return dispatchDecoded{}, fmt.Errorf("decode Dispatch project rank revision: %w", err)
+	}
+	return dispatchDecoded{fact: ProjectUpdated{Project: event.Project, Seq: event.Seq, RankRevision: project.RankRevision}, id: event.ID, seq: event.Seq}, nil
 }
 
 // decodeWatchedForeignIssue is another project's issue event as admission's rank read takes it
@@ -450,8 +456,9 @@ func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []st
 		IssueKey string `json:"issue_key"`
 		Seq      int64  `json:"seq"`
 		Payload  struct {
-			Status   string   `json:"status"`
-			Blockers []string `json:"blocked_by"`
+			Status       string   `json:"status"`
+			RankRevision *int64   `json:"rank_revision"`
+			Blockers     []string `json:"blocked_by"`
 		} `json:"payload"`
 	}
 	if err := json.Unmarshal(payload, &event); err != nil {
@@ -465,7 +472,7 @@ func decodeForeignIssueEvent(key string, payload []byte, watch func(string, []st
 		return dispatchDecoded{}, fmt.Errorf("invalid Dispatch foreign issue event of %s", key)
 	}
 	if watch != nil && watch(key, event.Payload.Blockers) {
-		decoded.fact = ForeignIssue{Key: event.IssueKey, Seq: event.Seq, Status: event.Payload.Status, Blockers: event.Payload.Blockers}
+		decoded.fact = ForeignIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: event.Payload.RankRevision, Status: event.Payload.Status, Blockers: event.Payload.Blockers}
 	}
 	return decoded, nil
 }
@@ -591,12 +598,13 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 	if isIssueEvent(event.Type) {
 		var issue struct {
-			Key      string          `json:"key"`
-			Status   string          `json:"status"`
-			Title    string          `json:"title"`
-			Parent   *string         `json:"parent"`
-			Rank     string          `json:"rank"`
-			Priority json.RawMessage `json:"priority"`
+			Key          string          `json:"key"`
+			Status       string          `json:"status"`
+			Title        string          `json:"title"`
+			Parent       *string         `json:"parent"`
+			Rank         string          `json:"rank"`
+			RankRevision *int64          `json:"rank_revision"`
+			Priority     json.RawMessage `json:"priority"`
 			// ResolvedPriority and PriorityFrom are the priority Dispatch resolves the issue to and
 			// the issue it comes from (J1 of dispatch://INFRA-5793); an event of a Dispatch release
 			// before it carries neither, and its resolved priority reads as unknown
@@ -661,7 +669,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 		if issue.WriteID != "" {
 			writeSeq = event.Seq
 		}
-		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
+		return DispatchIssue{Key: event.IssueKey, Seq: event.Seq, RankRevision: issue.RankRevision, Type: event.Type, Status: issue.Status, Title: issue.Title, Parent: parent, Rank: issue.Rank,
 			Priority: issueEventPriority("priority", issue.Priority, unread), Resolved: issueEventResolved(issue.ResolvedPriority, issue.PriorityFrom, unread),
 			ResolvedOnly: resolvedOnly(issue.Changed), HandedOver: dispatch.CarriesLegionLabel(issue.Labels), Labels: issue.Labels,
 			ActorSession: actorSession, DaemonActor: daemonActor, PersonActor: personActor, ResolvedRepo: deref(resolved),

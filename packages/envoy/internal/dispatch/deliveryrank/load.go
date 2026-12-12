@@ -38,6 +38,7 @@ type Loaded struct {
 
 	candidates   map[string]Candidate
 	readSet      ReadSet
+	revisions    ReadSet
 	hiddenInputs bool
 }
 
@@ -67,13 +68,13 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	var found int
 	var setting string
 	var private bool
-	var seq int64
+	var seq, revision int64
 	err := tx.QueryRow(ctx, `
-		select `+SettingColumn+`, p.visibility = 'private', p.last_seq,
+		select `+SettingColumn+`, p.visibility = 'private', p.last_seq, coalesce((select revision from delivery_rank_project_revisions where project_key = p.key), 0),
 		       (select count(*) from issues i where i.project_key = p.key and i.key = any($2))
 		from projects p`+SettingJoin+`
 		where p.key = $1
-	`, project, keys).Scan(&setting, &private, &seq, &found)
+	`, project, keys).Scan(&setting, &private, &seq, &revision, &found)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
 	}
@@ -88,11 +89,13 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 		return Loaded{}, readFailure(ctx, "read the delivery rank setting", err)
 	}
 	data := Loaded{
-		Setting: mode,
-		readSet: ReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
+		Setting:   mode,
+		readSet:   ReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
+		revisions: ReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}},
 	}
 	if data.sees(project, private, visible) {
 		data.readSet.Projects[project] = seq
+		data.revisions.Projects[project] = revision
 	}
 	if len(keys) == 0 {
 		return data, nil
@@ -110,6 +113,9 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	}
 	if refusal != nil {
 		return Loaded{Unread: refusal}, nil
+	}
+	if err := data.readPriorityRevisions(ctx, tx, append(keys, closure...), visible); err != nil {
+		return Loaded{}, err
 	}
 	data.candidates = make(map[string]Candidate, len(keys))
 	for _, key := range keys {
@@ -165,8 +171,8 @@ var rankInputs = `
 		group by l.issue_key
 	)
 	select i.key, p.key, ` + SettingColumn + `, p.visibility = 'private',
-	       p.last_seq, ` + refs.IssuePriorityResolved + `, i.rank, i.status, i.last_seq,
-	       source.key, source.project_key, source.last_seq, coalesce(source_project.visibility = 'private', false),
+	       p.last_seq, coalesce((select revision from delivery_rank_project_revisions where project_key = p.key), 0), ` + refs.IssuePriorityResolved + `, i.rank, i.status, i.last_seq, i.rank_revision,
+	       source.key, source.project_key, source.last_seq, source.rank_revision, coalesce(source_project.visibility = 'private', false),
 	       unfinished_priority.start is not null, coalesce(prerequisites.keys, '{}')
 	from subjects s join issues i on i.key = s.key join projects p on p.key = i.project_key` + SettingJoin + `
 	` + refs.IssuePriorityJoin + `
@@ -187,13 +193,13 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, vi
 		var input rankInput
 		var setting string
 		var private, sourcePrivate, priorityTooDeep bool
-		var projectSeq, issueSeq int64
+		var projectSeq, projectRevision, issueSeq, issueRevision int64
 		var sourceKey, sourceProject *string
-		var sourceSeq *int64
+		var sourceSeq, sourceRevision *int64
 		var prerequisites []string
 		if err := rows.Scan(&input.base.Issue, &input.base.Project, &setting, &private,
-			&projectSeq, &input.base.Priority, &input.base.Board, &input.status, &issueSeq,
-			&sourceKey, &sourceProject, &sourceSeq, &sourcePrivate, &priorityTooDeep, &prerequisites); err != nil {
+			&projectSeq, &projectRevision, &input.base.Priority, &input.base.Board, &input.status, &issueSeq, &issueRevision,
+			&sourceKey, &sourceProject, &sourceSeq, &sourceRevision, &sourcePrivate, &priorityTooDeep, &prerequisites); err != nil {
 			return nil, nil, readFailure(ctx, "scan delivery rank inputs", err)
 		}
 		if priorityTooDeep {
@@ -209,10 +215,13 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, vi
 		}
 		if data.sees(input.base.Project, private, visible) {
 			data.readSet.Issues[input.base.Issue] = issueSeq
+			data.revisions.Issues[input.base.Issue] = issueRevision
 			data.readSet.Projects[input.base.Project] = projectSeq
+			data.revisions.Projects[input.base.Project] = projectRevision
 		}
 		if sourceKey != nil && data.sees(*sourceProject, sourcePrivate, visible) {
 			data.readSet.Issues[*sourceKey] = *sourceSeq
+			data.revisions.Issues[*sourceKey] = *sourceRevision
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -226,6 +235,41 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, vi
 		}
 	}
 	return inputs, nil, nil
+}
+
+// readPriorityRevisions keeps every ancestor the priority walk read, including intermediate
+// ancestors that do not supply a priority. A later parent or priority change on any can move it.
+func (data *Loaded) readPriorityRevisions(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool) error {
+	query := `with recursive subjects as (select distinct unnest($1::text[]) as key), ` +
+		refs.IssuePriorityTermsOver("subjects", "priority_resolved") + `
+		select distinct i.key, i.last_seq, i.rank_revision, p.key, p.visibility = 'private',
+		       p.last_seq, coalesce((select revision from delivery_rank_project_revisions where project_key = p.key), 0)
+		from priority_resolved_chain chain
+		join issues i on i.key = chain.key
+		join projects p on p.key = i.project_key` + SettingJoin
+	rows, err := tx.Query(ctx, query, keys)
+	if err != nil {
+		return readFailure(ctx, "read priority revision inputs", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var issue, project string
+		var private bool
+		var seq, revision, projectSeq, projectRevision int64
+		if err := rows.Scan(&issue, &seq, &revision, &project, &private, &projectSeq, &projectRevision); err != nil {
+			return readFailure(ctx, "scan priority revision inputs", err)
+		}
+		if data.sees(project, private, visible) {
+			data.readSet.Issues[issue] = seq
+			data.revisions.Issues[issue] = revision
+			data.readSet.Projects[project] = projectSeq
+			data.revisions.Projects[project] = projectRevision
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return readFailure(ctx, "read priority revision inputs", err)
+	}
+	return nil
 }
 
 func (data *Loaded) sees(project string, private bool, visible func(string, bool) bool) bool {

@@ -170,6 +170,7 @@ func (a *operation) needRank(ctx context.Context, tx pgx.Tx, j *passJudgement) e
 type rankInput struct {
 	issue, project, status string
 	seq                    int64
+	revision               *int64
 	blockers               []string
 }
 
@@ -179,16 +180,24 @@ var bootRankInput = rankInput{}
 
 func (i rankInput) isBoot() bool { return i.issue == "" && i.project == "" }
 
-func issueRankInput(key string, seq int64, status string, blockers []string) rankInput {
-	return rankInput{issue: key, seq: seq, status: status, blockers: blockers}
+func issueRankInput(key string, seq int64, revision *int64, status string, blockers []string) rankInput {
+	return rankInput{issue: key, seq: seq, revision: revision, status: status, blockers: blockers}
 }
 
-func (i rankInput) change(set record.RankReadSet) string {
+func (i rankInput) change(set record.RankReadSet, revisions *record.RankReadSet) string {
 	switch {
 	case i.isBoot():
 		return record.RankReasonBoot
 	case i.issue != "":
 		if seq, found := set.Issues[i.issue]; found {
+			if revisions != nil && i.revision != nil && *i.revision >= 0 {
+				if revision, present := revisions.Issues[i.issue]; present && revision >= 0 {
+					if *i.revision > revision {
+						return fmt.Sprintf("A newer Dispatch rank input changed %s.", i.issue)
+					}
+					return ""
+				}
+			}
 			if i.seq == 0 {
 				return fmt.Sprintf("The observation of %s has no comparable sequence.", i.issue)
 			}
@@ -203,8 +212,18 @@ func (i rankInput) change(set record.RankReadSet) string {
 			}
 		}
 	default:
-		if seq, found := set.Projects[i.project]; found && (i.seq == 0 || i.seq > seq) {
-			return fmt.Sprintf("A Dispatch update may have changed the rank setting of %s.", i.project)
+		if seq, found := set.Projects[i.project]; found {
+			if revisions != nil && i.revision != nil && *i.revision >= 0 {
+				if revision, present := revisions.Projects[i.project]; present && revision >= 0 {
+					if *i.revision > revision {
+						return fmt.Sprintf("A Dispatch update changed the rank setting of %s.", i.project)
+					}
+					return ""
+				}
+			}
+			if i.seq == 0 || i.seq > seq {
+				return fmt.Sprintf("A Dispatch update may have changed the rank setting of %s.", i.project)
+			}
 		}
 	}
 	return ""
@@ -213,16 +232,16 @@ func (i rankInput) change(set record.RankReadSet) string {
 func (a *operation) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
 	switch f := fact.(type) {
 	case intake.DispatchIssue:
-		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.Status, f.Blockers))
+		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.RankRevision, f.Status, f.Blockers))
 	case intake.ForeignIssue:
-		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.Status, f.Blockers))
+		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.RankRevision, f.Status, f.Blockers))
 	case intake.ProjectUpdated:
-		return a.observeRank(ctx, tx, rankInput{project: f.Project, seq: f.Seq})
+		return a.observeRank(ctx, tx, rankInput{project: f.Project, seq: f.Seq, revision: f.RankRevision})
 	case intake.ControllerTick:
 		if len(f.Observed) != 0 {
 			inputs := make([]rankInput, 0, len(f.Observed))
 			for _, o := range f.Observed {
-				inputs = append(inputs, issueRankInput(o.Key, o.Seq, o.Status, o.Blockers))
+				inputs = append(inputs, issueRankInput(o.Key, o.Seq, nil, o.Status, o.Blockers))
 			}
 			return a.observeRank(ctx, tx, inputs...)
 		}
@@ -257,7 +276,7 @@ func (a *operation) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankIn
 			return a.putRankUnread(ctx, tx, state, record.RankReasonBoot)
 		}
 		if state.Decision != nil && state.Unread == nil {
-			if reason := input.change(state.Decision.ReadSet); reason != "" {
+			if reason := input.change(state.Decision.ReadSet, state.Decision.Revisions); reason != "" {
 				return a.putRankUnread(ctx, tx, state, reason)
 			}
 		}
@@ -307,7 +326,7 @@ func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.Ra
 			reason = record.RankReasonWaitingChanged
 		} else {
 			for _, input := range journal {
-				if reason = input.change(answer.ReadSet); reason != "" {
+				if reason = input.change(answer.ReadSet, answer.Revisions); reason != "" {
 					break
 				}
 			}
