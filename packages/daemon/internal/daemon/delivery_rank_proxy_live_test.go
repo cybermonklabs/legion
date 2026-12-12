@@ -33,9 +33,10 @@ type rankExchange struct {
 }
 
 type rankGate struct {
-	arrived chan rankExchange
-	release chan struct{}
-	once    sync.Once
+	arrived   chan rankExchange
+	release   chan struct{}
+	completed chan error
+	once      sync.Once
 }
 
 func (g *rankGate) open() { g.once.Do(func() { close(g.release) }) }
@@ -80,8 +81,15 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 			gate.arrived <- answer
 			select {
 			case <-gate.release:
+				if err := resp.Request.Context().Err(); err != nil {
+					gate.completed <- err
+					return err
+				}
+				gate.completed <- nil
 			case <-resp.Request.Context().Done():
-				return resp.Request.Context().Err()
+				err := resp.Request.Context().Err()
+				gate.completed <- err
+				return err
 			}
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
@@ -131,10 +139,24 @@ func (p *rankProxy) hold(t *testing.T) *rankGate {
 	if p.next != nil {
 		t.Fatal("a rank answer hold is already armed")
 	}
-	g := &rankGate{arrived: make(chan rankExchange, 1), release: make(chan struct{})}
+	g := &rankGate{arrived: make(chan rankExchange, 1), release: make(chan struct{}), completed: make(chan error, 1)}
 	p.next = g
 	t.Cleanup(g.open)
 	return g
+}
+
+// openLive refuses a proof in which the held request timed out before the answer was released.
+func (g *rankGate) openLive(t *testing.T) {
+	t.Helper()
+	g.open()
+	select {
+	case err := <-g.completed:
+		if err != nil {
+			t.Fatalf("held rank request ended before its answer was released: %v", err)
+		}
+	case <-time.After(testwait.Bounded(t, 5*time.Second, time.Second)):
+		t.Fatal("the held rank response did not resume")
+	}
 }
 
 func (p *deliveryRankProof) snapshot(g *rankGate, expected ...string) rankExchange {
@@ -355,6 +377,86 @@ func (p *deliveryRankProof) refusal() {
 	a.newWinner(n1, working.Key)
 }
 
+// The priority source and the intermediate ancestor of a foreign lender are part of the read.
+func (p *deliveryRankProof) ancestorDuringRead() {
+	board := p.board()
+	a, foreign := board.project("A", rankPriority, 1), board.project("Q", rankPriority, 1)
+	proxy := newRankProxy(p.t, board.server.base, nil)
+	a.cfg.DispatchURL = proxy.url
+	a.boot()
+	holder := a.putWorkerHolder("Slot holder")
+	first, second := a.file("Earlier waiting issue", 2, nil), a.file("Later waiting issue", 2, nil)
+	grand := foreign.file("Priority grandparent", 3, nil)
+	parent := foreign.create(asSession, "Priority parent", map[string]any{"parent": grand.Key, "force": true})
+	foreign.create(asSession, "Priority lender", map[string]any{"parent": parent.Key, "blocked_by": []string{second.Key}, "force": true})
+	a.todo(first, second)
+	a.line(rankPriority, first, second)
+	held := p.holdAfterFree(a, proxy, holder, first.Key, second.Key)
+	retry := proxy.hold(p.t)
+	changed := foreign.patch(grand.Key, asPerson, map[string]any{"priority": 0})
+	var eventID string
+	if err := board.pool.QueryRow(p.t.Context(), `select id::text from events where issue_key = $1 and seq = $2`, grand.Key, changed.LastSeq).Scan(&eventID); err != nil {
+		p.t.Fatalf("read the grandparent event at sequence %d: %v", changed.LastSeq, err)
+	}
+	js := workflowJetStream(p.t, p.broker)
+	stream, err := js.Stream(p.t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	subject := "notifications.dispatch.issue." + grand.Key + ".issue.updated"
+	var streamSequence uint64
+	testwait.WithinPolling(p.t, 5*time.Second, 25*time.Millisecond, "the specific grandparent event to reach the stream", func() bool {
+		message, err := stream.GetLastMsgForSubject(p.t.Context(), subject)
+		if err != nil {
+			return false
+		}
+		var envelope struct {
+			SourceEventID string `json:"source_event_id"`
+		}
+		if err := json.Unmarshal(message.Data, &envelope); err != nil {
+			p.t.Fatalf("decode the grandparent event: %v", err)
+		}
+		if envelope.SourceEventID != eventID {
+			return false
+		}
+		streamSequence = message.Sequence
+		return true
+	})
+	consumer, err := js.Consumer(p.t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+a.cfg.Project+"-dispatch")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	testwait.WithinPolling(p.t, 5*time.Second, 25*time.Millisecond, "the specific grandparent event to be acknowledged", func() bool {
+		info, err := consumer.Info(p.t.Context())
+		return err == nil && info.AckFloor.Stream >= streamSequence
+	})
+	held.openLive(p.t)
+	var next rankExchange
+	testwait.WithinPolling(p.t, 5*time.Second, 25*time.Millisecond, "the invalidated answer to trigger a reread", func() bool {
+		select {
+		case next = <-retry.arrived:
+			return true
+		default:
+			if state := a.d.state(); slices.Contains(holders(state), first.Key) {
+				p.t.Fatalf("grandparent invalidation assertion: stale answer started %s", first.Key)
+			}
+			return false
+		}
+	})
+	for _, holder := range p.rankDecision(next).Holders {
+		if holder.Issue == first.Key {
+			p.t.Fatalf("grandparent invalidation assertion: stale answer started %s", first.Key)
+		}
+	}
+	retry.arrived <- next
+	p.snapshot(retry, second.Key, first.Key)
+	if state := a.d.state(); len(holders(state)) != 0 {
+		p.t.Fatalf("grandparent change failed to fence the answer: holders %v", holders(state))
+	}
+	retry.open()
+	a.newWinner(second)
+}
+
 func (p *deliveryRankProof) moveDuringRead() {
 	a, b, proxy := p.unreadBoards(1)
 	a.boot()
@@ -421,6 +523,9 @@ func (p *deliveryRankProof) holdAfterFree(a *rankProject, proxy *rankProxy, hold
 	answer := p.rankDecision(p.snapshot(held, order...))
 	if len(answer.Holders) != 0 {
 		p.t.Fatalf("held answer lists holders %+v, want none after freeing %s", answer.Holders, holder.Key)
+	}
+	if answer.Revisions == nil {
+		p.t.Fatal("held answer carries no rank revisions")
 	}
 	a.wait("slot free with the new answer held", func(s api.State) bool { return len(holders(s)) == 0 })
 	return held
