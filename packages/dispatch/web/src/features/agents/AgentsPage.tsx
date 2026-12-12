@@ -70,13 +70,13 @@ import { useNestedPanels } from "../../components/useNestedPanels";
 import { useSending } from "../../hooks/useSending";
 import { commaListText } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
-import { replyParentOf } from "../conversation/composer-model";
 import {
   type AgentExchangeProps,
   type AgentQuoteReply,
   rowTarget,
   useAgentDeliveryRetry,
 } from "../conversation/ConversationThreads";
+import { replyParentOf } from "../conversation/composer-model";
 import { listedReplies } from "../conversation/conversation-model";
 import { deliveryModesOf, MODE_LABELS } from "../conversation/delivery";
 import { useHeldSends } from "../conversation/held-sends";
@@ -95,8 +95,8 @@ import {
 } from "../refs/AgentName";
 import { PostBody } from "../refs/PostBody";
 import { POST_MARK_WORDS, postDeletion } from "../refs/post-marks";
-import { buildMachinePath } from "../refs/routes";
 import { relativeTimeLabel } from "../refs/relative-time";
+import { buildMachinePath } from "../refs/routes";
 import { Timestamp, useRelativeTimeTick } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -541,7 +541,7 @@ function AgentRow({
       hidden={hidden}
       tabIndex={-1}
     >
-      <Row className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-2" selected={selected}>
+      <Row className="flex flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1" selected={selected}>
         <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
           <Checkbox
             checked={selected}
@@ -558,7 +558,9 @@ function AgentRow({
             className="contents"
             subject={{ sessionId: agent.session_id, storedTitle: agent.title }}
           >
-            <h2 className={`min-w-0 max-w-64 shrink type-body font-semibold ${textPrimaryOnCanvas}`}>
+            <h2
+              className={`min-w-0 max-w-64 shrink type-body font-semibold ${textPrimaryOnCanvas}`}
+            >
               <Tooltip content={label}>
                 <Button
                   aria-controls={detailsId}
@@ -746,15 +748,8 @@ function AgentRowDetails({
     () => (messages.data === undefined ? undefined : listedReplies(messages.data)),
     [messages.data]
   );
-  // The conversation grows above the composer inside the same absolutely positioned row.
-  // Exclude this box from window anchoring so an anchor below the inserted content cannot move
-  // the window when a send lands after a loss the reader did not cause.
   return (
-    <div
-      className={`border-t px-4 pb-4 [overflow-anchor:none] ${borderDefault}`}
-      hidden={!expanded}
-      id={id}
-    >
+    <div className={`border-t px-4 pb-4 ${borderDefault}`} hidden={!expanded} id={id}>
       <div
         className={`mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 type-meta ${textMutedOnCanvas}`}
       >
@@ -1246,9 +1241,11 @@ function WindowedList({
       />
     );
   };
+  // Measuring a growing retained row moves its following headings and rows too. None can be
+  // the browser's anchor for a send that no longer owns the reader's focus or scroll.
   return (
     <ul
-      className="relative"
+      className="relative [overflow-anchor:none]"
       data-agents-list=""
       ref={list.containerRef}
       style={{ height: `${list.height}px` }}

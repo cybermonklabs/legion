@@ -48,6 +48,7 @@ import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
 import { NodeReferences } from "./node-references/NodeReferences";
+import { fullNodeTime } from "./node-time";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
 import {
@@ -151,6 +152,9 @@ export function FocusedNodeFacts({
               {handlesOpen ? <AskerHandles asker={asker} /> : null}
             </dd>
           </FactRow>
+        )}
+        {node.at === undefined ? null : (
+          <Fact label={PROPERTY_LABELS.time} value={fullNodeTime(node.at)} />
         )}
       </dl>{" "}
       {/* The space after the list keeps its last value apart from the words drawn after it, as

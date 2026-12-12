@@ -516,3 +516,55 @@ diff --git a/tabs/panel/TabsPanel.js b/tabs/panel/TabsPanel.js
    const {
      ref: listItemRef,
      index
+diff --git a/select/trigger/SelectTrigger.mjs b/select/trigger/SelectTrigger.mjs
+--- a/select/trigger/SelectTrigger.mjs
++++ b/select/trigger/SelectTrigger.mjs
+@@ -88,7 +88,6 @@
+     native: nativeButton
+   });
+   const setTriggerElement = store.useStateSetter('triggerElement');
+-  const timeoutFocus = useTimeout();
+   const timeoutMouseDown = useTimeout();
+   const selectedDelayTimeout = useTimeout();
+   React.useEffect(() => {
+@@ -131,12 +130,8 @@
+         store.context.setOpen(false, createChangeEventDetails(REASONS.none, event.nativeEvent));
+       }
+ 
+-      // Saves a re-render on initial click: `forceMount === true` mounts
+-      // the items before `open === true`. We could sync those cycles better
+-      // without a timeout, but this is enough for now.
+-      timeoutFocus.start(0, () => {
+-        store.set('forceMount', true);
+-      });
++      // Register closed items on focus before the first key uses the library matcher.
++      store.set('forceMount', true);
+     },
+     onBlur(event) {
+       // If focus is moving into the popup, don't count it as a blur.
+diff --git a/select/trigger/SelectTrigger.js b/select/trigger/SelectTrigger.js
+--- a/select/trigger/SelectTrigger.js
++++ b/select/trigger/SelectTrigger.js
+@@ -94,7 +94,6 @@
+     native: nativeButton
+   });
+   const setTriggerElement = store.useStateSetter('triggerElement');
+-  const timeoutFocus = (0, _useTimeout.useTimeout)();
+   const timeoutMouseDown = (0, _useTimeout.useTimeout)();
+   const selectedDelayTimeout = (0, _useTimeout.useTimeout)();
+   React.useEffect(() => {
+@@ -137,12 +136,8 @@
+         store.context.setOpen(false, (0, _createBaseUIEventDetails.createChangeEventDetails)(_reasons.REASONS.none, event.nativeEvent));
+       }
+ 
+-      // Saves a re-render on initial click: `forceMount === true` mounts
+-      // the items before `open === true`. We could sync those cycles better
+-      // without a timeout, but this is enough for now.
+-      timeoutFocus.start(0, () => {
+-        store.set('forceMount', true);
+-      });
++      // Register closed items on focus before the first key uses the library matcher.
++      store.set('forceMount', true);
+     },
+     onBlur(event) {
+       // If focus is moving into the popup, don't count it as a blur.

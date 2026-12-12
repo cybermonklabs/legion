@@ -35,7 +35,6 @@ import {
   ISSUE_LIST_MARKS,
   ISSUE_PICKER_SELECTOR,
   issuePanelOf,
-  issueSearchOf,
 } from "./keyboard";
 
 /** A reply the agent composer answers: the quoted message and the conversation it belongs to
@@ -367,8 +366,7 @@ export function AgentIssuePicker({
   const [issuePickerOpen, setIssuePickerOpen] = useState(false);
   /** Where the focus goes once the Issue list has closed, set by the close that moves it on: a
    *  pick - the issue changed or not - hands the reader to the message it addresses, and Escape
-   *  is one level out, to the row. The list has put the focus on its trigger by then, and leaves
-   *  a focus moved on from there where it is. */
+   *  is one level out, to the row. */
   const [handOff, setHandOff] = useState<{ readonly to: "field" | "row" } | null>(null);
   // A layout effect, so the frame the close paints already has the focus where it goes rather
   // than on the trigger: the reader's next keystroke is the message, or the row's.
@@ -414,15 +412,20 @@ export function AgentIssuePicker({
   // list takes the focus once per open, and ends the watch as it does, so a refetch behind the
   // reader never pulls them back either.
   const opened = useLeavingWatch();
+  const [issueSearch, setIssueSearch] = useState<HTMLInputElement | null>(null);
   useEffect(() => {
     if (!issuePickerOpen) {
       opened.take();
       return;
     }
-    if (issues.data === undefined || opened.held() === undefined) return;
+    if (
+      issues.data === undefined ||
+      issueSearch === null ||
+      !issueSearch.isConnected ||
+      opened.held() === undefined
+    )
+      return;
     const toggle = box.current?.querySelector(ISSUE_PICKER_SELECTOR) ?? null;
-    const search = toggle === null ? null : issueSearchOf(toggle);
-    if (search === null) return;
     // Where the open can have left focus, named: the row `i` was pressed on, the toggle a
     // pointer clicked, or nothing at all. A reader who has gone on - to another row, or into
     // this composer's own field - keeps where they went.
@@ -431,8 +434,8 @@ export function AgentIssuePicker({
       focusOnDocument() || active === box.current?.closest(AGENT_ROW_SELECTOR) || active === toggle;
     if (!openedOn) return;
     opened.take();
-    search.focus();
-  }, [box, issuePickerOpen, issues.data, opened]);
+    issueSearch.focus();
+  }, [box, issuePickerOpen, issueSearch, issues.data, opened]);
 
   return (
     <MultiSelect
@@ -478,6 +481,7 @@ export function AgentIssuePicker({
             : `${key} · ${titles.get(key)}`
       }
       options={issueOptions}
+      searchInputRef={setIssueSearch}
       searchLabel="Issue"
       triggerAriaLabel="Choose issue"
       triggerClassName={`min-h-11 rounded-lg border px-3 text-sm font-medium disabled:cursor-not-allowed ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`}

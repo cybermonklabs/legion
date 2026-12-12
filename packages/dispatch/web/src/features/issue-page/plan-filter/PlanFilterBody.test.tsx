@@ -1736,28 +1736,27 @@ test("a row lets go of its mark when the focus leaves the chart for another cont
   try {
     const chart = view.getByRole("button", { name: PLAN_WORDS.chart });
     const place = view.container.querySelector("[data-place]");
-    const marked = () => rowOf(view, "t2").classList.contains("bg-page-step-tint");
     const curve = () =>
       view.container
         .querySelector(`[data-plan-link="${D("t3")} ${D("t2")}"]`)
         ?.getAttribute("stroke-width");
     act(() => rowOf(view, "t2").focus());
-    expect([marked(), curve(), place?.getAttribute("data-focused")]).toEqual([true, "2", D("t2")]);
+    expect([curve(), place?.getAttribute("data-focused")]).toEqual(["2", D("t2")]);
     act(() => chart.focus());
-    expect([marked(), curve(), place?.getAttribute("data-focused")]).toEqual([false, "1.4", ""]);
+    expect([curve(), place?.getAttribute("data-focused")]).toEqual(["1.4", ""]);
 
     const user = userEvent.setup();
     act(() => rowOf(view, "t2").focus());
     await user.pointer({ keys: "[MouseLeft>]", target: chart });
     expect(document.activeElement).toBe(chart);
-    expect([marked(), curve()]).toEqual([true, "2"]);
+    expect([curve()]).toEqual(["2"]);
     await user.pointer({ keys: "[/MouseLeft]", target: chart });
     await act(async () => {
       const { promise, resolve } = Promise.withResolvers<void>();
       setTimeout(resolve, 0);
       await promise;
     });
-    expect([marked(), curve(), place?.getAttribute("data-focused")]).toEqual([false, "1.4", ""]);
+    expect([curve(), place?.getAttribute("data-focused")]).toEqual(["1.4", ""]);
   } finally {
     view.unmount();
   }

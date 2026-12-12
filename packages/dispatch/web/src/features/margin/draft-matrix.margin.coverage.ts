@@ -428,6 +428,10 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[15] }
   ),
   ...answers("DetailsDrawer | - | form | (isPhoneViewport) ? …", { reason: REASONS[15] }),
+  ...answers(
+    "DetailsDrawer | - | form | if (close?.isConnected && box.current?.hidden === false && window.matchMedia(PHONE_VIEWPORT_QUERY).matches)",
+    { reason: REASONS[12] }
+  ),
   // Authoritative page document visibility gates only the margin's own conversation.
   ...answers("SheetBody | MarginComposerSlot | conditional | (registration.documentUp) ? …", {
     reason: REASONS[17],

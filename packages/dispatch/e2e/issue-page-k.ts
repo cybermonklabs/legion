@@ -3,9 +3,10 @@ import type { Locator, Page } from "@playwright/test";
 import { createIssue, createIssueArtifact, createProject } from "./api";
 import { specBlockRef } from "./issue-layout-seed-text";
 import { issuePage } from "./issue-page";
+import { readBoxPixels } from "./issue-page-g";
 
 /**
- * What the Plan view's rows read of the view, and the one plan they seed themselves: the chart,
+ * What the Plan view's rows read of the view, and the plans they seed themselves: the chart,
  * the one control that switches it to the ordered steps (`web/src/features/issue-page/
  * plan-filter/PlanFilterBody.tsx`), and the box both stand in. The steps are the outline's own
  * rows, which `e2e/issue-page-g.ts` reads.
@@ -31,6 +32,9 @@ import { issuePage } from "./issue-page";
  *   between two bars are `svg[data-plan-links] path[data-plan-link="<needed id> <id>"]`.
  * - **The seed** `seedPlanMarks`: a plan whose first task's words are bold and numbered, as a
  *   written plan's often are, written through `e2e/api.ts` alone.
+ * - **The row-mark seed** `seedPlanRowMark`: the unit case's written `t3`, `t1`, `t2`, with
+ *   `t3` needing `t1` and `t2` needing `t3`. `planRowMarkPaint` reads the same row's gutter
+ *   pixels at focus, blur, a held press and its release, beside `stepLayouts`' computed styles.
  */
 
 /** One row of the Plan view's chart: a step with where its bar starts, what it says of its
@@ -185,6 +189,26 @@ export function stepLayouts(page: Page): Promise<StepLayout[]> {
   });
 }
 
+/** The same row's painted gutter before its words: no text, bar, curve or outside focus ring
+ *  can stand in for its retained row mark. The existing layout reader records its computed
+ *  treatment; the screenshot reads what that treatment actually paints. */
+export async function planRowMarkPaint(page: Page, id: string) {
+  const layout = (await stepLayouts(page)).find((row) => row.id === id);
+  if (layout === undefined) throw new Error(`the chart draws no step ${id}`);
+  const row = planChart(page).locator(`[data-plan-bar-row][data-node-id="${id}"]`);
+  const words = await row.locator("[data-node-words]").boundingBox();
+  if (words === null) throw new Error(`the chart draws no words for ${id}`);
+  const x = Math.ceil(layout.row.left);
+  const y = Math.ceil(layout.row.top);
+  const paint = await readBoxPixels(row, {
+    height: Math.floor(layout.row.bottom) - y,
+    width: Math.floor(words.x) - x,
+    x,
+    y,
+  });
+  return { layout, paint };
+}
+
 /** What the rows read of the chart's head row: where "Serves" starts against the first
  *  statements' column, and the boxes of its middle cell and of each line of the axis. Null where
  *  no chart is drawn. At 760 px and below the chart draws its head row hidden (`display: none`),
@@ -276,6 +300,38 @@ export async function seedPlanMarks(): Promise<PlanMarksSeed> {
       `:::plan_task{#t1 serves="${statement("r1")}"}\n${PLAN_MARKS_WORDS.first}\n:::\n\n` +
       `:::plan_task{#t2 serves="${statement("r1")} ${statement("r2")}" ` +
       `needs="dispatch://${issue.key}/artifact/plan-md#b-t1"}\n${PLAN_MARKS_WORDS.second}\n:::\n`,
+    name: "plan.md",
+  });
+  return {
+    key: issue.key,
+    planArtifactId: plan.artifact.id,
+    specArtifactId: issue.primary_artifact_id ?? "",
+  };
+}
+
+/** Written order, words and dependencies of the row-mark unit case; no seed parameter changes it. */
+export const PLAN_ROW_MARK_TASKS = [
+  { id: "t3", needs: ["t1"], text: "Task t3" },
+  { id: "t1", needs: [], text: "Task t1" },
+  { id: "t2", needs: ["t3"], text: "Task t2" },
+] as const;
+
+/** The row-mark counterpart writes the unit case's three tasks through the real API. */
+export async function seedPlanRowMark(): Promise<PlanMarksSeed> {
+  await createProject({ key: MARKS_PROJECT, name: "Plan marks" });
+  const issue = await createIssue({
+    force: true,
+    project: MARKS_PROJECT,
+    spec: "",
+    title: "A plan row keeps its mark through a press",
+  });
+  const plan = await createIssueArtifact(issue.key, {
+    content: PLAN_ROW_MARK_TASKS.map(({ id, needs, text }) => {
+      const dependencies = needs
+        .map((need) => `dispatch://${issue.key}/artifact/plan-md#b-${need}`)
+        .join(" ");
+      return `:::plan_task{#${id}${dependencies === "" ? "" : ` needs="${dependencies}"`}}\n${text}\n:::\n`;
+    }).join("\n"),
     name: "plan.md",
   });
   return {

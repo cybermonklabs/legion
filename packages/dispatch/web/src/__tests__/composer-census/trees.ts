@@ -152,7 +152,7 @@ export interface Edge {
 }
 
 /** An item of the trees, with the mounts it stands above. */
-export interface TreeItem {
+export interface CensusTreeItem {
   readonly kind: TreeKind;
   /** The component whose code holds the expression. */
   readonly host: string;
@@ -168,7 +168,7 @@ export interface Trees {
   readonly program: Program;
   readonly mounts: readonly Mount[];
   readonly edges: readonly Edge[];
-  readonly items: readonly TreeItem[];
+  readonly items: readonly CensusTreeItem[];
   /** What the census met and cannot read, each with where it is: a field's mount it places in no
    *  component; a component element, a helper or a slot between a mount and the routes whose
    *  drawing it cannot follow; a component above a mount that no element draws, that is no page
@@ -816,7 +816,7 @@ export function readTrees(program: Program): Trees {
     }
   }
   const mounts = mountNames(placedMounts);
-  const items: TreeItem[] = [];
+  const items: CensusTreeItem[] = [];
   for (const mount of mounts) {
     unreadAbove(mount.walked, mount.name);
     const lines: Item[] = [...mount.address];
