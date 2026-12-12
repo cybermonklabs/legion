@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+    Under the shared public leak check that the worker image pins, `leak-check-v47`, each of
+    Legion's three doors to the check refuses a write that names a held fuzz target: `legion gh`
+    exits 2 before gh runs for a gh write whose text names one, and `legion leak-check text` and
+    `legion leak-check pre-push` exit 3 for a text, or a pushed line, that names one.
+    The check reads its list of held fuzz targets with one `gh api` read and keeps the answer for
+    600 s. `legion gh` routes that read to the token of the list's owner and has the shared check
+    alone read it, with no visibility read, so its call log records it as `visibility=checked-only`.
+    Where the list cannot be read, the check refuses a gh write or a push to one of the public
+    repositories it names, or to a destination it cannot name, and checks a text without the list.
+    Legion's call forms of the check do not change.
+time: 2026-12-12T21:37:54Z
+custom:
+    Issue: pr9310
