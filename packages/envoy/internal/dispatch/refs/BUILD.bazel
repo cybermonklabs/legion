@@ -79,6 +79,7 @@ go_test(
         "author_private_reads_test.go",
         "backlink_comment_blocks_cost_test.go",
         "backlink_comment_cost_test.go",
+        "backlink_comment_markers_test.go",
         "backlink_count_statement_test.go",
         "backlink_counts_test.go",
         "backlink_reasoning_test.go",
