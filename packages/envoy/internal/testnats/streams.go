@@ -16,6 +16,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -191,10 +192,18 @@ func ReadAgain[T any](ctx context.Context, limit *ReadLimit, read func(context.C
 const clusterNotAvailable natsgo.ErrorCode = 10008
 
 // leaderUnknown reports whether err is that 503 (clusterNotAvailable), by its error code: the
-// HTTP status alone is shared by refusals.
+// HTTP status alone is shared by refusals. It reads the code from either client's error, wrapped or
+// not: the legacy context's (natsgo.JetStreamError, whose APIError is *natsgo.APIError) and the
+// jetstream package's (jetstream.JetStreamError, whose APIError is *jetstream.APIError), two types
+// neither of which errors.As converts to the other. A forced-order read through a jetstream.Consumer
+// or internal/bus's SessionConsumers gets the second.
 func leaderUnknown(err error) bool {
-	var answer natsgo.JetStreamError
-	return errors.As(err, &answer) && answer.APIError() != nil && answer.APIError().ErrorCode == clusterNotAvailable
+	var legacy natsgo.JetStreamError
+	if errors.As(err, &legacy) && legacy.APIError() != nil && legacy.APIError().ErrorCode == clusterNotAvailable {
+		return true
+	}
+	var modern jetstream.JetStreamError
+	return errors.As(err, &modern) && modern.APIError() != nil && modern.APIError().ErrorCode == jetstream.ErrorCode(clusterNotAvailable)
 }
 
 // readLost reports whether a request came to nothing a sender can use, so it can be sent again:
