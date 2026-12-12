@@ -395,6 +395,55 @@ The forced-order steps run when the writer-hold unit is planned.
 A head whose change reaches none of them has no result for these proofs.
 A skipped test fails the job's skip step.
 
+## Reading the CI proofs
+
+The `gh` CLI must already have read access to this repository's Actions runs and artifacts.
+
+Run these commands from the repository root with the pull request's full head SHA:
+
+```sh
+python3 .github/scripts/writer_hold_proofs.py writer-hold --head <head>
+python3 .github/scripts/writer_hold_proofs.py runtime-exclusion --head <head>
+python3 .github/scripts/writer_hold_proofs.py streams-operator-made --head <head>
+```
+
+| CLI mode | Check ID |
+|---|---|
+| `writer-hold` | `c-writer-hold-ci` |
+| `runtime-exclusion` | `c-runtime-exclusion` |
+| `streams-operator-made` | `c-streams-operator-made-ci` |
+
+Each command finds that head's newest `ci.yaml` pull-request run and retains its downloaded evidence.
+Use `--run <id>` to select another pull-request run at that same head.
+
+Use `--evidence <directory>` to choose a new or empty evidence directory.
+Without it, online mode creates a `writer-hold-proofs-*` directory under nonempty `$TMPDIR`, or under `/legion/scratch/tmp` otherwise.
+On other hosts, use `--evidence` to select a suitable storage path.
+
+The reader requires the named targets and rows, complete shard coverage, and executed race results with no skipped test.
+It binds forced-order event files to the producing job's step times.
+A missing, failed, skipped or cached result exits nonzero.
+Exit 0 is the only pass.
+Each command prints its verdict as one JSON object on standard output and a one-line summary on standard error.
+
+A job's success is insufficient when Bazel reaches only some required targets.
+`writer-hold` needs all four targets: `writerhold_test`, `writerhold_buckets_2153_race_test`, `buckets_test` and `holdnative_test`.
+The native writer and 2.15.3 wrapper each need all four shards.
+`runtime-exclusion` also needs `writerhold_test`'s five error-path controls, so a driver-only run is insufficient.
+`streams-operator-made` reads the writer-hold unit's Bazel record and the linked census-barrier row.
+It adds no fixed target population and does not replace the owning packages' mandatory suite checks.
+Both forced-order modes require all three forced-order steps.
+
+`--offline <directory>` judges retained evidence without a GitHub read.
+It expects the layout written by online mode:
+
+- `run.json` and `job.json`;
+- `bazel-reached/`;
+- each planned leg's `bazel-bep-<job>-<unit>-<leg>/` artifact;
+- the `go-test-events-<check-run-id>/` artifact when the mode requires forced-order evidence.
+
+An altered or synthetic evidence directory is a parser test, not CI proof.
+
 ## Stated residuals
 
 - The command bounds no restore gen of its own. `holdrecord.RestoreRow` and `Bootstrap` restore at

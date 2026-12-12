@@ -309,12 +309,27 @@ jobs:
           flags: --config=race --nocache_test_results --test_timeout=900
       - name: Fail on a skipped writer-hold or runtime-exclusion test
         if: ${{ !cancelled() && (fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-build']['writer-hold'] != null || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-build']['runtime-exclusion'] != null) }}
+        env:
+          PROOF_UNITS: ${{ toJSON(fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-build']) }}
         run: |
           set -euo pipefail
-          shopt -s nullglob
           status=0
-          for out in "$RUNNER_TEMP"/bazel-test/envoy-infra-build-writer-hold-* "$RUNNER_TEMP"/bazel-test/envoy-infra-build-runtime-exclusion-*; do
-            [ -s "$out/targets.txt" ] || continue
+          planned=$(jq -r 'to_entries[] |
+            select((.key == "writer-hold" or .key == "runtime-exclusion") and .value != null) |
+            .key as $unit | .value[] | "\($unit) \(.)"' <<< "$PROOF_UNITS")
+          while read -r unit leg; do
+            [ -n "$unit" ] || continue
+            out="$RUNNER_TEMP/bazel-test/envoy-infra-build-$unit-$leg"
+            if [ ! -d "$out" ]; then
+              echo "::error::planned $unit leg $leg has no output directory at $out" >&2
+              status=1
+              continue
+            fi
+            if [ ! -s "$out/targets.txt" ]; then
+              echo "::error::planned $unit leg $leg has no nonempty targets.txt at $out" >&2
+              status=1
+              continue
+            fi
             while IFS= read -r label; do
               logs=$(jq -r --arg label "$label" 'select(.id.testResult.label == $label) |
                 .testResult.testActionOutput[]? | select(.name == "test.log") | .uri' "$out/bep.json") || logs=
@@ -334,7 +349,7 @@ jobs:
                 fi
               done <<< "$logs"
             done < "$out/targets.txt"
-          done
+          done <<< "$planned"
           exit "$status"
       - name: Ensure patch and jq are installed
         if: ${{ !cancelled() && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-infra-build']['writer-hold'] != null }}
