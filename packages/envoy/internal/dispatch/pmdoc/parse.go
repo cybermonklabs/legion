@@ -784,8 +784,9 @@ var inlineMarkdown, storedMarkdown, flankingMarkdown = newInlineReader(editorRul
 
 // browserAttentionMarkdown reads inline markdown as inlineMarkdown does but judges each `*` and
 // `_` run's flanking by micromark's character classes, as the browser editor's reader does. The
-// writer reads a run it writes with the alternate attention markers (mathMarkers) back under it
-// too (readsBackWithAttention), and no other reader uses it.
+// writer of a document holding a formula reads back under it too each whole writing it may keep
+// for a textblock that holds strong or emphasis (inlineWithEscapes, inlineReadbacks.depth), and
+// no other reader uses it.
 var browserAttentionMarkdown = newInlineReader(editorRules, micromarkClasses)
 
 // parseInlineWithDefinitions reads one textblock's inline markdown with reader as ParseInline

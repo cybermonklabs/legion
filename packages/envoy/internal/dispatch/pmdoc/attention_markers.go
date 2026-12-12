@@ -33,22 +33,23 @@ var mathPalettes = [...]mathMarkers{mathStrongUnderscore, mathEmphasisUnderscore
 // mathMarkerTypes is the mark type each palette of mathPalettes writes with `_`.
 var mathMarkerTypes = [len(mathPalettes)]string{"strong", "emphasis"}
 
-// mathRetry is which fallbacks mathAttentionFlanks tries for a component whose transaction by both
-// readers' letters fails (closeBoth): the alternate markers (mathPalettes), and after the preferred
-// reader's closure, the other reader's.
+// mathRetry is which fallbacks mathAttentionFlanks tries, beside the closure by Goldmark's letters
+// alone, for a component whose transaction by both readers' letters fails (closeBoth): the
+// alternate markers (mathPalettes) before that closure, and the closure by micromark's letters
+// alone after it.
 type mathRetry uint8
 
 const (
 	mathRetryMarkers mathRetry = 1 << iota
-	mathRetryOther
+	mathRetryMicromark
 )
 
 // mathAttentionPlan is how a document holding a formula writes one textblock's attention
 // boundaries (mathAttentionFlanks): each node's edges written as references, each node's marks
-// written with `_`, nil where every span keeps `*`, and whether a component keeps the closure by
-// the reader that mathAttentionFlanks did not prefer, which no other reader needs and which only
-// a read-back can show to hold.
-// attention records spans even in a run with no sibling boundary to plan.
+// written with `_`, nil where every span keeps `*`, whether a component keeps a reference of the
+// closure by Goldmark's letters alone, which no browser writes and which only a read-back can
+// show to hold, and whether the textblock holds strong or emphasis at all, so that a run with no
+// boundary between two nodes to plan is still read back whole.
 type mathAttentionPlan struct {
 	references []mathEdges
 	markers    []mathMarkers

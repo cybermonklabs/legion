@@ -8,15 +8,15 @@
  * order, and keeps, whole or not at all, the first of these that holds: the closure by both
  * readers' letters, completed and checked with the writer's own markers (`closeBoth`); then the
  * standard alternate markers, strong written with `_` and emphasis with `*`, then strong with `*`
- * and emphasis with `_`, each a palette of markers and references together (`tryPalette`); then
- * micromark's letters alone, as Go's mathAttentionFlanks does. The first two stand only where every
- * boundary of the component, and each unit edge its spans reach, holds in both readers' own
- * classes, whitespace apart from punctuation (`settle`). These component choices are provisional:
- * delimiter pairing can cross a longer text. `attention-readback.ts` chooses a common writing,
- * prefers the common base where it already holds, or tries empty links around attention
- * delimiters. Their empty labels contribute no document content. This spelling is read back
- * before it stands, and stays outside all link labels and opaque source. A rejected fallback
- * retains an earlier supported writing, or the base rather than a failed partial repair.
+ * and emphasis with `_`, each a palette of markers and references together (`tryPalette`), as
+ * Go's mathAttentionFlanks does. Each stands only where every boundary of the component, and each
+ * unit edge its spans reach, holds in both readers' own classes, whitespace apart from punctuation
+ * (`settle`). These component choices are provisional: delimiter pairing can cross a longer text.
+ * `attention-readback.ts` chooses a common writing, prefers the common base where it already
+ * holds, or tries empty links around attention delimiters. Their empty labels contribute no
+ * document content. This spelling is read back before it stands, and stays outside all link
+ * labels and opaque source. A rejected fallback retains an earlier supported writing, or the base
+ * rather than a failed partial repair.
  *
  * A palette's markers are this write's own choice for whole strong and emphasis nodes, never a
  * document attribute: the scanner, the strong and emphasis handlers and their `peek` read one
@@ -133,8 +133,8 @@ interface Wait {
   switched: Span[];
 }
 
-/** How many tries a component makes: `closeBoth`, each palette, then micromark's closure. */
-const tries = palettes.length + 2;
+/** How many tries a component makes: `closeBoth`, then each palette. */
+const tries = palettes.length + 1;
 
 /**
  * The keys of a unit's start and end junctions; a junction between two siblings is keyed by the
@@ -400,21 +400,21 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
     }
   }
   /**
-   * Runs the component's reference closure by `readers`' letters alone and reports whether every
+   * Runs the component's reference closure by both readers' letters and reports whether every
    * reference it selects names its character. At the first that does not, it clears every
    * reference it staged and stops: a reference only takes letters away, so the closure selects
    * that edge in whatever order it meets the boundaries. Each staged edge was unreferenced before
    * the closure, since it selects only an edge that shows a letter, and such an edge belongs to
    * this component alone, so clearing them leaves every reference another component kept.
    */
-  function closeComponent(readers: number): boolean {
+  function closeComponent(): boolean {
     const size = component.length;
     begin();
     let lossless = true;
     for (let index = 0; index < component.length; index++) {
       const { inside, outside, fused } = component[index];
-      const insideLetters = letterReaders(inside) & readers;
-      const outsideLetters = letterReaders(outside) & readers;
+      const insideLetters = letterReaders(inside);
+      const outsideLetters = letterReaders(outside);
       let edge: WrittenEdge;
       if (fused && (insideLetters & ~outsideLetters) !== 0) {
         edge = inside;
@@ -763,7 +763,7 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
    * transaction is taken back, the closure's own among them. Go's mathAttentionClosure.closeBoth.
    */
   function closeBoth(unit: WriteNode): boolean {
-    if (!closeComponent(goldmarkLetter | micromarkLetter)) return false;
+    if (!closeComponent()) return false;
     if (settle(unit)) return true;
     unstage();
     return false;
@@ -809,7 +809,6 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
   /** Whether the component's try `attempt` holds; a palette equal to the writer's own is no try. */
   function attemptHolds(unit: WriteNode, attempt: number): boolean {
     if (attempt === 0) return closeBoth(unit);
-    if (attempt > palettes.length) return closeComponent(micromarkLetter);
     const palette = palettes[attempt - 1];
     if (palette.strong === baseline.strong && palette.emphasis === baseline.emphasis) return false;
     return tryPalette(unit, palette);
@@ -861,14 +860,13 @@ export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting 
    * Flanks one unit's boundaries, those pending from `from` on, a component at a time, in the
    * unit's order, as Go's mathAttentionFlanks meets them. Each component is one transaction: it
    * keeps the first that holds of the closure by both readers' letters, completed and checked
-   * (`closeBoth`), the alternate markers' palettes, and the closure by micromark's letters alone,
-   * which this reader needs, and none where all fail, so that component keeps the base writer's
-   * spelling. A reference that reads back as U+FFFD loses its character, and the rest of a failed
-   * closure could break a run that the raw writing reads, so a failed transaction keeps none of its
-   * references, as Go's mathAttentionFlanks does. Once every component has settled, each one that
-   * waits for the unit's end is decided again, in the unit's order (`resume`). Only the first pass
-   * lets a transaction wait, so no component waits twice, and each makes each of its tries at most
-   * once.
+   * (`closeBoth`), then the alternate markers' palettes, and none where all fail, so that
+   * component keeps the base writer's spelling. A reference that reads back as U+FFFD loses its
+   * character, and the rest of a failed closure could break a run that the raw writing reads, so
+   * a failed transaction keeps none of its references, as Go's mathAttentionFlanks does. Once every
+   * component has settled, each one that waits for the unit's end is decided again, in the unit's
+   * order (`resume`). Only the first pass lets a transaction wait, so no component waits twice,
+   * and each makes each of its tries at most once.
    */
   function flank(from: number, unit: WriteNode, hasAttention: boolean): void {
     if (hasAttention) originals.set(unit, copyWriting(unit, originalLinks));
