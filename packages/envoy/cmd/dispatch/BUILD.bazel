@@ -222,6 +222,7 @@ go_test(
         "github_reads_test.go",
         "graph_cost_test.go",
         "history_memory_test.go",
+        "history_reader_cost_test.go",
         "issue_ask_repair_test.go",
         "issue_create_receiver_e2e_test.go",
         "issue_sessions_boot_test.go",
