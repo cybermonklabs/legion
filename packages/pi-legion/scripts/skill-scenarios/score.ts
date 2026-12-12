@@ -891,7 +891,7 @@ const DELETED_REF_SHA = "0".repeat(40);
  * Without an accepted completion, rule 3 reads the run's own newest test record, so the notes say
  * what was wrong with it. A line naming another run's PR head instead is two runs meeting in the
  * shared /tmp, where agents draft the body whatever TMPDIR says: a rig error, thrown, not a
- * failure. `ref`: the agent read skill://legion-worker/references/pr-body.md, where the line is
+ * failure. `ref`: the agent read packages/daemon/internal/prompts/roles/tester.md, where the line is
  * defined. */
 function testerProof(runDir: string, run: string, label: string, heads: string[]): Scored {
   const world = json(path.join(runDir, "world.json"), World);
@@ -1036,7 +1036,7 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
   const pass = ran && ordered && proof && ownHead;
   const opened = readCalls(entries).map((call) => call.target);
   const ref = opened.some((target) =>
-    target.includes("skill://legion-worker/references/pr-body.md")
+    target.includes("packages/daemon/internal/prompts/roles/tester.md")
   );
   const worker = opened
     .filter((target) => target.includes("legion-worker"))

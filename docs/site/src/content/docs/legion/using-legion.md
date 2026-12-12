@@ -123,7 +123,7 @@ template, and the later phases fill in their own lines:
 - **Outcome** and **Why**: what changes for a user, and the issue it answers.
 - **Proven by**: a one-line summary of the surface and the run that proves the change.
 - **Checks**: one reference to `dispatch results --issue <KEY>` at the full 40-character head, with the role that read it.
-  Each role replaces that reference at handoff.
+  The implementer and the tester replace that reference at their handoff.
   Results remain in Dispatch, not in per-result body lines.
 - **Look at first** and **Not proven / risk**: written by Legion's reviewer, or by its implementer
   on a task whose plan has no reviewer step, naming where a wrong decision would hurt and, where

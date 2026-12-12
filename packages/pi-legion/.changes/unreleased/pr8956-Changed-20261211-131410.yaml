@@ -1,8 +1,9 @@
 kind: Changed
 body: |-
-  The worker and retro skills batch pull request body changes at handoff or retro, using one
-  Checks reference to Dispatch results at the full commit with the reading role. Thread replies
-  and resolutions stay immediate. Skill scenarios read that reference instead of per-result lines.
+  The implementer and tester role prompts and the legion-pr-state skill batch pull request body
+  changes at handoff, using one Checks reference to Dispatch results at the full commit with the
+  reading role. Thread replies and resolutions stay immediate. Skill scenarios read that reference
+  instead of per-result lines.
 time: 2026-12-11T13:14:10.380767571Z
 custom:
   Issue: pr8956
