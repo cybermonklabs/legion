@@ -48,8 +48,9 @@ func TestHeldLowerRoute(t *testing.T) {
 	t.Parallel()
 	res := requireResources(t)
 
-	// (1) Byte cases. A: the agent registry from a larger finite byte limit and KV_envoy_session_consumers
-	// from no limit, the latter holding exactly its row's limit less the three-record reserve; one
+	// (1) Byte cases. A: the agent registry and KV_envoy_session_consumers each from a larger finite
+	// byte limit and from no limit, in two independent fixtures with complementary starting limits.
+	// Each session-consumer bucket holds exactly its row's limit less the three-record reserve;
 	// `streams lower` without --hold lowers both, the update and release complete the route, every
 	// record stays, the head listener reports the route current, and the next hold's barrier puts on
 	// the just-lowered three-copy bucket are each accepted. B: the agent registry overfull, from a finite
@@ -60,47 +61,59 @@ func TestHeldLowerRoute(t *testing.T) {
 		t.Parallel()
 		t.Run("A_fitting", func(t *testing.T) {
 			t.Parallel()
-			var agentsRow, consumersRow int64
-			record := streams.BarrierRecordBytes(topology.SessionConsumersBucket)
-			s := startStack(t, res, func(ctx context.Context, a *admin) {
-				a.makeDeclared(ctx)
-				agentsRow = declaredStream(t, a.settings, agentsStream).Config.MaxBytes
-				consumersRow = declaredStream(t, a.settings, consumersStream).Config.MaxBytes
-				a.update(ctx, agentsStream, func(config *nats.StreamConfig) { config.MaxBytes = 2 * agentsRow })
-				kv, err := a.js.KeyValue(ctx, bus.LegionAgentBucket)
-				if err != nil {
-					t.Fatalf("open %s: %v", bus.LegionAgentBucket, err)
-				}
-				for i := range 10 {
-					if _, err := kv.Put(ctx, fmt.Sprintf("agent-%d", i), []byte(fmt.Sprintf(`{"heldroute":%d}`, i))); err != nil {
-						t.Fatalf("put agent-%d: %v", i, err)
+			for _, c := range []struct {
+				name             string
+				agentsCurrent    func(row int64) int64
+				consumersCurrent func(row int64) int64
+			}{
+				{"agents_finite_consumers_unlimited", func(row int64) int64 { return 2 * row }, func(int64) int64 { return -1 }},
+				{"agents_unlimited_consumers_finite", func(int64) int64 { return -1 }, func(row int64) int64 { return 2 * row }},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					t.Parallel()
+					var agentsRow, consumersRow int64
+					record := streams.BarrierRecordBytes(topology.SessionConsumersBucket)
+					s := startStack(t, res, func(ctx context.Context, a *admin) {
+						a.makeDeclared(ctx)
+						agentsRow = declaredStream(t, a.settings, agentsStream).Config.MaxBytes
+						consumersRow = declaredStream(t, a.settings, consumersStream).Config.MaxBytes
+						a.update(ctx, agentsStream, func(config *nats.StreamConfig) { config.MaxBytes = c.agentsCurrent(agentsRow) })
+						kv, err := a.js.KeyValue(ctx, bus.LegionAgentBucket)
+						if err != nil {
+							t.Fatalf("open %s: %v", bus.LegionAgentBucket, err)
+						}
+						for i := range 10 {
+							if _, err := kv.Put(ctx, fmt.Sprintf("agent-%d", i), []byte(fmt.Sprintf(`{"heldroute":%d}`, i))); err != nil {
+								t.Fatalf("put agent-%d: %v", i, err)
+							}
+						}
+						a.update(ctx, consumersStream, func(config *nats.StreamConfig) { config.MaxBytes = c.consumersCurrent(consumersRow) })
+						a.fillBucket(ctx, topology.SessionConsumersBucket, uint64(consumersRow)-3*record)
+					})
+					names := declaredNames()
+					before := s.jsreadStores(names)
+					id := s.routeLower()
+					readings := s.lowerReadings(id)
+					for _, store := range []string{agentsStream, consumersStream} {
+						if !readings[store].Changed {
+							t.Fatalf("lower did not lower %s: %+v", store, readings[store])
+						}
 					}
-				}
-				a.update(ctx, consumersStream, func(config *nats.StreamConfig) { config.MaxBytes = -1 })
-				a.fillBucket(ctx, topology.SessionConsumersBucket, uint64(consumersRow)-3*record)
-			})
-			names := declaredNames()
-			before := s.jsreadStores(names)
-			id := s.routeLower()
-			readings := s.lowerReadings(id)
-			for _, store := range []string{agentsStream, consumersStream} {
-				if !readings[store].Changed {
-					t.Fatalf("lower did not lower %s: %+v", store, readings[store])
-				}
+					consumers := readings[consumersStream]
+					t.Logf("fit measurement of %s: %d bytes, %d messages, barrier key present %t; lowered to %d with a reserve of %d bytes",
+						consumersStream, consumers.Bytes, consumers.Msgs, consumers.BarrierPresent, consumers.TargetMaxBytes, consumers.ReserveBytes)
+					if consumers.Bytes+consumers.ReserveBytes != uint64(consumersRow) || consumers.ReserveBytes != 3*record || consumers.BarrierPresent {
+						t.Fatalf("%s's fit measurement is not the exact boundary of %d bytes with three barrier records of %d bytes and no barrier key: %+v",
+							consumersStream, consumersRow, record, consumers)
+					}
+					s.requireLowerHeld(id, before, map[string]int64{agentsStream: agentsRow, consumersStream: consumersRow}, nil)
+					s.completeRoute(id)
+					after := s.jsreadStores(names)
+					requireDeclaredAndStamped(t, s.settings, after, before)
+					s.requireServingCurrent()
+					s.requireNextHoldBarrier(topology.SessionConsumersBucket, 3)
+				})
 			}
-			consumers := readings[consumersStream]
-			t.Logf("fit measurement of %s: %d bytes, %d messages, barrier key present %t; lowered to %d with a reserve of %d bytes",
-				consumersStream, consumers.Bytes, consumers.Msgs, consumers.BarrierPresent, consumers.TargetMaxBytes, consumers.ReserveBytes)
-			if consumers.Bytes+consumers.ReserveBytes != uint64(consumersRow) || consumers.ReserveBytes != 3*record || consumers.BarrierPresent {
-				t.Fatalf("%s's fit measurement is not the exact boundary of %d bytes with three barrier records of %d bytes and no barrier key: %+v",
-					consumersStream, consumersRow, record, consumers)
-			}
-			s.requireLowerHeld(id, before, map[string]int64{agentsStream: agentsRow, consumersStream: consumersRow}, nil)
-			s.completeRoute(id)
-			after := s.jsreadStores(names)
-			requireDeclaredAndStamped(t, s.settings, after, before)
-			s.requireServingCurrent()
-			s.requireNextHoldBarrier(topology.SessionConsumersBucket, 3)
 		})
 		for _, b := range []struct {
 			name    string
