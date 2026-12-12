@@ -1374,7 +1374,6 @@ test("reconnect after an unstored relay of a paragraph added and then deleted: B
     await expect(documentEditor(receiver.page)).not.toContainText("Q");
     const u = await typeAfter(receiver, "Insertion slot.", " U-edit");
     await expect(documentEditor(author.page)).toContainText("Insertion slot. U-edit");
-    expect(await textOn("b", id, "stored"), "U is not stored").not.toContain("U-edit");
 
     // A dies with the paragraph, its removal and U unstored. The author's reconnect waits, so
     // only the receiving page can bring them to B.
@@ -1383,14 +1382,11 @@ test("reconnect after an unstored relay of a paragraph added and then deleted: B
     await pinContext(receiver.context, "b");
     const before = lastSocket(receiver.transport);
     const { stored } = await yjsStateOn("b", id);
-    const storedClock =
-      stored === null
-        ? 0
-        : (Y.decodeStateVector(Y.encodeStateVectorFromUpdate(stored)).get(p.client) ?? 0);
+    expect(stored !== null && updateHolds(stored, u), "U is not stored").toBe(false);
     expect(
-      storedClock,
+      stored !== null && updateHolds(stored, p),
       "a fresh load of the store lacks the author's paragraph before A is killed"
-    ).toBeLessThanOrEqual(p.from);
+    ).toBe(false);
     await killProcess("a");
     await deregisterKilledProcess("a");
     const reconnected = await admittedSocket(receiver.transport, before);

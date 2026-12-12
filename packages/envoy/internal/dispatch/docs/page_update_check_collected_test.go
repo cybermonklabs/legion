@@ -70,29 +70,44 @@ func collectedAttributeUpdate(t *testing.T, state []byte, gc bool) []byte {
 // the page update check's view (crdt.ApplyView.Inserted) gives it.
 func insertedUnder(t *testing.T, state, update []byte, parent string) []any {
 	t.Helper()
+	items := insertedItemsUnder(t, state, update, func(scratch *crdt.Doc) crdt.SharedType {
+		fragment := scratch.GetXmlFragment(fragmentName)
+		if parent != "" {
+			return elementOfType(t, fragment, parent)
+		}
+		return fragment
+	})
+	if len(items) == 0 {
+		return nil
+	}
+	contents := make([]any, len(items))
+	for i, item := range items {
+		contents[i] = item.Content
+	}
+	return contents
+}
+
+// insertedItemsUnder answers the items a judged apply of update inserts directly under the
+// shared type targetOf finds in a copy of state, as crdt.ApplyView.Inserted gives them.
+func insertedItemsUnder(t *testing.T, state, update []byte, targetOf func(*crdt.Doc) crdt.SharedType) []crdt.InsertedItem {
+	t.Helper()
 	scratch := newDocumentCopy(crdt.WithClientID(831))
 	testcleanup.Add(t, scratch.Destroy)
 	if err := decodeStoredState(scratch, state); err != nil {
 		t.Fatal(err)
 	}
-	fragment := scratch.GetXmlFragment(fragmentName)
-	var target crdt.SharedType = fragment
-	if parent != "" {
-		target = elementOfType(t, fragment, parent)
-	}
+	target := targetOf(scratch)
 	judged := &struct{ _ byte }{}
-	var contents []any
+	var items []crdt.InsertedItem
 	scratch.SetJudgedOrigins(func(origin any) bool { return origin == judged })
 	scratch.SetApplyCheck(func(_ any, view *crdt.ApplyView) error {
-		for _, item := range view.Inserted(target) {
-			contents = append(contents, item.Content)
-		}
+		items = append(items, view.Inserted(target)...)
 		return nil
 	})
 	if err := crdt.ApplyUpdateV1(scratch, update, judged); err != nil {
 		t.Fatal(err)
 	}
-	return contents
+	return items
 }
 
 // A page update that carries a block its Yjs client added and then deleted, as a reconnect's

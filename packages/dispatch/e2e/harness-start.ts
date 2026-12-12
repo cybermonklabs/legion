@@ -143,9 +143,12 @@ interface ManagedProcess {
   readonly baseEnv: Readonly<NodeJS.ProcessEnv>;
   readonly givenPort: number;
   current: Watched | undefined;
-  webDistOverride: string | undefined;
-  binaryOverride: string | undefined;
-  settleDelayOverride: number | undefined;
+  overrides: StartProcessOptions;
+}
+
+/** Keeps start's reuse check and restore's default-options check on the same fields. */
+function sameOverrides(a: StartProcessOptions, b: StartProcessOptions): boolean {
+  return a.webDist === b.webDist && a.binary === b.binary && a.settleDelayMs === b.settleDelayMs;
 }
 
 /** Copies the process's output to `logDir` or this process's stderr (`watchOutput`), and Dispatch
@@ -327,9 +330,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
           current: watched,
           givenPort: given[listener.key].port,
           listener,
-          webDistOverride: undefined,
-          binaryOverride: undefined,
-          settleDelayOverride: undefined,
+          overrides: {},
         };
       }
     }
@@ -413,15 +414,10 @@ function createProcessControl(
     startOptions?: StartProcessOptions
   ): Promise<void> => {
     const state = managed[target];
-    const webDist = startOptions?.webDist;
-    const binary = startOptions?.binary;
-    const settleDelayMs = startOptions?.settleDelayMs;
+    const overrides = startOptions ?? {};
+    const { webDist, binary, settleDelayMs } = overrides;
     if (isAlive(target)) {
-      if (
-        state.webDistOverride === webDist &&
-        state.binaryOverride === binary &&
-        state.settleDelayOverride === settleDelayMs
-      ) {
+      if (sameOverrides(state.overrides, overrides)) {
         await notifyProxy("started", target);
         return;
       }
@@ -450,9 +446,7 @@ function createProcessControl(
       throw error;
     }
     state.current = watched;
-    state.webDistOverride = webDist;
-    state.binaryOverride = binary;
-    state.settleDelayOverride = settleDelayMs;
+    state.overrides = overrides;
     const slot = processes.findIndex((entry) => entry.listener.key === state.listener.key);
     if (slot !== -1) processes[slot] = watched;
     await notifyProxy("started", target);
@@ -464,12 +458,7 @@ function createProcessControl(
       serialized(async () => {
         for (const target of dispatchProcesses) {
           const state = managed[target];
-          if (
-            !isAlive(target) ||
-            state.webDistOverride !== undefined ||
-            state.binaryOverride !== undefined ||
-            state.settleDelayOverride !== undefined
-          ) {
+          if (!isAlive(target) || !sameOverrides(state.overrides, {})) {
             await startUnlocked(target, undefined);
           }
         }

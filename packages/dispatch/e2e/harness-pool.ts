@@ -48,7 +48,11 @@ import {
 import { harnessProcessCount, isDispatchProcess } from "./harness-processes";
 import { type Harness, type HarnessProcessControl, startHarness } from "./harness-start";
 import { Interrupted } from "./local-instance-support";
-import { controlPortVariable, processLogVariable } from "./process-control";
+import {
+  controlPortVariable,
+  processLogVariable,
+  type StartProcessOptions,
+} from "./process-control";
 import { armsStopListener } from "./signal-ignores";
 
 /** What this module's own lines are prefixed with, as every starter in `e2e/` names itself. */
@@ -249,6 +253,9 @@ function sendControl(res: ServerResponse, status: number, message?: string): voi
  *  longest Go duration, 2^63-1 nanoseconds, which the server reads the delay as. */
 const maxSettleDelayMs = 9_223_372_036_854;
 
+/** The fields a `POST /start/{a|b}` body may name, each a `StartProcessOptions` field. */
+const startBodyFields = ["webDist", "binary", "settleDelayMs"];
+
 /** Parses the optional JSON body of `POST /start/{a|b}`: either empty or an object of
  *  `{"webDist": "<abs>", "binary": "<abs>", "settleDelayMs": <ms>}`, each field optional, the
  *  settle delay a whole number of milliseconds from 1 to `maxSettleDelayMs`. Returns the refusal
@@ -256,14 +263,8 @@ const maxSettleDelayMs = 9_223_372_036_854;
 function parseStartBody(
   pathname: string,
   raw: string
-):
-  | {
-      readonly webDist: string | undefined;
-      readonly binary: string | undefined;
-      readonly settleDelayMs: number | undefined;
-    }
-  | { readonly refusal: string } {
-  if (raw.trim() === "") return { binary: undefined, settleDelayMs: undefined, webDist: undefined };
+): StartProcessOptions | { readonly refusal: string } {
+  if (raw.trim() === "") return {};
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -274,9 +275,7 @@ function parseStartBody(
     return { refusal: `POST ${pathname} body must be a JSON object.` };
   }
   const record = parsed as Record<string, unknown>;
-  const unexpected = Object.keys(record).filter(
-    (key) => key !== "webDist" && key !== "binary" && key !== "settleDelayMs"
-  );
+  const unexpected = Object.keys(record).filter((key) => !startBodyFields.includes(key));
   if (unexpected.length > 0) {
     return {
       refusal: `POST ${pathname} body has unexpected field(s): ${unexpected.join(", ")}.`,

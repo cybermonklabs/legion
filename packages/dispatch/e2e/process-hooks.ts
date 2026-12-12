@@ -110,7 +110,9 @@ export async function yjsStateOn(
  *  now (`POST .../_test/hold-persistence`). The process still applies and relays what a page
  *  sends. Other writers can store it: settlement's `commitRepairs` (docs/settlement.go) stores the
  *  room's updates whatever the hold says, so a row that must keep them unstored also delays the
- *  settlement (`startProcess`'s `settleDelayMs`). */
+ *  settlement (`startProcess`'s `settleDelayMs`) and keeps a page connected to the room: when the
+ *  room's last page leaves, the server runs its armed settlement at once (`settleLastPeer` in
+ *  docs/websocket.go, ygo's `OnLastPeer` in docs/service.go), whatever the hold and delay say. */
 export async function holdPersistenceOn(
   target: DispatchProcess,
   artifactId: string,
