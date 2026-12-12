@@ -28,7 +28,7 @@ import {
   createHeadlessProof,
   type DirectiveAttributesFacts,
 } from "@legion/proof-editor/headless";
-import manifest from "../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
+import manifest from "../../envoy/internal/dispatch/pmdoc/schema/blocks.json" with { type: "json" };
 
 /** The block schema this build was made with. The JSON import is typed by its literal shape, which
  *  names an enum's choices as plain strings; the shape is `BlockSchema`, which the server holds

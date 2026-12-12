@@ -235,12 +235,21 @@ if [ "$production" = 1 ]; then
     [ $((SECONDS - started)) -lt "$budget" ] || resumable
     build_caller_dump head "$head_tree" api cgo
   fi
+  if [ ! -x "$out/base-judge.test" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    build_caller_dump base "$base" judge
+  fi
+  if [ ! -x "$out/head-judge.test" ]; then
+    [ $((SECONDS - started)) -lt "$budget" ] || resumable
+    build_caller_dump head "$head_tree" judge cgo
+  fi
   left=$((budget - (SECONDS - started)))
   [ "$left" -gt 0 ] || resumable
   # In the background, so that a signal reaches the trap while it runs.
   bun "$tool/production.ts" --scratch "$scratch" --stage "$stage" --root "$head_tree" \
     --base-test "$out/base.test" "${head_test[@]}" --browser-root "$out/base-worktree" \
     --cut-base-test "$out/base-api.test" --cut-head-test "$out/head-api.test" \
+    --spec-base-test "$out/base-judge.test" --spec-head-test "$out/head-judge.test" \
     --engine "$engine" --budget "$left" --workers "$workers" "${replacement[@]}" &
   worker=$!
   status=0

@@ -51,7 +51,7 @@ for (const base of records(join(out, "base-cuts.jsonl"))) {
     counts.texts++;
     if (result.counts.trailingWhitespaceCodeLines > 0) counts.trailingWhitespaceTexts++;
     for (const key of Object.keys(result.counts)) counts[key] += result.counts[key];
-    if (result.fields.some(([, difference]) => difference !== undefined)) changed.push({ id: base.id, counts: result.counts, fields: result.fields, base, head });
+    if ([...result.fields, ...result.diagnostics].some(([, difference]) => difference !== undefined)) changed.push({ id: base.id, counts: result.counts, fields: result.fields, diagnostics: result.diagnostics, base, head });
   }
 }
 if (counts.inputs !== 8224 || counts.blocks === 0) throw Error("the cut dump did not cover its input classes");
