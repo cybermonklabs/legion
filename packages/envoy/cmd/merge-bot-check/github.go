@@ -130,17 +130,22 @@ func (c *apiClient) pages(ctx context.Context, path, key string, visit func(json
 	}
 }
 
-func (c *apiClient) jobs(ctx context.Context, repo string, run int64) ([]job, error) {
-	var jobs []job
-	err := c.pages(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1/jobs", repo, run), "jobs", func(raw json.RawMessage) error {
-		var j job
-		if err := json.Unmarshal(raw, &j); err != nil {
+// pageList decodes every row of a paginated listing, under key when GitHub wraps the page.
+func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, error) {
+	var list []T
+	err := c.pages(ctx, path, key, func(raw json.RawMessage) error {
+		var row T
+		if err := json.Unmarshal(raw, &row); err != nil {
 			return err
 		}
-		jobs = append(jobs, j)
+		list = append(list, row)
 		return nil
 	})
-	return jobs, err
+	return list, err
+}
+
+func (c *apiClient) jobs(ctx context.Context, repo string, run int64) ([]job, error) {
+	return pageList[job](ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/attempts/1/jobs", repo, run), "jobs")
 }
 
 type artifact struct {
@@ -151,18 +156,8 @@ type artifact struct {
 }
 
 func (c *apiClient) artifacts(ctx context.Context, repo string, run int64) ([]artifact, error) {
-	var list []artifact
-	err := c.pages(ctx, fmt.Sprintf("/repos/%s/actions/runs/%d/artifacts", repo, run), "artifacts", func(raw json.RawMessage) error {
-		var a artifact
-		if err := json.Unmarshal(raw, &a); err != nil {
-			return err
-		}
-		list = append(list, a)
-		return nil
-	})
-	return list, err
+	return pageList[artifact](ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/artifacts", repo, run), "artifacts")
 }
-
 func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, name string) ([]byte, error) {
 	if a.Expired {
 		return nil, fmt.Errorf("artifact %s (%d) expired", a.Name, a.ID)

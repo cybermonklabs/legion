@@ -1,9 +1,10 @@
 package mergebotstore_test
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"reflect"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {

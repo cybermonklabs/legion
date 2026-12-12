@@ -7,18 +7,15 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 func (r Reads) StagingRuns(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
+	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	runs, err := delivery.ListStagingRuns(ctx, r.clock, r.client, owner, name, sha)
 	if err != nil {
 		return nil, err
@@ -54,11 +51,10 @@ func stagingRunOf(run delivery.FetchedRun) mergebot.StagingRun {
 }
 
 func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
+	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	jobs, err := r.listAttemptJobs(ctx, owner, name, run, 1)
 	if err != nil {
 		return nil, err
@@ -84,11 +80,10 @@ func (r Reads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.
 	return out, nil
 }
 func (r Reads) ExecutedTargets(ctx context.Context, repo string, run int64) ([]mergebot.ExecutedTarget, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
+	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return nil, err
 	}
-	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	jobs, err := r.listAttemptJobs(ctx, owner, name, run, 1)
 	if err != nil {
 		return nil, err
@@ -121,44 +116,48 @@ func (r Reads) ExecutedTargets(ctx context.Context, repo string, run int64) ([]m
 			}
 			return nil, err
 		}
-		var payload struct {
-			Version  int  `json:"version"`
-			Complete bool `json:"complete"`
-			Targets  []struct {
-				Label  string `json:"label"`
-				Status string `json:"status"`
-				Spawns []struct {
-					Key      string `json:"key"`
-					CacheHit *bool  `json:"cache_hit"`
-				} `json:"spawns"`
-			} `json:"targets"`
-		}
-		if err := json.Unmarshal(data, &payload); err != nil {
-			continue
-		}
-		if payload.Version != 1 || !payload.Complete {
-			// Unusable execution evidence denies pairs; it cannot clear on another read.
-			continue
-		}
-		for _, target := range payload.Targets {
-			t := mergebot.ExecutedTarget{Label: target.Label, Status: target.Status}
-			for _, spawn := range target.Spawns {
-				if spawn.CacheHit == nil || !lowerHex(spawn.Key, 64) {
-					continue
-				}
-				t.Spawns = append(t.Spawns, mergebot.ExecutedSpawn{Key: spawn.Key, CacheHit: *spawn.CacheHit})
-			}
-			out = append(out, t)
-		}
+		// Unusable execution evidence denies pairs; it cannot clear on another read.
+		out = append(out, executedTargetsOf(data)...)
 	}
 	return out, nil
 }
+
+// executedTargetsOf decodes one complete version-1 executed-targets.json, keeping only spawns
+// with a complete key and a stated cache outcome. Any other file is no evidence.
+func executedTargetsOf(data []byte) []mergebot.ExecutedTarget {
+	var payload struct {
+		Version  int  `json:"version"`
+		Complete bool `json:"complete"`
+		Targets  []struct {
+			Label  string `json:"label"`
+			Status string `json:"status"`
+			Spawns []struct {
+				Key      string `json:"key"`
+				CacheHit *bool  `json:"cache_hit"`
+			} `json:"spawns"`
+		} `json:"targets"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil || payload.Version != 1 || !payload.Complete {
+		return nil
+	}
+	out := make([]mergebot.ExecutedTarget, 0, len(payload.Targets))
+	for _, target := range payload.Targets {
+		t := mergebot.ExecutedTarget{Label: target.Label, Status: target.Status}
+		for _, spawn := range target.Spawns {
+			if spawn.CacheHit == nil || !lowerHex(spawn.Key, 64) {
+				continue
+			}
+			t.Spawns = append(t.Spawns, mergebot.ExecutedSpawn{Key: spawn.Key, CacheHit: *spawn.CacheHit})
+		}
+		out = append(out, t)
+	}
+	return out
+}
 func (r Reads) AttemptStarted(ctx context.Context, repo string, run int64, attempt int) (time.Time, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
+	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return time.Time{}, err
 	}
-	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	fetched, err := delivery.FetchMergeGroupAttempt(ctx, r.clock, r.client, owner, name, run, attempt)
 	if err != nil {
 		return time.Time{}, err

@@ -30,9 +30,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 			restart = true
 		}
 		if job.Name == CIOKCheck {
-			if job.Conclusion == "failure" && slices.ContainsFunc(failures, func(failure FailedJob) bool {
-				return failure.Name == job.Name && failure.SetupOnly
-			}) {
+			if job.Conclusion == "failure" && failedInSetupOnly(failures, job.Name) {
 				setup = true
 				setupWorks = append(setupWorks, job.Name)
 			}
@@ -45,9 +43,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 		case "", "success", "neutral", "skipped", "cancelled":
 			continue
 		}
-		knownSetup := slices.ContainsFunc(failures, func(failure FailedJob) bool {
-			return failure.Name == job.Name && failure.SetupOnly
-		})
+		knownSetup := failedInSetupOnly(failures, job.Name)
 		setup = setup || knownSetup
 		test = test || !knownSetup
 	}
@@ -67,6 +63,11 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	}
 	slices.Sort(works)
 	return Recovery{Restart: true, Works: slices.Compact(works)}
+}
+
+// failedInSetupOnly is whether failures know the job named name as a setup-only failure.
+func failedInSetupOnly(failures []FailedJob, name string) bool {
+	return slices.ContainsFunc(failures, func(failure FailedJob) bool { return failure.Name == name && failure.SetupOnly })
 }
 
 func lostStagingRunner(job RunJob) bool {

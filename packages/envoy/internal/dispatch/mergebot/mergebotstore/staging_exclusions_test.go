@@ -1,8 +1,9 @@
 package mergebotstore_test
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestExcludedHeadsReadOnlyCurrentCandidatesWithoutExpiringOldFailures(t *testing.T) {

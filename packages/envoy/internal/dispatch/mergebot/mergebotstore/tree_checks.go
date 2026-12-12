@@ -251,10 +251,7 @@ func (s *Store) PassedStagingFor(ctx context.Context, repo string, members []mer
 		if err != nil {
 			return exact, prefix, hasExact, hasPrefix, err
 		}
-		staging.Members = make([]mergebot.Member, len(entries))
-		for i, m := range entries {
-			staging.Members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower}
-		}
+		staging.Members = membersOf(entries)
 		if whole {
 			exact, hasExact = staging, true
 		} else {

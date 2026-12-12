@@ -1,8 +1,9 @@
 package mergebot_test
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestStagingDropsMembersHeldOrDraftAtTheNextStep(t *testing.T) {

@@ -2,6 +2,7 @@ package mergebotstore
 
 import (
 	"context"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
@@ -55,9 +56,8 @@ func (s *Store) StagingUnitCooldown(ctx context.Context, repo string, members []
 }
 
 func nextStagingCooldownCount(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID) (int, error) {
-	var numbers []int
-	var heads []string
-	if err := tx.QueryRow(ctx, `select jsonb_path_query_array(members,'$[*].number'),jsonb_path_query_array(members,'$[*].head') from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&numbers, &heads); err != nil {
+	numbers, heads, err := storedStagingHeadKeys(ctx, tx, repo, id)
+	if err != nil {
 		return 0, err
 	}
 	rows, err := tx.Query(ctx, `select s.verdict,s.cooldown_count`+stagingCooldownMatch+stagingCooldownOrder, repo, numbers, heads)

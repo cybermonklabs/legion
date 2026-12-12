@@ -7,11 +7,10 @@ import (
 	"regexp"
 	"slices"
 	"strconv"
-
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
 // MergeGroup is a live merge group recorded by the merge window.
@@ -110,50 +109,22 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 	b.mu.Unlock()
 	reads := treeReadBudget(TreeReconcileReadsPerStep)
 	pass := treePass{Bot: b, TreeGitHub: budgetedTreeReads{inner: b.TreeGitHub, reads: &reads}, reads: &reads}
+	// Both resume passes share seen: a row the first pass advanced ends the second.
 	seen := make(map[uuid.UUID]bool)
-	resume := func() bool {
-		// Select one oldest row at a time: exhausting the budget must not rotate unread rows.
-		for range TreeReconcileReadsPerStep {
-			if reads <= 0 {
-				return true
-			}
-			checks, now, err := b.TreeChecks.UnfinishedTreeChecks(ctx, repo, 1)
-			if err != nil {
-				b.log().Warn("dispatch: merge bot: read tree checks", "repo", repo, "error", err)
-				return false
-			}
-			if len(checks) == 0 {
-				return true
-			}
-			c := checks[0]
-			if seen[c.ID] {
-				return true
-			}
-			seen[c.ID] = true
+	resume := func() error {
+		return pass.eachOldest(ctx, repo, seen, b.TreeChecks.UnfinishedTreeChecks, "advance tree check", func(c TreeCheck, now time.Time) error {
 			active, err := pass.treeSubjectActive(ctx, c)
-			if err == nil && !active {
-				err = pass.retireTreeCheck(ctx, c)
-			}
 			if err != nil {
-				if errors.Is(err, errTreeReadBudget) {
-					return true
-				}
-				b.log().Warn("dispatch: merge bot: read unfinished check subject", "repo", repo, "id", c.ID, "error", err)
-				continue
+				return fmt.Errorf("read subject: %w", err)
 			}
 			if !active {
-				continue
+				return pass.retireTreeCheck(ctx, c)
 			}
-			if err := pass.resumeTreeCheck(ctx, c, now); err != nil {
-				if errors.Is(err, errTreeReadBudget) {
-					return true
-				}
-				b.log().Warn("dispatch: merge bot: advance tree check", "repo", repo, "id", c.ID, "error", err)
-			}
-		}
-		return true
+			return pass.resumeTreeCheck(ctx, c, now)
+		})
 	}
-	if !resume() {
+	if err := resume(); err != nil {
+		b.log().Warn("dispatch: merge bot: read tree checks", "repo", repo, "error", err)
 		return
 	}
 	groups, err := b.TreeChecks.NewMergeGroups(ctx, repo, 64)
@@ -172,8 +143,48 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 			return
 		}
 	}
-	resume()
-	pass.reconcileTreeChecks(ctx, repo)
+	// A failed read here still leaves reconciliation its turn.
+	if err := resume(); err != nil {
+		b.log().Warn("dispatch: merge bot: read tree checks", "repo", repo, "error", err)
+	}
+	if err := pass.eachOldest(ctx, repo, nil, b.TreeChecks.TreeChecksToReconcile, "reconcile check runs", func(c TreeCheck, _ time.Time) error {
+		ctx, cancel := context.WithTimeout(ctx, OutcomeReadTimeout)
+		defer cancel()
+		return pass.reconcileTreeCheck(ctx, c)
+	}); err != nil {
+		b.log().Warn("dispatch: merge bot: read check reconciliation batch", "repo", repo, "error", err)
+	}
+}
+
+// eachOldest visits the rows read names, one oldest row at a time within the read budget and
+// each row once, so exhausting the budget cannot rotate unread rows. A nil seen is this walk's
+// own. It stops quietly when a visit exhausts the budget, logs any other visit error under
+// label, and returns only a read error.
+func (b *treePass) eachOldest(ctx context.Context, repo string, seen map[uuid.UUID]bool, read func(context.Context, string, int) ([]TreeCheck, time.Time, error), label string, visit func(TreeCheck, time.Time) error) error {
+	if seen == nil {
+		seen = make(map[uuid.UUID]bool)
+	}
+	for range TreeReconcileReadsPerStep {
+		if *b.reads <= 0 {
+			return nil
+		}
+		checks, now, err := read(ctx, repo, 1)
+		if err != nil {
+			return err
+		}
+		if len(checks) == 0 || seen[checks[0].ID] {
+			return nil
+		}
+		c := checks[0]
+		seen[c.ID] = true
+		if err := visit(c, now); err != nil {
+			if errors.Is(err, errTreeReadBudget) {
+				return nil
+			}
+			b.log().Warn("dispatch: merge bot: "+label, "repo", repo, "id", c.ID, "head", c.HeadSHA, "error", err)
+		}
+	}
+	return nil
 }
 
 var mergeGroupRef = regexp.MustCompile(`^refs/heads/gh-readonly-queue/main/pr-([1-9][0-9]*)-[0-9a-f]{40}$`)
@@ -411,49 +422,6 @@ func (b *treePass) treeIntentRun(ctx context.Context, c TreeCheck) (StagingRun, 
 		}
 	}
 	return canonical, found, nil
-}
-
-var errTreeReadBudget = errors.New("merge bot reconciliation read budget exhausted")
-
-type treeReadBudget int
-
-func (b *treeReadBudget) take() error {
-	if *b <= 0 {
-		return errTreeReadBudget
-	}
-	*b -= 1
-	return nil
-}
-
-func (b *treePass) reconcileTreeChecks(ctx context.Context, repo string) {
-	seen := make(map[uuid.UUID]bool)
-	for range TreeReconcileReadsPerStep {
-		if *b.reads <= 0 {
-			return
-		}
-		checks, _, err := b.TreeChecks.TreeChecksToReconcile(ctx, repo, 1)
-		if err != nil {
-			b.log().Warn("dispatch: merge bot: read check reconciliation batch", "repo", repo, "error", err)
-			return
-		}
-		if len(checks) == 0 {
-			return
-		}
-		c := checks[0]
-		if seen[c.ID] {
-			return
-		}
-		seen[c.ID] = true
-		readCtx, cancel := context.WithTimeout(ctx, OutcomeReadTimeout)
-		err = b.reconcileTreeCheck(readCtx, c)
-		cancel()
-		if err != nil {
-			if errors.Is(err, errTreeReadBudget) {
-				return
-			}
-			b.log().Warn("dispatch: merge bot: reconcile check runs", "head", c.HeadSHA, "error", err)
-		}
-	}
 }
 
 func (b *treePass) treeSubjectActive(ctx context.Context, c TreeCheck) (bool, error) {

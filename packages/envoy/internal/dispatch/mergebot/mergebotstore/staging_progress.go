@@ -2,10 +2,11 @@ package mergebotstore
 
 import (
 	"context"
+	"time"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"time"
 )
 
 // transition already owns the staging row lock. All push writers take that lock,

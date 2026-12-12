@@ -3,8 +3,9 @@ package mergebot_test
 import (
 	"context"
 	"errors"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 type unreadableCompletedJobs struct {

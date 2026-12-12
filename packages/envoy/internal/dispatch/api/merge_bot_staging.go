@@ -1,9 +1,9 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -159,12 +159,9 @@ func mergeBotStagingDay(ctx context.Context, reads mergeBotStagingReads, viewer 
 			}
 			row.Pushes[j] = p
 		}
-		for work, count := range staging.Cancels {
-			row.Cancels = append(row.Cancels, mergeBotStagingCancelV2{Work: work, Count: count})
+		for _, work := range slices.Sorted(maps.Keys(staging.Cancels)) {
+			row.Cancels = append(row.Cancels, mergeBotStagingCancelV2{Work: work, Count: staging.Cancels[work]})
 		}
-		slices.SortFunc(row.Cancels, func(a, b mergeBotStagingCancelV2) int {
-			return cmp.Compare(a.Work, b.Work)
-		})
 		for _, l := range byStaging[staging.ID] {
 			entry := mergeBotStagingLeftV2{Number: l.Number, Head: l.Head, Reason: l.Reason, Run: l.Run, Told: l.Told}
 			// A missing member/rank is no authority to reveal an issue's test or comment.

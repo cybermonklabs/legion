@@ -109,46 +109,50 @@ func mergeBotTellBody(left mergebot.StagingLeft, mode string) (string, error) {
 	case mergebot.LeftConflict:
 		body += "Run: none (no commit was built)\nFiles:\n"
 	case mergebot.LeftUnknown, mergebot.LeftStalled:
-		if left.Run > 0 {
-			body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
-		} else {
-			body += "Run: none (no staging run was selected)\n"
-		}
+		body += mergeBotTellRunLine(left)
 		if left.Reason == mergebot.LeftUnknown && left.UnknownCount >= 3 {
 			body += "This unit is held until a new head.\n"
 		}
-		if left.Reason == mergebot.LeftStalled && !left.RetryAfter.IsZero() {
-			body += fmt.Sprintf("The merge bot may test these exact heads again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
+		if left.Reason == mergebot.LeftStalled {
+			body += mergeBotTellRetryLine(left)
 		}
 		body += "Cause details:\n"
 		evidence = left.Detail
 	case mergebot.LeftStaleStack:
 		body += "Run: none (the worker refused the stack before a staging run started)\nThe merge bot holds this head until it changes.\n"
 	case mergebot.LeftCancelledThrice:
-		if left.Run > 0 {
-			body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
-		} else {
-			body += "Run: none (no staging run was selected)\n"
-		}
-		if !left.RetryAfter.IsZero() {
-			body += fmt.Sprintf("The merge bot may test these exact heads again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
-		}
-		body += "Cancelled work:\n"
+		body += mergeBotTellRunLine(left) + mergeBotTellRetryLine(left) + "Cancelled work:\n"
 	default:
 		body += fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\nFailed test:\n", left.Repo, left.Run)
 	}
 	suffix := ""
 	if mode == mergebot.ModeStage {
 		suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests, and this staging tested the bot."
-	}
-	if mode == mergebot.ModeStage && (left.Reason == mergebot.LeftStalled || left.Reason == mergebot.LeftStaleStack) {
-		suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests."
+		if left.Reason == mergebot.LeftStalled || left.Reason == mergebot.LeftStaleStack {
+			suffix = "\nThe merge bot is in stage mode: GitHub's merge queue still lands pull requests."
+		}
 	}
 	if left.Reason == mergebot.LeftStaleStack {
 		return body + suffix, nil
 	}
 	room := contracts.DispatchBlockUnits - itemblocks.Units16(body) - itemblocks.Units16(suffix)
 	return body + mergeBotTellEvidence(evidence, room) + suffix, nil
+}
+
+// mergeBotTellRunLine names the staging run a departure came from, or that none was selected.
+func mergeBotTellRunLine(left mergebot.StagingLeft) string {
+	if left.Run > 0 {
+		return fmt.Sprintf("Run: https://github.com/%s/actions/runs/%d\n", left.Repo, left.Run)
+	}
+	return "Run: none (no staging run was selected)\n"
+}
+
+// mergeBotTellRetryLine says when the bot may test the same heads again, if a cooldown is known.
+func mergeBotTellRetryLine(left mergebot.StagingLeft) string {
+	if left.RetryAfter.IsZero() {
+		return ""
+	}
+	return fmt.Sprintf("The merge bot may test these exact heads again at %s.\n", left.RetryAfter.UTC().Format(time.RFC3339))
 }
 
 // mergeBotTellEvidence fences the comma-joined paths, labels or work names the

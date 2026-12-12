@@ -20,10 +20,13 @@ import (
 	"os"
 	"os/signal"
 	"regexp"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 )
+
+var repoName = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)
 
 type options struct {
 	repo, fromFile, record, githubAPI, day, from, sha string
@@ -49,9 +52,6 @@ type subcommand struct {
 	check       func(any, options) result
 }
 
-const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal> [flags]"
-const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
-
 // newSubcommand pairs a record type with its collector and checker. The record each subcommand
 // decodes and checks is the one its newRecord made, so the assertions below cannot fail.
 func newSubcommand[R any](name, description string, collect func(context.Context, *apiClient, options, *R) error, check func(*R, options) result) subcommand {
@@ -65,6 +65,9 @@ func newSubcommand[R any](name, description string, collect func(context.Context
 		check: func(data any, o options) result { return check(data.(*R), o) },
 	}
 }
+
+const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal> [flags]"
+const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
 var subcommands = []subcommand{
 	newSubcommand("required-set", "Checks ruleset 12331919 for exactly pr-title, legion-verdict and merge-bot.\nEvidence: the GitHub ruleset, live or recorded JSON.",
@@ -99,17 +102,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintln(stderr, "\n"+exitHelp)
 		return 0
 	}
-	var command *subcommand
-	for i := range subcommands {
-		if subcommands[i].name == args[0] {
-			command = &subcommands[i]
-			break
-		}
-	}
-	if command == nil {
+	i := slices.IndexFunc(subcommands, func(command subcommand) bool { return command.name == args[0] })
+	if i < 0 {
 		_, _ = fmt.Fprintf(stderr, "unknown subcommand %q\n", args[0])
 		return 2
 	}
+	command := &subcommands[i]
 	fs := flag.NewFlagSet(command.name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() {
@@ -144,7 +142,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
-	if !regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(o.repo) {
+	if !repoName.MatchString(o.repo) {
 		_, _ = fmt.Fprintln(stderr, "--repo must name owner/repository")
 		return 2
 	}
@@ -161,13 +159,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, "--run is required")
 			return 2
 		}
-		for flagName, value := range map[string]string{"day": o.day, "from": o.from} {
-			if (command.name == "writer" && flagName == "day") || (command.name == "goal" && flagName == "from") {
-				if _, err := time.Parse(time.DateOnly, value); err != nil {
-					_, _ = fmt.Fprintf(stderr, "--%s must be YYYY-MM-DD\n", flagName)
-					return 2
-				}
-			}
+		dateFlag, date := "", ""
+		switch command.name {
+		case "writer":
+			dateFlag, date = "day", o.day
+		case "goal":
+			dateFlag, date = "from", o.from
+		}
+		if _, err := time.Parse(time.DateOnly, date); dateFlag != "" && err != nil {
+			_, _ = fmt.Fprintf(stderr, "--%s must be YYYY-MM-DD\n", dateFlag)
+			return 2
 		}
 		if command.name == "github-groups" && (strings.EqualFold(o.repo, "cybermonklabs/legion") || !explicitFlag(args[1:], "repo")) {
 			_, _ = fmt.Fprintln(stderr, "github-groups requires --repo naming a scratch repository, not cybermonklabs/legion")

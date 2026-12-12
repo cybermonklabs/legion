@@ -51,6 +51,14 @@ func stagingHeadKeys(members []mergebot.Member) ([]int, []string) {
 	return numbers, heads
 }
 
+// storedStagingHeadKeys are the numbers and heads of staging id's members, as its row keeps them.
+func storedStagingHeadKeys(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID) ([]int, []string, error) {
+	var numbers []int
+	var heads []string
+	err := tx.QueryRow(ctx, `select jsonb_path_query_array(members,'$[*].number'),jsonb_path_query_array(members,'$[*].head') from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&numbers, &heads)
+	return numbers, heads, err
+}
+
 type holdReader struct{ q stagingQuerier }
 
 func (r holdReader) StagingHold(ctx context.Context, repo string, members []mergebot.Member) (mergebot.StagingHold, error) {
@@ -104,9 +112,8 @@ func (s *Store) endUnclassifiedStaging(ctx context.Context, repo string, id uuid
 }
 
 func nextStagingHoldCount(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID) (int, error) {
-	var numbers []int
-	var heads []string
-	if err := tx.QueryRow(ctx, `select jsonb_path_query_array(members,'$[*].number'),jsonb_path_query_array(members,'$[*].head') from merge_bot_stagings where repo=$1 and id=$2`, repo, id).Scan(&numbers, &heads); err != nil {
+	numbers, heads, err := storedStagingHeadKeys(ctx, tx, repo, id)
+	if err != nil {
 		return 0, err
 	}
 	hold, err := readStagingHold(ctx, tx, repo, numbers, heads, false)

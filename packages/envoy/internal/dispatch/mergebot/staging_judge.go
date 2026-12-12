@@ -120,13 +120,8 @@ func stagingCauseOf(ctx context.Context, reads CauseReads, repo string, run Grou
 		return Cause{}, err
 	}
 	if slices.ContainsFunc(failures.Jobs, func(job FailedJob) bool { return job.SetupOnly }) {
-		jobs := make([]FailedJob, 0, len(failures.Jobs))
-		for _, job := range failures.Jobs {
-			if !job.SetupOnly || job.TargetsFile != nil {
-				jobs = append(jobs, job)
-			}
-		}
-		failures.Jobs = jobs
+		// The cached listing stays whole: drop setup-only jobs from a copy.
+		failures.Jobs = slices.DeleteFunc(slices.Clone(failures.Jobs), func(job FailedJob) bool { return job.SetupOnly && job.TargetsFile == nil })
 		// Like cancelled work, setup that never ran its tests forbids landing,
 		// but cannot erase a test target's independently known attribution.
 		failures.Cancelled = true

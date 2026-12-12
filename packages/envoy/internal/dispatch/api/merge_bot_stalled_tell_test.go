@@ -1,10 +1,11 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestMergeBotTellerExplainsStallsWithoutClaimingATestFailed(t *testing.T) {

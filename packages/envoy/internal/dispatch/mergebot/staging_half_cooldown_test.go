@@ -1,11 +1,12 @@
 package mergebot_test
 
 import (
-	"github.com/google/uuid"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestPendingHalfBlockedOnlyByCooldownIsNotConsumed(t *testing.T) {

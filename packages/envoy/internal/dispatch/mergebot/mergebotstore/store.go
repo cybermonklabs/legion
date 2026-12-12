@@ -34,6 +34,22 @@ type memberRow struct {
 	Lower  int     `json:"lower,omitempty"`
 }
 
+func memberRowsOf(members []mergebot.Member) []memberRow {
+	rows := make([]memberRow, len(members))
+	for i, m := range members {
+		rows[i] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower}
+	}
+	return rows
+}
+
+func membersOf(rows []memberRow) []mergebot.Member {
+	members := make([]mergebot.Member, len(rows))
+	for i, m := range rows {
+		members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower}
+	}
+	return members
+}
+
 // rankRow is a pull request's mergewindow.DeliveryRank as merge_bot_groups.members and left_out
 // keep it: priority is absent for an issue with none.
 type rankRow struct {
@@ -144,10 +160,7 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 			return false, err
 		}
 	}
-	members := make([]memberRow, len(g.Members))
-	for k, m := range g.Members {
-		members[k] = memberRow{Number: m.Number, Head: m.Head, Rank: rankRowOf(m.Rank), Lower: m.Lower}
-	}
+	members := memberRowsOf(g.Members)
 	leftOut := make([]leftOutRow, len(g.LeftOut))
 	for k, l := range g.LeftOut {
 		leftOut[k] = leftOutRow{Number: l.Number, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
@@ -178,10 +191,7 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 		return mergebot.Group{}, err
 	}
 	g.PassAt = g.PassAt.UTC()
-	g.Members = make([]mergebot.Member, len(members))
-	for k, m := range members {
-		g.Members[k] = mergebot.Member{Number: m.Number, Head: m.Head, Rank: m.Rank.rank(), Lower: m.Lower}
-	}
+	g.Members = membersOf(members)
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
 	for k, l := range leftOut {
 		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}

@@ -1,9 +1,10 @@
 package api
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestMergeBotTellerExplainsUnknownUnitsWithoutBlame(t *testing.T) {

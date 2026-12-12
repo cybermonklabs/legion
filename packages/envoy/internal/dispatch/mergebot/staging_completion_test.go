@@ -2,9 +2,10 @@ package mergebot_test
 
 import (
 	"context"
+	"testing"
+
 	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"testing"
 )
 
 func TestStagingObservesItsSelectedRunCompletionBeforeJudgment(t *testing.T) {

@@ -1,12 +1,13 @@
 package mergebotstore
 
 import (
+	"strings"
+	"testing"
+
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"strings"
-	"testing"
 )
 
 func TestCandidateExclusionLookupUsesItsHeadIndex(t *testing.T) {

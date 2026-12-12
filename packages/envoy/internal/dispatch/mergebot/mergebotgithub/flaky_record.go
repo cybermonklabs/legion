@@ -9,11 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const MainRecordWorkflow = ".github/workflows/ci-main-record.yaml"
@@ -28,13 +26,18 @@ type RecordPublication struct {
 	Expired                                      bool
 }
 
+// producedMainRecord is whether p came from the main-record workflow on main of repo itself.
+func (p RecordPublication) producedMainRecord(repo string) bool {
+	return p.Workflow == MainRecordWorkflow && p.Branch == "main" && p.HeadRepository == repo
+}
+
 // SelectMainRecord selects afresh on every call. A nonzero asOf excludes later
 // uploads, for historical goal readings. load reads exactly main-record.json;
 // callers may cache immutable decoded bytes by artifact id, never eligibility.
 func SelectMainRecord(ctx context.Context, repo string, publications []RecordPublication, asOf time.Time, load func(context.Context, RecordPublication) ([]byte, error)) (MainRecord, error) {
 	candidates := make([]RecordPublication, 0, len(publications))
 	for _, p := range publications {
-		if p.Workflow != MainRecordWorkflow || p.Branch != "main" || p.HeadRepository != repo {
+		if !p.producedMainRecord(repo) {
 			continue
 		}
 		if !asOf.IsZero() && p.CreatedAt.After(asOf) {
@@ -67,7 +70,7 @@ func selectMainRecord(ctx context.Context, repo string, candidates []RecordPubli
 				return MainRecord{}, err
 			}
 			p = bound
-			if p.Workflow != MainRecordWorkflow || p.Branch != "main" || p.HeadRepository != repo {
+			if !p.producedMainRecord(repo) {
 				continue
 			}
 		}
@@ -153,11 +156,10 @@ func (f *FlakyRecord) Confirmed(ctx context.Context, repo, target, key string, f
 // Read lists publications afresh and binds producer facts only within the cutoff walk.
 // Only bounded immutable artifact bytes, never retry eligibility, survive the call.
 func (f *FlakyRecord) Read(ctx context.Context, repo string, asOf time.Time) (MainRecord, error) {
-	owner, name, err := refs.SplitGitHubRepo(repo)
+	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return MainRecord{}, err
 	}
-	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	artifacts, err := delivery.ListMainRecordArtifacts(ctx, f.reads.clock, f.reads.client, owner, name)
 	if err != nil {
 		return MainRecord{}, err

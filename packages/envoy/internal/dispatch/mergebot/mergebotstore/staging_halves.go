@@ -56,11 +56,7 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 			if err := row.Scan(&p.id, &p.ordinal, &p.numbers, &members, &p.at); err != nil {
 				return p, err
 			}
-			all := make([]mergebot.Member, len(members))
-			for i, m := range members {
-				all[i] = mergebot.Member{Number: m.Number, Head: m.Head, Lower: m.Lower, Rank: m.Rank.rank()}
-			}
-			p.candidates = mergebot.StagingHalfMembers(all, p.numbers)
+			p.candidates = mergebot.StagingHalfMembers(membersOf(members), p.numbers)
 			return p, nil
 		})
 	}
@@ -131,18 +127,18 @@ func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.
 			cursor = next
 			continue
 		}
-		current, err := s.stagings(ctx, `where s.repo=$1 and s.id=$2`, repo, p.id)
+		current, found, err := s.oneStaging(ctx, `where s.repo=$1 and s.id=$2`, repo, p.id)
 		if err != nil {
 			return mergebot.Staging{}, nil, false, err
 		}
-		if len(current) == 0 || slices.Contains(current[0].staging.ConsumedHalves, p.ordinal) {
+		if !found || slices.Contains(current.staging.ConsumedHalves, p.ordinal) {
 			cursor = next
 			continue
 		}
 		if err := s.saveHalfCursor(ctx, repo, initial, next); err != nil {
 			return mergebot.Staging{}, nil, false, err
 		}
-		return current[0].staging, p.numbers, true, nil
+		return current.staging, p.numbers, true, nil
 	}
 	if err := s.saveHalfCursor(ctx, repo, initial, cursor); err != nil {
 		return mergebot.Staging{}, nil, false, err

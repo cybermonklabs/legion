@@ -2,6 +2,7 @@ package mergebotstore
 
 import (
 	"context"
+
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 

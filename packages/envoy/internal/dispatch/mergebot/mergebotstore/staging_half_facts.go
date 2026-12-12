@@ -67,21 +67,11 @@ func (s *Store) RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID
 	if err != nil {
 		return false, err
 	}
-	ordinal := 0
-	for i, numbers := range halves {
-		if slices.Equal(numbers, half) {
-			ordinal = i + 1
-			break
-		}
-	}
+	ordinal := slices.IndexFunc(halves, func(numbers []int) bool { return slices.Equal(numbers, half) }) + 1
 	if ordinal == 0 || slices.Contains(consumed, ordinal) {
 		return false, nil
 	}
-	members := make([]mergebot.Member, len(stored))
-	for i, m := range stored {
-		members[i] = mergebot.Member{Number: m.Number, Head: m.Head, Lower: m.Lower, Rank: m.Rank.rank()}
-	}
-	if !mergebot.StagingHalfObsolete(mergebot.StagingHalfMembers(members, half), facts) {
+	if !mergebot.StagingHalfObsolete(mergebot.StagingHalfMembers(membersOf(stored), half), facts) {
 		return false, nil
 	}
 	tag, err := tx.Exec(ctx, `update merge_bot_stagings set consumed_halves=array_append(consumed_halves,$3) where repo=$1 and id=$2 and not $3=any(consumed_halves)`, repo, id, ordinal)
