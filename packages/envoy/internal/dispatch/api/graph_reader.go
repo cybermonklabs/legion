@@ -4,10 +4,9 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var errSearchWithoutViewer = errors.New("search: caller's viewer was not resolved")
@@ -42,12 +41,12 @@ func (s *server) actingReader(w http.ResponseWriter, r *http.Request) (model.Act
 	return actor.Recorded(), true
 }
 
-// actingViewer is actingReader beside what the request's caller may read now: access.Resolve
-// over the live credential optionalActor resolved, which Recorded drops. The recorded actor is
-// what a read compares an item's author with (refs' visibility registry), and the viewer is the
-// projects the credential reads (access.ProjectClause), so a read that binds both answers no item
-// its author keeps to themselves and no item of a project the caller may not read. The viewer is
-// read with no cut (viewerOf), so a read at a past time holds its items to today's access. A
+// actingViewer is actingReader beside what the request's caller may read now: the canonical viewer
+// withViewer resolved on the system store, or viewerOf for a handler served without that layer.
+// The recorded actor is what a read compares an item's author with (refs' visibility registry),
+// and the viewer is the projects the credential reads (access.ProjectClause), so a read that binds
+// both answers no item its author keeps to themselves and no item of a project the caller may not
+// read. The viewer is resolved with no cut, so a past-time read holds its items to today's access. A
 // credential that does not resolve is refused as actingReader refuses it, and a viewer that
 // cannot be read is a failed read.
 func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
@@ -56,10 +55,13 @@ func (s *server) actingViewer(w http.ResponseWriter, r *http.Request) (model.Act
 		s.writeAuthenticationError(w, r, err)
 		return model.Actor{}, model.Viewer{}, false
 	}
-	viewer, err := s.viewerOf(r, actor)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Actor{}, model.Viewer{}, false
+	viewer, present := store.ViewerFrom(r.Context())
+	if !present {
+		viewer, err = s.viewerOf(r, actor)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Actor{}, model.Viewer{}, false
+		}
 	}
 	return actor.Recorded(), viewer, true
 }
@@ -77,11 +79,10 @@ func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	return s.viewerOf(r, caller)
 }
 
-// viewerOf resolves the caller's present access. WithoutCut keeps the pool from binding the
-// resolution query to a past cut; VisibleProjectsSQL also names public.projects explicitly so
-// other callers of Resolve read present projects even under a cut.
+// viewerOf resolves the caller's present access through the canonical full-database resolution
+// (resolveViewer), never at a cut and retaining the caller's credential for row security.
 func (s *server) viewerOf(r *http.Request, caller model.Actor) (model.Viewer, error) {
-	return access.Resolve(asof.WithoutCut(r.Context()), s.deps.Store.Pool, caller)
+	return s.resolveViewer(r.Context(), caller)
 }
 
 // requestReader is the credential actingReader resolves, for a helper that holds the request

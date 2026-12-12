@@ -49,7 +49,7 @@ COPY docs/site/package.json docs/site/package.json
 # which supplies what scripts/third-party-notices.ts imports (that script is imported by
 # packages/dispatch/web/vite.config.ts). Every manifest is still copied above: the lockfile
 # resolves against all of them. Each pattern begins with ./ because Bun reads a pattern
-# without one as a package name, and the three packages are named @sjawhar/dispatch,
+# without one as a package name, and the three packages are named @legion/dispatch-web,
 # @legion/contracts and @legion/proof-editor. Remove `--filter './'` and `bun run build:web`
 # below fails with `Cannot find package 'spdx-expression-parse'`.
 # --frozen-lockfile stays immediately after install:

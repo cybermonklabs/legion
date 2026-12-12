@@ -80,7 +80,7 @@ func TestTheWakeReportsWireShape(t *testing.T) {
 // client in a test answers its 404s as it always did.
 func TestAWakeReportWithNoBusIsDropped(t *testing.T) {
 	t.Parallel()
-	publishWakeReport(context.Background(), clock.Real(), nil, logging.New("test"), wakeReport{Kind: wakeKindReady})
+	publishWakeReport(context.Background(), clock.Real(), nil, logging.New("test"), bus.LegionWakeTopic, wakeReport{Kind: wakeKindReady})
 	reportAgentWake(nil, logging.New("test"), "")
 	if !bus.StreamCaptures(bus.LegionWakeTopic) {
 		t.Fatalf("the stream does not capture the wake topic")
@@ -195,13 +195,13 @@ func requireEveryWakeReportCrossesTheBus(t *testing.T, clientURL, readURL string
 		testwait.Returns(t, "the "+report.Kind+" report to be published", func() {
 			around(i, func() {
 				if report.Kind != wakeKindFollowed {
-					publishWakeReport(context.Background(), reportClock, client, logger, report)
+					publishWakeReport(context.Background(), reportClock, client, logger, bus.LegionWakeTopic, report)
 					return
 				}
 				now := time.Now()
 				report.At = now.UnixMilli()
 				key = followedWakeID(report.Session, report.Topic, now)
-				stored = storeKeyedWake(context.Background(), reportClock, client, logger, report, key)
+				stored = storeKeyedWake(context.Background(), reportClock, client, logger, bus.LegionWakeTopic, report, key)
 			})
 		})
 		if stored != nil {
@@ -320,7 +320,7 @@ func requireAWakeReportIsRetriedUntilTheBusTakesIt(t *testing.T, clientURL, url 
 	reported := make(chan struct{})
 	go func() {
 		defer close(reported)
-		publishWakeReport(lifetime, reportClock, client, logging.NewWithWriter("test", logs),
+		publishWakeReport(lifetime, reportClock, client, logging.NewWithWriter("test", logs), bus.LegionWakeTopic,
 			wakeReport{Kind: wakeKindAgent, Session: "session-released"})
 	}()
 
@@ -399,7 +399,7 @@ func TestAWakeReportTheGrantRefusesIsGivenUpAtOnce(t *testing.T) {
 	t.Cleanup(stopListener)
 	started := time.Now()
 	testwait.Returns(t, "the refused report to be given up", func() {
-		publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs),
+		publishWakeReport(lifetime, clocktest.New(time.Unix(0, 0)), client, logging.NewWithWriter("test", logs), bus.LegionWakeTopic,
 			wakeReport{Kind: wakeKindAgent, Session: "session-denied"})
 	})
 	elapsed := time.Since(started)
@@ -475,7 +475,7 @@ func TestWakeReportsEndWithTheListenerAndAreCappedInFlight(t *testing.T) {
 // with a report dated in the future.
 func TestThePublishRouteRefusesTheLegionWakeTopic(t *testing.T) {
 	t.Parallel()
-	recorder, _ := publishThrough(&listenerDeps{}, `{"topic":"`+bus.LegionWakeTopic+`","message":"listener_ready","source":"envoy"}`)
+	recorder, _ := publishThrough(&listenerDeps{delivery: allPublicDelivery()}, `{"topic":"`+bus.LegionWakeTopic+`","message":"listener_ready","source":"envoy"}`)
 	if recorder.Code != http.StatusBadRequest {
 		t.Fatalf("publishing %s answered %d; want it refused with 400, body %s", bus.LegionWakeTopic, recorder.Code, recorder.Body)
 	}

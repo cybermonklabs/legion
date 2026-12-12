@@ -484,6 +484,23 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
             { message: `the ${door} door's rows` }
           )
           .toBeUndefined();
+        if (door === "#") {
+          // Autosave can make this document's own issue match. Keep the target first.
+          await expect.poll(async () => (await pickerRows(list))[0]).toBe(DOOR_ROWS[door][0]);
+          expect((await pickerRows(list)).every((row) => row.startsWith("Issues: "))).toBe(true);
+        } else if (door === "[[") {
+          // Autosave can index this document's query, but no other rows may join the door's.
+          const host = ["Issues: Where a person writes", "Documents: spec.md"];
+          await expect
+            .poll(async () => (await pickerRows(list)).filter((row) => !host.includes(row)), {
+              message: `the ${door} door's rows but the host document's and its issue's`,
+            })
+            .toEqual(DOOR_ROWS[door]);
+        } else {
+          await expect
+            .poll(() => pickerRows(list), { message: `the ${door} door's rows` })
+            .toEqual(DOOR_ROWS[door]);
+        }
         await clearLine();
       }
       await page.keyboard.type(`@${OFF_ISSUE_PERSON}`);

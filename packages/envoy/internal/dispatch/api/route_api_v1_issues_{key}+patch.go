@@ -74,7 +74,7 @@ var _ = declareRoute(routeDecl{
 		"version and carries forward any applicable approval. If stored edits are not yet versioned, the next "+
 		"settlement saves them, moves the request and carries the approval instead.",
 		contracts.IssueTitleMax, contracts.MaxIssueAdvances, refs.IssueDepthCap,
-	),
+	) + " " + sessionSightDescription("A route to a session", "the issue's"),
 	Handler:    (*server).patchIssue,
 	Successor:  successorIs(http.MethodPatch, "/issues/{key}"),
 	WriteClass: scopeProject,

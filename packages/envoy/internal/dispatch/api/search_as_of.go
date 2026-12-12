@@ -66,27 +66,46 @@ import (
 // reads them whole:
 //
 //   - text_versions, the keyword table at the cut. It is NOT MATERIALIZED, so that each read of
-//     it reaches the table's indexes. The arm of the issues the query names by key, the meaning
-//     arms and the snippets read it.
+//     it reaches the table's indexes. The select of text_matched for a query whose querytree is T,
+//     the arm of the issues the query names by key, the meaning arms and the snippets read it.
 //   - text_matched, its versions that the query matches, which the keyword arms read. It is
 //     MATERIALIZED: it reads the table's GIN index once, by the words alone, unless the query's
-//     querytree is T. The index holds each row's stored vector, match_search, which for an issue
-//     version that the keyword fill's background pass narrowed holds its spec's lexemes without
-//     positions; the words alone are lexemes, & and | (below), which such a vector answers as its
-//     whole vector does, since the two hold the same lexemes. It tests the whole query, and ranks
-//     each match, on the version's whole vector, search, which the relation puts together for a
-//     narrowed row from the row and its spec version's vector (store.TextVersions), once for each
-//     version at the cut that a select of it reads: each version of the search's kinds that the
-//     index matched in the first, and each version of those kinds in the second (below). As one
-//     relation joined by each arm, the planner took the table's versions at the cut as the outer
-//     side, for an estimate of a few dozen rows (it cannot read how many versions a later version
-//     ends), joined each version to its item's shadow, and tested the match last: on a copy of
-//     production's event log, every comment of a cut, and more than two minutes for a search at
-//     the newest cut. It carries each match's rank (searchKeywordRank) in place of its vector, so
-//     its rows are small, and not the relation's deleted_at, which the relation reads from the
-//     post's present row by its primary key: text_standing reads the index of the deleted posts
-//     when ranksFirst, and text_posts reads that column from the row itself when not. When
-//     ranksFirst, it carries the version's project_key too, which text_standing narrows by.
+//     querytree is T. The index holds each row's stored vector, which for an issue version that
+//     the keyword fill's background pass narrowed holds its spec's lexemes without positions; the
+//     words alone are lexemes, & and | (below), which such a vector answers as its whole vector
+//     does, since the two hold the same lexemes. As one relation joined by each arm, the planner
+//     took the table's versions at the cut as the outer side, for an estimate of a few dozen rows
+//     (it cannot read how many versions a later version ends), joined each version to its item's
+//     shadow, and tested the match last: on a copy of production's event log, every comment of a
+//     cut, and more than two minutes for a search at the newest cut. The words' match is
+//     dispatch_text_version_matches, the owner-run candidate function of migration
+//     20261129015910 (form F3): row security takes the GIN index from the request role,
+//     whose `@@` is not leakproof, so the function reads it as its owner, keeps the versions begun
+//     by the cut of the projects the viewer sees, and answers their primary keys. text_matched
+//     takes those keys once for the statement, in a materialized CTE of their own, as the present
+//     keyword arms take theirs (matchedOnceWith), and reads each version by its key under row
+//     security, keeping the version that held at the cut (store.TextVersions.Holds, whose test for
+//     a later version is an owner lookup keyed by the row it read). It tests the whole query, and
+//     ranks each match, on the version's whole vector, which it puts together for a narrowed row
+//     from the row and its spec version's vector as the relation does (store.TextVersionSearch),
+//     once for each version at the cut that a select of it reads: each version of the search's
+//     kinds that the candidate function matched and that held at the cut in the first, and each
+//     version of those kinds in the second (below). It carries each match's rank
+//     (searchKeywordRank) in place of its vector, so its rows are small, and not the relation's
+//     deleted_at, which the relation reads from the post's present row by its primary key:
+//     text_standing reads the index of the deleted posts when ranksFirst, and text_posts reads
+//     that column from the row itself when not. When ranksFirst, it carries the version's
+//     project_key too, which text_standing narrows by. It carries uid, the uuid that the version's
+//     id spells in its canonical form (store.CanonicalUUID), null for an issue's key and for any
+//     other id that spells no uuid: text_posts compares each post's primary key with it when not
+//     ranksFirst (searchAsOfPosts), and text_standing tests it and compares the deleted posts' key
+//     with it when ranksFirst (searchAsOfBoundedPosts). Computed here, it is a plain column of a
+//     materialized CTE there, so each of those conditions is uuid_eq over a value already
+//     computed, which is leakproof, and an index of the post's key serves it under row security.
+//     The guarded cast's ~ and its cast to uuid are not leakproof, and PostgreSQL holds a join
+//     condition leaky when it applies such a function to a column of either side: compared with
+//     the cast itself, the post's key keeps no index, and the request role reads each post table
+//     whole with a Seq Scan.
 //   - The matched posts at the cut: the bounded pipeline when ranksFirst (searchAsOfBoundedPosts,
 //     whose text_bounds binds the acting credential at seen), or text_posts when not
 //     (searchAsOfPosts).
@@ -100,10 +119,16 @@ import (
 // version that holds the words, whenever it started and whatever later version replaced it. The
 // words alone (searchAsOfQueryWords) are the query's querytree, which leaves out each negated
 // part, with each phrase operator made &: lexemes, & and | alone, which the index answers with no
-// vector read. The first select's subquery keeps of the versions the index gives those at the cut
-// (text_versions' started_at test and its test for a later version) of the kinds the search asks
-// for; OFFSET 0 keeps it a subquery of its own, so no test of the select over it is pushed into
-// it. That select tests the whole query on those versions alone and ranks them.
+// vector read. The first select's innermost subquery joins the versions the candidate function
+// gives for the words (searchAsOfWordsMatched), of the kinds the search asks for, to their rows
+// under row security; the subquery over it keeps of those the versions that held at the cut
+// (store.TextVersions.Holds), whose owner lookup of a later version runs once for each joined row,
+// and puts together the whole vector of each version it keeps (store.TextVersionSearch); and the
+// select over that tests the whole query on those versions alone and ranks them. OFFSET 0
+// keeps each a subquery of its own, so no test of a select over it is pushed into it: the lookup,
+// pushed into the read of the keyword table, would run for each version the read passes, so the
+// planner would read the table by key for each match in place of joining it once, and the match,
+// run before the lookup, would read the vector of each version a later one replaced.
 //
 // The answer is the whole query's over the versions at the cut, since the words alone match every
 // version the whole query matches. querytree reads a negated part as true, so it drops it from an
@@ -120,13 +145,14 @@ import (
 // A query whose querytree is T - every part of it negated (-word), or an | with a negated
 // operand - has no part the index can answer, and T cast to tsquery is the lexeme T. The second
 // select reads such a query: its subquery reads the versions at the cut of the kinds the search
-// asks for, each with its whole vector, and the select over it tests the whole query on that
-// vector and ranks each match on it. The subquery ends in OFFSET 0, as the first select's does,
-// so the planner does not flatten the relation into the select: the relation puts each version's
-// whole vector together once, in the subquery, and the test and the rank both read that one
-// value. Flattened, the select would copy the relation's search expression into the test and the
-// rank, and so read twice, for each issue version at the cut that the query matches, its mark and,
-// for a narrowed one, its spec version's vector. Each select is gated by the query's querytree
+// asks for, each version the viewer reads under row security with its whole vector, as no index
+// serves it either way, and the select over it tests the whole query on that vector and ranks
+// each match on it. The subquery ends in OFFSET 0, as the first select's do, so the planner does
+// not flatten the relation into the select: the relation puts each version's whole vector
+// together once, in the subquery, and the test and the rank both read that one value. Flattened,
+// the select would copy the relation's search expression into the test and the rank, and so read
+// twice, for each issue version at the cut that the query matches, its mark and, for a narrowed
+// one, its spec version's vector. Each select is gated by the query's querytree
 // (searchAsOfQueryTree), a scalar subquery of q that PostgreSQL computes once and tests as a
 // one-time filter, so the select that does not apply reads nothing and casts nothing.
 func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, kinds searchKinds) string {
@@ -138,12 +164,17 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 	if exclude := kinds.exclusionOn("v.kind"); exclude != "" {
 		onlyKinds = " and not (" + exclude + ")"
 	}
-	matched := "select " + columns + searchKeywordRank("v.search") + " as r"
+	matched := "select " + columns + store.CanonicalUUID("v.id") + " as uid, " + searchKeywordRank("v.search") + " as r"
 	return "text_versions as not materialized " + versions.SQL() + ",\n" +
 		"text_matched as materialized (\n" +
 		"  " + matched + "\n" +
-		"    from (select " + columns + "v.search from text_versions v, q\n" +
-		"           where " + searchAsOfQueryTree + " <> 'T' and v.match_search @@ " + searchAsOfQueryWords + onlyKinds + "\n" +
+		"    from (select " + columns + store.TextVersionSearch("v") + " as search\n" +
+		"            from (select v.kind, v.id, v.event_seq, v.started_at, v.project_key, v.spec_artifact_id, v.spec_version, v.search\n" +
+		"                    from q cross join " + searchAsOfWordsMatched(searchAsOfLiteral(versions)) + "\n" +
+		"                    join public.search_text_versions v on v.kind = found.kind and v.id = found.id and v.event_seq = found.event_seq\n" +
+		"                   where " + searchAsOfQueryTree + " <> 'T'" + onlyKinds + "\n" +
+		"                  offset 0) v\n" +
+		"           where " + versions.Holds("v") + "\n" +
 		"          offset 0) v, q\n" +
 		"   where v.search @@ q.tsq\n" +
 		"  union all\n" +
@@ -165,6 +196,19 @@ const searchAsOfQueryTree = `(select querytree(q.tsq) from q)`
 // query where querytree is T, which text_matched never casts.
 const searchAsOfQueryWords = `regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery`
 
+// searchAsOfWordsMatched is the FROM item, aliased found, of the keys (kind, id, event_seq) of the
+// keyword table's versions begun at or before the cut (a timestamptz literal) that the query's
+// words (searchAsOfQueryWords) match, of the projects the viewer sees: dispatch_text_version_matches
+// called once for the statement on the words, kept in a materialized CTE as matchedOnceWith keeps
+// a present arm's matches. Its own test of querytree calls the function for no query whose
+// querytree is T, so the words are never cast for one.
+func searchAsOfWordsMatched(cut string) string {
+	return `(with matched as materialized (
+                   select m.kind, m.id, m.event_seq from q, dispatch_text_version_matches(` + searchAsOfQueryWords + `, ` + cut + `) m
+                    where querytree(q.tsq) <> 'T')
+                 select kind, id, event_seq from matched) found`
+}
+
 // searchAsOfPosts is text_posts for a search that reads each post kind's matches whole: one that
 // narrows by a status, an author or a time, or whose query has no word to rank by
 // (searchParameters.ranksFirstAtACut). The keyword arms of comments, asks and messages read it
@@ -174,11 +218,12 @@ const searchAsOfQueryWords = `regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&'
 // text_posts is each matched version of a comment, an ask or a message, with the post's columns
 // that no write changes after its insert - id, issue_key, artifact_id, author and created_at, as
 // asof's commentsShadow, asksShadow and messagesShadow name them - read from its present row
-// (public.comments, public.asks, public.messages) by its primary key, and a comment or a message
-// whose present row has a deleted_at left out (decision 14; the relation's own deleted_at is that
-// column of that row). The version at the cut proves the post was there at the cut: a post's
-// first version starts at the event that made it, and a version holds at the cut only once it has
-// started. So the present row stands for the shadow's in every column the arms rank and filter by.
+// (public.comments, public.asks, public.messages) by its primary key, which each arm compares with
+// text_matched's uid (searchAsOfVersions), and a comment or a message whose present row has a
+// deleted_at left out (decision 14; the relation's own deleted_at is that column of that row).
+// The version at the cut proves the post was there at the cut: a post's first version starts at
+// the event that made it, and a version holds at the cut only once it has started. So the present
+// row stands for the shadow's in every column the arms rank and filter by.
 // Every row is read: a filter may leave out any of them, and a query with no word to rank by
 // ranks every row 0, so no bound on the rank can leave one out. A row a filter leaves out must
 // take no place in its kind's ranking.
@@ -199,17 +244,17 @@ const searchAsOfQueryWords = `regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&'
 // second run still read 215,231 blocks from outside shared_buffers, and 20.3 s and 3.3 s for
 // this one. Of this statement's 20.3 s, text_matched took 7.3 s, text_posts 6.5 s and text_issues
 // 4.8 s; of its 3.3 s, 0.8 s, 0.9 s and 0.4 s.
-var searchAsOfPosts = `text_posts as materialized (
+const searchAsOfPosts = `text_posts as materialized (
   select 'comment' as kind, c.id, c.issue_key, c.artifact_id, c.author, c.created_at, v.r
-    from text_matched v join public.comments c on c.id = ` + store.CanonicalUUID(`v.id`) + `
+    from text_matched v join public.comments c on c.id = v.uid
    where v.kind = 'comment' and c.deleted_at is null
   union all
   select 'ask', k.id, k.issue_key, k.artifact_id, k.author, k.created_at, v.r
-    from text_matched v join public.asks k on k.id = ` + store.CanonicalUUID(`v.id`) + `
+    from text_matched v join public.asks k on k.id = v.uid
    where v.kind = 'ask'
   union all
   select 'message', m.id, m.issue_key, null::uuid, m.author, m.created_at, v.r
-    from text_matched v join public.messages m on m.id = ` + store.CanonicalUUID(`v.id`) + `
+    from text_matched v join public.messages m on m.id = v.uid
    where v.kind = 'message' and m.deleted_at is null
 ),
 `
@@ -229,9 +274,10 @@ var searchAsOfPosts = `text_posts as materialized (
 //     filter keeps, by the version's own project_key, of a project the caller may read now
 //     (searchReadable over that column), and that names no post a delete has marked, an anti-join
 //     on the index of the deleted posts (migrations 20261124162630_comments_deleted and
-//     20261124162631_messages_deleted), so no row of a post that stands is read. Its id is a
-//     uuid's canonical spelling, the one a present row's id joins (store.CanonicalUUID) and the
-//     one the arms write as c.id::text.
+//     20261124162631_messages_deleted), so no row of a post that stands is read. It keeps the
+//     versions whose uid (searchAsOfVersions) is not null, so its id is a uuid's canonical
+//     spelling, the one the arms write as c.id::text, and the anti-join compares the deleted
+//     posts' key with that uid.
 //   - text_bounds is each kind's boundary: the least r of its first $7 rows by r that the acting
 //     person may see (refs.VisibleKind, bound at seen), since kinds leaves out every other row
 //     before it ranks. The predicate is read as the rows come in order of r, so for $7 rows and
@@ -257,15 +303,13 @@ var searchAsOfPosts = `text_posts as materialized (
 // If a write starts removing posts or moving them between projects, revisit this bound and
 // the stub rows it passes to the final ranking.
 func searchAsOfBoundedPosts(seen int) string {
-	matched := store.CanonicalUUID(`v.id`)
 	standing := func(kind, deleted string) string {
 		arm := `  select v.kind, v.id, v.r
     from text_matched v
-   where v.kind = '` + kind + `' and ` + searchOneProject.ofReadable("v.project_key") + `
-     and ` + matched + ` is not null`
+   where v.kind = '` + kind + `' and ` + searchOneProject.ofReadable("v.project_key") + ` and v.uid is not null`
 		if deleted != "" {
 			arm += `
-     and not exists (select from public.` + deleted + ` d where d.id = ` + matched + ` and d.deleted_at is not null)`
+     and not exists (select from public.` + deleted + ` d where d.id = v.uid and d.deleted_at is not null)`
 		}
 		return arm
 	}
@@ -493,10 +537,28 @@ func searchAsOfPostRowFilters(status, post, edited string) string {
 	return searchStatusFilter(status) + searchAuthorFilter(post+".author") + searchAsOfWrittenSince(edited, post+".created_at")
 }
 
+// searchAsOfAskDocument is the document the ask aliased k is in at the cut - its own, else the
+// one its typed block was in - as the column id of a lateral subquery of k aliased k_document,
+// which `offset 0` keeps the planner from folding back into the join; the arms at a cut join
+// artifacts on it. At a cut k is the asks shadow, whose block_artifact_id is an expression of the
+// ask's events (->, coalesce), none of it leakproof, so a join of artifacts on the case over k's
+// two columns, which keeps artifacts_pkey over the present table (searchKeywordLegs), read
+// artifacts whole there under row security (measured: EXPLAIN (GENERIC_PLAN) as dispatch_app
+// with the other joins off showed the case as the nested loop's join filter over an index scan
+// with no condition). Joined on the column, the condition is uuid_eq over a value already
+// computed, which is leakproof, and artifacts_pkey serves it.
+const searchAsOfAskDocument = `cross join lateral (select ` + askDocumentID + ` as id offset 0) k_document`
+
 // searchAsOfAskProject is the project the ask aliased k (a row of text_posts) belongs to at the
 // cut, as the present ask arm reads it, coalesce(i.project_key, p.key): its issue's (i, a row of
 // text_issues), else the project of its document (searchAsOfAskDocumentProject).
 var searchAsOfAskProject = `coalesce(i.project_key, ` + searchAsOfAskDocumentProject + `)`
+
+// searchAsOfAskDocumentAddress computes the document id of the ask aliased k as a subquery
+// row's column behind offset 0. This keeps the planner from folding the shadow lookup into
+// the artifacts join. The join compares plain uuid columns, so artifacts_pkey remains usable
+// under row security.
+const searchAsOfAskDocumentAddress = `(select case when k.artifact_id is null then (select b.block_artifact_id from asks b where b.id = k.id) else k.artifact_id end as id offset 0) document_address`
 
 // searchAsOfAskDocumentProject is the project at the cut of the document of the ask aliased k: the
 // document coalesce(artifact_id, block_artifact_id) names, which is the ask's own document where
@@ -508,17 +570,23 @@ var searchAsOfAskProject = `coalesce(i.project_key, ` + searchAsOfAskDocumentPro
 // arm's test of a window whose ask's issue does not exist at the cut (searchAsOfAskWindowProject).
 // An ask has an issue or a document of its own, never both (asks_one_owner), so the shadow is read
 // only for an ask whose issue is not at the cut.
+//
+// The document id is computed by searchAsOfAskDocumentAddress.
 const searchAsOfAskDocumentProject = `(
-           select p.key from artifacts a join projects p on p.key = a.project_key
-            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))`
+           select p.key
+             from ` + searchAsOfAskDocumentAddress + `
+             join artifacts a on a.id = document_address.id
+             join projects p on p.key = a.project_key)`
 
 // searchAsOfAskDocumentSession is the session whose conversation file the document of the ask
 // aliased k is at the cut, read as searchAsOfAskDocumentProject reads its project: null for a
 // document of a project and for an ask on no document. It is read for an ask of no project alone
 // (searchAsOfOwnedReadable), and no write moves a document between a project and a session.
+// Its document id is computed by searchAsOfAskDocumentAddress.
 const searchAsOfAskDocumentSession = `(
-           select a.session_id from artifacts a
-            where a.id = coalesce(k.artifact_id, (select b.block_artifact_id from asks b where b.id = k.id)))`
+           select a.session_id
+             from ` + searchAsOfAskDocumentAddress + `
+             join artifacts a on a.id = document_address.id)`
 
 // searchAsOfDocumentLegs is searchDocumentKeywordLeg at the cut, a timestamptz literal: each
 // document's newest version at the cut, the newest artifact_versions row with markdown whose
@@ -529,7 +597,9 @@ const searchAsOfAskDocumentSession = `(
 // present newest one exactly when that row's created_at is at or before the cut, and the two arms
 // split the documents on it:
 //
-//   - At or before the cut: the row's own version, matched through document_search's GIN index.
+//   - At or before the cut: the row's own version, matched through document_search's GIN index
+//     by the arm's candidate function, dispatch_document_matches (searchDocumentKeywordLeg), which
+//     narrows by the document's project.
 //   - After the cut: the newest version at the cut, read through
 //     artifact_versions_artifact_id_number_key, its own search column tested, which no index
 //     holds.
@@ -547,11 +617,12 @@ func searchAsOfDocumentLegs(cut string) string {
          coalesce(i.updated_at, v.created_at),
          false, ` + searchKeywordRank("v.search")
 	return columns + `
-    from document_search v
+    from q cross join ` + matchedOnceWith("dispatch_document_matches", "$2", "artifact_id") + `
+    join document_search v on v.artifact_id = found.artifact_id
     join artifacts a on a.id = v.artifact_id
     left join issues i on i.key = a.issue_key
-    join projects p on p.key = a.project_key, q
-   where a.kind = 'doc' and v.search @@ q.tsq and ` + searchOneProject.ofReadable("p.key") + ` and v.created_at <= ` + cut +
+    join projects p on p.key = a.project_key
+   where a.kind = 'doc' and ` + searchReadable("p.key") + ` and v.created_at <= ` + cut +
 		searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince) + `
   union all
 ` + columns + `
@@ -581,7 +652,7 @@ var searchAsOfTexts = `  -- At a cut, each hit's text as it stood at the cut: a 
   left join lateral (
     select case r.kind
       when 'document' then (select v.markdown from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1)
-      when 'ask' then (select ` + askSearchTextOf("k") + ` from asks k where k.id = r.id::uuid)
+      when 'ask' then (select ` + askSearchTextOf("k") + ` from (select r.id::uuid as id offset 0) ask_address join asks k on k.id = ask_address.id)
       else (select tv.body from text_versions tv where tv.kind = r.kind and tv.id = r.id)
     end as text
   ) txt on true
@@ -601,7 +672,19 @@ const searchAsOfRankedPage = "ranked_page"
 // its anchor's; an ask's owner document where it has no issue, its document (its own, its block's
 // or its anchor's), its typed block while that block is a node of the graph (askBlockNodeSQL), and
 // the project, slug and name of its own or its block's document. A meaning arm's row carries the
-// same values from the same shadows, so its rows take them from here too.
+// same values from the same shadows, so its rows take them from here too. An ask's document is
+// joined on a subquery-row column behind offset 0 (searchAsOfAskDocument,
+// searchAsOfAskDocumentProject and searchAsOfAskDocumentSession), so artifacts keeps its primary
+// key under row security; so does the meaning ask arm at a cut (searchAsOfMeaningBody).
+//
+// Each lateral probe compares its post's primary key with the hit's id read as a canonical uuid,
+// store.CanonicalUUID of r.id, a column of the ranked page outside the probe. Under dispatch_app
+// the plan of search's meaning statement at a cut reads each post by its primary key with that
+// comparison as its Index Cond: requireComputedKeysKeepTheirIndexes's row of each probe measures
+// it, and that row's control, the post joined at the page's own level on the same comparison, must
+// read the post with no such Index Cond. The measurement is of these two probes, and it is why
+// they compare the key so: group I's search finds each comparison, and plainIndexConditions keeps
+// each by its row. It says nothing of any other comparison in a correlated or a lateral sub-select.
 var searchAsOfShown = `,
 page as (
   select r.kind, r.issue_key,
@@ -620,7 +703,8 @@ page as (
              ` + askBlockNodeSQL + ` as block_id,
              p.key as owner_project, a.slug as owner_slug, a.name as owner_name
         from asks k
-        left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+        ` + searchAsOfAskDocument + `
+        left join artifacts a on a.id = k_document.id
         left join projects p on p.key = a.project_key
        where r.kind = 'ask' and k.id = ` + store.CanonicalUUID(`r.id`) + `
       offset 0
@@ -665,12 +749,12 @@ func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds 
 // project $2 names, by the window's own column (searchAsOfWindows under meaningOneProject), as
 // meaningOneProject narrows each candidate CTE at the present: the statement of a search at a cut
 // that names one project once the fill has labelled every window (meaningStatementAtACut). Each
-// arm's test keeps its project predicate on the owner it joins, as searchAsOfMeaningQuery's does,
-// or, in the item maps of the ask and message arms, on the post's own issue or document
-// (searchAsOfAsksOfProject, searchAsOfMessagesOfProject). So the walk only leaves out windows that
-// test refuses or that are of another project, and both statements keep the same windows in the
-// same order but those of one shape of ask, which searchAsOfMeaningQuery keeps and this walk does
-// not read (searchAsOfAskWindowProject).
+// arm keeps its project test on its joined owner, on the walk's known project for an issue-owned
+// comment (searchAsOfMeaningBody), or on the post's own issue or document in the ask and message
+// maps (searchAsOfAsksOfProject, searchAsOfMessagesOfProject). So the walk only leaves out windows
+// that test refuses or that are of another project, and both statements keep the same windows in
+// the same order but those of one shape of ask, which searchAsOfMeaningQuery keeps and this walk
+// does not read (searchAsOfAskWindowProject).
 func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
 	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds)
 }
@@ -696,7 +780,7 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 //   - A document: its newest version at the cut is its present newest version.
 //   - A comment, a message or an ask: its text equals the present text (an ask's question, a
 //     space and ask_search_suffix of its options and answer), and a post has no present
-//     deleted_at.
+//     deleted_at, read from its present row (text_versions' deleted_at is that row's column).
 //
 // Each arm's limit counts only windows whose items pass every test. The test carries the columns
 // needed by the arm, so projection does not read each item again. Every arm but the issue arm
@@ -714,6 +798,9 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 // A document uses the artifacts shadow, including its name at the cut, and its present newest
 // version only if that version was made at or before the cut. Delete marks are always present
 // values, as in store.TextVersions.SQL.
+//
+// Present rows and shadows both run under the viewer's row security. Comment state uses owner
+// lookups keyed by a visible row; the per-window keys are computed behind offset 0 below.
 //
 // The keyword legs are the ones at the cut (searchAsOfKeywordLegs, whose reading of the posts
 // ranksFirst chooses), the snippets come from the texts at the cut (searchAsOfTexts) and the page
@@ -745,6 +832,13 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	// already ran before the check. The version lateral depends on the row issue_row keeps,
 	// so no plan reads a version for a window those filters drop. The text and primary-document
 	// comparisons follow the version read, using the present title carried by issue_row.
+	//
+	// The primary document is a lateral over that row too, read by the row's key inside a
+	// subquery that OFFSET 0 keeps from being flattened into the join. That OFFSET 0 keeps
+	// issue_key available as a keyed Index Cond on artifacts rather than a join filter over the
+	// materialized member. Which index serves that condition is the planner's choice; the complete
+	// index proof measures it
+	// (TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole/a_search_at_a_cut_keys_every_window_test).
 	issue := `meaning_issue_candidates as (
   select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
          (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
@@ -760,7 +854,11 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                   select * from issue_row
                 ) i
                 join `+searchAsOfVersionAt("issue", "i.key", "n.body, n.spec_artifact_id, n.spec_version", cut)+` on v.body = i.present_title
-                left join public.artifacts present_spec on present_spec.issue_key = i.key and present_spec.is_primary
+                left join lateral (
+                  select present_spec.id from public.artifacts present_spec
+                   where present_spec.issue_key = i.key and present_spec.is_primary
+                  offset 0
+                ) present_spec on true
                where v.spec_artifact_id is not distinct from present_spec.id
                  and v.spec_version is not distinct from (select max(n.number) from public.artifact_versions n where n.artifact_id = present_spec.id)`, "limit $7") + `
 ),
@@ -773,7 +871,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	// at the cut and passes updated_since; neither test can run before the version read.
 	document := searchAsOfKeptIssues("document", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers,
          w.kept->>'owner_project' as owner_project, w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,
-		searchAsOfWindows("document_block", cut, windowOwnerUUID, scope, "", searchAsOfVisibleDocument(windowOwnerUUID, seen),
+		searchAsOfWindows("document_block", cut, windowOwnerUUID, scope, "", searchAsOfVisibleDocument("e.item", seen),
 			`jsonb_build_object('issue_key', a.issue_key, 'owner_project', a.owner_project, 'owner_slug', a.slug, 'owner_name', a.name,
                    'created_at', v.created_at)`, `
                 from (
@@ -781,7 +879,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                     select a.id, a.issue_key, a.slug, a.name, p.key as owner_project
                       from artifacts a
                       join meaning_projects p on p.key = a.project_key, q
-                     where a.id = `+windowOwnerUUID+` and a.kind = 'doc'
+                     where a.id = e.item and a.kind = 'doc'
                        and `+searchAsOfVisibleItem("artifact", "a.ref_key", seen)+
 				project("p.key")+" and "+searchReadable("p.key")+searchStatusFilter(searchAsOfIssueStatusOf("a.issue_key", cut))+searchAuthorFilter("a.created_by")+`
                   )
@@ -805,8 +903,9 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	//     takes the present row's edited_at where no state event of the comment is after the cut
 	//     (s.unchanged) and reads it from the comments shadow where one is
 	//     (searchAsOfMeaningCommentEditedAt).
-	//   - comment_owner reads, for a comment comment_row keeps, its issue's present row, its document
-	//     and that document's project, and applies the project test and the status filter at the cut.
+	//   - comment_owner reads, for a comment comment_row keeps, its issue's present row only where a
+	//     status filter or an unscoped project test needs it. It also reads the comment's document and
+	//     that document's project, and applies the project test and the status filter at the cut.
 	//
 	// They are two members and not one select: PostgreSQL tests a filter at the join that brings in
 	// the last relation the filter reads, and a plan may join q, the search's parameters, which the
@@ -814,21 +913,37 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	// before those filters. The version is a lateral over the row comment_owner answers, so no plan
 	// reads it first, and its body is compared with the present body.
 	//
-	// The issue's present row is read once, for both its project, which no write changes
-	// (searchAsOfIssueProject), and its status at the cut (searchAsOfIssueStatus), and only where the
-	// project test, the caller's project access or the status filter needs it: the lateral
-	// present_issue is gated on the search naming a project ($2) or a status, or on a caller that may
-	// not read some project (searchSeesEveryProject). The gate names no column of the arm's rows, so
-	// PostgreSQL plans it as a one-time filter above the scan of issues_pkey; OFFSET 0 keeps the
-	// subquery from being flattened into the join, where the gate would be a join condition and no
-	// one-time filter. The answers stay the same: where the gate is false, present_issue is null, and
-	// $2 = '' passes the project test, a caller who sees every project the access test, and
-	// status_filter = '' the status filter, whatever present_issue holds. Owner, author and creation
-	// time never change; the page reads the shown anchor.
+	// The issue's present row is read once for its status at the cut (searchAsOfIssueStatus) and,
+	// unless the walk is already scoped, its project (searchAsOfIssueProject). In a scoped walk,
+	// e.project_key = $2 has established an issue-owned comment's project: the fill and window
+	// writers use that issue's project (embeddings_owner_project_key, 20261109120000), and neither
+	// the issue's project nor the comment's owner changes (project_scope.go). The comment's row
+	// security also requires its issue to be visible. Its project test can therefore use $2 without
+	// another read of the issue. Document-owned comments still test p.key at the cut, so a document
+	// or project missing then still fails the project filter.
+	//
+	// The lateral present_issue is gated on the project test, the caller's project access or
+	// a status filter needing its row. The gate names no column of the arm's rows, so PostgreSQL
+	// plans it as a one-time filter above issues_pkey. OFFSET 0 keeps that gate out of the join
+	// condition. With no status filter, a scoped walk reads no issue here; an unscoped walk reads
+	// it when $2 is nonempty or the viewer is not known to see every project.
+	//
+	// When the gate is false, present_issue is null. The status filter passes through its first
+	// arm, status_filter = ''. In an unscoped walk, $2 = '' passes the project test and
+	// searchSeesEveryProject passes access. In a scoped walk, the project expression's first arm
+	// gives $2 for an issue-owned comment, so both tests use the already-proved project.
+	//
+	// Owner, author and creation time never change; the page reads the shown anchor.
+	commentProject := "coalesce(present_issue.project_key, p.key)"
+	commentIssueNeeded := "$2 <> '' or (select q.status_filter from q) <> '' or not " + searchSeesEveryProject
+	if scope == meaningOneProject {
+		commentProject = "case when c.issue_key is not null then $2 else p.key end"
+		commentIssueNeeded = "(select q.status_filter from q) <> ''"
+	}
 	comment := searchAsOfKeptIssues("comment", cut, `w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
          w.kept->'anchor' as anchor, w.item as id, w.window_id, w.covers, w.kept->>'owner_project' as owner_project,
          w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,
-		searchAsOfWindows("comment_block", cut, windowItemUUID, scope, "", searchAsOfVisibleItem("comment", windowItemUUID+"::text", seen),
+		searchAsOfWindows("comment_block", cut, windowItemUUID, scope, "", searchAsOfVisibleItem("comment", "e.item_text", seen),
 			`jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'owner_project', c.owner_project,
                    'owner_slug', c.owner_slug, 'owner_name', c.owner_name, 'created_at', c.created_at)`, `
                 from (
@@ -836,7 +951,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                     select c.id, c.body, c.issue_key, c.artifact_id, c.anchor, c.created_at
                       from public.comments c
                       cross join lateral (`+asof.CommentCreatedAndUnchanged("c", cut)+`) s, q
-                     where c.id = `+windowItemUUID+` and c.deleted_at is null and s.created`+
+                     where c.id = e.item and c.deleted_at is null and s.created`+
 				searchAuthorFilter("c.author")+searchAsOfWrittenSince(searchAsOfMeaningCommentEditedAt, "c.created_at")+`
                   ),
                   comment_owner as materialized (
@@ -846,18 +961,18 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                       left join lateral (
                         select present_issue.key, present_issue.project_key, present_issue.status, present_issue.updated_at
                           from public.issues present_issue
-                         where present_issue.key = c.issue_key and ($2 <> '' or (select q.status_filter from q) <> '' or not `+searchSeesEveryProject+`)
+                         where present_issue.key = c.issue_key and (`+commentIssueNeeded+`)
                         offset 0
                       ) present_issue on true
                       left join artifacts a on a.id = c.artifact_id
                       left join meaning_projects p on p.key = a.project_key, q
-                     where true`+project("coalesce(present_issue.project_key, p.key)")+
-				" and "+searchAsOfOwnedReadable("(c.issue_key is not null or p.key is not null)", "coalesce(present_issue.project_key, p.key)", "a.session_id")+
+                     where true`+project(commentProject)+
+				" and "+searchAsOfOwnedReadable("(c.issue_key is not null or p.key is not null)", commentProject, "a.session_id")+
 				searchStatusFilter(searchAsOfIssueStatus("present_issue", cut))+`
                   )
                   select * from comment_owner
                 ) c
-                join `+searchAsOfVersionThen("comment", "c", cut)+` on v.body = c.body`, searchWindowLimit)) + `,
+                join `+searchAsOfVersionAt("comment", "e.item_text", "n.body", cut)+` on v.body = c.body`, searchWindowLimit)) + `,
 ` + searchMeaningCommentJoinedProjection + ",\n"
 	askProject := " and " + searchAsOfAsksOfEveryProject
 	messageProject := project(searchAsOfIssueProject("m.issue_key"))
@@ -868,7 +983,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
          null::jsonb as anchor, w.item as id, null::text as block_id, w.window_id, w.covers,
          null::text as owner_project, null::text as owner_slug, null::text as owner_name`,
 		searchAsOfPostWindows("ask_part", cut, "k.id", scope,
-			searchAsOfVisibleItem("ask", windowItemUUIDOf("x")+"::text", seen),
+			searchAsOfVisibleItem("ask", windowItemUUID+"::text", seen),
 			`jsonb_build_object('issue_key', k.issue_key, 'created_at', k.created_at)`, `
                 from public.asks k
                 join `+searchAsOfVersionThen("ask", "k", cut)+`
@@ -878,7 +993,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 ` + searchMeaningAskProjection
 	message := searchAsOfKeptIssues("message", cut, `w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers`,
 		searchAsOfPostWindows("message_block", cut, "m.id", scope,
-			searchAsOfVisibleItem("message", windowItemUUIDOf("x")+"::text", seen),
+			searchAsOfVisibleItem("message", windowItemUUID+"::text", seen),
 			`jsonb_build_object('issue_key', m.issue_key, 'created_at', m.created_at)`, `
                 from public.messages m
                 join `+searchAsOfVersionThen("message", "m", cut)+` on v.body = m.body, q
@@ -904,12 +1019,26 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 // its id, its covers, its distance, item, an expression over e that gives the item's key, and
 // kept, so the arm reads no item again for the windows it keeps.
 //
+// The walk reads embeddings under the viewer's row security. A window of an unseen project is
+// no row of the walk, so a search scoped to an unseen private project walks no window.
+//
 // Each walk has three levels. The inner one orders the windows under their cheap filters;
 // OFFSET 0 prevents outer tests from moving into it. The middle
 // level's scalar test answers kept or null. Its OFFSET 0 prevents the outer kept-is-not-null
 // filter from duplicating that test. The outer level filters and limits. Each level reads one
 // relation, so the planner passes the LIMIT down and can plan an ordered index scan for its first
 // rows. A join beside that walk would plan it for full retrieval instead.
+//
+// The inner level computes item, and item as text (item_text), in its own select list, so check
+// reads e.item and e.item_text as plain columns of the walk, which OFFSET 0 keeps from being
+// folded back into their expressions (form F1). Under row security PostgreSQL uses no
+// index for a condition that calls a function that is not leakproof on a value of the walk (the
+// guarded cast of windowItemUUID) or on a column of the test's own rows (uuid_out in
+// `c.id::text`, compared with a version's id and a graph node's): so written, each test read
+// comments, asks, messages and search_text_versions whole and graph_nodes by kind alone, for each
+// window the walk handed up. Compared with those columns, each condition is uuid_eq or texteq over
+// a value already computed, which is leakproof, and each table's key serves it
+// (TestEveryIndexSensitiveReadKeepsItsIndexUnderTheRequestRole/a_search_at_a_cut_keys_every_window_test).
 //
 // The test is a scalar subquery of the middle level's select list, so no plan can read the item
 // side first and the windows again for each item, whatever the planner estimates of a join: the
@@ -928,7 +1057,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 //
 // visible is a test over e alone, or true, that the middle level makes of each window the walk
 // hands up, before check: a window it refuses takes no check and no place. windowFilter is a test
-// over x, or empty, that the inner level makes before it projects the distance and sorts: a window
+// over e, or empty, that the inner level makes before it projects the distance and sorts: a window
 // it refuses is not sorted and takes no place. searchAsOfMeaningBody says which test of the
 // window's item each arm makes in which.
 func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, windowFilter, visible, kept, check, limit string) string {
@@ -938,24 +1067,23 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
 		// 20261109120000). Once the fill is done every window carries the project of its item, and
 		// no route moves an item between projects (project_scope.go), so a window's present project
 		// is its item's project at the cut.
-		walk = " and x.project_key = $2"
+		walk = " and e.project_key = $2"
 	}
 	if windowFilter != "" {
 		walk += " and " + windowFilter
 	}
-	windows := `
-              select x.id, x.covers, x.embedding <=> $9::vector as distance
-                from embeddings x
-               where x.kind = '` + kind + `' and x.embedding is not null and x.model = $11 and x.embedded_at <= ` + cut + walk + `
-               order by x.embedding <=> $9::vector
-              offset 0`
 	return `(
       select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
-          select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
+          select e.id as window_id, e.covers, e.item, e.distance,
                  case when ` + visible + ` then (select ` + kept + check + `
                    limit 1) end as kept
-            from (` + windows + `
+            from (
+              select e.id, e.covers, e.embedding <=> $9::vector as distance, ` + item + ` as item, (` + item + `)::text as item_text
+                from embeddings e
+               where e.kind = '` + kind + `' and e.embedding is not null and e.model = $11 and e.embedded_at <= ` + cut + walk + `
+               order by e.embedding <=> $9::vector
+              offset 0
             ) e
           offset 0
         ) tested
@@ -1093,7 +1221,7 @@ func searchAsOfPostWindows(kind, cut, key string, scope meaningProjectScope, win
       )
       select w.window_id, w.covers, w.item, w.distance, w.kept
         from ` + searchAsOfWindows(kind, cut, windowItemUUID, scope, windowFilter, "true", "entry.kept", `
-                  from (select (select t.kept from item_tests t) -> (`+windowItemUUID+`)::text as kept offset 0) entry, q
+                  from (select (select t.kept from item_tests t) -> e.item_text as kept offset 0) entry, q
                  where case when entry.kept is null then false else `+held+` end`, limit) + `
     ) w`
 }
@@ -1129,7 +1257,7 @@ func searchAsOfEntryIssueAtCut(cut string) string {
 // In the statement of one project (meaningOneProject) the map keeps an ask with an issue only where
 // that issue's present project is $2 (searchAsOfAsksOfProject), which is its project at every cut
 // (searchAsOfIssueProject), so an ask whose issue exists at the cut passes here with no read of its
-// project. The walk reads only the windows of $2 (searchAsOfWindows, x.project_key = $2), and an
+// project. The walk reads only the windows of $2 (searchAsOfWindows, e.project_key = $2), and an
 // ask with an issue is walked only in a search of its issue's present project:
 //
 //   - An ask window's embeddings.project_key is coalesce(i.project_key, a.project_key): its ask's
@@ -1164,7 +1292,7 @@ func searchAsOfAskWindowProject(cut string, scope meaningProjectScope) string {
 	}
 	return `(case when ` + searchAsOfEntryIssue + ` is null or $2 = '' then true
                        when ` + searchAsOfEntryIssueAtCut(cut) + ` then ` + issueProject + `
-                       else (select ` + searchAsOfAskDocumentProject + ` = $2 from public.asks k where k.id = ` + windowItemUUID + `)
+                       else (select ` + searchAsOfAskDocumentProject + ` = $2 from public.asks k where k.id = e.item)
                   end)`
 }
 
@@ -1172,27 +1300,31 @@ func searchAsOfAskWindowProject(cut string, scope meaningProjectScope) string {
 // issue's present row by its primary key, and null where key is null. No write changes an issue's
 // project_key after its insert (searchAsOfIssueThen), so it is the issue's project at the cut too.
 func searchAsOfIssueProject(key string) string {
-	return "(select present_issue.project_key from public.issues present_issue where present_issue.key = " + key + ")"
+	return "(select present_issue.project_key from (select " + key + " as key offset 0) issue_address " +
+		"join public.issues present_issue on present_issue.key = issue_address.key)"
 }
 
-// searchSeesEveryProject is whether the caller sees every project now. The uncorrelated
-// subquery reads public.projects once for the statement, including at a cut.
-var searchSeesEveryProject = `(select ` + access.EveryProjectClause(searchViewer) + `)`
+// searchSeesEveryProject passes for the server viewer and, outside the request role, a viewer
+// who can read every present project. Under the request role it trusts only the server flag:
+// row security on public.projects would hide projects the viewer cannot read from
+// EveryProjectClause. The uncorrelated role and project checks are InitPlans, evaluated at most
+// once per statement.
+var searchSeesEveryProject = `(` + access.ViewerFlag(searchViewer, "all") +
+	` or ((select not dispatch_request_role()) and (select ` + access.EveryProjectClause(searchViewer) + `)))`
 
-// searchAsOfReadable is searchReadable of project behind the test that the caller sees every
-// project (searchSeesEveryProject), for an arm at a cut whose project is an expression that reads a
-// row to answer - an issue's present row, a document's, the asks shadow - over every post of an
-// item map or every match of a kind: a case evaluates its else alone where its test fails, so a
-// caller who sees every project, as a full member does while no project is private, pays no read
-// for it. It is written as searchPlanNeutral writes searchReadable.
+// searchAsOfReadable is searchReadable of project behind searchSeesEveryProject, for an arm at a
+// cut whose project expression reads an owner's row - an issue's present row, a document's, the
+// asks shadow - over every post of an item map or every match of a kind. A case evaluates its
+// else only when the test fails, so the server viewer, or a reader of every project outside the
+// request role, skips that owner read. It is written as searchPlanNeutral writes searchReadable.
 func searchAsOfReadable(project string) string {
 	return searchPlanNeutral(`(case when ` + searchSeesEveryProject + ` then true else ` + searchReadable(project) + ` end)`)
 }
 
 // searchAsOfOwnedReadable is searchOwnedReadable at a cut, for a comment or an ask whose project
-// expression reads a row - its issue's present row, its document's - that the arm reads only where
-// the caller cannot see every project: owned is the test, over what the arm already holds, that
-// the row has an owner of a project (an issue, or a document of a project). Such a row passes as
+// expression reads a row - its issue's present row, its document's - that every caller reads to
+// check access. owned is the test, over what the arm already holds, that the row has an owner of
+// a project (an issue, or a document of a project). Such a row passes as
 // searchAsOfReadable passes it, and a row of no project, a comment or an ask on an agent
 // conversation's file, by its owner rule (access.OwnedRowClause) over session, the session whose
 // file it sits on, read for such a row alone.
@@ -1205,7 +1337,7 @@ func searchAsOfOwnedReadable(owned, project, session string) string {
 // alias k names sits on, read from the present document by its primary key, as no write moves a
 // document between a project and a session.
 const searchAsOfAskSessionNow = `(select owned_document.session_id from public.artifacts owned_document
-                   where owned_document.id = coalesce(k.artifact_id, k.block_artifact_id))`
+                   where owned_document.id = ` + askDocumentID + `)`
 
 // searchAsOfProjectIssues is the key of each issue of the project $2 names, read from the issues'
 // present rows, whose project_key no write changes (searchAsOfIssueProject).
@@ -1296,7 +1428,7 @@ func searchAsOfIssueStatus(present, cut string) string {
 // the expression key gives, read through the issue's present row (searchAsOfIssueStatus).
 func searchAsOfIssueStatusOf(key, cut string) string {
 	return "(select " + searchAsOfIssueStatus("present_issue", cut) +
-		" from public.issues present_issue where present_issue.key = " + key + ")"
+		" from (select " + key + " as key offset 0) issue_address join public.issues present_issue on present_issue.key = issue_address.key)"
 }
 
 // searchAsOfPostFilters is the status and updated_since filters of the held of the ask or the
@@ -1304,7 +1436,7 @@ func searchAsOfIssueStatusOf(key, cut string) string {
 // (searchAsOfPostWindows).
 func searchAsOfPostFilters(table, cut string) string {
 	return searchStatusFilter(searchAsOfIssueStatusOf(searchAsOfEntryIssue, cut)) +
-		searchAsOfWrittenSince(searchAsOfEditedAt(table, windowItemUUID), searchAsOfEntryCreatedAt)
+		searchAsOfWrittenSince(searchAsOfEditedAt(table, "e.item"), searchAsOfEntryCreatedAt)
 }
 
 // searchAsOfKeptIssues is meaning_<arm>_candidates, the candidates of a meaning arm at the cut:
@@ -1408,11 +1540,16 @@ func searchAsOfVersionThen(kind, post, cut string) string {
 // later version, in seq order, that did; the table's key, (kind, id, event_seq), leaves one such
 // version at most. It is read by the seq and never by started_at: two edits whose transactions
 // overlap commit in seq order, and the later of them can have started first.
+// Compute the address behind offset 0 before comparing it with the indexed column: a post's
+// uuid cast to text is not leakproof under row security (form F1).
 func searchAsOfVersionAt(kind, id, columns, cut string) string {
 	return `lateral (
-                  select ` + columns + ` from public.search_text_versions n
-                   where n.kind = '` + kind + `' and n.id = ` + id + ` and n.started_at <= ` + cut + `
-                   order by n.event_seq desc limit 1
+                  select ` + columns + ` from (select ` + id + ` as id offset 0) version_address
+                  cross join lateral (
+                    select ` + columns + ` from public.search_text_versions n
+                     where n.kind = '` + kind + `' and n.id = version_address.id and n.started_at <= ` + cut + `
+                     order by n.event_seq desc limit 1
+                  ) n
                 ) v`
 }
 

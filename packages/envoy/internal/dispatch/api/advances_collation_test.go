@@ -8,8 +8,12 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -49,9 +53,17 @@ func collatePriorityIDsAsADeploymentDoes(t *testing.T, database *store.Store) {
 	// joins it to priority_nodes.id, so both take the collation: one of them alone would leave the
 	// join comparing two columns of different collations. priority_tuples.from_id is left alone,
 	// since it holds issue keys and the walk joins it to issues.key.
+	//
+	// Postgres refuses to change the type of a column a row-security policy reads, and the policy
+	// of priority_tuples (viewer) reads to_id in its issue arm. So that policy is dropped around
+	// the alter and made again from its own definition, as pg_policies reads it back, and every
+	// read below meets the policy each request meets.
+	remake := rowSecurityPolicyStatement(t, database, "priority_tuples", "viewer")
 	for _, statement := range []string{
 		`create collation punctuation_last (provider = icu, locale = 'en-US-u-ka-shifted')`,
+		`drop policy viewer on priority_tuples`,
 		`alter table priority_tuples alter column to_id type text collate punctuation_last`,
+		remake,
 		`alter table priority_nodes alter column id type text collate punctuation_last`,
 	} {
 		// The server has ICU, so a statement it refuses here is a permission or a schema problem
@@ -70,6 +82,37 @@ func collatePriorityIDsAsADeploymentDoes(t *testing.T, database *store.Store) {
 	if !lettersFirst {
 		t.Fatalf("punctuation_last does not sort %q before %q, so it is not the order the defect turns on", letteredPriority, punctuatedPriority)
 	}
+}
+
+// rowSecurityPolicyStatement is the create policy statement that makes table's policy named
+// policy again as it stands, from its definition in pg_policies: its mode, its command, its roles
+// and its using and with check expressions, each where it has one.
+func rowSecurityPolicyStatement(t *testing.T, database *store.Store, table, policy string) string {
+	t.Helper()
+	var permissive, command string
+	var roles []string
+	var using, check *string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select permissive, roles::text[], cmd, qual, with_check
+		from pg_policies
+		where schemaname = 'public' and tablename = $1 and policyname = $2
+	`, table, policy).Scan(&permissive, &roles, &command, &using, &check); err != nil {
+		t.Fatalf("read the row-security policy %s of %s: %v", policy, table, err)
+	}
+	for index, role := range roles {
+		if role != "public" {
+			roles[index] = pgx.Identifier{role}.Sanitize()
+		}
+	}
+	statement := fmt.Sprintf("create policy %s on %s as %s for %s to %s", pgx.Identifier{policy}.Sanitize(),
+		pgx.Identifier{table}.Sanitize(), permissive, command, strings.Join(roles, ", "))
+	if using != nil {
+		statement += " using (" + *using + ")"
+	}
+	if check != nil {
+		statement += " with check (" + *check + ")"
+	}
+	return statement
 }
 
 // Every read of an issue's `advances` lists each priority once, own before inherited where it is

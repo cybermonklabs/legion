@@ -9,6 +9,8 @@ package api
 // /api/v2/comments/{id}: a build that does not know a member or a header ignores it and makes the
 // edit without it (cmd/dispatch/README.md, "Request bodies"), and those two keep the answer the
 // clients already deployed rely on.
+// Both routes require a visible comment on the request store before inspecting a conditional
+// header. A hidden comment therefore answers as missing, not 304 or a precondition refusal.
 
 import (
 	"context"

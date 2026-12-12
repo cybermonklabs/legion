@@ -50,8 +50,9 @@ func (pastTheRunAcknowledgements) WithTimeout(parent context.Context, _ time.Dur
 // sent nothing, or that the server refused, does not. The listener's sender limit charges a
 // sender for the first and not for the others (cmd/listener), so a message the stream may hold is
 // never free and one it cannot hold never costs. A publish whose connection closed under it is sent
-// again, and its acknowledgement says so (StoredAck.Resent), since the copy the stream names may
-// be the first send's. Each case reads the stream to show what the error claims: the stream holds
+// again, and its acknowledgement says so (contracts.StoredAck.Resent), since the copy the stream
+// names may be the first send's. Each case reads the stream to show what the error claims: the
+// stream holds
 // what an unacknowledged publish sent, and nothing of a publish that waited for a reconnect.
 func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) {
 	t.Parallel()
@@ -146,7 +147,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		t.Cleanup(thaw)
 		closing := client.Connection()
 		type answer struct {
-			Ack bus.StoredAck
+			Ack contracts.StoredAck
 			Err error
 		}
 		answered := make(chan answer, 1)
@@ -194,7 +195,7 @@ func TestAStoredPublishSaysWhenTheStreamMayHoldWhatItFailedToSend(t *testing.T) 
 		t.Cleanup(func() { bustest.Close(t, reconnecting) })
 		proxy.FreezeServerReplies()
 		type answer struct {
-			Ack bus.StoredAck
+			Ack contracts.StoredAck
 			Err error
 		}
 		answered := make(chan answer, 1)

@@ -2088,7 +2088,7 @@ func newRepeatRig(t *testing.T) repeatRig {
 	// Every event the rig's calls append resolves, and to no destination, so an answer whose
 	// request observed every event of its call names a known audience, and one that did not
 	// names an unknown one (partialWriteRecipients).
-	rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+	rig.served.deps.ResolveWriteDestinations = func(context.Context, *store.Store, []int64) ([]model.WriteEventDestinations, error) {
 		return nil, nil
 	}
 	return repeatRig{statusChangeRig: rig, sweeps: sweeps, clock: fake}

@@ -48,7 +48,7 @@ func newWriteRouteRig(t *testing.T, clk clock.Clock) *writeRouteRig {
 	// The session consumers connect to the server directly, not through the relay: the freeze
 	// under test is the store's, and a registration reaches the store only once it has its
 	// consumer.
-	consumers := setupSessionConsumers(t, client)
+	consumers := setupSessionConsumers(t, client, stores.sessions)
 	consumers.clock = clk
 	registerV1Routes(mux, withRoleClaimDrain(t, &listenerDeps{
 		client: client, registry: stores.registry, sessions: stores.sessions, consumers: consumers, clock: clk,

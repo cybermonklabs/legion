@@ -164,7 +164,7 @@ func TestARoleLookupReadsAClaimRecordThatNamesNoProcessAndNoRenewal(t *testing.T
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, nil, nil)
-	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
+	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, delivery: allPublicDelivery()})
 	// The lookup weighs no moment the claim carries (it reads the holder's state from the holder's
 	// session entry, roles.ResolveHolder), so claimed_at is a wall-clock stamp, as an earlier build
 	// wrote it, and no verdict below reads it.

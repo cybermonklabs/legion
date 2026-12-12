@@ -110,6 +110,7 @@ func TestEachRouteAnswersAOneIssuerTokenOfAnotherIssuer(t *testing.T) {
 	t.Parallel()
 	want := map[string]string{
 		"DELETE /v1/nats-hold/records":                          "403 not_operator",
+		"GET /v1/admin/machine-tokens":                          "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/grant-log":                                     "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/grants":                                        "401 ACCOUNT_TOKEN_INVALID",
 		"GET /v1/launcher-credentials":                          "401 ACCOUNT_TOKEN_INVALID",

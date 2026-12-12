@@ -22,6 +22,9 @@ import (
 // resolved priority and source issue (priority_from) come from the shared SQL terms in refs.
 // layoutIssueMap groups loops of lifted dependencies without dropping or reversing arrows. This
 // read serves no history.
+// Every statement stays on the request store: issues and issue_links apply their existing
+// row-security policies to the walk, inherited priority and both ends of a blocked-by link.
+// Layout draws only those visible rows, never a placeholder for a hidden card or blocker.
 
 // The limit on the outer read stops the recursive walk without sorting or aggregating its
 // whole result. Carrying the row's values through the walk avoids a second read of each issue.

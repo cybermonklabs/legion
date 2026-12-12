@@ -74,7 +74,7 @@ func newEndConfirmListener(t *testing.T, client *bus.Client) *endConfirmListener
 func (end oneWriteEnd) keep(t *testing.T, client *bus.Client, role string) (contracts.Envelope, uint64) {
 	t.Helper()
 	item := listenerCopy(role, end.sender, "a message whose hour ended while no session held the role")
-	ack, err := client.PublishStoredAck(testwait.Context(t), bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+	ack, err := client.PublishStoredAck(testwait.Context(t), bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role)))
 	if err != nil {
 		t.Fatalf("keep event %s on role %s's lane: %v", item.EventID, role, err)
 	}

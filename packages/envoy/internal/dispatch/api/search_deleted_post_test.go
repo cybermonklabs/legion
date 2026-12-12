@@ -7,14 +7,12 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // A search of the present leaves out a comment or a message its delete has marked, at the read
-// of search_items (searchBM25PostStands), so no keyword search answers or counts the post once
+// of search_items inside dispatch_bm25_sql, so no keyword search answers or counts the post once
 // the delete commits, though the search items worker has not rewritten the post's row from the
 // cleared body: the server is one whose process runs that worker (searchItemsWorkerRuns), as
 // production's is, so a search drains nothing before it reads, and nothing here runs the worker
@@ -75,11 +73,11 @@ func TestADeletedPostLeavesTheKeywordSearchBeforeTheSearchItemsWorkerRuns(t *tes
 }
 
 // searchPostProbeEstimateBound is the share of its rows the count's scan of search_items may be
-// estimated to keep with searchBM25PostStands' probes beside the same scan without them, which
+// estimated to keep with the standing-post probes beside the same scan without them, which
 // TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs holds it to.
 const searchPostProbeEstimateBound = 0.9
 
-// The probe that leaves deleted posts out of the count (searchBM25PostStands) leaves the
+// The probe that leaves deleted posts out of the owner-rendered count leaves the
 // planner's estimate of the rows the count's scan keeps as it is, within
 // searchPostProbeEstimateBound, on a table that is mostly comments. The count stops at
 // searchTotalCap matches, so a scan estimated to keep fewer rows is estimated to read further and
@@ -108,11 +106,8 @@ func TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs(t *testing.T) {
 		t.Fatalf("analyze search_items: %v", err)
 	}
 	parameters := searchParameters{text: "the -ferry", limit: searchDefaultLimit, viewer: everyProjectViewer}
-	statement := parameters.kinds.statements().keyword
-	probe := searchBM25PostStands(parameters.kinds)
-	if !strings.Contains(statement, probe) {
-		t.Fatalf("the keyword statement holds no probe %s", probe)
-	}
+	statement := bm25RenderedSQL(t, ctx, database, parameters, true)
+	probe := bm25MarkedPart(t, statement, "stands")
 	asNull := strings.ReplaceAll(strings.ReplaceAll(probe, "(select post.id from", "(select post.deleted_at from"),
 		" and post.deleted_at is null) is not null)", ") is null)")
 	if asNull == probe {
@@ -139,10 +134,9 @@ func requireProbeKeepsEstimate(tb testing.TB, name string, with, without float64
 	}
 }
 
-// countScanEstimate is the planner's estimate of the rows the scan of search_items under the
-// counted CTE keeps (planNode's Rows), in the plan of statement, a keyword statement of the
-// present, planned with the values of parameters' search (pgx.QueryExecModeDescribeExec, an
-// unnamed statement Postgres plans with its values), from the bm25 read of parameters.
+// countScanEstimate is the planner's estimate of the rows the search_items scan keeps
+// (planNode's Rows) in statement, the rendered owner count body of parameters' search or a
+// control derived from it. The body carries literal inputs and is explained as the owner.
 func countScanEstimate(t *testing.T, ctx context.Context, database *store.Store, parameters searchParameters, statement string) float64 {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
@@ -150,25 +144,18 @@ func countScanEstimate(t *testing.T, ctx context.Context, database *store.Store,
 		t.Fatalf("begin the plan's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	read, err := readBM25ForTest(ctx, tx, parameters, SearchStatementBound)
-	if err != nil {
-		t.Fatalf("run the bm25 read of %q: %v", parameters.text, err)
-	}
-	arguments := append([]any{pgx.QueryExecModeDescribeExec}, searchBM25StatementArguments(searchQueryArguments(parameters), read)...)
+	setLocalRole(t, tx, "none")
 	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
-		t.Fatalf("explain the keyword statement of %q: %v", parameters.text, err)
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement).Scan(&raw); err != nil {
+		t.Fatalf("explain the owner count body of %q: %v", parameters.text, err)
 	}
 	var root planNode
 	if err := json.Unmarshal(explaintest.OnePlan(t, raw), &root); err != nil {
-		t.Fatalf("read the keyword statement's plan: %v", err)
+		t.Fatalf("read the owner count body's plan: %v", err)
 	}
-	var scan *planNode
-	if counted := root.find(func(node planNode) bool { return node.SubplanName == "CTE counted" }); counted != nil {
-		scan = counted.find(func(node planNode) bool { return node.Relation == "search_items" })
-	}
+	scan := root.find(func(node planNode) bool { return node.Relation == "search_items" })
 	if scan == nil {
-		t.Fatalf("the keyword statement's plan of %q holds no scan of search_items under the counted CTE:\n%s",
+		t.Fatalf("the owner count body's plan of %q holds no scan of search_items:\n%s",
 			parameters.text, explaintest.Outline(t, explaintest.OnePlan(t, raw)))
 	}
 	return scan.Rows

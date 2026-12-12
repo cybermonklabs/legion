@@ -275,5 +275,40 @@
     "sessionID": "ses_a",
     "topic": "notifications.envoy.takeover.reviewer.ses_b.attempt1",
     "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "private.ACME.notifications.agent.ses_b",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "private.ACME.notifications.legion.ACME.controller",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "private.ACME.notifications.envoy.exceptions.notifications.agent.ses_b",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "private.ACME.notifications.envoy.exceptions.notifications.team.deploys",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "private.ACME.notifications.envoy.kept.role.reviewer",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "private.ACME.notifications.envoy.resume.ses_b",
+    "want": true
+  },
+  {
+    "sessionID": "ses_a",
+    "topic": "private.ACME.notifications.envoy.takeover.reviewer.ses_b.attempt1",
+    "want": true
   }
 ]

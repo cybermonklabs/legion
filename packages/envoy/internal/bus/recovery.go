@@ -62,12 +62,13 @@ func (c *Client) queueReconnect(nc *nats.Conn) {
 
 // countConnectionEvent records a connection event of nc that the client's own state must take in
 // the order nats.go reports it, before the work of the event is queued: the hooks are due for it,
-// the publish denials and the refusal of the core subscription are the connection's past, the core
-// subscription is recorded as sent on this session (sentOn, sentReconnects), and a refusal of
-// what nats.go re-sent is reported after this callback and marks the subscription again
-// (onAsyncError, where the order keeps the mark from outliving its refusal). It reads the NATS
-// reconnect count before taking the client's locks, so a stalled write cannot hold up a publish's
-// reads of the connection, the JetStream context or the denial record through those locks.
+// the publish denials and the refusals of the core subscriptions (coreTransports) are the
+// connection's past, each core subscription is recorded as sent on this session (sentOn,
+// sentReconnects), and a refusal of what nats.go re-sent is reported after this callback and marks
+// the subscription again (onAsyncError, where the order keeps the mark from outliving its
+// refusal). It reads the NATS reconnect count before taking the client's locks, so a stalled write
+// cannot hold up a publish's reads of the connection, the JetStream context or the denial record
+// through those locks.
 //
 // nc is the connection already in c.Conn, reconnected in place, and the JetStream context taken
 // from it keeps working, so neither field is reassigned here. A callback nats.go delivers late
@@ -89,12 +90,14 @@ func (c *Client) countConnectionEvent(nc *nats.Conn) {
 	// on, and the publishes they answered are over; this session's grant is read again from its
 	// own refusals.
 	c.clearPublishDenials()
-	// nats.go has re-sent every subscription, so a refusal the server made of the core one before
-	// is past: this server may grant it.
+	// nats.go has re-sent every subscription, so a refusal the server made of a core one
+	// (coreTransports) before is past: this server may grant it.
 	c.subscriptionsMu.Lock()
-	core := &c.subscriptions[coreSubscription]
-	core.refused = false
-	core.sentOn, core.sentReconnects = nc, reconnects
+	for _, transport := range coreTransports {
+		core := &c.subscriptions[transport]
+		core.refused = false
+		core.sentOn, core.sentReconnects = nc, reconnects
+	}
 	c.subscriptionsMu.Unlock()
 }
 

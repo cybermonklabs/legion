@@ -233,7 +233,7 @@ func (r fieldsFillReader) sent(t *testing.T, target string) ([]byte, string) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%.300s", target, response.Code, response.Body.String())
 	}
-	statements, _ := r.trace.take()
+	statements, _ := r.trace.takeRead()
 	if len(statements) == 0 {
 		t.Fatalf("read %s: the trace saw no statement", target)
 	}

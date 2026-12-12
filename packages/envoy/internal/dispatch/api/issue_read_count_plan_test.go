@@ -10,26 +10,69 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The connection starts with generic plans forced; auto_explain observes each
-// request's actual plan without executing another measured query.
+// The request backend starts with generic plans forced; auto_explain observes each request's
+// actual plan without executing another measured query.
 func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	fixtureHandler, _, _ := newTestServer(t, testServerOptions{store: database, identity: headerIdentity(database), settle: time.Hour})
+	fixtureHandler, _, deps := newTestServer(t, testServerOptions{store: database, identity: headerIdentity(database), settle: time.Hour})
 	fixture := buildFullIssueRead(t, fixtureHandler)
 	plans := &explainedStatements{}
-	single, backend := explainingConnection(t, database, plans,
-		"set plan_cache_mode = force_generic_plan", "set work_mem = '4MB'")
-	handler, _, _ := newTestServer(t, testServerOptions{store: single, identity: headerIdentity(database), settle: time.Hour})
+	// The handler runs on a request pool (store.OpenRequestPool), which copies connection
+	// parameters and OnNotice from the system pool it opens beside but replaces AfterConnect
+	// with runAsRequestRole. Pin the pool to one connection with forced generic plans and
+	// 4 MB work_mem from startup, then load auto_explain on that request backend inside one
+	// transaction under a transaction-local owner switch so the session settings stay loaded
+	// while the role returns to dispatch_app on commit. Fixture and identity work stay on
+	// database, whose connections report no plans.
+	instrumented := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.OnNotice = plans.notice
+		config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
+		config.ConnConfig.RuntimeParams["work_mem"] = "4MB"
+	})
+	requests := storetest.Request(t, instrumented)
 	ctx := context.Background()
+	// The request pool hands out no connection, so the backend's own state is configured and
+	// read through statements under a viewer that sees no project (requestBackend).
+	viewed := store.WithViewer(ctx, model.Viewer{})
+	setupTx, err := requests.Pool.Begin(viewed)
+	if err != nil {
+		t.Fatalf("begin the request backend setup: %v", err)
+	}
+	defer func() { _ = setupTx.Rollback(ctx) }()
+	for _, statement := range []string{
+		"select set_config('role', 'none', true)",
+		"load 'auto_explain'",
+		"set auto_explain.log_min_duration = 0",
+		"set auto_explain.log_analyze = on",
+		"set auto_explain.log_buffers = on",
+		"set auto_explain.log_format = json",
+		"set auto_explain.log_level = notice",
+	} {
+		if _, err := setupTx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s on the request backend: %v", statement, err)
+		}
+	}
+	if err := setupTx.Commit(ctx); err != nil {
+		t.Fatalf("commit the request backend setup: %v", err)
+	}
+	backend := requestBackend(t, requests)
+	handlerDeps := deps
+	handlerDeps.Store = requests
+	handler := http.NewServeMux()
+	testcleanup.Add(t, Register(handler, t.Context(), handlerDeps).Wait)
 	var comment string
 	if err := database.Pool.QueryRow(ctx, `insert into comments (issue_key,author,body)
 		values ($1,'{"kind":"user","id":"alice"}','Cost fixture') returning id::text`, fixture.key).Scan(&comment); err != nil {
@@ -75,7 +118,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		}
 		foundRow = foundRow || plan.text == rowSQL
 		var generic, custom int64
-		if err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, plan.text).Scan(&generic, &custom); err != nil {
+		if err := requests.Pool.QueryRow(viewed, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, plan.text).Scan(&generic, &custom); err != nil {
 			t.Fatalf("read no-count statement's prepared plans: %v\n%s", err, plan.text)
 		}
 		if generic == 0 || custom != 0 {
@@ -144,7 +187,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		t.Fatal("pre-change control used the current issue count statement")
 	}
 	var rowGeneric, rowCustom int64
-	if err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, rowSQL).Scan(&rowGeneric, &rowCustom); err != nil {
+	if err := requests.Pool.QueryRow(viewed, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, rowSQL).Scan(&rowGeneric, &rowCustom); err != nil {
 		t.Fatalf("read the issue row's prepared plans: %v", err)
 	}
 	if rowGeneric == 0 || rowCustom != 0 {
@@ -200,8 +243,7 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		t.Errorf("the issue read spilled %.0f temp blocks despite its local work_mem", plan.temp)
 	}
 	var generic, custom int64
-	err := single.Pool.QueryRow(ctx, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, countSQL).Scan(&generic, &custom)
-	if err != nil {
+	if err := requests.Pool.QueryRow(viewed, `select generic_plans, custom_plans from pg_prepared_statements where statement = $1`, countSQL).Scan(&generic, &custom); err != nil {
 		t.Fatalf("read the issue count's prepared plans: %v", err)
 	}
 	t.Logf("issue count plans: %d generic, %d custom", generic, custom)
@@ -209,11 +251,11 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 		t.Errorf("the issue count ran %d generic and %d custom plans, want 0 generic and at least %d custom", generic, custom, reads+1)
 	}
 	var mode string
-	if err := single.Pool.QueryRow(ctx, `show plan_cache_mode`).Scan(&mode); err != nil || mode != "force_generic_plan" {
+	if err := requests.Pool.QueryRow(viewed, `select current_setting('plan_cache_mode')`).Scan(&mode); err != nil || mode != "force_generic_plan" {
 		t.Errorf("connection plan mode = %q, error %v; want force_generic_plan", mode, err)
 	}
 	var workMem string
-	if err := single.Pool.QueryRow(ctx, `show work_mem`).Scan(&workMem); err != nil || workMem != "4MB" {
+	if err := requests.Pool.QueryRow(viewed, `select current_setting('work_mem')`).Scan(&workMem); err != nil || workMem != "4MB" {
 		t.Errorf("connection work_mem = %q, error %v; want 4MB", workMem, err)
 	}
 	t.Logf("restored session settings: plan_cache_mode=%s work_mem=%s", mode, workMem)

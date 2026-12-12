@@ -21,10 +21,13 @@ type appending struct {
 	// itself, which it does not state twice.
 	tuples int
 	tuple  func(index int) Tuple
-	// nodes are the nodes the write wrote, and mark what its node write left on the rows it made
-	// or moved (nodeMarks), 0 for none.
-	nodes []Node
-	mark  int64
+	// nodes are the nodes whose base attributes and move the write's own statements carry, and
+	// actors those the owner's statements carry: the node of the party the write is made in the
+	// name of (actorNodes), none on a batch that parts none; mark is what its node write left on
+	// the rows it made or moved (nodeMarks), 0 for none.
+	nodes  []Node
+	actors []Node
+	mark   int64
 	// baseAt is how many of tuples the base attributes follow.
 	baseAt int
 	// cause is the event every base attribute and every node moved here takes, nil for a write
@@ -38,6 +41,13 @@ type appending struct {
 	// node the write changed owes it (changedByRunMarks), none for a write made for no run.
 	run     string
 	changes []Tuple
+	// owned, where it is set, says which of tuples the append appends as the owner, in statements
+	// of their own after the others: the cited ones (UncausedTuple.Cited) and those to the party
+	// the write is made in the name of (UncausedTuple.ToActor); nil for a write that holds none
+	// and on a batch that parts none (QueueCaused).
+	owned func(index int) bool
+	// unheld is the links the write retracts without reading them (UnheldLinks), nil for none.
+	unheld *UnheldLinks
 }
 
 // queueAppend queues the statement that appends a write's tuples and moves its nodes onto their
@@ -77,27 +87,122 @@ type appending struct {
 // their 150,001 tuples bound some 81 MB of arguments and held 377 MB of encoding at the heap's
 // peak.
 //
+// The owned tuples (appending.owned), the actors' base attributes and moves, and the unheld links
+// (appending.unheld) are appended as the owner (store.QueueAsOwner), in statements of their own
+// after the others and before the changed_by_run.
+//
 // A write made for a run also appends one changed_by_run from each node of changes to the run's
 // interaction, after every fact the write states and every base attribute its node write states,
 // in a statement of its own (queueChangedByRun), so the statements that move the nodes onto their
 // cause stay the append's first.
 func queueAppend(b *store.WriteBatch, write appending) {
-	if write.tuples == 0 && len(write.changes) == 0 && write.mark == 0 && !(write.sentinel && len(write.nodes) > 0) {
+	if write.tuples == 0 && len(write.changes) == 0 && write.mark == 0 &&
+		!(write.sentinel && len(write.nodes)+len(write.actors) > 0) && write.unheld == nil {
 		return
 	}
 	order, majors, before, baseSlot := appendOrder(write.tuples, write.tuple, write.baseAt)
-	nodes := write.nodes
+	nodes, actors := write.nodes, write.actors
 	if write.mark == 0 && !write.sentinel {
-		nodes = nil
+		nodes, actors = nil, nil
 	}
 	own := statedAttributes(write.tuples, write.tuple)
+	// The owned tuples leave the order of the rest, which keeps every place it held, and the base
+	// slot behind those of them that stood before it: before is the count of the kept tuples that
+	// stand before the slot, and ownedBefore of the owned ones, each owned tuple judged by its own
+	// place in the order it was given (stood), so the nodes' segment of each part starts after that
+	// part's own tuples alone and no segment reaches past them.
+	var ownedOrder []int
+	var ownedMajors []int64
+	ownedBefore := 0
+	if write.owned != nil {
+		stood := before
+		kept, keptMajors := make([]int, 0, len(order)), make([]int64, 0, len(order))
+		for at, index := range order {
+			if !write.owned(index) {
+				kept, keptMajors = append(kept, index), append(keptMajors, majors[at])
+				continue
+			}
+			ownedOrder, ownedMajors = append(ownedOrder, index), append(ownedMajors, majors[at])
+			if at < stood {
+				before--
+				ownedBefore++
+			}
+		}
+		order, majors = kept, keptMajors
+	}
 	for _, segment := range appendSegments(len(order), before, len(nodes)) {
 		queueAppendStatement(b, order[segment.tuplesFrom:segment.tuplesTo], majors[segment.tuplesFrom:segment.tuplesTo],
 			nodes[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
 	}
+	if len(ownedOrder) > 0 || len(actors) > 0 || write.unheld != nil {
+		store.QueueAsOwner(b, func(b *store.WriteBatch) {
+			for _, segment := range appendSegments(len(ownedOrder), ownedBefore, len(actors)) {
+				queueAppendStatement(b, ownedOrder[segment.tuplesFrom:segment.tuplesTo], ownedMajors[segment.tuplesFrom:segment.tuplesTo],
+					actors[segment.nodesFrom:segment.nodesTo], write, own, baseSlot)
+			}
+			if write.unheld != nil {
+				queueUnheld(b, *write.unheld, write.cause, write.appended)
+			}
+		})
+	}
 	if len(write.changes) > 0 {
 		queueChangedByRun(b, write.changes, write.run, write.appended)
 	}
+}
+
+// queueUnheld queues the retraction of unheld's links (UnheldLinks) under cause, the event of the
+// write, or NoEvent where it is nil: one insert that reads each node's current relations through
+// graph_tuples_as_of_out, a probe a node (CurrentTupleRead), and appends a retraction of each one
+// of the kinds unheld names that Kept does not hold, answering no row. Its arguments are built
+// when the write phase sends it.
+func queueUnheld(b *store.WriteBatch, unheld UnheldLinks, cause *int64, appended *int64) {
+	if len(unheld.FromIDs) == 0 {
+		return
+	}
+	event := NoEvent
+	if cause != nil {
+		event = *cause
+	}
+	except := ""
+	if unheld.Kinds != nil {
+		except = ` and t.kind = any($10::text[])`
+	}
+	for _, kind := range unheld.Except {
+		except += ` and t.kind <> ` + store.QuoteLiteral(kind)
+	}
+	counted(b.QueueBuilt("retract the unheld links of "+unheld.FromKind+" nodes", `
+		insert into graph_tuples (`+tupleWriteColumns+`)
+		select $1, current.from_id, current.kind, current.to_kind, current.to_id, $3::timestamptz, $4::jsonb,
+		       `+causeOf("$5::bigint")+`, null::bigint, false
+		from unnest($2::text[]) with ordinality as member(id, position)
+		cross join lateral (
+			`+CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.from_id, t.kind, t.to_kind, t.to_id, t.asserted`,
+		`t.from_kind = $1 and t.from_id = member.id and t.to_kind <> '`+KindValue+`'`+except)+`
+		) current
+		where current.asserted
+		  and not exists (
+		    select 1 from unnest($6::text[], $7::text[], $8::text[], $9::text[]) as kept(from_id, kind, to_kind, to_id)
+		    where kept.from_id = current.from_id and kept.kind = current.kind
+		      and kept.to_kind = current.to_kind and kept.to_id = current.to_id
+		  )
+		order by member.position, current.kind, current.to_kind, current.to_id
+		on conflict do nothing
+	`, func() ([]any, error) {
+		var writers writerEncoder
+		who, err := writers.encode(unheld.Who)
+		if err != nil {
+			return nil, fmt.Errorf("encode the writer of the unheld links: %w", err)
+		}
+		fromIDs, kinds, toKinds, toIDs := make([]string, len(unheld.Kept)), make([]string, len(unheld.Kept)), make([]string, len(unheld.Kept)), make([]string, len(unheld.Kept))
+		for index, link := range unheld.Kept {
+			fromIDs[index], kinds[index], toKinds[index], toIDs[index] = link.FromID, link.Kind, link.ToKind, link.ToID
+		}
+		arguments := []any{unheld.FromKind, unheld.FromIDs, unheld.At, who, event, fromIDs, kinds, toKinds, toIDs}
+		if unheld.Kinds != nil {
+			arguments = append(arguments, unheld.Kinds)
+		}
+		return arguments, nil
+	}), appended)
 }
 
 // appendRows is the most tuples and nodes one statement of an append binds together: a write

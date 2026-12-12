@@ -122,7 +122,7 @@
     }
   },
   "post": {
-    "description": "Comment on an issue, a quote of one of its documents, or an ask, a bearer naming its session in actor: a reply names the comment it answers in reply_to and one block of it in reply_to_block; with ask_id in place of reply_to, reply_to_block names one part of that ask. mentions target (role:\u003cname\u003e or session:\u003cid\u003e; at most 10 parties that get the comment delivered, those the body names outside code included) deliver the comment in delivery's mode (btw, aside or steer, the default), and a suggestion replace_with proposes text for its anchored quote. A reply to a resolved thread reopens it, unless the root is a decided suggestion. A closed issue takes a comment but refuses a suggestion, 409 ISSUE_CLOSED; a reply to a deleted comment is 409 POST_DELETED, a withdrawn post taking no new text. Answers 201 the comment with ask_waiting_on and advice beside it; a repeat under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT, MENTION_INPUT or TURN_REQUIRES_ASK for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under the write, 404 ISSUE_NOT_FOUND. Beside reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_COMMENT, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS.",
+    "description": "Comment on an issue, a quote of one of its documents, or an ask, a bearer naming its session in actor: a reply names the comment it answers in reply_to and one block of it in reply_to_block; with ask_id in place of reply_to, reply_to_block names one part of that ask. mentions target (role:\u003cname\u003e or session:\u003cid\u003e; at most 10 parties that get the comment delivered, those the body names outside code included) deliver the comment in delivery's mode (btw, aside or steer, the default), and a suggestion replace_with proposes text for its anchored quote. A reply to a resolved thread reopens it, unless the root is a decided suggestion. A closed issue takes a comment but refuses a suggestion, 409 ISSUE_CLOSED; a reply to a deleted comment is 409 POST_DELETED, a withdrawn post taking no new text. Answers 201 the comment with ask_waiting_on and advice beside it; a repeat under its Idempotency-Key answers the comment as it stands, its owed mentions sent again. 400 INVALID_COMMENT, MENTION_INPUT or TURN_REQUIRES_ASK for a comment it refuses, 400 CAP_EXCEEDED past a bound, 409 ROUTE_CHANGED when the issue's route moves under the write, 404 ISSUE_NOT_FOUND. Beside reply_to_block, quote and occurrence name the words of that block the reply quotes: quote is a run of characters of the block's plain text, its text runs joined with no markdown marks and no heading marker, and occurrence is which match of quote in that one block it is, counted from 0 with overlapping matches counted (0 where none is sent and the block holds quote once); the reply stores both. An occurrence without quote, a quote without reply_to_block, an empty quote and an occurrence below 0 are each 400 INVALID_COMMENT, naming the field. A quote the block's text does not hold, or an occurrence past its last match, is 404 TARGET_NOT_FOUND, and a quote it holds more than once with no occurrence is 409 TARGET_AMBIGUOUS. A mention of a session, or of a role whose holder is a session, that does not see the issue's project is 403 SESSION_OUTSIDE_PROJECT, naming the session and the project, and 503 ENVOY_UNAVAILABLE where that verdict rests on the session's token list and the listener does not answer a read of it; either writes and sends nothing.",
     "operationId": "postApiV2IssuesByKeyComments",
     "parameters": [
       {
@@ -229,6 +229,7 @@
       "DOC_NEWER_CONTENT": 409,
       "DOC_SCHEMA": 409,
       "DOC_SERVICE_UNAVAILABLE": 503,
+      "ENVOY_UNAVAILABLE": 503,
       "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
       "INTERNAL": 500,
@@ -260,6 +261,7 @@
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
       "ROUTE_CHANGED": 409,
+      "SESSION_OUTSIDE_PROJECT": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "TARGET_AMBIGUOUS": 409,

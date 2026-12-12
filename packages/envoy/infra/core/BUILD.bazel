@@ -46,7 +46,6 @@ go_test(
         "nats_monitor_test.go",
         "nats_ping_live_test.go",
         "nats_ping_test.go",
-        "nats_server_tags_test.go",
         "nkey_test.go",
         "parallel_rule_test.go",
         "permissions_live_test.go",

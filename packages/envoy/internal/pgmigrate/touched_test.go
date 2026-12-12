@@ -49,6 +49,19 @@ func TestTouchedTablesFindsEveryStatementFormTheMigrationsUse(t *testing.T) {
 		"create function h() returns void language sql as 'delete from things';":                                                   nil,
 		"insert into notes (body) values ('update things set kind = null -- or /* */');":                                           {"notes"},
 		"do language plpgsql $body$ begin update things set kind = 'x'; end $body$;":                                               {"things"},
+		"alter table issues enable row level security;":                                                                            {"issues"},
+		// Policies lock their target, never tables their expressions only read.
+		"create policy viewer on issues for all to public using (not dispatch_request_role() or dispatch_sees_project(project_key)) with check (not dispatch_request_role() or dispatch_sees_project(project_key));": {"issues"},
+		"CREATE POLICY \"viewer\" ON public.\"comments\" USING (exists (select 1 from issues i where i.key = issue_key));":                                                                                           {"comments"},
+		"create policy p on refs for update to public using (true);":             {"refs"},
+		"create policy p on refs as restrictive for delete using (true);":        {"refs"},
+		"alter policy viewer on public.projects using (true) with check (true);": {"projects"},
+		"ALTER POLICY \"viewer\" ON \"projects\" USING (true);":                  {"projects"},
+		"drop policy if exists p on refs;":                                       {"refs"},
+		"DROP POLICY \"viewer\" ON public.\"comments\";":                         {"comments"},
+		// ALTER VIEW names only the view whose security_invoker option it changes.
+		"alter view public.graph_edges set (security_invoker = on);":          {"graph_edges"},
+		"ALTER VIEW IF EXISTS \"graph_edges\" SET (security_invoker = true);": {"graph_edges"},
 		// A truncate trigger's event is followed by on or by or, never a table: the create trigger
 		// form reads its table, once, and the truncate form reads a truncate statement beside it.
 		"truncate t; create trigger x after truncate on t for each statement execute function f();": {"t"},

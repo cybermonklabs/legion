@@ -119,9 +119,11 @@ func (p *deliveryRankProof) scopeHidden() {
 	// D and E were both still in triage at boot, so this holder can take the only slot.
 	a.putHolder("Occupied before ranking")
 	a.todo(d, e)
-	state := a.line(rankPriority, d, e)
-	if band := state.Issues[d.Key].WaitingLine.Priority; band == nil || record.Priority(*band) != record.P1 {
-		p.t.Fatalf("%s did not borrow P1 from the hidden input", d.Key)
+	// H, of P, which A's credential does not see, lends D nothing: D stays in P2 below E, which
+	// precedes it on the board.
+	state := a.line(rankPriority, e, d)
+	if band := state.Issues[d.Key].WaitingLine.Priority; band == nil || record.Priority(*band) != record.P2 {
+		p.t.Fatalf("%s did not stay in P2: it took a priority through the hidden input", d.Key)
 	}
 	code, refused := dispatchAnswerWith(p.t, proxy.url, http.MethodPost, "/api/v1/projects/"+q.cfg.Project+"/delivery-rank", rankRequestBody(hidden.Key), bearing(token))
 	if code != http.StatusForbidden || !bytes.Contains(refused, []byte(`"PROJECT_SCOPE"`)) {
@@ -140,19 +142,19 @@ func (p *deliveryRankProof) scopeHidden() {
 	for _, answer := range proxy.exchanges() {
 		noPrivate(answer.body)
 		var got struct {
-			Hidden bool `json:"hidden_inputs"`
+			Hidden *bool `json:"hidden_inputs"`
 			Bands  []struct {
 				Band     string   `json:"band"`
 				Starting []string `json:"starting"`
 			} `json:"bands"`
 		}
-		if answer.status == http.StatusOK && json.Unmarshal(answer.body, &got) == nil && got.Hidden && len(got.Bands) == 2 && got.Bands[0].Band == record.P1.String() && got.Bands[1].Band == record.P2.String() && strings.Join(got.Bands[0].Starting, ",") == d.Key && strings.Join(got.Bands[1].Starting, ",") == e.Key {
+		if answer.status == http.StatusOK && json.Unmarshal(answer.body, &got) == nil && got.Hidden != nil && !*got.Hidden && len(got.Bands) == 1 && got.Bands[0].Band == record.P2.String() && strings.Join(got.Bands[0].Starting, ",") == e.Key+","+d.Key {
 			found = true
 			p.note("scoped rank bytes: %s", answer.body)
 		}
 	}
 	if !found {
-		p.t.Fatal("the proxy saw no scoped decision with hidden_inputs and D above E in P1")
+		p.t.Fatal("the proxy saw no scoped decision with hidden_inputs false and E then D in one P2 band")
 	}
 	p.note("the rank request for the private project was refused; no rank answer contained its issue's key, title, sequence or project")
 }

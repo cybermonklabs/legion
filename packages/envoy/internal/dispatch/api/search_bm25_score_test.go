@@ -43,7 +43,7 @@ func TestTheBM25ReadScoresItsCandidatesFromOneScanOfTheIndex(t *testing.T) {
 	parameters := searchParameters{text: "orrery", limit: searchDefaultLimit,
 		who: model.Actor{Kind: "user", ID: "alice"}, viewer: everyProjectViewer}
 
-	plan := explainBM25Read(t, ctx, database, "explain (analyze, format json) ", bm25ReadOf(parameters), parameters)
+	plan := explainBM25Read(t, ctx, database, true, bm25ReadOf(parameters), parameters)
 	var scans, texts []explaintest.Node
 	var reads []string
 	for _, node := range explaintest.Nodes(t, plan) {
@@ -288,7 +288,7 @@ func TestBM25FilteredSearchSkipsAllKindScoreScan(t *testing.T) {
 			parameters := base
 			parameters.kinds, parameters.author, parameters.status = tc.kinds, tc.author, tc.status
 			parameters.since, parameters.until = tc.since, tc.until
-			plan := explainBM25Read(t, context.Background(), database, "explain (analyze, format json) ",
+			plan := explainBM25Read(t, context.Background(), database, true,
 				bm25ReadOf(parameters), parameters)
 			scan, text := false, false
 			for _, node := range explaintest.Nodes(t, plan) {
@@ -306,3 +306,108 @@ func TestBM25FilteredSearchSkipsAllKindScoreScan(t *testing.T) {
 		})
 	}
 }
+
+// A restricted reader uses text scores even without a narrowing filter: hidden matches must
+// not choose which score source a visible candidate uses. The plan assertions match the
+// filtered-search cases above; the typed owner helper also reads the actual score of each hit.
+func TestBM25RestrictedSearchScoresEveryCandidateFromText(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "SCANS", "Orrery survey", "")
+	question := createSearchAsk(t, handler, issue.Key, "Where is the orrery?")
+	createInteractionIssue(t, handler, "HIDDEN", "Orrery orrery orrery", "The orrery turns.")
+	viewer := model.Viewer{Person: "alice", Restricted: true, Sees: []string{"SCANS"}}
+	request := storetest.Request(t, database)
+	defer request.Pool.Close()
+	for _, status := range []string{"", "triage"} {
+		name := "unfiltered restricted"
+		if status != "" {
+			name = "status restricted"
+		}
+		t.Run(name, func(t *testing.T) {
+			parameters := searchParameters{text: "orrery", status: status, limit: searchDefaultLimit,
+				who: model.Actor{Kind: "user", ID: "alice"}, viewer: viewer}
+			ctx := store.WithViewer(t.Context(), viewer)
+			plan := explainBM25Read(t, ctx, database, true, bm25ReadOf(parameters), parameters)
+			scan, text := false, false
+			for _, node := range explaintest.Nodes(t, plan) {
+				if node.Index == searchBM25Index && node.Loops > 0 && node.Rows > 0 {
+					scan = true
+				}
+				if node.Relation == "search_items" && node.Alias == "candidate_text" && node.Loops > 0 {
+					text = true
+				}
+			}
+			if scan || !text {
+				t.Fatalf("all-kinds index ran=%t and candidate text read ran=%t; want false and true", scan, text)
+			}
+
+			tx, err := request.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+			setLocalRole(t, tx, "none")
+			if _, err := tx.Exec(ctx, bm25CandidateScoresFunction); err != nil {
+				t.Fatalf("install the typed score helper: %v", err)
+			}
+			setLocalRole(t, tx, store.RequestRole)
+			engine, err := readSearchEngine(ctx, tx, parameters.text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := tx.Query(ctx, `select kind, id, score, text_score from pg_temp.bm25_candidate_scores(`+
+				bm25InputsOf(parameters)+`)`, searchBM25ReadArguments(parameters, engine)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var ids []string
+			for rows.Next() {
+				var kind, id string
+				var score, textScore float64
+				if err := rows.Scan(&kind, &id, &score, &textScore); err != nil {
+					t.Fatal(err)
+				}
+				if score != textScore {
+					t.Errorf("%s/%s score=%g, want its text score %g", kind, id, score, textScore)
+				}
+				ids = append(ids, kind+"/"+id)
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatal(err)
+			}
+			slices.Sort(ids)
+			want := []string{"ask/" + question, "issue/" + issue.Key}
+			if !slices.Equal(ids, want) {
+				t.Fatalf("visible scored candidates=%v, want %v", ids, want)
+			}
+		})
+	}
+}
+
+// This helper exposes the rendered body's keyword scores only inside its test transaction.
+// It accepts the production typed inputs, not SQL or a score-depth override, and retains the
+// request role setting while rendering and executing as the owner.
+const bm25CandidateScoresFunction = `
+create function pg_temp.bm25_candidate_scores(
+    p_words text, p_projects text[], p_must text, p_status text, p_author text,
+    p_since timestamptz, p_until timestamptz, p_seen jsonb, p_name_query text,
+    p_kinds text[], p_depth integer, p_total_cap integer)
+returns table(kind text, id text, score float8, text_score float8)
+language plpgsql security definer set search_path = pg_catalog, public as $$
+declare statement text;
+begin
+    statement := public.dispatch_bm25_sql(p_words, p_projects, p_must, p_status, p_author,
+        p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, false);
+    statement := 'select hit.kind, hit.id, hit.score, public.bm25_text_bm25query_score(s.text, ' ||
+        'public.to_bm25query(' || quote_literal(p_words) || ', ''public.search_items_bm25'')) ' ||
+        'from (' || overlay(statement placing 'select list, kind, id, first as score'
+            from 1 for length('select list, kind, id, written_at')) ||
+        ') hit join public.search_items s on s.kind = hit.kind and s.id = hit.id where hit.list = ''keyword''';
+    return query execute statement;
+end;
+$$;`

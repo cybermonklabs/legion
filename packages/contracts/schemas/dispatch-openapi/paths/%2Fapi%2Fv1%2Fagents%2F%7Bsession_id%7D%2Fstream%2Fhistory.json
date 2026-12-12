@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Relay one page of earlier conversation frames from the named session, oldest first. Send the opaque before cursor, or before=probe to check for history support without reading turns. A successful probe returns an empty frames array. Dispatch does not store or cache the page. A missing, timed-out or invalid reply is 409 AGENT_HISTORY_NO_ANSWER. A relay failure is 503 STREAM_UNAVAILABLE. Like the live socket, this route does not accept read-only credentials.",
+    "description": "Relay one page of earlier conversation frames from the named session, oldest first. Send the opaque before cursor, or before=probe to check for history support without reading turns. A successful probe returns an empty frames array. Dispatch does not store or cache the page. A missing, timed-out or invalid reply is 409 AGENT_HISTORY_NO_ANSWER. A relay failure is 503 STREAM_UNAVAILABLE. Like the live socket, this route does not accept read-only credentials. A session the caller may not read answers exactly as a session that gives no answer, 409 AGENT_HISTORY_NO_ANSWER, and Dispatch sends that session no history request. After the session answers, Dispatch asks again whether the caller may read the session before it sends the page.",
     "operationId": "getApiV1AgentsBySessionIdStreamHistory",
     "parameters": [
       {

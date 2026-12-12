@@ -557,7 +557,7 @@ func TestARewriteThatStartsARunAnswersAnUnknownAudience(t *testing.T) {
 	rig := newRewriteRig(t, []string{"btw", "aside", "steer"})
 	// Every event resolves, and to no destination, so an answer is unknown only where the events
 	// its request observed are not all its write reaches its audience through.
-	rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+	rig.served.deps.ResolveWriteDestinations = func(context.Context, *store.Store, []int64) ([]model.WriteEventDestinations, error) {
 		return nil, nil
 	}
 	id := rig.ask(rewriteQuestion)

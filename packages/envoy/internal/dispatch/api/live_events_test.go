@@ -383,9 +383,14 @@ func TestTheEventFeedReplaysExactlyItsByteBoundAndNotOneByteMore(t *testing.T) {
 			}
 			seedEvents(t, rig.database, issue, 15, 1<<20)
 			head := seedEvents(t, rig.database, issue, 1, 0)
+			// The replay reads the backlog on the request store under the socket's viewer, and that
+			// store refuses a context with no viewer (store.ErrNoViewer). No project is private here,
+			// so alice and the shared agent token each read every row, unmasked, and the two reads
+			// encode the same bytes.
+			reader := asPerson(t, rig.served, "alice")
 			encoded := func() int {
 				t.Helper()
-				backlog, err := rig.served.readEventsAfterID(t.Context(), model.Actor{}, since, head, maxLiveReplay)
+				backlog, err := rig.served.readEventsAfterID(reader, model.Actor{}, since, head, maxLiveReplay)
 				if err != nil {
 					t.Fatalf("read the backlog: %v", err)
 				}
@@ -678,7 +683,9 @@ func TestTheEventFeedResumesAfterTheEventLogIsResetBeneathTheReader(t *testing.T
 }
 
 // gatedStream is a liveStreamer whose SendWait waits for its gate to open, as a socket's does for
-// room while its page reads nothing, and then hands each frame to frames.
+// room while its page reads nothing, and then hands each frame to frames. It is no socket's: its
+// subscription reads under the viewer its context carries, every frame it took is the test's at
+// once, and nothing resolves its caller again or moves its sight.
 type gatedStream struct {
 	gate   chan struct{}
 	frames chan any
@@ -703,6 +710,19 @@ func (stream *gatedStream) SendWait(ctx context.Context, frame any) error {
 }
 
 func (stream *gatedStream) Holds(string) bool { return false }
+
+func (stream *gatedStream) Taken(context.Context) error { return nil }
+
+func (stream *gatedStream) Viewing(ctx context.Context) context.Context { return ctx }
+
+func (stream *gatedStream) SeesEveryProject(ctx context.Context) bool {
+	viewer, ok := store.ViewerFrom(ctx)
+	return ok && viewer.SeesEveryProject()
+}
+
+func (stream *gatedStream) Moved() <-chan struct{} { return nil }
+
+func (stream *gatedStream) Refresh(context.Context, *model.Event) error { return nil }
 
 // next is the next frame the subscription sent. Its one bound is the test binary's deadline less
 // testwait's margin.
@@ -736,7 +756,9 @@ func TestARelayDropWithinTheBoundsCatchesTheSubscriptionUp(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createPlainIssue(t, handler, "TEST")
-	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(t.Context()))
+	// The subscription runs under the viewer a socket's context carries (withViewer): its replay
+	// reads the request store under that viewer and refuses a context that carries none.
+	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(asPerson(t, served, "alice")))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -789,7 +811,7 @@ func TestARelayDropPastTheBoundsEndsTheSubscriptionAsBehind(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	issue := createPlainIssue(t, handler, "TEST")
-	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(t.Context()))
+	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(asPerson(t, served, "alice")))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}
@@ -911,7 +933,7 @@ func TestAnEventCommittedDuringTheCatchUpIsSentOnce(t *testing.T) {
 	hold := newCatchUpHold(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{tracer: hold})
 	issue := createPlainIssue(t, handler, "TEST")
-	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(t.Context()))
+	ctx, err := store.ForConcurrentRead(store.WithTransactionTracking(asPerson(t, served, "alice")))
 	if err != nil {
 		t.Fatalf("mark the subscription's context for the pool: %v", err)
 	}

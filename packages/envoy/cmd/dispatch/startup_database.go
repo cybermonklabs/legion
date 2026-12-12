@@ -45,7 +45,7 @@ func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error)
 	if boot.PoolBudget > 0 {
 		sizes := database.Pool.Sizes()
 		slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
-			"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
+			"request", sizes.Request, "system", sizes.System, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
 			"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
 	}
 	return database, nil
@@ -67,6 +67,17 @@ func (startup *startupState) openDatabase() {
 	// migrations, where the table is small, and otherwise by a background task once the process
 	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
 	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
+
+	// Migrations create dispatch_app on a fresh database. Opening the request pool is the boot
+	// check that refuses unless row security holds its role; every side pool and background loop
+	// continues to use database, the system store.
+	requestPool, err := store.OpenRequestPool(ctx, database.Pool)
+	if err != nil {
+		slog.Error("dispatch: open the request pool", "error", err)
+		os.Exit(1)
+	}
+	slog.Info("dispatch: requests run under row security as the verified role", "role", store.RequestRole)
+	startup.requests = &store.Store{Pool: requestPool}
 
 	// A test process told to creates the elements its manifest stages for the next version. The
 	// switch is set before the first install and is apart from the manifest, so no reinstall
@@ -241,6 +252,7 @@ func (startup *startupState) openDatabase() {
 		slog.Info("dispatch: storing uploaded files in a bucket", "bucket", boot.FileStoreBucket)
 	}
 	startup.database = database
+	startup.preparePrivateBucket()
 	startup.renamePairs = renamePairs
 	startup.renamesErr = renamesErr
 	startup.renames = renames

@@ -1,6 +1,6 @@
 {
   "put": {
-    "description": "Claim the issue for the calling session or person, a bearer naming its session in actor: records who is working it. The holder's own claim answers the issue and writes nothing, the claim keeping the time work started. The status does not move. Answers the issue with legion_managed_status beside it: true when the issue carries the legion label in any case, or sits under one that does, which means the Legion daemon owns the status and a status another writer sets is undone. 409 CLAIM_CONTENDED means the holder changed twice while the request ran, so nothing was applied and nobody's liveness was checked: read the issue and retry. 409 ISSUE_CLAIMED names a holder that keeps its claim: a live session, an unresponsive one last seen 20 minutes ago or less (or never dated), or a person, whose claim has no session to end; force true takes it anyway, which needs a credential holding the person scope (403 OAUTH_SCOPE_REQUIRED otherwise). 409 ISSUE_CLOSED on a closed issue, 404 ISSUE_NOT_FOUND.",
+    "description": "Claim the issue for the calling session or person, a bearer naming its session in actor: records who is working it. The holder's own claim answers the issue and writes nothing, the claim keeping the time work started. The status does not move. Answers the issue with legion_managed_status beside it: true when the issue carries the legion label in any case, or sits under one that does, which means the Legion daemon owns the status and a status another writer sets is undone. 409 CLAIM_CONTENDED means the holder changed twice while the request ran, so nothing was applied and nobody's liveness was checked: read the issue and retry. 409 ISSUE_CLAIMED names a holder that keeps its claim: a live session, an unresponsive one last seen 20 minutes ago or less (or never dated), or a person, whose claim has no session to end; force true takes it anyway, which needs a credential holding the person scope (403 OAUTH_SCOPE_REQUIRED otherwise). 409 ISSUE_CLOSED on a closed issue, 404 ISSUE_NOT_FOUND. A claim in the name of a session that does not see the issue's project is 403 SESSION_OUTSIDE_PROJECT, naming the session and the project, and 503 ENVOY_UNAVAILABLE where that verdict rests on the session's token list and the listener does not answer a read of it; either writes and sends nothing.",
     "operationId": "putApiV2IssuesByKeyClaim",
     "parameters": [
       {
@@ -126,6 +126,7 @@
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
       "RESULTS_ONLY_TOKEN": 403,
+      "SESSION_OUTSIDE_PROJECT": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "SIGN_IN_REQUIRED": 403,
       "TOKEN_REVOKED": 401,

@@ -120,11 +120,13 @@ func newOneVersionReadFixture(t *testing.T) *oneVersionReadFixture {
 	// no version is written that a case did not make.
 	documents := docs.New(docs.Deps{
 		Store: database, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true,
+		Request: storetest.Request(t, database),
 	})
 	shutDownAtEnd(t, documents)
 	seedPeople(t, database, "alice", "bob")
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Store: stores.Store, System: stores.System, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs: documents, ServerURL: testServerURL,
 	})
 	if err != nil {

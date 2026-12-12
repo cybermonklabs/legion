@@ -188,12 +188,12 @@ func TestASearchOfThePresentNamingCommentsOrDocumentsAloneRanksThemByTheirOwnWin
 // left, and the second keeps its keyword score, though its window means the query: it
 // ranks after the first, at its keyword place's fused score alone, 1/(searchFusionK + 2), with no
 // meaning place's term, which would lift it above the first, and names no block. The plan of the
-// statement the search runs reads no more comment vectors, through embeddings_window_owner alone,
-// than the budget (EXPLAIN ANALYZE, ownWindowRowsRead), with dead versions of the first comment's
-// windows in the index, which an older snapshot still holds: a bitmap read of the index hands
-// those up, and only its heap scan's live rows are rows read. The control is the budget removed,
-// under which the second comment takes its meaning row and leads, and the plan reads one vector
-// more than the budget.
+// statement the search runs reads no more comment vectors, through primary-key re-reads of the
+// owner lookup's ids, than the budget (EXPLAIN ANALYZE, ownWindowRowsRead), with dead versions of
+// the first comment's windows in the index, which an older snapshot still holds. The lookup's
+// body must still read embeddings_window_owner (requireOwnWindowLookupIndex). The control is the
+// budget removed, under which the second comment takes its meaning row and leads, and the plan
+// reads one vector more than the budget.
 func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"astrolabe": queryVector()}}
@@ -263,9 +263,10 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, set.statements().meaningEvery,
 		searchScanSettings(searchMeaningScan, searchStatementBound),
 		presentMeaningArguments(t, ctx, database, parameters, queryVector(), embedder.Identity())...)
+	requireOwnWindowLookupIndex(t, database, refs.ItemComment.WindowKind())
 	vectors, _, through := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
-	if vectors == 0 || vectors > searchOwnWindowCommentWindows || slices.ContainsFunc(through, func(index string) bool { return index != "embeddings_window_owner" }) {
-		t.Errorf("the statement read %.0f comment vectors, through %v, want some and at most the budget's %d, through embeddings_window_owner alone:\n%s",
+	if vectors == 0 || vectors > searchOwnWindowCommentWindows || slices.ContainsFunc(through, func(index string) bool { return index != "embeddings_pkey" }) {
+		t.Errorf("the statement read %.0f comment vectors, through %v, want some and at most the budget's %d, through embeddings_pkey over the owner lookup's ids alone:\n%s",
 			vectors, through, searchOwnWindowCommentWindows, explaintest.Outline(t, plan))
 	}
 }
@@ -279,6 +280,8 @@ func TestAnItemPastTheOwnWindowBudgetKeepsItsKeywordScore(t *testing.T) {
 // rows it returns and those its filter removed. A bitmap read's are its heap scan's, which drops
 // the dead versions the bitmap index scan under it hands up, so the bitmap index scan is named in
 // through and not counted.
+// The reused owner lookup puts the model test above the primary-key probe's LIMIT, so that test
+// can be on the enclosing Subquery Scan rather than on the physical scan itself.
 func ownWindowRowsRead(nodes []explaintest.Node, windowKind string) (vectors, counted float64, through []string) {
 	for _, node := range nodes {
 		if !strings.Contains(node.IndexCond+" "+node.Filter+" "+node.RecheckCond, windowKind) {
@@ -300,7 +303,11 @@ func ownWindowRowsRead(nodes []explaintest.Node, windowKind string) (vectors, co
 			through = append(through, node.Index)
 		}
 		live := (node.Rows + node.RowsRemovedByFilter) * node.Loops
-		if strings.Contains(node.Filter, "model") {
+		vector := strings.Contains(node.Filter, "model")
+		for at := node.Parent; !vector && at >= 0 && nodes[at].Type != "Nested Loop"; at = nodes[at].Parent {
+			vector = strings.Contains(nodes[at].Filter, "model")
+		}
+		if vector {
 			vectors += live
 		} else {
 			counted += live
@@ -354,9 +361,10 @@ func TestTheOwnWindowCountStopsAtTheFirstCandidatePastTheBudget(t *testing.T) {
 	plan := explaintest.AnalyzedPlanUnder(t, context.Background(), database.Pool, set.statements().meaningEvery,
 		searchScanSettings(searchMeaningScan, searchStatementBound),
 		presentMeaningArguments(t, context.Background(), database, parameters, queryVector(), embedder.Identity())...)
+	requireOwnWindowLookupIndex(t, database, refs.ItemComment.WindowKind())
 	vectors, counted, through := ownWindowRowsRead(explaintest.Nodes(t, plan), refs.ItemComment.WindowKind())
-	if counted != searchOwnWindowCommentWindows+1 || vectors != 0 || slices.ContainsFunc(through, func(index string) bool { return index != "embeddings_window_owner" }) {
-		t.Errorf("the statement counted %.0f comment windows and read %.0f vectors, through %v, want %d counted and none read, through embeddings_window_owner alone:\n%s",
+	if counted != searchOwnWindowCommentWindows+1 || vectors != 0 || slices.ContainsFunc(through, func(index string) bool { return index != "embeddings_pkey" }) {
+		t.Errorf("the statement counted %.0f comment windows and read %.0f vectors, through %v, want %d counted and none read, through embeddings_pkey over the owner lookup's ids alone:\n%s",
 			counted, vectors, through, searchOwnWindowCommentWindows+1, explaintest.Outline(t, plan))
 	}
 }

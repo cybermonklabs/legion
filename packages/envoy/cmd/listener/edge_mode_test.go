@@ -58,7 +58,7 @@ func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	logger := logging.NewWithWriter("test-machine", io.Discard)
-	handler := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), edgeProjects: projects, logger: logger}, next)
+	handler := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), edgeProjects: projects, privateProjects: allPublicView(), logger: logger}, next)
 	answer := func(session, scope string, projects ...string) ciphertoken.Introspection {
 		got := sessionAnswer(session, "outside@example.com", caller.JKT())
 		got.ProjectScope, got.Projects = scope, projects
@@ -412,7 +412,7 @@ func TestEdgeReadsListOnlyTheTokensProjects(t *testing.T) {
 // Every listener that verifies broker tokens records the registering token's projects on the
 // session's entry, sorted, and [] for a registration that lists none, so the edge's send and read
 // rules can read the target's projects. It holds with edge mode off too: the field is every
-// listener's, and the API's answers do not carry it.
+// listener's, and GET /v1/registry/<session_id> answers it.
 func TestEdgeSessionEntryRecordsTheRegisteringTokensProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -440,8 +440,8 @@ func TestEdgeSessionEntryRecordsTheRegisteringTokensProjects(t *testing.T) {
 		t.Fatalf("a registration with no token records %s, want projects []", raw)
 	}
 	listed := rig.call(t, http.MethodGet, rig.personToken(sessionID, "PRIV"), "/v1/registry/"+sessionID, "")
-	if strings.Contains(listed.Body.String(), `"projects"`) {
-		t.Fatalf("GET /v1/registry/%s answers %s, which carries the entry's projects: the API's answers are unchanged", sessionID, listed.Body.String())
+	if !strings.Contains(listed.Body.String(), `"projects":["PRIV"]`) {
+		t.Fatalf("GET /v1/registry/%s answers %s, want the entry's projects [PRIV]", sessionID, listed.Body.String())
 	}
 }
 
@@ -512,6 +512,31 @@ func TestAnEdgeRefusesToStartBesideDispatchsPrincipal(t *testing.T) {
 	}
 	if err := validateEdgeMode(projects, append(slices.Clone(broker), "ENVOY_DISPATCH_PRINCIPAL= ")); err != nil {
 		t.Fatalf("an edge listener whose ENVOY_DISPATCH_PRINCIPAL is white space alone: %v, want it to start", err)
+	}
+}
+
+// An edge listener refuses to start beside ENVOY_LEGION_DAEMON_PRINCIPALS, in either principal
+// shape, naming the variable and not a principal's own refusal: the edge admits a broker token
+// alone, so no daemon's identity token reaches its delete route. A value of white space alone
+// names no daemon, and the edge starts.
+func TestAnEdgeRefusesToStartBesideALegionDaemonsPrincipal(t *testing.T) {
+	t.Parallel()
+	projects := edgeTestProjects(t)
+	broker := []string{
+		"ENVOY_AGENT_SECRETS_URL=http://broker.example",
+		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=/var/run/secrets/broker/token",
+		"ENVOY_PUBLIC_URL=https://edge.example",
+	}
+	for _, entry := range []string{"system:serviceaccount:legion:example-daemon=PRIV", "daemon@example.iam.gserviceaccount.com=PRIV"} {
+		env := append(slices.Clone(broker), "ENVOY_LEGION_DAEMON_PRINCIPALS="+entry)
+		err := validateEdgeMode(projects, env)
+		want := "ENVOY_LEGION_DAEMON_PRINCIPALS set beside ENVOY_EDGE_PROJECTS="
+		if err == nil || !strings.HasPrefix(err.Error(), want) {
+			t.Errorf("an edge listener of %v with ENVOY_LEGION_DAEMON_PRINCIPALS=%s: %v, want the edge's refusal beginning %q", projects, entry, err, want)
+		}
+	}
+	if err := validateEdgeMode(projects, append(slices.Clone(broker), "ENVOY_LEGION_DAEMON_PRINCIPALS= ")); err != nil {
+		t.Fatalf("an edge listener whose ENVOY_LEGION_DAEMON_PRINCIPALS is white space alone: %v, want it to start", err)
 	}
 }
 

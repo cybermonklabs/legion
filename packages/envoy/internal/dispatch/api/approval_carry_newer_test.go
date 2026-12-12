@@ -89,10 +89,12 @@ func newerRendering(t *testing.T, markdown, blockID, value string) string {
 // admits a browser's socket (connectBrowserPeer) as the first process's does.
 func newerBuildDocuments(t *testing.T, database *store.Store, settle time.Duration) (http.Handler, *docs.Service) {
 	t.Helper()
-	service := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: settle})
+	stores := testDeps(t, database)
+	service := docs.New(docs.Deps{Store: database, Request: stores.Store, Identity: headerIdentity(database), Settle: settle})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), service) })
 	deps, err := NewDeps(DepsInput{
-		Store:       database,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		Docs:        service,

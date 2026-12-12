@@ -73,6 +73,43 @@ The decoders that make this true are the listener's (`cmd/listener/delivery.go`)
 
 `../../../cmd/dispatch/README.md` has the rule for each surface ("Two builds at once") and for migrations with their examples ("Database migrations"), the naming and the identifiers a set is refused for, and the migration lint and timeouts.
 
+**A request runs as `dispatch_app` under the viewer its context carries.**
+`Open` opens the system pool, which runs as the login that owns the tables and meets no policy.
+`OpenRequestPool` opens a request pool beside it once `Migrate` has made the role, and refuses, closing it, unless the role one of its connections runs as is `dispatch_app`, no superuser, not `BYPASSRLS`, and the owner of no relation of schema `public`.
+Each of its connections runs `set role dispatch_app` when it connects.
+Under a context that carries a viewer (`WithViewer`), the request pool begins each transaction with one settings statement: `set_config('role', 'dispatch_app', true)` and the six viewer settings, each local to the transaction.
+A statement of `Query`, `QueryRow` or `Exec`, and a batch of `SendBatch`, runs in a transaction of its own: the begin, the settings, the statement and the commit go as one pipelined batch on one connection, and the pool reads the commit's answer once the rows close, the row is scanned, the statement returns or the batch closes.
+A statement that fails leaves its transaction failed, and the pool rolls it back on the same connection before it gives the connection back.
+A statement whose arguments name a query mode or a result format cannot go in a pipeline, so it runs in a transaction begun with the settings in the round trip of its begin, two round trips more than on the system pool.
+`Begin` and `BeginTx` send the settings in the round trip of the begin, and so does the read-only transaction of each statement at a cut, so a read at a past time sees only what the viewer sees.
+Under a context with no viewer the request pool refuses before any SQL (`ErrNoViewer`), unless the context carries the mark of the server's own work (`WithSystemWork`), which runs the statement on the system pool it was opened beside; a viewer wins over the mark.
+`WithoutSystemWork` clears the mark, as the API does on every request's context, and `RequireViewer` refuses a context with no viewer whatever its mark.
+The request pool hands out no connection, copy or separate pool (`ErrRequestPoolRefuses`), since a statement sent on one would run outside the viewer's settings.
+The nested-acquire mark is one mark across both pools: a caller that holds a connection of either is refused one of the other.
+`Pool.IsRequest` tells a request pool from the system pool, and the system pool closes the request pools opened beside it and counts their connections in `Use`.
+`storetest.Request` is a test's request store beside its database, and `storetest.RequestAsOwner` is the same store run as the owner, which sends the settings and meets no policy.
+
+`Open` with `WithPoolBudget` sizes both the system pool and the request pool to the test process's connection budget (`ScaledPoolSizes`).
+`PoolSizes.Request` and `PoolSizes.System` count them separately; `OpenRequestPool` takes the request size from the system pool's `Sizes`, rather than opening production's request pool beside a scaled system pool.
+At the smallest budget the request pool keeps two connections for the two reads of a hedged search, the system pool keeps two for the decisions step's session lock and its statements, and the lease pool keeps five for four durable take-overs that each hold a lease while recording their token.
+Production stays at 48 request connections, 16 system connections and 36 lease connections.
+The test-only request wrappers also cap their request pool at the wrapped system pool's own `MaxConns`, so a one-connection plan test still uses one request connection.
+`WithMaxConnIdleTime` sets idle retirement and `HealthCheckPeriod` on the system pool before it opens, and the request pool and every separate pool inherit both from its configuration.
+The request pool still keeps its idle floor for hedged reads; each separate pool resets both minimums to zero.
+With no idle option, the pools keep the connection string's idle time and health-check period, or pgxpool's defaults.
+
+**Row security decides which rows the request role reads and writes.**
+`RowSecurityClasses` names each table's class with its reason, and `TestEveryTableIsClassedForRowSecurity` holds it to the catalog.
+A table of a class with a policy has row security enabled, not forced, and one policy named `viewer` that passes every role but `dispatch_app`, so the owner (the migrations, the system pool, the release before this one) and the read login read every row, and `dispatch_app` reads and writes a row only where the viewer's settings pass its class's rule.
+The role migration's default privileges let `dispatch_app` read and write each table a later migration makes as soon as it exists, so a change that makes a table adds its class to `RowSecurityClasses`, and gives a table of a class with a policy its row security and its policy in the migration that makes it.
+Each rule past the fast path is a `security definer` function, and so is each lookup that reads, for a request, an index the request role cannot use; a trigger function that writes rows of another scope runs as its owner too.
+Each pins `search_path` to `pg_catalog, public`, and `TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole` holds every function to how it runs.
+`AsOwner` runs a Go rule as the owner inside a request's transaction and puts `dispatch_app` back after it, also when the rule fails; on a transaction of another role, or of an open viewer while no project is private, it switches nothing.
+`AsOwnerIn` runs such a rule on what it is handed: through `AsOwner` on a transaction, and on a pool each statement in a transaction of its own.
+There, under a viewer whose transaction `AsOwner` would switch, the settings statement sets the role to `none` where it would set `dispatch_app`, so the statement runs as the owner and still goes with its begin, settings and commit as one round trip, and the role ends with that transaction.
+`QueueAsOwner` puts statements of a write phase's batch between a switch to the owner and a switch back to `dispatch_app`, in the same pipelined batch; `Send` decides as `AsOwner` does whether the transaction needs them, sends neither where it does not, and rolls the transaction back on a failure between a switch it sent and the switch back it read.
+`../../../cmd/dispatch/README.md` ("Database migrations") has the classes, the role, the rules a policy keeps for the read login, the forms an index read takes under row security, and the accepted residuals.
+
 **A read at a past time binds each statement to the cut.**
 Package `internal/dispatch/asof` reads Dispatch as it stood at a past time, the cut.
 A route that answers `as_of` runs its present statements under a context that carries the cut (`asof.WithCut`).
@@ -83,6 +120,9 @@ So a read at a cut runs the filters, the joins, the order and the pages of the r
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
 It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
+The `project_rank_orders` shadow takes its keys only from visible `projects` rows, reads each present setting through `dispatch_project_rank_order`, and reads its events through `dispatch_project_settings_at`.
+The setting lookup keeps its table's project rule, so the project's own-owner policy cannot widen it; a missing row stays distinct from a row that holds null.
+`PUBLIC` cannot execute the setting lookup; the request role has the grant its direct shadow call needs.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.
 `Bind` refuses a statement that is not a read, and a string that holds more than one statement, so the pool sends nothing and returns the refusal (`*asof.RefusedError`).
@@ -125,7 +165,7 @@ Reads at a cut stay correct until then, and slower.
   A GIN index has no order by time, so the read takes every state event that names the target and drops those after the cut by `created_at`.
 
 - `20261120004316_events_ask_state`, `((payload->>'id'), id desc) include (created_at)` over `asof.AskStateTypes`: the newest state of each ask at the cut (the `asks` shadow), and each read at the cut built on `asof.AskEventsAtCut`: an ask's edits and answers (`api`'s `askEventsSource`), the asks' opening event ids (`events`' `openedEventIDsQuery`), a copied ask's history (`docs`' `copiedAskHistoryStatement`) and a session's answers (`sessionanswers`' `cutAnswerEvents`).
-  Its predicate also holds `created_at is not null`, which each of its reads implies by comparing `created_at` with `'-infinity'` (`asof.askEvents`), a test every event passes, and a present read of an ask's events does not, so no present read takes it in place of `events_ask_payload_id` (the migration's comment gives the measurement).
+  Its predicate also holds `created_at is not null`, which each of its reads implies by comparing `created_at` with `'-infinity'`, a test every event passes: the owner lookups of migration `20261203222830` that read it (`dispatch_ask_state_at`, `dispatch_ask_state_after`, `dispatch_ask_handed_back_at`, `dispatch_ask_opened_by_session_at` and `dispatch_ask_events_at`) each make that comparison, and a present read of an ask's events does not, so no present read takes it in place of `events_ask_payload_id` (the migration's comment gives the measurement).
 
 - `20261120004317_events_created_at`, `(created_at, id)`: the largest id of the events at the cut, at which a page of `GET /api/v1/events/log` at the cut ends (`asof.NewestEventIDStatement`).
 
@@ -293,17 +333,36 @@ A search of the present ranks its keyword half by BM25:
 a question of plain words matches an item that holds any of them, and BM25 gives a rare word more weight than a common one and an item that holds more of the words a higher score, so the item that holds all of them leads.
 The keyword candidates come from `bm25` indexes over `search_items`, each with the configuration `english`, k1 1.2 and b 0.75, pg_textsearch's defaults, one partial index a kind, which the boot builds after its migrations:
 the read takes the best `contracts.SearchKindDepth` matches of each asked kind's `text` from that kind's index (`search_items_bm25_issue` to `search_items_bm25_message`), and the best of each issue's and document's `name` (`search_items_name_bm25_issue`, `search_items_name_bm25_document`).
+
 One index a kind keeps each kind's own best matches when another kind holds many better ones, where one index over every kind filtered a rare kind out row by row.
 Each kind's index scores on its own kind's statistics, so the read scores candidates on indexes over every kind's text and name (`search_items_bm25`, `search_items_name_bm25`), which index the expressions `text || ''` and `name || ''` rather than the columns. The score scan orders by `text || ''` to select the all-kinds text index; the title list uses the name index for a Boolean scan and for scores computed from names.
 The body list holds the candidates of the text scans by their text's score.
 The title list holds every candidate whose name holds every word of the question, by its name's score and then its text's, so a match in a title weighs more than one in a body, and among names that score alike (every spec document is named spec) the best text leads.
 It reads the question's words as `store.SearchNameWords` writes a name's, in lower case and apart at a dash, an underscore, a dot and any space, bound beside the question (`searchBM25ReadArguments`), so `SRCH-1042 controller` finds the name `srch 1042 controller`.
-Where at most `contracts.SearchKindDepth` names hold every word, the read takes them from a Boolean scan of `search_items_name_bm25` (pg_textsearch's `@@`) rather than from the name scans, which read the names that hold any word in score order and hold back each that lacks one (`searchBM25FewTitlesScan`):
+Where at most `contracts.SearchKindDepth` visible names hold every word, the read takes them from a Boolean scan of `search_items_name_bm25` (pg_textsearch's `@@`) rather than from the name scans, which read the names that hold any word in score order and hold back each that lacks one (the few-name branch of `dispatch_bm25_sql`):
 on a copy of production's shape, 701,617 items, the document name scan read 25,907 names for `write the spec for legion` to answer 3, 11.8 s from a cold cache, and the read then ran past the search's 15 s bound.
 Where more names hold every word, the name scans run, and stop at their depth.
-The read can take a candidate's text score from an ordered scan of `search_items_bm25` (`bm25_get_current_score()`), or score its text directly (`api/search_bm25.go`, `searchBM25ReadSQL`). Computing a score from text reads and parses all of it, about 108 ns a character, and that was 485 ms of a 500 ms read of `outbox latency` on the load test's seed and 465 ms of a read of about 550 ms for `spec` on a copy of production's shape.
-The index stores scores as float4. For a row still in the memtable it uses the exact document length; for a spilled row and for text rescoring it uses a fieldnorm-rounded length, exact only through 40 tokens. Scores can differ by percent, so a spill can change a row's rank without an edit. With an average length of 300, the difference is about 1.3% at 95 tokens and 6% at 2,500 tokens. The list's other keys (`written_at`, kind, id) order equal scores.
+The owner-rendered read can take a candidate's text score from an ordered scan of `search_items_bm25` (`bm25_get_current_score()`), or score its text directly (`dispatch_bm25_sql`, called by `api/search_bm25.go`'s `searchBM25ReadSQL`).
+Computing a score from text reads and parses all of it, about 108 ns a character, and that was 485 ms of a 500 ms read of `outbox latency` on the load test's seed and 465 ms of a read of about 550 ms for `spec` on a copy of production's shape.
+The index stores scores as float4.
+For a row still in the memtable it uses the exact document length; for a spilled row and for text rescoring it uses a fieldnorm-rounded length, exact only through 40 tokens.
+Scores can differ by percent, so a spill can change a row's rank without an edit.
+With an average length of 300, the difference is about 1.3% at 95 tokens and 6% at 2,500 tokens.
+The list's other keys (`written_at`, kind, id) order equal scores.
 A name is short, so the title list still scores names from their text.
+The renderer chooses the score scan's depth before building the statement and writes it as an integer literal, as pg_textsearch's top-k hint requires.
+It uses its `score_depth_cap` only for a caller who reads every row with all five kinds and no status, author, since or until filter; otherwise it writes 0, and each candidate is scored from its text.
+The score scan is not visibility-filtered: its cap bounds rows visited, not candidates, depths or counts.
+For a restricted viewer this prevents hidden matches deciding which score source a visible candidate uses.
+The corpus statistics' effect on BM25 scores is unchanged.
+
+`search_items` remains class X: `dispatch_app` has no table privilege.
+The request transaction calls `dispatch_bm25_candidates`, `dispatch_bm25_matches` and the keyed `dispatch_bm25_item_matches` instead.
+They apply the existing item-policy functions before every candidate or count limit, including both the few-name threshold and its CTID selection; original items are then re-read by primary key under row security.
+Only keys, list/rank and the cached `written_at` needed for document metadata leave the candidate function, never cached text or names.
+The owner-only, invoker `dispatch_bm25_sql` renders quoted typed inputs for both execution and exact-body plan tests; it accepts no SQL and is not executable by the request role.
+Index builds, readiness and the synchronous worker fallback remain system-pool bookkeeping.
+
 The read of those indexes is a statement of its own at the top level of its query, run before the statement that ranks the page in the same REPEATABLE READ transaction, so both read one snapshot (`searchBM25ReadSQL`, `readBM25`, `beginSearchScan`):
 pg_textsearch 1.5.1, the version Cloud SQL offers, takes its ranked top-k path only there or in a subquery of its FROM, and the same ordered scan took 5.4 ms as a statement and 512 ms inside a CTE on a corpus of 74,500 items.
 The read runs with the question as a literal and with sequential scans, bitmap scans and sorts off, set in the transaction's opening settings and set back to their defaults with the bound the read leaves (`beginSearchRead`, `readBM25`), since on another plan pg_textsearch answers non-matching rows at score 0 or sorts by a value one for every row;
@@ -317,7 +376,7 @@ So a word Postgres reads as a phrase of its parts (`search_items`, `well-known`,
 One that writes a `"phrase"`, a `-word` or an `OR` matches what its `websearch_to_tsquery` matches, which `search @@` tests on the candidates of every list, the meaning list's too, and it ranks by its own words whose lexeme that tsquery's positive part (`querytree`) holds, since the English stemmer read twice changes a lexeme (`univers` becomes `univ`).
 Postgres's reading ANDs the words beside an operator, so `alpha "beta gamma"` requires alpha as well as the phrase.
 A question of conditions alone (`the -ferry`) lists the newest items of each kind that meet them, newest first and then by id.
-Each asked kind's are read in that order through the btree index `search_items_kind_written_at` (kind, written time newest first, id) and the read stops at the kind's `contracts.SearchKindDepth`, so it tests the conditions and the reader's visibility only on the items it reads until then (`searchBM25NewestSQL`):
+Each asked kind's are read in that order through the btree index `search_items_kind_written_at` (kind, written time newest first, id) and the read stops at the kind's `contracts.SearchKindDepth`, so it tests the conditions and the reader's visibility only on the items it reads until then (the newest branch of `dispatch_bm25_sql`):
 on a copy of production's shape, 701,617 items, `the -spec` read 1,420 items and tested 500 of them for visibility in 12 ms to 14 ms warm and 1.1 s from a cold cache, where one numbering of every match of every kind tested all 399,689 matches in 5.4 s to 6.1 s warm.
 The answer names the forms it read (`query.operators`, `contracts.SearchOperator*`).
 The answer's `total` counts, up to `contracts.SearchTotalCap` (1,000), the items that match the question under every narrowing of the search and the reader's visibility: those that hold a word the question ranks by and meet its conditions, which it reads through the GIN index on `search_items.search` (`search_items_search`), or, where it ranks by no word (`the -ferry`), those that meet its conditions, which it reads by a scan of `search_items` that stops at the cap, since the index has no word to look up.
@@ -329,7 +388,7 @@ A search at a past time (`as_of`) runs statements of its own over the keyword ta
 they AND the question's words and rank each kind by `ts_rank_cd`.
 A search of the present reads the table through its search indexes, and refuses with `503 SEARCH_ITEMS_NOT_FILLED` until the fill is recorded done (`searchItemsReady`) and while any of those indexes is still being built (`searchIndexesReady`).
 It refuses the same way, and logs an error, while the fill's row in `search_items_fill` is missing, since nothing then says whether the table holds every item; inserting the row again with `done` false makes the next boot's fill write every item's row.
-A search of the present answers and counts no comment or message a delete has marked: its keyword arms join only a post whose own row has no `deleted_at`, and its count and the newest items a question of conditions alone lists read that `deleted_at` by the post's primary key for each row they take (`searchBM25PostStands`), as a search at a past time leaves deleted posts out, since the worker rewrites a deleted post's row from the cleared body only a tick after the delete commits and the cleared row's empty vector still meets a question of conditions alone (`the -ferry`).
+A search of the present answers and counts no comment or message a delete has marked: its keyword arms join only a post whose own row has no `deleted_at`, and its count and the newest items a question of conditions alone lists read that `deleted_at` by the post's primary key for each row they take (the standing-post probes of `dispatch_bm25_sql`), as a search at a past time leaves deleted posts out, since the worker rewrites a deleted post's row from the cleared body only a tick after the delete commits and the cleared row's empty vector still meets a question of conditions alone (`the -ferry`).
 
 A search of the present fuses its three lists by reciprocal rank fusion (`searchBM25FusedSQL`): the body and title lists in BM25 order and the meaning list by cosine similarity, each hit placed in each list among that list's distinct hits, and scored the sum of 1/(60 + place) over the lists that hold it, so a hit more lists hold is above one fewer lists hold at the same places; an issue the question names by key leads, in the order of the keys, with a score above any sum of the lists.
 A search at a past time weighs each leg's own score onto one scale instead — the keyword leg's `ts_rank_cd` with length normalisation (flag 32), the meaning leg's cosine similarity (`searchKeywordWeight` 1, `searchMeaningWeight` 0.4) — and divides the sum by 61, the scale `rank` is published on.

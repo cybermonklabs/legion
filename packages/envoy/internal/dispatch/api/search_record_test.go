@@ -419,8 +419,8 @@ func embeddingSignals(entered chan<- struct{}) func(context.Context) ([][]float3
 
 // renameMessages takes messages away from the search's statements, so a keyword search of the
 // present fails with SQLSTATE 42P01 on this test's own database: its bm25 read names messages to
-// leave out deleted posts (searchBM25PostStands), and its keyword statement's message arm names it
-// too. It is a failure of a statement that is no bound and no cancel.
+// leave out deleted posts (dispatch_bm25_sql's standing-post probes), and its keyword statement's
+// message arm names it too. It is a failure of a statement that is no bound and no cancel.
 func renameMessages(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `alter table messages rename to messages_taken_away`); err != nil {
@@ -832,7 +832,9 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	trace.settle(context.Background(), answered, nil)
 	status503 := http.StatusServiceUnavailable
 	trace.httpStatus, trace.totalUS = &status503, math.MaxInt64
-	served.storeSearchRecord(context.Background(), trace)
+	// The store runs on the request store, which runs a statement only under a viewer, as a route's
+	// context carries its caller's (store.WithViewer).
+	served.storeSearchRecord(asPerson(t, served, "alice"), trace)
 	served.detached.Wait()
 	exactRecord := oneSearchRecord(t, database, "id = $1::uuid", trace.recordID())
 	if exactRecord.Client != accesslog.Clip(agent) || len(exactRecord.Client) > 256 {
@@ -874,7 +876,7 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	long := threeByte(2 * contracts.SearchQueryMax)
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	asking.Header.Set("User-Agent", agent)
-	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(context.Background(), long); err != nil {
+	if _, err := served.goingSearch(searchorigin.ForAnswerRun(asking), projects[0], model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))(asPerson(t, served, "alice"), long); err != nil {
 		t.Fatalf("the answerer's search of %d units: %v", itemblocks.Units16(long), err)
 	}
 	served.detached.Wait()
@@ -1049,12 +1051,14 @@ func TestASearchRecordIsStoredForWordsAColumnCannotStore(t *testing.T) {
 	}
 	asking := httptest.NewRequest(http.MethodPost, "/api/v1/going/requests", nil)
 	search := served.goingSearch(searchorigin.ForAnswerRun(asking), "WORDS", model.Actor{Kind: "user", ID: "alice"}, model.BrowserActor("alice"))
+	// The answer run reads under its asker's viewer, alice's here.
+	asAlice := asPerson(t, served, "alice")
 	for _, row := range []struct{ name, start, rest string }{
 		{"a byte that is not UTF-8", "heron", "\xe9"},
 		{"a U+0000", "egret", "\x00"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			_, err := search(context.Background(), row.start+row.rest)
+			_, err := search(asAlice, row.start+row.rest)
 			served.detached.Wait()
 			record := oneSearchRecord(t, database, "source = $1 and starts_with(words, $2)", searchorigin.AnswererSource, row.start)
 			if !utf8.ValidString(record.Words) || strings.IndexByte(record.Words, 0) >= 0 {

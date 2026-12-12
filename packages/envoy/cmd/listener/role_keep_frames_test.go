@@ -51,11 +51,13 @@ func requireTakeoverKeepFrame(t *testing.T, rig *crashRig, role, key string, fra
 		if err != nil {
 			t.Fatal(err)
 		}
-		original, seq, ok := takenFrameOf(raw.Header.Get("Nats-Msg-Id"), role)
+		// The copy's message id names the role's default lane whatever the frame's keep time, as
+		// the keep's own id does, so a copy and a withdrawal mark of one frame share it.
+		original, seq, ok := takenFrameOn(raw.Header.Get("Nats-Msg-Id"), bus.KeptRoleSubject(role))
 		if !ok || seq != frame.seq {
 			continue
 		}
-		if got := isWithdrawnFrame(copy.item.DedupeKey, raw.Header.Get("Nats-Msg-Id"), role); got != mark {
+		if got := isWithdrawnFrame(copy.item.DedupeKey, raw.Header.Get("Nats-Msg-Id"), subject); got != mark {
 			t.Fatalf("copy of %s at %d (key %s): withdrawal = %v, want %v", frame.item.EventID, seq, original, got, mark)
 		}
 		requireKeepFrame(t, rig.harness.client, subject, copy.seq, key)

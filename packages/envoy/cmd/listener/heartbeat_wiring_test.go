@@ -50,7 +50,7 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			}
 			if row == "clean stop" {
 				rr := httptest.NewRecorder()
-				deleteSessionHandler(&listenerDeps{sessions: harness.sessions, clock: clocktest.New(start)}, logging.New("test")).ServeHTTP(rr, httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+id, nil))
+				deleteSessionHandler(&listenerDeps{sessions: harness.sessions, clock: clocktest.New(start), delivery: &harness.config}, logging.New("test")).ServeHTTP(rr, httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+id, nil))
 				if rr.Code != http.StatusOK {
 					t.Fatalf("clean stop: %d %s", rr.Code, rr.Body.String())
 				}
@@ -74,7 +74,7 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 			timers.Advance(time.Minute)
 			timers.AwaitArmedAt(t, "the listener's interest reaper pass to finish", start.Add(2*time.Minute))
 			rr := httptest.NewRecorder()
-			adminInterestsHandler(clocktest.New(start), harness.registry, harness.sessions, nil, nil, logging.New("test")).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/interests/"+id, nil))
+			adminInterestsHandler(clocktest.New(start), harness.registry, harness.sessions, allPublicView, "", nil, nil, logging.New("test")).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/interests/"+id, nil))
 			if rr.Code != http.StatusOK {
 				t.Fatalf("GET stopped interest: %d %s; want 200", rr.Code, rr.Body.String())
 			}

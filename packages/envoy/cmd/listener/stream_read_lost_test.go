@@ -47,14 +47,14 @@ func TestARegistrationBehindAnotherSessionsLostStreamReadIsAnswered(t *testing.T
 	client := setupPublishTestClientOn(t, uri)
 	registry, sessions := setupSessionsTestOn(t, uri, nil, nil)
 	relay := startSubjectStallRelay(t, uri)
-	delivery, err := connectSessionDelivery([]string{relay.relayed}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard))
+	delivery, err := connectSessionDelivery([]string{relay.relayed}, bus.SessionConsumerInactiveThreshold, client, allPublicView(), sessions, logging.NewWithWriter("test", io.Discard))
 	if err != nil {
 		t.Fatalf("open the session-consumer connection through the relay: %v", err)
 	}
 	t.Cleanup(delivery.close)
 	delivery.relay = &recordingRelay{}
 	mux := http.NewServeMux()
-	registerV1Routes(mux, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery}, "test-machine", logging.NewWithWriter("test", io.Discard))
+	registerV1Routes(mux, &listenerDeps{client: client, registry: registry, sessions: sessions, consumers: delivery, delivery: allPublicDelivery()}, "test-machine", logging.NewWithWriter("test", io.Discard))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

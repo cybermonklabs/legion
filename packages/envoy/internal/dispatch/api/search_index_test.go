@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -28,12 +29,16 @@ import (
 func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
+	// Reopened from the system store with one connection whose session starts at
+	// force_generic_plan. The request store is opened over it and copies both, so the scans run on
+	// the request store beside its system store, as a search runs in production.
 	database = storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.RuntimeParams["plan_cache_mode"] = "force_generic_plan"
 	})
-	deps.Store = database
-	ctx := context.Background()
+	deps.Store, deps.System = testDeps(t, database).Store, database
+	// Every statement below runs on the request store, under a viewer that sees no project.
+	ctx := store.WithViewer(context.Background(), model.Viewer{})
 	parameters := searchParameters{text: "cached meaning", project: "CACHE", limit: 5, viewer: everyProjectViewer}
 	arguments := presentMeaningArguments(t, ctx, database, parameters, queryVector(), (&fakeEmbedder{}).Identity())
 	tx, err := directServer(deps).beginMeaningScan(ctx, false)
@@ -71,7 +76,7 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 		t.Fatal(err)
 	}
 	var restored string
-	if err := database.Pool.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
+	if err := deps.Store.Pool.QueryRow(ctx, "select current_setting('plan_cache_mode')").Scan(&restored); err != nil {
 		t.Fatal(err)
 	}
 	if restored != "force_generic_plan" {
@@ -183,14 +188,27 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		"set local plan_cache_mode = force_custom_plan",
 	}
 	arguments := presentMeaningArguments(t, ctx, database, parameters, queryVector(), identity)
+	// The control runs the same statement for CACHES1, one of the fixture's hundred projects of
+	// one message window each, with q materialized, so the planner cannot see that q's status,
+	// author and date filters are empty. There the exact path reads that one window by its project
+	// and probes its message and its issue once, while a walk reads the message index through
+	// every other project's windows, so the planner takes the exact path.
+	// The walk the plans below take for CACHE is then the planner's choice by cost, not the only
+	// plan the statement's shape allows. CACHE cannot be the control: its exact path probes the
+	// message and the issue of each of its 5,000 windows before it sorts them, so a walk is
+	// cheaper there even with q materialized.
+	oneWindow := parameters
+	oneWindow.project = "CACHES1"
+	oneWindowArguments := presentMeaningArguments(t, ctx, database, oneWindow, queryVector(), identity)
 	opaque := strings.Replace(statement, searchQOpener(12, true), searchQOpener(12, false), 1)
 	if opaque == statement {
 		t.Fatal("the fixture did not replace the live query-parameter CTE")
 	}
-	control := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, opaque, settings, arguments...)
+	control := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, opaque, settings, oneWindowArguments...)
 	for _, node := range explaintest.Nodes(t, control) {
 		if node.Index == "embeddings_cosine_message_block" && node.Loops > 0 {
-			t.Fatal("the fixture's materialized-parameter control already walks the kind index")
+			t.Fatalf("with q materialized, the message arm walks embeddings_cosine_message_block for %s, a project of one message window, "+
+				"so this fixture cannot separate the walk from the exact path under the statement's present shape:\n%s", oneWindow.project, control)
 		}
 	}
 	// Compare the same statement with its access tests made true. This is the
@@ -315,7 +333,8 @@ func meaningQueryPlan(t *testing.T, database *store.Store, embedder embed.Embedd
 // answer among them (presentMeaningArguments), and returns the plan's root and the EXPLAIN output
 // itself, which a failing test prints. Every plan it reads is held to the reads of search_items a
 // search of the present makes (requirePresentSearchReads): the bm25 read, explained under the same
-// settings, through its ordered bm25 scans, and the statement through the count's index alone.
+// settings, through its ordered bm25 scans, its owner count body through the count's index, and
+// the request statement through owner functions with no direct table read.
 func meaningPlanOf(
 	t *testing.T, database *store.Store, embedder embed.Embedder, statement, project string, settings ...string,
 ) (planNode, []byte) {
@@ -329,15 +348,17 @@ func meaningPlanOf(
 	return root, planJSON
 }
 
-// planTreeOf is the plan Postgres builds for statement bound to arguments, under settings. It
-// runs in a transaction of its own, rolled back when the test ends, and answers the plan's root
-// node and the EXPLAIN output itself, which a failing test prints.
+// planTreeOf is the plan Postgres builds for statement bound to arguments, under settings, as the
+// request role runs it: in a transaction of the database's request store
+// (storetest.Request) under searchPlanViewer, which has taken dispatch_app and the viewer's
+// settings before settings, rolled back when the test ends. It answers the plan's root node and
+// the EXPLAIN output itself, which a failing test prints.
 func planTreeOf(
 	t *testing.T, database *store.Store, statement string, arguments []any, settings ...string,
 ) (planNode, []byte) {
 	t.Helper()
-	ctx := context.Background()
-	tx, err := database.Pool.Begin(ctx)
+	ctx := store.WithViewer(context.Background(), searchPlanViewer)
+	tx, err := storetest.Request(t, database).Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
@@ -450,6 +471,15 @@ func TestTheCrossProjectQuestionStatementReadsTheHNSWIndex(t *testing.T) {
 // window row's project is what the joined side must not hold, and the joined side's read of the
 // issue's project is what the scoped side replaces.
 //
+// Both sides are read as the request role reads them (planTreeOf), where every scan of
+// embeddings carries the table's row-security filter, dispatch_embedding_visible(project_key,
+// kind, id) (migration 20261128165800). That call names the column without testing it against
+// the project searched, and it keeps a row the fill has not labelled by the item the row embeds,
+// so the matcher of a test of the window row's project reads a comparison of the column
+// (readsTheWindowsProject), never a mention of it. Two controls hold the matcher to that both
+// ways on the same fixture: the joined statement with `e.project_key = $2` planted in its message
+// arm fails the joined side, and the scoped statement with it taken out fails the scoped side.
+//
 // The fixture is the shape the measurement was taken on: one small project beside a crowd of
 // another project's windows, analyzed so the planner's statistics hold the difference.
 // enable_seqscan is off, as every plan test of this package reads its plan; enable_sort is left
@@ -472,16 +502,21 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 		t.Fatalf("analyze embeddings: %v", err)
 	}
 	const walk = "CTE meaning_message_walk"
+	// windowProjectTest matches a condition that compares a project_key column, on either side of
+	// the `=`, as EXPLAIN prints `e.project_key = $2` on a scan of embeddings
+	// (`project_key = 'SARM'::text`), and not the column named as a function's argument.
+	windowProjectTest := regexp.MustCompile(`\bproject_key = |= (\w+\.)?project_key\b`)
 	// readsTheWindowsProject matches a read of embeddings that tests the window row's own
-	// project: a scan naming the table, or an index of it, under a project_key condition.
+	// project: a scan naming the table, or an index of it, under a condition comparing
+	// project_key. The row-security filter's call alone is no such test (the comment above).
 	readsTheWindowsProject := func(node planNode) bool {
 		return (node.Relation == "embeddings" || strings.HasPrefix(node.IndexName, "embeddings")) &&
-			strings.Contains(strings.Join(node.conditions(), " "), "project_key")
+			windowProjectTest.MatchString(strings.Join(node.conditions(), " "))
 	}
 
 	recordEmbeddingProjectKeyFill(t, database, true)
-	root, planJSON := meaningPlanOf(t, database, embedder, meaningStatementAsSearchPicksIt(t, database, "SARM"),
-		"SARM", "set local enable_seqscan = off")
+	scoped := meaningStatementAsSearchPicksIt(t, database, "SARM")
+	root, planJSON := meaningPlanOf(t, database, embedder, scoped, "SARM", "set local enable_seqscan = off")
 	leg := root.find(func(node planNode) bool { return node.SubplanName == walk })
 	if leg == nil {
 		t.Fatalf("the plan has no node for %s:\n%s", walk, planString(t, planJSON))
@@ -523,6 +558,57 @@ func TestTheScopedMeaningStatementReadsTheProjectIndex(t *testing.T) {
 		t.Errorf("while the fill runs the joined message arm tests the window row's project at %s, which loses every row the fill has not labelled:\n%s",
 			window.NodeType, planString(t, planJSON))
 	}
+
+	// The controls, each a copy of one side's statement with the message arm's own comparison of
+	// the window row's project planted or taken out by its text in every copy of the arm's
+	// selection that searchMeaningCandidates writes: the walk, the count that judges whether a
+	// short walk reached every row in scope, and the exact sort that stands in for a short walk.
+	// Each is explained on the same fixture as the sides are.
+	const messageArm = "e.kind = 'message_block' and e.embedding is not null and e.model = $11"
+	windowsProject := meaningOneProject.candidateProject("")
+	// copies is how many times searchMeaningCandidates writes an arm's selection, read from the
+	// function itself, so a control plants on, or takes out of, each copy the statement holds.
+	const selection = "<the arm's selection>"
+	copies := strings.Count(searchMeaningCandidates("meaning_message", selection, "distance", "depth"), selection)
+	plantedWalk := func(t *testing.T, statement, arm, planted string) (*planNode, []byte) {
+		t.Helper()
+		if count := strings.Count(statement, arm); count != copies {
+			t.Fatalf("the statement holds %d of the message arm's predicate %q, want %d, one in each copy of the arm's selection searchMeaningCandidates writes (its walk, its exact-scope count and its exact sort): the control cannot plant on each of them",
+				count, arm, copies)
+		}
+		root, planJSON := meaningPlanOf(t, database, embedder, strings.ReplaceAll(statement, arm, planted),
+			"SARM", "set local enable_seqscan = off")
+		leg := root.find(func(node planNode) bool { return node.SubplanName == walk })
+		if leg == nil {
+			t.Fatalf("the control's plan has no node for %s:\n%s", walk, planString(t, planJSON))
+		}
+		return leg, planJSON
+	}
+	t.Run("the joined statement testing the window row's project", func(t *testing.T) {
+		arm := messageArm + meaningOneProjectJoined.candidateProject("i.project_key")
+		leg, planJSON := plantedWalk(t, joined, arm, arm+windowsProject)
+		limit := leg.find(func(node planNode) bool { return node.NodeType == "Limit" })
+		if limit == nil {
+			t.Fatalf("the control's joined message arm reads its candidates under no limit:\n%s", planString(t, planJSON))
+		}
+		window := limit.find(readsTheWindowsProject)
+		if window == nil {
+			t.Errorf("the control made the joined message arm test `e.project_key = $2` inside its limit, and the matcher found no test of the window row's project there:\n%s",
+				planString(t, planJSON))
+			return
+		}
+		t.Logf("the control made the joined message arm test `e.project_key = $2`, and the matcher found it at %s under %q",
+			window.NodeType, strings.TrimSpace(strings.Join(window.conditions(), " ")))
+	})
+	t.Run("the scoped statement testing no project", func(t *testing.T) {
+		leg, planJSON := plantedWalk(t, scoped, messageArm+windowsProject, messageArm)
+		if window := leg.find(readsTheWindowsProject); window != nil {
+			t.Errorf("the control took `e.project_key = $2` out of the scoped message arm, and the matcher still found a test of the window row's project at %s:\n%s",
+				window.NodeType, planString(t, planJSON))
+			return
+		}
+		t.Logf("the control took `e.project_key = $2` out of the scoped message arm, and the matcher found no test of the window row's project in its walk")
+	})
 }
 
 // meaningStatementAsSearchPicksIt is the meaning statement a scoped search of project runs on
@@ -754,17 +840,19 @@ func seesEveryRow(nodeType string) bool {
 // estimate of the rows the node answers, which TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs
 // reads of the count's scan.
 type planNode struct {
-	NodeType    string     `json:"Node Type"`
-	Alias       string     `json:"Alias,omitempty"`
-	Relation    string     `json:"Relation Name,omitempty"`
-	IndexName   string     `json:"Index Name,omitempty"`
-	IndexCond   string     `json:"Index Cond,omitempty"`
-	RecheckCond string     `json:"Recheck Cond,omitempty"`
-	Filter      string     `json:"Filter,omitempty"`
-	JoinFilter  string     `json:"Join Filter,omitempty"`
-	SubplanName string     `json:"Subplan Name,omitempty"`
-	Rows        float64    `json:"Plan Rows,omitempty"`
-	Plans       []planNode `json:"Plans,omitempty"`
+	NodeType     string     `json:"Node Type"`
+	Alias        string     `json:"Alias,omitempty"`
+	Relation     string     `json:"Relation Name,omitempty"`
+	FunctionName string     `json:"Function Name,omitempty"`
+	FunctionCall string     `json:"Function Call,omitempty"`
+	IndexName    string     `json:"Index Name,omitempty"`
+	IndexCond    string     `json:"Index Cond,omitempty"`
+	RecheckCond  string     `json:"Recheck Cond,omitempty"`
+	Filter       string     `json:"Filter,omitempty"`
+	JoinFilter   string     `json:"Join Filter,omitempty"`
+	SubplanName  string     `json:"Subplan Name,omitempty"`
+	Rows         float64    `json:"Plan Rows,omitempty"`
+	Plans        []planNode `json:"Plans,omitempty"`
 }
 
 // conditions are every condition the node carries, in no particular order.
@@ -817,6 +905,83 @@ func planString(t *testing.T, planJSON []byte) string {
 // the related-item check ranks reads (0010, and 20261108015800 takes its pending list off).
 const issuesSearchIndex = "issues_search"
 
+// searchPlanViewer is the viewer the plans of this file are read under as the request role: open,
+// in a deployment that holds a private project, so no policy takes its fast path. What a plan
+// reads does not move with the viewer, whose settings the policies read as the statement runs.
+var searchPlanViewer = model.Viewer{Open: true, AnyPrivate: true}
+
+// searchRequestRole is the settings statement for searchPlanViewer, written out whole, for a
+// plan read on a connection of the system pool's (a prepared statement's generic plan, which the
+// request pool, handing out no connection, cannot prepare): it takes dispatch_app and the
+// viewer's settings for the rest of the transaction, as the request pool's own statement does,
+// with each of the six settings that statement sends, the empty credential of a viewer with none.
+const searchRequestRole = `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
+	set_config('dispatch.viewer_person', '', true), set_config('dispatch.viewer_open', 'true', true),
+	set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', 'true', true),
+	set_config('dispatch.viewer_credential', '', true)`
+
+// requestPlanWithoutSeqScans is planWithoutSeqScans as the request role runs statement: in a
+// transaction of database's request store (storetest.Request) under searchPlanViewer.
+func requestPlanWithoutSeqScans(t *testing.T, database *store.Store, statement string, arguments ...any) json.RawMessage {
+	t.Helper()
+	ctx := store.WithViewer(context.Background(), searchPlanViewer)
+	tx, err := storetest.Request(t, database).Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan's transaction as the request role: %v", err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+		t.Fatalf("disable sequential scans: %v", err)
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
+		t.Fatalf("explain the statement as the request role: %v", err)
+	}
+	return explaintest.OnePlan(t, raw)
+}
+
+// candidatePlanWithoutSeqScans is the plan of the body of function, an owner-run function of
+// form F2 or F3, as the function runs it: as its owner and under its own plan_cache_mode
+// (lookupBodyExplained), bound to arguments where that plan is made for them, with sequential
+// scans off. A statement's own plan shows the function as a Function Scan and nothing of what it
+// reads, so a test of the index a read keeps reads it here; the body is read from pg_proc, so it
+// is the text the function runs.
+func candidatePlanWithoutSeqScans(t *testing.T, database *store.Store, function string, arguments ...any) json.RawMessage {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the plan's transaction: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, "set local enable_seqscan = off"); err != nil {
+		t.Fatalf("disable sequential scans: %v", err)
+	}
+	return explaintest.OnePlan(t, lookupBodyExplained(t, tx, function, arguments))
+}
+
+// lookupBody is the body of the owner-run function, read from pg_proc: the statement the function
+// runs as its owner, which a plan test explains bound to the function's arguments.
+func lookupBody(t *testing.T, database *store.Store, function string) string {
+	t.Helper()
+	var body string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select p.prosrc from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = $1`, function).Scan(&body); err != nil {
+		t.Fatalf("read the body of %s: %v", function, err)
+	}
+	return body
+}
+
+// planCallsFunction reports whether the plan reads function through a Function Scan.
+func planCallsFunction(t testing.TB, plan json.RawMessage, function string) bool {
+	t.Helper()
+	var root planNode
+	if err := json.Unmarshal(plan, &root); err != nil {
+		t.Fatalf("decode the plan tree: %v", err)
+	}
+	return root.find(func(node planNode) bool { return node.FunctionName == function }) != nil
+}
+
 // The issue arm's vector match is an index condition of its own, which is what lets the planner
 // read issues_search for it. Before INFRA-1042 the arm made one predicate do two jobs -
 // `(i.search @@ q.tsq or i.key = any(q.own_keys))` - and the plan carried that OR whole, as a
@@ -828,14 +993,14 @@ const issuesSearchIndex = "issues_search"
 // A search of the present matches no issue through issues_search: its
 // bm25 read ranks search_items, and its issue arm joins the read's answer to issues, beside the
 // second arm of the issues the query names by key. The arm buildSearchKeywordLegs writes, split as
-// above, is the related-item check's keyword statement's (relatedKeywordQuery). So three things
-// are held. That statement's vector match is read from issues_search under a condition naming
-// nothing but the match. The search of the present reads search_items through its bm25 read's
-// ordered scans and its statement's count alone (requirePresentSearchReads). And in neither plan
-// does a condition test the vector and the key together, which is the shape that cost the arm its
-// index.
+// above, is the related-item check's keyword statement's (relatedKeywordQuery). Under row security
+// its match is the arm's candidate function's (dispatch_issue_matches, form F3), since `@@` is
+// not leakproof. The request-role plan must call that function, whose body reads issues_search
+// under a condition naming nothing but the match. The search of the present reads search_items
+// through its bm25 read's ordered scans and owner count/keyed functions (requirePresentSearchReads).
+// No condition of the request or candidate plans may test the vector and the key together.
 //
-// Sequential scans are off for the plan, as every plan test in this package runs: a fixture of a
+// Sequential scans are off for the plans, as every plan test in this package runs: a fixture of a
 // handful of rows is read fastest whole whatever indexes exist, so this says the arm's shape
 // permits the index scan, which is the claim under test. What a corpus of production's size
 // makes the planner choose is scripts/search-measure's to measure.
@@ -849,27 +1014,35 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 		"'astrolabe'", "", suggestionSearchDepth, "astrolabe", headlineOptions, 0, contracts.SearchKindDepth, searchFusionK,
 		[]string{"astrolabe"}, []float64{2.5},
 	}, documentSearchSeen()...)
-	related := planWithoutSeqScans(t, database, relatedKeywordQuery, relatedArguments...)
+	related := requestPlanWithoutSeqScans(t, database, relatedKeywordQuery, relatedArguments...)
+	if !planCallsFunction(t, related, "dispatch_issue_matches") {
+		t.Fatalf("the plan under the request role does not call dispatch_issue_matches, so the issue arm's match is not its candidate function's:\n%s", related)
+	}
+	candidates := candidatePlanWithoutSeqScans(t, database, "dispatch_issue_matches", "'astrolabe'", "")
 	matched := false
-	for _, scan := range explaintest.IndexScans(t, related) {
+	for _, scan := range explaintest.IndexScans(t, candidates) {
 		if scan.Index != issuesSearchIndex {
 			continue
 		}
 		matched = true
 		if !strings.Contains(scan.Cond, "@@") {
-			t.Errorf("%s is read under %q, want the tsquery match as its condition:\n%s", issuesSearchIndex, scan.Cond, related)
+			t.Errorf("%s is read under %q, want the tsquery match as its condition:\n%s", issuesSearchIndex, scan.Cond, candidates)
 		}
 	}
 	if !matched {
-		t.Fatalf("no scan of the related-item check's keyword plan reads %s, so the issue arm's vector match is no index condition:\n%s",
-			issuesSearchIndex, related)
+		t.Fatalf("no scan of dispatch_issue_matches' body reads %s, so the issue arm's vector match is no index condition:\n%s",
+			issuesSearchIndex, candidates)
 	}
 
 	parameters := searchParameters{text: "astrolabe", limit: searchDefaultLimit, viewer: everyProjectViewer}
-	present := planWithoutSeqScans(t, database, searchKinds(0).statements().keyword, presentKeywordArguments(t, ctx, database, parameters)...)
-	requirePresentSearchReads(t, ctx, database, "the keyword statement of the present", parameters, present, "set local enable_seqscan = off")
+	present := requestPlanWithoutSeqScans(t, database, searchKinds(0).statements().keyword, presentKeywordArguments(t, ctx, database, parameters)...)
+	requirePresentSearchReads(t, ctx, database, "the keyword statement of the present", parameters, present, searchRequestRole, "set local enable_seqscan = off")
 
-	for name, plan := range map[string]json.RawMessage{"the related-item check's keyword statement": related, "the keyword statement of the present": present} {
+	for name, plan := range map[string]json.RawMessage{
+		"the related-item check's keyword statement": related,
+		"dispatch_issue_matches' body":               candidates,
+		"the keyword statement of the present":       present,
+	} {
 		var root planNode
 		if err := json.Unmarshal(plan, &root); err != nil {
 			t.Fatalf("decode the plan tree: %v", err)
@@ -889,19 +1062,21 @@ func TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch(t *testing.T) {
 	}
 }
 
-// searchPlanSettings is what the plans of the search statements below are read under.
-// Sequential scans off alone is not enough, for the reason refs' planSettings gives: the planner
-// can still hash or merge a whole relation into a join, reading it under a node that carries no
-// index condition, so both are off as well, and what is left is the nested loop over an index
-// each arm is written for. Sorts are off for the reason
-// TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan gives: on a fixture's few rows a meaning
-// arm is read through embeddings_pkey and sorted whatever its shape, rather than ordered by the
-// HNSW index its shape permits. Incremental sorts are off with them, or the planner keeps a sort
-// off a `distinct on` by reading the table it is keyed on whole in that key's order (the comment
-// arm's comments, through comments_pkey) and sorting the rest of each group, where with both off
-// it sorts what it read through the arm's own index. So a plan says what the statement's shape
-// permits, not what a corpus's planner would choose.
+// searchPlanSettings is what the plans of the search statements below are read under. The
+// request role and searchPlanViewer's settings come first (searchRequestRole), so each plan is the
+// one a request runs under row security. Sequential scans off alone is not enough, for
+// the reason refs' planSettings gives: the planner can still hash or merge a whole relation into a
+// join, reading it under a node that carries no index condition, so both are off as well, and
+// what is left is the nested loop over an index each arm is written for. Sorts are off for the
+// reason TestSearchMeaningLegsUseTheHNSWIndexNotASequentialScan gives: on a fixture's few rows a
+// meaning arm is read through embeddings_pkey and sorted whatever its shape, rather than ordered
+// by the HNSW index its shape permits. Incremental sorts are off with them, or the planner keeps a
+// sort off a `distinct on` by reading the table it is keyed on whole in that key's order (the
+// comment arm's comments, through comments_pkey) and sorting the rest of each group, where with
+// both off it sorts what it read through the arm's own index. So a plan says what the statement's
+// shape permits, not what a corpus's planner would choose.
 var searchPlanSettings = []string{
+	searchRequestRole,
 	"set local enable_seqscan = off",
 	"set local enable_hashjoin = off",
 	"set local enable_mergejoin = off",
@@ -915,38 +1090,49 @@ type searchStatementPlan struct {
 	plan json.RawMessage
 }
 
-// searchStatementPlans is both plans of statement bound to arguments, each read under
-// searchPlanSettings on connection: the generic plan a prepared statement settles on
-// (explaintest.GenericPlan, prepared under name with the parameter types Postgres gives the
-// statement and executed with arguments as literals of those types, statementLiterals), and the
-// plan Postgres builds knowing the values bound, under force_custom_plan.
+// searchStatementPlans reads both plans of statement under searchPlanSettings on connection:
+// prepared under name with the parameter types and literal arguments from statementLiterals,
+// then explained with verbose output under force_generic_plan and force_custom_plan.
+// The latter plan uses the bound values; the former does not.
 func searchStatementPlans(t *testing.T, connection *pgxpool.Conn, name, statement string, arguments []any) []searchStatementPlan {
 	t.Helper()
 	ctx := context.Background()
 	types, literals := statementLiterals(t, connection, statement, arguments)
-	generic := explaintest.GenericPlan(t, ctx, connection, name, statement, types, literals, searchPlanSettings...)
-
-	tx, err := connection.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction %s is explained with its values in: %v", name, err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	for _, setting := range append(slices.Clone(searchPlanSettings), "set local plan_cache_mode = force_custom_plan") {
-		if _, err := tx.Exec(ctx, setting); err != nil {
-			t.Fatalf("%s: %v", setting, err)
+	var plans []searchStatementPlan
+	for _, mode := range []struct{ name, setting string }{
+		{"generic", "force_generic_plan"}, {"with values", "force_custom_plan"},
+	} {
+		tx, err := connection.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin %s's %s plan: %v", name, mode.name, err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		for _, setting := range append(slices.Clone(searchPlanSettings), "set local plan_cache_mode = "+mode.setting) {
+			if _, err := tx.Exec(ctx, setting); err != nil {
+				t.Fatalf("%s: %v", setting, err)
+			}
+		}
+		if _, err := tx.Exec(ctx, "prepare "+name+" ("+strings.Join(types, ", ")+") as "+statement); err != nil {
+			t.Fatalf("prepare %s: %v", name, err)
+		}
+		var raw []byte
+		if err := tx.QueryRow(ctx, "explain (verbose, format json) execute "+name+"("+strings.Join(literals, ", ")+")").Scan(&raw); err != nil {
+			t.Fatalf("explain %s's %s plan: %v", name, mode.name, err)
+		}
+		plans = append(plans, searchStatementPlan{mode.name, explaintest.OnePlan(t, raw)})
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatalf("roll back %s's %s plan: %v", name, mode.name, err)
+		}
+		if _, err := connection.Exec(ctx, "deallocate "+name); err != nil {
+			t.Fatalf("deallocate %s: %v", name, err)
 		}
 	}
-	var raw []byte
-	if err := tx.QueryRow(ctx, "explain (format json) "+statement, arguments...).Scan(&raw); err != nil {
-		t.Fatalf("explain %s with its values: %v", name, err)
-	}
-	return []searchStatementPlan{{"generic", generic}, {"with values", explaintest.OnePlan(t, raw)}}
+	return plans
 }
 
-// statementLiterals is what explaintest.GenericPlan prepares statement under and executes it
-// with: the type Postgres gives each of its parameters (statementTypes), and each of arguments
-// written as a literal of that type, which Postgres writes itself (quote_nullable over the value
-// cast to text), so no value is spelled by hand.
+// statementLiterals supplies searchStatementPlans with the type Postgres gives each parameter
+// (statementTypes) and each argument as a literal of that type. Postgres writes the literals
+// itself (quote_nullable over the value cast to text), so no value is spelled by hand.
 func statementLiterals(t *testing.T, connection *pgxpool.Conn, statement string, arguments []any) (types, literals []string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1027,14 +1213,36 @@ func (c *planIndexCatalog) index(t *testing.T, index string) [3]string {
 // searchPlanTree is a plan's nodes in the order explaintest.Nodes walks them, with each node's
 // children (explaintest.Children).
 type searchPlanTree struct {
-	nodes    []explaintest.Node
-	children [][]int
+	nodes     []explaintest.Node
+	children  [][]int
+	functions map[int]string
+	calls     map[int]string
 }
 
 func newSearchPlanTree(t *testing.T, plan json.RawMessage) searchPlanTree {
 	t.Helper()
 	nodes := explaintest.Nodes(t, plan)
-	return searchPlanTree{nodes: nodes, children: explaintest.Children(nodes)}
+	functions := map[int]string{}
+	calls := map[int]string{}
+	var root planNode
+	if err := json.Unmarshal(plan, &root); err != nil {
+		t.Fatalf("read a plan's function scans: %v", err)
+	}
+	next := 0
+	var readFunctions func(planNode)
+	readFunctions = func(node planNode) {
+		at := next
+		next++
+		if node.FunctionName != "" {
+			functions[at] = node.FunctionName
+			calls[at] = node.FunctionCall
+		}
+		for _, child := range node.Plans {
+			readFunctions(child)
+		}
+	}
+	readFunctions(root)
+	return searchPlanTree{nodes: nodes, children: explaintest.Children(nodes), functions: functions, calls: calls}
 }
 
 // relationOf is the table the node at position at reads: the relation it names, or, for a
@@ -1277,10 +1485,13 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 
 // TestEverySearchStatementReadsEachGrowingTableThroughAnIndex checks the keyword and meaning
 // statements of the present for each kind set, and their preceding BM25 reads. It checks generic
-// and value-aware plans for index conditions on growing tables, except ordered HNSW and BM25
-// scans and bitmap GIN scans. Whole reads of projects and the single-row fill markers
-// session_projects_filled and embeddings_project_key_backfill are also allowed. It checks the
-// count's search_items index and meaning arms.
+// and value-aware plans as dispatch_app under searchPlanSettings for index conditions on growing
+// tables, except ordered HNSW scans, and ordered BM25 and bitmap GIN scans in the BM25 read.
+// Whole reads of projects and the single-row fill markers session_projects_filled and
+// embeddings_project_key_backfill are also allowed. The count must read search_items_search.
+// The related-item check's keyword arms use owner candidates and primary-key re-reads
+// (TestTheIssueKeywordArmMatchesItsVectorThroughIssuesSearch,
+// TestEveryDocumentArmSearchesTheDocumentSearchIndex).
 //
 // The fixture is newDocumentSearchFixture's two thousand documents, and two thousand each of
 // issues, comments, asks and messages and ten thousand document blocks beside them
@@ -1332,7 +1543,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 			switch {
 			case relation == "projects", relation == "session_projects_filled", relation == "embeddings_project_key_backfill":
 			case node.Type == "Index Scan" && method == "hnsw" && strings.Contains(node.OrderBy, "<=>"):
-			case node.Type == "Bitmap Index Scan" && method == "gin":
+			case bm25 && node.Type == "Bitmap Index Scan" && method == "gin":
 			case bm25 && node.Type == "Index Scan" && method == "bm25" && strings.Contains(node.OrderBy, "<@>"):
 			default:
 				t.Errorf("%s, %s plan: %s reads %s with no index condition (under %q)",
@@ -1395,6 +1606,11 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 				read := bm25ReadPlan(t, ctx, fixture.database, parameters, searchPlanSettings...)
 				requireKeyed(t, name+", its bm25 read", "with values", read, true)
 				requireBM25ReadThroughItsIndexes(t, name, read, set.candidateKinds())
+				count := bm25BodyPlan(t, ctx, fixture.database, parameters, true, false, "", searchPlanSettings...)
+				requireKeyed(t, name+", its owner count body", "with values", count, true)
+				if requireBM25CountBody(t, name+", its owner count body", count) == 0 {
+					t.Errorf("%s's count body reads no search_items:\n%s", name, explaintest.Outline(t, count))
+				}
 				prepared := fmt.Sprintf("growing_reads_%d_%d", set, number)
 				for _, plan := range searchStatementPlans(t, connection, prepared, field.text, arguments) {
 					tree := requireKeyed(t, name, plan.mode, plan.plan, false)

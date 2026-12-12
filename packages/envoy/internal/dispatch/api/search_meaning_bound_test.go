@@ -146,11 +146,11 @@ func holdMeaningStatements(t *testing.T, database *store.Store) (release func())
 // on messages, which the keyword statement names as well, since the bm25 read, which a search of
 // the present runs before its keyword statement and before its meaning statement alike
 // (readBM25), names messages too, to leave out the posts a delete has marked
-// (searchBM25PostStands): a hold on messages holds that read, and a hedged search would wait on
-// its read, not on its keyword statement. The meaning statement's page read names message_blocks
-// too, so the hold holds that statement as well, which no test that takes it depends on being
-// otherwise: each lets the meaning statement end first, holds it on embeddings as well, or ends
-// the search before either statement answers.
+// (dispatch_bm25_sql's standing-post probes): a hold on messages holds that read, and a hedged
+// search would wait on its read, not on its keyword statement. The meaning statement's page read
+// names message_blocks too, so the hold holds that statement as well, which no test that takes it
+// depends on being otherwise: each lets the meaning statement end first, holds it on embeddings as
+// well, or ends the search before either statement answers.
 func holdKeywordStatements(t *testing.T, database *store.Store) (release func()) {
 	t.Helper()
 	return holdLock(t, database, "lock table message_blocks in access exclusive mode")
@@ -204,7 +204,7 @@ func TestMeaningScanAppliesTheServersBoundToItsTransaction(t *testing.T) {
 	t.Parallel()
 	_, database, deps := newTestServer(t, testServerOptions{})
 	ctx := context.Background()
-	tx, err := directServer(deps).beginMeaningScan(ctx, false)
+	tx, err := directServer(deps).beginMeaningScan(store.WithViewer(ctx, personViewer(t, database, "alice")), false)
 	if err != nil {
 		t.Fatalf("begin the meaning scan: %v", err)
 	}
@@ -255,7 +255,7 @@ func TestKeywordScanAppliesTheBoundAndTheConnectionCheckToItsTransaction(t *test
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
 
-	tx, err := directServer(deps).beginSearchRead(ctx, searchKeywordScan, searchStatementBound, true)
+	tx, err := directServer(deps).beginSearchRead(store.WithViewer(ctx, personViewer(t, database, "alice")), searchKeywordScan, searchStatementBound, true)
 	if err != nil {
 		t.Fatalf("begin the keyword scan: %v", err)
 	}
@@ -309,8 +309,9 @@ func TestMeaningScanRollsBackWhenASettingFails(t *testing.T) {
 	searchMeaningScan = []string{`set local statement_timeout = 'not a duration'`}
 	testcleanup.Add(t, func() { searchMeaningScan = healthy })
 
+	viewed := store.WithViewer(ctx, personViewer(t, database, "alice"))
 	before := database.Pool.Stat().AcquiredConns()
-	tx, err := directServer(deps).beginMeaningScan(ctx, false)
+	tx, err := directServer(deps).beginMeaningScan(viewed, false)
 	if err == nil {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("begin the meaning scan over a setting the server refuses = no error, want the failure reported")
@@ -588,9 +589,11 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 
 	// The check searched by meaning on this server, before the bound on its statement was
 	// shortened.
+	asked := asPerson(t, srv, "alice")
+	viewer, _ := store.ViewerFrom(asked)
 	var healthy *model.Suggestions
 	testwait.Returns(t, "the check before the bound was shortened", func() {
-		healthy = srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
+		healthy = srv.relatedCheck(asked, relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(viewer)})
 	})
 	if healthy.Search != "meaning_and_keywords" || healthy.SearchNote != "" {
 		t.Fatalf("suggestions = %+v before the bound was shortened, want found by meaning and keywords", healthy)
@@ -600,7 +603,7 @@ func TestRelatedCheckReportsAMeaningStatementTheServerEndedAsATimeout(t *testing
 	release := holdMeaningStatements(t, database)
 	var suggestions *model.Suggestions
 	testwait.Returns(t, "the check whose meaning statement the server ends", func() {
-		suggestions = srv.relatedCheck(context.Background(), relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(everyProjectViewer)})
+		suggestions = srv.relatedCheck(asked, relatedInput{project: "MBOUND", text: text, viewer: fixedRelatedViewer(viewer)})
 	})
 	release()
 	if suggestions.Outcome != "found" || suggestions.Search != "keywords_only" ||
@@ -663,9 +666,13 @@ var searchMeaningBoundAtACutSetting = store.StatementTimeoutSetting(9 * time.Sec
 // statement at a cut), with searchClientConnectionCheck in more. It reads the statements its own
 // backend ran before it, newest first: a commit, rollback, end or abort met before any begin is a
 // statement run outside any transaction, and a begin met before the settings is a transaction
-// that did not apply them. A rollback to a savepoint ends no transaction. The message for a
-// transaction that did not apply them names the `set local` statements it did run between its
-// begin and the statement, oldest first, so that a statement holding another bound shows itself.
+// that did not apply them. A rollback to a savepoint ends no transaction. A text whose first
+// statement is a begin (`begin`, `begin ...`, `begin;`, `start transaction`) opens a transaction,
+// whatever follows it in the same text: the request store sends its begin and the viewer's
+// settings as one text (store/viewer.go beginWith, "begin; select set_config('role', ..."), and
+// none of the settings is in it. The message for a transaction that did not apply them names the
+// `set local` statements it did run between its begin and the statement, oldest first, so that a
+// statement holding another bound shows itself.
 //
 // apart is how the code under test sent the settings. With apart false they must all be in one
 // `set local` statement, separated by "; ", as beginSearchScan sends its settings at the present
@@ -686,7 +693,8 @@ func unboundedBecause(seen []backendStatement, at int, apart bool, setting strin
 		case text == "commit" || text == "rollback" || text == "end" || text == "abort":
 			return fmt.Sprintf("it ran on backend %d in no transaction: the last one there ended (%s) before it and none began after",
 				pid, text)
-		case text == "begin" || strings.HasPrefix(text, "begin ") || strings.HasPrefix(text, "start transaction"):
+		case text == "begin" || strings.HasPrefix(text, "begin ") || strings.HasPrefix(text, "begin;") ||
+			strings.HasPrefix(text, "start transaction"):
 			if len(missing) == 0 {
 				return ""
 			}
@@ -850,18 +858,19 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 
 	// over is a search the route serves, on path with query, as alice. direct is a search of
 	// parameters through runSearch, the route's own entry point, which is how a set no request
-	// names is run.
+	// names is run, as alice too (under her viewer, as the route runs it).
 	over := func(path string, query url.Values) func(*testing.T) displaymodel.SearchResponse {
 		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
 			return searchResponseOn(t, handler, path, query.Encode())
 		}
 	}
+	asAlice := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
 	direct := func(parameters searchParameters) func(*testing.T) displaymodel.SearchResponse {
 		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
 			served := directServer(deps)
-			response, err := served.runSearch(context.Background(), directSearchOrigin(), parameters)
+			response, err := served.runSearch(asAlice, directSearchOrigin(), parameters)
 			// The search's record is stored on the direct server's own background work, which no
 			// cleanup waits for, so the run waits for it before the database it writes can close.
 			served.detached.Wait()
@@ -1036,7 +1045,7 @@ func TestSearchScansAtACutApplyTheBoundAndTheConnectionCheck(t *testing.T) {
 		t.Fatalf("statement_timeout = %q and client_connection_check_interval = %q on the pool before any scan, "+
 			"want defaults other than the scan's, or this test reads nothing", defaultTimeout, defaultCheck)
 	}
-	atCut := asof.WithCut(context.Background(), databaseCut(t, database))
+	atCut := asof.WithCut(store.WithViewer(context.Background(), personViewer(t, database, "alice")), databaseCut(t, database))
 	served := directServer(deps)
 	for _, scan := range []struct {
 		name    string
@@ -1457,12 +1466,13 @@ func TestEverySearchStatementAtACutRunsInsideItsBoundedTransaction(t *testing.T)
 			return searchResponseOn(t, handler, path, query.Encode())
 		}
 	}
+	asAlice := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
 	direct := func(parameters searchParameters) func(*testing.T) displaymodel.SearchResponse {
 		return func(t *testing.T) displaymodel.SearchResponse {
 			t.Helper()
 			parameters.versions = &versions
 			served := directServer(deps)
-			response, err := served.runSearch(asof.WithCut(context.Background(), cut), directSearchOrigin(), parameters)
+			response, err := served.runSearch(asof.WithCut(asAlice, cut), directSearchOrigin(), parameters)
 			// The search's record is stored on the direct server's own background work, which no
 			// cleanup waits for, so the run waits for it before the database it writes can close.
 			served.detached.Wait()

@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// messageRoutesMux serves both message routes behind the listener's real API authentication.
+// messageRoutesMux serves both message routes behind the listener's real API authentication,
+// with the all-public view of private projects every listener authentication carries
+// (main.go sets apiAuthConfig.privateProjects before it serves), as this package's other rigs do.
 func messageRoutesMux(t *testing.T, d *listenerDeps, issuer clusterIssuer, tokens *brokerTokens) http.Handler {
 	t.Helper()
 	logger := listenerRigLogger(t, "role keep")
@@ -29,7 +31,8 @@ func messageRoutesMux(t *testing.T, d *listenerDeps, issuer clusterIssuer, token
 	routes.Handle("/v1/messages/send", sendHandler(d, logger))
 	return apiAuth(listenerAPIAuth{
 		token: rigSharedToken, verifier: issuer.verifier,
-		accounts: []string{rigDispatchPrincipal, listenerListedSubject}, brokers: tokens, logger: logger,
+		accounts: []string{rigDispatchPrincipal, listenerListedSubject}, brokers: tokens,
+		privateProjects: allPublicView(), logger: logger,
 	}, routes)
 }
 
@@ -199,7 +202,7 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		publish := listener.cfg.keepPublish
 		t.Cleanup(func() { listener.cfg.keepPublish = publish })
 		var keepForSeen time.Duration
-		listener.cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+		listener.cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (contracts.StoredAck, error) {
 			if subject == laneSubject {
 				keepForSeen = keep.For
 			}

@@ -38,8 +38,7 @@ import (
 // reduce the candidate set.
 //
 // The project and author tests are written as searchPlanNeutral writes search's. The author test
-// reads the ask's id through the joined window (`case when e.id is not null then k.id end`,
-// which is k.id), so the planner tests it on a joined row and not on each ask its scan reads.
+// reads k.id alone, so the planner can reuse the keyed ask read across windows of the same ask.
 //
 // The candidate CTE takes searchWindowCandidates windows, as the same-project ask arm does: one
 // ask holds more than one window. The rows at or above searchMeaningFloor are then folded to the
@@ -55,6 +54,12 @@ import (
 // and name), the project of the row, the document the ask stands on (its slug, its name and
 // whether it is the issue's primary document, which the href reads), the ask's id, the ask's
 // typed block while that block is a node of the reference graph (askBlockNodeSQL), and its cosine score.
+//
+// It joins the ask on its window's item as a column (windowItemRow). The ask, its issue and its
+// document are read by primary key in lateral subqueries that offset 0 keeps from being folded
+// into whole-table joins when the access test reads both owners' projects. The ask's kind,
+// answered state and nonempty answer text are tested inside its keyed probe, so windows that
+// fail those tests never reach the author test in the candidate read.
 var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project", `
   select k.id, k.issue_key,
          case when k.issue_key is null then coalesce(k.artifact_id, k.block_artifact_id) end as owner_artifact_id,
@@ -66,16 +71,20 @@ var relatedOtherProjectsSQL = `with ` + searchMeaningCandidates("other_project",
          e.id as window_id,
          e.embedding <=> $1::vector as distance
     from embeddings e
-    join asks k on k.id = `+windowItemUUID+`
-    left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    `+windowItemRow+`
+    join lateral (select * from asks k
+                   where k.id = window_item.uuid and k.kind = 'question'
+                     and `+asks.NodeStateOf("k")+` = '`+asks.StateAnswered+`'
+                     and btrim(coalesce(`+asks.NodeAnswerTextOf("k")+`, '')) <> ''
+                   offset 0) k on true
+    left join lateral (select * from issues i where i.key = k.issue_key offset 0) i on true
+    left join lateral (select a.project_key, a.slug, a.name from artifacts a
+                        where a.id = `+askDocumentID+` offset 0) a on true
    where e.kind = 'ask_part' and e.embedding is not null and e.model = $3
-     and k.kind = 'question' and `+asks.NodeStateOf("k")+` = '`+asks.StateAnswered+`'
-     and btrim(coalesce(`+asks.NodeAnswerTextOf("k")+`, '')) <> ''
      and coalesce(i.project_key, a.project_key) is not null
      and coalesce(i.project_key, a.project_key) <> $2
      and `+searchPlanNeutral(access.ProjectClause("coalesce(i.project_key, a.project_key)", "$7"))+`
-     and `+searchPlanNeutral(refs.VisibleKind("ask", "(case when e.id is not null then k.id end)::text", "$6"))+``,
+     and `+searchPlanNeutral(refs.VisibleKind("ask", "k.id::text", "$6"))+``,
 	"e.embedding <=> $1::vector", fmt.Sprint(searchWindowCandidates)) + `best as (
   select distinct on (other_project_candidates.id) *, 1 - distance as r from other_project_candidates
    where 1 - distance >= $4

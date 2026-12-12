@@ -33,8 +33,10 @@ func allowsResultNodes(ctx context.Context) bool {
 // loadResultNodes resolves recorded check results from check_results by id, for a read whose ctx
 // opted in (WithResultNodes), and none for any other. Each result stands under its check's issue
 // (check_issue_key) and is visible only to a reader whom the visibility predicates of both result
-// and its check's issue admit. The id is matched as text, through the expression index
-// check_results_id_text (migration 20261210232943).
+// and its check's issue admit. Canonical uuids probe check_results' primary key, as the message
+// loader probes messages' (form F1): under row security a comparison of the id's text, which the
+// expression index check_results_id_text (migration 20261210232943) keys, is held leaky and reads
+// no index.
 func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ string, _ bool, ids []string, nodes map[[2]string]resolvedNode) error {
 	if !allowsResultNodes(ctx) {
 		return nil
@@ -46,10 +48,10 @@ func loadResultNodes(ctx context.Context, q store.Queryer, who model.Actor, _ st
 		from check_results r
 		left join lateral (select i.project_key from issues i where i.key = r.check_issue_key limit 1) i on true
 		`+storedJoin+`
-		where r.id::text = any($1)
+		where r.id = any($1::text[]::uuid[])
 		  and `+VisibleKind(ResultNodeKind, "r.id::text", "$2")+`
 		  and `+VisibleKind("issue", "r.check_issue_key", "$2"),
-		ids, VisibilityArg(who))
+		CanonicalUUIDs(ids), VisibilityArg(who))
 	if err != nil {
 		return fmt.Errorf("load result nodes: %w", err)
 	}

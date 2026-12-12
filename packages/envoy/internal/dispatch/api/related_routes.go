@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // relatedExcludeLimit is the most issues one no-write related read may leave out. A read that
@@ -110,10 +111,14 @@ func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request r
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("key", project))
 		return
 	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	viewer, present := store.ViewerFrom(r.Context())
+	if !present {
+		var err error
+		viewer, err = s.callerViewer(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	// Sees holds only projects that exist, so this is the test that the project exists too.
 	if !slices.Contains(viewer.Sees, project) {

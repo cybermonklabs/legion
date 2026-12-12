@@ -19,7 +19,7 @@ import (
 // more at once is refused by name.
 //
 // The server cost is connections: 8 x store.ConnectionsPerTestProcess + SuiteHeadroom + 3
-// reserved = 1023 (FullSizeServerConnections plus the reserve), under the 1030 every CI Postgres
+// reserved = 1047 (FullSizeServerConnections plus the reserve), under the 1100 every CI Postgres
 // service allows (.github/scripts/postgres-service-settings.sh).
 //
 // TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget runs this many on purpose,

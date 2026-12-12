@@ -383,11 +383,11 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-in-process-stored")
 		var ids []string
 		refused := make(chan int, 2)
-		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
+		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (contracts.StoredAck, error) {
 			ids = append(ids, msgID)
 			if len(ids) <= 2 {
 				refused <- len(ids)
-				return bus.StoredAck{}, inProcess
+				return contracts.StoredAck{}, inProcess
 			}
 			return harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 		}
@@ -400,7 +400,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		}
 		done := make(chan keepResult, 1)
 		go func() {
-			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, item, publish, bus.Keep{})
+			kept, err := storeKeptRoleCopy(testwait.Context(t), cfg, role, "", item, publish, bus.Keep{})
 			done <- keepResult{kept: kept, err: err}
 		}()
 		// After each refusal the keep pauses inProcessPause on its clock before it publishes again:
@@ -425,7 +425,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		if err != nil {
 			t.Fatalf("a keep whose first two publishes were refused as in process: %v; want it kept by the third", err)
 		}
-		msgID := bus.KeptMsgID(item.DedupeKey, role)
+		msgID := bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role))
 		if !slices.Equal(ids, []string{msgID, msgID, msgID}) {
 			t.Fatalf("the keep published under %v, want %s three times: the in-process refusal is retried under the id it refused", ids, msgID)
 		}
@@ -444,10 +444,10 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-in-process-refused")
 		publishes := 0
 		refused := make(chan int, 8)
-		publish := func(context.Context, string, contracts.Envelope, string, bus.Keep) (bus.StoredAck, error) {
+		publish := func(context.Context, string, contracts.Envelope, string, bus.Keep) (contracts.StoredAck, error) {
 			publishes++
 			refused <- publishes
-			return bus.StoredAck{}, inProcess
+			return contracts.StoredAck{}, inProcess
 		}
 		clk := clocktest.New(time.Now())
 		cfg := harness.config
@@ -462,7 +462,7 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		defer cancel()
 		done := make(chan error, 1)
 		go func() {
-			_, err := storeKeptRoleCopy(ctx, cfg, role, item, publish, bus.Keep{})
+			_, err := storeKeptRoleCopy(ctx, cfg, role, "", item, publish, bus.Keep{})
 			done <- err
 		}()
 		// Each refusal is followed by a pause on the keep's clock while its window is open. The
@@ -511,15 +511,15 @@ func TestAKeepPublishesAgainWhileItsMessageIDIsStillInProcess(t *testing.T) {
 		const ownRole = role + "-own-send"
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+ownRole, "kept-in-process-own-send")
 		sends := 0
-		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
+		publish := func(ctx context.Context, subject string, envelope contracts.Envelope, msgID string, _ bus.Keep) (contracts.StoredAck, error) {
 			sends++
 			ack, err := harness.client.PublishStoredAck(ctx, subject, envelope, msgID)
 			if sends == 1 && err == nil {
-				return bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged, inProcess)
+				return contracts.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged, inProcess)
 			}
 			return ack, err
 		}
-		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, item, publish, bus.Keep{})
+		kept, err := storeKeptRoleCopy(testwait.Context(t), harness.config, ownRole, "", item, publish, bus.Keep{})
 		if err != nil {
 			t.Fatalf("a keep whose first send stored the copy unanswered: %v; want the copy", err)
 		}
@@ -718,7 +718,7 @@ func TestAKeptRoleMessageOlderThanTheKeepWindowIsDroppedAndTheCursorMovesPastIt(
 		return nil
 	}
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-expired-1")
-	kept, err := keepRoleMessage(cfg, role, item, bus.Keep{})
+	kept, err := keepRoleMessage(cfg, role, "", item, bus.Keep{})
 	if err != nil {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
@@ -935,7 +935,7 @@ func TestADrainSpendsItsBudgetOnForwardsRatherThanOnExpiredCopies(t *testing.T) 
 	var fresh []string
 	for i := range copies {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-budget-%02d", i))
-		if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
+		if _, err := keepRoleMessage(cfg, role, "", item, bus.Keep{}); err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
 		}
 		if !expired(i + 1) {
@@ -975,7 +975,7 @@ func TestTwoDrainsOfOneRoleHandEachKeptCopyToExactlyOneHolder(t *testing.T) {
 	var keys []string
 	for i := range copies {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-two-drains-%02d", i))
-		if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
+		if _, err := keepRoleMessage(harness.config, role, "", item, bus.Keep{}); err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
 		}
 		keys = append(keys, roleForwardDedupePrefix+item.DedupeKey)
@@ -1103,7 +1103,7 @@ func TestTheDrainJudgesAKeptCopyByTheRulesEveryForwardPathApplies(t *testing.T) 
 			})
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+tc.role, tc.role+"-1")
 			tc.prepare(&item, holder)
-			if _, err := keepRoleMessage(cfg, tc.role, item, bus.Keep{}); err != nil {
+			if _, err := keepRoleMessage(cfg, tc.role, "", item, bus.Keep{}); err != nil {
 				t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 			}
 			claimRoleWith(t, harness, holder, tc.role, tc.entry)
@@ -1229,7 +1229,7 @@ func TestAKeptCopyReachesTheHolderThatClaimedTheRoleUnderTheKeep(t *testing.T) {
 	}
 
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-under-claim-1")
-	if !keepRoleLaneMessage(cfg, role, item, roleKeptUnclaimed, "") {
+	if !keepRoleLaneMessage(cfg, role, "", item, roleKeptUnclaimed, "") {
 		t.Fatalf("keep the role message; the listener log says why:\n%s", harness.logs.String())
 	}
 	// No second claim comes, so the keep's own handover is what hands the copy over.
@@ -1339,5 +1339,127 @@ func TestAPublishToTheListenersKeptLaneIsRefused(t *testing.T) {
 				t.Fatalf("the stream holds a message on %s (%v); the refused publish stored nothing", subject, err)
 			}
 		})
+	}
+}
+
+// The kept-role sweep's walk (walkKeptCopies) reads the kept copies in both forms of the kept
+// lanes, the public one and a closing or private project's (private.<P>.<kept subject>): a role
+// whose copies are kept in a private project's form is walked as its
+// own role, and a role with copies in both forms has every copy under its one role, in stream
+// order. The walk's last copy, which the next pass's start rests on when no lane holds it
+// (keptRoleSweep.advance), is the newest copy of either form.
+func TestTheSweepsWalkReadsTheKeptCopiesOfBothForms(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	const public, private, mixed = "sweep-forms-public", "legion-PRIV-sweep-forms", "sweep-forms-mixed"
+	keep := func(role, project string) uint64 {
+		t.Helper()
+		subject := contracts.InProjectForm(project, bus.KeptRoleSubject(role))
+		item := listenerCopy(role, "", "a copy kept on "+subject)
+		ack, err := harness.client.PublishStoredAck(ctx, subject, item, bus.KeptMsgID(item.DedupeKey, subject))
+		if err != nil {
+			t.Fatalf("keep a copy on %s: %v", subject, err)
+		}
+		return ack.Sequence
+	}
+	want := map[string][]uint64{}
+	want[mixed] = append(want[mixed], keep(mixed, "PRIV"))
+	want[public] = append(want[public], keep(public, ""))
+	want[private] = append(want[private], keep(private, "PRIV"))
+	want[mixed] = append(want[mixed], keep(mixed, ""))
+	newest := keep(mixed, "PRIV")
+	want[mixed] = append(want[mixed], newest)
+
+	// The walk's common bound is the stream's last sequence, as a pass reads it before it walks
+	// (keptRoleSweep.begin).
+	_, through, err := harness.client.StreamIDAndLastSequence(ctx)
+	if err != nil || through < newest {
+		t.Fatalf("read the stream's last sequence: %d (%v), want at least the newest copy at %d", through, err, newest)
+	}
+	walk, err := walkKeptCopies(ctx, harness.client, 0, through)
+	if err != nil {
+		t.Fatalf("walk the kept copies: %v", err)
+	}
+	got := map[string][]uint64{}
+	for role, lanes := range walk.lanes {
+		for keepFor, copies := range lanes {
+			if keepFor != 0 {
+				t.Fatalf("the walk read role %s's copies on a %s lane, want each on the default lane it was kept on", role, keepFor)
+			}
+			for _, copied := range copies {
+				got[role] = append(got[role], copied.seq)
+			}
+		}
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("the walk read the lanes %v, want %v: each role's copies of either form, in stream order", got, want)
+	}
+	if walk.copies != 5 || walk.last.seq != newest {
+		t.Fatalf("the walk read %d copies, the last at %d; want 5, the last at %d, the newest of either form", walk.copies, walk.last.seq, newest)
+	}
+}
+
+// The sweep's walk reads the keep-time lanes' copies in both forms as well (bus.InEitherForm of
+// bus.KeptRoleForSubjects): a closing or private project's copy kept for three hours, on
+// private.<P>.notifications.envoy.kept.for.180.role.<role>, is walked under its role and its keep
+// time, beside that role's public copies of the same keep time and its default lane, each lane's
+// copies in stream order, and the walk's last copy is the newest of either family and form.
+func TestTheSweepsWalkReadsTheKeepTimeCopiesOfBothForms(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	const public, private, mixed = "sweep-timed-public", "legion-PRIV-sweep-timed", "sweep-timed-mixed"
+	const keepFor = 3 * time.Hour
+	keep := func(role, project string, keepFor time.Duration) uint64 {
+		t.Helper()
+		subject := bus.KeptRoleSubject(role)
+		if keepFor != 0 {
+			subject = bus.KeptRoleForSubject(keepFor, role)
+		}
+		subject = contracts.InProjectForm(project, subject)
+		item := listenerCopy(role, "", "a copy kept on "+subject)
+		msgID := bus.KeptMsgID(item.DedupeKey, contracts.InProjectForm(project, bus.KeptRoleSubject(role)))
+		ack, err := harness.client.PublishStoredAckKeptFor(ctx, subject, item, msgID, bus.KeepFor(keepFor, item.DedupeKey))
+		if err != nil {
+			t.Fatalf("keep a copy on %s: %v", subject, err)
+		}
+		return ack.Sequence
+	}
+	want := map[string]map[time.Duration][]uint64{public: {}, private: {}, mixed: {}}
+	want[mixed][keepFor] = append(want[mixed][keepFor], keep(mixed, "PRIV", keepFor))
+	want[public][keepFor] = append(want[public][keepFor], keep(public, "", keepFor))
+	want[private][keepFor] = append(want[private][keepFor], keep(private, "PRIV", keepFor))
+	want[mixed][0] = append(want[mixed][0], keep(mixed, "PRIV", 0))
+	want[mixed][keepFor] = append(want[mixed][keepFor], keep(mixed, "", keepFor))
+	newest := keep(mixed, "PRIV", keepFor)
+	want[mixed][keepFor] = append(want[mixed][keepFor], newest)
+
+	// The walk's common bound is the stream's last sequence, as a pass reads it before it walks
+	// (keptRoleSweep.begin).
+	_, through, err := harness.client.StreamIDAndLastSequence(ctx)
+	if err != nil || through < newest {
+		t.Fatalf("read the stream's last sequence: %d (%v), want at least the newest copy at %d", through, err, newest)
+	}
+	walk, err := walkKeptCopies(ctx, harness.client, 0, through)
+	if err != nil {
+		t.Fatalf("walk the kept copies: %v", err)
+	}
+	got := map[string]map[time.Duration][]uint64{}
+	for role, lanes := range walk.lanes {
+		got[role] = map[time.Duration][]uint64{}
+		for keepFor, copies := range lanes {
+			for _, copied := range copies {
+				got[role][keepFor] = append(got[role][keepFor], copied.seq)
+			}
+		}
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("the walk read the lanes %v, want %v: each role's copies of each keep time in either form, in stream order", got, want)
+	}
+	if walk.copies != 6 || walk.last.seq != newest {
+		t.Fatalf("the walk read %d copies, the last at %d; want 6, the last at %d, the newest of either family and form", walk.copies, walk.last.seq, newest)
 	}
 }

@@ -145,7 +145,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 							ended = context.DeadlineExceeded
 						}
 						defer cancel()
-						var ack StoredAck
+						var ack contracts.StoredAck
 						if transport.explicit {
 							ack, err = client.PublishStoredAckKeptFor(ctx, transport.subject, item, msgID, keep)
 						} else {
@@ -176,7 +176,7 @@ func TestEnvelopePayloadRefusalUsesThePhysicalLimitBeforeCancellation(t *testing
 						if errors.Is(err, ErrUnacknowledged) {
 							t.Fatalf("publish = %v, but no unanswered send was made", err)
 						}
-						if !sent && ack != (StoredAck{}) {
+						if !sent && ack != (contracts.StoredAck{}) {
 							t.Fatalf("refused publish acknowledged %+v, want no acknowledgement", ack)
 						}
 
@@ -338,11 +338,11 @@ func TestAnOversizedStoredPublishIsRefusedWhileTheConnectedFlagLags(t *testing.T
 	defer cancel()
 	ack, err := client.PublishAckWithin(past, envelope("oversized", strings.Repeat("p", int(limit)+1)))
 	if !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) || errors.Is(err, context.DeadlineExceeded) ||
-		errors.Is(err, ErrUnacknowledged) || ack != (StoredAck{}) {
+		errors.Is(err, ErrUnacknowledged) || ack != (contracts.StoredAck{}) {
 		t.Errorf("oversized publish under an ended ctx while the flag lags = %+v, %v; want ErrTooLarge alone", ack, err)
 	}
 	ack, err = client.PublishAckWithin(past, envelope("fitting", "fits"))
-	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRefused) || errors.Is(err, ErrUnacknowledged) || ack != (StoredAck{}) {
+	if !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRefused) || errors.Is(err, ErrUnacknowledged) || ack != (contracts.StoredAck{}) {
 		t.Errorf("control: fitting publish under the same ended ctx = %+v, %v; want its deadline without a refusal", ack, err)
 	}
 	if client.Connected() {
@@ -384,7 +384,7 @@ func TestARetainedPublishRefusalNamesTheHeaderItsOptionWrote(t *testing.T) {
 	}
 	ack, err := client.PublishRetained(testwait.Context(t), subject, data, msgID)
 	want := fmt.Sprintf("an envelope of %d bytes against the server's max payload of %d bytes", len(data)+headerBytes, limit)
-	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), want) || ack != (StoredAck{}) {
+	if !errors.Is(err, ErrTooLarge) || !strings.Contains(err.Error(), want) || ack != (contracts.StoredAck{}) {
 		t.Fatalf("PublishRetained of %d bytes under a %d-byte Nats-Msg-Id header = %+v, %v; want ErrTooLarge naming %q, the data with its header",
 			len(data), headerBytes, ack, err, want)
 	}

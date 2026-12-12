@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -767,6 +768,98 @@ func TestALinkChangeDuringAHeadReadLeavesTheRowForAnotherRead(t *testing.T) {
 	}
 	if got := reads.Load(); got != 2 {
 		t.Fatalf("GitHub was read %d times for #40, want 2", got)
+	}
+}
+
+// seedSeenIssues writes project SEEN, which has no default repository, and its issues SEEN-1 to
+// SEEN-<count>, none of which names a repository: seenViewer reads each of them, and no repository
+// by the repository rule.
+func seedSeenIssues(t *testing.T, ctx context.Context, pool *store.Pool, count int) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('SEEN', 'Seen', 'alice') on conflict do nothing`); err != nil {
+		t.Fatalf("seed project SEEN: %v", err)
+	}
+	for number := 1; number <= count; number++ {
+		if _, err := pool.Exec(ctx, `
+			insert into issues (key, project_key, number, title, status, created_by, rank)
+			values ($1, 'SEEN', $2, $1, 'todo', '{"kind":"system","id":"test"}'::jsonb, $1)
+		`, fmt.Sprintf("SEEN-%d", number), number); err != nil {
+			t.Fatalf("seed SEEN-%d: %v", number, err)
+		}
+	}
+}
+
+// seenViewer is a limited member whose list names SEEN alone: a request of hers reads SEEN's
+// issues and a head row by the SEEN issue it names, and no repository by the repository rule,
+// which passes a limited member only the repositories of the projects she sees.
+var seenViewer = model.Viewer{Person: "lena@example.com", Restricted: true, Sees: []string{"SEEN"}}
+
+// A results read's head write runs under its caller's viewer, on the request pool: the
+// read-through's (Attributor.ReadThroughCommitPulls, UpsertPullRequestHead) and the refresh's
+// (api's refreshMerge, Attributor.RefreshPullRequestHead, which checks the read again after its
+// write, leaveUnreadIfOvertaken). Where the links overtook the read's attribution, the write leaves
+// the row unread and owes the merge window a new read of the pull request (oweWindowReads): a row
+// of pull_request_link_reads keyed by the repository in lower case, acme/widgets. Here GitHub
+// spells the head Acme/Widgets and the row credits SEEN-1, as a row an earlier rule judged can, so
+// seenViewer reads the head by its issue, acme/widgets by no rule, and the owed read's row by
+// neither arm of the table's policy, since the rule of its pull request finds no head row of the
+// lower-case spelling. The read credited SEEN-2 and its facts name no issue, so the check after
+// the write tells them apart. The owed read is written as the owner, so the write owes it as with
+// every project public.
+func TestAnOvertakenAttributionOfARequestsHeadWriteOwesTheWindowItsRead(t *testing.T) {
+	t.Parallel()
+	const repo, number, url = "Acme/Widgets", 40, "https://github.com/Acme/Widgets/pull/40"
+	facts := attributionFacts{Repo: repo, URL: url, Title: "the work", HeadRef: "branch-40"}
+	for _, row := range []struct {
+		name  string
+		write func(ctx context.Context, request *store.Pool, a *Attributor, credited *string) error
+	}{
+		{"in_the_head_writes_transaction", func(ctx context.Context, request *store.Pool, a *Attributor, credited *string) error {
+			read := time.Now()
+			return UpsertPullRequestHead(ctx, request, nil, PullRequestHead{
+				Repo: repo, Number: number, HeadSHA: "head-40", HeadRef: "branch-40", BaseRef: "main", State: "open",
+				IssueKey: credited, AttributionSource: string(sourceTitleBody), AttributionComplete: true,
+				Title: *credited + ": the work", URL: url, CheckedAt: &read,
+				attributionCheck: &headAttributionCheck{attributor: a, facts: facts, headRepo: repo},
+			})
+		}},
+		{"after_the_reads_commit", func(ctx context.Context, request *store.Pool, a *Attributor, credited *string) error {
+			return a.leaveUnreadIfOvertaken(ctx, request, &headRead{
+				head:  PullRequestHead{Repo: repo, Number: number, IssueKey: credited, AttributionSource: string(sourceTitleBody)},
+				facts: facts, headRepo: repo,
+			})
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			pool, ctx := database.Pool, t.Context()
+			seedSeenIssues(t, ctx, pool, 2)
+			seedReadHead(t, ctx, pool, repo, number, "open", "SEEN-1")
+			request := storetest.Request(t, database)
+			asLena := store.WithViewer(ctx, seenViewer)
+			var byRepository, byPullRequest bool
+			var heads int
+			if err := request.Pool.QueryRow(asLena, `
+				select dispatch_repo_visible('acme/widgets'), dispatch_pull_request_visible('acme/widgets', $2),
+					(select count(*) from pull_request_heads where repo = $1 and number = $2)`, repo, number).Scan(&byRepository, &byPullRequest, &heads); err != nil {
+				t.Fatal(err)
+			}
+			if byRepository || byPullRequest || heads != 1 {
+				t.Fatalf("seenViewer passes acme/widgets by the repository rule (%t) or acme/widgets#%d by its pull request's rule (%t), or reads the head of %s#%d %d times (want 1), so her write proves nothing",
+					byRepository, number, byPullRequest, repo, number, heads)
+			}
+			credited := "SEEN-2"
+			if err := row.write(asLena, request.Pool, windowAttributor(), &credited); err != nil {
+				t.Fatalf("seenViewer's write of %s#%d: %v; want no refusal of the read it owes the window", repo, number, err)
+			}
+			if got := headIssue(readHead(t, ctx, pool, repo, number)); got != "SEEN-1, unread" {
+				t.Fatalf("%s#%d after a write whose attribution the links overtook = %s, want SEEN-1, unread", repo, number, got)
+			}
+			if !linkReadOwed(t, ctx, pool, repo, number) {
+				t.Fatalf("the write whose attribution the links overtook owes the merge window no read of %s#%d, where with every project public it owes one", repo, number)
+			}
+		})
 	}
 }
 

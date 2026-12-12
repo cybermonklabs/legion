@@ -12,7 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -151,6 +153,45 @@ func TestTheBackgroundSearchIndexBuildTriesAgainUntilTheKeyIsFree(t *testing.T) 
 	}
 	if body := searchResponse(t, handler, query); len(body.Results) != 1 {
 		t.Fatalf("after the background build, q=orrery answered %+v; want the issue", body.Results)
+	}
+}
+
+// Search readiness and the worker's synchronous drain are deployment bookkeeping even when
+// requested by a viewer who sees no item. The drain must not lose hidden owners' queued updates,
+// and the request store must still hide those owners. A process with its worker running skips it.
+func TestSearchReadinessAndQueueDrainUseSystemBookkeeping(t *testing.T) {
+	t.Parallel()
+	_, database, deps := newTestServer(t, testServerOptions{})
+	seedSearchItemsParent(t, database)
+	served := directServer(deps)
+	ctx := store.WithViewer(t.Context(), model.Viewer{AnyPrivate: true})
+	if err := served.searchItemsReady(ctx); err != nil {
+		t.Fatalf("read the fill's readiness: %v", err)
+	}
+	if err := served.searchIndexesReady(ctx); err != nil {
+		t.Fatalf("read the indexes' readiness: %v", err)
+	}
+	if err := served.drainSearchItemsBeforeSearch(ctx); err != nil {
+		t.Fatalf("drain the worker's queue for a viewer who sees no project: %v", err)
+	}
+	if rows := storedSearchItems(t, database, "where kind = 'issue' and id = $1", "SRCH-1"); len(rows) != 1 {
+		t.Fatalf("the worker's drain stored %v, want SRCH-1 despite the caller's empty sight", rows)
+	}
+	var visible int
+	if err := storetest.Request(t, database).Pool.QueryRow(ctx, "select count(*) from issues where key = 'SRCH-1'").Scan(&visible); err != nil {
+		t.Fatal(err)
+	}
+	if visible != 0 {
+		t.Errorf("the request store reads %d SRCH-1 rows, want none for this viewer", visible)
+	}
+
+	searchItemsCommit(t, database, "queue another issue", []searchItemsStatement{insertSearchIssue("SRCH-2", 2, "A later issue")})
+	served.deps.SearchItemsWorkerRuns = true
+	if err := served.drainSearchItemsBeforeSearch(ctx); err != nil {
+		t.Fatalf("skip the drain while the process's worker runs: %v", err)
+	}
+	if rows := storedSearchItems(t, database, "where kind = 'issue' and id = $1", "SRCH-2"); len(rows) != 0 {
+		t.Errorf("the search drained %v while its process's worker runs, want SRCH-2 left queued", rows)
 	}
 }
 

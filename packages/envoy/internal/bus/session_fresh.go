@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -263,13 +264,28 @@ func freshTarget(sessionID string, subjects []string) ([]string, error) {
 // create is (pastStreamEnd, firstStart), carrying the session in its metadata. Each create the
 // server confirmed writes what it did to *result, and logs the clamp and a start the resume record
 // lowered (lowered, set by the first-create rule) as create does.
-func (s *SessionConsumers) freshCreate(sessionID string, filters []string, result *SessionConsumerStart, lowered *loweredStart) consumernames.CreateFunc {
+//
+// Where rewind is set, a create at the session's pending start (pendingRestart), the start a
+// replace saved in the session's record, which this call's Step 0 settles, is held to the rewind
+// rule's time for the filters it gains over those of the consumer that replace replaced
+// (pendingRewind), as the fixed mode's create at a pending start is: that start, the sequence
+// after the predecessor's floor, is past every message the predecessor passed over on a filter it
+// lacked. The rule's answer for the create is written to *rewind, which the caller reports once
+// the create is published (freshPublished). The create of a caller's own replace (freshReplace),
+// whose start that caller has held to the rule already, passes no rewind.
+func (s *SessionConsumers) freshCreate(sessionID string, filters []string, result *SessionConsumerStart, lowered *loweredStart, rewind *SessionRewind) consumernames.CreateFunc {
 	return func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
 		state, err := s.streamState(ctx)
 		if err != nil {
 			return nil, err
 		}
 		startSeq := start.Seq
+		if pending, ok := s.pendingStart(sessionID); ok && rewind != nil && start.Native == "" && start.Seq == pending.seq {
+			if startSeq, *rewind, err = s.pendingRewind(ctx, sessionID, pending, filters); err != nil {
+				return nil, err
+			}
+		}
+		asked := startSeq
 		bound, clamped, err := s.pastStreamEnd(ctx, state, startSeq)
 		if err != nil {
 			return nil, err
@@ -305,7 +321,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 			s.logger.Warn("session consumer start past the stream's end, created at the stream's first sequence",
 				slog.String("session_id", sessionID),
 				slog.String("consumer", name),
-				slog.Uint64("asked_start", start.Seq),
+				slog.Uint64("asked_start", asked),
 				slog.Uint64("stream_last_seq", bound.lastSeq),
 				slog.String("stream_id", bound.id),
 				slog.Uint64("consumer_start", startSeq))
@@ -400,6 +416,12 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 // sequence. A current the server no longer holds is created again at the first-create rule's start
 // for the caller's start when the caller gives one, as create starts a missing consumer, else at
 // the start its record proves safe, or refused.
+//
+// The rewind rule (SetRewind) holds both writes, as it holds the fixed mode's: the update of a
+// current whose filter gains what the rule answers a time for replaces it with a fresh name where
+// it has looked past that time (setFilters, freshRewindRestart), and the create that settles a
+// replace the record left open starts no later than that time for the filters it gains over the
+// predecessor's (freshCreate).
 func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
@@ -407,8 +429,9 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	}
 	var result SessionConsumerStart
 	var lowered loweredStart
+	var rewind SessionRewind
 	sel, created, err := s.fresh.names.Ensure(ctx, sessionID, consumernames.CreateRequest{
-		Create: s.freshCreate(sessionID, filters, &result, &lowered),
+		Create: s.freshCreate(sessionID, filters, &result, &lowered, &rewind),
 		First:  s.freshFirst(sessionID, startSeq, wasStopped, &lowered),
 		Lower:  startSeq,
 	})
@@ -416,10 +439,12 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 		return SessionConsumerStart{}, err
 	}
 	if created {
-		return s.published(ctx, sel, result, filters)
+		return s.freshPublished(ctx, sessionID, sel, result, filters, rewind)
 	}
-	changed, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
-	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed}, err
+	// The current stands, so it holds its own position, as a consumer the fixed mode's Ensure finds
+	// does.
+	s.dropPendingStart(sessionID)
+	return s.setFilters(ctx, sessionID, sel.Record.Current, sel.Info, filters, s.freshRewindRestart(ctx, sessionID, sel, filters))
 }
 
 // freshCurrent is sessionID's current consumer and its info, or ErrSessionConsumerNotFound when
@@ -438,7 +463,8 @@ func (s *SessionConsumers) freshCurrent(ctx context.Context, sessionID string) (
 	return sel, nil
 }
 
-// freshUpdateFilter is UpdateFilter in the fresh mode.
+// freshUpdateFilter is UpdateFilter in the fresh mode, held to the rewind rule as freshEnsure's
+// update is (setFilters, freshRewindRestart).
 func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID string, subjects []string) error {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
@@ -448,7 +474,7 @@ func (s *SessionConsumers) freshUpdateFilter(ctx context.Context, sessionID stri
 	if err != nil {
 		return err
 	}
-	_, err = s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
+	_, err = s.setFilters(ctx, sessionID, sel.Record.Current, sel.Info, filters, s.freshRewindRestart(ctx, sessionID, sel, filters))
 	return err
 }
 
@@ -474,22 +500,29 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // whether or not the server still holds the current.
 //
 // A replacement whose filter drops a subject with messages waiting on it from the sequence after
-// the predecessor's floor passes them over, as the fixed mode's restart does: they are counted from
-// the predecessor's info before the replace (passedOverBy), and reported to the narrowed hook once
-// the replacement is published, its record's current then filtering without them, whatever the
-// predecessor's delete did after. A replace that failed before its publish reports nothing, since
-// the predecessor is still the current, and a round the record's conflict sends back counts again
-// from the info that round reads, so one restart reports once.
+// the predecessor's floor passes them over, as the fixed mode's restart does, and reports them
+// once it is published (freshReplace).
+//
+// The rewind rule (SetRewind) holds the restart as it holds the fixed mode's: a filter that gains
+// what the rule answers a time for keeps the current only where the stream holds nothing stored
+// from that time on, read before its filters change in place and read again after
+// (storedSinceKeep), a read that fails returning the restart's error, and otherwise replaces it
+// with a fresh name at the first sequence stored at or after that time where that is below the
+// sequence after its floor (rewindFrom, freshReplace). The rule weighs the restart against the
+// filters a write that did not complete left unconfirmed, and a keep or a replace that does not
+// complete leaves its own, as setFilters does. The create of Step 0 at a replace's saved start is
+// held to the rule's time for the filters it gains over the predecessor's (freshCreate).
 func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
 	var result SessionConsumerStart
-	create := s.freshCreate(sessionID, filters, &result, nil)
+	var settled SessionRewind
+	settle := s.freshCreate(sessionID, filters, &result, nil, &settled)
 	for conflicts := 0; ; {
 		stream := s.joinStreamRead()
-		sel, err := s.fresh.names.SelectExisting(ctx, sessionID, create)
+		sel, err := s.fresh.names.SelectExisting(ctx, sessionID, settle)
 		if err := s.freshAnswer(sessionID, err); err != nil {
 			return SessionConsumerStart{}, err
 		}
@@ -497,30 +530,115 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return SessionConsumerStart{}, fmt.Errorf("%w: session %s", ErrSessionConsumerNotFound, sessionID)
 		}
 		if sel.Created {
-			return s.published(ctx, sel, result, filters)
+			return s.freshPublished(ctx, sessionID, sel, result, filters, settled)
 		}
 		name, info := sel.Record.Current, sel.Info
-		if info.NumAckPending == 0 {
+		current := s.ruleFilters(name, info)
+		upTo, rewind, ruled, err := s.rewindFrom(ctx, sessionID, current, filters)
+		if err != nil {
+			return SessionConsumerStart{}, err
+		}
+		inPlace := false
+		if info.NumAckPending == 0 && upTo == math.MaxUint64 {
 			start, kept, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
-			if err != nil || kept {
+			switch {
+			case err != nil:
+				if ruled {
+					s.keepUnconfirmed(name, current)
+				}
 				start.Name = name
 				return start, err
+			case kept && !ruled:
+				s.dropUnconfirmed(name)
+				s.dropPendingStart(sessionID)
+				start.Name = name
+				return start, nil
+			case kept:
+				// The keep changed the filters in place under the rule's time: a message stored
+				// from that time on before it landed replaces the current all the same, and a
+				// read that cannot tell is the restart's error.
+				first, updated, err := s.storedSinceKeep(ctx, name, rewind.Since, info, filters)
+				if err != nil {
+					s.keepUnconfirmed(name, current)
+					return SessionConsumerStart{}, err
+				}
+				if updated == nil {
+					s.dropUnconfirmed(name)
+					s.dropPendingStart(sessionID)
+					start.Name = name
+					return start, nil
+				}
+				info, upTo, inPlace = updated, first, true
 			}
 		}
-		startSeq := ackFloor(info) + 1
-		passedOver := s.passedOverBy(ctx, name, info, filters, startSeq)
-		replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, create)
+		start, err := s.freshReplace(ctx, sessionID, sel, info, filters, upTo, rewind)
+		if err != nil && inPlace {
+			s.keepUnconfirmed(name, current)
+		}
 		if errors.Is(err, consumernames.ErrConflict) {
 			if conflicts++; conflicts <= consumernames.MaxConflicts {
 				continue
 			}
 		}
-		if err := s.freshAnswer(sessionID, err); err != nil {
-			return SessionConsumerStart{}, err
-		}
-		s.reportNarrowed(sessionID, passedOver)
-		return s.published(ctx, replaced, result, filters)
+		return start, err
 	}
+}
+
+// freshReplace replaces sel's current, read as info, with a fresh consumer on filters
+// (Names.Replace) at the sequence after the current's floor (ackFloor), or at upTo, the rewind
+// rule's start (rewindFrom), where that is lower: freshRestartAtFloor's replace, and the restart
+// setFilters makes under the rule (freshRewindRestart). The current is never created again under
+// its own name: Names saves the start before anything is deleted, and deletes the predecessor only
+// after the replacement is published.
+//
+// The start is the session's pending start (pendingRestart), with the filters the rule weighs the
+// current against (ruleFilters), until a publish is confirmed: a replace that fails leaves its
+// start open in the record, and the create that settles it with filters that gain more is held to
+// the rule's time for what they gain (freshCreate). The messages after the predecessor's floor on a
+// subject filters drops are passed over: they are counted from the predecessor's info before the
+// replace (passedOverBy), from the sequence after that floor even where the rule starts the
+// replacement below it, since the session acknowledged every message up to the floor already, and
+// reported to the narrowed hook once the replacement is published, its record's current then
+// filtering without them, whatever the predecessor's delete did after. A replace that failed before
+// its publish reports nothing, since the predecessor is still the current, and a round the record's
+// conflict sends back counts again from the info that round reads, so one restart reports once.
+// rewind's Restarted hears the published start (freshPublished).
+func (s *SessionConsumers) freshReplace(ctx context.Context, sessionID string, sel consumernames.Selection, info *jetstream.ConsumerInfo, filters []string, upTo uint64, rewind SessionRewind) (SessionConsumerStart, error) {
+	name := sel.Record.Current
+	floor := ackFloor(info)
+	startSeq := min(floor+1, upTo)
+	passedOver := s.passedOverBy(ctx, name, info, filters, floor+1)
+	s.setPendingStart(sessionID, pendingRestart{seq: startSeq, filters: s.ruleFilters(name, info)})
+	var result SessionConsumerStart
+	replaced, err := s.fresh.names.Replace(ctx, sel, startSeq, s.freshCreate(sessionID, filters, &result, nil, nil))
+	if err := s.freshAnswer(sessionID, err); err != nil {
+		return SessionConsumerStart{}, err
+	}
+	s.reportNarrowed(sessionID, passedOver)
+	s.dropUnconfirmed(name)
+	return s.freshPublished(ctx, sessionID, replaced, result, filters, rewind)
+}
+
+// freshRewindRestart is the fresh mode's rewindRestart of sel's current on filters (setFilters):
+// its replace by a fresh name (freshReplace).
+func (s *SessionConsumers) freshRewindRestart(ctx context.Context, sessionID string, sel consumernames.Selection, filters []string) rewindRestart {
+	return func(info *jetstream.ConsumerInfo, upTo uint64, rewind SessionRewind) (SessionConsumerStart, error) {
+		return s.freshReplace(ctx, sessionID, sel, info, filters, upTo, rewind)
+	}
+}
+
+// freshPublished is published for sel, whose current a create of this call made, or Names adopted
+// for it, and published: the session's consumer stands at a start a create confirmed, so the
+// session's pending start (pendingRestart) is dropped, and rewind, the rule's answer that set that
+// start (freshCreate, freshReplace), hears it through Restarted, as the fixed mode reports a
+// confirmed create (recreate).
+func (s *SessionConsumers) freshPublished(ctx context.Context, sessionID string, sel consumernames.Selection, result SessionConsumerStart, filters []string, rewind SessionRewind) (SessionConsumerStart, error) {
+	s.dropPendingStart(sessionID)
+	start, err := s.published(ctx, sel, result, filters)
+	if err == nil && rewind.Restarted != nil {
+		rewind.Restarted(start)
+	}
+	return start, err
 }
 
 // freshKeepListed is KeepListed in the fresh mode: info is kept only when it is the session's
@@ -558,12 +676,17 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 }
 
 // freshDelete is Delete in the fresh mode: the delete through the session's record, which records
-// the floor on the resume lane and in the record's start before it deletes the current.
+// the floor on the resume lane and in the record's start before it deletes the current. A delete
+// that succeeded drops the session's pending start, as the fixed mode's does: the next create
+// starts at the floor the delete recorded.
 func (s *SessionConsumers) freshDelete(ctx context.Context, sessionID string, listed *jetstream.ConsumerInfo) (uint64, error) {
 	if consumernames.CheckKey(sessionID) != nil {
 		return 0, nil
 	}
 	floor, err := s.fresh.names.Delete(ctx, sessionID, listed)
+	if err == nil {
+		s.dropPendingStart(sessionID)
+	}
 	return floor, s.freshAnswer(sessionID, err)
 }
 

@@ -156,6 +156,7 @@ func openKeystrokeFixtureRoom(b *testing.B, database *store.Store, number int, m
 		b.Fatal(err)
 	}
 	deps := testServiceDeps(database)
+	deps.Request = storetest.Request(b, database)
 	deps.Settle = time.Hour
 	service := New(deps)
 	testcleanup.Add(b, func() {

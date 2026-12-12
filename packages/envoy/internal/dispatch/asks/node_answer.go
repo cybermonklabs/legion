@@ -99,10 +99,12 @@ func NodeAnswerColumn(ask string) string {
 // statement gives it (NodeAnswerTuplesIn): the replay's check of the answers it serves reads
 // public.graph_tuples (loadtest's servedAnswersQuery). table is a constant of the caller's own
 // text, never a request's value.
+// The plain text node_address keeps from_id in index conditions under row security;
+// id::text calls uuid_out, which is not leakproof.
 func NodeAnswerColumnIn(table, ask string) string {
 	return `case when ` + ask + `.node_kind is not null then (
 		select coalesce(json_agg(json_build_object('kind', f.kind, 'to_kind', f.to_kind, 'to_id', f.to_id)), '[]'::json)
-		from (` + NodeAnswerTuplesIn(table, ask+`.id::text`) + `) f
+		from (` + NodeAnswerTuplesIn(table, ask+`.node_address`) + `) f
 		where f.asserted) end`
 }
 
@@ -115,7 +117,7 @@ func NodeAnswerColumnIn(table, ask string) string {
 // at once.
 func NodeValueOf(ask, kind string) string {
 	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.kind`, `t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.node_address and t.kind = '`+kind+
 			`' and t.to_kind = '`+graphstore.KindValue+`'`) + `) f where f.asserted offset 0)`
 }
 
@@ -126,7 +128,7 @@ func NodeValueOf(ask, kind string) string {
 // the first that stands. It ends in an offset 0, as NodeValueOf does.
 func NodeRelationOf(ask, kind string) string {
 	return `(select f.to_id from (` + graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
-		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.id::text and t.kind = '`+kind+
+		`t.from_kind = '`+graphstore.KindAsk+`' and t.from_id = `+ask+`.node_address and t.kind = '`+kind+
 			`' and t.to_kind <> '`+graphstore.KindValue+`'`) + `) f where f.asserted limit 1 offset 0)`
 }
 

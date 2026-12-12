@@ -25,7 +25,7 @@ func (startup *startupState) buildAppContext() bool {
 	// over. With the setting off it reads and writes nothing. A stop during the wait is a clean stop,
 	// as one during the registry's admission wait in serve is; a step that fails ends the boot with
 	// no record, and the next boot plans again from what stands.
-	parentStatusRule, err := api.RunParentStatusFixAtBoot(store.WithTransactionTracking(ctx),
+	parentStatusRule, err := api.RunParentStatusFixAtBoot(store.WithTransactionTracking(store.WithSystemWork(ctx)),
 		api.Deps{Store: database, Docs: documentService, Events: broker}, parentStatusFixLeases, boot.ParentStatusRule)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(err, context.Canceled) {
@@ -42,16 +42,23 @@ func (startup *startupState) buildAppContext() bool {
 	// lock (restoreDecidedWordings, which main runs before this stage, and the parent status fix
 	// just before it), and before the outbox, every loop and the listen, so the server serves no
 	// project without an owner.
-	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject); err != nil {
+	if err := store.EnsureProjectOwners(store.WithTransactionTracking(ctx), database.Pool, boot.ProjectOwnerFallback, giveOwnerlessProject(startup.privateBucket)); err != nil {
 		slog.Error("dispatch: give every project an owner", "error", err)
 		os.Exit(1)
+	}
+	if startup.natsClient != nil {
+		go reconcilePrivateBucket(store.WithTransactionTracking(ctx), startup.natsClient, startup.privateBucket)
 	}
 	// The app context is built only now, so the rule the fix answered reaches the server
 	// (api.DepsInput through appContextOptions). Nothing above reads it.
 	built.ParentStatusRule = parentStatusRule
 	recipientDeps := startup.roleHolderDeps(database)
-	built.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
-		return outbox.SelectWriteDestinations(ctx, recipientDeps, ids)
+	built.ResolveWriteDestinations = func(ctx context.Context, system *store.Store, ids []int64) ([]model.WriteEventDestinations, error) {
+		// Keep the publisher's complete routing and session-sight reads on the reviewed system
+		// boundary; the API's write-answer reader masks every returned recipient for its viewer.
+		deps := recipientDeps
+		deps.Store = system
+		return outbox.SelectWriteDestinations(ctx, deps, ids)
 	}
 	appCtx, err := routes.BuildAppContext(appContextOptions(boot, built))
 	if err != nil {

@@ -45,8 +45,8 @@ type SearchIndex struct {
 
 // searchIndexes are the eleven indexes, in the order BuildSearchIndexes builds them: the partial
 // indexes the scans read, one a kind, first, so the indexes a search reads most directly are
-// built soonest; then the two over every kind, whose statistics alone the read scores on; then
-// the GIN index the count reads; and last the btree index of each kind's newest items.
+// built soonest; then the two over every kind, used for candidate scores and the few-name scan;
+// then the GIN index the count reads; and last the btree index of each kind's newest items.
 //
 // The five over the text of one kind (search_items_bm25_<kind>). The body list holds the best
 // contracts.SearchKindDepth matches of each kind the search asks for. One index over every kind
@@ -70,15 +70,15 @@ type SearchIndex struct {
 // together by their scores on search_items_name_bm25, the index over every name.
 //
 // search_items_bm25, over every item's text, and search_items_name_bm25, over every non-empty
-// name, let the read compare scores across kinds. An unfiltered search scans the text index for
-// candidate scores. A Boolean scan of the name index finds the few matching names.
-// Each index covers the column concatenated with an empty string, not the column itself. The
-// per-kind candidate scans order by `s.text <@>` and name a kind's partial index. pg_textsearch
-// refuses a statement whose planner chose another bm25 index of the same column (SQLSTATE 42809).
-// The score scan orders by the indexed text expression. The API's searchBM25ReadSQL decides when
-// it runs and when to score a candidate from text instead.
-// The configuration of every bm25 index is 'english', the one every search column is built with; k1
-// and b are pg_textsearch's defaults, 1.2 and 0.75.
+// name, let the read compare scores across kinds. An unfiltered search by a caller who reads every
+// row scans the text index for candidate scores. A Boolean scan of the name index finds the few
+// matching names. Each index covers the column concatenated with an empty string, not the column
+// itself. The per-kind candidate scans order by `s.text <@>` and name a kind's partial index.
+// pg_textsearch refuses a statement whose planner chose another bm25 index of the same column
+// (SQLSTATE 42809). The score scan orders by the indexed text expression. The owner renderer
+// dispatch_bm25_sql decides when it runs and when to score a candidate from text instead.
+// The configuration of every bm25 index is 'english', the one every search column is built with;
+// k1 and b are pg_textsearch's defaults, 1.2 and 0.75.
 //
 // search_items_search, the GIN index of search_items' vector, which search's count of its matches
 // reads (api/search_bm25.go, searchBM25Totals). The bm25 indexes answer the best matches in score
@@ -91,11 +91,11 @@ type SearchIndex struct {
 // one.
 //
 // search_items_kind_written_at, a btree of each item's kind, written time, newest first, and id,
-// which the body list of a query of conditions alone reads (api/search_bm25.go,
-// searchBM25NewestSQL): each asked kind's newest contracts.SearchKindDepth items that meet the
-// query's conditions, newest first and then by id. A query whose words give BM25 no lexeme to rank
-// by (`the -spec`, !'spec') has no bm25 index to read, and the GIN index answers a query of
-// negations alone only by reading every entry of it; this index reads a kind's items in the
+// which the body list of a query of conditions alone reads (the newest branch of
+// dispatch_bm25_sql): each asked kind's newest contracts.SearchKindDepth items that meet the query's
+// conditions, newest first and then by id. A query whose words give BM25 no lexeme to rank by
+// (`the -spec`, !'spec') has no bm25 index to read, and the GIN index answers a query of negations
+// alone only by reading every entry of it; this index reads a kind's items in the
 // answer's own order, so the read tests the conditions and the reader's visibility on the items it
 // reads until the kind's depth is met and stops there.
 //

@@ -80,7 +80,7 @@ func TestARepeatOfAKeptSendStoresOneCopy(t *testing.T) {
 	copies := rig.stored(timed)
 	if defaults := rig.stored(legacy); len(copies) != 1 || len(defaults) != 0 {
 		t.Errorf("a repeat left %d timed copies and %d default copies, want one timed copy alone", len(copies), len(defaults))
-	} else if copies[0].Subject != "notifications.envoy.kept.for.180.role."+role || copies[0].MsgID != bus.KeptMsgID(first.DedupeKey, role) {
+	} else if copies[0].Subject != "notifications.envoy.kept.for.180.role."+role || copies[0].MsgID != bus.KeptMsgID(first.DedupeKey, bus.KeptRoleSubject(role)) {
 		t.Errorf("first copy is on %s under %q, want the 180-minute lane and the unchanged message ID", copies[0].Subject, copies[0].MsgID)
 	}
 
@@ -107,7 +107,7 @@ func TestARepeatOfAKeptSendStoresOneCopy(t *testing.T) {
 	if len(defaults) != 1 || third.EventID == second.EventID || third.KeptUntil != defaults[0].Time.Add(time.Hour).UnixMilli() {
 		t.Fatalf("repeat after the deadline = %+v, with %d copies on the default lane; want one new copy and its own deadline", third, len(defaults))
 	}
-	if want := fmt.Sprintf("%s:after:%d", bus.KeptMsgID(first.DedupeKey, role), ninety[0].Sequence); defaults[0].MsgID != want {
+	if want := fmt.Sprintf("%s:after:%d", bus.KeptMsgID(first.DedupeKey, bus.KeptRoleSubject(role)), ninety[0].Sequence); defaults[0].MsgID != want {
 		t.Errorf("message ID after expiry = %q, want %q", defaults[0].MsgID, want)
 	}
 }
@@ -302,7 +302,7 @@ func storeInterleavedLaneCopy(t *testing.T, rig *hourRig, role, subject, keepFor
 	item := listenerCopy(role, "", label)
 	msg := natsgo.NewMsg(subject)
 	msg.Data = mustJSON(t, item)
-	msg.Header.Set(natsgo.MsgIdHdr, bus.KeptMsgID(item.DedupeKey, role))
+	msg.Header.Set(natsgo.MsgIdHdr, bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role)))
 	if keepFor != "" {
 		msg.Header.Set("Envoy-Keep-For", keepFor)
 		msg.Header.Set("Envoy-Keep-Key", "publish.original-"+label)

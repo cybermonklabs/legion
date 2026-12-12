@@ -103,7 +103,7 @@ func callListener(t *testing.T, cfg config.Config, credential listenerCredential
 		t.Fatalf("the supervisor's role lookup: %v", err)
 	}
 	var inFlight sessionStopsInFlight
-	cleanSessionStop(&inFlight, cfg.EnvoyURL, credential, quietLogger())("ses-role")
+	cleanSessionStop(&inFlight, cfg.EnvoyURL, credential, cfg.EnvoyDaemonTokenFile, quietLogger())("ses-role")
 	inFlight.wait()
 	if got := controllerProber(cfg, plan{project: "example", listener: credential}, quietLogger()).Probe(ctx, "ses-controller"); got != controller.Live {
 		t.Fatalf("the controller sweep's probe = %s, want live", got)

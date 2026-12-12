@@ -11679,6 +11679,13 @@ An issued token carries these claims and no others:
 - `machine` — the machine a person signed in on acted through, the Google account its actor token named.
   Every other kind of subject token carries none.
 
+- `developer_box` — `true` on every token the exchange mints from a machine login's trade or a person's sign-in on a machine (`exchange.Claims.DeveloperBox`).
+  This includes a full or limited member's `person` token and a Dispatch sign-in's `consented` token, a limited member's with `RestrictedLifetime`, whether or not the trade narrows the token to `read`.
+  Every other token, including an operator entry's `named` token, carries none.
+  The exchange refuses to mint a token carrying this claim if Dispatch answers `closed_to_developer_boxes` for any project it names.
+  The broker reads this claim when it counts live developer-box tokens (`GET /v1/admin/machine-tokens`).
+  Introspection never answers it.
+
 - `project_scope` — `named`, `person`, `none`, `public`, `results` or `consented`, which says what `projects` means, or, for a token whose trade asked for the scope `read`, the narrowed word of `named`, `person` or `none`: `read-named`, `read-person` or `read-none`, whose `projects` mean what the word without `read-` means.
   Only a read entry's token carries `none`, and that token writes nothing.
   A token carrying a narrowed word writes nothing either.
@@ -12052,7 +12059,7 @@ A listener answers a broker token that the broker no longer holds as live, one a
 The daemon's token transport drops that token, and its next call trades again, so a revoked token costs one failed call rather than every call until the renewal comes due.
 Every other refused credential gets the plain `401`.
 
-The listener holds a broker token to the session it names, and takes a Legion daemon's own token for what the shared bearer allows it (`daemonCaller`):
+The listener holds a broker token to the session it names, and takes a Legion daemon's own token for the two acts below beyond its own session (`daemonCaller`):
 a token whose session is `legion-daemon:<P>`, under the named project scope, with the one project `P`, that carries the broker's Legion status, the scope `legion-status` that Dispatch reads a daemon's token by too.
 The secrets broker grants that status only to a daemon's own `BROKER_EXCHANGE_ACCOUNTS` entry, one that names project `P` and fixes the session `legion-daemon:<P>` (`isLegionDaemon`, `packages/envoy/internal/cipher/identity/kubernetes/pods.go`), so only that entry mints the token.
 The secrets broker gives a session that opens `legion-daemon:` only as the fixed session of an entry, which the broker reserves for that entry's own account from its start.
@@ -12060,11 +12067,13 @@ It refuses such a name in every request that names its own session, and in every
 A token without the status gets only what any other session's token gets, whatever its session, scope and projects: a self-named `legion-daemon:<P>` token that an older broker minted, and the token of an entry that fixes such a session and is not a daemon's own account entry, such as a Google machine's.
 The daemon's own token may make the daemon's clean stop of another session's registration, a `DELETE /v1/sessions/<session>` that names `if_not_registered_after`, so a role whose process ended is still `gone` at once.
 The stop's moment is the daemon's own clock when the process ended, and the listener takes it only up to five minutes past its own clock (`daemonCleanStopSkew`), which catches a daemon whose clock runs well ahead.
-That bound does not narrow what the token can do: a stop dated at the listener's now removes every registration written before the request arrives, so a daemon's token can remove the current registration of any session, of any project, as the shared bearer can.
-Only a later narrowing to sessions of the daemon's own project, which needs the listener's session record to carry its projects, will bound that.
+That bound does not narrow which registrations the token can remove: a stop dated at the listener's now removes every registration written before the request arrives.
+What narrows it is the listener's rule for a session of a closing or private project (`sessionDeleteRefusal`, `packages/envoy/cmd/listener/api.go`), the rule a daemon's own platform identity is held to under `ENVOY_LEGION_DAEMON_PRINCIPALS`, with the token's one project `P` as the project the daemon serves.
+The token removes the registration of a session whose every project answers public or is `P`; a registration that lists another closing or private project is refused `403` with reason `session_token_required`, and one that lists another unknown project `503` `private_projects_unconfirmed`.
 Its unconditional delete of another session, a delete that names only `client_instance_id`, and a stop dated more than five minutes ahead are refused `403`.
+Such a daemon takes no `envoy_daemon_token_file`: the loader refuses that key beside `exchange_audience` with no `envoy_token_file`, since every call, the clean stop included, presents the broker token (`checkEnvoyDaemonTokenFile`, `packages/daemon/internal/config/config.go`).
 The listener's sender limit does not count the notices its token sends (`senderLimit.take`, `packages/envoy/cmd/listener/sender_limit.go`): the token would name `legion-daemon:<P>` as their sender, and the daemon's whole outbox would then be held to one session's limit.
-The listener recognises the daemon by that token's session, project and Legion status alone, not by the projects of the session it stops.
+The listener recognises the daemon by that token's session, project and Legion status alone; the projects of the session it stops decide only whether that stop removes the registration, as above.
 
 Roll a deployment onto the daemon's own token in this order: the secrets broker (`cipherd`) of this release, then a listener of this release, then a daemon with no `envoy_token_file`.
 The broker goes first, since an earlier broker lets a caller name a `legion-daemon:` session for itself, which this release's broker refuses.

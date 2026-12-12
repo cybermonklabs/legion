@@ -79,7 +79,9 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	repairIssueAsks(ctx, api.Deps{Store: database, Docs: documents, Events: broker}, issueAskRepairBootTimeout)
+	// On the API's dependencies as main hands them over (appCtx.APIDeps): the request store beside
+	// the system store. The repair marks its own context as the server's own work.
+	repairIssueAsks(ctx, api.Deps{Store: storetest.Request(t, database), System: database, Docs: documents, Events: broker}, issueAskRepairBootTimeout)
 
 	if out := logs.String(); !strings.Contains(out, "repaired the asks of closed and reopened issues") || !strings.Contains(out, "withdrawn=1 restored=0 swept=0") {
 		t.Errorf("logged, want the counts withdrawn=1 restored=0 swept=0:\n%s", out)
@@ -139,7 +141,9 @@ func TestRepairIssueAsksAtBootLogsNoDocumentText(t *testing.T) {
 	}
 	documents := docs.New(docs.Deps{Store: database, Events: broker, Settle: time.Hour})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	deps := api.Deps{Store: database, Docs: documents, Events: broker}
+	// On the API's dependencies as main hands them over (appCtx.APIDeps): the request store beside
+	// the system store, as TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts hands them.
+	deps := api.Deps{Store: storetest.Request(t, database), System: database, Docs: documents, Events: broker}
 	if _, err := api.RepairIssueAsks(ctx, deps, nil); !errors.Is(err, docs.ErrDocNewerContent) || !strings.Contains(err.Error(), address) {
 		t.Fatalf("repair returned %v, want the full refusal quoting the stored value", err)
 	}

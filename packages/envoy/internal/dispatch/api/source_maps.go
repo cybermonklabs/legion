@@ -15,10 +15,12 @@ import (
 
 // DashboardAssets is the store of the files each dashboard build published
 // (internal/dispatch/dashboard), as GET /api/v2/source-maps/{file} reads it: one key at a time.
-// routes.BuildAppContext adapts the router's asset store (routes.AssetStore) to it, since this
-// package can import neither routes, which imports it, nor dashboard, which imports routes; so
-// this package names its own interface and its own miss, and the adapter maps the store's miss
-// (routes.ErrAssetNotFound) to ErrDashboardAssetNotFound.
+// routes.BuildAppContext adapts the request pool's asset store to it
+// (routes.AppContextOptions.RequestAssetStore), so the read runs as dispatch_app under the
+// request's viewer, as every other statement of a request does. This package can import neither
+// routes, which imports it, nor dashboard, which imports routes; so it names its own interface and
+// its own miss, and the adapter maps the store's miss (routes.ErrAssetNotFound) to
+// ErrDashboardAssetNotFound.
 type DashboardAssets interface {
 	// DashboardAsset answers the whole object a build stored under key, at most 8 MiB
 	// (routes.MaxRetainedAssetSize, which dashboard.Publish refuses a build past), or

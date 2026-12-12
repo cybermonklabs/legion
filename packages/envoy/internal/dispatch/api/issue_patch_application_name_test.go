@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -22,10 +23,16 @@ func TestIssuePatchNamesItsTransactionOnlyUnderTestHooks(t *testing.T) {
 		t.Run(strconv.FormatBool(hooks), func(t *testing.T) {
 			handler, database, deps := newTestServer(t, testServerOptions{documentClock: clocktest.Held()})
 			issue := createInteractionIssue(t, handler, "NAME", "Before the PATCH", "A spec.\n")
-			callStore, pid := oneConnectionStore(t, deps)
+			// The PATCH is served on the request store, over one connection of its own, as every
+			// route is (api.Register refuses the system store as Deps.Store): its backend is the one
+			// the PATCH queues on, and statements on it carry a viewer, as a request's do.
+			oneConnection, _ := oneConnectionStore(t, deps)
+			callStore := testDeps(t, oneConnection).Store
+			pid := requestBackend(t, callStore)
 			ctx := context.Background()
+			viewed := store.WithViewer(ctx, model.Viewer{})
 			const ownName = "issue-patch-connection"
-			if _, err := callStore.Pool.Exec(ctx, `select set_config('application_name', $1, false)`, ownName); err != nil {
+			if _, err := callStore.Pool.Exec(viewed, `select set_config('application_name', $1, false)`, ownName); err != nil {
 				t.Fatalf("set the connection's own application_name: %v", err)
 			}
 			callDeps := deps
@@ -72,7 +79,7 @@ func TestIssuePatchNamesItsTransactionOnlyUnderTestHooks(t *testing.T) {
 				t.Fatalf("the PATCH answered %d: %s", response.Code, response.Body.String())
 			}
 			var afterPID uint32
-			if err := callStore.Pool.QueryRow(ctx, `select pg_backend_pid(), current_setting('application_name')`).Scan(&afterPID, &name); err != nil {
+			if err := callStore.Pool.QueryRow(viewed, `select pg_backend_pid(), current_setting('application_name')`).Scan(&afterPID, &name); err != nil {
 				t.Fatalf("read the connection after the PATCH committed: %v", err)
 			}
 			if afterPID != pid {

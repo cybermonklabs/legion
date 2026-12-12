@@ -212,7 +212,7 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 			}
 			refused := err != nil &&
 				strings.Contains(err.Error(), poolSizeParam) &&
-				strings.Contains(err.Error(), strconv.Itoa(sharedPoolSize))
+				strings.Contains(err.Error(), strconv.Itoa(systemPoolSize))
 			if refused != tc.refused {
 				t.Fatalf("refused = %v, want %v; open returned %v", refused, tc.refused, err)
 			}
@@ -226,9 +226,9 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 		})
 	}
 
-	// A test budget still refuses the parameter, naming its selected shared ceiling rather than
-	// production's size.
-	const budget = 20
+	// A test budget still refuses the parameter, naming its selected system and request ceilings
+	// rather than production's sizes.
+	budget := MinBudget()
 	scaled, err := ScaledPoolSizes(budget)
 	if err != nil {
 		t.Fatal(err)
@@ -237,8 +237,8 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 	if err == nil {
 		testwait.Returns(t, "every connection of the pool the parameter and budget opened to come back, so the pool closes", withBudget.Pool.Close)
 	}
-	if err == nil || !strings.Contains(err.Error(), poolSizeParam) || !strings.Contains(err.Error(), fmt.Sprintf("the selected pool ceiling is %d.", scaled.Shared)) {
-		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected shared ceiling %d", budget, err, poolSizeParam, scaled.Shared)
+	if err == nil || !strings.Contains(err.Error(), poolSizeParam) || !strings.Contains(err.Error(), fmt.Sprintf("the selected pool ceilings are %d for the system pool and %d for the request pool.", scaled.System, scaled.Request)) {
+		t.Fatalf("with budget %d: open returned %v, want the refusal naming %s and the selected system and request ceilings %d and %d", budget, err, poolSizeParam, scaled.System, scaled.Request)
 	}
 
 	// The refusal is specific: the same connection string without the parameter still opens.
@@ -626,6 +626,30 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
 		t.Fatal(err)
 	}
+	for _, row := range []struct {
+		version int
+		tables  []string
+	}{
+		{20261210181500, nil},
+		{20261211035406, []string{`"public"."agent_tokens"`}},
+		{20261211145959, nil},
+	} {
+		text, err := MigrationText(row.version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		locks, err := pgmigrate.FirstLockTables(ctx, conn, text)
+		if err != nil {
+			t.Fatalf("first locks of %d: %v", row.version, err)
+		}
+		var tables []string
+		for _, lock := range locks {
+			tables = append(tables, lock.Qualified)
+		}
+		if !slices.Equal(tables, row.tables) {
+			t.Errorf("first locks of %d = %v, want %v", row.version, tables, row.tables)
+		}
+	}
 }
 
 // The migrations that move meaning search onto windows of blocks take one table's ACCESS
@@ -662,18 +686,21 @@ func TestTheBlockEmbeddingMigrationsLockOneTableEach(t *testing.T) {
 
 // The first-lock audit refuses a migration that locks an existing table, in a mode an autovacuum
 // blocks, where the runner's first lock misses it, and its refusal names the migration, the table
-// and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, create
-// policy ACCESS EXCLUSIVE, and comment on table SHARE UPDATE EXCLUSIVE, the weakest mode the audit
-// counts, in statement forms the patterns do not read. truncate … cascade is a form they read, and
+// and both causes, touched.go's patterns and firstLockNames. reindex table takes SHARE, a policy
+// whose qualified table name has spaces ACCESS EXCLUSIVE, and comment on table SHARE UPDATE
+// EXCLUSIVE, the weakest mode the audit counts, in statement forms the patterns do not read.
+// truncate … cascade is a form they read, and
 // it locks ACCESS EXCLUSIVE each table whose foreign key references the table it empties, others
 // here, which firstLockNames leaves out.
 func TestTheFirstLockAuditRefusesATableTheFirstLockMisses(t *testing.T) {
 	t.Parallel()
 	const things = "create table things (id integer, kind text)"
 	for name, tc := range map[string]struct{ first, second, missed string }{
-		"reindex table":    {first: things, second: "reindex table things", missed: "things"},
-		"create policy":    {first: things, second: "create policy things_visible on things using (true)", missed: "things"},
-		"comment on table": {first: things, second: "comment on table things is 'what a thing is'", missed: "things"},
+		"reindex table": {first: things, second: "reindex table things", missed: "things"},
+		// No shipped migration spaces this qualifier. The audit must catch its omitted target;
+		// an apply or setup error cannot satisfy the missing-lock error asserted below.
+		"policy with spaced qualifier": {first: things, second: "create policy things_visible on public . things using (true)", missed: "things"},
+		"comment on table":             {first: things, second: "comment on table things is 'what a thing is'", missed: "things"},
 		"truncate cascade": {
 			first:  "create table things (id integer primary key); create table others (id integer, thing integer references things)",
 			second: "truncate things cascade",
@@ -719,6 +746,10 @@ func TestTheFirstLockAuditAcceptsWhatTheFirstLockTakes(t *testing.T) {
 		"a table the migration alters": {
 			first:  things,
 			second: "alter table things add column note text",
+		},
+		"a policy on an existing table": {
+			first:  things,
+			second: "create policy things_visible on things using (true)",
 		},
 		"a partition of the table the migration alters": {
 			first:  "create table parts (id integer, kind text) partition by list (kind); create table parts_a partition of parts for values in ('a')",

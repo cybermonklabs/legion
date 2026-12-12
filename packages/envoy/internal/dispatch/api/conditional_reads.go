@@ -28,7 +28,9 @@ import (
 // that keep a validator of their own are the six reads that answer their own 304
 // (answerNotModified) - five lists and a comment's body - and a file version. The comment lists of
 // an issue and of a document and an issue's event feed read theirs from metadata before they read
-// their rows, so their 304 saves the read as well; an issue's references and reference-targets
+// their rows, so their 304 saves the read as well, for a reader that sees every project; any other
+// reader's list sets no ETag and is tagged here, since its sight decides what it holds and moves
+// with no write its metadata records (sightBound). An issue's references and reference-targets
 // hash their own answer once they have read it, so theirs saves no read; and a comment's body
 // (getCommentBodyV2) tags its whole answer and revision, read as one snapshot (commentBodyV2.etag).
 // The body must be read before comparing the tag, so its 304 saves no read either, and its tag is

@@ -692,3 +692,72 @@ func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
 		t.Fatalf("added lens kind %q missing from next GET /api/v2/lens-kinds", added.ID)
 	}
 }
+
+// Results have no graph_nodes row. A lens's part_of tuple and a reference to the result must
+// therefore use its recorded issue and check issue, not the absence of a graph node or the
+// all-public fast path. Exercise both versions' writes and the v2 node and whole-chain reads
+// while a private project makes the request role apply those rules.
+func TestResultLensRoutesKeepProjectVisibilityUnderTheRequestRole(t *testing.T) {
+	t.Parallel()
+	world := newActorSightWorld(t)
+	hiddenIssue := createdIssue(t, "file the private check's issue", world.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": rlsHush, "title": "A check of the hidden project", "force": true,
+	})).Key
+	type resultLens struct{ issue, result, lens string }
+	seed := func(issue string) resultLens {
+		t.Helper()
+		uploadDocument(t, world.handler, "/api/v1/issues/"+issue, "verification.md", twoChecks)
+		recorded := recordResult(t, world.handler, issue, resultBody("k1", "pass", headCommit, nil))
+		if recorded.Code != http.StatusCreated {
+			t.Fatalf("record %s's result: %d %s", issue, recorded.Code, recorded.Body.String())
+		}
+		result := refs.StoreRef(refs.ResultNodeKind, decodeBody[recordedResult](t, recorded).Result.ID)
+		written := world.asOK(t, rlsOwner, http.MethodPost, "/api/v1/issues/"+issue+"/lenses",
+			map[string]any{"on": result, "kind": "botec"}, http.StatusCreated)
+		return resultLens{issue: issue, result: result, lens: decodeBody[lensInvoked](t, written).Address}
+	}
+	open, hidden := seed(world.issue), seed(hiddenIssue)
+	world.hush(t)
+	for _, row := range []struct {
+		resultLens
+		login string
+	}{{open, rlsMember}, {hidden, rlsOwner}} {
+		written := world.asOK(t, row.login, http.MethodPost, "/api/v2/issues/"+row.issue+"/lenses",
+			map[string]any{"on": row.result, "kind": "botec", "triggered_by": row.lens}, http.StatusCreated)
+		added := decodeBody[lensInvoked](t, written)
+		for _, query := range []url.Values{{"on": {row.result}}, {"chain": {row.lens}}} {
+			read := world.asOK(t, row.login, http.MethodGet, "/api/v2/lenses?"+query.Encode(), nil, http.StatusOK)
+			answer := decodeBody[nodeLenses](t, read)
+			if len(answer.Chains) != 1 || len(answer.Chains[0].Lenses) != 2 ||
+				answer.Chains[0].Lenses[1].Address != added.Address {
+				t.Fatalf("%s's result lenses through %s = %+v, want both visible lenses in one chain", row.login, query.Encode(), answer)
+			}
+		}
+	}
+	missingResult := refs.StoreRef(refs.ResultNodeKind, uuid.NewString())
+	missingLens := refs.StoreRef(graphstore.KindLens, uuid.NewString())
+	for _, pair := range []struct{ hidden, missing string }{
+		{"/api/v2/lenses?" + url.Values{"on": {hidden.result}}.Encode(), "/api/v2/lenses?" + url.Values{"on": {missingResult}}.Encode()},
+		{"/api/v2/lenses?" + url.Values{"chain": {hidden.lens}}.Encode(), "/api/v2/lenses?" + url.Values{"chain": {missingLens}}.Encode()},
+	} {
+		secret := world.as(t, rlsMember, http.MethodGet, pair.hidden, nil)
+		absent := world.as(t, rlsMember, http.MethodGet, pair.missing, nil)
+		if secret.Code != http.StatusNotFound || absent.Code != secret.Code ||
+			strings.ReplaceAll(strings.ReplaceAll(secret.Body.String(), hidden.result, missingResult), hidden.lens, missingLens) != absent.Body.String() {
+			t.Fatalf("hidden result read %s answered %d %s, missing answered %d %s",
+				pair.hidden, secret.Code, secret.Body.String(), absent.Code, absent.Body.String())
+		}
+	}
+	// Name the visible issue in both writes so the refusal proves the target rule, not merely
+	// the path's project gate.
+	for _, version := range []string{"v1", "v2"} {
+		path := "/api/" + version + "/issues/" + open.issue + "/lenses"
+		secret := world.as(t, rlsMember, http.MethodPost, path, map[string]any{"on": hidden.result, "kind": "botec"})
+		absent := world.as(t, rlsMember, http.MethodPost, path, map[string]any{"on": missingResult, "kind": "botec"})
+		if secret.Code != http.StatusNotFound || absent.Code != secret.Code ||
+			strings.ReplaceAll(secret.Body.String(), hidden.result, missingResult) != absent.Body.String() {
+			t.Fatalf("%s hidden result write answered %d %s, missing answered %d %s",
+				version, secret.Code, secret.Body.String(), absent.Code, absent.Body.String())
+		}
+	}
+}

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `privateSubject(project, subject)` builds the private form of a notification subject,
+  `private.<project>.<subject>`, the one name a closing or private Dispatch project's message
+  travels under, and `splitPrivate(name)` reads such a name back to its project and subject, or
+  answers `undefined` for a name in no private form. `subjectProject` reads a private name as its
+  project's. `fixtures/subject-project.json` holds the rows the TypeScript functions and their Go
+  twins are both tested against.
+time: 2026-11-29T14:49:24Z
+custom:
+    Issue: pr6268

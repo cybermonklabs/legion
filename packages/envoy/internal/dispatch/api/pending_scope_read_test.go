@@ -81,6 +81,8 @@ func TestACreateWithNoQuestionCandidateReadsNoScope(t *testing.T) {
 		// The caller's identity is resolved on the untraced pool, so the count is the request's
 		// own statements and not the sign-in lookup every request makes.
 		identity: headerIdentity(database),
+		// The request's viewer is resolved on the untraced system store too (access.Resolve).
+		system: database,
 		// A settlement of the issue's spec is database work of its own on the same pool; a delay
 		// no test run reaches keeps it out of the count.
 		settle: time.Hour,

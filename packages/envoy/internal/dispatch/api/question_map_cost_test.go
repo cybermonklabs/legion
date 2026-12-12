@@ -135,7 +135,11 @@ func TestAQuestionMapOfADocumentCostsOneStatement(t *testing.T) {
 				want  []questionMapEntry
 			}{{"alice", read.alice}, {"bob", read.bob}} {
 				response := countedQuestionMapRead(handler, reader.login, read.kind, read.id)
-				rawStatements := counter.take()
+				// The request layer's own statements (the viewer's resolution on the system
+				// store, and the request store's begin with the viewer's settings) are the same
+				// for every read and none of the read's, so they are left out, as the priorities
+				// harness leaves them out (requestLayerStatement).
+				rawStatements := slices.DeleteFunc(counter.take(), requestLayerStatement)
 				if response.Code != http.StatusOK {
 					t.Fatalf("%s reads the question map of %s %s: status=%d body=%s", reader.login, read.kind, read.id, response.Code, response.Body.String())
 				}
@@ -227,7 +231,9 @@ func newSentQuestionMapServer(t *testing.T) sentQuestionMapServer {
 // answered. The server's own workers send statements on the same store while the read runs, so
 // the read's are the ones the trace of its request names, each matched by its SQL to one statement
 // the recorder saw meanwhile. A transaction's begin and its commit read no row of the map and are
-// left out, so a read inside a transaction counts the statements a read outside one counts.
+// left out, so a read inside a transaction counts the statements a read outside one counts, and so
+// are the request layer's own statements (requestLayerStatement: the viewer's resolution on the
+// system store and the request store's viewer settings), which are the same for every read.
 func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string) (*httptest.ResponseRecorder, []storetest.SentStatement) {
 	t.Helper()
 	before := len(s.sent.Statements())
@@ -241,7 +247,7 @@ func (s sentQuestionMapServer) read(t *testing.T, login, kind, id string) (*http
 	matched := make([]bool, len(recorded))
 	var statements []storetest.SentStatement
 	for _, sql := range traced {
-		if transactionControl(sql) {
+		if requestLayerStatement(sql) {
 			continue
 		}
 		found := false

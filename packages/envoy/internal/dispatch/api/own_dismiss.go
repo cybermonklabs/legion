@@ -80,12 +80,13 @@ const ownAgentReplyLockRoot = `select 1 from messages where id = $1 for update`
 // root ($4) the person ($1, actor id $2) replied under, so their row stays in the Inbox, drawn
 // read; it dismisses nothing. Run in its own statement after the root lock, with a fresh
 // snapshot: a session reply that held the root first is visible here and is marked read, and a
-// later one stays unread. The Inbox's own root filter and row facts require a one-off thread with
-// a session reply and supply its unread replies, so no session-wide read mark needs to move.
+// later one stays unread. The Inbox's own root discovery (myAgentFoundRoots), one-off test and
+// row facts require a one-off thread with a session reply and supply its unread replies, so no
+// session-wide read mark needs to move.
 var ownAgentReplyMarksRead = myAgentMarks + `
 	roots as (
-		select m.id as root_id from messages m
-		where m.id = $4 and ` + myAgentRootFilter("m") + `
+		select m.id as root_id` + myAgentFoundRoots + `
+		where found.id = $4 and ` + myAgentRootNotATurn("m") + `
 	), eligible as materialized (
 		select r.root_id, agent.session_id, agent.unread_reply_ids` + myAgentRootsWithFacts + `
 	)

@@ -144,8 +144,9 @@ func newWritersRig(t *testing.T) *writersRig {
 	// One identity for the API and the document service, so a person's browser that connects to a
 	// document's room is admitted by the same header the API reads (emptyAskQuestion).
 	caller := identity.HeaderIdentity{People: people}
+	requestStore := storetest.Request(t, rig.database)
 	broker := events.NewBroker()
-	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
+	rig.documents = docs.New(docs.Deps{Store: rig.database, Request: requestStore, Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
 	t.Cleanup(func() {
 		if err := rig.documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
@@ -162,8 +163,10 @@ func newWritersRig(t *testing.T) *writersRig {
 	if err := os.WriteFile(accountToken, []byte("dispatch-test-account-token\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch's test account token: %v", err)
 	}
+	// The API runs on the request store beside its owner store, as cmd/dispatch wires it.
 	deps, err := api.NewDeps(api.DepsInput{
-		Store:                 rig.database,
+		Store:                 requestStore,
+		System:                rig.database,
 		Identity:              caller,
 		AgentTokens:           tokens,
 		ServerURL:             writersServerURL,
@@ -515,9 +518,12 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 	}, {
 		// A session's ask on the issue: the ask's node, in the issue's project, who asked it, and
-		// the asker's follow, planned in the create's read phase (asks.PlanFollowNewAsk).
+		// the asker's follow, planned in the create's read phase (asks.PlanFollowNewAsk). The asker
+		// follows as the create's own actor, so the follow's write of its node runs as the owner, in
+		// a statement of its own (queueActorFollowerNode), and its followed_by is held for the
+		// create's event.
 		Name: "api/asks.go#openAsk", Database: r.database,
-		Sites: []string{"api/asks.go#openAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Sites: []string{"api/asks.go#openAsk", "asks/followers.go#queueFollow", "asks/followers.go#queueActorFollowerNode"},
 		Drive: func(t *testing.T) {
 			r.ask = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks", map[string]any{
 				"question": "Which store do the writers take?", "actor": sessionActor("ses_asker"),
@@ -551,9 +557,11 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		},
 	}, {
 		// The follower route's follow of that ask (asks.Follow), whose node it moves onto the
-		// event it appends after it.
+		// event it appends after it. The session follows as the route's own actor, so the follow's
+		// write of its node runs as the owner (queueActorFollowerNode).
 		Name: "api/server.go#appendCausingEvent", Database: r.database,
-		Sites: []string{"api/server.go#appendCausingEvent", "asks/followers.go#Follow", "asks/followers.go#queueFollow"},
+		Sites: []string{"api/server.go#appendCausingEvent", "asks/followers.go#queueFollow",
+			"asks/followers.go#queueActorFollowerNode"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPut, "/api/v1/asks/"+r.ask+"/followers/ses_follower",
 				map[string]any{"actor": sessionActor("ses_follower")}, "", http.StatusNoContent)
@@ -561,9 +569,12 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: merged(sessionNodeCounted, followCounted),
 	}, {
 		// The spec's approval request, which a session opens: the request's node, in the spec's
-		// project, and the requester's follow.
+		// project, and the requester's follow, which comes after the request's ask.opened: its
+		// write of the session's node and its followed_by under that event, each as the owner
+		// (queueActorFollowerNode, queueFollowedBy).
 		Name: "api/reviews.go#openApprovalAsk", Database: r.database,
-		Sites: []string{"api/reviews.go#openApprovalAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Sites: []string{"api/reviews.go#openApprovalAsk", "asks/followers.go#queueFollow",
+			"asks/followers.go#queueActorFollowerNode", "asks/followers.go#queueFollowedBy"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
 				map[string]any{"actor": sessionActor("ses_requester")}, "", http.StatusCreated)
@@ -571,9 +582,12 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk), askAuthorCounted, followCounted),
 	}, {
 		// That request renewed by another session while it waits on the person: a retry, which
-		// appends no event.
+		// appends no event before the follow, so the follow's write of the session's node runs as
+		// the owner with no cause (queueActorFollowerNode) and its followed_by is held for the
+		// ask.follower_added after it.
 		Name: "api/reviews.go#renewApprovalAsk, on a retry", Database: r.database,
-		Sites: []string{"api/reviews.go#renewApprovalAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Sites: []string{"api/reviews.go#renewApprovalAsk", "asks/followers.go#queueFollow",
+			"asks/followers.go#queueActorFollowerNode"},
 		Drive: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.spec+"/approval-requests",
 				map[string]any{"actor": sessionActor("ses_retry")}, "", http.StatusOK)
@@ -581,9 +595,12 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		Counts: merged(sessionNodeCounted, followCounted),
 	}, {
 		// A new version of the spec moves the request to its agent, and a session asking for the
-		// approval again hands it back to the person.
+		// approval again hands it back to the person. The follow comes after the hand-back's
+		// event: its write of the session's node and its followed_by under it, each as the owner
+		// (queueActorFollowerNode, queueFollowedBy).
 		Name: "api/reviews.go#renewApprovalAsk, handing the request back", Database: r.database,
-		Sites: []string{"api/reviews.go#renewApprovalAsk", "asks/followers.go#Queue", "asks/followers.go#queueFollow"},
+		Sites: []string{"api/reviews.go#renewApprovalAsk", "asks/followers.go#queueFollow",
+			"asks/followers.go#queueActorFollowerNode", "asks/followers.go#queueFollowedBy"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/artifacts", map[string]any{
 				"name": "spec.md", "content": "# Spec\n\nWhat the writers write, read once more.\n",
@@ -598,10 +615,11 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}, {
 		// A session writes an ask as a block of the notes through the edits route, which writes
 		// the version holding it, and the settlement opens the ask, in the notes and part of them,
-		// and follows it for that session.
+		// and follows it for that session, its author, whose node's write the follow runs as the
+		// owner (queueActorFollowerNode).
 		Name: "docs/settlement.go#appendEvents", Database: r.database,
-		Sites: []string{"docs/settlement.go#appendEvents", "docs/ask_blocks.go#createAskBlock", "asks/followers.go#Queue",
-			"asks/followers.go#queueFollow"},
+		Sites: []string{"docs/settlement.go#appendEvents", "docs/ask_blocks.go#createAskBlock", "asks/followers.go#queueFollow",
+			"asks/followers.go#queueActorFollowerNode"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.notes+"/edits", map[string]any{
 				"actor": sessionActor("ses_editor"),

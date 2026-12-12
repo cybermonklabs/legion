@@ -147,6 +147,7 @@ var agentsListSessions = []listenerwire.SessionInfo{
 		PluginVersion:    "1.4.0",
 		Delivery:         "consumer",
 		ClientInstanceID: "instance-full",
+		Projects:         []string{"TEST"},
 	},
 	{
 		SessionID: "ses-no-pane",

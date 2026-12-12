@@ -7,21 +7,21 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 // anchorRead is one statement this package runs to find a document's anchored asks or comments:
-// the function that owns it, its text, the indexes every scan of it must use, and whether its
-// rows come back in an order the statement itself fixes. Both tests below are a walk over this
-// one list, so a read added to the package is added here once and is then held to its index and
-// to main's rows alike.
+// the function that owns it, its text, its anchor targets, and whether its rows come back in an
+// order the statement itself fixes. Both tests below walk this list, holding every read to its
+// keyed RLS reads, owner lookup indexes and main's rows.
 type anchorRead struct {
 	name    string
 	query   string
 	oracle  string
-	indexes []string
+	targets []anchorTarget
 	ordered bool
 }
 
@@ -85,42 +85,42 @@ func anchorReads() []anchorRead {
 	return []anchorRead{
 		{
 			name:    "openAnchoredMarks asks",
-			query:   openAnchoredMarksQuery(asksAnchorTarget),
+			query:   OpenAnchoredAsksStatement,
 			oracle:  mainOpenAnchoredAsksQuery,
-			indexes: []string{asksAnchorTarget.index},
+			targets: []anchorTarget{asksAnchorTarget},
 			ordered: true,
 		},
 		{
 			name:    "openAnchoredMarks comments",
-			query:   openAnchoredMarksQuery(commentsAnchorTarget),
+			query:   OpenAnchoredCommentsStatement,
 			oracle:  mainOpenAnchoredCommentsQuery,
-			indexes: []string{commentsAnchorTarget.index},
+			targets: []anchorTarget{commentsAnchorTarget},
 			ordered: true,
 		},
 		{
 			name:    "rejectUnindexedTableMarks",
-			query:   tableAnchorRecordsQuery,
+			query:   TableAnchorRecordsStatement,
 			oracle:  mainTableAnchorRecordsQuery,
-			indexes: []string{asksAnchorTarget.index, commentsAnchorTarget.index},
+			targets: anchorTargets,
 		},
 		{
 			name:    "rejectLiveTableAnchors",
-			query:   activeTableAnchorsQuery,
+			query:   ActiveTableAnchorsStatement,
 			oracle:  mainActiveTableAnchorsQuery,
-			indexes: []string{asksAnchorTarget.index, commentsAnchorTarget.index},
+			targets: anchorTargets,
 			ordered: true,
 		},
 		{
 			name:    "checkTableAnchorRows asks",
-			query:   tableAskAnchorsQuery,
+			query:   TableAskAnchorsStatement,
 			oracle:  mainLockTableAskAnchorsQuery,
-			indexes: []string{asksAnchorTarget.index},
+			targets: []anchorTarget{asksAnchorTarget},
 		},
 		{
 			name:    "checkTableAnchorRows comments",
-			query:   tableCommentAnchorsQuery,
+			query:   TableCommentAnchorsStatement,
 			oracle:  mainLockTableCommentAnchorsQuery,
-			indexes: []string{commentsAnchorTarget.index},
+			targets: []anchorTarget{commentsAnchorTarget},
 		},
 	}
 }
@@ -130,44 +130,106 @@ func anchorReads() []anchorRead {
 // first alone.
 var anchorReadParameters = []string{"text", "text[]"}
 
-// Every anchor read reaches its table through that table's anchor index, naming the index, and
-// no scan of one reads a relation an index condition does not key. Each read sends the document
-// as a bind parameter, so its prepared statement can settle on a generic plan, which this test
-// forces: with sequential scans off a generic plan still falls back to a Seq Scan when no index
-// matches the predicate's expression, or, for asks, to a scan of all of asks_anchor_artifact_id,
-// whose partial predicate the read's `anchor is not null` implies. So the test fails exactly
-// when a read's uuid comparison stops matching its index's expression, or when the clause that
-// makes the partial index eligible is dropped.
+// Every generic plan calls its owner lookup and re-reads the original table by primary key
+// under dispatch_app. The lookup's body is independently planned as owner, also generically,
+// and must search the exact expression index under an Index Cond.
 func TestAnchorReadsSearchTheirTablesAnchorIndex(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	ctx := context.Background()
-	connection, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire a connection for the plans: %v", err)
-	}
-	defer connection.Release()
+	seedAnchorReadPlanRows(t, database)
 	for number, read := range anchorReads() {
 		t.Run(read.name, func(t *testing.T) {
-			parameters, literals := anchorReadArguments(read.query)
-			plan := explaintest.GenericPlan(t, ctx, connection, fmt.Sprintf("anchor_read_%d", number),
-				read.query, parameters, literals, "set local enable_seqscan = off")
-			if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
-				t.Errorf("%s reads %s, which no index condition keys:\n%s",
-					read.name, strings.Join(unkeyed, ", "), plan)
-			}
-			searched := map[string]bool{}
-			for _, scan := range explaintest.IndexScans(t, plan) {
-				if scan.Cond != "" {
-					searched[scan.Index] = true
-				}
-			}
-			for _, index := range read.indexes {
-				if !searched[index] {
-					t.Errorf("%s searches no %s under an index condition:\n%s", read.name, index, plan)
-				}
-			}
+			requireAnchorReadIndexes(t, database, fmt.Sprintf("anchor_read_%d", number), read.query, read.targets)
 		})
+	}
+}
+
+// seedAnchorReadPlanRows gives the plan assertions production-sized, analyzed tables.
+// On empty tables, reading a whole partial index can look as cheap as a primary-key
+// probe. All asks stay open so asks_open is populated too; each anchor names a
+// document other than the one the generic plans bind.
+func seedAnchorReadPlanRows(t *testing.T, database *store.Store) {
+	t.Helper()
+	const rows = 2000
+	ctx := context.Background()
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee) values ('PLAN', 'Anchor read plans', 'alice')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+			values ('PLAN-1', 'PLAN', 1, 'Anchor read plans', '{"kind":"user","id":"alice"}', 'U')`,
+		fmt.Sprintf(`insert into asks (issue_key, author, question, anchor, state)
+			select 'PLAN-1', '{"kind":"user","id":"alice"}', 'Question ' || n,
+				jsonb_build_object(
+					'artifact_id', '00000000-0000-4000-b000-' || lpad(n::text, 12, '0'),
+					'mark_id', 'mark-ask-' || n, 'version', 1, 'quote', 'First'),
+				'open'
+			from generate_series(1, %d) n`, rows),
+		fmt.Sprintf(`insert into comments (issue_key, author, body, anchor, resolved)
+			select 'PLAN-1', '{"kind":"user","id":"alice"}', 'Remark ' || n,
+				jsonb_build_object(
+					'artifact_id', '00000000-0000-4000-b000-' || lpad(n::text, 12, '0'),
+					'mark_id', 'mark-comment-' || n, 'version', 1, 'quote', 'First'),
+				false
+			from generate_series(1, %d) n`, rows),
+		`analyze projects, issues, asks, comments`,
+	} {
+		if _, err := database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("seed anchor read plans: %v", err)
+		}
+	}
+}
+
+func requireAnchorReadIndexes(t *testing.T, database *store.Store, name, statement string, targets []anchorTarget) {
+	t.Helper()
+	ctx := context.Background()
+	tx, err := storetest.Request(t, database).Pool.Begin(store.WithViewer(ctx, model.Viewer{Open: true}))
+	if err != nil {
+		t.Fatalf("begin the anchor plans' request transaction: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	parameters, literals := anchorReadArguments(statement)
+	settings := []string{"set local enable_seqscan = off", "set local enable_hashjoin = off", "set local enable_mergejoin = off"}
+	plan := explaintest.GenericPlan(t, ctx, tx, name, statement, parameters, literals, settings...)
+	requireAnchorPlanIndexes(t, plan, targets, false)
+	for _, target := range targets {
+		if !strings.Contains(string(plan), `"Function Name": "`+target.lookup+`"`) {
+			t.Errorf("%s calls no %s:\n%s", name, target.lookup, plan)
+		}
+	}
+	if _, err := tx.Exec(ctx, "set local role none"); err != nil {
+		t.Fatalf("take the lookup owner's role: %v", err)
+	}
+	for _, target := range targets {
+		var body string
+		if err := tx.QueryRow(ctx, `select prosrc from pg_proc where pronamespace = 'public'::regnamespace and proname = $1`, target.lookup).Scan(&body); err != nil {
+			t.Fatalf("read %s's body: %v", target.lookup, err)
+		}
+		lookup := explaintest.GenericPlan(t, ctx, tx, name+"_"+target.table, body, []string{"uuid"}, literals[:1], settings...)
+		requireAnchorPlanIndexes(t, lookup, []anchorTarget{target}, true)
+	}
+}
+
+// anchorLookupIndexes is the expression index each target's owner lookup searches, by its table.
+var anchorLookupIndexes = map[string]string{"asks": "asks_anchor_artifact_id", "comments": "comments_anchor_artifact"}
+
+func requireAnchorPlanIndexes(t testing.TB, plan []byte, targets []anchorTarget, owner bool) {
+	t.Helper()
+	if unkeyed := explaintest.ScansWithoutIndexCond(t, plan); len(unkeyed) > 0 {
+		t.Errorf("anchor read has unkeyed scans %s:\n%s", strings.Join(unkeyed, ", "), plan)
+	}
+	for _, target := range targets {
+		index := target.table + "_pkey"
+		if owner {
+			index = anchorLookupIndexes[target.table]
+		}
+		searched := false
+		for _, scan := range explaintest.IndexScans(t, plan) {
+			if scan.Index == index && scan.Cond != "" {
+				searched = true
+			}
+		}
+		if !searched {
+			t.Errorf("anchor read searches no %s under an Index Cond:\n%s", index, plan)
+		}
 	}
 }
 
@@ -346,5 +408,43 @@ func TestTheAnchorFixtureHoldsAnAnchorOutsideTheCanonicalForm(t *testing.T) {
 	}
 	if uncastable < 1 {
 		t.Fatalf("asks whose anchor names no document id = %d, want the uncastable one", uncastable)
+	}
+}
+
+// Owner lookups can return an id owned by a hidden issue even when its anchor names a visible
+// document. Every shared reader must still return only the rows its caller can read.
+func TestAnchorReadsKeepTheCallersVisibility(t *testing.T) {
+	t.Parallel()
+	fixture := newAnchorFixture(t)
+	fixture.markIDs = append(fixture.markIDs, "hidden-mark")
+	ctx := context.Background()
+	want := map[string][]string{}
+	for _, read := range anchorReads() {
+		want[read.name] = anchorReadRows(t, ctx, fixture, read.oracle, read.ordered)
+	}
+	for _, statement := range []string{
+		`insert into projects (key, name, default_assignee, visibility) values ('HIDDEN', 'Hidden', 'alice', 'private')`,
+		`insert into issues (key, project_key, number, title, created_by, rank)
+		 values ('HIDDEN-1', 'HIDDEN', 1, 'Hidden', '{"kind":"user","id":"alice"}', 'U')`,
+		`insert into asks (issue_key, author, question, anchor)
+		 values ('HIDDEN-1', '{"kind":"user","id":"alice"}', 'Hidden ask',
+		         jsonb_build_object('artifact_id', '` + fixture.document + `', 'mark_id', 'hidden-mark', 'version', 1, 'quote', 'First'))`,
+		`insert into comments (issue_key, author, body, anchor)
+		 values ('HIDDEN-1', '{"kind":"user","id":"alice"}', 'Hidden comment',
+		         jsonb_build_object('artifact_id', '` + fixture.document + `', 'mark_id', 'hidden-mark', 'version', 1, 'quote', 'First'))`,
+	} {
+		if _, err := fixture.database.Pool.Exec(ctx, statement); err != nil {
+			t.Fatalf("write the hidden anchor fixture: %v", err)
+		}
+	}
+	fixture.database = storetest.Request(t, fixture.database)
+	ctx = store.WithViewer(ctx, model.Viewer{Sees: []string{"DOC"}, AnyPrivate: true})
+	for _, read := range anchorReads() {
+		t.Run(read.name, func(t *testing.T) {
+			got := anchorReadRows(t, ctx, fixture, read.query, read.ordered)
+			if !slices.Equal(got, want[read.name]) {
+				t.Errorf("request read = %v, want the visible rows %v", got, want[read.name])
+			}
+		})
 	}
 }

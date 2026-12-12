@@ -3,9 +3,11 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -136,9 +138,10 @@ func newFakeListener(t *testing.T, interests map[string][]string, sessions []map
 			if state.refuseList != nil && state.refuseList(w, r.URL.Path) {
 				return
 			}
+			// The real listener lists its interests in session id order (store.Registry.ListMatching).
 			rows := make([]map[string]any, 0, len(state.interests))
-			for id, topics := range state.interests {
-				row := map[string]any{"session_id": id, "topics": topics, "updated_at": 1700000000000}
+			for _, id := range slices.Sorted(maps.Keys(state.interests)) {
+				row := map[string]any{"session_id": id, "topics": state.interests[id], "updated_at": 1700000000000}
 				if lastSeen, ok := state.lastSeen[id]; ok {
 					row["last_seen"] = lastSeen
 				}
@@ -186,8 +189,10 @@ func newSubscribersHandler(t *testing.T, database *store.Store, envoyURL string)
 		Store: database, Events: broker, Origins: testOrigins, Settle: 20 * time.Millisecond,
 	})
 	shutDownAtEnd(t, documentService)
+	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
-		Store:       database,
+		Store:       stores.Store,
+		System:      stores.System,
 		Identity:    headerIdentity(database),
 		AgentTokens: sharedAgentTokens(t, "agent-token"),
 		ServerURL:   "https://dispatch.example",
@@ -705,9 +710,12 @@ func TestASubscriptionRemovalCompletionQueuedBehindAnotherAppendsNoSecondRemoval
 		event *model.Event
 		err   error
 	}
+	// The completion runs on the unsubscribe's request context (r.Context()), under the viewer its
+	// caller, alice, resolved to.
+	unsubscribe := asPerson(t, served, "alice")
 	completed := make(chan completion, 1)
 	go func() {
-		event, err := served.completeSubscriptionRemoval(ctx, own, session, request.ID, actor)
+		event, err := served.completeSubscriptionRemoval(unsubscribe, own, session, request.ID, actor)
 		completed <- completion{event: event, err: err}
 	}()
 	if early, answered, holdingXid := storetest.AwaitOwnerLockWaiter(t, database, "the removal's completion", completed); answered {

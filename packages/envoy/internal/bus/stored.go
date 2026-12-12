@@ -133,9 +133,10 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 	return last.Sequence, nil
 }
 
-// KeptRoleForLaneSubjects lists the keep-time copy subjects the stream holds for role. A role
-// has at most 180 valid keep-time subjects, so they fit in one filtered stream info response.
-// The STREAM.INFO waits under a watch of the connection it went out on (RequestOnConnection), as
+// KeptRoleForLaneSubjects lists the keep-time copy subjects the stream holds for role in both
+// public and private forms. Each form under one project has at most 180 valid keep-time
+// subjects; nats.go pages the filtered stream info for private forms under all projects.
+// Each STREAM.INFO waits under a watch of the connection it went out on (RequestOnConnection), as
 // TakeoverRecords' does: nats.go fails no request whose connection drops, so a read whose answer
 // was lost with its connection fails at the reconnect with ErrRequestLostWithConnection rather
 // than holding its caller to ctx's end. The listener bounds this read by roleKeepDrainWindow,
@@ -144,13 +145,14 @@ func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return nil, err
 	}
-	info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
-		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: KeptRoleForSubjects(role)}, nats.Context(ctx))
+	subjects := make(map[string]uint64)
+	_, err := c.eachHeldSubject(ctx, InEitherForm(KeptRoleForSubjects(role)), func(subject string, held uint64) {
+		subjects[subject] = held
 	})
 	if err != nil {
 		return nil, fmt.Errorf("bus: list role %s's keep-time lanes: %w", role, err)
 	}
-	return info.State.Subjects, nil
+	return subjects, nil
 }
 
 // KeptRoleClaimWindow is how long one walk's claim of a kept copy holds that role's kept lane
@@ -270,16 +272,35 @@ type StoredKeptRoleCursor struct {
 // reader must take the zero cursor as a lane to be read from its first copy rather than as a
 // lane with nothing to read.
 //
+// The cursor is read in both forms (LastInEitherForm): KeptRoleCursorSubject and its private form
+// under any project, which a walk of a private project's lane writes, and the newer of the two,
+// by stream sequence, is the cursor. It reads
+// no project for role: the role's own form is the bucket's to say, which this package does not
+// read.
+//
 // Its errors are LastStoredMessage's, named with the role and wrapped, and a cursor body no read
 // can decode is one of them.
 func (c *Client) ReadKeptRoleCursor(ctx context.Context, role string) (StoredKeptRoleCursor, error) {
-	return c.ReadKeptRoleCursorAt(ctx, role, KeptRoleCursorSubject(role))
+	return c.ReadKeptRoleCursorInEitherForm(ctx, role, KeptRoleCursorSubject(role))
 }
 
-// ReadKeptRoleCursorAt reads a default or keep-time drain cursor by subject, with the same
-// interpretation of absence, stored time and cursor body as ReadKeptRoleCursor.
+// ReadKeptRoleCursorInEitherForm reads the newest cursor on subject, a default or keep-time
+// cursor's public subject, or its private form under any project (LastInEitherForm), and decodes
+// the same body as ReadKeptRoleCursorAt.
+func (c *Client) ReadKeptRoleCursorInEitherForm(ctx context.Context, role, subject string) (StoredKeptRoleCursor, error) {
+	stored, err := LastInEitherForm(ctx, c, subject)
+	return decodeKeptRoleCursor(role, stored, err)
+}
+
+// ReadKeptRoleCursorAt reads a default or keep-time drain cursor by its concrete subject, with
+// the same interpretation of absence, stored time and cursor body as ReadKeptRoleCursor.
 func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string) (StoredKeptRoleCursor, error) {
 	stored, err := c.LastStoredMessage(ctx, subject)
+	return decodeKeptRoleCursor(role, stored, err)
+}
+
+// decodeKeptRoleCursor interprets a cursor read in either form or at a concrete subject.
+func decodeKeptRoleCursor(role string, stored StoredMessage, err error) (StoredKeptRoleCursor, error) {
 	if errors.Is(err, nats.ErrMsgNotFound) {
 		return StoredKeptRoleCursor{}, nil
 	}
@@ -291,6 +312,31 @@ func (c *Client) ReadKeptRoleCursorAt(ctx context.Context, role, subject string)
 		return StoredKeptRoleCursor{}, fmt.Errorf("read role %s's kept-lane cursor stored at %d: %w", role, stored.Sequence, err)
 	}
 	return read, nil
+}
+
+// eachHeldSubject makes one STREAM.INFO of the notification stream for each of filters, in order,
+// with that filter as its SubjectsFilter, and hands each every subject the answer names with how
+// many messages the stream holds on it: the state carries a subject only while a message is stored
+// on it, and nats.go pages each answer itself. Each STREAM.INFO waits under a watch of the
+// connection it went out on (RequestOnConnection), so one whose answer was lost with its
+// connection fails at the reconnect with ErrRequestLostWithConnection rather than at ctx's end. It
+// answers the stream's per-subject limit (MaxMsgsPerSubject) as the last answer names it, and the
+// first read's error as it is, for its caller to name.
+func (c *Client) eachHeldSubject(ctx context.Context, filters []string, each func(subject string, held uint64)) (int64, error) {
+	var maxPerSubject int64
+	for _, filter := range filters {
+		info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
+			return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: filter}, nats.Context(ctx))
+		})
+		if err != nil {
+			return 0, err
+		}
+		for subject, held := range info.State.Subjects {
+			each(subject, held)
+		}
+		maxPerSubject = info.Config.MaxMsgsPerSubject
+	}
+	return maxPerSubject, nil
 }
 
 // storedMessage reads the full message for NextStoredMessage, LastStoredMessage,

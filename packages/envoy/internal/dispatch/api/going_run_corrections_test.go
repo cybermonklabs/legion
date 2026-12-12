@@ -24,7 +24,7 @@ func newCorrectionRunRig(t *testing.T, project string) correctionRunRig {
 	t.Helper()
 	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{})
 	issue := createTestIssue(t, handler, project, "The issue whose posts a run corrects")
-	run, err := directServer(deps).recordGoingRequest(context.Background(), model.Actor{Kind: "user", ID: "alice"}, "", "Correct my posts on the issue.")
+	run, err := directServer(deps).recordGoingRequest(store.WithSystemWork(context.Background()), model.Actor{Kind: "user", ID: "alice"}, "", "Correct my posts on the issue.")
 	if err != nil {
 		t.Fatalf("record alice's run: %v", err)
 	}

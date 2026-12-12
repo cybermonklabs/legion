@@ -34,16 +34,16 @@ func askRewriteBound() time.Duration {
 // askRewriteStopped is the reason a run a stopped process left reads with.
 const askRewriteStopped = "the rewrite did not finish"
 
-// askRewritesStatement reads, $1 the ask ids and $2 askRewriteBound, each ask's newest ask.edited
-// and its ask_rewrites row, for the asks that have a rewrite's edit or a row. The edits are read
-// by ask id in a materialized step of their own, as the other present ask reads do: its type and
-// its payload->>'id' are the predicate and the key of the partial index events_ask_payload_id, so
-// the read seeks that index by ask id rather than scanning events in id order for each ask.
+// askRewritesStatement reads, $1 the ask ids and $2 askRewriteBound, each visible ask's newest
+// ask.edited and its ask_rewrites row. The visible asks supply the keys to dispatch_ask_edit_events;
+// each returned event is read by primary key under row security, as askEditsStatement reads it.
 const askRewritesStatement = `
 	with edits as materialized (
-		select e.id, e.created_at, e.payload
-		from events e
-		where e.type = 'ask.edited' and e.payload->>'id' = any($1::uuid[]::text[])
+		select edit.id, e.created_at, e.payload
+		from asks k
+		cross join lateral public.dispatch_ask_edit_events(k.id::text) edit
+		cross join lateral (select e.payload, e.created_at from events e where e.id = edit.id offset 0) e
+		where k.id = any($1::uuid[])
 	),
 	newest as (
 		select distinct on (payload->>'id') payload->>'id' as ask_id, created_at, payload
@@ -53,7 +53,7 @@ const askRewritesStatement = `
 	select k.id::text, e.created_at, e.payload->'previous', e.payload->'rewrite',
 		r.state, r.started_at, r.finished_at, r.original, coalesce(r.reason, ''),
 		coalesce(r.state = 'rewriting' and r.started_at > now() - $2::interval, false)
-	from unnest($1::uuid[]) as k(id)
+	from (select id from asks where id = any($1::uuid[])) k
 	left join newest e on e.ask_id = k.id::text
 	left join ask_rewrites r on r.ask_id = k.id
 	where e.payload ? 'rewrite' or r.ask_id is not null`
@@ -71,19 +71,21 @@ func queueAskRewrites(b *pgx.Batch, askIDs []string, into map[string]model.TextR
 
 // askEditsAndRewriteStatement reads, $1 one ask's id and $2 askRewriteBound, every ask.edited of
 // that ask, oldest first, each beside the ask's ask_rewrites row: the edits of the single-ask read
-// and its rewrite in one statement (loadAskEditsAndRewrite). The edits are read by ask id in a
-// materialized step, through events_ask_payload_id, as askRewritesStatement's are. An ask never
-// edited answers one row, which holds no edit.
+// and its rewrite in one statement (loadAskEditsAndRewrite). Visible asks supply the keys to
+// dispatch_ask_edit_events, and each event is read by primary key under row security.
+// An ask never edited answers one row, which holds no edit.
 const askEditsAndRewriteStatement = `
 	with edits as materialized (
-		select e.id, e.created_at, e.payload
-		from events e
-		where e.type = 'ask.edited' and e.payload->>'id' = $1::text
+		select edit.id, e.created_at, e.payload
+		from asks k
+		cross join lateral public.dispatch_ask_edit_events(k.id::text) edit
+		cross join lateral (select e.payload, e.created_at from events e where e.id = edit.id offset 0) e
+		where k.id = $1::uuid
 	)
 	select e.payload->'previous', e.payload->'edited_by', e.created_at, e.payload->'rewrite',
 		r.state, r.started_at, r.finished_at, r.original, coalesce(r.reason, ''),
 		coalesce(r.state = 'rewriting' and r.started_at > now() - $2::interval, false)
-	from (select $1::text::uuid as id) k
+	from (select id from asks where id = $1::uuid) k
 	left join edits e on true
 	left join ask_rewrites r on r.ask_id = k.id
 	order by e.id`

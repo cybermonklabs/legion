@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -160,9 +161,11 @@ func tallyOf(tallies map[string]*collaboratorTally, id string) *collaboratorTall
 
 // getIssueCollaborators answers everyone who worked an issue: the assignee, and every actor of
 // the issue's claim, writing and answer events, people by login and sessions by id, merged with
-// every session that holds or held a role of the issue (roleHolderAgentsOf). It asks no listener.
-// The cost is fixed: the assignee, one events read by issue_key and type (the (issue_key, seq)
-// index), the role-holder read and one title read.
+// every session that holds or held a role of the issue (roleHolderAgentsOf), less each session the
+// reader does not see (forgetHiddenSessions). It asks no listener. The cost is fixed: the
+// assignee, one events read by issue_key and type (the (issue_key, seq) index), the role-holder
+// read, one read of the sessions the reader sees where the reader does not see every project, and
+// one title read.
 func (s *server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -187,7 +190,9 @@ func (s *server) getIssueCollaborators(w http.ResponseWriter, r *http.Request) {
 // write made it its role's fold holder (foldWins: the holder whose claim works the role's step,
 // else the newest). The assignee, the events read and the role-holder read run in one read-only,
 // repeatable-read transaction, so the events and the stored set answer one moment: a publication
-// that commits between the two reads is in neither. The titles are read after it.
+// that commits between the two reads is in neither. Row security passes each of those rows by the
+// issue alone, whatever session it names, so the same transaction then takes out every session the
+// reader does not see (forgetHiddenSessions). The titles are read after it.
 func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCollaborators, error) {
 	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -214,6 +219,9 @@ func (s *server) issueCollaboratorsOf(ctx context.Context, key string) (issueCol
 		return issueCollaborators{}, fmt.Errorf("read issue role holders by session: %w", err)
 	}
 	held.addStored(stored.Holders...)
+	if err := forgetHiddenSessions(ctx, tx, sessions, held); err != nil {
+		return issueCollaborators{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return issueCollaborators{}, err
 	}
@@ -280,6 +288,37 @@ func tallyCollaboratorEvents(
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("iterate issue collaborators: %w", err)
 	}
+	return nil
+}
+
+// forgetHiddenSessions takes out of sessions and held each session the request's viewer does not
+// see (hiddenDeliverySessions: the session rule access.SessionClause, which the agents list keeps
+// too), read through q under that viewer. The answer then names such a session as it names a
+// session that no event and no role holder of the issue names: no agent row, no title and no
+// Legion entry of it, and no replaced_by or replaced_at of another session's entry that names it,
+// since roleHolderAgentsOf orders each role over the pairs held keeps. A viewer that sees every
+// project keeps both whole, and nothing is read.
+func forgetHiddenSessions(ctx context.Context, q queryer, sessions map[string]*collaboratorTally, held collaboratorRoleHolders) error {
+	if viewer, _ := store.ViewerFrom(ctx); viewer.SeesEveryProject() {
+		return nil
+	}
+	ids := make([]string, 0, len(sessions)+len(held))
+	for id := range sessions {
+		ids = append(ids, id)
+	}
+	for pair := range held {
+		ids = append(ids, pair.Session)
+	}
+	hidden, err := hiddenDeliverySessions(ctx, q, ids)
+	if err != nil {
+		return fmt.Errorf("read the collaborator sessions the viewer sees: %w", err)
+	}
+	for id := range hidden {
+		delete(sessions, id)
+	}
+	maps.DeleteFunc(held, func(pair issueRoleHolder, _ collaboratorRoleHolderRecord) bool {
+		return hidden[pair.Session]
+	})
 	return nil
 }
 

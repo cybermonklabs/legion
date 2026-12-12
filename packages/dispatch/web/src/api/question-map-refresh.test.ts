@@ -197,6 +197,16 @@ test("a change of project access reads every question-map read again, each sourc
   ]);
 });
 
+test("a change of an access group reads every question-map read again", () => {
+  expect(QUESTION_MAP_RULES["access_group.changed"]).toBe("access");
+  const targets = questionMapTargets(
+    eventOf("access_group.changed", { change: "updated", name: "crew" }, { issue: null })
+  );
+  expect(targets.map(shapeOf)).toEqual([
+    { exact: false, queryKey: ["references", "questions"], tested: false },
+  ]);
+});
+
 test("an event that can move no question block reads no question map", () => {
   const follower = eventOf("ask.follower_added", { ask_id: "ask-1", session_id: "s-1" });
   expect(questionMapTargets(follower)).toEqual([]);

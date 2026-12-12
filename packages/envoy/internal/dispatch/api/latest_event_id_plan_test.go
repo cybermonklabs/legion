@@ -65,13 +65,13 @@ func (r *eventIDStatements) take() []eventIDStatement {
 }
 
 // eventsScans is every node of statement's plan (planNode, search_index_test.go) that reads rows of
-// events, as Postgres plans it on planned. The update of an event's own row is a node naming
-// events too, which writes the rows the scan below it found and reads none itself, so it is left
-// out.
-func eventsScans(t *testing.T, planned *store.Pool, statement eventIDStatement) []planNode {
+// events, as Postgres plans it on planned under ctx's viewer. The update of an event's own row is
+// a node naming events too, which writes the rows the scan below it found and reads none itself,
+// so it is left out.
+func eventsScans(t *testing.T, ctx context.Context, planned *store.Pool, statement eventIDStatement) []planNode {
 	t.Helper()
 	var planJSON []byte
-	if err := planned.QueryRow(context.Background(), "explain (format json) "+statement.sql, statement.args...).Scan(&planJSON); err != nil {
+	if err := planned.QueryRow(ctx, "explain (format json) "+statement.sql, statement.args...).Scan(&planJSON); err != nil {
 		t.Fatalf("explain %s: %v", statement.sql, err)
 	}
 	var plans []struct {
@@ -95,13 +95,14 @@ func eventsScans(t *testing.T, planned *store.Pool, statement eventIDStatement) 
 }
 
 // requireEventsReadByPrimaryKey fails unless every statement of sent that reads events reads it
-// through events_pkey, and answers how many statements of sent read events and hold marker, so a
-// caller can require the statements it is about were among them.
-func requireEventsReadByPrimaryKey(t *testing.T, planned *store.Pool, sent []eventIDStatement, markers ...string) map[string]int {
+// through events_pkey, as planned plans it under ctx's viewer, and answers how many statements of
+// sent read events and hold marker, so a caller can require the statements it is about were among
+// them.
+func requireEventsReadByPrimaryKey(t *testing.T, ctx context.Context, planned *store.Pool, sent []eventIDStatement, markers ...string) map[string]int {
 	t.Helper()
 	read := make(map[string]int, len(markers))
 	for _, statement := range sent {
-		scans := eventsScans(t, planned, statement)
+		scans := eventsScans(t, ctx, planned, statement)
 		for _, scan := range scans {
 			if scan.NodeType != "Index Scan" || scan.IndexName != "events_pkey" {
 				t.Errorf("the statement reads events by a %s (index %q), not an index scan of events_pkey:\n%s",
@@ -133,16 +134,19 @@ func requireEventsReadByPrimaryKey(t *testing.T, planned *store.Pool, sent []eve
 // table, so each recorded statement is planned on a connection that scans a table sequentially
 // only where no index can serve (storetest.IndexScan): there, a statement whose comparison an
 // index can take is an index scan, and one whose comparison none can take is still a sequential
-// scan.
+// scan. The connection is the request role's (storetest.Request beside that pool), under alice's
+// viewer, so each statement is planned as dispatch_app runs it under row security, where the
+// write route sends it.
 func TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey(t *testing.T) {
 	t.Parallel()
 	recorder := &eventIDStatements{}
 	database := storetest.Open(t)
 	handler, _, _ := newTestServer(t, testServerOptions{store: database, tracer: recorder})
-	planned := storetest.Planned(t, database.Pool, storetest.IndexScan)
+	planned := storetest.Request(t, &store.Store{Pool: storetest.Planned(t, database.Pool, storetest.IndexScan)}).Pool
 
 	issue := createInteractionIssue(t, handler, "EVID", "Approve both by the key", "A spec\n")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", "# Verification\n\nOne.\n")
+	ctx := store.WithViewer(context.Background(), personViewer(t, database, "alice"))
 	recorder.take()
 
 	requested := sessionRequest(t, handler, http.MethodPost,
@@ -151,7 +155,7 @@ func TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey(t *test
 	if requested.Code != http.StatusCreated {
 		t.Fatalf("request approval of both: status=%d body=%s", requested.Code, requested.Body.String())
 	}
-	opened := requireEventsReadByPrimaryKey(t, planned, recorder.take(), "opened_event_id")
+	opened := requireEventsReadByPrimaryKey(t, ctx, planned, recorder.take(), "opened_event_id")
 	if opened["opened_event_id"] == 0 {
 		t.Fatalf("the approval request sent no statement reading events for the ask.opened identity: nothing here was checked")
 	}
@@ -161,7 +165,7 @@ func TestTheStatementsThatFindTheirEventByItsIDReadEventsByItsPrimaryKey(t *test
 	if approved.Code != http.StatusCreated {
 		t.Fatalf("approve both: status=%d body=%s", approved.Code, approved.Body.String())
 	}
-	reviewed := requireEventsReadByPrimaryKey(t, planned, recorder.take(), "content_sha256", "set event_seq")
+	reviewed := requireEventsReadByPrimaryKey(t, ctx, planned, recorder.take(), "content_sha256", "set event_seq")
 	// One review of each document the request named, each with its digest and its sequence.
 	if reviewed["content_sha256"] < 2 || reviewed["set event_seq"] < 2 {
 		t.Fatalf("the approval sent %d digest and %d sequence statements reading events, want one of each per document (2): nothing here was checked",

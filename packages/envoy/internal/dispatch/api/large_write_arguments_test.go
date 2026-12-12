@@ -194,7 +194,7 @@ func TestNoLargeStoreWritePassesAnArgumentTheReleaseCannotCount(t *testing.T) {
 	options.tracer = reader
 	options.envoyURL = listener.URL
 	handler, database, _, srv := newRegisteredTestServer(t, options)
-	editor := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Settle: time.Hour})
+	editor := docs.New(docs.Deps{Store: database, Request: storetest.Request(t, database), Identity: headerIdentity(database), Settle: time.Hour})
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), editor) })
 	issue := createInteractionIssue(t, handler, "LARGE", "Large writes", "A spec.")
 	rig := largeWriteRig{

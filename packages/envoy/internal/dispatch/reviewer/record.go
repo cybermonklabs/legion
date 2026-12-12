@@ -290,7 +290,7 @@ func AskSubject(ctx context.Context, database *store.Store, id string) (Subject,
 	if err := json.Unmarshal(author, &actor); err != nil {
 		return Subject{}, fmt.Errorf("reviewer: read the author of ask %s: %w", id, err)
 	}
-	subject.Writer = writerOf(actor)
+	subject.Writer = WriterOf(actor)
 	subject.IssueKey = issueKey
 	subject.Text.Kind = KindAsk
 	switch {
@@ -304,9 +304,12 @@ func AskSubject(ctx context.Context, database *store.Store, id string) (Subject,
 	return subject, nil
 }
 
-// writerOf is the session that wrote as actor: the session itself, or the one a person's
-// credential acted for; "" for a person's own write and for the system.
-func writerOf(actor model.Actor) string {
+// WriterOf is the session that wrote as actor: the session a credential acted for (Act.Session)
+// where it names one, else actor itself where it is a session; "" for a person's own write, for the
+// system and for the zero actor, which an author recorded as null decodes to. It is the one rule
+// for an ask's writer: AskSubject's Writer, whom Define sends its side question, and the server's
+// keyed replay of that side question's reply, which decodes the ask's recorded author alone.
+func WriterOf(actor model.Actor) string {
 	if actor.Act != nil && actor.Act.Session != "" {
 		return actor.Act.Session
 	}

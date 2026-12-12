@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -389,6 +391,7 @@ func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(
 	select {
 	case <-held:
 	case <-time.After(5 * time.Second):
+		logHeldWriteDiagnostics(t, service, artifactID)
 		t.Fatal("the held write never reached its observer hook")
 	}
 	return func() {
@@ -400,8 +403,40 @@ func holdObserver(t *testing.T, service *Service, artifactID string, hook *func(
 				t.Fatalf("held write: %v", err)
 			}
 		case <-time.After(10 * time.Second):
+			logHeldWriteDiagnostics(t, service, artifactID)
 			t.Fatal("the held write never finished applying")
 		}
+	}
+}
+
+// logHeldWriteDiagnostics records complete stacks and existing pool figures without opening connections.
+func logHeldWriteDiagnostics(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	buffer := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(buffer, true)
+		if n < len(buffer) {
+			t.Logf("held write room=%s goroutines:\n%s", artifactID, buffer[:n])
+			break
+		}
+		buffer = make([]byte, 2*len(buffer))
+	}
+	logPool := func(name string, stat *pgxpool.Stat) {
+		if stat == nil {
+			t.Logf("held write room=%s pool=%s unopened", artifactID, name)
+			return
+		}
+		t.Logf("held write room=%s pool=%s max=%d figures=%+v",
+			artifactID, name, stat.MaxConns(), poolFigures(stat))
+	}
+	if service.store != nil && service.store.Pool != nil {
+		logPool("shared", service.store.Pool.Stat())
+		rooms, appends := service.store.Pool.RoomPoolStats()
+		logPool("rooms", rooms)
+		logPool("room-appends", appends)
+	}
+	if service.request != nil && service.request.Pool != nil {
+		logPool("request", service.request.Pool.Stat())
 	}
 }
 

@@ -50,7 +50,7 @@ func keepUnendedOn(t *testing.T, client *bus.Client, lane keptLane) uint64 {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	item := listenerCopy(lane.role, "", "a copy kept on the role's lane")
-	ack, err := client.PublishStoredAckKeptFor(ctx, lane.subject(), item, bus.KeptMsgID(item.DedupeKey, lane.role), bus.KeepFor(lane.keepFor, item.DedupeKey))
+	ack, err := client.PublishStoredAckKeptFor(ctx, lane.subject(), item, bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(lane.role)), bus.KeepFor(lane.keepFor, item.DedupeKey))
 	if err != nil {
 		t.Fatalf("keep a copy on role %s's lane %s: %v", lane.role, lane.subject(), err)
 	}
@@ -75,6 +75,52 @@ func writeCursorOn(t *testing.T, client *bus.Client, lane keptLane, cursor bus.K
 	seq, err := client.PublishCursorAt(ctx, lane.cursorSubject(), body, expected)
 	if err != nil {
 		t.Fatalf("write role %s's drain cursor %+v on %s over the one at %d: %v", lane.role, cursor, lane.cursorSubject(), expected, err)
+	}
+	return seq
+}
+
+// keepUnendedIn stores a copy on lane in project's private form as a listener's keep stores a
+// closing or private project's copy (storeKeptRoleCopy, copyAnswer.form): on the private form of
+// the lane's subject, under bus.KeptMsgID of the default lane's subject in that form, with the
+// keep headers of the lane's keep time, as TestAKeepTimeAskedForAPrivateProjectsRoleStaysInThePrivateForm
+// reads them (private_keep_for_test.go). It returns the copy's sequence. project names a project:
+// a public copy is keepUnendedOn's.
+func keepUnendedIn(t *testing.T, client *bus.Client, lane keptLane, project string) uint64 {
+	t.Helper()
+	if project == "" {
+		t.Fatal("keepUnendedIn keeps a copy in a project's private form, and names no project")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	subject := contracts.PrivateSubject(project, lane.subject())
+	item := listenerCopy(lane.role, "", "a copy kept on the role's lane in "+project+"'s form")
+	msgID := bus.KeptMsgID(item.DedupeKey, contracts.PrivateSubject(project, bus.KeptRoleSubject(lane.role)))
+	ack, err := client.PublishStoredAckKeptFor(ctx, subject, item, msgID, bus.KeepFor(lane.keepFor, item.DedupeKey))
+	if err != nil {
+		t.Fatalf("keep a copy on role %s's lane %s: %v", lane.role, subject, err)
+	}
+	return ack.Sequence
+}
+
+// writeCursorIn writes cursor as lane's drain cursor in project's private form, the form a walk of
+// a private project's role writes it in (openLaneCursor, roleForm), over the one stored at expected
+// on that subject, and returns its sequence. project names a project: a public cursor is
+// writeCursorOn's.
+func writeCursorIn(t *testing.T, client *bus.Client, lane keptLane, project string, cursor bus.KeptRoleCursor, expected uint64) uint64 {
+	t.Helper()
+	if project == "" {
+		t.Fatal("writeCursorIn writes a cursor in a project's private form, and names no project")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	body, err := json.Marshal(cursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := contracts.PrivateSubject(project, lane.cursorSubject())
+	seq, err := client.PublishCursorAt(ctx, subject, body, expected)
+	if err != nil {
+		t.Fatalf("write role %s's drain cursor %+v on %s over the one at %d: %v", lane.role, cursor, subject, expected, err)
 	}
 	return seq
 }
@@ -329,7 +375,7 @@ func keepOnNewStream(t *testing.T, rig *hourRig, role, sender, summary string) l
 	waitFor(t, "a copy kept on the stream created again", func() bool {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_, err := rig.client().PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+		_, err := rig.client().PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role)))
 		return err == nil
 	})
 	return rig.copyOf(role, item.EventID)
@@ -534,7 +580,7 @@ func TestAStreamWithNoIdentityIsWalkedFromItsFirstCopy(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	item := listenerCopy(role, "", "a copy kept on a stream with no identity")
-	ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+	ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role)))
 	if err != nil {
 		t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 	}
@@ -582,7 +628,7 @@ func TestTheNextWalkStartsAtTheOldestCopyAnyLaneHoldsItAt(t *testing.T) {
 	keepHeld := func(role string) uint64 {
 		t.Helper()
 		item := listenerCopy(role, "", "a copy whose lane's cursor no read can decode")
-		ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, role))
+		ack, err := harness.client.PublishStoredAck(ctx, bus.KeptRoleSubject(role), item, bus.KeptMsgID(item.DedupeKey, bus.KeptRoleSubject(role)))
 		if err != nil {
 			t.Fatalf("keep a copy on role %s's lane: %v", role, err)
 		}
@@ -700,13 +746,14 @@ func ageOutAfterTheWalk(t *testing.T, harness listenerDeliveryHarness, below uin
 }
 
 // keptCopiesAt is every kept copy the stream holds, on the default lanes (bus.KeptRoleSubject) and
-// on the keep-time lanes (bus.KeptRoleForSubjects), the two families walkKeptCopies reads, in stream
-// order, each logged with its role, its lane's subject and its age at now, by the clock a pass reads
-// a copy's age by.
+// on the keep-time lanes (bus.KeptRoleForSubjects), each in the public form and in the private form
+// of any project (bus.InEitherForm), the families and forms walkKeptCopies reads, in stream order,
+// each logged with its role, its lane's subject and its age at now, by the clock a pass reads a
+// copy's age by.
 func keptCopiesAt(t *testing.T, client *bus.Client, now time.Time) []bus.StoredMessage {
 	t.Helper()
 	var copies []bus.StoredMessage
-	for _, family := range [...]string{bus.KeptRoleSubject(">"), bus.KeptRoleForSubjects(">")} {
+	for _, family := range bus.InEitherForm(bus.KeptRoleSubject(">"), bus.KeptRoleForSubjects(">")) {
 		stored, err := readStored(testwait.Context(t), client, family)
 		if err != nil {
 			t.Fatalf("read the kept copies on %s: %v", family, err)
@@ -745,6 +792,14 @@ func keptCopiesAt(t *testing.T, client *bus.Client, now time.Time) []bus.StoredM
 // first row the pass's clock reads the copies as 72 hours and a minute old. In the others it reads
 // them as two and a half hours old, and the stream's removal stands in for their age. That is past
 // the two-hour warning age of a copy kept an hour, and short of the three hours of a copy kept two.
+//
+// The last three rows keep copies, and the cursor that passes the copy that leaves, in PRIV's
+// private form, as a listener keeps a private project's (keepUnendedIn, writeCursorIn): every copy
+// and the cursor of a PRIV role's lane; a copy and its cursor in the private form with a newer
+// public copy on the same lane; and a keep-time lane's copy and its cursor in the private form with
+// a newer public copy on the default lane. Each holds the walk at the newer copy as its public row
+// does: the walk reads both forms of both families (bus.InEitherForm), a lane's copies in either
+// form are one lane in stream order, and the stream's first sequence is the one stream's.
 func TestACopyThatLeftTheStreamByAgeBeforeItsLaneHeadReadHoldsNoWalk(t *testing.T) {
 	t.Parallel()
 	t.Run("the lane's cursor still stored", func(t *testing.T) {
@@ -800,25 +855,44 @@ func TestACopyThatLeftTheStreamByAgeBeforeItsLaneHeadReadHoldsNoWalk(t *testing.
 		// whether the pass names the newer copy at WARN at that age, by its keep window.
 		ahead  time.Duration
 		warned bool
+		// goneIn and newerIn are the projects in whose private form the copy that leaves (with the
+		// cursor that passes it) and the newer copy are kept, "" for the public form.
+		goneIn, newerIn string
 	}{
 		{name: "the lane's cursor left with it, a newer copy on the lane", role: "sweep-aged-out-cursor", ahead: 72*time.Hour + time.Minute, warned: true},
 		{name: "a keep-time lane's cursor left with it, a newer copy on that lane", role: "sweep-aged-out-cursor-for", goneFor: keptFor, newerFor: keptFor, ahead: 2*time.Hour + 30*time.Minute},
 		{name: "the default lane's cursor left with it, a newer copy on a keep-time lane", role: "sweep-aged-out-cursor-to-for", newerFor: keptFor, ahead: 2*time.Hour + 30*time.Minute},
 		{name: "a keep-time lane's cursor left with it, a newer copy on the default lane", role: "sweep-aged-out-cursor-from-for", goneFor: keptFor, ahead: 2*time.Hour + 30*time.Minute, warned: true},
+		{name: "a private project's lane, its cursor left with it, a newer copy on the lane, each in the private form", role: "legion-PRIV-sweep-aged-out-cursor", ahead: 72*time.Hour + time.Minute, warned: true, goneIn: "PRIV", newerIn: "PRIV"},
+		{name: "the lane's cursor left with it in the private form, a newer public copy on the lane", role: "legion-PRIV-sweep-aged-out-cursor-mixed", ahead: 72*time.Hour + time.Minute, warned: true, goneIn: "PRIV"},
+		{name: "a keep-time lane's cursor left with it in the private form, a newer public copy on the default lane", role: "legion-PRIV-sweep-aged-out-cursor-from-for", goneFor: keptFor, ahead: 2*time.Hour + 30*time.Minute, warned: true, goneIn: "PRIV"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			harness := newListenerDeliveryHarness(t)
 			role := row.role
 			goneLane, newerLane := keptLane{role: role, keepFor: row.goneFor}, keptLane{role: role, keepFor: row.newerFor}
-			gone := keepUnendedOn(t, harness.client, goneLane)
-			cursor := writeCursorOn(t, harness.client, goneLane, bus.KeptRoleCursor{Kept: gone}, 0)
-			newer := keepUnendedOn(t, harness.client, newerLane)
+			goneSubject, goneCursor, newerSubject := goneLane.subject(), goneLane.cursorSubject(), newerLane.subject()
+			var gone, cursor, newer uint64
+			if row.goneIn == "" {
+				gone = keepUnendedOn(t, harness.client, goneLane)
+				cursor = writeCursorOn(t, harness.client, goneLane, bus.KeptRoleCursor{Kept: gone}, 0)
+			} else {
+				goneSubject, goneCursor = contracts.PrivateSubject(row.goneIn, goneSubject), contracts.PrivateSubject(row.goneIn, goneCursor)
+				gone = keepUnendedIn(t, harness.client, goneLane, row.goneIn)
+				cursor = writeCursorIn(t, harness.client, goneLane, row.goneIn, bus.KeptRoleCursor{Kept: gone}, 0)
+			}
+			if row.newerIn == "" {
+				newer = keepUnendedOn(t, harness.client, newerLane)
+			} else {
+				newerSubject = contracts.PrivateSubject(row.newerIn, newerSubject)
+				newer = keepUnendedIn(t, harness.client, newerLane, row.newerIn)
+			}
 			keepEnded(t, harness.client, role+"-later", 0)
 			cfg, aged := ageOutAfterTheWalk(t, harness, cursor+1)
 			cfg.now = func() time.Time { return time.Now().Add(row.ahead) }
 			keptCopiesAt(t, harness.client, cfg.now())
-			t.Logf("role %s's cursor at %d on %s passes its copy at %d on %s, and both leave the stream after the walk; no cursor passes its copy at %d on %s, which stays", role, cursor, goneLane.cursorSubject(), gone, goneLane.subject(), newer, newerLane.subject())
+			t.Logf("role %s's cursor at %d on %s passes its copy at %d on %s, and both leave the stream after the walk; no cursor passes its copy at %d on %s, which stays", role, cursor, goneCursor, gone, goneSubject, newer, newerSubject)
 
 			sweep := newKeptRoleSweep()
 			sweepAgain(t, cfg, sweep)
@@ -829,12 +903,12 @@ func TestACopyThatLeftTheStreamByAgeBeforeItsLaneHeadReadHoldsNoWalk(t *testing.
 			t.Logf("the next walk starts at %d, and %s reads %d", sweep.from, sweepHoldAgeSeries, holdAge)
 			switch {
 			case sweep.from == gone:
-				t.Errorf("the next walk starts at %d, role %s's copy on %s that left the stream with its cursor before its lane head read; want %d, its copy on %s no cursor passes, which the stream holds", sweep.from, role, goneLane.subject(), newer, newerLane.subject())
+				t.Errorf("the next walk starts at %d, role %s's copy on %s that left the stream with its cursor before its lane head read; want %d, its copy on %s no cursor passes, which the stream holds", sweep.from, role, goneSubject, newer, newerSubject)
 			case sweep.from != newer:
-				t.Errorf("the next walk starts at %d, want %d, role %s's copy on %s no cursor passes, which the stream holds", sweep.from, newer, role, newerLane.subject())
+				t.Errorf("the next walk starts at %d, want %d, role %s's copy on %s no cursor passes, which the stream holds", sweep.from, newer, role, newerSubject)
 			}
 			if low, high := int64(row.ahead/time.Second), int64((row.ahead+time.Minute)/time.Second); holdAge < low || holdAge >= high {
-				t.Errorf("%s is %d after the pass, want the age of role %s's copy at %d on %s by the pass's clock, at least %d and under %d", sweepHoldAgeSeries, holdAge, role, newer, newerLane.subject(), low, high)
+				t.Errorf("%s is %d after the pass, want the age of role %s's copy at %d on %s by the pass's clock, at least %d and under %d", sweepHoldAgeSeries, holdAge, role, newer, newerSubject, low, high)
 			}
 			lines := linesIn(harness.logs.String(), sweepHeldBackLine, map[string]any{"role": role})
 			for _, line := range lines {
@@ -844,9 +918,9 @@ func TestACopyThatLeftTheStreamByAgeBeforeItsLaneHeadReadHoldsNoWalk(t *testing.
 			}
 			switch {
 			case row.warned && (len(lines) != 1 || lines[0]["level"] != "WARN"):
-				t.Errorf("the pass logged %v naming role %s, want one WARN naming its copy at %d on %s, %s old, past the warning age of its keep window", lines, role, newer, newerLane.subject(), row.ahead)
+				t.Errorf("the pass logged %v naming role %s, want one WARN naming its copy at %d on %s, %s old, past the warning age of its keep window", lines, role, newer, newerSubject, row.ahead)
 			case !row.warned && len(lines) != 0:
-				t.Errorf("the pass logged %v naming role %s, want no line: its copy at %d on %s is %s old, short of the warning age of its keep window", lines, role, newer, newerLane.subject(), row.ahead)
+				t.Errorf("the pass logged %v naming role %s, want no line: its copy at %d on %s is %s old, short of the warning age of its keep window", lines, role, newer, newerSubject, row.ahead)
 			}
 		})
 	}

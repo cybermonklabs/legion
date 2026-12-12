@@ -320,18 +320,21 @@ func (f documentSearchFixture) excludingStatements() []documentSearchStatement {
 
 // A1. Each statement of R1 reaches its document arm through document_search's GIN index, and no
 // read of artifact_versions in its plan tests a tsquery: that test is what the new table exists
-// to move off a table no index can serve. Naming the index is the assertion, not merely the
-// absence of a sequential scan - a scan can carry an index condition on a column its index does
-// not lead with and still read the whole index - so the scan's condition is held to the index's
-// own first key column too. Sequential scans are off for the plan: a fixture this small is read
-// faster whole than through any index, so this says the statement's shape permits the index scan,
-// which is the claim under test.
+// to move off a table no index can serve. Under row security the match is the document arm's
+// candidate function's (dispatch_document_matches, form F3), since `@@` is not leakproof
+// and no index serves it for the request role: each statement, planned as the request role runs
+// it, calls the function, and the function's body reads the index. Naming the index is the
+// assertion, not merely the absence of a sequential scan - a scan can carry an index condition on
+// a column its index does not lead with and still read the whole index - so the scan's condition
+// is held to the index's own first key column too. Sequential scans are off for the plans: a
+// fixture this small is read faster whole than through any index, so this says the statement's
+// shape permits the index scan, which is the claim under test.
 //
 // A search of the present matches no document through document_search:
 // its bm25 read ranks search_items, every kind's item in one table, and its statement joins the
 // read's answer to artifacts. So search's two statements are held to that instead: the bm25 read
-// reaches search_items through an ordered scan of each of its bm25 indexes, and the statement
-// reads no search_items row but through search_items_search, which the capped count reads, and
+// reaches search_items through an ordered scan of each of its bm25 indexes. The statement calls
+// owner functions for its count and keyed match tests, reads no search_items row directly, and
 // tests no tsquery against artifact_versions.
 //
 // The related-item check's two statements are read in both shapes, since both are statements
@@ -342,18 +345,16 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
 	firstKeys := explaintest.NewIndexKeys(fixture.database.Pool)
+	candidates := candidatePlanWithoutSeqScans(t, fixture.database, "dispatch_document_matches", "'"+documentSearchWord+"'", fixture.project)
+	firstKeys.RequireIndexKeyed(t, candidates, documentSearchIndex, "dispatch_document_matches' body", explaintest.CondRequired)
 	for _, statement := range slices.Concat(fixture.statements(t), fixture.excludingStatements()) {
 		t.Run(statement.name, func(t *testing.T) {
-			plan := planWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
+			plan := requestPlanWithoutSeqScans(t, fixture.database, statement.statement, statement.arguments...)
 			if statement.present != nil {
-				requireBM25ReadThroughItsIndexes(t, statement.name,
-					bm25ReadPlan(t, context.Background(), fixture.database, *statement.present, "set local enable_seqscan = off"),
-					statement.present.kinds.candidateKinds())
-				if requireSearchItemsReadThroughTheCount(t, statement.name, plan) == 0 {
-					t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", statement.name, explaintest.Outline(t, plan))
-				}
-			} else {
-				firstKeys.RequireIndexKeyed(t, plan, documentSearchIndex, statement.name, explaintest.CondRequired)
+				requirePresentSearchReads(t, t.Context(), fixture.database, statement.name, *statement.present,
+					plan, searchRequestRole, "set local enable_seqscan = off")
+			} else if !planCallsFunction(t, plan, "dispatch_document_matches") {
+				t.Fatalf("%s's plan under the request role does not call dispatch_document_matches, the document arm's candidate function:\n%s", statement.name, plan)
 			}
 			if matched := artifactVersionsTestingATSQuery(t, plan); len(matched) > 0 {
 				t.Fatalf("%s still tests a tsquery against artifact_versions at %s:\n%s",
@@ -364,13 +365,17 @@ func TestEveryDocumentArmSearchesTheDocumentSearchIndex(t *testing.T) {
 }
 
 // The negative control of the test above: main's own statement, over the same rows and the same
-// arguments, searches no document_search index and does test a tsquery against artifact_versions.
-// Without it a plan assertion that happened to hold for any statement would pass unnoticed.
+// arguments and as the request role runs it, calls no candidate function, searches no
+// document_search index and does test a tsquery against artifact_versions. Without it a plan
+// assertion that happened to hold for any statement would pass unnoticed.
 func TestMainsDocumentArmSearchesNoDocumentSearchIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
 	statement := fixture.statements(t)[0]
-	plan := planWithoutSeqScans(t, fixture.database, statement.oracle, statement.oracleArgs()...)
+	plan := requestPlanWithoutSeqScans(t, fixture.database, statement.oracle, statement.oracleArgs()...)
+	if planCallsFunction(t, plan, "dispatch_document_matches") {
+		t.Fatalf("main's keyword search calls dispatch_document_matches, a function it does not know:\n%s", plan)
+	}
 	for _, scan := range explaintest.IndexScans(t, plan) {
 		if scan.Index == documentSearchIndex {
 			t.Fatalf("main's keyword search reads %s, a table it does not know:\n%s", documentSearchIndex, plan)

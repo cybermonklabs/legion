@@ -45,6 +45,10 @@ var touchedTablePatterns = []struct {
 	{regexp.MustCompile(`(?is)\bdelete\s+from\s+(?:only\s+)?([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\binsert\s+into\s+([\w."]+)`), writesRows, nil},
 	{regexp.MustCompile(`(?is)\block\s+(?:table\s+)?(?:only\s+)?([\w."]+(?:\s*,\s*[\w."]+)*)`), 0, nil},
+	// A policy locks the table it is on; its expressions only read their source tables.
+	{regexp.MustCompile(`(?is)\b(?:(?:create|alter)\s+policy|drop\s+policy(?:\s+if\s+exists)?)\s+[\w."]+\s+on\s+([\w."]+)`), 0, nil},
+	// ALTER VIEW locks the view, not its base tables. FirstLockTables skips views.
+	{regexp.MustCompile(`(?is)\balter\s+view\s+(?:if\s+exists\s+)?([\w."]+)`), 0, nil},
 	// A foreign key takes SHARE ROW EXCLUSIVE on the table it references, which holds that
 	// table's writes for as long as the migration runs.
 	{regexp.MustCompile(`(?is)\breferences\s+(?:only\s+)?([\w."]+)`), 0, nil},
@@ -63,10 +67,11 @@ var touchedIndexPatterns = []*regexp.Regexp{
 
 // TouchedTables names, sorted and once each, the tables a migration's statements lock above
 // ACCESS SHARE: the targets of alter table, create index … on, drop table, truncate, create
-// trigger … on, drop trigger … on, update (with or without an alias), delete from, insert into
-// and lock table, and the table a foreign key references. A table a statement only reads (insert
-// … select from, create view … as) is left out: its ACCESS SHARE waits only behind an ACCESS
-// EXCLUSIVE holder. It reads the statements the migration runs (readMigration): not its
+// trigger … on, drop trigger … on, update (with or without an alias), delete from, insert into,
+// lock table, and create policy, alter policy and drop policy … on, the table a foreign key
+// references, and the view alter view names. A table a statement only reads (insert … select
+// from, create view … as, a policy's expressions) is left out: its ACCESS SHARE waits only behind
+// an ACCESS EXCLUSIVE holder. It reads the statements the migration runs (readMigration): not its
 // comments, its string literals or the body of a function it defines, and a DO block's body as
 // statements; it lowercases and strips a public. qualifier and quotes. The forms are the ones
 // the repository's migrations use. It is not the runner's first lock, which FirstLockTables
@@ -106,7 +111,8 @@ func indexMatches(code string) []string {
 }
 
 // matchedNames names the tables pattern's first group names in code, passing over a match whose
-// first name, trimmed and lower-cased with its quotes kept, is one of skipFirst.
+// first name, trimmed and lower-cased with its quotes kept, is one of skipFirst. Each part of a
+// name loses its quotes, so public."comments" names comments.
 func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []string {
 	var names []string
 	for _, match := range pattern.FindAllStringSubmatch(code, -1) {
@@ -115,7 +121,7 @@ func matchedNames(code string, pattern *regexp.Regexp, skipFirst []string) []str
 			continue
 		}
 		for _, raw := range raws {
-			name := strings.ToLower(strings.Trim(strings.TrimSpace(raw), `"`))
+			name := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(raw), `"`, ""))
 			name = strings.TrimPrefix(name, "public.")
 			if name != "" {
 				names = append(names, name)

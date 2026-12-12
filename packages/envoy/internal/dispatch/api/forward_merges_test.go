@@ -36,6 +36,8 @@ type forwardMergeGitHubOptions struct {
 	missingInstallation bool
 	missingBranch       bool
 	gitHubMergeable     bool
+	// requests, when set, counts every GitHub request, including installation and token reads.
+	requests *atomic.Int32
 }
 
 func forwardMergeGitHub(t *testing.T, opts forwardMergeGitHubOptions) (string, *atomic.Int32, *atomic.Int32) {
@@ -43,6 +45,9 @@ func forwardMergeGitHub(t *testing.T, opts forwardMergeGitHubOptions) (string, *
 	var branchReads atomic.Int32
 	var pullsReads atomic.Int32
 	upstream := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if opts.requests != nil {
+			opts.requests.Add(1)
+		}
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/widgets/installation":
 			if opts.missingInstallation {
@@ -492,5 +497,92 @@ func TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBo
 				t.Fatalf("workerCalls = %d, want 1", workerCalls.Load())
 			}
 		})
+	}
+}
+
+// A forward-merge read must not let the App's contents token or a redirected installation lookup
+// reveal a repository the request viewer cannot read. Its hidden answer is the same not-read
+// answer as an uninstalled repository, and neither GitHub nor the worker is asked.
+func TestTheForwardMergeReadKeepsAHiddenRepositoryUnreadable(t *testing.T) {
+	t.Parallel()
+	const (
+		base  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		from  = "1111111111111111111111111111111111111111"
+		to    = "2222222222222222222222222222222222222222"
+		token = "ghs_forward_merge_visibility"
+	)
+	app := &auth.AppConfig{ClientID: "Iv1.test", PEM: fixtureAppPEM(t)}
+	var githubCalls, workerCalls atomic.Int32
+	githubURL, _, _ := forwardMergeGitHub(t, forwardMergeGitHubOptions{
+		baseSHA: base, mintedToken: token, requests: &githubCalls,
+	})
+	worker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		workerCalls.Add(1)
+		var request conflicts.ForwardMergeRequest
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Errorf("decode forward-merge request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(conflicts.ForwardMergeResponse{Answers: []conflicts.ForwardMergeAnswer{{
+			Pair: request.Pairs[0], ForwardMergeOnly: true, ConflictMerges: []string{},
+		}}})
+	}))
+	testcleanup.Add(t, worker.Close)
+	client := conflicts.NewClient(worker.URL, worker.Client())
+	world := newActorSightWorldWith(t, rlsServerConfig{app: app, githubAPIBase: githubURL})
+	world.served.deps.ConflictWorker = client
+	if _, err := world.database.Pool.Exec(t.Context(), `update projects set default_repo = 'acme/widgets' where key = 'HUSH'`); err != nil {
+		t.Fatal(err)
+	}
+	createdIssue(t, "file the repository's owning issue", world.as(t, rlsOwner, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": rlsHush, "title": "The repository's issue", "force": true,
+	}))
+	path := forwardMergePath("ACME", "Widgets", "main", from, to)
+	before := world.asOK(t, rlsOwner, http.MethodGet, path, nil, http.StatusOK)
+	if answer := decodeBody[forwardMergesResponse](t, before); !answer.Read || answer.Base != base || !answer.ForwardMergeOnly {
+		t.Fatalf("the public repository's answer = %+v, want the worker's read verdict", answer)
+	}
+	if bob := world.asOK(t, rlsMember, http.MethodGet, path, nil, http.StatusOK); bob.Body.String() != before.Body.String() {
+		t.Fatalf("all-public forward-merge answers differ:\n%s\n%s", bob.Body.String(), before.Body.String())
+	}
+	world.hush(t)
+	githubBefore, workerBefore := githubCalls.Load(), workerCalls.Load()
+	hidden := world.asOK(t, rlsMember, http.MethodGet, path, nil, http.StatusOK)
+	if githubCalls.Load() != githubBefore || workerCalls.Load() != workerBefore {
+		t.Fatalf("a hidden repository sent work outside Dispatch: GitHub %d->%d, worker %d->%d",
+			githubBefore, githubCalls.Load(), workerBefore, workerCalls.Load())
+	}
+	absentURL, _, _ := forwardMergeGitHub(t, forwardMergeGitHubOptions{missingInstallation: true})
+	absent := newRLSServer(t, world.database, rlsServerConfig{app: app, githubAPIBase: absentURL})
+	absent.served.deps.ConflictWorker = client
+	notInstalled := absent.asOK(t, rlsOwner, http.MethodGet, path, nil, http.StatusOK)
+	if answer := decodeBody[forwardMergesResponse](t, hidden); answer.Read || answer.Base != "" || answer.ConflictMerges != nil ||
+		hidden.Body.String() != notInstalled.Body.String() {
+		t.Fatalf("hidden answer %s differs from the not-installed answer %s", hidden.Body.String(), notInstalled.Body.String())
+	}
+	if owner := world.asOK(t, rlsOwner, http.MethodGet, path, nil, http.StatusOK); owner.Body.String() != before.Body.String() {
+		t.Fatalf("the owner's forward-merge answer changed after privacy:\n%s\nwant\n%s", owner.Body.String(), before.Body.String())
+	}
+
+	// The repository rule admits an unowned name to this full member, but its installation
+	// lookup must not follow a redirect into the hidden repository.
+	var redirectedCalls atomic.Int32
+	redirectURL := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/repos/acme/open/installation" {
+			http.Redirect(w, r, "/repos/acme/widgets/installation", http.StatusMovedPermanently)
+			return
+		}
+		redirectedCalls.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}})
+	redirected := newRLSServer(t, world.database, rlsServerConfig{app: app, githubAPIBase: redirectURL})
+	redirected.served.deps.ConflictWorker = client
+	workerBefore = workerCalls.Load()
+	response := redirected.asOK(t, rlsMember, http.MethodGet, forwardMergePath("acme", "open", "main", from, to), nil, http.StatusOK)
+	if answer := decodeBody[forwardMergesResponse](t, response); answer.Read || answer.Base != "" ||
+		redirectedCalls.Load() != 0 || workerCalls.Load() != workerBefore {
+		t.Fatalf("a repository redirect reached its hidden target: answer=%+v redirected=%d worker=%d->%d",
+			answer, redirectedCalls.Load(), workerBefore, workerCalls.Load())
 	}
 }

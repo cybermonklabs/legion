@@ -194,7 +194,7 @@ func TestARetryThatIsSentSupersedesTheAttemptItOvertook(t *testing.T) {
 		t.Fatal("the superseded attempt reads as one the delivery sweep owes")
 	}
 	ageAttempts(t, lane.database, lane.queued)
-	if err := lane.served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := lane.served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	if sends := sendsOfTheQueuedComment(lane.listener); sends != 1 {
@@ -253,7 +253,7 @@ func TestARetryInFlightThatFailsLeavesTheQueuedAttemptToTheSweep(t *testing.T) {
 			"sweep to owe it and the outbox to count it resumed: the Retry that overtook it failed", owed, resumed, abandoned)
 	}
 
-	if err := lane.served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := lane.served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, lane.database, lane.queued, "both attempts settled", bothMentionAttemptsSettled)
@@ -284,7 +284,7 @@ func TestARetryInFlightThatIsSentSupersedesTheAttemptTheLaneStoodDownFrom(t *tes
 			"superseded once its send landed", settled[0])
 	}
 	ageAttempts(t, lane.database, lane.queued)
-	if err := lane.served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := lane.served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	if sends := sendsOfTheQueuedComment(lane.listener); sends != 1 {
@@ -377,7 +377,7 @@ func TestTheSweepSendsTheAttemptAFailedRetryOvertookOnceItsClaimLapses(t *testin
 			"the sweep to owe it and the outbox to count it resumed", owed, resumed, abandoned, live)
 	}
 
-	if err := lane.served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := lane.served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, lane.database, lane.queued, "both attempts settled", bothMentionAttemptsSettled)
@@ -468,7 +468,7 @@ func TestARetryInAnotherModeThatTimedOutLeavesTheRecipientOneCopy(t *testing.T) 
 	// Nothing else can send that attempt now: its lane is gone and the Retry failed, so the
 	// delivery sweep owes it.
 	ageAttempts(t, lane.database, lane.queued)
-	if err := lane.served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := lane.served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, lane.database, lane.queued, "both attempts settled", bothMentionAttemptsSettled)
@@ -521,7 +521,7 @@ func TestTheSweepSettlesAnOvertakenAttemptNoSenderSettled(t *testing.T) {
 			"the Retry's attempt without superseding anything", answeredAttempts[0])
 	}
 
-	if err := lane.served.resumeOwedDeliveries(context.Background()); err != nil {
+	if err := lane.served.resumeOwedDeliveries(store.WithSystemWork(context.Background())); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
 	settled := waitForCommentDeliveries(t, lane.database, lane.queued, "both attempts settled", bothMentionAttemptsSettled)

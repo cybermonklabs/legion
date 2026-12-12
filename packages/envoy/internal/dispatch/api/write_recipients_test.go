@@ -17,9 +17,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -98,7 +100,8 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 			t.Fatal(err)
 		}
 	}
-	documents := docs.New(docs.Deps{Store: f.db, Events: f.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
+	requests := storetest.Request(t, f.db)
+	documents := docs.New(docs.Deps{Store: f.db, Request: requests, Events: f.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
 	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Error(err)
@@ -113,11 +116,11 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 		t.Fatal(err)
 	}
 	deps, err := api.NewDeps(api.DepsInput{
-		Store: f.db, Docs: documents, Events: f.broker, Identity: identity.HeaderIdentity{People: people},
+		Store: requests, System: f.db, Docs: documents, Events: f.broker, Identity: identity.HeaderIdentity{People: people},
 		AgentTokens: tokens, ServerURL: "https://dispatch.example", EnvoyURL: listener.URL,
 		EnvoyAccountTokenFile:  listenerToken,
 		ListenerTakeoverWindow: time.Millisecond,
-		ResolveWriteDestinations: func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		ResolveWriteDestinations: func(ctx context.Context, system *store.Store, ids []int64) ([]model.WriteEventDestinations, error) {
 			f.mu.Lock()
 			before := f.beforeResolve
 			f.beforeResolve = nil
@@ -125,7 +128,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 			if before != nil {
 				before()
 			}
-			return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: f.db}, ids)
+			return outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: system}, ids)
 		},
 	})
 	if err != nil {
@@ -744,6 +747,315 @@ func TestWriteRecipientsPreserveBroadcastRecipientArrays(t *testing.T) {
 			}
 			if !slices.ContainsFunc(newReader.Audience.Items, func(item model.WriteRecipient) bool { return item.Kind == "session" && item.ID == "recipient" }) {
 				t.Fatalf("broadcast omitted its receiving session: %#v", newReader.Audience)
+			}
+		})
+	}
+}
+
+// A receiver of a private project whose sight rests on an expired listener record is left out of
+// the write answer, and the answer reads an unknown audience. Each row drives the real selector
+// (newRecipientFixture's ResolveWriteDestinations, with the nil refresh production passes) on RECIP
+// made private by its owner alice, after the backfill Dispatch runs at start
+// (access.FillSessionProjects), so alice, an open viewer, sees a session by its listener record
+// (access.SessionClause). The issue is routed to the receiver, which is tied to alice, who sees
+// RECIP, so its sight rests on a list: the listener record's while it has not expired, else its
+// recorded token list (access.SessionSeesProjectClause). The fixture's listener lists no interest
+// and the comment names no mention, so the route is the receiver's one way into the answer. The
+// record is written right before the selector runs (beforeResolve), since the write can refresh it
+// itself. Rows A and B hold an expired record, in both directions; row C holds a fresh one, and
+// reads the receiver named and the audience known.
+func TestWriteRecipientsKeepAnExpiredListenerListUnread(t *testing.T) {
+	t.Parallel()
+	const receiver = "sight-receiver"
+	for _, row := range []struct {
+		name              string
+		tokenList, listed []string
+		expired, routed   bool
+		why               string
+	}{
+		{"A_expired_record_lists_RECIP_and_the_token_does_not", []string{}, []string{"RECIP"}, true, false,
+			"its token list does not name RECIP and its expired listener record does, so its sight rests on a list nobody read"},
+		{"B_expired_record_does_not_list_RECIP_and_the_token_does", []string{"RECIP"}, []string{}, true, false,
+			"its token list names RECIP and its expired listener record does not, so its sight rests on a list nobody read"},
+		{"C_fresh_record_lists_RECIP_and_the_token_does_not", []string{}, []string{"RECIP"}, false, true,
+			"its listener record has not expired and names RECIP"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newRecipientFixture(t)
+			ctx := t.Context()
+			if err := pgx.BeginFunc(ctx, f.db.Pool, func(tx pgx.Tx) error {
+				_, _, err := access.FillSessionProjects(ctx, tx)
+				return err
+			}); err != nil {
+				t.Fatalf("row %s: fill the sessions' projects: %v", row.name, err)
+			}
+			// RECIP's default assignee, alice, owns it, and switches it as the owner's command does.
+			if err := access.WriteWithBucket(ctx, f.db.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+				_, _, err := access.SetVisibility(ctx, tx, bucket, f.broker, "RECIP", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+				return err
+			}); err != nil {
+				t.Fatalf("row %s: make RECIP private: %v", row.name, err)
+			}
+			if err := access.TieSession(ctx, f.db.Pool, receiver, "alice"); err != nil {
+				t.Fatalf("row %s: tie %s to alice: %v", row.name, receiver, err)
+			}
+			if err := access.RecordTokenProjects(ctx, f.db.Pool, receiver, row.tokenList, time.Now().Add(time.Hour)); err != nil {
+				t.Fatalf("row %s: record %s's token list %v: %v", row.name, receiver, row.tokenList, err)
+			}
+			if _, err := f.db.Pool.Exec(ctx, `update issues set route = $2 where key = $1`, f.issue, "session:"+receiver); err != nil {
+				t.Fatalf("row %s: route %s to %s: %v", row.name, f.issue, receiver, err)
+			}
+			f.mu.Lock()
+			f.beforeResolve = func() {
+				if _, err := f.db.Pool.Exec(ctx, `
+					insert into route_roster (answered, sessions, sent_at, expires_at)
+					values (true, jsonb_build_array(jsonb_build_object('session_id', $1::text, 'projects', to_jsonb($2::text[]))),
+						now() - interval '1 hour', case when $3::boolean then now() - interval '1 minute' else now() + interval '1 hour' end)
+					on conflict (id) do update
+					set answered = excluded.answered, sessions = excluded.sessions, sent_at = excluded.sent_at, expires_at = excluded.expires_at
+				`, receiver, row.listed, row.expired); err != nil {
+					t.Errorf("row %s: store the listener record listing %v for %s: %v", row.name, row.listed, receiver, err)
+				}
+			}
+			f.mu.Unlock()
+			answer := audienceOf(t, f.request(t, http.MethodPost, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "A plain comment on a private issue."}, false, uuid.NewString(), false))
+			f.mu.Lock()
+			resolved := f.beforeResolve == nil
+			f.mu.Unlock()
+			if !resolved {
+				t.Fatalf("row %s: the write answer never ran the selector, so %s's listener record was never stored: %#v", row.name, receiver, answer)
+			}
+			named := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+				if (item.Kind == "session" && item.ID == receiver) || (item.SessionID != nil && *item.SessionID == receiver) {
+					return true
+				}
+				return slices.ContainsFunc(item.Attempts, func(attempt model.WriteRecipientAttempt) bool {
+					return attempt.Target == "session:"+receiver || (attempt.SessionID != nil && *attempt.SessionID == receiver)
+				})
+			})
+			routed := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+				return item.Kind == "session" && item.ID == receiver && item.State == "routed"
+			})
+			if answer.Known != row.routed {
+				t.Errorf("row %s, receiver %s: write_recipients.known is %v, want %v, since %s: %#v", row.name, receiver, answer.Known, row.routed, row.why, answer)
+			}
+			if row.routed && !routed {
+				t.Errorf("row %s, receiver %s: no item names it routed, want one that does, since %s: %#v", row.name, receiver, row.why, answer)
+			}
+			if !row.routed && named {
+				t.Errorf("row %s, receiver %s: the answer names it, want it in no item, attempt or role holder, since %s: %#v", row.name, receiver, row.why, answer)
+			}
+		})
+	}
+}
+
+// Each source supplies its recipient without a route or listener subscription. Once the viewer
+// loses RECIP, it may read no event of the write, so every row's replay keeps no event id, leaves
+// its recipient out and reads unknown: the session rows' recipient, which the session rule hides
+// too, and the person rows' alice, whom PersonClause's open arm still passes, since only those
+// events reached her. The baseline names the recorded recipient alone, so under the request-pool
+// control the replay has no recipient to leave out and fails on known.
+func TestWriteRecipientsReplayReadsCompleteRecordedSources(t *testing.T) {
+	t.Parallel()
+	const viewer = "recorded-viewer@example.com"
+	for _, row := range []struct {
+		name, event, kind, recipient string
+	}{
+		{"comment_attempt_session_hidden_after_project_loss", "comment.delivery", "session", "recipient"},
+		{"message_attempt_session_hidden_after_project_loss", "message.delivery", "session", "recipient"},
+		{"asked_of_person_still_visible_to_full_member", "ask.edited", "person", "alice"},
+		{"inbox_person_still_visible_to_full_member", "ask.answered", "person", "alice"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := newRecipientFixture(t)
+			ctx := t.Context()
+			if err := pgx.BeginFunc(ctx, f.db.Pool, func(tx pgx.Tx) error {
+				_, _, err := access.FillSessionProjects(ctx, tx)
+				return err
+			}); err != nil {
+				t.Fatalf("row %s, recipient %s: fill session projects: %v", row.name, row.recipient, err)
+			}
+			if _, err := f.db.Pool.Exec(ctx, `
+				insert into people (email, member_kind, signed_in_at) values ($1, 'full', now());
+			`, viewer); err != nil {
+				t.Fatalf("row %s, recipient %s: register the full-member viewer: %v", row.name, row.recipient, err)
+			}
+			if _, err := f.db.Pool.Exec(ctx, `update issues set route = null where key = $1`, f.issue); err != nil {
+				t.Fatalf("row %s, recipient %s: remove the independent route: %v", row.name, row.recipient, err)
+			}
+			if _, err := f.db.Pool.Exec(ctx, `
+				insert into session_projects (session_id, project_key) values ('recipient', 'RECIP') on conflict do nothing
+			`); err != nil {
+				t.Fatalf("row %s, recipient %s: record recipient's act in RECIP: %v", row.name, row.recipient, err)
+			}
+			if err := access.RecordTokenProjects(ctx, f.db.Pool, "recipient", []string{"RECIP"}, time.Now().Add(time.Hour)); err != nil {
+				t.Fatalf("row %s, recipient %s: record the delivery session's private-project list: %v", row.name, row.recipient, err)
+			}
+			accessPath := "/api/v1/projects/RECIP/access/people/" + viewer
+			listed := f.request(t, http.MethodPut, accessPath, nil, false, "", false)
+			if listed.Code != http.StatusOK {
+				t.Fatalf("row %s, recipient %s: list the viewer on RECIP: %d %s", row.name, row.recipient, listed.Code, listed.Body)
+			}
+			if err := access.WriteWithBucket(ctx, f.db.Pool.Begin, access.NoBucket(), func(tx pgx.Tx, bucket *access.BucketWrite) error {
+				_, _, err := access.SetVisibility(ctx, tx, bucket, f.broker, "RECIP", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+				return err
+			}); err != nil {
+				t.Fatalf("row %s, recipient %s: make RECIP private: %v", row.name, row.recipient, err)
+			}
+			recipientSeen := func(want bool) {
+				t.Helper()
+				sight, err := access.ResolveCaller(ctx, f.db.Pool, model.Actor{Kind: "user", ID: viewer, Credential: &model.Credential{}})
+				if err != nil {
+					t.Fatalf("row %s, recipient %s: resolve the viewer: %v", row.name, row.recipient, err)
+				}
+				if !sight.AnyPrivate || !sight.Open {
+					t.Fatalf("row %s, recipient %s: want an open full-member viewer while RECIP is private, got %#v", row.name, row.recipient, sight)
+				}
+				clause := access.PersonClause("$1::text", "$2")
+				if row.kind == "session" {
+					// This is the session rule hiddenDeliverySessionsOfAnswer uses.
+					clause = access.SessionClause("$1::text", "$2")
+				}
+				var seen bool
+				if err := f.db.Pool.QueryRow(ctx, "select "+clause, row.recipient, access.VisibilityArgument(sight)).Scan(&seen); err != nil {
+					t.Fatalf("row %s, recipient %s: judge the recipient with the mask's rule: %v", row.name, row.recipient, err)
+				}
+				if seen != want {
+					t.Fatalf("row %s, recipient %s: the mask's visibility rule passes it = %v, want %v", row.name, row.recipient, seen, want)
+				}
+			}
+			recipientSeen(true)
+			method := http.MethodPost
+			path := "/api/v1/comments/" + f.mentioned + "/deliveries"
+			body := map[string]any{"delivery": "steer"}
+			itemID := f.mentioned
+			switch row.event {
+			case "message.delivery":
+				created := f.write(t, "/api/v1/issues/"+f.issue+"/messages", map[string]any{
+					"body": "A recorded targeted message.", "target": "session:recipient", "delivery": "btw",
+				}, false)
+				itemID = created["id"].(string)
+				path = "/api/v1/messages/" + itemID + "/deliveries"
+			case "ask.edited":
+				method, path = http.MethodPatch, "/api/v1/asks/"+f.ask
+				body = map[string]any{"question": "Which recorded person receives this edit?"}
+				itemID = f.ask
+			case "ask.answered":
+				path = "/api/v1/asks/" + f.ask + "/answer"
+				body = map[string]any{"text": "The recorded Inbox person receives this answer.", "expected_edited_at": nil}
+				itemID = f.ask
+			}
+			key := uuid.NewString()
+			submit := func() *httptest.ResponseRecorder {
+				return f.request(t, method, path, body, false, key, true, viewer)
+			}
+			readAudience := func(response *httptest.ResponseRecorder) model.WriteRecipients {
+				t.Helper()
+				var answer struct {
+					Recipients *model.WriteRecipients `json:"write_recipients"`
+				}
+				if response.Code < 200 || response.Code >= 300 || json.Unmarshal(response.Body.Bytes(), &answer) != nil || answer.Recipients == nil {
+					t.Fatalf("row %s, recipient %s: want a successful answer with write_recipients, got %d %s", row.name, row.recipient, response.Code, response.Body)
+				}
+				return *answer.Recipients
+			}
+			namesRecipient := func(items []model.WriteRecipient) bool {
+				return slices.ContainsFunc(items, func(item model.WriteRecipient) bool {
+					if item.ID == row.recipient || (item.SessionID != nil && *item.SessionID == row.recipient) {
+						return true
+					}
+					return slices.ContainsFunc(item.Attempts, func(attempt model.WriteRecipientAttempt) bool {
+						return attempt.Target == "session:"+row.recipient || attempt.Target == "role:"+row.recipient ||
+							(attempt.SessionID != nil && *attempt.SessionID == row.recipient)
+					})
+				})
+			}
+			withoutAudience := func(raw []byte) []byte {
+				t.Helper()
+				decoder := json.NewDecoder(bytes.NewReader(raw))
+				if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+					t.Fatalf("row %s, recipient %s: want a kept JSON object, got %s", row.name, row.recipient, raw)
+				}
+				for decoder.More() {
+					member, err := decoder.Token()
+					var value json.RawMessage
+					if err != nil || decoder.Decode(&value) != nil {
+						t.Fatalf("row %s, recipient %s: want decodable kept members, got %s", row.name, row.recipient, raw)
+					}
+					if member == "write_recipients" {
+						end := int(decoder.InputOffset())
+						return slices.Concat(raw[:end-len(value)], []byte("null"), raw[end:])
+					}
+				}
+				t.Fatalf("row %s, recipient %s: want a kept write_recipients member, got %s", row.name, row.recipient, raw)
+				return nil
+			}
+			firstResponse := submit()
+			first := readAudience(firstResponse)
+			if !first.Known {
+				t.Fatalf("row %s, recipient %s: baseline known = false, want true: %#v", row.name, row.recipient, first)
+			}
+			if len(first.Items) != 1 || first.Items[0].Kind != row.kind || first.Items[0].ID != row.recipient {
+				t.Fatalf("row %s, recipient %s: baseline must name only this %s from its recorded source: %#v", row.name, row.recipient, row.kind, first)
+			}
+			if row.kind == "session" && (first.Items[0].State != "attempted" || len(first.Items[0].Attempts) != 1 ||
+				first.Items[0].Attempts[0].ItemID != itemID || first.Items[0].Attempts[0].Target != "session:"+row.recipient) {
+				t.Fatalf("row %s, recipient %s: baseline must name its recorded attempt on %s: %#v", row.name, row.recipient, itemID, first)
+			}
+			selected, err := outbox.SelectWriteDestinations(ctx, outbox.Deps{Store: f.db}, first.EventIDs)
+			if err != nil || len(selected) != 1 || selected[0].Event.Type != row.event {
+				t.Fatalf("row %s, recipient %s: want just its %s event, got %#v (%v)", row.name, row.recipient, row.event, selected, err)
+			}
+			if namesRecipient(selected[0].Items) {
+				t.Fatalf("row %s, recipient %s: want no independent selector recipient, got %#v", row.name, row.recipient, selected[0].Items)
+			}
+			f.mu.Lock()
+			interests := len(f.interests)
+			f.mu.Unlock()
+			if interests != 0 {
+				t.Fatalf("row %s, recipient %s: want no independent listener subscription, got %d", row.name, row.recipient, interests)
+			}
+			var stored []byte
+			if err := f.db.Pool.QueryRow(ctx, `select response from request_keys where login = $1 and idempotency_key = $2`, viewer, key).Scan(&stored); err != nil {
+				t.Fatalf("row %s, recipient %s: read the kept answer: %v", row.name, row.recipient, err)
+			}
+			if !bytes.Equal(stored, firstResponse.Body.Bytes()) {
+				t.Fatalf("row %s, recipient %s: want the populated baseline kept byte for byte", row.name, row.recipient)
+			}
+			removed := f.request(t, http.MethodDelete, accessPath, nil, false, "", false)
+			if removed.Code != http.StatusOK {
+				t.Fatalf("row %s, recipient %s: remove the viewer from RECIP: %d %s", row.name, row.recipient, removed.Code, removed.Body)
+			}
+			hidden := f.request(t, http.MethodGet, "/api/v1/issues/"+f.issue, nil, false, "", false, viewer)
+			if hidden.Code != http.StatusNotFound {
+				t.Fatalf("row %s, recipient %s: want the viewer's private issue hidden after removal, got %d %s", row.name, row.recipient, hidden.Code, hidden.Body)
+			}
+			// The mask's recipient rule still passes alice to the full-member viewer and no longer passes
+			// the session; the events decide the answer below.
+			recipientSeen(row.kind == "person")
+			replayResponse := submit()
+			replay := readAudience(replayResponse)
+			if replayResponse.Code != firstResponse.Code || replayResponse.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
+				t.Fatalf("row %s, recipient %s: want the kept %d answer replayed, got %d %s", row.name, row.recipient, firstResponse.Code, replayResponse.Code, replayResponse.Body)
+			}
+			if !bytes.Equal(withoutAudience(firstResponse.Body.Bytes()), withoutAudience(replayResponse.Body.Bytes())) {
+				t.Fatalf("row %s, recipient %s: want every kept byte outside write_recipients unchanged:\nfirst %s\nreplay %s", row.name, row.recipient, firstResponse.Body, replayResponse.Body)
+			}
+			if replay.EventIDs == nil || len(replay.EventIDs) != 0 {
+				t.Fatalf("row %s, recipient %s: want no recorded event id of %v left once the viewer may read none, got %v", row.name, row.recipient, first.EventIDs, replay.EventIDs)
+			}
+			if replay.Known {
+				t.Errorf("row %s, recipient %s: replay known = true, want false once every event of the write is unreadable: %#v", row.name, row.recipient, replay)
+			}
+			if namesRecipient(replay.Items) {
+				t.Errorf("row %s, recipient %s: replay names it, want it in no item, attempt or holder once every event that reached it is unreadable: %#v", row.name, row.recipient, replay)
+			}
+			var kept []byte
+			if err := f.db.Pool.QueryRow(ctx, `select response from request_keys where login = $1 and idempotency_key = $2`, viewer, key).Scan(&kept); err != nil {
+				t.Fatalf("row %s, recipient %s: read the key after replay: %v", row.name, row.recipient, err)
+			}
+			if !bytes.Equal(stored, kept) {
+				t.Errorf("row %s, recipient %s: want the key's stored answer unchanged by replay", row.name, row.recipient)
 			}
 		})
 	}

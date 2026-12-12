@@ -4,10 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -117,6 +121,33 @@ func TestTheCheckRowsAgreeWithValidSpecCheckResultInput(t *testing.T) {
 		input := specCheckResultInput{Check: "done", Commit: headCommit, Verdict: verdict}
 		return validSpecCheckResultInput(input, []byte(`{}`)) == nil
 	}, "pass", "fail", "could_not_run", "", "Pass", "skipped")
+}
+
+// The CHECKs bound the stored, sorted, distinct list, not the raw request or the viewer's
+// membership. Give tokenProjects that same list and a viewer that sees every key in it.
+func TestTheCheckRowsAgreeWithTokenProjects(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	var rows []storetest.CheckRow
+	for _, count := range []int{0, 1, 16, 17} {
+		projects := make([]string, count)
+		for index := range projects {
+			projects[index] = fmt.Sprintf("CHECK%02d", index)
+		}
+		requested := slices.Clone(projects)
+		response := httptest.NewRecorder()
+		stored, accepted := tokenProjects(response, httptest.NewRequest(http.MethodPost, "/api/v1/me/agent-tokens", nil),
+			model.Viewer{Sees: projects}, &requested)
+		if accepted && !slices.Equal(stored, projects) {
+			t.Fatalf("%d normalized keys: tokenProjects stored %v, want %v", count, stored, projects)
+		}
+		rows = append(rows, storetest.CheckRow{
+			Name: fmt.Sprintf("%d normalized keys", count), Values: map[string]any{"projects": projects}, Go: accepted,
+		})
+	}
+	for _, check := range []string{"agent_tokens_projects_check", "agent_read_tokens_projects_check"} {
+		storetest.HoldCheckRows(t, db, check, rows)
+	}
 }
 
 func holdStringCheckRows(t *testing.T, db *store.Store, check, column string, accepts func(string) bool, values ...string) {

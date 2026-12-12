@@ -106,9 +106,15 @@ func (filters historyFilters) where(args *[]any, project, issue, act, at string)
 
 // historyRoot reads the authoritative parent links, not Legion's eventual facts.
 // It is a select-list expression: only rows of the returned page need this walk.
+// The walk reads issues under the request's row security, so it reads no issue the
+// viewer does not see, and the root is the ancestor whose parent is none or one the
+// viewer does not see: the root as it would be if that issue did not exist, as every
+// field that names an issue reads (issue_sight.go). With every issue in sight that is
+// the ancestor with no parent.
 func historyRoot(issue string) string {
 	return `(with recursive ancestors as (
   select key, parent_key from issues where key = ` + issue + `
   union select parent.key, parent.parent_key from issues parent join ancestors child on parent.key = child.parent_key
- ) select key from ancestors where parent_key is null)`
+ ) select reached.key from ancestors reached
+   where reached.parent_key is null or not exists (select from ancestors seen where seen.key = reached.parent_key))`
 }

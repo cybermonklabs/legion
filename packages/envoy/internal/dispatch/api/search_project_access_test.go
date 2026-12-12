@@ -129,21 +129,16 @@ func seedProjectAccessWithAnswerer(t *testing.T, vault bool, custom Answerer) pr
 	processAllPending(t, database, embedder)
 	seedMember(t, database, deps, "bob", "full", "")
 	if vault {
-		tx, err := database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the access writes: %v", err)
-		}
-		defer tx.Rollback(ctx)
-		by := model.Actor{Kind: "user", ID: "alice"}
-		if _, _, err := access.SetOwner(ctx, tx, deps.Events, "VAULT", "alice", by); err != nil {
-			t.Fatalf("give VAULT to alice: %v", err)
-		}
-		if _, _, err := access.SetVisibility(ctx, tx, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
-			t.Fatalf("make VAULT private: %v", err)
-		}
-		if err := tx.Commit(ctx); err != nil {
-			t.Fatalf("commit the access writes: %v", err)
-		}
+		accessWrite(t, database, "give VAULT to alice and make it private", func(tx pgx.Tx, bucket *access.BucketWrite) error {
+			by := model.Actor{Kind: "user", ID: "alice"}
+			if _, _, err := access.SetOwner(ctx, tx, bucket, deps.Events, "VAULT", "alice", by); err != nil {
+				return fmt.Errorf("give VAULT to alice: %w", err)
+			}
+			if _, _, err := access.SetVisibility(ctx, tx, bucket, deps.Events, "VAULT", model.ProjectPrivate, by); err != nil {
+				return fmt.Errorf("make VAULT private: %w", err)
+			}
+			return nil
+		})
 	}
 	fixture.token = mintPersonalToken(t, handler, "alice", "reader", nil).Token
 	awaitBackgroundWrites(t, served)
@@ -297,8 +292,8 @@ func namesVault(names []string) bool {
 // setVaultVisibility changes VAULT's current visibility without changing its stored search text.
 func setVaultVisibility(t *testing.T, f projectAccessFixture, visibility string) {
 	t.Helper()
-	accessWrite(t, f.database, "change VAULT's visibility", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(context.Background(), tx, f.served.deps.Events, "VAULT", visibility, model.Actor{Kind: "user", ID: "alice"})
+	accessWrite(t, f.database, "change VAULT's visibility", func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		_, _, err := access.SetVisibility(context.Background(), tx, bucket, f.served.deps.Events, "VAULT", visibility, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
 }
@@ -409,6 +404,55 @@ func TestAnswererUsesCurrentProjectAccessBetweenSearches(t *testing.T) {
 	f.served.detached.Wait()
 }
 
+// The access callback can resolve a different viewer from the request's, or run with no inherited
+// viewer. Its result must govern the request pool's term statistics and candidate reads too.
+func TestRelatedCheckUsesItsResolvedViewerForRequestPoolReads(t *testing.T) {
+	t.Parallel()
+	f := seedProjectAccess(t, true)
+	const word = "astraviewer"
+	keys := map[string]string{}
+	for _, project := range []string{"OPEN", "VAULT"} {
+		keys[project] = seedRelatedTitles(t, f.database, project, []string{"The " + word + " ledger"})[0]
+		refreshTermStats(t, f.database, project)
+	}
+	for _, row := range []struct {
+		name, inherited, caller, project, want string
+	}{
+		{"no inherited viewer", "", "alice", "VAULT", keys["VAULT"]},
+		{"newly permitted project", "bob", "alice", "VAULT", keys["VAULT"]},
+		{"still permitted project", "alice", "bob", "OPEN", keys["OPEN"]},
+		{"newly hidden project", "alice", "bob", "VAULT", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := t.Context()
+			if row.inherited != "" {
+				ctx = store.WithViewer(ctx, personViewer(t, f.database, row.inherited))
+			}
+			found, _ := f.served.runRelatedCheck(ctx, relatedInput{
+				project: row.project, text: word, title: word, keywordsOnly: true,
+				viewer: func(ctx context.Context) (model.Viewer, error) {
+					return f.served.resolveViewer(ctx, model.BrowserActor(row.caller))
+				},
+			}, f.served.clock().Now())
+			if found.Search != relatedKeywordsOnly {
+				t.Fatalf("the related check answered %+v, want a completed keyword search", found)
+			}
+			if row.want == "" {
+				if found.Outcome != relatedNone || len(found.Related) != 0 || len(found.OtherProjects) != 0 {
+					t.Fatalf("bob's callback viewer reads hidden VAULT content: %+v", found)
+				}
+			} else if found.Outcome != relatedFound || !slices.ContainsFunc(found.Related, func(item model.WriteSuggestion) bool {
+				return item.Kind == "issue" && item.ID == row.want
+			}) {
+				t.Fatalf("%s's callback viewer offers %+v, want issue %s", row.caller, found, row.want)
+			}
+			if row.caller == "bob" && namesVault(suggestionItems(*found)) {
+				t.Errorf("bob's callback viewer offers VAULT content: %+v", found)
+			}
+		})
+	}
+}
+
 // TestSearchRefusesAnUnresolvedViewer holds the statement entry points to an explicit error
 // before they read the database. A resolved restricted reader who sees no projects is valid:
 // empty permissions must not be confused with a viewer that was never resolved.
@@ -464,7 +508,7 @@ func TestSearchRefusesAnUnresolvedViewer(t *testing.T) {
 		t.Fatalf("resolve the restricted reader with no projects: viewer=%+v error=%v", viewer, err)
 	}
 	parameters.viewer = viewer
-	found, err := f.served.runKeywordSearch(ctx, parameters, searchStatementBound)
+	found, err := f.served.runKeywordSearch(store.WithViewer(ctx, viewer), parameters, searchStatementBound)
 	if err != nil || found.Total != 0 {
 		t.Errorf("resolved reader of no projects: answer=%+v error=%v", found, err)
 	}
@@ -586,14 +630,18 @@ func TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead(t *testing.T) {
 			if err != nil {
 				t.Fatalf("resolve what bob may read: %v", err)
 			}
+			ctx := store.WithViewer(ctx, viewer)
+			request := fixture.served.deps.Store
 			parameters := searchParameters{text: projectAccessWord, project: project, status: "triage",
 				limit: searchMaxLimit, who: bob, viewer: viewer}
 			statement := parameters.kinds.statements().meaningEvery
 			if scoped {
 				statement = parameters.kinds.statements().meaningScoped
 			}
-			arguments := presentMeaningArguments(t, ctx, fixture.database, parameters, queryVector(), fixture.served.deps.Embedder.Identity())
-			return readStatementAnswer(t, ctx, fixture.database, statement, arguments, nil)
+			drainSearchItems(t, ctx, fixture.database)
+			arguments := bm25ReadAnswered(t, ctx, request, parameters,
+				searchMeaningQueryArguments(parameters, queryVector(), fixture.served.deps.Embedder.Identity()))
+			return readStatementAnswer(t, ctx, request, statement, arguments, nil)
 		}
 		vaultItems := make([]string, 0, len(vault))
 		for _, item := range vault {
@@ -822,8 +870,8 @@ func TestASearchReadsARowOfNoProjectByItsOwnersRule(t *testing.T) {
 		reader string
 		want   bool
 	}{{"the session", true}, {"bob", true}, {carol, false}})
-	accessWrite(t, database, "make HOME private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, deps.Events, "HOME", model.ProjectPrivate, by)
+	accessWrite(t, database, "make HOME private", func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		_, _, err := access.SetVisibility(ctx, tx, bucket, deps.Events, "HOME", model.ProjectPrivate, by)
 		return err
 	})
 	check("once HOME is private", []struct {

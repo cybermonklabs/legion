@@ -185,7 +185,7 @@ func (v answersValues) copy() answersValues {
 // the read must not read (writeNoise): events delivered to the reader in the window that are an
 // agent's or of another type (issue.updated); 4,000 person events of the five types in the
 // window, delivered to 20 other sessions and never to the reader; and 300 person events of the
-// five types, 4 to 6 days old, delivered to the reader.
+// five types, 4 to 6 days old, delivered to the reader. It writes 500 documents no item is on too.
 func writeAnswersFixture(ctx context.Context, database *store.Store) (err error) {
 	// The fixture's writes fail through fillFailer, whose panic is the Fill's error.
 	defer func() {
@@ -375,6 +375,15 @@ func (f *answersFixture) writeNoise() {
 		f.messageCreated(f.message(fixtureMessage{issue: "AN-4", author: alice, body: fmt.Sprintf("Look at old shard %d.", i), at: at}), topics...)
 		f.messageCreated(f.message(fixtureMessage{issue: "AN-4", author: alice, body: fmt.Sprintf("Thanks (%d).", i), inReplyTo: moved, at: at}), topics...)
 	}
+
+	// 500 documents of AN that no item is on. Production's artifacts holds thousands of documents,
+	// so a read joins an item's document by its key; over the few documents the items are on, the
+	// generic plan of the answers read reads the whole table, by its primary key under no index
+	// condition, for each comment it reads.
+	f.exec(`
+		insert into artifacts (project_key, slug, name, kind, created_by)
+		select 'AN', 'sheet-' || n, 'Sheet ' || n || '.md', 'doc', '{"kind":"user","id":"alice"}'
+		from generate_series(1, 500) n`)
 }
 
 // delivered counts the events the fixture delivered to session since since that the read must

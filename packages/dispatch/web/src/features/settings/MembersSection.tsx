@@ -1,0 +1,170 @@
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useState } from "react";
+import { api, apiErrorMessage } from "../../api/client";
+import { membersQuery, whoAmIDetailsQuery } from "../../api/queries";
+import { replaceQueryData } from "../../api/query-client";
+import type { Member } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { TableCell, TableHeadCell, TableRow } from "../../components/TableShell";
+import { borderDefault, secondaryButtonCompact } from "../../theme/shell-classes";
+import { isConflict } from "../writes/conflicts";
+import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+import { settingsFieldLabel, settingsMonoInput } from "./classes";
+import { SettingsTableSection } from "./SettingsTableSection";
+
+export const MEMBERS_HEADING_ID = "members-heading";
+type MemberKind = Member["member_kind"];
+const kindNames = { full: "Full member", limited: "Limited member" } satisfies Record<
+  MemberKind,
+  string
+>;
+
+/** Dispatch only serves the membership list and edits to administrators. */
+export function MembersSection(): ReactNode {
+  const identity = useQuery(whoAmIDetailsQuery()).data;
+  if (identity?.kind !== "user" || identity.admin !== true) return null;
+  return <MembersForAdmin />;
+}
+
+/** Lists members first and puts the pre-registration form underneath. */
+function MembersForAdmin(): ReactNode {
+  const queryClient = useQueryClient();
+  const query = membersQuery();
+  const members = useQuery(query);
+  const [email, setEmail] = useState("");
+  const [kind, setKind] = useState<MemberKind>("limited");
+  const [duplicate, setDuplicate] = useState(false);
+  const save = useKeyedWrite({
+    inline: true,
+    label: (input: { email: string; kind: MemberKind; registering?: boolean }) =>
+      `Member kind for ${input.email}`,
+    method: "PUT",
+    write: (input, bounds) => api.putMember(input.email, { member_kind: input.kind }, bounds),
+    onSuccess: (saved, input) => {
+      // Saved with no answer to give: the store reads every query again.
+      if (saved !== null) {
+        replaceQueryData<Member[]>(queryClient, query.queryKey, (rows = []) =>
+          [...rows.filter((row) => row.email !== saved.email), saved].sort((a, b) =>
+            a.email < b.email ? -1 : 1
+          )
+        );
+      }
+      if (input.registering) setEmail("");
+    },
+  });
+  return (
+    <SettingsTableSection
+      columns={["Email", "Kind", "Sign-in status"]}
+      description="Change who is a full or limited member, or register someone before their first sign-in."
+      empty="No members yet."
+      heading="Members"
+      headingId={MEMBERS_HEADING_ID}
+      label="Member kinds"
+      noun="members"
+      query={members}
+      row={(member) => (
+        <TableRow key={member.email}>
+          <TableHeadCell scope="row">{member.email}</TableHeadCell>
+          <TableCell>
+            <MemberKindSelect
+              disabled={save.isPending}
+              label={`Member kind for ${member.email}`}
+              onChange={(kind) => save.mutate({ email: member.email, kind })}
+              value={member.member_kind}
+            />
+          </TableCell>
+          <TableCell>{member.signed_in ? "Signed in" : "Not signed in yet"}</TableCell>
+        </TableRow>
+      )}
+    >
+      {save.isError ? (
+        <QueryError
+          message={
+            stoppedNote(save, "the member change", "saved") ??
+            apiErrorMessage(save.error, "Couldn't save the member change.")
+          }
+          onRetry={isConflict(save.error) ? undefined : save.retry}
+          retrying={save.isPending}
+        />
+      ) : null}
+      <form
+        className={`mt-6 flex flex-wrap items-end gap-3 rounded-xl border p-4 ${borderDefault}`}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!members.isSuccess || save.isPending) return;
+          const address = email.trim().toLowerCase();
+          if (members.data.some((member) => member.email === address)) {
+            setDuplicate(true);
+            return;
+          }
+          save.mutate({ email: address, kind, registering: true });
+        }}
+      >
+        <label className={`flex-1 basis-48 ${settingsFieldLabel}`}>
+          Email to pre-register
+          <input
+            className={`min-h-11 ${settingsMonoInput}`}
+            disabled={save.isPending}
+            onChange={(event) => {
+              setEmail(event.target.value);
+              setDuplicate(false);
+            }}
+            required
+            type="email"
+            value={email}
+          />
+        </label>
+        <label className={settingsFieldLabel} htmlFor="pre-register-member-kind">
+          Kind
+          <MemberKindSelect
+            disabled={save.isPending}
+            id="pre-register-member-kind"
+            onChange={setKind}
+            value={kind}
+          />
+        </label>
+        <button
+          className={secondaryButtonCompact}
+          disabled={!members.isSuccess || save.isPending}
+          type="submit"
+        >
+          Pre-register member
+        </button>
+        {duplicate ? (
+          <div className="w-full">
+            <QueryError message="This email is already registered. Change its kind in the list." />
+          </div>
+        ) : null}
+      </form>
+    </SettingsTableSection>
+  );
+}
+
+/** The row and registration form offer the same two member kinds. */
+function MemberKindSelect({
+  disabled,
+  id,
+  label,
+  onChange,
+  value,
+}: {
+  disabled: boolean;
+  id?: string;
+  label?: string;
+  onChange: (kind: MemberKind) => void;
+  value: MemberKind;
+}): ReactNode {
+  return (
+    <select
+      aria-label={label}
+      className={`min-h-11 ${settingsMonoInput}`}
+      disabled={disabled}
+      id={id}
+      onChange={(event) => onChange(event.target.value === "full" ? "full" : "limited")}
+      value={value}
+    >
+      <option value="full">{kindNames.full}</option>
+      <option value="limited">{kindNames.limited}</option>
+    </select>
+  );
+}

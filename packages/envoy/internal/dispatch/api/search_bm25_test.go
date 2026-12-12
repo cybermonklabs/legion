@@ -22,8 +22,33 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
+
+// searchBM25Index and searchBM25NameIndex name the global text and name indexes whose corpus
+// statistics score candidates across kinds. The title list also reads searchBM25NameIndex by a
+// Boolean scan for the few names that hold every word. store's searchIndexes defines them, and
+// store.BuildSearchIndexes builds them after migrations.
+const (
+	searchBM25Index     = "search_items_bm25"
+	searchBM25NameIndex = "search_items_name_bm25"
+)
+
+// searchBM25KindIndex names a kind's partial text index for the body list, and
+// searchBM25KindNameIndex its partial name index for the title list (store's searchIndexes).
+func searchBM25KindIndex(kind string) string     { return "search_items_bm25_" + kind }
+func searchBM25KindNameIndex(kind string) string { return "search_items_name_bm25_" + kind }
+
+// searchBM25Named is whether the title list reads a kind: issues and documents have names;
+// the other kinds' names are empty (store's searchItemSources).
+func searchBM25Named(kind string) bool { return kind == "issue" || kind == "document" }
+
+// searchBM25AnyWord is the tsquery of an item that holds any analysed word of text:
+// plainto_tsquery ANDs the words it reads and writes only &, so replacing & with | makes their OR.
+func searchBM25AnyWord(text string) string {
+	return `replace(plainto_tsquery('english', ` + text + `)::text, ' & ', ' | ')::tsquery`
+}
 
 // Both the ranked read and its count must use the conversation file's owner,
 // including for asks, rather than treating a null project as public.
@@ -41,8 +66,8 @@ func TestBM25CountsOnlyConversationFilesTheViewerMayRead(t *testing.T) {
 		from artifacts where session_id = $1 returning id::text`, conversationSession).Scan(&ask); err != nil {
 		t.Fatal(err)
 	}
-	accessWrite(t, rig.database, "make HOME private", func(tx pgx.Tx) error {
-		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
+	accessWrite(t, rig.database, "make HOME private", func(tx pgx.Tx, bucket *access.BucketWrite) error {
+		_, _, err := access.SetVisibility(ctx, tx, bucket, rig.deps.Events, "HOME", model.ProjectPrivate, model.Actor{Kind: "user", ID: "alice"})
 		return err
 	})
 	caller := newBrokerCaller(t)
@@ -594,7 +619,7 @@ func TestAMeaningSearchHoldsItsHitsToTheQuerysConditions(t *testing.T) {
 func TestASearchOfThePresentReadsOneSnapshot(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{})
-	ctx := t.Context()
+	ctx := store.WithViewer(t.Context(), everyProjectViewer)
 	server := &server{deps: deps}
 	parameters := searchParameters{text: "sentineltoken", status: "triage", limit: searchDefaultLimit, viewer: everyProjectViewer}
 	answer := func(t *testing.T, tx pgx.Tx, key string) displaymodel.SearchResponse {
@@ -796,45 +821,131 @@ func bm25ReadOf(parameters searchParameters) string {
 	return statements.bm25Read
 }
 
+// bm25InputsOf binds parameters to the typed owner interface in searchBM25ReadArguments' order.
+func bm25InputsOf(parameters searchParameters) string {
+	window := searchSince
+	if parameters.until != nil {
+		window = searchUntil
+	}
+	p := searchBM25ReadParams(window)
+	return searchBM25Inputs(parameters.projectScope(), parameters.kinds.candidateKinds(), p, searchBM25NameQuery(p))
+}
+
+// bm25PlanStatement calls the transaction-local plan helper with the typed search inputs.
+func bm25PlanStatement(parameters searchParameters, countOnly, analyze bool) string {
+	return `select pg_temp.bm25_plan(` + bm25InputsOf(parameters) + `, ` +
+		strconv.FormatBool(countOnly) + `, ` + strconv.FormatBool(analyze) + `)`
+}
+
 // bm25ReadPlan is the plan Postgres builds for the bm25 read of parameters (bm25ReadOf), sent as
 // readBM25 sends it (explainBM25Read).
 func bm25ReadPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, settings ...string) json.RawMessage {
 	t.Helper()
-	return explainBM25Read(t, ctx, database, "explain (format json) ", bm25ReadOf(parameters), parameters, settings...)
+	return explainBM25Read(t, ctx, database, false, bm25ReadOf(parameters), parameters, settings...)
 }
 
-// explainBM25Read is the plan of read, the text of a bm25 read for parameters, under explain
-// (`explain (format json) `, or with analyze and buffers), sent as readBM25 sends its read: under
-// searchBM25ReadPlanSettings, restored after the read by searchBM25ReadPlanReset, and
-// over pgx's simple protocol with its values written into its text (searchBM25ReadArguments), so
-// the plan is the one a search's read takes. It is read under settings as well, set before the
-// read's own, in a transaction of its own, after search_items_queue is drained (drainSearchItems).
-func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, explain, read string, parameters searchParameters,
+// explainBM25Read explains the executor's exact literal-query body, not the outer Function Scan.
+// A typed, transaction-local definer keeps the request's role GUC and viewer while planning
+// as the owner, just as the production candidate function does. It accepts no SQL text.
+func explainBM25Read(t testing.TB, ctx context.Context, database *store.Store, analyze bool, read string, parameters searchParameters,
 	settings ...string) json.RawMessage {
 	t.Helper()
+	return bm25BodyPlan(t, ctx, database, parameters, false, analyze, read, settings...)
+}
+
+func bm25BodyPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters,
+	countOnly, analyze bool, read string, settings ...string) json.RawMessage {
+	t.Helper()
 	drainSearchItems(t, ctx, database)
-	tx, err := database.Pool.Begin(ctx)
+	request := database
+	if !database.Pool.IsRequest() {
+		request = storetest.Request(t, database)
+		defer request.Pool.Close()
+	}
+	ctx = store.WithViewer(ctx, parameters.viewer)
+	tx, err := request.Pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the bm25 read's plan transaction: %v", err)
+		t.Fatalf("begin the bm25 body's plan transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	engine, err := readSearchEngine(ctx, tx, parameters.text)
 	if err != nil {
 		t.Fatalf("read %q: %v", parameters.text, err)
 	}
-	for _, setting := range append(slices.Clone(settings), searchBM25ReadPlanSettings) {
+	for _, setting := range settings {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			t.Fatalf("%s: %v", setting, err)
 		}
 	}
-	var raw []byte
-	if err := tx.QueryRow(ctx, explain+read, searchBM25ReadArguments(parameters, engine)...).Scan(&raw); err != nil {
-		t.Fatalf("explain the bm25 read for %q: %v", parameters.text, err)
+	setLocalRole(t, tx, "none")
+	if _, err := tx.Exec(ctx, bm25PlanFunction); err != nil {
+		t.Fatalf("install the typed plan helper: %v", err)
 	}
-	if _, err := tx.Exec(ctx, searchBM25ReadPlanReset); err != nil {
-		t.Fatalf("%s: %v", searchBM25ReadPlanReset, err)
+	setLocalRole(t, tx, store.RequestRole)
+	if !countOnly {
+		if _, err := tx.Exec(ctx, searchBM25ReadPlanSettings); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var raw []byte
+	if countOnly || read == bm25ReadOf(parameters) {
+		statement := bm25PlanStatement(parameters, countOnly, analyze)
+		err = tx.QueryRow(ctx, statement, searchBM25ReadArguments(parameters, engine)...).Scan(&raw)
+	} else {
+		// A control is a local rewrite of the rendered SELECT, never a production executor.
+		setLocalRole(t, tx, "none")
+		prefix := "explain (format json) "
+		if analyze {
+			prefix = "explain (analyze, buffers, format json) "
+		}
+		err = tx.QueryRow(ctx, prefix+read).Scan(&raw)
+	}
+	if err != nil {
+		t.Fatalf("explain the bm25 body for %q: %v", parameters.text, err)
 	}
 	return explaintest.OnePlan(t, raw)
+}
+
+const bm25PlanFunction = `
+create or replace function pg_temp.bm25_plan(
+    p_words text, p_projects text[], p_must text, p_status text, p_author text,
+    p_since timestamptz, p_until timestamptz, p_seen jsonb, p_name_query text,
+    p_kinds text[], p_depth integer, p_total_cap integer,
+    p_count_only boolean, p_analyze boolean) returns jsonb
+language plpgsql security definer set search_path = pg_catalog, public as $$
+declare statement text; plan jsonb;
+begin
+    statement := public.dispatch_bm25_sql(p_words, p_projects, p_must, p_status, p_author,
+        p_since, p_until, p_seen, p_name_query, p_kinds, p_depth, p_total_cap, p_count_only);
+    if p_analyze then
+        execute 'explain (analyze, buffers, format json) ' || statement into plan;
+    else
+        execute 'explain (format json) ' || statement into plan;
+    end if;
+    return plan;
+end;
+$$;`
+
+// bm25RenderedSQL supplies controls with the same renderer the production executors use.
+func bm25RenderedSQL(t testing.TB, ctx context.Context, database *store.Store, parameters searchParameters, countOnly bool) string {
+	t.Helper()
+	ctx = store.WithViewer(ctx, parameters.viewer)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	setLocalRole(t, tx, "none")
+	engine, err := readSearchEngine(ctx, tx, parameters.text)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var statement string
+	if err := tx.QueryRow(ctx, `select public.dispatch_bm25_sql(`+bm25InputsOf(parameters)+`, `+strconv.FormatBool(countOnly)+`)`,
+		searchBM25ReadArguments(parameters, engine)...).Scan(&statement); err != nil {
+		t.Fatalf("render the bm25 body: %v", err)
+	}
+	return statement
 }
 
 // readBM25ForTest prepares a bare test transaction as the search transaction is prepared.
@@ -931,12 +1042,11 @@ func throughSearchItemsSearch(bitmap searchItemsPlanNode) bool {
 // index scan of that kind's index for the body list and, for a kind with a name, one of that kind's
 // name index for the title list, each carrying the ordering it answers its matches in, which is the
 // ranked top-k scan the read is a statement of its own for, and one ordered scan of the index over
-// every kind's text, which gives the candidates their scores. Where the search asks for a kind with
-// a name, the title list's other reads are held too: the Boolean scans of the name index over every
-// kind that find the few names holding every word (searchBM25EveryWordNames), each through its
-// index condition, and the one read of those rows by ctid (searchBM25FewTitlesScan). Beside them
-// is one read of a candidate's text by its ctid (aliased candidate_text), for a candidate the scan
-// of the index over every kind did not answer within its depth (searchBM25ScoreDepth). There is no
+// every kind's text, which gives an unrestricted read's candidates their scores. Where the search
+// asks for a kind with a name, the title list also reads the few names holding every word through
+// Boolean index conditions and once by ctid. Beside them is one read of a candidate's text by its
+// ctid (aliased candidate_text), for a candidate the score scan did not reach or does not run for.
+// These scans live in the owner-rendered dispatch_bm25_sql statement. There is no
 // other read of the table: the newest items a query of conditions alone reads are no read of a
 // query with words.
 func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMessage, kinds searchKinds) {
@@ -987,15 +1097,10 @@ func requireBM25ReadThroughItsIndexes(t testing.TB, name string, plan json.RawMe
 	}
 }
 
-// requireSearchItemsReadThroughTheCount holds the plan of a statement of the present to reading
-// search_items through search_items_search, which is the capped count's index
-// (searchBM25Totals), and through search_items_pkey by a hit's kind and id alone besides: the
-// statement takes its keyword candidates from the bm25 read's answer, so no other read of the table
-// belongs in it. The keyed read is the count's test of each fused hit the words do not match (an
-// issue named by key alone, a meaning hit), and in a meaning statement the test of a meaning
-// candidate against the query's conditions (searchBM25MeaningPage), one row each. It answers how
-// many reads of the table the plan holds.
-func requireSearchItemsReadThroughTheCount(t testing.TB, name string, plan json.RawMessage) int {
+// requireBM25CountBody holds the rendered owner count body's plan to reading search_items
+// through search_items_search, the capped count's index (searchBM25Totals), or through
+// search_items_pkey by a hit's kind and id alone. It answers how many reads the plan holds.
+func requireBM25CountBody(t testing.TB, name string, plan json.RawMessage) int {
 	t.Helper()
 	reads := searchItemsReads(t, plan)
 	for _, read := range reads {
@@ -1011,21 +1116,39 @@ func requireSearchItemsReadThroughTheCount(t testing.TB, name string, plan json.
 	return len(reads)
 }
 
+// The request statement must call the reviewed count/keyed readers and must never read the
+// class-X table directly. requireBM25CountBody separately checks the exact rendered count body.
+func requireSearchItemsReadThroughTheCount(t testing.TB, name string, plan json.RawMessage) {
+	t.Helper()
+	if reads := searchItemsReads(t, plan); len(reads) != 0 {
+		t.Errorf("%s reads owner-only search_items directly under the request role:\n%s", name, explaintest.Outline(t, plan))
+	}
+	if !planCallsFunction(t, plan, "dispatch_bm25_matches") {
+		t.Errorf("%s calls no reviewed capped-count function:\n%s", name, explaintest.Outline(t, plan))
+		return
+	}
+	if !planCallsFunction(t, plan, "dispatch_bm25_item_matches") {
+		t.Errorf("%s calls no reviewed unmatched-item keyed function:\n%s", name, explaintest.Outline(t, plan))
+	}
+}
+
 // searchItemsSearchIndex is the GIN index over search_items.search that the capped count reads
 // (store's searchIndexes).
 const searchItemsSearchIndex = "search_items_search"
 
 // requirePresentSearchReads holds a search of the present for parameters to its reads of
-// search_items: its bm25 read, explained under settings, to an ordered scan of each bm25 index it
-// ranks by (requireBM25ReadThroughItsIndexes), and plan, its statement's, to reading the table
-// through the count and keyed lookups alone (requireSearchItemsReadThroughTheCount). name says
-// which search the plans are of, in a failure.
+// search_items: its bm25 read, explained under settings, to the ordered scans it ranks by
+// (requireBM25ReadThroughItsIndexes), its owner count body to the count's index and keyed reads
+// (requireBM25CountBody), and plan, its request statement's, to owner functions with no direct
+// table read (requireSearchItemsReadThroughTheCount). name identifies the search in a failure.
 func requirePresentSearchReads(t testing.TB, ctx context.Context, database *store.Store, name string, parameters searchParameters,
 	plan json.RawMessage, settings ...string) {
 	t.Helper()
 	requireBM25ReadThroughItsIndexes(t, name, bm25ReadPlan(t, ctx, database, parameters, settings...),
 		parameters.kinds.candidateKinds()) // searchNoKind reads every kind's candidates
-	if requireSearchItemsReadThroughTheCount(t, name, plan) == 0 {
-		t.Errorf("%s reads search_items nowhere, so its count reads no match:\n%s", name, explaintest.Outline(t, plan))
+	count := bm25BodyPlan(t, ctx, database, parameters, true, false, "", settings...)
+	if requireBM25CountBody(t, name+" owner count body", count) == 0 {
+		t.Errorf("%s's count body reads search_items nowhere:\n%s", name, explaintest.Outline(t, count))
 	}
+	requireSearchItemsReadThroughTheCount(t, name, plan)
 }

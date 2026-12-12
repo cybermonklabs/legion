@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -18,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -99,38 +99,40 @@ func (e *adviceQueryError) Unwrap() error {
 }
 
 // sessionWriteTypes are the events session_writes_since_human counts, in the order the predicate
-// of events_issue_session_writes (migration 20261210003352) names them. The count writes them
-// into its text (sessionWritesSinceHumanQuery), so the planner proves that predicate under the
-// generic plan too: a change of this list needs a new index whose predicate holds the new list.
+// of events_issue_session_writes (migration 20261210003352) names them. The count's lookup,
+// sessionWritesSinceHumanLookup, writes them into its body, so the planner proves that predicate
+// under the generic plan too: a change of this list needs a new index whose predicate holds the
+// new list, and a lookup that names it (TestSessionWritesSinceHumanReadsThroughItsIndexes holds
+// the lookup's body to this list).
 var sessionWriteTypes = []string{"message.created", "comment.created", "ask.opened"}
+
+// sessionWritesSinceHumanLookup is the owner lookup (form F2, migration 20261210105051) whose
+// walk sessionWritesSinceHumanQuery counts.
+const sessionWritesSinceHumanLookup = "dispatch_session_writes_since_person"
 
 // sessionWritesSinceHumanQuery counts the calling session's ($2) messages, comments and asks on
 // the issue ($1) since the issue's newest event by a person, up to
 // contracts.SessionWritesSinceHumanMax, the number at which the `dispatch` command's cadence line
-// says "or more". That event's id is one walk back through events_issue_person_events (migration
-// 20261210003351), and the writes after it one walk back through events_issue_session_writes
-// (20261210003352), newest first, that stops after the cap's number of live writes. The cap
-// bounds the rows the walk answers, not the entries it visits: on its way it may pass index
-// entries and heap row versions that are dead or that the write's snapshot does not see, such as
-// the version the outbox's publish update leaves until vacuum removes it, and it promises no bound
-// on those. What still bounds the read is the 500 ms statement_timeout of the advice's savepoint
-// (adviseWrite), past which the advice is omitted and the write commits without it. Each half
-// writes its index's predicate as the migration writes it, the type list among them, and its
-// strict = on issue_key proves the predicate's issue_key is not null, so both are read through
-// their indexes under the generic plan a prepared statement settles on as well as under a plan
-// made for the values (TestSessionWritesSinceHumanReadsThroughItsIndexes).
+// says "or more". The walk is sessionWritesSinceHumanLookup's. Under row security actor->>'id',
+// the session's key of events_issue_session_writes (migration 20261210003352), is not leakproof,
+// so the request role would read that index by issue_key alone, every session's writes on the
+// issue after the person's event, and the cap would bound nothing it reads. Run as its owner, the
+// lookup finds that event's id with one walk back through events_issue_person_events (migration
+// 20261210003351), and the writes after it with one walk back from the newest through
+// events_issue_session_writes that stops after the cap's number of live writes. Its body writes
+// each index's predicate and the cap word for word, so both are read through their indexes under
+// the generic plan a cached plan settles on as well as under a plan made for the values
+// (TestSessionWritesSinceHumanReadsThroughItsIndexes). It is given the key of the issue the write
+// read under row security and the caller's own session, applies no rule, and answers event ids
+// alone, which this statement counts under row security through events_pkey. The cap bounds the
+// rows the walk answers, not the entries it visits: on its way it may pass index entries and heap
+// row versions that are dead or that the write's snapshot does not see, such as the version the
+// outbox's publish update leaves until vacuum removes it, and it promises no bound on those. What
+// still bounds the read is the 500 ms statement_timeout of the advice's savepoint (adviseWrite),
+// past which the advice is omitted and the write commits without it.
 var sessionWritesSinceHumanQuery = `
-	select count(*) from (
-		select from events
-		where issue_key = $1 and actor->>'kind' = 'session' and actor->>'id' = $2
-		  and type in (` + store.QuoteLiterals(sessionWriteTypes) + `)
-		  and id > (
-			select coalesce(max(id), 0) from events
-			where issue_key = $1 and actor->>'kind' = 'user'
-		  )
-		order by id desc
-		limit ` + strconv.Itoa(contracts.SessionWritesSinceHumanMax) + `
-	) writes
+	select count(*) from events
+	where id in (select id from public.` + sessionWritesSinceHumanLookup + `($1, $2))
 `
 
 // adviceOpenAskLimit is how many of the caller's open asks your_open_asks names: the oldest two,
@@ -151,6 +153,23 @@ type adviceAsks struct {
 	excluded []string
 	opened   []string
 }
+
+// yourOpenAsksStatement is computeWriteAdvice's read of the calling session's open asks on the
+// issue $1: the asks session $2 wrote, open and not among $3 (the asks the write closes), or among
+// $5 (the asks it opens), oldest first, at most $4. An ask is open as its node holds it
+// (askNodeStateOf), as every read of an answer reads it (R3): the read takes one issue's asks, so
+// it picks by the node alone. asks' index of its issue keys it, which the request role keeps under
+// row security, since issue_key = $1 calls only texteq, which is leakproof; the tests of the ids
+// as text are filters of the issue's few asks.
+var yourOpenAsksStatement = `
+		select id::text, question from asks a
+		where issue_key = $1
+		  and author->>'kind' = 'session' and author->>'id' = $2
+		  and (id::text = any(coalesce($5::text[], '{}'))
+		    or (id::text <> all(coalesce($3::text[], '{}')) and ` + asks.NodeStateOf("a") + ` = 'open'))
+		order by created_at, id
+		limit $4
+	`
 
 // computeWriteAdvice runs the issue-scoped advice queries for a session's write. Two of them are
 // about the calling session itself - its own writes since the last human event, its own open
@@ -195,17 +214,7 @@ func (s *server) computeWriteAdvice(
 	if err := s.runAdviceQueryHook(ctx, tx, "your_open_asks"); err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
-	// An ask is open as its node holds it (asks.NodeStateOf), as every read of an answer reads it
-	// (R3): the read takes one issue's asks, so it picks by the node alone.
-	rows, err := tx.Query(ctx, `
-		select id::text, question from asks a
-		where issue_key = $1
-		  and author->>'kind' = 'session' and author->>'id' = $2
-		  and ((`+asks.NodeStateOf("a")+` = 'open' and id::text <> all(coalesce($3::text[], '{}')))
-		    or id::text = any(coalesce($5::text[], '{}')))
-		order by created_at, id
-		limit $4
-	`, issueKey, actor.ID, moved.excluded, adviceOpenAskLimit, moved.opened)
+	rows, err := tx.Query(ctx, yourOpenAsksStatement, issueKey, actor.ID, moved.excluded, adviceOpenAskLimit, moved.opened)
 	if err != nil {
 		return nil, &adviceQueryError{query: "your_open_asks", err: err}
 	}
@@ -908,13 +917,16 @@ func movedApprovalArtifacts(
 	for index, document := range documents {
 		ids[index] = document.ArtifactID
 	}
-	// The ids are compared as text, as the graph's own artifact read compares them
-	// (refs.loadArtifactNodes): an approval's stored id that is not a uuid would fail the cast
-	// and cost the whole report, where this read simply returns no row for it.
+	// An id is compared as the uuid its canonical spelling names, the one spelling id::text has:
+	// refs.CanonicalUUIDs keeps only those, so a stored id in any other spelling, or one that is
+	// no uuid, reads no row, as in the graph's own artifact read (refs.loadArtifactNodes), rather
+	// than fail the cast and cost the whole report; and the column itself is compared, so
+	// artifacts' primary key serves the read under row security (form F1), which a cast
+	// of the column to text, calling uuid_out, would not.
 	rows, err := q.Query(ctx, `
 		select `+docs.ArtifactColumns+`
-		from artifacts where id::text = any($1::text[])
-	`, ids)
+		from artifacts where id = any($1::text[]::uuid[])
+	`, refs.CanonicalUUIDs(ids))
 	if err != nil {
 		return nil, fmt.Errorf("read the documents an approval request names: %w", err)
 	}

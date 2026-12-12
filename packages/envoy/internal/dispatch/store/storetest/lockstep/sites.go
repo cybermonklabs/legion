@@ -28,20 +28,23 @@ func StoreWriteCallSites() map[string]string { return maps.Clone(storeWriteCallS
 // TestEveryStoreWriteCallSiteIsListed until it is put right.
 var storeWriteCallSites = map[string]string{
 	// The follow of an ask, which records the following session's node in the caller's
-	// transaction or write phase, and each site that moves that node onto the event it appends
-	// after the follow, and appends the node's base attributes under it, through QueueCaused:
-	// the follower route (appendCausingEvent), an ask's create, an approval request renewed,
-	// and a settlement's asks, each stated right after its ask.opened (appendEvents). asks'
+	// transaction or write phase - spliced into the follower insert, or for a session that follows
+	// as its write's own actor in a statement of its own before it, as the owner
+	// (queueActorFollowerNode) - and its followed_by where the caller's event is in hand
+	// (queueFollowedBy), and each site that moves that node onto the event it appends after the
+	// follow, and appends the node's base attributes under it, through QueueCaused: the follower
+	// route (appendCausingEvent), an ask's create, an approval request renewed, and a settlement's
+	// asks, each stated right after its ask.opened (appendEvents). asks'
 	// TestAFollowTakesTheStoreLockOrder proves both steps on the follow alone, and each caller's
 	// test proves them inside its caller. The comment path and a delivery's reply give the follow
 	// their own event instead, which it states in its own statement.
-	"asks/followers.go#Follow":         "asks#TestAFollowTakesTheStoreLockOrder",
-	"asks/followers.go#queueFollow":    "asks#TestAFollowTakesTheStoreLockOrder",
-	"asks/followers.go#Queue":          "asks#TestAFollowTakesTheStoreLockOrder",
-	"api/server.go#appendCausingEvent": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/asks.go#openAsk":              "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"api/reviews.go#renewApprovalAsk":  "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"docs/settlement.go#appendEvents":  "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
+	"asks/followers.go#queueFollow":            "asks#TestAFollowTakesTheStoreLockOrder",
+	"asks/followers.go#queueActorFollowerNode": "asks#TestAFollowTakesTheStoreLockOrder",
+	"asks/followers.go#queueFollowedBy":        "asks#TestAFollowTakesTheStoreLockOrder",
+	"api/server.go#appendCausingEvent":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/asks.go#openAsk":                      "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"api/reviews.go#renewApprovalAsk":          "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
+	"docs/settlement.go#appendEvents":          "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The block index's cause: each site that appends what a version's index pass stated under
 	// the event that recorded the version, through QueueCaused (refs'
 	// TestCausedTakesTheStoreLockOrder proves the step on its own): an upload, a version write's
@@ -68,11 +71,18 @@ var storeWriteCallSites = map[string]string{
 	"api/comment_delivery.go#answerCommentDelivery":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/message_delivery.go#completeMessageDelivery": "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	// The nodes and tuples of the reasoning kinds a request writes - a lens, its findings, a
-	// risk and a constraint - with the author's node where the credential proves one: the issue's
-	// owner lock, with the owner lock of each check's document where a risk names a prevented_by
-	// (api's lockReasoningOwners), then one Write of every node in ascending (kind, id) and every
-	// tuple at the sentinel, appending no event. Its order is the order
-	// TestEveryStoreWriteTakesOneLockOrder proves of Write.
+	// risk and a constraint - and who wrote each: the issue's owner lock, with the owner lock of
+	// each check's document where a risk names a prevented_by (api's lockReasoningOwners), then
+	// one batch of two writes at the sentinel, appending no event. The first is the request's own
+	// nodes in ascending (kind, id) and their tuples (QueueWrite); the second is the authors'
+	// nodes, each node's authored_by and the authors' aliases, held for the request's actor
+	// (PlanAuthored, QueueNodes and QueueCaused) and written as the owner where that actor is a
+	// session. Every node of the first write is new, at an id the request draws, so no other
+	// transaction holds its row while the second waits on an author's. No test drives this site's
+	// own lock steps. The test beside it drives Write, which is QueueWrite in a batch of its own, so
+	// it proves the first write's order; the second takes the order of an ask's create (openAsk),
+	// which holds its asker's node and facts through PlanAuthored the same way and which api's
+	// TestEveryApiStoreWriterTakesTheStoreLockOrder drives through that route, not this one.
 	"api/reasoning_write.go#writeReasoningNodes": "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 	// One pointer tuple a request appends, retracts or retargets out of a node of an issue
 	// (has_kind, triggered_by, constrained_by, prevented_by): the issue's owner lock, with the

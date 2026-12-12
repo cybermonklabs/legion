@@ -152,7 +152,7 @@ func TestARoleIsHeldByTheSessionItsClaimNamesWhateverTheRecordsTopics(t *testing
 		b, errB := registry.RolesHeldBy(bare)
 		return errA == nil && errB == nil && slices.Equal(a, []string{"reviewer"}) && slices.Equal(b, []string{"planner"})
 	})
-	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
+	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, delivery: allPublicDelivery()})
 	want := map[string][]string{stale: {}, holder: {"reviewer"}, bare: {"planner"}}
 
 	rows := sessionRows(t, registry, state)
@@ -195,7 +195,7 @@ func TestAClaimsViewThatCannotAnswerIsTheBusNotAnsweringOnTheSessionRoutes(t *te
 		map[string][]string{sender: nil, target: nil},
 		[]string{sender, target})
 	claimRoles(t, registry, sender, "reviewer")
-	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
+	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, delivery: allPublicDelivery()})
 	if got := publishedSender(t, state, sender, target).Roles; !slices.Equal(got, []string{"reviewer"}) {
 		t.Fatalf("control: a send from the claim's holder stamps roles %v, want [reviewer]", got)
 	}
@@ -388,7 +388,7 @@ func TestARoleViewWhoseFirstScanTimedOutIsTheBusNotAnsweringOnTheSessionRoutes(t
 		map[string][]string{holder: nil, target: nil},
 		[]string{holder, target})
 	claimRoles(t, registry, holder, "reviewer")
-	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
+	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, delivery: allPublicDelivery()})
 	if got := decodeSessionInfo(t, sessionEntryRoute(t, state, holder)).Roles; !slices.Equal(got, []string{"reviewer"}) {
 		t.Fatalf("control: GET /v1/registry/%s reports roles %v, want [reviewer]", holder, got)
 	}
@@ -532,7 +532,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	}
 	claimRoles(t, registry, holder, "reviewer", "planner")
 	claimRoles(t, registry, target, "architect")
-	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions})
+	state := holdRouteBounds(&listenerDeps{client: client, registry: registry, sessions: sessions, delivery: allPublicDelivery()})
 
 	js := client.JS()
 	old, err := js.KeyValue(bus.RoleClaimBucket)

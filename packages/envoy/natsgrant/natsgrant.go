@@ -643,9 +643,10 @@ func LastSeen() []string {
 
 // DispatchDurables are the fixed durable consumers of the stream that Dispatch's grant lets it
 // bind, beside the listener durable of its machine id: the two delivery intakes' and the Legion
-// state intake's. Two users holding Dispatch would bind the same ones.
+// state intake's two, its public form's and its private form's. Two
+// users holding Dispatch would bind the same ones.
 func DispatchDurables() []string {
-	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable}
+	return []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable, bus.DispatchLegionStateDurable, bus.DispatchLegionStatePrivateDurable}
 }
 
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener

@@ -321,7 +321,7 @@ func (s *server) createDefinition(w http.ResponseWriter, r *http.Request) {
 		// reports an error leaves it so: the frame can have reached the session before the error,
 		// a receipt that timed out (recordSideQuestionNotSent).
 		partialWriteRecipients(ctx)
-		if _, err := s.sendSideQuestion(ctx, id, writer, question); err != nil {
+		if _, err := s.sendSideQuestion(ctx, id, writer, question, where.project); err != nil {
 			slog.Warn("dispatch: record a definition's side question", "definition", id, "error", err)
 		}
 	}
@@ -398,9 +398,10 @@ func (s *server) replayDefinition(w http.ResponseWriter, r *http.Request, point 
 // of it carries that key, createDefinition's and the delivery sweep's resend of one a stopped
 // process left owed (resumeSideQuestion) alike, so the listener drops a frame that already landed
 // (contracts.DeliveryDuplicateWindow).
-func sideQuestionFrame(id, writer, question string) systemFrame {
+func sideQuestionFrame(id, writer, question, project string) systemFrame {
 	return systemFrame{
 		id: id, body: question, writer: writer, key: "definition:" + id, mode: "btw", expects: contracts.ExpectsReplyRequired,
+		project: project,
 	}
 }
 
@@ -412,8 +413,8 @@ func sideQuestionFrame(id, writer, question string) systemFrame {
 // settle or that record, never the send's: the record is what the definition keeps of the send.
 // createDefinition sends through it right after the definition commits, and the delivery sweep
 // through it for a side question a stopped process left owed (resumeSideQuestion).
-func (s *server) sendSideQuestion(ctx context.Context, id, writer, question string) (sent bool, err error) {
-	if err := s.sendSystemFrame(ctx, sideQuestionFrame(id, writer, question)); err != nil {
+func (s *server) sendSideQuestion(ctx context.Context, id, writer, question, project string) (sent bool, err error) {
+	if err := s.sendSystemFrame(ctx, sideQuestionFrame(id, writer, question, project)); err != nil {
 		slog.Warn("dispatch: send a definition's side question", "definition", id, "session", writer, "error", err)
 		if err := s.recordSideQuestionNotSent(id); err != nil {
 			return false, fmt.Errorf("record the side question not sent: %w", err)
@@ -506,18 +507,18 @@ func (s *server) recordSideQuestionNotSent(id string) error {
 // and one whose wait ended meanwhile is left owed for the next pass to clear
 // (settleLapsedSideQuestions), since no answer to it would be taken.
 func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
-	var writer, question string
+	var writer, question, project string
 	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select coalesce(writer, ''), coalesce(agent_question, '') from definitions
+		select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(project, '') from definitions
 		where id = $1::uuid and question_owed and agent_answer is null and created_at + $2::interval > now()`,
-		id, intervalOf(sideQuestionWait)).Scan(&writer, &question)
+		id, intervalOf(sideQuestionWait)).Scan(&writer, &question, &project)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("read definition %s's side question: %w", id, err)
 	}
-	sent, err := s.sendSideQuestion(ctx, id, writer, question)
+	sent, err := s.sendSideQuestion(ctx, id, writer, question, project)
 	if sent {
 		slog.Info("dispatch: sent a definition's side question a process left unsent", "definition", id, "session", writer)
 	}
@@ -529,6 +530,7 @@ func (s *server) resumeSideQuestion(ctx context.Context, id string) error {
 // idempotency key, the delivery mode and what it wants back.
 type systemFrame struct {
 	id, body, writer, key, mode string
+	project                     string
 	expects                     contracts.ExpectsReply
 }
 
@@ -539,6 +541,13 @@ type systemFrame struct {
 func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	if s.deps.Envoy == nil || frame.writer == "" {
 		return errors.New("no listener reaches the writer session")
+	}
+	if withheld := s.withheldFromProject(ctx, frame.writer, frame.project); withheld != "" {
+		return errors.New(withheld)
+	}
+	private, err := s.privateProjectOf(ctx, frame.project)
+	if err != nil {
+		return err
 	}
 	target := "session:" + frame.writer
 	message := model.Message{ID: frame.id, Author: reviewerActor, Body: frame.body, Target: &target, CreatedAt: time.Now().UTC()}
@@ -558,7 +567,7 @@ func (s *server) sendSystemFrame(ctx context.Context, frame systemFrame) error {
 	carried, _ := model.EventBody(frame.body)
 	_, err = s.deps.Envoy.Send(ctx, dispatchenvoy.SendInput{
 		TargetSession: frame.writer, Message: carried, Payload: encoded, IdempotencyKey: frame.key,
-		ExpectsReply: frame.expects,
+		ExpectsReply: frame.expects, Project: private,
 	})
 	return err
 }
@@ -949,7 +958,7 @@ func (s *server) recordDefineUse(ctx context.Context, tx pgx.Tx, id, person stri
 // definitionColumns are the columns scanDefinition reads, in its order; $2 is the side
 // question's wait.
 const definitionColumns = `id::text, person, ask_id::text, artifact_id::text, version, words, inputs, definitions,
-	coalesce(failure, ''), calls, coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
+	coalesce(failure, ''), calls, case when agent_question is not null then coalesce(writer, '') else '' end, coalesce(agent_question, ''), coalesce(agent_answer, ''),
 	agent_answered_at, created_at, created_at + $2::interval, created_at + $2::interval > now()`
 
 // scanDefinition reads one row of definitionColumns, and into after each column the select names
@@ -1069,6 +1078,9 @@ func (s *server) listMyDefinitions(w http.ResponseWriter, r *http.Request) {
 // wait having ended (recordSideQuestionNotSent, settleLapsedSideQuestions), is refused as no side
 // question of that session's. An error report records nothing. Every 202 carries the answer the
 // definition keeps, the first one, empty while it waits.
+// A caller that does not read the ask, else the document, the definition is of, under its own
+// viewer (definitionSourceSeen), is answered as for an id no definition holds: the side question
+// carried that source's words, and a session that has lost its project since takes no part in it.
 func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, actor model.Actor, input messageReplyInput) bool {
 	if s.deps.Store == nil {
 		return false
@@ -1082,17 +1094,31 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	var (
 		writer, question, answer string
 		open                     bool
+		askID, artifactID        *string
 	)
-	err := s.deps.Store.Pool.QueryRow(ctx, `
-		select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
-			created_at + $2::interval > now()
-		from definitions where id = $1::uuid`, id, intervalOf(sideQuestionWait)).Scan(&writer, &question, &answer, &open)
+	// A writer replies under its own credential, not the definition's requesting person.
+	// Read this one keyed row as owner, then enforce its source and its stored writer before
+	// answering.
+	err := store.AsOwnerIn(ctx, s.deps.Store.Pool, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select coalesce(writer, ''), coalesce(agent_question, ''), coalesce(agent_answer, ''),
+				created_at + $2::interval > now(), ask_id::text, artifact_id::text
+			from definitions where id = $1::uuid`, id, intervalOf(sideQuestionWait)).Scan(&writer, &question, &answer, &open, &askID, &artifactID)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false
 	}
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
+	}
+	seen, err := s.definitionSourceSeen(ctx, askID, artifactID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	if !seen {
+		return false
 	}
 	switch {
 	case question == "" || writer != actor.ID:
@@ -1128,14 +1154,46 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 	// as the pre-read refuses a definition with no side question, with nothing written. An answer
 	// shows the session got the side question, so it settles the owed mark (question_owed) too, and
 	// the delivery sweep sends the side question no more.
+	// That read also answers whether the caller still reads the definition's source, and masks
+	// the stored text where it does not: a definition whose source became hidden after the
+	// preflight is answered as a message nobody holds, and one deleted meanwhile, which the read
+	// does not find, as every route answers a row no statement finds (pgx.ErrNoRows,
+	// writeHandlerError). The fallback's OFFSET 0 keeps its visibility result from being inlined
+	// at each use, so it masks both text fields and reports the source's visibility from one
+	// evaluation.
 	var kept string
-	err = tx.QueryRow(ctx, `
-		update definitions set agent_answer = $2, agent_answered_at = now(), question_owed = false
-		where id = $1::uuid and agent_answer is null and writer = $3 and agent_question is not null
-		returning agent_answer`, id, *input.Body, actor.ID).Scan(&kept)
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = tx.QueryRow(ctx, `select coalesce(agent_answer, '') from definitions where id = $1::uuid`, id).Scan(&kept)
-	}
+	err = store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			update definitions set agent_answer = $2, agent_answered_at = now(), question_owed = false
+			where id = $1::uuid and writer = $3 and agent_question is not null and agent_answer is null
+				and case when ask_id is not null then public.dispatch_ask_visible(ask_id)
+					else public.dispatch_artifact_visible(artifact_id) end
+			returning agent_answer`, id, *input.Body, actor.ID).Scan(&kept)
+		if errors.Is(err, pgx.ErrNoRows) {
+			var question, writer string
+			var seen bool
+			err = tx.QueryRow(ctx, `
+				select case when held.seen then coalesce(held.agent_answer, '') else '' end,
+					case when held.seen then coalesce(held.agent_question, '') else '' end,
+					coalesce(held.writer, ''), held.seen
+				from (
+					select agent_answer, agent_question, writer,
+						coalesce(case when ask_id is not null then public.dispatch_ask_visible(ask_id)
+							else public.dispatch_artifact_visible(artifact_id) end, false) as seen
+					from definitions where id = $1::uuid
+					offset 0
+				) held`, id).Scan(&kept, &question, &writer, &seen)
+			switch {
+			case err != nil:
+				return err
+			case !seen:
+				return errorf(apicode.MessageNotFound, "message not found")
+			case question == "" || writer != actor.ID:
+				return errorf(apicode.ReplyForbidden, notTheWriter)
+			}
+		}
+		return err
+	})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
@@ -1155,25 +1213,96 @@ func (s *server) answerDefinitionFrame(w http.ResponseWriter, r *http.Request, a
 // replayDefinitionAnswer answers a keyed repeat of a reply to a definition's side question, whose
 // kept answer names the definition id where a reply's kept answer names the reply
 // (rereadMessageReply): no message row has that id, so the repeat is answered the first answer as
-// the key kept it, {id, state, body} under its status, as a repeat is. It reports whether id is a
-// definition's, having answered the request.
+// the key kept it, {id, state, body} under its status, with its write audience read again and
+// masked for this caller (refreshWriteRecipients), without re-encoding the other members. It
+// reports whether id is a definition's whose ask, else document, the caller still reads
+// (definitionSourceSeen), having answered the request: a repeat of a message's reply whose
+// message the caller no longer reads is answered as for a message nobody holds, and so is a
+// repeat of this one.
+// Replay authority is the session the source ask's recorded author names, under the writer rule
+// Define chose the side question's session by (reviewer.WriterOf): a failed send can clear
+// definitions.writer without changing that author. The author is read with the definition, by its
+// ask_id, and decoded only once the caller passed the source check. A document, a missing ask or
+// an author naming no session gives no authority to replay.
 func (s *server) replayDefinitionAnswer(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) bool {
 	if _, err := uuid.Parse(id); err != nil {
 		return false
 	}
-	var defined bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), `select exists (select from definitions where id = $1::uuid)`, id).Scan(&defined); err != nil {
+	var (
+		askID, artifactID *string
+		author            []byte
+	)
+	// Keys belong to a person or service, not necessarily one session (requestKeyLogin). The
+	// digest matched the exact request, but this repeat must still pass the original handler's
+	// writer rule under its own credential. The owner read takes the source ask's author by its
+	// key alone, none of its wording, and nothing below uses it before definitionSourceSeen
+	// admits the caller to that ask.
+	err := store.AsOwnerIn(r.Context(), s.deps.Store.Pool, func(q store.Queryer) error {
+		return q.QueryRow(r.Context(), `
+			select d.ask_id::text, d.artifact_id::text, a.author
+			from definitions d left join asks a on a.id = d.ask_id
+			where d.id = $1::uuid`, id).Scan(&askID, &artifactID, &author)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false
+	}
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return true
 	}
-	if !defined {
+	seen, err := s.definitionSourceSeen(r.Context(), askID, artifactID)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return true
+	}
+	if !seen {
 		return false
+	}
+	var asker model.Actor
+	if author != nil {
+		if err := json.Unmarshal(author, &asker); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("read the author of definition %s's ask: %w", id, err))
+			return true
+		}
+	}
+	writer := reviewer.WriterOf(asker)
+	// A drained in-flight repeat has no body left (answerFromKeyAlone). Its exact digest
+	// already binds the first request; reauthorize its original writer through the same actor
+	// rule as the handler instead of decoding the body again. A credential proving another
+	// session is refused, while a personal or shared token keeps its authority to name a
+	// session, as on the original route and every other same-login keyed reread.
+	actor, ok := s.requireActor(w, r, &model.Actor{Kind: "session", ID: writer})
+	if !ok {
+		return true
+	}
+	if actor.Kind != "session" || writer == "" || writer != actor.ID {
+		writeError(w, r, apicode.ReplyForbidden, "only the session a definition's side question went to answers it")
+		return true
 	}
 	var kept definitionAnswerRead
 	if err := json.Unmarshal(stored, &kept); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("read the kept answer to definition %s's side question: %w", id, err))
 		return true
 	}
-	WriteJSON(w, status, kept)
+	stored = s.refreshWriteRecipients(r.Context(), stored)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	if _, err := w.Write(stored); err != nil {
+		slog.Warn("dispatch: write json failed", "error", err)
+	}
 	return true
+}
+
+// definitionSourceSeen reports whether the request's caller reads the ask askID, else the document
+// artifactID, a definition is of, read on the request store under the caller's own viewer by each
+// table's primary key, so asks' and artifacts' own policies judge it: the side question of a
+// definition carries words of that source, and its reply and the reply's keyed repeat are taken
+// only from a caller that still reads them. With no private project, both policies' fast path
+// passes every caller.
+func (s *server) definitionSourceSeen(ctx context.Context, askID, artifactID *string) (bool, error) {
+	var seen bool
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select case when $1::uuid is not null then exists (select from asks where id = $1::uuid)
+			else exists (select from artifacts where id = $2::uuid) end`, askID, artifactID).Scan(&seen)
+	return seen, err
 }

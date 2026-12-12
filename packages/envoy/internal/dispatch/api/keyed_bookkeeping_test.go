@@ -90,8 +90,12 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 	fake := clocktest.New(fakeClockEpoch)
 	deadline := fakeClockEpoch.Add(keyedBookkeeping)
 	database := storetest.Open(t)
-	callStore, pid := oneConnectionStore(t, Deps{Store: database})
-	served := directServer(Deps{Store: callStore, Clock: fake})
+	// The operation runs on a request store of one connection, whose backend is the one the wait
+	// watches (requestBackend).
+	oneConnection, _ := oneConnectionStore(t, Deps{System: database})
+	callStore := testDeps(t, oneConnection).Store
+	pid := requestBackend(t, callStore)
+	served := directServer(Deps{Store: callStore, System: database, Clock: fake})
 	if operation.seed != nil {
 		operation.seed(t, database)
 	}
@@ -103,7 +107,9 @@ func runKeyedBookkeepingCase(t *testing.T, name string, operation keyedBookkeepi
 	defer func() { _ = holder.Rollback(ctx) }()
 	operation.hold(t, holder)
 
-	client, cancel := context.WithCancel(ctx)
+	// The request is alice's, under the viewer her browser resolves to, as the keyed layer's
+	// statements run on the request store under the caller's viewer.
+	client, cancel := context.WithCancel(store.WithViewer(ctx, personViewer(t, database, "alice")))
 	cancel()
 	request := httptest.NewRequestWithContext(client, http.MethodPost, "/test/a/writes", nil)
 	response := httptest.NewRecorder()

@@ -4,11 +4,12 @@ body: |-
   `legion-daemon:<P>`, under the named project scope, with the one project `P`, that carries the
   broker's Legion status (the scope `legion-status`, which the broker grants only to a daemon's
   own exchange entry). Such a token may make the daemon's clean stop of another session's
-  registration (`DELETE /v1/sessions/<session>` naming `if_not_registered_after`), as the shared
-  bearer may, if the stop's moment is no more than five minutes past the listener's clock. That
-  bound catches a daemon whose clock runs ahead; it does not narrow the power, since a stop dated
-  now removes any registration standing, so a daemon's token can remove the current registration
-  of any session, as the shared bearer can. The sender limit does not count its messages. The
+  registration (`DELETE /v1/sessions/<session>` naming `if_not_registered_after`) if the stop's
+  moment is no more than five minutes past the listener's clock. That bound catches a daemon whose
+  clock runs ahead; it does not narrow which registrations the stop removes, since a stop dated now
+  removes any registration standing. The stop removes the registration of a session whose every
+  project is public or `P`, and is refused, as a daemon's own principal's is, for a session of
+  another closing, private or unknown project. The sender limit does not count its messages. The
   same token's unconditional delete of another session, a delete that names only
   `client_instance_id`, and a stop dated further ahead are refused 403. Every other broker token
   is held to its own session as before, and so is a token without the Legion status, whatever its

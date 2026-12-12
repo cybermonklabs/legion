@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
@@ -103,8 +104,14 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 		{SQL: "set local enable_seqscan = off"},
 		{SQL: "set local enable_bitmapscan = off"},
 	}
-	plan := func(statement explaintest.Statement, mode string) json.RawMessage {
-		return explaintest.ExplainAfter(t, ctx, database.Pool, scansOff, statement, mode, "json")
+	request := storetest.Request(t, database)
+	plan := func(statement explaintest.Statement, mode string, requestRole bool) json.RawMessage {
+		queryCtx, pool := ctx, database.Pool
+		if requestRole {
+			queryCtx = store.WithViewer(ctx, model.Viewer{Person: "bob", Open: true, Sees: []string{"HIDE", "CITE"}, AnyPrivate: true})
+			pool = request.Pool
+		}
+		return explaintest.ExplainAfter(t, queryCtx, pool, scansOff, statement, mode, "json")
 	}
 	for _, statement := range []struct {
 		name string
@@ -114,7 +121,13 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 		{"the in statement", recorded.Holding(t, "targets (kind, id)")},
 	} {
 		for _, mode := range explaintest.PlanCacheModes {
-			requireNoReadOfNodeRows(t, statement.name+" under "+mode, plan(statement.sent, mode))
+			for _, requestRole := range []bool{false, true} {
+				name := statement.name + " under " + mode
+				if requestRole {
+					name += " as dispatch_app with a private project"
+				}
+				requireNoReadOfNodeRows(t, name, plan(statement.sent, mode, requestRole))
+			}
 		}
 	}
 
@@ -123,10 +136,12 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 		Args: []any{"HIDE-1", VisibilityArg(who)},
 	}
 	for _, mode := range explaintest.PlanCacheModes {
-		controlPlan := plan(control, mode)
-		explaintest.RequireControlFails(t, "VisibleKind over HIDE-1's comments under "+mode, "the control",
-			"a test of each node off its own row from one off the hidden nodes", controlPlan,
-			func(check testing.TB) { requireNoReadOfNodeRows(check, "the control under "+mode, controlPlan) })
+		for _, requestRole := range []bool{false, true} {
+			controlPlan := plan(control, mode, requestRole)
+			explaintest.RequireControlFails(t, "VisibleKind over HIDE-1's comments under "+mode, "the control",
+				"a test of each node off its own row from one off the hidden nodes", controlPlan,
+				func(check testing.TB) { requireNoReadOfNodeRows(check, "the control under "+mode, controlPlan) })
+		}
 	}
 }
 

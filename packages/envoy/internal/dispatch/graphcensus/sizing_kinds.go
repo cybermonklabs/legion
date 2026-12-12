@@ -479,21 +479,21 @@ func storeKinds() []StoreKind {
 		Driver: "assumed at 50 for each assumed run, 500 a day, since a run's going_events rows go with its" +
 			" going_requests row an hour after it was asked: one frame value each",
 	}, {
-		// Counted off api's invokeLens and writeReasoningNodes: graphstore.Write's visibility, state
-		// and project, the issue's; the part_of, the has_kind and, where the body names them, the
-		// verdict value and the triggered_by; the artifact_id value of a lens placed on a document or
-		// on a block of one (graphstore.AttributeArtifactID); and, where graphstore.AuthorOf names a
-		// writer of its made_by, graphstore.AuthorFacts' authored_by and the author's aliases, stated
-		// once a write.
+		// Counted off api's invokeLens and writeReasoningNodes: graphstore.QueueWrite's visibility,
+		// state and project, the issue's; the part_of, the has_kind and, where the body names them,
+		// the verdict value and the triggered_by; the artifact_id value of a lens placed on a document
+		// or on a block of one (graphstore.AttributeArtifactID); and, where graphstore.AuthorOf names
+		// a writer of its made_by, graphstore.AuthorFacts' authored_by and the author's aliases,
+		// stated once a write, in the write that follows (graphstore.PlanAuthored).
 		Name: "lens", MovedBy: movedWithLenses, Nodes: 1, Tuples: 11, Assumed: 2 * sizingWindowDays,
 		Driver: "assumed at 2 a day, a pre-mortem and one other, since production writes no lens before" +
 			" this release: its node, its visibility, state and project, its part_of the node it analyses," +
 			" its has_kind, at most its verdict value, its artifact_id value and its triggered_by, its authored_by" +
 			" and at most two aliases of its author",
 	}, {
-		// Counted off api's retireConvertedDocument, the one writer of a moved_to out of a document's
-		// address, which appends one through writeReasoningPointer each time the pre-mortem conversion
-		// (api.ConvertPremortem) retires a document.
+		// Counted off api's ConvertPremortem, the one writer of a moved_to out of a document's
+		// address. It appends the incoming tuple through writeReasoningNodes with the destination
+		// lens, after retireConvertedDocument retires the pre-mortem document.
 		Name: "document_move", MovedBy: movedWithLenses, Tuples: 1, Assumed: 1 * sizingWindowDays,
 		Driver: "assumed at one a day, the pre-mortem the lens term assumes a day, since the one writer of a moved_to" +
 			" out of a document's address is the pre-mortem conversion, which moves the address of each pre-mortem" +

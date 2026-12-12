@@ -67,6 +67,20 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 			return bootConfig{}, fmt.Errorf("DISPATCH_PROJECT_OWNER_FALLBACK must be a lowercase email, the one a full member signed in with; got a value of %d characters", len(fallback))
 		}
 	}
+	if value := strings.TrimSpace(env.get("DISPATCH_ADMINS")); value != "" {
+		for i, entry := range strings.Split(value, ",") {
+			email := strings.TrimSpace(entry)
+			if err := principal.CheckPersonLogin(email); err != nil {
+				return bootConfig{}, fmt.Errorf("DISPATCH_ADMINS must be a comma-separated list of lowercase emails; entry %d is not one", i+1)
+			}
+			boot.Admins = append(boot.Admins, email)
+		}
+	}
+	for entry := range strings.SplitSeq(env.get("DISPATCH_ACCESS_ACCOUNTS"), ",") {
+		if subject := strings.TrimSpace(entry); subject != "" {
+			boot.AccessAccounts = append(boot.AccessAccounts, subject)
+		}
+	}
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 	}

@@ -111,6 +111,10 @@ func (d destination) key() string {
 type batchEvent struct {
 	pendingEvent
 	item contracts.Envelope
+	// issueScope and copySight hold the batch's shared scope and session-sight read.
+	// maskChains and withholdUnseenHolders reuse them.
+	issueScope *issueCopyScope
+	copySight  *batchSight
 	// delivered is the set of the event's published_destinations (publishedDestinationSet) and
 	// of its refused_destinations: every subject the event sends nothing to again.
 	// destinationsOf are every destination the event has; resolveErr is why the list ends short,
@@ -214,11 +218,27 @@ type chainSend struct {
 	// (standInEnvelope): the same event with its payload left out. It is set once, so a
 	// stand-in NATS refuses too settles the send refused.
 	standIn *contracts.Envelope
+	// masked is the event's envelope as this send's reader reads it, where the event names a
+	// delivery to a session that reader may not learn of, and nil where the reader reads the
+	// event's own (maskChains); skip is a copy that is none at all, answered reached with nothing
+	// published: a message.accepted of a hidden session, which is a guard, since no route publishes
+	// such an event today: only a direct message is accepted, and its events have no owner
+	// (delivery_subjects.go).
+	masked *contracts.Envelope
+	skip   bool
+}
+
+// envelope is the envelope this send's reader reads (masked), before any stand-in.
+func (s *chainSend) envelope() contracts.Envelope {
+	if s.masked != nil {
+		return *s.masked
+	}
+	return s.event.item
 }
 
 func (s *chainSend) sent() bool {
 	skipped := s.dest.forward != nil && s.dest.forward.skip != ""
-	return s.state != unsent && s.state != held && !s.fenced && !skipped
+	return s.state != unsent && s.state != held && !s.fenced && !skipped && !s.skip
 }
 
 // heldByHolder is the hold behind a send that sent nothing and failed nothing: a role forward its
@@ -451,13 +471,16 @@ func planChains(events []*batchEvent) []*chain {
 // order the chains were planned, and each chain's next send as soon as the answer to the one before
 // it came back as reached or refused, so the chains proceed side by side and each one in order. A
 // role route is forwarded to its holder with a Request (roleForward.send), or answered at once with
-// why it stays pending. A failed send holds back the rest of its chain. A send that waits for an
-// earlier event's topic send of its owner (chainSend.after) is made only once that send reached the
-// topic family or was refused for good (a refused topic send is never made again, so nothing is
-// left for the session to see first), its chain parked until then, and when the topic send failed
-// or was held back itself, the waiting send and the rest of its chain are held back by the same
-// event, as a failed send holds back the rest of its own chain. A topic send waits for no other
-// chain, so every such wait ends at an answer on the owner's topic chain, or when the batch stops.
+// why it stays pending. Every send goes out in the form of its event's project, the private form
+// of a closing or private one (pendingEvent.private, publishInForm, roleForward.private), and the
+// chains and what the batch records name S. A failed send holds back the rest of its chain. A send
+// that waits for an earlier event's topic send of its owner (chainSend.after) is made only once
+// that send reached the topic family or was refused for good (a refused topic send is never made
+// again, so nothing is left for the session to see first), its chain parked until then, and when
+// the topic send failed or was held back itself, the waiting send and the rest of its chain are
+// held back by the same event, as a failed send holds back the rest of its own chain. A topic send
+// waits for no other chain, so every such wait ends at an answer on the owner's topic chain, or
+// when the batch stops.
 // A send that meets a lost connection or a passed deadline (bus.ErrUnavailable;
 // bus.ErrWindowDeadline, the window refusing a send past the publisher hold's deadline) stops the
 // batch: no further send of any chain is made. So does ctx ending; the answers already in are
@@ -515,7 +538,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			parked = append(parked, c)
 			return
 		}
-		routed := send.event.item
+		routed := send.envelope()
 		if send.standIn != nil {
 			routed = *send.standIn
 		}
@@ -524,8 +547,11 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 			routed.DedupeKey = send.dest.dedupeKey
 		}
 		switch forward := send.dest.forward; {
+		case send.skip:
+			// A send answered reached with nothing published.
+			send.answer = failedAnswer(nil)
 		case forward == nil:
-			send.answer = sender.PublishAsync(routed)
+			send.answer = publishInForm(sender, routed, send.event.private)
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:
@@ -599,7 +625,7 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 				send.state = lost
 				break
 			}
-			standIn := standInEnvelope(send.event.item)
+			standIn := standInEnvelope(send.envelope())
 			send.standIn = &standIn
 			issue(c)
 			return
@@ -698,6 +724,21 @@ func sendChains(ctx context.Context, deps Deps, sender bus.Sender, chains []*cha
 // drift apart.
 func forwardUnanswered(forward bool, err error) bool {
 	return forward && errors.Is(err, bus.ErrNotAcknowledged) && !errors.Is(err, bus.ErrPublishUnconfirmed)
+}
+
+// publishInForm sends item to its topic through sender in the form of private's project
+// (contracts.InProjectForm): a public project's event as a window publishes any envelope
+// (bus.Sender.PublishAsync), and a closing or private one's on the private form of its topic,
+// with the envelope's own topic left S, as a role forward and a kept copy keep theirs. The private
+// copy goes under the id a publish of it on that subject carries (bus.EnvelopeMsgID, the rule the
+// public form's publish takes too), so a retry of the copy keeps its id and the stream stores it
+// once.
+func publishInForm(sender bus.Sender, item contracts.Envelope, private string) <-chan error {
+	if private == "" {
+		return sender.PublishAsync(item)
+	}
+	subject := contracts.PrivateSubject(private, item.Topic)
+	return sender.PublishStoredAsync(subject, item, bus.EnvelopeMsgID(item, subject))
 }
 
 // firstAnswered returns the first chain of inflight whose current send's answer is in, and that

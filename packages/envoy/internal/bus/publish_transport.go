@@ -91,9 +91,9 @@ func (c *Client) rereadForTransport(ctx context.Context) {
 // PublishEachWithin publishes item on its own topic as PublishAckWithin does, and once the
 // publish succeeds calls published, when it is not nil, with that topic and the stream's
 // acknowledgement: its duplicate verdict, and whether the verdict answers a resend
-// (StoredAck.Resent), which can make a duplicate this call's own first copy. It is the webhook
-// handlers' publisher (webhook.Publisher), which a publisher that also puts copies on other
-// topics implements by calling published once for each topic it published on
+// (contracts.StoredAck.Resent), which can make a duplicate this call's own first copy. It is the
+// webhook handlers' publisher (webhook.Publisher), which a publisher that also puts copies on
+// other topics implements by calling published once for each topic it published on
 // (ghrename.Publisher).
 func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope, published func(topic string, duplicate, resent bool)) error {
 	ack, err := c.PublishAckWithin(ctx, item)
@@ -110,13 +110,13 @@ func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope,
 // the same two transports and bounded as PublishWithin is, by the earlier of ctx's own deadline and
 // publishBound on either path, and returns the stream's whole acknowledgement rather than its
 // duplicate verdict alone: the sequence, the verdict, and whether the verdict answers a resend
-// (StoredAck.Resent), which can make a duplicate this call's own first copy. A core-transport topic
-// has no acknowledgement, so it answers the zero StoredAck beside PublishCoreContext's error. The
-// listener's send route publishes through PublishAckWithinKeptFor, this publish with the keep
-// headers: its sender limit charges nothing for a copy the stream already held, and one for a
-// copy this call may have stored (cmd/listener's senderCharge.published). It is the transport's
-// judgement (PublishTakesJetStream) followed by the publish on the transport it chose
-// (publishAckOn, through PublishAckWithinKeptFor).
+// (contracts.StoredAck.Resent), which can make a duplicate this call's own first copy. A
+// core-transport topic has no acknowledgement, so it answers the zero StoredAck beside
+// PublishCoreContext's error. The listener's send route publishes through PublishAckWithinKeptFor,
+// this publish with the keep headers: its sender limit charges nothing for a copy the stream
+// already held, and one for a copy this call may have stored (cmd/listener's senderCharge.published).
+// It is the transport's judgement (PublishTakesJetStream) followed by the publish on the transport
+// it chose (publishAckOn, through PublishAckWithinKeptFor).
 //
 // The path is publishPathOf's, the one the other five publish functions take through this one. A
 // topic this build stores goes through JetStream while the deployed stream captures it and is
@@ -125,13 +125,13 @@ func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope,
 // wrapping ErrSubjectNotDeployed before anything is sent, so no core subscriber is handed a copy
 // the stream does not hold and no sender is answered as if it were stored (publishAckOn, through
 // PublishAckWithinKeptFor).
-func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
+func (c *Client) PublishAckWithin(ctx context.Context, item contracts.Envelope) (contracts.StoredAck, error) {
 	return c.PublishAckWithinKeptFor(ctx, item, Keep{})
 }
 
 // PublishAckWithinKeptFor publishes on item's own topic like PublishAckWithin. On the stored
 // path a positive keep time writes both keep headers from keep.
-func (c *Client) PublishAckWithinKeptFor(ctx context.Context, item contracts.Envelope, keep Keep) (StoredAck, error) {
+func (c *Client) PublishAckWithinKeptFor(ctx context.Context, item contracts.Envelope, keep Keep) (contracts.StoredAck, error) {
 	return c.publishAckOn(ctx, item, c.PublishTakesJetStream(ctx, item.Topic), keep.header())
 }
 
@@ -150,16 +150,16 @@ func (c *Client) PublishAckWithinKeptFor(ctx context.Context, item contracts.Env
 // otherwise, the read that captures it and the read that could not be made alike
 // (undeployedOnFreshRead): the subjects the client holds can be a minute old, and a refusal on
 // them alone would reject, during a roll, a message the newer build's stream stores.
-func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool) (StoredAck, error) {
+func (c *Client) PublishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool) (contracts.StoredAck, error) {
 	return c.publishAckOn(ctx, item, jetStream, nil)
 }
 
-func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (StoredAck, error) {
+func (c *Client) publishAckOn(ctx context.Context, item contracts.Envelope, jetStream bool, header nats.Header) (contracts.StoredAck, error) {
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
-		return StoredAck{}, subjectNotDeployed(item.Topic)
+		return contracts.StoredAck{}, subjectNotDeployed(item.Topic)
 	}
 	if !jetStream {
-		return StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
+		return contracts.StoredAck{}, c.PublishCoreContext(ctx, item.Topic, item)
 	}
 	return c.publishJetStream(ctx, item, header)
 }

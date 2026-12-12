@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // searchCoverageReaderSQL is whether the viewer bound at $1 may read every project there is: the
@@ -42,13 +43,17 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	viewer, err := s.callerViewer(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
+	viewer, present := store.ViewerFrom(r.Context())
+	if !present {
+		var err error
+		viewer, err = s.callerViewer(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 	}
 	var everyProject bool
-	if err := s.deps.Store.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
+	if err := s.deps.System.Pool.QueryRow(r.Context(), searchCoverageReaderSQL, access.VisibilityArgument(viewer)).Scan(&everyProject); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -61,7 +66,8 @@ func (s *server) searchCoverage(w http.ResponseWriter, r *http.Request) {
 	if s.deps.Embedder != nil {
 		identity = s.deps.Embedder.Identity()
 	}
-	report, err := embedqueue.Coverage(r.Context(), s.deps.Store, identity)
+	// The counters' row security applies in addition to the every-project admission refusal above.
+	report, err := embedqueue.Coverage(store.WithViewer(r.Context(), viewer), s.deps.Store, identity)
 	switch {
 	case errors.Is(err, embedqueue.ErrCoverageTimedOut):
 		s.writeHandlerError(w, r, errorf(apicode.SearchCoverageTimeout,

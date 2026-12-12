@@ -68,7 +68,8 @@ const (
 	authorService = "service"
 )
 
-// provedAuthor is the author a credential proved, in the order authorSQL reads a stored one: the
+// provedAuthor is the author a credential proved, in the order public.dispatch_graph_author
+// (migration 20261206023412) reads a stored one: the
 // owner a session or a personal token carries, then a person at a browser, then the credential's
 // own id, which a session proves only where the broker proved it (author), then a workload, which
 // a credential with no id it proves is authored by. proved is false for a credential that names
@@ -168,7 +169,7 @@ func ActingCredential(actor model.Actor) any {
 // author reads no author-private node, and a node no author wrote is nobody's.
 func AuthorIsSQL(column, param string) string {
 	bound := `(` + param + `::jsonb -> 'author')`
-	return `coalesce(` + authorSQL(column) + ` = ` + authorKeySQL(bound+`->>'kind'`, bound+`->>'id'`) + `, false)`
+	return `coalesce(public.dispatch_graph_author(` + column + `) = ` + authorKeySQL(bound+`->>'kind'`, bound+`->>'id'`) + `, false)`
 }
 
 // AuthorCredentialIsSQL is the comparison of a kind whose predicate compares the whole acting
@@ -227,25 +228,10 @@ func authorNameSQL(column string) string {
 		`'service', ` + column + `->'service')`
 }
 
-// authorSQL is provedAuthor over a stored author, case for case and in the same order, and null
-// for a stored author that names none. An actor with no owner, no workload or no proven mark
-// leaves the key out (model.Actor's omitempty), which reads as null here as an empty name does.
-func authorSQL(column string) string {
-	return `case
-		when coalesce(` + column + `->>'owner', '') <> ''
-			then ` + authorKeySQL(`'`+authorPerson+`'`, column+`->>'owner'`) + `
-		when ` + column + `->>'kind' = 'user' and coalesce(` + column + `->>'id', '') <> ''
-			then ` + authorKeySQL(`'`+authorPerson+`'`, column+`->>'id'`) + `
-		when coalesce(` + column + `->>'id', '') <> ''
-		     and (coalesce(` + column + `->>'kind', '') <> 'session' or ` + column + `->>'proven' = 'true')
-			then ` + authorKeySQL(`coalesce(`+column+`->>'kind', '')`, column+`->>'id'`) + `
-		when coalesce(` + column + `->>'service', '') <> ''
-			then ` + authorKeySQL(`'`+authorService+`'`, column+`->>'service'`) + `
-	end`
-}
-
 // authorKeySQL is one author as the rule compares two: its kind, and its id, a person's login put
-// through user_threads_login, the form every SQL read of this tree compares a login in.
+// through user_threads_login, the form every SQL read of this tree compares a login in. It is the
+// bound side of AuthorIsSQL; public.dispatch_graph_author (migration 20261206023412), the stored
+// side, builds each author it answers the same way.
 func authorKeySQL(kind, id string) string {
 	return `jsonb_build_object('kind', ` + kind + `, 'id', case when ` + kind + ` = '` + authorPerson +
 		`' then user_threads_login(` + id + `) else ` + id + ` end)`

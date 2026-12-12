@@ -27,14 +27,16 @@ const (
 )
 
 // credential is the NATS credential this process connects as, from its environment, as the option
-// every connection of a bus client applies; nil is no credential. A service token
-// (ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar) is presented through natscred.Service, and
-// its keeper runs beside each connection (keepAlongside); a seed is presented as an nkey user
-// (nkeyCredential). A process connects as one identity, so a service variable set beside any
-// other credential variable is an error naming both, never a choice between them; the two seed
-// variables keep the rule they always had, the file winning. Neither set is no credential, as
-// every connection was before servers required one. No error carries a seed or a token.
-func credential(lookup func(string) (string, bool)) (nats.Option, error) {
+// every connection of a bus client applies; nil is no credential. bySeed reports the seed case: a
+// connection as an nkey user, a user the hub's own configuration lists (Client.ConnectsBySeed). A
+// service token (ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar) is presented through
+// natscred.Service, and its keeper runs beside each connection (keepAlongside); a seed is
+// presented as an nkey user (nkeyCredential). A process connects as one identity, so a service
+// variable set beside any other credential variable is an error naming both, never a choice
+// between them; the two seed variables keep the rule they always had, the file winning. Neither
+// set is no credential, as every connection was before servers required one. No error carries a
+// seed or a token.
+func credential(lookup func(string) (string, bool)) (option nats.Option, bySeed bool, err error) {
 	set := func(names ...string) []string {
 		var named []string
 		for _, name := range names {
@@ -47,27 +49,28 @@ func credential(lookup func(string) (string, bool)) (nats.Option, error) {
 	services, seeds := set(ServiceTokenFileEnvVar, ServiceGoogleAudienceEnvVar), set(nkeySeedFileVariable, NkeySeedEnvVar)
 	switch {
 	case len(services) == 2:
-		return nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], services[1])
+		return nil, false, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], services[1])
 	case len(services) == 1 && len(seeds) > 0:
-		return nil, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], seeds[0])
+		return nil, false, fmt.Errorf("%s and %s are both set; a process connects to NATS as one identity, so set one", services[0], seeds[0])
 	}
 	if file, ok := lookup(ServiceTokenFileEnvVar); ok {
 		if file == "" {
-			return nil, fmt.Errorf("%s is set but empty", ServiceTokenFileEnvVar)
+			return nil, false, fmt.Errorf("%s is set but empty", ServiceTokenFileEnvVar)
 		}
 		reader := natscred.ServiceFile(file, ServiceTokenFileEnvVar)
 		if _, err := reader.Read(); err != nil {
-			return nil, err
+			return nil, false, err
 		}
-		return keptService(reader), nil
+		return keptService(reader), false, nil
 	}
 	if audience, ok := lookup(ServiceGoogleAudienceEnvVar); ok {
 		if strings.TrimSpace(audience) == "" {
-			return nil, fmt.Errorf("%s is set but empty", ServiceGoogleAudienceEnvVar)
+			return nil, false, fmt.Errorf("%s is set but empty", ServiceGoogleAudienceEnvVar)
 		}
-		return keptService(natscred.ServiceGoogle(strings.TrimSpace(audience), ServiceGoogleAudienceEnvVar)), nil
+		return keptService(natscred.ServiceGoogle(strings.TrimSpace(audience), ServiceGoogleAudienceEnvVar)), false, nil
 	}
-	return nkeyCredential(lookup)
+	option, err = nkeyCredential(lookup)
+	return option, option != nil, err
 }
 
 // keptService is a service's credential read through reader, with its keeper beside each

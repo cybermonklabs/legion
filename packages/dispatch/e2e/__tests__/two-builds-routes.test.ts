@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { ROUTES, type RouteEntry } from "../../web/src/route-data";
-import { type WalkRoutePath, walkRoutes } from "../two-builds-routes";
+import { unroutedBy, type WalkRoutePath, walkRoutes } from "../two-builds-routes";
 
 // The two-builds walk (e2e/two-builds.multiprocess.e2e.ts) asks the other build's process only
 // for the chunks the routes it visits load, so a page of the router with no row in `walkRoutes`
@@ -54,4 +54,35 @@ test("H4: WalkRoutePath stays a union of the router's literal paths", () => {
   // @ts-expect-error "/no-such-route" is no path of ROUTES.
   const unknown: WalkRoutePath = "/no-such-route";
   expect(walk.map((route) => route.path)).not.toContain(unknown);
+});
+
+/** A minified script of a router as Vite writes one, holding a route of each of `paths`, each path
+ *  a quoted string: `ROUTES` (web/src/route-data.ts) as this tree's router writes it, and a
+ *  `<Route path>` for each path as a router built before `ROUTES` wrote it. A release that B
+ *  serves can be built either way (e2e/two-builds.multiprocess.e2e.ts). */
+const routerScripts = {
+  routes: (paths: readonly string[]) => {
+    const entries = paths.map(
+      (path, index) =>
+        `{id:"r${index}",paths:[${JSON.stringify(path)}],module:"m${index}.tsx",component:"P${index}",load:"lazy"}`
+    );
+    return `const R=[${entries.join(",")}];`;
+  },
+  elements: (paths: readonly string[]) =>
+    paths
+      .map(
+        (path, index) =>
+          `(0,r.jsx)(Ce,{element:(0,r.jsx)(P${index},{}),path:${JSON.stringify(path)}})`
+      )
+      .join(","),
+};
+
+test("H5: unroutedBy names none for a build whose scripts name every walked path, and the one another lacks", () => {
+  const paths = walkRoutes.map((route) => route.path);
+  const lazyChunk = 'const e="Page not found";export{e as t};';
+  const release = paths.filter((path) => path !== "/projects/:key/access");
+  for (const [form, routerScript] of Object.entries(routerScripts)) {
+    expect(unroutedBy([routerScript(paths), lazyChunk]), form).toEqual([]);
+    expect(unroutedBy([routerScript(release), lazyChunk]), form).toEqual(["/projects/:key/access"]);
+  }
 });

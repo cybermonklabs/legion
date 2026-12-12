@@ -2,7 +2,7 @@
 
 - `delivery-rank.sh`
 
-  Dispatch ranks the daemon's waiting line, including returns, prerequisites and inputs the caller cannot see.
+  Dispatch ranks the daemon's waiting line, including returns and prerequisites, and leaves out every input of a project the caller cannot see.
   The proof changes project settings while daemons run, holds and refuses rank reads, and checks mixed releases and `legion rank-readers`.
   No Docker, model, GitHub App or deployed Dispatch.
 
@@ -32,7 +32,7 @@ The proof pays that cost once per run that selects steps requiring a base.
 
 Set `DELIVERY_RANK_STEPS` to a comma-separated list of check IDs or exact step names.
 For example, `DELIVERY_RANK_STEPS=c-order,c-unread-move` selects the return-order cases, both holder comparisons, and the waiting issue moved during a read.
-`DELIVERY_RANK_STEPS=c-unread-link,c-scope-expiry` selects the link added during a read and the timed reread for hidden inputs.
+`DELIVERY_RANK_STEPS=c-unread-link,c-scope-expiry` selects the link added during a read and the scoped decision that an input of a project its caller does not see leaves with no hidden input, which is not read again within 75 seconds.
 `DELIVERY_RANK_STEPS=c-order-holders-priority-first,c-order-holders-board-rank-alone,c-unread-holder` selects the three slot-holder steps.
 The first two check that a holder inherits its dependent's rank without becoming a P0 holder.
 The third checks that a holder's board move makes the daemon discard an answer that was still in flight.

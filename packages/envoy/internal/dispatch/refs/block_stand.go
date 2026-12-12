@@ -212,7 +212,7 @@ var RevisionFenceStatement = `
 // code ships, so a build of rule 1 already honours the marks of every later rule. It is declared
 // here, where docs and graphcensus both read it: docs' own tests import graphcensus, so graphcensus
 // cannot import docs.
-const BlockIndexMarkingRule = 1
+const BlockIndexMarkingRule = 2
 
 // OwedMarkListed is the condition under which a pass of the marking rule rule, a SQL expression,
 // lists as owed the document whose document_block_versions row row holds a mark of this build's

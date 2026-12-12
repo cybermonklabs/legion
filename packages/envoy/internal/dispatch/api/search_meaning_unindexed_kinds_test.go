@@ -441,10 +441,10 @@ var presentMeaningReadKinds = func() []string {
 // ('{issue,...}'::text[])` as EXPLAIN does), and the anchored alternation migration
 // 20261118011208 and its kin index by. The column may carry its relation's alias (`e.kind`).
 var embeddingsKindBounds = []*regexp.Regexp{
-	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = '([a-z_]+)'::text$`),
-	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = ANY \(ARRAY\[([^\]]*)\]\)$`),
-	regexp.MustCompile(`^(?:[a-z_]+\.)?kind = ANY \('\{([^}]*)\}'::text\[\]\)$`),
-	regexp.MustCompile(`^(?:[a-z_]+\.)?kind ~ '\^\(([a-z_|]+)\)\$'::text$`),
+	regexp.MustCompile(`^(?:[a-z_][a-z_0-9]*\.)?kind = '([a-z_]+)'::text$`),
+	regexp.MustCompile(`^(?:[a-z_][a-z_0-9]*\.)?kind = ANY \(ARRAY\[([^\]]*)\]\)$`),
+	regexp.MustCompile(`^(?:[a-z_][a-z_0-9]*\.)?kind = ANY \('\{([^}]*)\}'::text\[\]\)$`),
+	regexp.MustCompile(`^(?:[a-z_][a-z_0-9]*\.)?kind ~ '\^\(([a-z_|]+)\)\$'::text$`),
 }
 
 // embeddingsKindsBound is the kinds expression lets a read of embeddings reach, and false where
@@ -633,18 +633,52 @@ func presentMeaningReadProblems(t *testing.T, tree searchPlanTree, catalog *plan
 	return problems, tested, owned
 }
 
-// ownWindowKey matches the index condition of a read keyed on the owner key of the keyword
-// candidate searchOwnWindowLeg names l, which a plan holding two such reads writes l_1 and l_2:
-// embeddings_window_owner's second key, the window's owner key, equal to an expression of the
-// candidate's id.
-var ownWindowKey = regexp.MustCompile(`split_part\(id, '#'::text, 1\) = .*\bl(_[0-9]+)?\.id\b`)
+// ownWindowKey matches the primary-key re-read of a window returned by dispatch_owner_windows.
+// ownWindowLookupProblem holds the plan's function call to the keyword candidate's owner key,
+// and requireOwnWindowLookupIndex holds its body to embeddings_window_owner.
+var ownWindowKey = regexp.MustCompile(`\bid = owned_window(_[0-9]+)?\.id\b`)
+
+// ownWindowCalls reads the owner argument of the plan's Function Call, not the statement's
+// constructed text: a document's candidate id, or a comment's id with its window-owner prefix.
+// The captured alias must be a scan of ranked_legs that drives this lookup.
+var ownWindowCalls = map[string]*regexp.Regexp{
+	refs.DocumentWindowKind:       regexp.MustCompile(`^(?:public\.)?dispatch_owner_windows\('document_block'::text, ([a-z_][a-z_0-9]*)\.id\)$`),
+	refs.ItemComment.WindowKind(): regexp.MustCompile(`^(?:public\.)?dispatch_owner_windows\('comment_block'::text, \('comment/'::text \|\| ([a-z_][a-z_0-9]*)\.id\)\)$`),
+}
+
+func ownWindowLookupProblem(tree searchPlanTree, at int, kind string) string {
+	if tree.functions[at] != "dispatch_owner_windows" || ownWindowCalls[kind] == nil {
+		return "not a dispatch_owner_windows lookup of this window kind"
+	}
+	owner := ownWindowCalls[kind].FindStringSubmatch(tree.calls[at])
+	if owner == nil {
+		return fmt.Sprintf("its Function Call %q is not keyed on the candidate's owner", tree.calls[at])
+	}
+	for loop := tree.nodes[at].Parent; loop >= 0; loop = tree.nodes[loop].Parent {
+		if tree.nodes[loop].Type != "Nested Loop" {
+			continue
+		}
+		for _, child := range tree.children[loop] {
+			side := explaintest.Subtree(tree.nodes, child)
+			if slices.Contains(side, at) {
+				continue
+			}
+			if slices.ContainsFunc(side, func(under int) bool {
+				node := tree.nodes[under]
+				return node.Type == "CTE Scan" && node.CTE == "ranked_legs" && node.Alias == owner[1]
+			}) {
+				return ""
+			}
+		}
+	}
+	return "its owner argument is not supplied by a driving scan of ranked_legs"
+}
 
 // ownWindowReadProblem is why the read of embeddings at at, which hands up kinds, is not a read of
 // one keyword candidate's own windows, and "" where it is: it hands up document or comment
-// windows alone, of one kind; every index it reads is embeddings_window_owner, keyed on the owner
-// key of the row ownWindowKey names; and it runs on the inner side of a nested loop whose other
-// side scans ranked_legs, each list's first $7 rows (searchOwnWindowLegs), so it runs once for
-// each candidate and reads that candidate's windows alone.
+// windows alone, of one kind, by embeddings_pkey keyed on dispatch_owner_windows' answer.
+// That function scan must drive the re-read, under a nested loop driven by ranked_legs,
+// each list's first $7 rows (searchOwnWindowLegs).
 func ownWindowReadProblem(tree searchPlanTree, at int, kinds []string) string {
 	if len(kinds) != 1 || (kinds[0] != refs.DocumentWindowKind && kinds[0] != refs.ItemComment.WindowKind()) {
 		return "not one kind of document or comment window"
@@ -665,29 +699,63 @@ func ownWindowReadProblem(tree searchPlanTree, at int, kinds []string) string {
 		return "it reads through no index"
 	}
 	for _, scan := range keyed {
-		if scan.Index != "embeddings_window_owner" || !ownWindowKey.MatchString(scan.IndexCond) {
-			return fmt.Sprintf("%s is not embeddings_window_owner keyed on a keyword candidate's owner key", scan)
+		if scan.Index != "embeddings_pkey" || !ownWindowKey.MatchString(scan.IndexCond) {
+			return fmt.Sprintf("%s is not embeddings_pkey keyed on dispatch_owner_windows' answer", scan)
 		}
 	}
-	loop := node.Parent
-	for loop >= 0 && tree.nodes[loop].Type != "Nested Loop" {
-		loop = tree.nodes[loop].Parent
-	}
-	if loop < 0 {
-		return "it runs under no nested loop"
-	}
-	for _, child := range tree.children[loop] {
-		side := explaintest.Subtree(tree.nodes, child)
-		if slices.Contains(side, at) {
+	lookup := false
+	for loop := node.Parent; loop >= 0; loop = tree.nodes[loop].Parent {
+		if tree.nodes[loop].Type != "Nested Loop" {
 			continue
 		}
-		if slices.ContainsFunc(side, func(under int) bool {
-			return tree.nodes[under].Type == "CTE Scan" && tree.nodes[under].CTE == "ranked_legs"
-		}) {
-			return ""
+		for _, child := range tree.children[loop] {
+			side := explaintest.Subtree(tree.nodes, child)
+			if slices.Contains(side, at) {
+				continue
+			}
+			if slices.ContainsFunc(side, func(under int) bool {
+				if tree.nodes[under].Type != "Function Scan" || tree.functions[under] != "dispatch_owner_windows" {
+					return false
+				}
+				lookup = true
+				return ownWindowLookupProblem(tree, under, kinds[0]) == ""
+			}) {
+				return ""
+			}
 		}
 	}
+	if !lookup {
+		return "its primary-key read is driven by no dispatch_owner_windows lookup"
+	}
 	return "its nested loop is driven by no scan of ranked_legs, the keyword candidates"
+}
+
+// requireOwnWindowLookupIndex explains the reused lookup's catalog body as its owner runs it.
+// A primary-key re-read alone proves no owner-bounded lookup: the body must still read
+// embeddings_window_owner with both the kind and the owner key as index conditions.
+func requireOwnWindowLookupIndex(t *testing.T, database *store.Store, kind string) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	var owner string
+	if err := tx.QueryRow(ctx, `select split_part(id, '#', 1) from embeddings where kind = $1 limit 1`, kind).Scan(&owner); err != nil {
+		t.Fatalf("find a %s window for the owner lookup's plan: %v", kind, err)
+	}
+	plan := explaintest.OnePlan(t, lookupBodyExplained(t, tx, "dispatch_owner_windows", []any{kind, owner}))
+	scans := explaintest.IndexScans(t, plan)
+	if len(scans) == 0 || explaintest.SeqScansRelation(t, plan, "embeddings") {
+		t.Fatalf("dispatch_owner_windows reads %s through no index:\n%s", kind, explaintest.Outline(t, plan))
+	}
+	for _, scan := range scans {
+		if scan.Index != "embeddings_window_owner" || !strings.Contains(scan.Cond, "kind") || !strings.Contains(scan.Cond, "split_part") {
+			t.Errorf("dispatch_owner_windows reads %s through %s with condition %q, want embeddings_window_owner keyed by kind and owner",
+				kind, scan, scan.Cond)
+		}
+	}
 }
 
 // searchOwnWindowCandidates is the CTE every own-window read of searchOwnWindowLegs is driven by,
@@ -700,11 +768,13 @@ const searchOwnWindowCandidates = "ranked_legs as (\n  select * from ranked wher
 // window but the windows of the documents and comments its keyword arms keep, one candidate's own
 // at a time: in the generic plan a prepared statement settles on and in the plan with the values
 // its caller binds, each scan of embeddings
-// hands up windows of the issue, the ask or the message alone, or is a read of
-// embeddings_window_owner keyed on a keyword candidate's owner key and driven by ranked_legs,
-// each list's first $7 rows (presentMeaningReadProblems, ownWindowReadProblem), which the
-// statement's text bounds by pos (searchOwnWindowCandidates). Each plan of a statement whose set
-// ranks documents reads document windows so, and comments comment windows, so the check is never
+// hands up windows of the issue, the ask or the message alone, or is a primary-key re-read
+// of dispatch_owner_windows' answer driven by ranked_legs, each list's first $7 rows
+// (presentMeaningReadProblems, ownWindowReadProblem). The lookup is keyed on the candidate's
+// owner key and its body must read embeddings_window_owner (requireOwnWindowLookupIndex).
+// The statement's text bounds its candidates by pos (searchOwnWindowCandidates).
+// Each plan of a statement whose set ranks documents reads document windows so, and comments
+// comment windows, so the check is never
 // held over a plan with no such read. A set that ranks documents or comments alone builds one text
 // for the three meaning forms of one project form, and one for the two of several
 // (searchOwnWindowLegs reads no project scope). The fixture holds thousands of windows of each of
@@ -723,6 +793,9 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
 	growOwnWindows(t, fixture.database, fixture.embedder.Identity())
+	for _, kind := range []string{refs.DocumentWindowKind, refs.ItemComment.WindowKind()} {
+		requireOwnWindowLookupIndex(t, fixture.database, kind)
+	}
 	ctx := context.Background()
 	connection, err := fixture.database.Pool.Acquire(ctx)
 	if err != nil {
@@ -791,7 +864,24 @@ func TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner(t *testing
 					strings.Contains(statement.text, "ranked_legs as ("), owns, searchOwnWindowCandidates)
 			}
 			for _, plan := range searchStatementPlans(t, connection, fmt.Sprintf("present_meaning_reads_%d", index), statement.text, argumentsFor(statement.binding, statement.set)) {
-				problems, _, owned := presentMeaningReadProblems(t, newSearchPlanTree(t, plan.plan), catalog)
+				tree := newSearchPlanTree(t, plan.plan)
+				for _, kind := range owns {
+					lookups := 0
+					for at, function := range tree.functions {
+						if function != "dispatch_owner_windows" || !strings.Contains(tree.calls[at], "'"+kind+"'::text") {
+							continue
+						}
+						lookups++
+						if why := ownWindowLookupProblem(tree, at, kind); why != "" {
+							t.Errorf("%s, %s plan: %s: %s", statement.name, plan.mode, tree.calls[at], why)
+						}
+					}
+					if lookups != 3 {
+						t.Errorf("%s, %s plan: %d %s owner lookups, want both counts and the nearest-window read",
+							statement.name, plan.mode, lookups, kind)
+					}
+				}
+				problems, _, owned := presentMeaningReadProblems(t, tree, catalog)
 				for _, problem := range problems {
 					t.Errorf("%s, %s plan: %s", statement.name, plan.mode, problem)
 				}
@@ -935,13 +1025,14 @@ func growOwnWindows(t *testing.T, database *store.Store, identity string) {
 	}
 }
 
-// ownWindowScanControl is statement with the owner key each own-window read is keyed on
-// (searchOwnWindowLeg) written as a pattern its index cannot serve, so each read tests every
-// window of its kind: the read TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner
-// must refuse.
+// ownWindowScanControl replaces each owner lookup with a pattern read of embeddings.
+// The primary-key re-read remains, so a check that saw only that re-read would miss the defect:
+// TestNoMeaningStatementOfThePresentReadsAWindowButThroughItsOwner must reject the unkeyed source.
 func ownWindowScanControl(statement string) string {
-	for _, key := range []string{"l.id", "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id"} {
-		statement = strings.ReplaceAll(statement, "split_part(e.id, '#', 1) = "+key+"\n", "e.id like "+key+" || '#%'\n")
+	for _, own := range searchOwnWindowKinds {
+		lookup := "public.dispatch_owner_windows('" + own.windowKind + "', " + own.ownerKey + ") owned_window"
+		unkeyed := "(select e.id from embeddings e where e.kind = '" + own.windowKind + "' and e.id like " + own.ownerKey + " || '#%') owned_window"
+		statement = strings.ReplaceAll(statement, lookup, unkeyed)
 	}
 	return statement
 }
@@ -960,6 +1051,8 @@ func TestEmbeddingsKindsBoundReadsEachFormOfABound(t *testing.T) {
 	}{
 		{"(kind = 'issue'::text)", []string{"issue"}, true},
 		{"(e.kind = 'issue'::text)", []string{"issue"}, true},
+		{"((e_1.kind = 'issue'::text) OR (c_2.kind = ANY (ARRAY['document_block'::text]))) OR ((e_3.kind = ANY ('{comment_block}'::text[])) OR (c_4.kind ~ '^(ask_part|message_block)$'::text))",
+			[]string{"issue", "document_block", "comment_block", "ask_part", "message_block"}, true},
 		{"((kind = 'issue'::text) AND (embedding IS NOT NULL))", []string{"issue"}, true},
 		{"(kind = ANY (ARRAY['issue'::text, 'document_block'::text, 'comment_block'::text]))",
 			[]string{"issue", "document_block", "comment_block"}, true},

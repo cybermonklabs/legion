@@ -1,0 +1,15 @@
+{
+  "properties": {
+    "owner": {
+      "type": "string"
+    },
+    "visibility": {
+      "enum": [
+        "public",
+        "private"
+      ],
+      "type": "string"
+    }
+  },
+  "type": "object"
+}

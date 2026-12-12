@@ -315,15 +315,10 @@ func TestSearchKindFilterIsLiteralSQLThatBindsNothing(t *testing.T) {
 	if !strings.Contains(statements.keyword, "kind in ('issue', 'document', 'comment', 'message')") {
 		t.Fatal("the keyword statement does not carry the kinds it leaves out as literal SQL")
 	}
-	// The bm25 read keeps the kinds the search asks for, so its depth is theirs alone.
-	if !strings.Contains(statements.bm25Read, "s.kind in ('ask')") {
-		t.Fatal("the bm25 read does not carry the kind it asks for as literal SQL")
-	}
 	// The set that leaves nothing out runs the statements with no kind filter at all: statements()
 	// builds every set the same way, and an empty exclusion writes none, so a search naming no kind
-	// runs text that filters no kind, in each of the three scopes and its bm25 read.
-	fields := every.fields()
-	for _, text := range append(fields[:], searchStatementField{"bm25Read", every.bm25Read}) {
+	// runs text that filters no kind, in each of the three scopes.
+	for _, text := range every.fields() {
 		if strings.Contains(text.text, "kind in (") {
 			t.Fatalf("every kind's %s carries a kind filter", text.name)
 		}

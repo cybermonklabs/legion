@@ -192,7 +192,7 @@ func TestHealthzReportsTheRoleClaimRescanAndIsDegradedPastItsBound(t *testing.T)
 	// and the repair's field names no read.
 	restarted := unreadRegistry(t, rig.client, rig.clock)
 	unread := reportsOver(&listenerDeps{client: rig.client, registry: restarted, sessions: rig.deps.sessions,
-		caches: listenerCaches(restarted, rig.deps.sessions, nil), consumer: consumer})
+		caches: listenerCaches(restarted, rig.deps.sessions, nil), consumer: consumer, delivery: allPublicDelivery()})
 	answer := unread.health(t, "no whole read of the role claims completed")
 	if reported, _ := answer.body["error"].(string); answer.code != http.StatusOK || answer.body["status"] != "degraded" ||
 		!strings.HasPrefix(reported, "role claim view unavailable: ") {

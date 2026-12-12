@@ -21,6 +21,8 @@ go_library(
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/verify",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/privatebucket",
     ],
 )
 

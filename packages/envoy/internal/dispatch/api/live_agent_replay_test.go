@@ -182,7 +182,7 @@ func dialReplayAgentStream(t *testing.T, url string) *natsgo.Conn {
 func (r *replayRig) start(t *testing.T) *gatedStream {
 	t.Helper()
 	stream := newGatedStream()
-	stopOnCleanup(t, "agent", r.served.startAgentSubscription(t.Context(), stream, "agent", plannerSessionID))
+	stopOnCleanup(t, "agent", r.served.startAgentSubscription(asPerson(t, r.served, "alice"), stream, "agent", plannerSessionID))
 	return stream
 }
 

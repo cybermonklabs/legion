@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 )
@@ -22,9 +23,9 @@ type keptLane struct {
 	keepFor time.Duration
 }
 
-// keptLaneOf reads the lane that carried a copy, not a cursor or an expiry notice.
+// keptLaneOf reads either form of the lane that carried a copy, not a cursor or an expiry notice.
 func keptLaneOf(subject string) (keptLane, bool) {
-	role, keepFor, ok := bus.ParseKeptRoleSubject(subject)
+	role, keepFor, ok := bus.ParseKeptRoleSubject(contracts.PublicForm(subject))
 	return keptLane{role: role, keepFor: keepFor}, ok
 }
 
@@ -67,7 +68,7 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 		}
 	}
 	slices.SortFunc(lanes[1:], func(a, b keptLane) int { return cmp.Compare(a.keepFor, b.keepFor) })
-	return lanes, err
+	return slices.Compact(lanes), err
 }
 
 // handOverKeptRole discovers and walks the role's lanes under the guard its caller holds.
@@ -348,7 +349,9 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	resolved, holderErr := roles.ResolveHolder(holderCtx, leaderRoleClaims{cfg.registry}, cachedThenLeaderHolderSessions{cfg.sessions, cfg.clk()}, role)
 	cancelHolder()
 	// The walk forwards to a live holder alone, and walks with no holder for every other
-	// resolution, one that did not answer included.
+	// resolution, one that did not answer included, and one whose live holder does not see the
+	// role's closing or private project: the copy waits on the lane for a holder that sees it.
+	resolved = seeingHolder(cfg.privateProjects, roleProject(role), resolved)
 	var (
 		holder string
 		entry  session.SessionEntry

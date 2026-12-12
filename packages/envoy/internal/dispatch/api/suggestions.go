@@ -453,6 +453,9 @@ func (s *server) runRelatedCheck(
 	if err := requireSearchViewer(viewer); err != nil {
 		return searchFailed(err)
 	}
+	// Every stage must use the access callback's viewer for row security as well as its SQL
+	// arguments, even when the request carries an older viewer or none.
+	bounded = store.WithViewer(bounded, viewer)
 
 	if record.project == "" {
 		project, err := s.resolveSuggestionProject(bounded, input.source)
@@ -537,7 +540,7 @@ func (s *server) runRelatedCheck(
 		//
 		// One check held two marks; a question's makes three. One document edit runs up to
 		// decisionBlockCheckLimit (5) checks at once, so an edit moves from 10 to 15
-		// connections of a shared pool of 64 (store.sharedPoolSize). That is accepted.
+		// connections of the request pool's 48 (store.requestPoolSize). That is accepted.
 		var crossRead context.Context
 		if input.question {
 			read, crossErr := store.ForConcurrentRead(meaningCtx)
@@ -1184,6 +1187,14 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 	}
 	if len(inserts) == 0 {
 		return
+	}
+	// A record whose context carries no viewer, such as that of a check whose caller's access read
+	// ended before one was resolved, would be refused by the request pool (store.ErrNoViewer),
+	// which no retry cures. Such a row is the server's own record of its own check, so its first
+	// attempt runs on the request store under the system-work mark, as its retry does
+	// (retryRecord). A context that carries a viewer keeps it, and the row is written under it.
+	if _, ok := store.ViewerFrom(ctx); !ok {
+		ctx = store.WithSystemWork(ctx)
 	}
 	err := s.insertRelatedChecks(ctx, inserts)
 	if err == nil {

@@ -193,7 +193,17 @@ type Session struct {
 	TmuxPlace    *listenerwire.TmuxPlace `json:"tmux_place,omitempty"`
 	Roles        []string                `json:"roles"`
 	Capabilities []string                `json:"capabilities"`
-	LastSeen     int64                   `json:"last_seen"`
+	// Projects is the listener's sorted list of the projects the session's credential names:
+	// [] for a credential that names none, and nil for a session the listener sent no list for,
+	// one whose entry an earlier listener build wrote or any session of a listener that predates
+	// the field. The two stay apart, because a list Dispatch does not know is no credential that
+	// names none: the route roster stores nil as no projects key and [] as "projects":[]
+	// (omitzero), and the session rule passes a session with no history and no stored list to no
+	// viewer but its own while a project is private (access.SessionClause). Dispatch reads it
+	// there and serves it to no caller: agentResponse shadows it with a field nothing sets, and
+	// the OpenAPI document declares neither (api.unservedFields).
+	Projects []string `json:"projects,omitzero"`
+	LastSeen int64    `json:"last_seen"`
 	// State is StateLive, StateUnresponsive or StateGone, as the listener judged this record
 	// when it answered, or StateStopped, which only SessionIncludingStopped reads. A listener
 	// that predates the field names none, and normalize reads that as StateLive: every session
@@ -203,7 +213,8 @@ type Session struct {
 }
 
 // normalize fills in what a listener may leave out: the id of the one session that was asked
-// about, the empty lists a decoder leaves nil, and the state an older listener does not name.
+// about, the empty lists a decoder leaves nil, and the state an older listener does not name. It
+// leaves Projects as the listener sent it: a list it did not send is unknown, never empty.
 func (s *Session) normalize(sessionID string) {
 	if s.SessionID == "" {
 		s.SessionID = sessionID
@@ -233,6 +244,7 @@ func sessionOf(info listenerwire.SessionInfo, sessionID string) Session {
 		TmuxPlace:    info.TmuxPlace,
 		Roles:        info.Roles,
 		Capabilities: info.Capabilities,
+		Projects:     info.Projects,
 		LastSeen:     info.LastSeen,
 		State:        string(info.State),
 	}
@@ -253,7 +265,7 @@ type SendInput struct {
 	// ConnectedOnly asks the listener to refuse a stopped target rather than store the message
 	// for it: a 409 with the reason "the session is stopped", and nothing stored. Dispatch sets it
 	// on every send of a model or thinking switch the session runs as its own turn
-	// (api.isSessionSwitch), whose line would otherwise apply at an unknown later time, and on
+	// (model.IsSessionSwitch), whose line would otherwise apply at an unknown later time, and on
 	// every send of a message whose agents-route request asked for it. Unset, the field is left
 	// out of the body.
 	ConnectedOnly bool
@@ -267,6 +279,12 @@ type SendInput struct {
 	// WithGoogleIdentity, Send); a client that presents no identity refuses every send, this one
 	// among them (ErrNoListenerIdentity), and logs it at Error.
 	Role string
+	// Project is the project the delivered event is of when that project is closing or private
+	// (access.ClosedToDeveloperBoxesSQL), and "" for a public one or an event of no project. It
+	// reaches the listener as listenerwire.SendRequest.Project, which stores the message in that
+	// project's private form; unset, the field is left out of the
+	// body.
+	Project string
 }
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
@@ -1098,6 +1116,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 		},
 		TargetSession: input.TargetSession,
 		ConnectedOnly: input.ConnectedOnly,
+		Project:       input.Project,
 	}
 	if message.Urgency != "" {
 		send.Urgency = &message.Urgency

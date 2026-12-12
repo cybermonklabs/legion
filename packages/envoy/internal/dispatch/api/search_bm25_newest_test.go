@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
@@ -23,12 +26,12 @@ import (
 const searchConditionsReadBound = 2
 
 // searchItemsKindWrittenAtIndex is the btree index of each kind's items newest first that the body
-// list of a query of conditions alone reads (searchBM25NewestSQL, store's searchIndexes).
+// list of a query of conditions alone reads (dispatch_bm25_sql, store's searchIndexes).
 const searchItemsKindWrittenAtIndex = "search_items_kind_written_at"
 
 // A query of conditions alone, whose words hold no lexeme BM25 could rank by (`the -ferry` is
 // !'ferri'), takes as its body list each asked kind's newest contracts.SearchKindDepth items that
-// meet its conditions, newest first and then by id (searchBM25NewestSQL), and reads search_items
+// meet its conditions, newest first and then by id, and reads search_items
 // only as far as it takes to find them: at most searchConditionsReadBound times the rows it
 // answers, and it tests the reader's visibility as often at most, though ten times the depth of
 // comments meet the conditions. The control is the numbered-newest read (numberedNewestRead), the
@@ -105,7 +108,7 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 			t.Errorf("%s answered %v %v %v; want the numbered-newest read's answer %v %v %v", name, read.lists, read.kinds, read.ids, old.lists, old.kinds, old.ids)
 		}
 
-		plan := explainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", bm25ReadOf(parameters), parameters)
+		plan := explainBM25Read(t, ctx, database, true, bm25ReadOf(parameters), parameters)
 		requireConditionsReadBounded(t, name, plan, len(read.ids))
 		control := numberedNewestPlan(t, ctx, database, parameters, "drop index "+searchItemsKindWrittenAtIndex)
 		explaintest.RequireControlFails(t, name+" through the numbered-newest read", "the control",
@@ -164,7 +167,7 @@ func numberedNewestRead(parameters searchParameters, engine searchEngine) (strin
 	}
 	params := searchBM25ReadParams(window)
 	filters := searchBM25Filters(parameters.projectScope(), parameters.kinds.candidateKinds(), params)
-	arguments := searchBM25ReadArguments(parameters, engine)
+	arguments := append(searchBM25ReadArguments(parameters, engine), string(access.VisibilityArgument(parameters.viewer)))
 	return fmt.Sprintf(`select list, kind, id, written_at
   from (select %[1]s as list, s.kind, s.id, s.written_at,
                row_number() over (partition by s.kind order by s.written_at desc, s.id) as at
@@ -241,4 +244,71 @@ func numberedNewestPlan(t testing.TB, ctx context.Context, database *store.Store
 		plan = explaintest.OnePlan(t, raw)
 	})
 	return plan
+}
+
+// These filters belong only to the numbered-newest control. Production reads use the typed
+// owner renderer, whose exact statement is what bm25BodyPlan explains.
+func searchBM25Filters(projects searchProjectScope, kinds searchKinds, p searchBM25Params) string {
+	written := `case when s.kind = 'issue' then (select i.updated_at from issues i where i.key = s.id) else s.written_at end`
+	filter := `
+     and ` + searchBM25OwnerFilter(projects, searchParam(p.seen+2)) + searchBM25KindFilter(kinds) + `
+     and ($` + strconv.Itoa(p.status) + ` = '' or exists (select from issues i where i.key = s.issue_key and i.status = $` + strconv.Itoa(p.status) + `))
+     and ($` + strconv.Itoa(p.author) + ` = '' or s.author->>'id' = $` + strconv.Itoa(p.author) + `)
+     and ($` + strconv.Itoa(p.since) + `::timestamptz is null or ` + written + ` >= $` + strconv.Itoa(p.since) + `)`
+	if p.until != 0 {
+		filter += `
+     and ($` + strconv.Itoa(p.until) + `::timestamptz is null or ` + written + ` < $` + strconv.Itoa(p.until) + `)`
+	}
+	return filter + `
+     and ($` + strconv.Itoa(p.must) + ` = '' or s.search @@ $` + strconv.Itoa(p.must) + `::tsquery)
+     and ` + refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, searchParam(p.seen))
+}
+
+// searchBM25OwnerFilter tests the live item and its owner, including the session of a
+// projectless ask or comment. Missing and deleted items cannot consume a rank or count.
+// Each correlated probe ends in OFFSET 0 to hold it to the item-key lookup instead
+// of letting the planner turn it into a whole-table hashed scan.
+func searchBM25OwnerFilter(projects searchProjectScope, viewer string) string {
+	project := func(expr string) string {
+		return projects.of(expr) + " and " + searchPlanNeutral(access.ProjectClause(expr, viewer))
+	}
+	owned := func(expr, session string) string {
+		return projects.of(expr) + " and " + searchPlanNeutral(access.OwnedRowClause(expr, session, viewer))
+	}
+	return `(case s.kind
+	  when 'issue' then exists (select from issues i where i.key = s.id and ` + project("i.project_key") + ` offset 0)
+	  when 'document' then exists (select from artifacts a
+	    join projects p on p.key = a.project_key
+	    join document_search d on d.artifact_id = a.id
+	    join artifact_versions v on v.artifact_id = a.id and v.number = d.number
+	    where a.id = ` + store.CastableUUID("s.id") + ` and a.kind = 'doc' and ` + project("a.project_key") + ` offset 0)
+	  when 'comment' then exists (select from comments c
+	    left join issues i on i.key = c.issue_key
+	    left join artifacts a on a.id = c.artifact_id
+	    where c.id = ` + store.CastableUUID("s.id") + ` and c.deleted_at is null and ` + owned("coalesce(i.project_key, a.project_key)", "a.session_id") + ` offset 0)
+	  when 'ask' then exists (select from asks k
+	    left join issues i on i.key = k.issue_key
+	    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+	    where k.id = ` + store.CastableUUID("s.id") + ` and ` + owned("coalesce(i.project_key, a.project_key)", "a.session_id") + ` offset 0)
+	  when 'message' then exists (select from messages m join issues i on i.key = m.issue_key
+	    where m.id = ` + store.CastableUUID("s.id") + ` and m.deleted_at is null and ` + project("i.project_key") + ` offset 0)
+	  else false end)`
+}
+
+// searchBM25KindFilter keeps the rows of the kinds a search asks for, and nothing where it asks
+// for every kind. kinds is the set the search leaves out (parseSearchKinds).
+func searchBM25KindFilter(kinds searchKinds) string {
+	if kinds == 0 {
+		return ""
+	}
+	var asked []string
+	for index, kind := range searchIndexedKinds {
+		if kinds&(1<<index) == 0 {
+			asked = append(asked, store.QuoteLiteral(kind))
+		}
+	}
+	if len(asked) == 0 {
+		return "\n     and false"
+	}
+	return "\n     and s.kind in (" + strings.Join(asked, ", ") + ")"
 }

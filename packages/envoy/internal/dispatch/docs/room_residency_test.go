@@ -765,6 +765,7 @@ func newRetiringRoomService(t *testing.T, serviceClock clock.Clock) (*Service, *
 	database := storetest.Open(t)
 	service := New(Deps{
 		Store:    database,
+		Request:  storetest.Request(t, database),
 		Events:   events.NewBroker(),
 		Identity: headerIdentity(database),
 		Origins:  testOrigins,

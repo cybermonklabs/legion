@@ -257,6 +257,11 @@ const cutReadsBound = 1.5
 // EXPLAIN (ANALYZE, BUFFERS, VERBOSE, FORMAT JSON), once to warm the buffers and then several
 // times to count them, and each keyword leg (phraseLegBlocks) is read, in the count whose plan
 // read the fewest, for the shared buffers its subtree hit and read.
+//
+// It then explains the same two statements again as the request role, under the settings the
+// request pool sends for an open viewer while no project is private (phraseRequestRoleScan), and
+// holds those legs to the same bound (requirePhraseLegsAsTheRequestRole): production runs each
+// statement as the request role, under the table's row security.
 func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -342,6 +347,7 @@ func TestAPhraseSearchAtACutReadsItsKeywordLegsWithinTheBoundOfThePresent(t *tes
 	if ratio > cutReadsBound {
 		t.Errorf("at the cut the keyword legs, less the %s, read %.2f times the legs at the present, over %v", phraseLegDocumentAfter, ratio, cutReadsBound)
 	}
+	requirePhraseLegsAsTheRequestRole(t, w.database, present, then, phrase, cut)
 }
 
 // phraseBoundCorpus logs what the keyword table holds of the phrase's words at cut, and fails t
@@ -408,11 +414,18 @@ var phraseLegNames = []string{"issue", phraseLegIssueNamed, "document", phraseLe
 // keyword scan's settings, once to warm the buffers and then countedRuns times to count them
 // (explainSearchSamples), and answers, by the leg's name (phraseLegNames), the shared buffers each
 // keyword leg hit and read in the counted run whose plan hit and read the fewest, and that run's
-// plan. A leg is a child of the first Append under the plan named `CTE legs`, with its whole
-// subtree, as kindsArms takes a meaning statement's arms: the select of one arm, the visibility
-// test Postgres pushes into it (searchSplitPlanOf), and, for the first arm to scan a CTE, that
-// CTE's plan, which runs as the scan pulls its rows (explaintest's Node).
+// plan (phraseLegBlocksUnder).
 func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.Statement) (map[string]float64, searchPlanTree) {
+	t.Helper()
+	return phraseLegBlocksUnder(t, database, statement, searchKeywordScan)
+}
+
+// phraseLegBlocksUnder is phraseLegBlocks under the settings of scan. A leg is a child of the
+// first Append under the plan named `CTE legs`, with its whole subtree, as kindsArms takes a
+// meaning statement's arms: the select of one arm, the visibility test Postgres pushes into it
+// (searchSplitPlanOf), and, for the first arm to scan a CTE, that CTE's plan, which runs as the
+// scan pulls its rows (explaintest's Node).
+func phraseLegBlocksUnder(t *testing.T, database *store.Store, statement explaintest.Statement, scan []string) (map[string]float64, searchPlanTree) {
 	t.Helper()
 	// The legs are counted as the fewest of countedRuns counted runs after one warm-up, as
 	// cutReadsArmBlocks counts a meaning statement's arms, and explainSearchSamples fails unless
@@ -435,7 +448,7 @@ func phraseLegBlocks(t *testing.T, database *store.Store, statement explaintest.
 	// then 400 DROP TABLEs in a loop, a reset reached at most 4 of 9 counted runs of the cut, so
 	// the chance that it reaches all of countedRuns is at most (4/9)^8, about 0.15%.
 	const warmups, countedRuns = 1, 8
-	plan := explainSearchSamples(t, database, statement, searchKeywordScan, "analyze, buffers, verbose", "keyword statement", warmups, countedRuns)
+	plan := explainSearchSamples(t, database, statement, scan, "analyze, buffers, verbose", "keyword statement", warmups, countedRuns)
 	tree := newSearchPlanTree(t, plan)
 	union := -1
 	if cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" }); cte >= 0 {
@@ -507,4 +520,51 @@ func phrasePlanSubtree(tree searchPlanTree, root int) string {
 			node.Rows, node.Loops, node.RowsRemovedByIndexRecheck, node.SharedHitBlocks+node.SharedReadBlocks)
 	}
 	return lines.String()
+}
+
+// phraseRequestRoleScan is the keyword scan's settings followed by the settings statement the
+// request pool sends for an open viewer while no project is private (fastPathRequestRole): every
+// project of the corpus is public, so this is the viewer every search of a deployment with no
+// private project runs as, the role dispatch_app under each table's row security.
+func phraseRequestRoleScan() []string {
+	return append(slices.Clone(searchKeywordScan), fastPathRequestRole)
+}
+
+// requirePhraseLegsAsTheRequestRole explains the keyword statements present and then as the
+// request role (phraseRequestRoleScan), logs each leg's blocks at the present and at the cut, and
+// holds the legs at the cut, less the leg of the documents whose present version is after the cut,
+// to cutReadsBound times the legs at the present, as the test holds them as the owner.
+func requirePhraseLegsAsTheRequestRole(t *testing.T, database *store.Store, present, then explaintest.Statement, phrase string, cut asof.Cut) {
+	t.Helper()
+	presentLegs, _ := phraseLegBlocksUnder(t, database, present, phraseRequestRoleScan())
+	cutLegs, cutPlan := phraseLegBlocksUnder(t, database, then, phraseRequestRoleScan())
+	var presentSum, cutSum float64
+	var table strings.Builder
+	writer := tabwriter.NewWriter(&table, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(writer, "leg\tpresent blocks\tcut blocks")
+	for _, leg := range phraseLegNames {
+		now, nowFound := presentLegs[leg]
+		cutBlocks, cutFound := cutLegs[leg]
+		if leg != phraseLegDocumentAfter && leg != phraseLegBelow && (!nowFound || !cutFound) {
+			t.Fatalf("as the request role, the %s leg is in the present's plan: %t, and in the cut's: %t; want it in both", leg, nowFound, cutFound)
+		}
+		presentSum += now
+		if leg != phraseLegDocumentAfter {
+			cutSum += cutBlocks
+		}
+		fmt.Fprintf(writer, "%s\t%.0f\t%.0f\n", leg, now, cutBlocks)
+	}
+	ratio := cutSum / presentSum
+	fmt.Fprintf(writer, "the legs, less the %s\t%.0f\t%.0f (%.2f times)\n", phraseLegDocumentAfter, presentSum, cutSum, ratio)
+	_ = writer.Flush()
+	t.Logf("as the request role with every project public, shared buffers hit and read by each keyword leg of the search for %s, at the present and at the cut %s:\n%s", phrase, cut, table.String())
+	t.Logf("as the request role, text_matched at the cut:\n%s", phrasePlanSubtree(cutPlan, slices.IndexFunc(cutPlan.nodes, func(node explaintest.Node) bool {
+		return node.SubplanName == "CTE text_matched"
+	})))
+	if presentSum == 0 {
+		t.Fatalf("as the request role, the keyword legs at the present read no block: the plan says nothing of their reads")
+	}
+	if ratio > cutReadsBound {
+		t.Errorf("as the request role, at the cut the keyword legs, less the %s, read %.2f times the legs at the present, over %v", phraseLegDocumentAfter, ratio, cutReadsBound)
+	}
 }

@@ -1448,8 +1448,9 @@ type listenerCredential struct {
 // brokerClient's token, the daemon's own pod identity traded for its session legion-daemon:<PROJECT>
 // (tradeBrokerCredential), presented as `Authorization: DPoP` beside a proof of each request's URL
 // (cipherclient.NewTokenTransport). The listener takes that token for a Legion daemon's own: it may
-// make the clean stop of another session's registration, and its notices are not counted by the
-// sender limit (packages/envoy/cmd/listener's daemonCaller).
+// make the clean stop of another session's registration, of a session whose every project is
+// public or the daemon's own, and its notices are not counted by the sender limit
+// (packages/envoy/cmd/listener's daemonCaller and sessionDeleteRefusal).
 //
 // Under the broker the boot reads the project's controller role at the listener with that token
 // first, at the boot gate's pacing (readinessRetry), and waits out a listener that does not
@@ -2939,7 +2940,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		BranchStarted:             p.branchStarted,
 		MarkBranchStarted:         p.markBranchStarted,
 		ProviderErrorRunReached:   p.providerErrorRunReached,
-		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, log),
+		SessionGone:               cleanSessionStop(&sessionStops, cfg.EnvoyURL, p.listener, cfg.EnvoyDaemonTokenFile, log),
 		RoleHolder:                roleHolderLookup(cfg.EnvoyURL, p.listener),
 		Clock:                     p.clock,
 		Log:                       log,
@@ -3058,7 +3059,15 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 // notify.HTTPPublisher.DeleteSession). It runs on the same client the daemon's notices go through
 // (listenerCredential.publisher), beside controllerProber, on the same base URL and credential: the
 // bearer, or the daemon's own broker token, which the listener takes for this stop of another
-// session's registration because it is a Legion daemon's (its daemonCaller).
+// session's registration because it is a Legion daemon's (its daemonCaller). Beside the bearer,
+// the delete presents instead the token of the daemon's own platform identity in daemonTokenFile
+// (`envoy_daemon_token_file`), read again at each stop, where the configuration names one
+// (notify.HTTPPublisher.StopsAs): no launch carries that file or its token. The loader names no
+// such file beside the broker token (config's checkEnvoyDaemonTokenFile), which the stop presents
+// as every other call does. Under either of the daemon's own tokens the listener removes the
+// registration of a session whose every project is public or one this daemon serves: the projects
+// ENVOY_LEGION_DAEMON_PRINCIPALS names for its platform identity, or its broker token's one
+// project. Under the bearer it removes that of a session whose every project is public.
 //
 // The machine calls it inside its own decision, under its lock, so the read and the delete run on
 // a goroutine of their own, on a context of their own that only cleanSessionStopBudget ends (send):
@@ -3092,11 +3101,11 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 // session nothing beyond the wait it already had: the registration lapses on its own when its
 // record expires (the session bucket's maximum age, 5 minutes by default). With no listener
 // configured nothing is told.
-func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credential listenerCredential, log *slog.Logger) func(string) {
+func cleanSessionStop(inFlight *sessionStopsInFlight, envoyURL string, credential listenerCredential, daemonTokenFile string, log *slog.Logger) func(string) {
 	if envoyURL == "" {
 		return nil
 	}
-	stop := sessionStop{sessions: credential.publisher(envoyURL), log: log}
+	stop := sessionStop{sessions: credential.publisher(envoyURL).StopsAs(daemonTokenFile), log: log}
 	return func(session string) {
 		goneAt := time.Now()
 		counted := inFlight.start()

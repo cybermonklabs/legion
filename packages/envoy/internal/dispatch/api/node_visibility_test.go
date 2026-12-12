@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -503,12 +504,84 @@ func TestNoReadAnswersANodeTheActingPersonMayNotSee(t *testing.T) {
 	for name, statement := range map[string]string{
 		"the keyword statement of the present": present.keyword,
 		"the meaning statement of the present": present.meaningEvery,
-		"the bm25 read":                        present.bm25Read,
 	} {
 		if !strings.Contains(statement, refs.VisibilityMarker) {
 			t.Errorf("%s binds no predicate of the registry's", name)
 		}
 	}
+	if !strings.Contains(present.bm25Read, "public.dispatch_bm25_candidates(") {
+		t.Error("the bm25 read does not call its reviewed owner candidate function")
+	}
+	drainSearchItems(t, t.Context(), held.database)
+	for _, actor := range []model.Actor{reader, author} {
+		rendered := bm25RenderedSQL(t, t.Context(), held.database,
+			searchParameters{text: privateNodePhrase, who: actor, viewer: everyProjectViewer}, false)
+		actual := bm25MarkedPart(t, rendered, "author")
+		expected := refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, "$1")
+		var checked, different int
+		if err := held.database.Pool.QueryRow(t.Context(), `select count(*), count(*) filter (where (`+
+			expected+`) is distinct from (`+actual+`)) from search_items s`,
+			refs.VisibilityArg(actor)).Scan(&checked, &different); err != nil {
+			t.Fatalf("compare the owner-rendered graph reservation with refs for %s: %v", actor.ID, err)
+		}
+		if checked == 0 || different != 0 {
+			t.Errorf("the owner-rendered graph reservation for %s differs from refs on %d of %d indexed items",
+				actor.ID, different, checked)
+		}
+	}
+	func() {
+		ctx := t.Context()
+		dottedAuthor := model.Actor{Kind: "user", ID: "authors.fixture@example.test"}
+		if !graphstore.ProvesAuthor(dottedAuthor) {
+			t.Fatal("the dotted author fixture proves no author")
+		}
+		rendered := bm25RenderedSQL(t, ctx, held.database,
+			searchParameters{text: privateNodePhrase, who: dottedAuthor, viewer: everyProjectViewer}, false)
+		predicates := bm25MarkedParts(t, rendered, "author")
+		recorded, err := json.Marshal(dottedAuthor.Recorded())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := held.database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		// Reserve an already indexed, named issue for the dotted author only in this
+		// transaction; the credential tests below still read the unchanged fixture.
+		changed, err := tx.Exec(ctx, `update graph_nodes set made_by = $1::jsonb where kind = 'issue' and id = $2`,
+			recorded, held.issue)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("set the indexed issue's dotted author: changed=%d err=%v", changed.RowsAffected(), err)
+		}
+		if err := graphseedtest.SeedAuthorOnly(ctx, tx, graphstore.Node{
+			Kind: "issue", ID: held.issue, Supertag: "issue", State: graphstore.StateLive,
+			MadeAt: time.Now().UTC(), MadeBy: dottedAuthor, SourceEvent: graphstore.NoEvent,
+		}); err != nil {
+			t.Fatalf("reserve the indexed issue for its dotted author: %v", err)
+		}
+		expected := refs.VisibleEnd(searchRowKinds, "s.node_kind", "s.node_id", true, "$1")
+		// Evaluate every actual fragment, including the inner name subqueries, with s
+		// and n bound to the same cached row. No alias rewrite can alter the credential.
+		for index, actual := range predicates {
+			var checked, different, admitted int
+			if err := tx.QueryRow(ctx, `select count(*),
+				count(*) filter (where (`+expected+`) is distinct from (`+actual+`)),
+				count(*) filter (where s.kind = 'issue' and s.id = $2
+					and fixture_node.visibility = 'author' and fixture_node.made_by = $3::jsonb
+					and (`+expected+`) and (`+actual+`))
+				from search_items s
+				join search_items n on n.kind = s.kind and n.id = s.id
+				left join graph_nodes fixture_node on fixture_node.kind = s.node_kind and fixture_node.id = s.node_id`,
+				refs.VisibilityArg(dottedAuthor), held.issue, recorded).Scan(&checked, &different, &admitted); err != nil {
+				t.Fatalf("compare rendered author fragment %d for the dotted author: %v", index, err)
+			}
+			if checked == 0 || different != 0 || admitted != 1 {
+				t.Errorf("rendered author fragment %d differs from refs on %d of %d items and admits %d owned private issues; want no differences and one admitted issue",
+					index, different, checked, admitted)
+			}
+		}
+	}()
 
 	requireOneAuthorRule(t)
 	requireEveryCredentialReadsAsItsPerson(t, held)
@@ -689,7 +762,7 @@ func requirePredicatesInSQL(t *testing.T, reads []recordedRead) {
 }
 
 // read is one route read made as login on a recording context, with every statement it issued
-// through the fixture's traced store.
+// through the fixture's traced store but the request layer's (readStatements).
 func (f privateNodeFixture) read(t *testing.T, target, login string) (*httptest.ResponseRecorder, []recordedStatement) {
 	t.Helper()
 	response := httptest.NewRecorder()
@@ -699,15 +772,28 @@ func (f privateNodeFixture) read(t *testing.T, target, login string) (*httptest.
 		request.Header.Set("X-Dispatch-User", login)
 		f.handler.ServeHTTP(response, request)
 	})
-	return response, statements
+	return response, readStatements(statements)
 }
 
-// recorded runs one direct read on a recording context and answers the statements it issued.
+// recorded runs one direct read on a recording context and answers the statements it issued but
+// the request layer's (readStatements).
 func (f privateNodeFixture) recorded(t *testing.T, read func(ctx context.Context)) []recordedStatement {
 	t.Helper()
-	return f.recorder.record(func() {
+	return readStatements(f.recorder.record(func() {
 		read(context.WithValue(t.Context(), recordingKey{}, true))
-	})
+	}))
+}
+
+// readStatements is statements without the request layer's (requestLayerStatement): the viewer's
+// resolution, which withViewer makes once per request on the system store (access.Resolve), and
+// the begin, the viewer's settings and the commit or rollback the request store sends around a
+// read's own statements. None of them is a read's statement, so the counted reads of
+// priority_read_harness_test.go leave them out too (speedTrace.takeRead). The resolution's
+// access.VisibleProjectsSQL reads projects.visibility by the access package's rule, the one rule
+// of which projects a caller sees, and binds no predicate of the registry's, which is a rule of
+// which nodes a read may answer.
+func readStatements(statements []recordedStatement) []recordedStatement {
+	return slices.DeleteFunc(statements, func(statement recordedStatement) bool { return requestLayerStatement(statement.SQL) })
 }
 
 // searchCount is how many matches a search counts for login in one fixture.

@@ -58,6 +58,7 @@ func heldLoadWithOfferedPreload(t *testing.T) (service *Service, artifactID stri
 	store.armed.Store(true)
 	service = New(Deps{
 		Store:       database,
+		Request:     storetest.Request(t, database),
 		Persistence: store,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),

@@ -185,7 +185,7 @@ func TestKnownSessionsReadsTheWholeBatchInOneStatement(t *testing.T) {
 	knownSessionsFixture(t, database)
 	counter := &roundTrips{}
 	traced := &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
-	handler, _, _ := newTestServer(t, testServerOptions{store: traced, identity: headerIdentity(database)})
+	handler, _, _ := newTestServer(t, testServerOptions{store: traced, identity: headerIdentity(database), system: database})
 
 	ids := make([]string, 0, contracts.KnownSessionsMax)
 	ids = append(ids, knownTitled, knownActivity, knownFile, knownFollower)

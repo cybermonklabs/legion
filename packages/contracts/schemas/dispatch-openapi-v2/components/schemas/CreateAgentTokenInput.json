@@ -3,6 +3,15 @@
     "name": {
       "type": "string"
     },
+    "projects": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "null",
+        "array"
+      ]
+    },
     "scopes": {
       "items": {
         "enum": [

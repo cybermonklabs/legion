@@ -104,7 +104,13 @@ func (p TextVersionParts) Whole() string {
 // post's words (R3 of dispatch://INFRA-1523), the words it held before its delete included, so a
 // reader leaves out or marks each version that carries it, as the present search stamps a
 // deleted post's hit. It is read by the post's primary key, only for a row the reader takes, and
-// an id that is no uuid, which names no post, answers null rather than failing the cast.
+// an id that is no uuid, which names no post, answers null rather than failing the cast. Each read
+// compares the key with the version's guarded cast in its own correlated sub-select. Under
+// dispatch_app its plan reads the post by its primary key with that comparison as its Index Cond:
+// api's requireComputedKeysKeepTheirIndexes measures it for each kind, and its control, the post
+// left joined at the version's own level on the same comparison, must read the post with no such
+// Index Cond. The measurement is of these two reads; it says nothing of any other comparison in a
+// correlated sub-select.
 //
 // A version holds at the cut when it started at or before the cut and no later version of the
 // same item, in its owner's seq order, started at or before the cut; so an item has at most one
@@ -114,17 +120,9 @@ func (p TextVersionParts) Whole() string {
 // statement that joins it cannot stand in for them.
 func (v TextVersions) SQL() string {
 	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
-	whole := TextVersionPartsOf("v.search", `(select a.search from public.artifact_versions a
-                                            where a.artifact_id = v.spec_artifact_id and a.number = v.spec_version)`).Whole()
 	return `(select v.kind, v.id, v.issue_key, v.project_key, v.event_id, v.event_seq, v.started_at, v.body,
         v.spec_artifact_id, v.spec_version,
-        case when v.kind = 'issue'
-                  and (select s.spec_vector from public.search_text_versions_spec s
-                        where s.id = v.id and s.event_seq = v.event_seq
-                          and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1)) = 'version'
-             then coalesce(` + whole + `, v.search)
-             else v.search
-        end as search,
+        ` + TextVersionSearch("v") + ` as search,
         case v.kind
           when 'comment' then (select c.deleted_at from public.comments c
                                 where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
@@ -137,6 +135,44 @@ func (v TextVersions) SQL() string {
     and not exists (select from public.search_text_versions l
                      where l.kind = v.kind and l.id = v.id and l.event_seq > v.event_seq
                        and l.started_at <= ` + cut + `))`
+}
+
+// TextVersionSearch is the whole vector of the version aliased alias, a row of
+// public.search_text_versions whose kind, id, event_seq, spec_artifact_id, spec_version and search
+// the statement reads: the relation's search column (SQL says how it is made), the spec mark, its
+// token and the spec version's vector each read by a unique key. A statement that reads the
+// table's rows by their keys rather than through the relation (api's searchAsOfVersions, whose
+// owner-run candidate function names them) puts each kept version's whole vector together here,
+// once for each row.
+func TextVersionSearch(alias string) string {
+	whole := TextVersionPartsOf(alias+".search", `(select a.search from public.artifact_versions a
+                                            where a.artifact_id = `+alias+`.spec_artifact_id and a.number = `+alias+`.spec_version)`).Whole()
+	return `case when ` + alias + `.kind = 'issue'
+                  and (select s.spec_vector from public.search_text_versions_spec s
+                        where s.id = ` + alias + `.id and s.event_seq = ` + alias + `.event_seq
+                          and s.fill_token = (select f.token from public.search_text_versions_fill f where f.id = 1)) = 'version'
+             then coalesce(` + whole + `, ` + alias + `.search)
+             else ` + alias + `.search
+        end`
+}
+
+// Holds is the test that the version aliased alias, a row of public.search_text_versions that the
+// statement read by its key, held at the cut, as SQL tests it: it started at or before the cut,
+// and no later version of the same item started at or before it. The later version is read by
+// dispatch_text_version_later_at (20261203222830), as the table's owner, keyed by the row's
+// kind, id and event_seq (form F2): the request role, whose policy on the table reads
+// project_key, reads that probe through the primary key and each later version's row, where the
+// owner reads search_text_versions_item_start alone. The test reads one bit of the lookup, whether
+// a later version exists, and that bit may come from a version of a project the viewer does not
+// see: it only drops the older version from the search, as it does for a viewer who sees every
+// project, and reads nothing of the later version. SQL keeps its own test for a later version: a
+// reader of the relation whole tests every version, where one probe for each would read the table
+// again for each row.
+func (v TextVersions) Holds(alias string) string {
+	cut := "'" + textVersionsTime(v.Cut) + "'::timestamptz"
+	return alias + `.started_at <= ` + cut + `
+    and not exists (select from public.dispatch_text_version_later_at(` + alias + `.kind, ` + alias + `.id, ` +
+		alias + `.event_seq, ` + cut + `))`
 }
 
 type TextVersionsNotReachedError struct {

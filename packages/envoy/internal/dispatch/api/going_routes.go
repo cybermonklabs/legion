@@ -162,8 +162,9 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	// asks of every project that access.CredentialCovers covers, and of all projects at once,
 	// which the empty project names. The one exception is a private project it does not name.
 	// Such a caller is answered 404 PROJECT_NOT_FOUND for that project, and for a project that
-	// does not exist, with one body for both, so it cannot tell the two apart. A credential that
-	// names no project is answered as before: its question of a project no row holds is recorded.
+	// does not exist, with one body for both, so it cannot tell the two apart. For an unscoped
+	// caller, row security refuses both a missing key and a hidden project with 404 NOT_FOUND
+	// while any project is private. With every project public, a missing key is recorded as before.
 	if covers, scoped := s.callerProject(r); scoped && project != "" {
 		private, found, err := projectVisibility(r.Context(), s.deps.Store.Pool, project)
 		if err != nil {
@@ -229,22 +230,30 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, request goingRequest, caller model.Actor) {
 	storing, endStoring := s.clock().WithDeadline(ctx, request.EndsAt.Add(goingStreamGrace))
 	defer endStoring()
+	emit := func(event going.Event) error {
+		// The POST's viewer may predate a private turn. Resolve its original caller again
+		// before each frame, so the request role judges this write under the caller's current
+		// sight rather than the all-public fast path the detached context may still carry.
+		viewer, err := s.resolveViewer(storing, caller)
+		if err != nil {
+			return fmt.Errorf("resolve the answer run's viewer: %w", err)
+		}
+		current := store.WithViewer(storing, viewer)
+		if event.Terminal() {
+			_, err := endGoingRun(current, s.deps.Store.Pool, request.ID, event)
+			return err
+		}
+		_, err = appendGoingEvent(current, s.deps.Store.Pool, request.ID, event)
+		return err
+	}
 	if s.deps.Answerer == nil {
-		if _, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
+		if err := emit(going.Fault(contracts.GoingErrorNoModelConfigured)); err != nil {
 			slog.Warn("dispatch going: store the no-model-configured frame", "request", request.ID, "error", err)
 		}
 		return
 	}
 	answering, endAnswering := s.clock().WithDeadline(storing, request.EndsAt)
 	defer endAnswering()
-	emit := func(event going.Event) error {
-		if event.Terminal() {
-			_, err := endGoingRun(storing, s.deps.Store.Pool, request.ID, event)
-			return err
-		}
-		_, err := appendGoingEvent(storing, s.deps.Store.Pool, request.ID, event)
-		return err
-	}
 	err := s.deps.Answerer.Run(answering, going.Request{
 		Words:  request.Words,
 		Search: s.goingSearch(origin, request.Project, request.Author, caller),
@@ -269,7 +278,7 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 // of all of them. It searches as the run's author, the credential that asked the question and the
 // only one the stream serves, so the answer is drawn from what that credential may read and no
 // more: author is that credential as the record holds it, which the author rule compares, and
-// caller the credential itself, which each search resolves again (access.Resolve), so the
+// caller the credential itself, which each search resolves again (resolveViewer), so the
 // projects it reads are the ones that credential reads when the search runs. Each search is one
 // record of the answerer's, for origin, the asking request's caller and client
 // (searchorigin.ForAnswerRun), which runSearch stores when it returns, with its time and status:
@@ -277,7 +286,7 @@ func (s *server) startGoingRun(ctx context.Context, origin searchorigin.Origin, 
 // timed_out, the status a route's search records with its 503 SEARCH_TIMEOUT.
 func (s *server) goingSearch(origin searchorigin.Origin, project string, author, caller model.Actor) func(context.Context, string) ([]going.Hit, error) {
 	return func(ctx context.Context, q string) ([]going.Hit, error) {
-		viewer, err := access.Resolve(ctx, s.deps.Store.Pool, caller)
+		viewer, err := s.resolveViewer(ctx, caller)
 		if err != nil {
 			return nil, err
 		}
@@ -285,7 +294,7 @@ func (s *server) goingSearch(origin searchorigin.Origin, project string, author,
 		// reading each hit for display would be work no reader of this answer ever sees, which is
 		// what these parameters leaving trees unset says.
 		parameters := searchParameters{text: q, project: project, limit: searchDefaultLimit, who: author, viewer: viewer, waitForMeaning: true}
-		found, err := s.runSearch(ctx, origin, parameters)
+		found, err := s.runSearch(store.WithViewer(ctx, viewer), origin, parameters)
 		if err != nil {
 			return nil, err
 		}

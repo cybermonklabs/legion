@@ -175,8 +175,11 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 		t.Fatalf("parse session cookie: %v", err)
 	}
 	rig.handler, _, _ = newTestServer(t, testServerOptions{
-		store:    database,
-		tracer:   tracer,
+		store:  database,
+		tracer: tracer,
+		// The request's viewer is resolved on the untraced system store (access.Resolve), so the
+		// counts hold the route's own statements and not the request layer's resolution.
+		system:   database,
 		identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 		envoyURL: listener.URL,
 		settle:   time.Hour,
@@ -347,6 +350,12 @@ func (expertPressTracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data
 func (expertPressTracer) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if trace := expertPressTraceOf(ctx); trace != nil {
 		span := expertPressSpan{trace: trace, start: time.Now()}
+		// A request pool sends each statement and each batch under a viewer as one pipeline: its
+		// begin, the viewer's settings and its commit around what its caller sent
+		// (store.RequestPipeline). Count the caller's statements alone, as main sent them.
+		if queued, pipelined := store.RequestPipeline(data.Batch); pipelined {
+			data.Batch = &pgx.Batch{QueuedQueries: queued}
+		}
 		ctx = trace.statementCounter.TraceBatchStart(ctx, conn, data)
 		return context.WithValue(ctx, expertPressBatch, span)
 	}

@@ -99,6 +99,8 @@ function describe(
       return `published references from version ${event.payload.version}`;
     case "project.access_changed":
       return `changed access: ${event.payload.change.replace("_", " ")}`;
+    case "access_group.changed":
+      return `${event.payload.change} access group ${event.payload.name}`;
     case "project.controller_changed":
       return event.payload.session === null ? "cleared the controller" : "registered a controller";
     case "issue.created":
