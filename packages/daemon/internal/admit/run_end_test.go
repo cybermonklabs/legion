@@ -35,6 +35,9 @@ func appliedFactKinds(t *testing.T) []string {
 	bySource := map[string]map[string]bool{}
 	collect := func(file, receiver, function string) {
 		t.Helper()
+		if bySource[file] == nil {
+			bySource[file] = map[string]bool{}
+		}
 		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
 		if err != nil {
 			t.Fatalf("parse %s: %v", file, err)
@@ -61,9 +64,6 @@ func appliedFactKinds(t *testing.T) []string {
 				for _, typ := range types {
 					if sel, ok := typ.(*ast.SelectorExpr); ok && sel.X.(*ast.Ident).Name == "intake" {
 						kinds[sel.Sel.Name] = true
-						if bySource[file] == nil {
-							bySource[file] = map[string]bool{}
-						}
 						bySource[file][sel.Sel.Name] = true
 					}
 				}
@@ -117,6 +117,11 @@ func appliedFactKinds(t *testing.T) []string {
 			if !slices.Contains(known, kind) {
 				t.Fatalf("%s fact-kind scan found %s, which its baseline lacks: add it", file, kind)
 			}
+		}
+	}
+	for file := range bySource {
+		if _, ok := baselines[file]; !ok {
+			t.Fatalf("%s fact-kind scan has no baseline: add one", file)
 		}
 	}
 	if len(list) < 40 {
