@@ -18,8 +18,9 @@ run's name and REPORT (`packages/pi-shared/test.xml`; at the repository's root, 
                  DRAIN_SECONDS before the wrapper reached the block);
                  and, when bun could not start, "start", why.
 
-runs() finds a directory's runs, and report_of() names one. The job's step named UPLOAD_STEP
-(UPLOAD_ACTION) uploads that directory as the artifact `PREFIX<the job's check run id>`.
+runs() finds a directory's runs, and each directory under it that it cannot list, and report_of()
+names a run. The job's step named UPLOAD_STEP (UPLOAD_ACTION) uploads that directory as the
+artifact `PREFIX<the job's check run id>`.
 .github/scripts/check-workflow-files.sh's rule 10 (bun_test_steps.py) holds every bun test step of
 ci.yaml's run to the wrapper, with a report name NAME matches, every such job to that step, and
 the action's own upload to PREFIX and REPORTS_DIR. These names have this one spelling: the wrapper,
@@ -64,10 +65,13 @@ Everything under REPORTS_DIR is written by the run's own tests too, if they choo
 untrusted input. So a `.t` is matched as a literal substring, never compiled, and the reader
 bounds an artifact's size and member count before it unpacks it.
 """
+import errno
 import json
 import math
 import os
 import re
+import stat
+import sys
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
@@ -100,6 +104,10 @@ CASE_ATTRIBUTES = ("time", "line", "file")
 # (skipped under a skipped describe, failed when it threw), and a --parallel worker that crashed.
 HOOK = "(unnamed)"
 CRASH = "(worker crashed)"
+# The lookup errors that mean a path names no file, as pathlib's is_file read them through
+# Python 3.13 (its _ignore_error): a missing name, a component that is no directory, a bad file
+# descriptor, and a loop of symbolic links.
+NO_FILE = (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP)
 
 
 def report_of(directory: Path, name: str) -> Path:
@@ -110,18 +118,47 @@ def beside(report: Path, suffix: str) -> Path:
     return report.with_name(report.name + suffix)
 
 
-def held(path: Path):
-    """Whether `path` is a file, and None; or False and the OSError its lookup raised: a name or
-    component longer than the filesystem's name limit, or a directory it may not search."""
+def held(path: Path, kind=stat.S_ISREG):
+    """Whether `path` is a file (or what `kind` tests its mode for: stat.S_ISDIR for a directory),
+    and None; or False and the OSError its lookup raised: a name or component longer than the
+    filesystem's name limit, or a directory it may not search. It stats the path itself: from
+    Python 3.14 Path.is_file and Path.is_dir return False for every OSError, and so would hide
+    these errors. A NO_FILE error, or a NUL in the path (ValueError), is nothing there."""
     try:
-        return path.is_file(), None
+        return kind(path.stat().st_mode), None
     except OSError as error:
-        return False, error
+        return False, (None if error.errno in NO_FILE else error)
+    except ValueError:
+        return False, None
 
 
-def runs(directory: Path) -> list:
-    return sorted({p for p in directory.rglob(f"*{REPORT}") if p.is_file()}
-                  | {p.with_name(p.name[:-len(MARKER)]) for p in directory.rglob(f"*{REPORT}{MARKER}") if p.is_file()})
+def runs(directory: Path):
+    """The runs under `directory`, sorted, and each directory under it (itself included) the walk
+    could not list, as (path, OSError): a run there is unknown, not absent. It walks the tree
+    itself, listing what rglob would (hidden names, and no directory through a symbolic link),
+    because rglob passes over a directory it cannot list in silence. A NO_FILE error of a listing
+    is no directory, as held() reads it as no file. A run, named by its report's path, is each
+    report and each `.run` marker the walk lists that is a file, or whose lookup held() names an
+    error (a directory the reader may list but not search), so read_run names that run on its
+    unknown lines rather than drop it."""
+    found, unlisted = set(), []
+
+    def refused(error: OSError) -> None:
+        if error.errno not in NO_FILE:
+            unlisted.append((Path(error.filename), error))
+
+    def run(path: Path) -> bool:
+        is_file, error = held(path)
+        return is_file or error is not None
+
+    for here, dirs, files in os.walk(directory, onerror=refused):
+        for name in dirs + files:
+            path = Path(here, name)
+            if name.endswith(REPORT) and run(path):
+                found.add(path)
+            if name.endswith(REPORT + MARKER) and run(path):
+                found.add(path.with_name(name[:-len(MARKER)]))
+    return sorted(found), sorted(unlisted, key=lambda refusal: refusal[0])
 
 
 def literal_fault(pattern: str):
@@ -135,10 +172,15 @@ def literal_fault(pattern: str):
 
 
 def write_exit(path: Path, status: int, errors, start=None) -> None:
+    """Writes the run's `.exit`. Where the filesystem refuses it, the run keeps no exit status,
+    which clause 1 makes unknown, and an ::error:: line names the file and the error."""
     record = {"status": status, "errors": errors}
     if start is not None:
         record["start"] = start
-    path.write_text(json.dumps(record) + "\n")
+    try:
+        path.write_text(json.dumps(record) + "\n")
+    except OSError as error:
+        print(f"::error::the exit status file {path} could not be written: {error}", file=sys.stderr)
 
 
 def read_exit(path: Path):
@@ -291,7 +333,11 @@ def read_run(path: Path, report: str):
     elif started and ended["errors"]:
         reasons.append(f"clause 3: bun counted {ended['errors']} error(s) outside any test (a file that did not "
                        "load, an error between tests), which its report leaves out")
-    if not path.is_file():
+    found, error = held(path)
+    if error is not None:
+        reasons.append(f"clause 2: its report {path.name} cannot be looked up: {error}")
+        return [], reasons
+    if not found:
         reasons.append("clause 2: it has no report" + (
             f": bun exited {ended['status']} and wrote none (an outfile it could not write, a test that called "
             "process.exit, a signal or a crash)" if started else ""))

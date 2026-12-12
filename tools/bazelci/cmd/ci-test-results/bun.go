@@ -63,6 +63,25 @@ func bunLeg(s sourceInput) bool {
 		slices.ContainsFunc(s.Artifact.Members, func(f memberInput) bool { return f.Path == bunStream })
 }
 
+// bunUnread says why the pinned reader does not read the source's artifact, or nil where it does:
+// the wrapper artifact of its own job, or a Bazel leg's artifact that binds its build events. The
+// reader reads artifacts of no other name (BAZEL_PREFIX, stored_artifacts and run_artifacts in
+// bun_test_reports.py).
+func bunUnread(s sourceInput) error {
+	name := s.Artifact.Name
+	switch {
+	case bunLegacy(s), bunLeg(s):
+		return nil
+	case strings.HasPrefix(name, gh.ResultsPrefix), strings.HasPrefix(name, gh.CachePrefix):
+		return fmt.Errorf("source %s: %s is a per-invocation results or cache artifact, which bazel-cache bundle writes: no ci.yaml job uploads one, and the pinned reader does not read it", s.Key, name)
+	case strings.HasPrefix(name, bunLegacyPrefix):
+		return fmt.Errorf("source %s: the reader reads %s as the wrapper artifact of job %s, and the source's job_id is %d", s.Key, name, strings.TrimPrefix(name, bunLegacyPrefix), s.JobID)
+	case strings.HasPrefix(name, bunLegPrefix):
+		return fmt.Errorf("source %s: the Bazel leg artifact %s declares no member %s, the leg's build events the reader reads", s.Key, name, bunStream)
+	}
+	return fmt.Errorf("source %s: the pinned reader reads only %s<job id> and %s* artifacts, not %s", s.Key, bunLegacyPrefix, bunLegPrefix, name)
+}
+
 // bunIdentity says s names a test as `<file>: <name>`: a member path cannot hold a colon, so the
 // first ": " ends the file.
 func bunIdentity(s string) bool {
@@ -208,7 +227,13 @@ func legInput(m *proofManifest, files *sourceFiles, s sourceInput) (bunArtifactR
 	}
 	stream, err := bep.ReadFile(name)
 	if err != nil {
-		refuse(s.Key, "%v", err)
+		refuse(s.Key, "%s does not parse: %v", bunStream, err)
+		return r, nil
+	}
+	// The reader reads a bun_test target the leg took whether or not a report binds it, so the leg
+	// itself, and not only each bound result, must be a complete invocation.
+	if stream.Started == nil || stream.Finished == nil || !stream.Finished.HasExitCode || !stream.LastMessage {
+		refuse(s.Key, "BEP invocation is incomplete")
 		return r, nil
 	}
 	var reports []reportInput

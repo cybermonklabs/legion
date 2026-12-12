@@ -14,23 +14,20 @@ A prepared workflow is not an executed proof: standing use requires its merge in
 | `race-api-976` | Unchanged `go_legs.py` and `go_legs_groups.py` at `976cd88e15921d426577d38402f347fe4b63d36b`, embedded here | Implemented for the exact-head API model, three groups and parallelism eight. |
 | `same-suite-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: each moved test passes at the head in the suite that ran it at the base, for Bazel units with the same race setting and tags, and for native reports as a `DECLARED` row naming each side's producing step. |
 | `runs-recorded-v1` | This command's own comparison, identified by the recorded provider SHA | Implemented: the pull request's current head and merge base, and each bound run's claimed commit, event, route, selection, inputs, counted jobs' checked-out trees and executed reports. |
-| `kept-bun-v1` | Unchanged `bun_test_reports.py` and `bun_test_record.py` at `51558ca100860a8bfc585439cb25280db47896ab`, embedded here | Implemented: each test of a required changed Bun file that passed at the base passes at the head, under its own file and name or the ones a declared move gives it, read from executed Bazel `bun_test` results and wrapper reports. |
+| `kept-bun-v1` | Unchanged `bun_test_reports.py` and `bun_test_record.py` at `a66beffe7484d00289ab9fbb7be1167e4e02f2b4`, embedded here | Implemented: each test of a required changed Bun file that passed at the base passes at the head, under its own file and name or the ones a declared move gives it, read from executed Bazel `bun_test` results and wrapper reports. |
 
 Run `ci-test-results profiles` to print the implemented profiles and exact reader hashes.
 The executable embeds only the unchanged public kept, race and Bun sources, not a second implementation of their algorithms.
 No earlier reader computes the same-suite or run-provenance checks, so those two profiles are this command's own code.
 The Bun profile's input checks and its comparison of the two reads are this command's own code too.
 
-The Bun reader's pin, `51558ca100860a8bfc585439cb25280db47896ab`, is the head of the pull request that adds the reader's Bazel reading and marks a reused result; that change has not merged into `main`.
-Before this profile is proposed for `main`, the pin moves to the `main` commit where that change merges, with the hashes of the two files there.
-
 | Asset | SHA256 |
 | --- | --- |
 | `kept.py` v9 | `8288496517dc353422c6d76309cd7c72ffb098e0c096dc76192c402c8dc1ed1c` |
 | `go_legs.py` | `c85b13b768a97a2634e817ef8cfeeb39313595a164bc8a0f9180705fa8fbce25` |
 | `go_legs_groups.py` | `c84060a4658139cf49ccefb53c9da2e6f87acab82ea5062ec722c5d1915dcbb3` |
-| `bun_test_reports.py` | `6a2f275c2bc823d3b46ecbf3865daf532675a48a0ceef4032393706090bb6395` |
-| `bun_test_record.py` | `6abf9ff10fa60992ff2bfe9d32e2b6b563bbd4ea24fc3c22fe21daccf5f5133c` |
+| `bun_test_reports.py` | `9cd968d2fcb4d0fc4ed53915ab5cb015c34129b6071d4ab2ef274b664b4296e7` |
+| `bun_test_record.py` | `a1f5beb13748d0ceb82d00742e6cfb30d92a34e14de87ef4b2f20f0b56695a34` |
 
 This workflow reads only public GitHub inputs of this repository with its own job token, `actions: read` and `contents: read`.
 It reaches no Dispatch, broker or private network, and its permissions carry no `id-token`.
@@ -428,6 +425,8 @@ The profile does not read the suite classes `ci.yaml` gives or the run's title: 
 Use `profile: "kept-bun-v1"`, distinct `base_sha` and `head_sha`, `options: {}`, `require_files`, the Bun artifacts of both sides as `sources`, a `bun-junit` report for each Bazel result, and optional `moves`.
 Each source is an artifact of `head_sha`, read on the head side, or of `base_sha` or the bound `measurement_commit`, read on the base side.
 It is either a wrapper artifact named `bun-test-reports-<its job_id>`, or a Bazel leg's `bazel-bep-*` artifact that declares the member `bep.json` at its root.
+Any other source refuses the manifest, with a reason that names its case.
+The cases are a `bazel-results-*` or `bazel-cache-*` artifact, the per-invocation results or cache that `bazel-cache bundle` writes, which no `ci.yaml` job uploads and the reader does not read; a `bun-test-reports-<n>` whose `n` is not its `job_id`; a `bazel-bep-*` artifact that declares no `bep.json`; and an artifact of any other name.
 Two sources of one side may not share an artifact name, since a side's store holds one directory for each name.
 
 A `bun-junit` report binds one result of its leg.
@@ -440,7 +439,7 @@ Its `package` is the target's Bazel package, and its side is its artifact's:
   "data": {"source": "head-contracts-leg", "member": "testlogs/packages/contracts/bun_test/test.xml"},
   "bep": {
     "stream": {"source": "head-contracts-leg", "member": "bep.json"},
-    "result": {"label": "//packages/contracts:bun_test", "configuration": "<opaque configuration id>", "run": 1, "shard": 0, "attempt": 1}
+    "result": {"label": "//packages/contracts:bun_test", "configuration": "<opaque configuration id>", "run": 1, "shard": 1, "attempt": 1}
   }
 }
 ```

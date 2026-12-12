@@ -370,8 +370,11 @@ func (m *proofManifest) validate() error {
 		artifacts := make(map[[2]string]string)
 		for _, s := range m.Sources {
 			side := m.bunSide(s.HeadSHA)
-			if side == "" || s.Artifact == nil || !bunLegacy(s) && !bunLeg(s) {
-				return fmt.Errorf("source %s must be an artifact of head_sha, base_sha or the bound measurement commit: bun-test-reports-<its job id>, or a bazel-bep-* artifact with member bep.json", s.Key)
+			if side == "" || s.Artifact == nil {
+				return fmt.Errorf("source %s must be an artifact of head_sha, base_sha or the bound measurement commit", s.Key)
+			}
+			if err := bunUnread(s); err != nil {
+				return err
 			}
 			place := [2]string{side, s.Artifact.Name}
 			if first, ok := artifacts[place]; ok {
