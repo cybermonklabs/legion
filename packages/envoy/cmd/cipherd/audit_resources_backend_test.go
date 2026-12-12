@@ -34,6 +34,10 @@ type backendOperation struct {
 	MemoryContexts, TemporaryBytes           int64
 }
 
+func (op backendOperation) matchesSource(source resourceNativeOperation) bool {
+	return op.Conn == source.Conn && op.PID == source.PID && op.DeclareOrdinal == source.DeclareOrdinal
+}
+
 // backendResourceDB is the report connection and the completion hook's memory-context query.
 type backendResourceDB interface {
 	QueryRow(context.Context, string, ...any) pgx.Row

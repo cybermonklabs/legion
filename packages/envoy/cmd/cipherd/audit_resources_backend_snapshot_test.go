@@ -299,44 +299,53 @@ func TestResourceAttributionPostCutBackendLogs(t *testing.T) {
 	t.Parallel()
 	at := time.Unix(1800000000, 0)
 	cut := at.Add(3 * time.Millisecond)
+	type logCase struct {
+		attribution  resourceAttribution
+		first, later *resourceSourceObservation
+		sources      []*resourceSourceObservation
+		ops          []backendOperation
+		boundary     resourceMeasurementBoundary
+		laterLog     *auditPGLog
+	}
 	for _, c := range []struct {
 		name   string
-		mutate func(*resourceAttribution, *[]backendOperation, *resourceMeasurementBoundary, *auditPGLog)
-		known  bool
+		mutate func(*logCase)
+		reason string
 	}{
-		{"completed source reuses PID", func(*resourceAttribution, *[]backendOperation, *resourceMeasurementBoundary, *auditPGLog) {}, true},
-		{"precision overlaps measured operation", func(a *resourceAttribution, _ *[]backendOperation, _ *resourceMeasurementBoundary, log *auditPGLog) {
-			a.Sources[0].End = at.Add(5500 * time.Microsecond)
-			log.At = at.Add(5 * time.Millisecond)
-		}, false},
-		{"precision straddles outside source start", func(_ *resourceAttribution, _ *[]backendOperation, _ *resourceMeasurementBoundary, log *auditPGLog) {
-			log.At = at.Add(4 * time.Millisecond)
-		}, false},
-		{"missing source membership", func(a *resourceAttribution, _ *[]backendOperation, _ *resourceMeasurementBoundary, _ *auditPGLog) {
-			a.Sources = a.Sources[:1]
-		}, false},
-		{"unjoined source membership", func(a *resourceAttribution, _ *[]backendOperation, _ *resourceMeasurementBoundary, _ *auditPGLog) {
-			a.Sources[1].Joined = false
-		}, false},
-		{"ambiguous source membership", func(a *resourceAttribution, _ *[]backendOperation, _ *resourceMeasurementBoundary, _ *auditPGLog) {
-			a.Sources = append(a.Sources, a.Sources[1])
-		}, false},
-		{"source still open", func(a *resourceAttribution, _ *[]backendOperation, _ *resourceMeasurementBoundary, _ *auditPGLog) {
-			a.Sources[1].End, a.Sources[1].Closed = time.Time{}, false
-		}, false},
-		{"source inside window lacks operation", func(_ *resourceAttribution, _ *[]backendOperation, b *resourceMeasurementBoundary, _ *auditPGLog) {
-			b.Through[3] = 22
-		}, false},
-		{"cut gap lacks operation", func(a *resourceAttribution, _ *[]backendOperation, b *resourceMeasurementBoundary, _ *auditPGLog) {
-			b.finish([]pgrelay.Transaction{{Statements: []pgrelay.Statement{
+		{"completed source reuses PID", func(*logCase) {}, ""},
+		{"precision overlaps measured operation", func(f *logCase) {
+			f.first.End = at.Add(5500 * time.Microsecond)
+			f.laterLog.At = at.Add(5 * time.Millisecond)
+		}, "operation candidates at its timestamp precision"},
+		{"precision straddles outside source start", func(f *logCase) {
+			f.laterLog.At = at.Add(4 * time.Millisecond)
+		}, "operation candidates at its timestamp precision"},
+		{"missing source membership", func(f *logCase) {
+			f.sources = []*resourceSourceObservation{f.first}
+		}, "operation candidates at its timestamp precision"},
+		{"unjoined source membership", func(f *logCase) {
+			f.later.Joined = false
+		}, "operation candidates at its timestamp precision"},
+		{"ambiguous source membership", func(f *logCase) {
+			f.sources = append(f.sources, f.later)
+		}, "operation candidates at its timestamp precision"},
+		{"source still open", func(f *logCase) {
+			f.later.End, f.later.Closed = time.Time{}, false
+		}, "lacks a unique bounded native operation"},
+		{"source inside window lacks operation", func(f *logCase) {
+			f.boundary.Through[3] = f.later.Native.DeclareOrdinal
+			f.laterLog = nil
+		}, "measured native source on connection 3 DECLARE ordinal 22 has no backend operation"},
+		{"cut gap lacks operation", func(f *logCase) {
+			f.boundary.finish([]pgrelay.Transaction{{Statements: []pgrelay.Statement{
 				{Conn: 3, Ordinal: 2, Start: at},
-				{Conn: 3, Ordinal: a.Sources[1].Native.DeclareOrdinal, Start: cut.Add(-time.Nanosecond)},
+				{Conn: 3, Ordinal: f.later.Native.DeclareOrdinal, Start: cut.Add(-time.Nanosecond)},
 			}}})
-		}, false},
-		{"operation outside window", func(a *resourceAttribution, ops *[]backendOperation, _ *resourceMeasurementBoundary, _ *auditPGLog) {
-			s := a.Sources[1]
-			*ops = append(*ops, backendOperation{Serial: 2, Conn: 3, PID: 103, DeclareOrdinal: 22, CloseOrdinal: 25, Begin: s.Begin, End: s.End, ResetOK: true, MemoryContexts: 200})
-		}, false},
+			f.laterLog = nil
+		}, "measured native source on connection 3 DECLARE ordinal 22 has no backend operation"},
+		{"operation outside window", func(f *logCase) {
+			f.ops = append(f.ops, backendOperation{Serial: 2, Conn: 3, PID: 103, DeclareOrdinal: 22, CloseOrdinal: 25, Begin: f.later.Begin, End: f.later.End, ResetOK: true, MemoryContexts: 200})
+		}, "has no unique native row membership"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -355,17 +364,39 @@ func TestResourceAttributionPostCutBackendLogs(t *testing.T) {
 			boundary := resourceBackendBoundary(nil)
 			boundary.CutAt = cut
 			boundary.finish(attributionTxs(first, later))
-			ops := []backendOperation{{Serial: 1, Conn: 3, PID: 103, DeclareOrdinal: 2, CloseOrdinal: 5, Begin: at, End: first.End, ResetOK: true, BaselineRSS: 10, VmHWM: 40}}
-			laterLog := auditPGLog{PID: 103, At: at.Add(6 * time.Millisecond), Kind: "temp", Bytes: 999}
-			c.mutate(&a, &ops, &boundary, &laterLog)
-			measured := slices.Clone(ops)
+			f := logCase{
+				attribution: a,
+				ops:         []backendOperation{{Serial: 1, Conn: 3, PID: 103, DeclareOrdinal: 2, CloseOrdinal: 5, Begin: at, End: first.End, ResetOK: true, BaselineRSS: 10, VmHWM: 40}},
+				boundary:    boundary,
+				laterLog:    &auditPGLog{PID: 103, At: at.Add(6 * time.Millisecond), Kind: "temp", Bytes: 999},
+			}
+			for _, source := range a.Sources {
+				switch source.Read {
+				case 151:
+					f.first = &source
+				case 152:
+					f.later = &source
+				}
+			}
+			if f.first == nil || f.later == nil {
+				t.Fatal("missing named source observations")
+			}
+			f.sources = []*resourceSourceObservation{f.first, f.later}
+			c.mutate(&f)
+			f.attribution.Sources = f.attribution.Sources[:0]
+			for _, source := range f.sources {
+				f.attribution.Sources = append(f.attribution.Sources, *source)
+			}
+			measured := slices.Clone(f.ops)
 			logs := []auditPGLog{
 				{PID: 103, At: at, Kind: "temp", Bytes: 11},
 				{PID: 103, At: at.Add(time.Millisecond), Kind: "memory-contexts", Bytes: 100},
-				laterLog,
 			}
-			report, err := resourceBackendReport(ops, a, boundary, logs)
-			if c.known {
+			if f.laterLog != nil {
+				logs = append(logs, *f.laterLog)
+			}
+			report, err := resourceBackendReport(f.ops, f.attribution, f.boundary, logs)
+			if c.reason == "" {
 				if err != nil || report["cumulative_backend_temp_bytes"] != int64(11) {
 					t.Fatalf("known post-cut cost corrupted the measured window: %+v / %v", report, err)
 				}
@@ -373,11 +404,11 @@ func TestResourceAttributionPostCutBackendLogs(t *testing.T) {
 				if len(rows) != 1 || rows[0].TemporaryBytes != 11 || rows[0].MemoryContexts != 100 || rows[0].Row != resourceIdentity(attributionIdentity(7, 1)) {
 					t.Fatalf("post-cut source entered measured row costs: %+v", rows)
 				}
-			} else if err == nil || report["row_attribution"] != "UNKNOWN" || !reflect.DeepEqual(report["operations"], measured) {
-				t.Fatalf("ambiguous or missing window evidence did not preserve UNKNOWN: %+v / %v", report, err)
+			} else if err == nil || !strings.Contains(err.Error(), c.reason) || report["row_attribution"] != "UNKNOWN" || !reflect.DeepEqual(report["operations"], measured) {
+				t.Fatalf("%s: want UNKNOWN for %q, got %+v / %v", c.name, c.reason, report, err)
 			}
-			if !reflect.DeepEqual(ops, measured) {
-				t.Fatalf("log attribution changed the raw measurement: %+v, want %+v", ops, measured)
+			if !reflect.DeepEqual(f.ops, measured) {
+				t.Fatalf("log attribution changed the raw measurement: %+v, want %+v", f.ops, measured)
 			}
 		})
 	}
