@@ -10,7 +10,10 @@ go_library(
         "process_linux.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/writerhold/holdnative",
-    visibility = ["//packages/envoy/infra/writerhold/holdnative/holddriver:__pkg__"],
+    visibility = [
+        "//packages/envoy/infra/writerhold/heldroute:__pkg__",
+        "//packages/envoy/infra/writerhold/holdnative/holddriver:__pkg__",
+    ],
     deps = select({
         "@rules_go//go/platform:android": [
             "//packages/envoy/infra/seed",

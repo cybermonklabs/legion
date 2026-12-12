@@ -1,7 +1,7 @@
 # External-process writer-hold host
 
 `holdnative` implements `writerhold.Host` for external `nats-server` children on Linux.
-Only the harness driver library, `holddriver`, and its test import it; `holddriver_test` drives that library.
+Two test packages import it: the harness driver library, `holddriver`, which `holddriver_test` drives, and `heldroute`'s tests, which run the post-cut provisioning route on its host.
 Both libraries are `testonly`, so Bazel refuses any production target that links them, and the production `envoy-infra` has no selector for this package.
 It supplies physical facts and process operations, not authorization answers or hold decisions.
 
