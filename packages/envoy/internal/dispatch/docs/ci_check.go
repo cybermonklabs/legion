@@ -113,17 +113,8 @@ func CICheckRule(check CheckAttributes) string {
 // ciRepoRule validates repository applicability independently of how the check is proved.
 // Both document writes and settlement use GitHub's repository grammar.
 //
-// The rollout of ordinary repository scope is reader-first. This build's manifest is block schema
-// version 16 (pmdoc/schema/blocks.json), which reads `plan_role` and `ci_repo` and stages their
-// creation until version 17, so a write adds `ci_repo` only to a document already holding it
-// (pmdoc's refuseUncreatable). An ordinary check already holding `ci_repo` keeps it through
-// reads, edits and settlement: a write refuses only a `ci_repo` that breaks this rule, and
-// settlement removes a broken `ci_check` without erasing valid scope, removes an invalid `ci_repo`
-// and posts one block.invalid per repaired block (reconcileCICheckBlocks, deleteJudgedCICheck,
-// deleteJudgedCIRepo). Every Dispatch process and daemon reader must preserve ordinary scope
-// before a release enables ordinary `ci_repo` creation, and ordinary repository bindings are added
-// only after that writer release is deployed. A recovery build must retain the recorded migration
-// files and the ordinary scope already stored (cmd/dispatch/README.md, "Database migrations").
+// Every Dispatch process and daemon reader must preserve ordinary `ci_repo` scope before a
+// release enables its creation.
 func ciRepoRule(check CheckAttributes) string {
 	if !carriesCIRepo(check) {
 		return ""
