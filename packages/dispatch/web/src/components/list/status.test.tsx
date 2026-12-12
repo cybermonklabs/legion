@@ -1,9 +1,13 @@
 import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 
-import { issueStatuses, statusText } from "../features/project/board-model";
-import { pageStatusDoneText, pageStatusIdleText, pageStatusProgressText } from "../theme/classes";
-import { StatusGlyph } from "./StatusGlyph";
+import { issueStatuses, statusText } from "../../features/project/board-model";
+import {
+  pageStatusDoneText,
+  pageStatusIdleText,
+  pageStatusProgressText,
+} from "../../theme/classes";
+import { StatusGlyph } from "./status";
 import { statusGlyph, statusGlyphElement, statusTone } from "./status-glyph";
 
 /** Each group's shapes, as tag, fill and stroke: a tick for done, a ring with its left half
@@ -86,8 +90,10 @@ test("each status draws its group's shape and colour, named by its words, in Rea
       );
       expect(built.namespaceURI).toBe("http://www.w3.org/2000/svg");
       expect({ status, ...markOf(built) }).toEqual({ status, ...expected });
-      // One markup for both, so the editor's titles and the rows draw exactly what React draws.
-      expect(built.outerHTML).toBe(view.container.innerHTML);
+      // One markup for both, apart from the form naming the DOM builder rather than React.
+      expect(built.outerHTML).toBe(
+        view.container.innerHTML.replace('data-list-form="glyph"', 'data-list-form="dom-glyph"')
+      );
     } finally {
       view.unmount();
     }

@@ -2,6 +2,7 @@ import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, Fragment, type ReactNode, useContext } from "react";
 import { Link } from "react-router-dom";
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { Timestamp } from "../../components/list/age";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   focusVisibleRing,
@@ -11,7 +12,6 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { PlainText } from "../refs/plain-text";
-import { Timestamp } from "../refs/Timestamp";
 import type { WriteAnswer } from "./field-arrival";
 import { PriorityDescription } from "./PriorityDescription";
 import {

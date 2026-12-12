@@ -10,7 +10,7 @@ import {
 import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { dispatchOrigins, hereHref } from "../../api/origins";
-import { StatusGlyph } from "../../components/StatusGlyph";
+import { StatusGlyph } from "../../components/list/status";
 import { borderDefault } from "../../theme/shell-classes";
 import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";

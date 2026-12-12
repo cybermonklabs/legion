@@ -2,7 +2,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-quer
 import { useMemo } from "react";
 import { issueListingQuery, issueQuery, listingFirstPageQuery } from "../../api/queries";
 import type { IssueSummary } from "../../api/types";
-import { claimIsTakeable } from "../issue/ClaimChip";
+import { claimIsTakeable } from "../../components/list/holder";
 import { useAgentText } from "../refs/AgentName";
 import type { AgentRegistry } from "../refs/agent-registry";
 import { openIssueStatuses } from "./board-model";

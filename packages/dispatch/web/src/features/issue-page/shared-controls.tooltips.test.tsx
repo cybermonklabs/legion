@@ -14,8 +14,13 @@ import { ApiError, api } from "../../api/client";
 import type { Actor, Artifact, ArtifactReview, Ask, Priorities, Subscriber } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { CopyButton } from "../../components/CopyButton";
+import { Timestamp } from "../../components/list/age";
+import { ClaimChip } from "../../components/list/holder";
+import { PriorityControl, PriorityEditor } from "../../components/list/priority";
+import { relativeTimeLabel } from "../../components/list/relative-time";
+import { StatusPill } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
-import { LabelPill, Pill, StatusPill } from "../../components/Pill";
+import { LabelPill, Pill } from "../../components/Pill";
 import { PinButton } from "../../components/PinButton";
 import { RefusableButton } from "../../components/RefusableButton";
 import { SearchBox } from "../../components/SearchBox";
@@ -41,13 +46,11 @@ import { ConnectionDot } from "../doc/ConnectionDot";
 import { AskCard } from "../inbox/AskCard";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
-import { ClaimChip } from "../issue/ClaimChip";
 import { GitHubLink } from "../issue/GitHubLink";
 import type { StepEntry } from "../issue/gated-steps";
 import { componentsControlName, IssueComponentsLine } from "../issue/IssueComponentsLine";
 import { IssueLabels } from "../issue/IssueLabels";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl, PriorityEditor } from "../issue/PriorityControl";
 import { RepoControl } from "../issue/RepoControl";
 import {
   RouteReachUnknownMarker,
@@ -58,8 +61,6 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { relativeTimeLabel } from "../refs/relative-time";
-import { Timestamp } from "../refs/Timestamp";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
 import {
@@ -2344,6 +2345,7 @@ const ON_PAGE_FILES = [
   "components/MultiSelect.tsx",
   "components/PeoplePicker.tsx",
   "components/SplitButton.tsx",
+  "components/list/urgency.tsx",
   "features/ask-body/AskAsker.tsx",
   "features/ask-body/AskBody.tsx",
   "features/ask-body/AskHeader.tsx",

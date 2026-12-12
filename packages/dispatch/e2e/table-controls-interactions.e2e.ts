@@ -465,8 +465,8 @@ test("a chip of the Inbox's bar that has the keyboard focus is shown whole, with
     body: walks.join("\n"),
     contentType: "text/plain",
   });
-  // The row's own promise (components/ControlRow.tsx): the Tab key reaches the chips the line
-  // draws in place, and the rest in the panel `+N more` opens, each shown whole. A reader who
+  // The row's own promise (components/list/ControlRow.tsx): the Tab key reaches the chips the
+  // line draws in place, and the rest in the panel `+N more` opens, each shown whole. A reader who
   // cannot see the chip they are on cannot tell which narrowing Enter takes off, which the chips
   // showed whole before this change.
   expect(cut, cut.join("; ")).toEqual([]);
@@ -5088,7 +5088,7 @@ test("a second Enter on the held Snooze selected asks leaves the focus where the
 
 // INFRA-3135, round 25 (the tester's): the panel `+N more` opens lists the chips the line has no
 // room for in a box at most 20rem tall that scrolls what it cannot hold (`MORE_PANEL_CLASS`,
-// web/src/components/ControlRow.tsx:36, over `PANEL_FRAME`, web/src/components/PanelTrigger.tsx:12-13,
+// web/src/components/list/ControlRow.tsx:36, over `PANEL_FRAME`, web/src/components/PanelTrigger.tsx:12-13,
 // drawn at ControlRow.tsx:524-552). At 390x664 these eleven narrowings put ten chips in it, 528 px
 // of chips in a box 318 px tall, so the Tab key walks onto chips that start out of sight. Chromium
 // and WebKit scroll each chip the focus lands on wholly into the box. Firefox scrolls the panel to
@@ -5218,12 +5218,13 @@ test("each chip the Tab key reaches in the Inbox's Filter panel stands wholly in
 // in infra-3135-f-b-ch-6v9q6, infra-3135-f-b-fi-scqg8 and infra-3135-f-b-we-mx5fq): on the Inbox at
 // 390x664, narrowed to its questions with threads waiting above them, the window scrolled 30 px
 // with the control row in sight, Enter on the only chip hands the focus to the Filter trigger
-// (components/ControlRow.tsx:438-439), and in the same commit the Inbox's anchor holds the row
-// nearest the list's centre in place once the window is scrolled at all
-// (features/shell/ViewportAnchor.tsx:541-549, mounted at features/inbox/Inbox.tsx:2634) and
-// scrolls the window by every row the cleared narrowing draws above that row
-// (ViewportAnchor.tsx:744-748). The window went from 30 px to 797 px and the trigger stood at
-// -668 px; Enter on Clear filters took it from 30 px to 1,740 px, the trigger at -1,611 px.
+// (components/list/ControlRow.tsx:438-439), and in the same commit the Inbox's anchor holds the
+// row nearest the list's centre in place once the window is scrolled at all
+// (features/shell/ViewportAnchor.tsx:541-549, mounted as `ListFrame`'s `ViewportAnchor`, in
+// `InboxBody`'s `ListFrame`) and scrolls the window by every row the
+// cleared narrowing draws above that row (ViewportAnchor.tsx:744-748). The window went from 30 px
+// to 797 px and the trigger stood at -668 px; Enter on Clear filters took it from 30 px to
+// 1,740 px, the trigger at -1,611 px.
 // This row, run at 683f1fdf in builds Job infra-3135-f-red-62spp over three threads, read 30 px
 // -> 1,269 px with the trigger at -1,140 px after either press (Firefox: 1,265.7 px, -1,137 px).
 // Chromium, Firefox and WebKit alike; with the window at 0 the anchor holds no row and the trigger

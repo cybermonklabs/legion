@@ -53,6 +53,7 @@ import type {
   IssueReferenceSummary,
   Message,
 } from "../../api/types";
+import { relativeTimeLabel } from "../../components/list/relative-time";
 import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { threadSendKey } from "../inbox/ThreadBody";
@@ -62,7 +63,6 @@ import { MarkdownBody } from "../refs/MarkdownBody";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions, stoppedRoleOptions } from "../refs/party-options";
 import { settleRefPickerSearch } from "../refs/ref-picker-fixture";
-import { relativeTimeLabel } from "../refs/relative-time";
 import { recordedRoles, roleHolders } from "../refs/role-holders";
 import {
   KEYED_SEND_ATTEMPT_MS,

@@ -16,8 +16,12 @@ import { Link } from "react-router-dom";
 
 import { isMapTooLarge } from "../../api/client";
 import { issueMapQuery } from "../../api/issue-map";
+import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
+import { HolderName } from "../../components/list/holder";
+import { PriorityWord } from "../../components/list/priority";
+import { StatusWord } from "../../components/list/status";
+import { MOVING_STATUSES } from "../../components/list/status-glyph";
 import { QueryError } from "../../components/QueryError";
-import { MOVING_STATUSES } from "../../components/status-glyph";
 import {
   textMutedOnCanvas,
   textPrimaryOnSurface,
@@ -32,10 +36,7 @@ import {
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { statusText } from "../project/board-model";
-import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { Timestamp, useRelativeTimeTick } from "../refs/Timestamp";
 import { useMediaQuery } from "../shell/useDialog";
 import { type Box, type MapArrow, routeArrows } from "./issue-map-arrows";
 import {
@@ -367,21 +368,17 @@ function MapCard({
       <span className={`flex flex-wrap items-baseline gap-x-2 ${title}`}>
         <span className={`font-medium ${struck}`}>{card.key}</span>
         {card.resolved_priority === null ? null : (
-          <span className={facts}>P{card.resolved_priority}</span>
+          <PriorityWord className={facts} level={card.resolved_priority} />
         )}
       </span>
       <span className={`block [overflow-wrap:anywhere] ${title} ${struck}`}>{card.title}</span>
       <span className={`mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs ${facts}`}>
-        <span>{statusText(card.status)}</span>
+        <StatusWord status={card.status} wording="plain" />
         <span>
           {card.subtree_done} of {card.subtree_total} done
         </span>
         {card.claim == null ? null : (
-          <AgentName
-            actor={card.claim.actor}
-            className="min-w-0 [overflow-wrap:anywhere]"
-            kind="static"
-          />
+          <HolderName claim={card.claim} className="min-w-0 [overflow-wrap:anywhere]" />
         )}
         <Timestamp at={card.active_at} />
         {today ? <span className="font-medium">Today</span> : null}

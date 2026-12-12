@@ -481,9 +481,9 @@ exports_files(
 )
 
 # What the dispatch-ui job's census of the Dispatch web package's guides and scripts (its step
-# "Check the web package's guides and scripts", //.github/ci/jobs:dispatch-ui_steps) reads in this
-# package where a place or a citation now stands: the workflows whose steps run a script of
-# packages/dispatch (the scripts group's first kind), docs/testing.md and its per-rule
+# "Check the web package's guides, scripts and list parts", //.github/ci/jobs:dispatch-ui_steps)
+# reads in this package where a place or a citation now stands: the workflows whose steps run a
+# script of packages/dispatch (the scripts group's first kind), docs/testing.md and its per-rule
 # guides, whose commands are places of the fourth kind, and the files that cite a section
 # of packages/dispatch/README.md (the guidance group). The daily run finds a new one.
 # keep

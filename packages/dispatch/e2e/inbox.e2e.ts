@@ -112,7 +112,7 @@ test("ask cards show urgency accents and copy their session ID, title, and tmux 
     await expect(mediumAccent).toHaveAccessibleName("Urgency: Medium");
     // The card spends no word on a question's urgency - its accent is the whole mark, and its
     // accessible name says it - while the row it belongs to wears the urgency
-    // mark the list gained, which is the word itself (`RowUrgencyMark`, outside the card).
+    // mark the list gained, which is the word itself (`UrgencyBadge`, outside the card).
     await expect(highAccent.getByText("High", { exact: true })).toHaveCount(0);
     await expect(mediumAccent.getByText("Medium", { exact: true })).toHaveCount(0);
     await expect(inboxRow(page, medium.id).getByText("Medium", { exact: true })).toHaveCount(1);

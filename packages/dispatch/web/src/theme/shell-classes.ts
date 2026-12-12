@@ -40,6 +40,9 @@ export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 export const borderDefault = "border-line";
 export const borderStrong = "border-line-strong";
 export const focusVisibleRing = "focus-visible:ring-focus";
+/** The focus ring a list part's focus target draws: a board column, open or collapsed, an issue
+ *  card, an issue row and an Inbox row. */
+export const listFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
 /** Decorative highlight for an agent pane that can receive a dragged row: the focus accent's
  *  rule and ring, and a wash of `rail-badge`'s `sky-500`, which is fixed in both schemes, as
  *  `brushBand` washes `quote-accent`'s. */

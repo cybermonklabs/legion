@@ -18,7 +18,8 @@ import { useNavigate } from "react-router-dom";
 
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
 import type { Project, SearchResult } from "../../api/types";
-import { ControlRow } from "../../components/ControlRow";
+import { ControlRow } from "../../components/list/ControlRow";
+import { StatusBadge } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
@@ -1069,13 +1070,7 @@ function PaletteDialog({
                       >
                         {header.name}
                       </span>
-                      {header.status === undefined ? null : (
-                        <span
-                          className={`rounded-full px-2 py-0.5 font-medium ${badgeLow.bg} ${badgeLow.text}`}
-                        >
-                          {statusText(header.status)}
-                        </span>
-                      )}
+                      {header.status === undefined ? null : <StatusBadge status={header.status} />}
                     </div>
                     {/* The hits of one owner are a group named by the row above them, so a
                         reader who cannot see that row still hears which issue or document a

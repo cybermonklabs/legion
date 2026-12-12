@@ -192,8 +192,8 @@ const ConversationTurn = memo(function ConversationTurn({
       ref={register}
     >
       <div className="min-w-0 flex-1">
-        {/* The wrapper takes the card's own top margin, which an urgent ask carries for its
-            notch, so the corner mark sits on the card's edge either way. */}
+        {/* The wrapper takes the completed record's top margin, which leaves room for its
+            notch, so the corner mark sits on the frame's edge either way. */}
         <div className="relative">
           <UnreadMark at={item.at} corner />
           {/* The margin shows this same open ask beside the document, so a full two-row

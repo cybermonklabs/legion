@@ -2,12 +2,12 @@ import { actorActText } from "@legion/contracts/actor-label";
 import { Fragment, type ReactNode } from "react";
 
 import type { SearchAsk } from "../../api/types";
+import { Timestamp } from "../../components/list/age";
 import { badgeLow, textMutedOnSelectedCard, textPrimaryOnSurface } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { AskResolutionLine } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
-import { Timestamp } from "../refs/Timestamp";
 import type { TextSource } from "../refs/text-references";
 import { textHead, treeHead } from "../refs/tree-fragment";
 

@@ -10,12 +10,13 @@ import {
 } from "react";
 
 import { askThreadQuery } from "../../api/queries";
-import type { AskRead, AskUrgency, OpenAskOwner } from "../../api/types";
+import type { AskRead, OpenAskOwner } from "../../api/types";
+import { askUrgency, urgencyAccent, urgencyMarks } from "../../components/list/urgency-words";
 import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
-import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { card } from "../../theme/shell-classes";
 import { AskBody, answerTakesQuote } from "../ask-body/AskBody";
 import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
@@ -33,7 +34,6 @@ import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import { keepAnswerPlace } from "./answer-place";
 import type { OwnedAsk } from "./ask-name";
-import { askUrgency } from "./ask-urgency";
 import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { PANE_SCROLLER_SELECTOR } from "./ReadingView";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
@@ -90,15 +90,6 @@ export interface AskCardProps {
    *  Inbox's thread body, which draws the thread inline. Every other surface names nothing. */
   threadOn?: OpenAskOwner | null;
 }
-
-/** The card's urgency accent inside `NoTooltips`, in the new issue page's colours: blocking
- *  the failed red, high the waiting orange, med the questions' blue, low the hairline grey. */
-const PAGE_URGENCY_ACCENT: Record<AskUrgency, string> = {
-  blocking: "border-l-page-failed",
-  high: "border-l-page-waiting",
-  low: "border-l-page-hair",
-  med: "border-l-page-question",
-};
 
 /**
  * One ask on every surface: the ask body (`ask-body/AskBody.tsx`), which draws the ask's
@@ -354,7 +345,7 @@ export function AskCard({
         className={
           inBlock
             ? "relative mt-3"
-            : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${askUrgencyAccent[urgency]}` : `${pageHairBorder} ${pagePaperBg} ${PAGE_URGENCY_ACCENT[urgency]}`}`
+            : `relative rounded-xl border-l-4 shadow-sm ${variant === "compact" ? "px-3 pt-3 pb-3" : dense ? "px-3 pt-2 pb-3" : "px-4 pt-4 pb-4"} ${tooltips ? `${card} ${urgencyAccent(urgency, "main")}` : `${pageHairBorder} ${pagePaperBg} ${urgencyAccent(urgency, "page")}`}`
         }
         // The one handle on a card as a whole, carrying the question the card draws: a page-level
         // key that must not fire while the reader is answering an ask (the issue page's priority
@@ -363,6 +354,7 @@ export function AskCard({
         // `Inbox.tsx`). Neither asks for a test id.
         data-ask-card={displayedAsk.id}
         data-testid={`ask-${displayedAsk.id}`}
+        {...(!inBlock ? urgencyMarks("accent") : {})}
         ref={setArticle}
         // The card in hand (`AskBody`'s keys): a press on its own text, not on a control, gives the
         // card itself the focus, so its Enter puts the cursor in the answer box

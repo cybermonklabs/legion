@@ -4,7 +4,7 @@
  * strip laid out by its width is redrawn by all three: the viewport resizing it, a child growing (a
  * live count, a title arriving), and a child added or taken away. Answers the function that stops
  * both observers. `components/useScrollEnds.ts` and the chips line of
- * `components/ControlRow.tsx` read it.
+ * `components/list/ControlRow.tsx` read it.
  * happy-dom has no `ResizeObserver` of its own: the unit suite installs one, and without it a
  * strip is still measured whenever its content changes.
  */

@@ -11,14 +11,13 @@ import {
   type Page,
   test,
 } from "@playwright/test";
-
+import { relativeTimeLabel } from "../web/src/components/list/relative-time";
 import { ASK_LINE_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import {
   DEFAULT_MARGIN_WIDTH,
   MARGIN_WIDTH_STEP,
   MIN_MARGIN_WIDTH,
 } from "../web/src/features/margin/margin-width";
-import { relativeTimeLabel } from "../web/src/features/refs/relative-time";
 import {
   answerAsk,
   createAsk,
@@ -166,11 +165,11 @@ function recordHeader(options: { anchored: boolean; notched: boolean }): Drawn {
 }
 
 /** An open issue holding every state a card and a record draw, each ask anchored in the spec and
- *  asked by the long-titled session: one waiting on the reader, blocking, so its card draws the
- *  urgency notch; one whose turn the reader's question handed back to the session; one the
- *  reader answered, high, so its record draws the notch too; one the reader resolved; one the
- *  session retracted, whose label is the longest word a resolution draws; and one the reader
- *  declined to answer, through the route the card's **Decline to answer** writes to. */
+ *  asked by the long-titled session: one waiting on the reader, blocking, whose open card draws
+ *  an urgency accent and no notch; one whose turn the reader's question handed back to the
+ *  session; one the reader answered, high, whose record draws the notch; one the reader resolved;
+ *  one the session retracted, whose label is the longest word a resolution draws; and one the
+ *  reader declined to answer, through the route the card's **Decline to answer** writes to. */
 async function seedAsks() {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({

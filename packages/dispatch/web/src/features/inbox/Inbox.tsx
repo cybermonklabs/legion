@@ -1,11 +1,11 @@
 import { awaitsDecision, INBOX_DISMISSED_PAGE } from "@legion/contracts/dispatch-api-constants";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  type ComponentProps,
   type FocusEvent,
   type ReactNode,
   type RefObject,
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -21,7 +21,6 @@ import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { ANSWERS_PATH } from "../../app-route-paths";
 import type { BarActionProps } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
-import { ControlRow } from "../../components/ControlRow";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
@@ -36,6 +35,12 @@ import {
 } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { ControlRow } from "../../components/list/ControlRow";
+import { InboxRowShell, ShortRowFrame } from "../../components/list/InboxRowFrame";
+import { ListFrame } from "../../components/list/ListFrame";
+import { PriorityControl } from "../../components/list/priority";
+import { UrgencyBadge } from "../../components/list/urgency";
+import { askUrgency } from "../../components/list/urgency-words";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -67,9 +72,7 @@ import {
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  surfaceMutedBg,
   textMutedOnSurface,
-  textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
 import { AskHandOn } from "../ask-body/AskHandOn";
@@ -78,7 +81,6 @@ import { declineRefusal } from "../ask-body/DeclineControl";
 import { CredentialRequestsSection } from "../credentials/CredentialRequestsSection";
 import { type CredentialRequests, useCredentialRequests } from "../credentials/pending";
 import { issuePriority } from "../issue/issue-priority";
-import { PriorityControl } from "../issue/PriorityControl";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
@@ -95,7 +97,6 @@ import {
   type InboxSort,
   NO_FILTER_VALUE,
 } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import {
   DIALOG_SCOPE,
@@ -108,7 +109,7 @@ import {
 } from "../shell/keymap";
 import { closestMatching, focusedMatching, roveFocus, roveIndex } from "../shell/roving";
 import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
+import type { ViewportAnchor } from "../shell/ViewportAnchor";
 import {
   defineSelectionKey,
   quotableSelection,
@@ -128,11 +129,9 @@ import {
   useAskAssign,
 } from "./AssignToMe";
 import { answerFailure, clarificationFailure } from "./answer-failure";
-import { formatAskAge } from "./ask-age";
 import { outsideAskCard } from "./ask-card";
 import { askCardActions, useAskCardKeys } from "./ask-card-keys";
 import { type AskOrdinal, askOrdinals } from "./ask-name";
-import { askUrgency } from "./ask-urgency";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
 import { ComposeDialog } from "./ComposeDialog";
@@ -142,7 +141,6 @@ import {
   DISMISSED_SHORT_ROW_PX,
   DismissedWindow,
   type DismissedWindowHandle,
-  WindowSlotContext,
 } from "./dismissed-window";
 import { inboxEntryState } from "./entry-state";
 import {
@@ -204,7 +202,7 @@ import {
   type ReadingViewTarget,
   useReadingViewLanding,
 } from "./ReadingView";
-import { RowApprovalMark, RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
+import { RowApprovalMark, RowKindIcon } from "./RowMarks";
 import {
   BulkSnoozingContext,
   ROW_SNOOZE_SELECTOR,
@@ -363,14 +361,6 @@ function rowAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, ROW_SELECTOR);
 }
 
-/** Everything inside a short row that answers a click itself: its links, its checkbox, and
- *  whatever control a row gains later. A click on one of those is that control's - the link
- *  opens the ask inside its issue or document, the checkbox marks the row - so the row's own
- *  selection stands down for it, the rule the margin's cards hold to (`margin/ThreadCard.tsx`).
- *  Everywhere else in the row, its title and its time included, the click is the row's and
- *  selects it. */
-const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
-
 /** What every row layout is given: the row, where it sits, and the reader's marks on it. */
 interface InboxRowProps {
   /** The band this row is drawn under, for the fold and the held-row rule. */
@@ -394,77 +384,6 @@ interface InboxRowProps {
 /** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
 const MARK_SELECTOR = 'input[type="checkbox"]';
 
-/** The `<li>` both layouts sit in: where the row is, what the reader's hand does to it, and the
- *  marks the selected row carries. Only the short row is selectable, so only it is ever drawn
- *  as the selected one. */
-function InboxRowShell({
-  children,
-  group: groupKey,
-  onRelease,
-  onSelect,
-  row,
-  section,
-  selected,
-}: {
-  children: ReactNode;
-  group: string;
-  onRelease: (() => void) | undefined;
-  /** Selects this row, which is what the reading column shows; the short row alone has one. */
-  onSelect: ((id: string, event?: Event) => void) | undefined;
-  row: InboxListRow;
-  section: InboxSection;
-  /** Whether this is the row the reading column is showing. */
-  selected: boolean;
-}): ReactNode {
-  const id = rowId(row);
-  const slot = useContext(WindowSlotContext);
-  const releaseOnFocusOut =
-    onRelease === undefined
-      ? undefined
-      : (event: FocusEvent<HTMLLIElement>) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) onRelease();
-        };
-  return (
-    /* The keyboard selects a row through the Inbox's own registry (`j`, `k` and the arrows),
-       which needs no handler on the row itself; the click is the pointer's way to that same
-       selection.
-       biome-ignore lint/a11y/useKeyWithClickEvents: explained just above. */
-    <li
-      aria-current={selected ? "true" : undefined}
-      aria-posinset={slot === undefined ? undefined : slot.index + 1}
-      aria-setsize={slot?.count}
-      className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
-        selected ? surfaceMutedBg : ""
-      }`}
-      data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
-      data-inbox-group={groupKey}
-      data-inbox-row={id}
-      data-inbox-section={section}
-      data-inbox-selected={selected ? "true" : undefined}
-      data-index={slot?.index}
-      onBlur={releaseOnFocusOut}
-      onClick={
-        onSelect === undefined
-          ? undefined
-          : (event) => {
-              if (
-                event.target instanceof Element &&
-                closestMatching(event.target, ROW_CONTROL_SELECTOR) !== null
-              ) {
-                return;
-              }
-              onSelect(id, event.nativeEvent);
-            }
-      }
-      onPointerLeave={onRelease}
-      ref={slot?.measure}
-      tabIndex={-1}
-    >
-      {children}
-    </li>
-  );
-}
-
 /** What a short row adds to every row layout's props: on the Inbox page the row is selectable,
  *  and the one the reading column shows is drawn as selected. */
 interface ShortRowProps {
@@ -476,97 +395,6 @@ interface ShortRowProps {
   phone: boolean;
   /** Whether this is the row the reading column is showing. */
   selected: boolean;
-}
-
-/**
- * The frame both short rows draw in: R6's "title line, then a line of marks", in three named
- * groups in this order:
- *
- * - Line one, **Title**: the mark checkbox, the kind's icon, what the row is about, and the time
- *   it was last written in. It is one group that never wraps: at any width the title is the one
- *   element that shortens, ending in an ellipsis with its whole text as the title.
- * - Line two, **Marks**: the approval mark, priority tag and an ask's urgency. The owner and
- *   any actions wrap together when the issue key and controls no longer fit next to the marks.
- *   The title can shorten; the key, marks and controls do not.
- *
- * On a phone (`text` given) a third group follows, **Text**: what the row's writer wrote, on
- * at most two lines that end in an ellipsis. With who wrote (on line one for a question, in the
- * text for a thread) and what it is about (the owner), the row says what it holds unopened. There
- * line one keeps its words' height (`[data-inbox-row-head]` in styles.css): the row is its
- * title link's target, so the first row's words start right under the page's one bar.
- *
- * `children` is drawn under those lines.
- */
-function ShortRowFrame({
-  age,
-  check,
-  children,
-  group: groupKey,
-  onRelease,
-  onSelect,
-  owner,
-  row,
-  section,
-  selected,
-  text,
-  title,
-}: Omit<ShortRowProps, "phone"> & {
-  /** When the row was last written in, as its own kind reads a time. */
-  age: ReactNode;
-  /** The mark checkbox, or the space a row that takes no mark leaves where it would be. */
-  check: ReactNode;
-  children?: ReactNode;
-  group: string;
-  onRelease: (() => void) | undefined;
-  /** The row's owner and any controls that wrap with it. */
-  owner: ReactNode;
-  row: InboxListRow;
-  section: InboxSection;
-  /** On a phone, what the row's writer wrote, under line two; undefined at every other width. */
-  text?: ReactNode;
-  /** What line one names: the row's subject, or on a phone who wrote it. */
-  title: ReactNode;
-}): ReactNode {
-  return (
-    <InboxRowShell
-      group={groupKey}
-      onRelease={onRelease}
-      onSelect={onSelect}
-      row={row}
-      section={section}
-      selected={selected}
-    >
-      <div className={`flex flex-col py-1.5 ${text === undefined ? "gap-0.5" : "gap-1"}`}>
-        <div className="flex items-center gap-2" data-inbox-row-head="">
-          {check}
-          <RowKindIcon type={rowType(row)} />
-          {title}
-          <time
-            className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
-            dateTime={rowLastActivityAt(row)}
-            {...{ elementtiming: "inbox-content" }}
-          >
-            {age}
-          </time>
-        </div>
-        <div
-          className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 pl-6"
-          data-inbox-row-context=""
-        >
-          <RowApprovalMark gate={rowApprovalGate(row)} />
-          <RowPriorityTag priority={rowPriority(row)} />
-          <RowUrgencyMark urgency={rowUrgency(row)} />
-          <div className="flex min-w-0 grow items-baseline gap-2">{owner}</div>
-        </div>
-        {text === undefined ? null : (
-          <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
-            {text}
-          </div>
-        )}
-        {children}
-      </div>
-    </InboxRowShell>
-  );
 }
 
 /** What a short row says of a write the column made for its row - an answer, a decline, a
@@ -593,6 +421,24 @@ function RowWriteNote({
     );
   }
   return out === undefined ? null : <p className={`pl-6 text-xs ${textMutedOnCanvas}`}>{out}</p>;
+}
+
+/** What both short rows hand their frame from the row alone: its last activity, its id, its
+ *  kind's icon, its priority and its urgency. */
+function shortRowMarks(
+  row: InboxListRow
+): Pick<
+  ComponentProps<typeof ShortRowFrame>,
+  "approval" | "at" | "id" | "kind" | "priority" | "urgency"
+> {
+  return {
+    approval: <RowApprovalMark gate={rowApprovalGate(row)} />,
+    at: rowLastActivityAt(row),
+    id: rowId(row),
+    kind: <RowKindIcon type={rowType(row)} />,
+    priority: rowPriority(row),
+    urgency: rowUrgency(row),
+  };
 }
 
 /** An open question on the Inbox page: its first line, how long it has waited, and the issue or
@@ -654,7 +500,8 @@ function AskShortRow({
   );
   return (
     <ShortRowFrame
-      age={formatAskAge(rowLastActivityAt(row))}
+      age="compact"
+      {...shortRowMarks(row)}
       check={
         <>
           {reads}
@@ -665,7 +512,6 @@ function AskShortRow({
       onRelease={onRelease}
       onSelect={onSelect}
       owner={<InboxOwnerLink ask={ask} rowOwner sizedByKey />}
-      row={row}
       section={section}
       selected={selected}
       text={phone ? question : undefined}
@@ -785,7 +631,8 @@ function ThreadShortRow({
   const replyRefused = useHeldRefusalOf(replies.retries, thread.thread_id);
   return (
     <ShortRowFrame
-      age={<Timestamp at={rowLastActivityAt(row)} />}
+      age="relative"
+      {...shortRowMarks(row)}
       check={
         <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
       }
@@ -805,7 +652,6 @@ function ThreadShortRow({
           </div>
         </>
       }
-      row={row}
       section={section}
       selected={selected}
       text={
@@ -874,9 +720,9 @@ function InboxCardRow({
   return (
     <InboxRowShell
       group={groupKey}
+      id={rowId(row)}
       onRelease={onRelease}
       onSelect={undefined}
-      row={row}
       section={section}
       selected={false}
     >
@@ -895,7 +741,7 @@ function InboxCardRow({
           className="flex min-w-0 max-w-full flex-wrap items-center gap-1 pl-6"
           data-inbox-card-actions=""
         >
-          <RowUrgencyMark urgency={askUrgency(ask.urgency)} />
+          <UrgencyBadge urgency={askUrgency(ask.urgency)} />
           {ask.issue_key === null ? null : (
             <PriorityControl issueKey={ask.issue_key} priority={issuePriority(ask)} />
           )}
@@ -933,9 +779,9 @@ function ThreadCardRow({
   return (
     <InboxRowShell
       group={groupKey}
+      id={rowId(row)}
       onRelease={onRelease}
       onSelect={undefined}
-      row={row}
       section={section}
       selected={false}
     >
@@ -4185,11 +4031,16 @@ function InboxBody({
     presentedBands.current = { headings: [], layout };
     const empty = (
       // The list column is the list's own stop, so it is named: a labelled `<section>` is a region.
-      <section
-        aria-label="Inbox list"
-        {...{ [LIST_ATTRIBUTE]: "" }}
-        data-testid="inbox-list"
-        ref={listScroller}
+      // It is the list's frame with no row in it (`ListFrame`), drawn where the list draws its
+      // frame, so the column stays one element as the last row goes and the first comes back.
+      <ListFrame
+        box={{
+          "aria-label": "Inbox list",
+          "data-testid": "inbox-list",
+          element: "section",
+          marks: { [LIST_ATTRIBUTE]: "" },
+          ref: listScroller,
+        }}
       >
         {threads.refused ? (
           <ThreadsRefused focus />
@@ -4204,7 +4055,7 @@ function InboxBody({
             tabIndex={-1}
           />
         )}
-      </section>
+      </ListFrame>
     );
     const emptySubject = paneSelection.showing([]);
     // Only the supplementary section remains once every read has answered and no list content
@@ -4383,53 +4234,78 @@ function InboxBody({
     // in itself, and the end of the page's where the window scrolls it, so with either scrolled to
     // its end the last row stands wholly above the bar. The room is at the end alone, so nothing
     // above the list moves when the bar comes, and it goes with the bar.
-    <section
-      aria-label="Inbox list"
-      className={
-        mode === "columns"
-          ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
-          : phonePage
-            ? undefined
-            : "pb-[var(--inbox-selection-bar-top,0px)]"
-      }
-      {...{ [LIST_ATTRIBUTE]: "" }}
-      data-testid="inbox-list"
-      ref={listScroller}
-      style={mode === "columns" ? { overflowAnchor: "none" } : undefined}
-    >
-      <ViewportAnchor
-        arriving={unfolded === null ? undefined : (id) => unfolded.has(id)}
-        className="space-y-4"
-        group="data-inbox-section"
-        item={ROW_ATTRIBUTE}
-        leaving={(id) =>
+    //
+    // The list frame (`ListFrame`) draws the section, its anchor and the list with no window of
+    // its own: outside the Dismissed view every row the bands reveal or hold stays mounted under
+    // the one keyed `<ul>`, and the Dismissed view draws its one band through its window
+    // (`DismissedWindow`).
+    <ListFrame
+      anchor={{
+        arriving: unfolded === null ? undefined : (id) => unfolded.has(id),
+        className: "space-y-4",
+        group: "data-inbox-section",
+        item: ROW_ATTRIBUTE,
+        leaving: (id) =>
           leavingNow(id) ||
           askWriteOut(id) ||
           ownSend.leaving(id) ||
           reviewedHere.current.has(id) ||
           replying.has(id) ||
-          folding.current?.has(id) === true
-        }
-        ref={viewport}
-        rootRef={listRef}
-        scroller={mode === "columns" ? listScroller : scroller}
-      >
-        {/* Without this line a reader whose threads could not be read would take the ask rows
-            for all that waits on them (`ThreadsRefused`). */}
-        {threads.refused ? <ThreadsRefused /> : null}
-        {showDismissed ? (
-          <DismissedWindow
-            box={mode === "columns" ? listScroller : scroller}
-            handle={dismissedWindow}
-            nextCursor={threads.nextCursor}
-            onNearEnd={threads.showMore}
-            renderRow={(row) => renderRow(ALL_GROUP_KEY, row)}
-            rowHeight={mode === "cards" ? DISMISSED_CARD_ROW_PX : DISMISSED_SHORT_ROW_PX}
-            rows={drawn[0]?.rows ?? []}
-          />
-        ) : (
-          <ul className="space-y-3">
-            {drawn.flatMap(({ band, rows: visible }, index) =>
+          folding.current?.has(id) === true,
+        rootRef: listRef,
+        scroller: mode === "columns" ? listScroller : scroller,
+      }}
+      body={(lines) => (
+        <>
+          {/* Without this line a reader whose threads could not be read would take the ask rows
+              for all that waits on them (`ThreadsRefused`). */}
+          {threads.refused ? <ThreadsRefused /> : null}
+          {showDismissed ? (
+            <DismissedWindow
+              box={mode === "columns" ? listScroller : scroller}
+              handle={dismissedWindow}
+              nextCursor={threads.nextCursor}
+              onNearEnd={threads.showMore}
+              renderRow={(row) => renderRow(ALL_GROUP_KEY, row)}
+              rowHeight={mode === "cards" ? DISMISSED_CARD_ROW_PX : DISMISSED_SHORT_ROW_PX}
+              rows={drawn[0]?.rows ?? []}
+            />
+          ) : (
+            <ul className="space-y-3">{lines}</ul>
+          )}
+          {/* The Dismissed view's own **Show more**: the next page of dismissals, read from the
+              cursor the last page named, rather than rows this page is holding back, held while
+              that page loads (`heldPress`). */}
+          {threads.showMore === undefined ? null : (
+            <button
+              className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+              data-inbox-show-more="dismissed"
+              {...heldPress(threads.showingMore, threads.showMore)}
+              type="button"
+            >
+              {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
+            </button>
+          )}
+        </>
+      )}
+      box={{
+        "aria-label": "Inbox list",
+        className:
+          mode === "columns"
+            ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pb-[var(--inbox-selection-bar-top,0px)] pl-5"
+            : phonePage
+              ? undefined
+              : "pb-[var(--inbox-selection-bar-top,0px)]",
+        "data-testid": "inbox-list",
+        element: "section",
+        marks: { [LIST_ATTRIBUTE]: "" },
+        ref: listScroller,
+        style: mode === "columns" ? { overflowAnchor: "none" } : undefined,
+      }}
+      lines={
+        showDismissed
+          ? null
+          : drawn.flatMap(({ band, rows: visible }, index) =>
               groupItems({
                 folded: folded.has(band.key),
                 // On a phone the first band draws no heading over the first row, which shows its
@@ -4441,9 +4317,9 @@ function InboxBody({
                 held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
                 onShowMore: showMore,
                 // Folding a band shut takes the rows it draws off the list, and opening it brings
-                // back the rows its fold held, as the reader asked: they are named to the anchor
-                // as leaving, or as arriving, for the commit that folds or opens it, and its
-                // **Show more** goes or comes with them.
+                // back the rows its fold held, as the reader asked: they are named to the anchor as
+                // leaving, or as arriving, for the commit that folds or opens it, and its **Show
+                // more** goes or comes with them.
                 onToggleFold: (key) => {
                   if (folded.has(key)) {
                     const drawnNow = new Set(visible.map((row) => rowId(row)));
@@ -4458,24 +4334,10 @@ function InboxBody({
                 renderRow: (row) => renderRow(band.key, row),
                 rows: visible,
               })
-            )}
-          </ul>
-        )}
-        {/* The Dismissed view's own **Show more**: the next page of dismissals, read from the
-            cursor the last page named, rather than rows this page is holding back, held while
-            that page loads (`heldPress`). */}
-        {threads.showMore === undefined ? null : (
-          <button
-            className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
-            data-inbox-show-more="dismissed"
-            {...heldPress(threads.showingMore, threads.showMore)}
-            type="button"
-          >
-            {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
-          </button>
-        )}
-      </ViewportAnchor>
-    </section>
+            )
+      }
+      ref={viewport}
+    />
   );
 
   // Nothing to read is nothing to select, so an empty list is the whole Inbox above, as it is

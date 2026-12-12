@@ -38,7 +38,7 @@ export function patchAnswer(issue: IssueDetails, input: UpdateIssueInput): Issue
   });
 }
 
-/** The claim the tests of the claim's chip and of its row of Details (`ClaimChip.test.tsx`,
+/** The claim the tests of the claim's chip and of its row of Details (`components/list/holder.test.tsx`,
  *  `IssueClaimControl.test.tsx`) put on `claimIssue`: a session's, which the agent list names. */
 export const sessionClaim: IssueClaim = {
   actor: { kind: "session", id: "session-one", origin: { session_title: "Implementer" } },

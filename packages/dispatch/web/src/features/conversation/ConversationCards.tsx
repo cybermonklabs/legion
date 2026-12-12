@@ -14,6 +14,7 @@ import type {
   MessageWithTrees,
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
+import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
@@ -44,7 +45,6 @@ import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { documentItemPath } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
@@ -99,12 +99,12 @@ function recipientOf(deliveries: readonly MessageDelivery[], target: string | nu
 
 /**
  * Where the mark goes on a card that draws no metadata line to carry it: over the card's
- * top-right corner, out of the flow, as an ask's own urgency notch hangs over its top-left
- * (`AskCard`). The read mark clears about a second after the card is on screen, and a mark
- * with a block of its own would drop every card under it by that block's height as it went,
+ * top-right corner, out of the flow, as a completed record's urgency notch hangs over its
+ * top-left (`RecordAskHeader`). The read mark clears about a second after the card is on screen.
+ * A mark with a block of its own would drop every card under it by that block's height as it went,
  * under a finger already reaching for one. The 8 px lift leaves the mark's lower half inside
  * the card's own top padding, so it covers no text, and `z-[1]` paints it over a card that is
- * positioned itself (`AskCard` again) while staying under the docked composer's `z-[8]`, which
+ * positioned itself (`AskCard`) while staying under the docked composer's `z-[8]`, which
  * the list scrolls behind on a phone.
  */
 const CORNER_MARK = "absolute -top-2 right-2 z-[1]";
