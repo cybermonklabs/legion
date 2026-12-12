@@ -779,11 +779,15 @@ func searchBM25AnyWord(text string) string {
 // SearchBM25Read is the bm25 read's answer: each candidate's list, kind, id and written time, in the
 // read's order (searchBM25ReadSQL), which a statement of the present binds as four arrays, and the
 // query's reading (readSearchEngine), whose ranked words and conditions the statement binds too.
-// The embedding harness reads the four lists of ReadBM25's answer to place a query's keyword hits
-// as the statement of the present places them.
+// Conditions is that reading's conditions (searchEngine.conditions), empty for a query that writes
+// no operator, which a meaning statement of the present holds each meaning row to
+// (searchBM25MeaningPage). The embedding harness (internal/dispatch/embedharness) reads the four
+// lists of ReadBM25's answer to place a query's keyword hits as the statement of the present places
+// them, and Conditions to hold its meaning rows to them as that statement does.
 type SearchBM25Read struct {
 	Lists, Kinds, IDs []string
 	Written           []time.Time
+	Conditions        string
 	engine            searchEngine
 }
 
@@ -817,7 +821,7 @@ func searchBM25ReadArguments(parameters SearchParameters, engine searchEngine) [
 // which Postgres ends as it ends any statement past its bound (searchStatementEnded). The read is
 // the set of kinds' own (searchKinds.keywords), whatever vector set the statement after it reads,
 // since it reads none. The embedding harness (internal/dispatch/embedharness) runs it too, for the
-// keyword lists a keyword-only answer it fuses was ranked from.
+// keyword lists a keyword-only answer it fuses was ranked from and the conditions of the query.
 func ReadBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, bound time.Duration) (SearchBM25Read, error) {
 	started := time.Now()
 	statements := parameters.kinds.keywords()
@@ -858,11 +862,12 @@ func ReadBM25(ctx context.Context, tx pgx.Tx, parameters SearchParameters, bound
 }
 
 // scanBM25Read is the bm25 read's answer in rows, a run of its statement: each candidate's list,
-// kind, id and written time, in the read's order, beside engine, the query's reading. It closes
-// rows. ReadBM25 reads its read through it, and so does a test that runs another text of the read.
+// kind, id and written time, in the read's order, beside engine, the query's reading, and its
+// conditions. It closes rows. ReadBM25 reads its read through it, and so does a test that runs
+// another text of the read.
 func scanBM25Read(rows pgx.Rows, engine searchEngine) (SearchBM25Read, error) {
 	defer rows.Close()
-	read := SearchBM25Read{engine: engine}
+	read := SearchBM25Read{Conditions: engine.conditions, engine: engine}
 	for rows.Next() {
 		var list, kind, id string
 		var written time.Time

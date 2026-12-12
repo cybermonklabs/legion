@@ -35,27 +35,31 @@ func topItems(results []RunResult) []Item {
 
 // fusedThroughTheArms is, for each of queries, the answer the harness's fusion gives the
 // keyword-only answers of keywords, the meaning list of set as search's own arms read it
-// (meaningOnlyStatement) and the windows of those answers' documents and comments in set as
-// search's own-window legs read them (ownWindowsOf), at floor: the fusion with nothing of the
-// harness's sample or of its own ranking in it. Every read runs as the caller whose answers
-// keywords holds, who sees what viewer names (copyRunViewer). vectors are the queries' vectors by
-// set's embedder, whose identity is identity. A query keywords holds no answer for is fused with
-// no keyword hit.
+// (meaningOnlyStatement), held to the query's conditions (keywordAnswerOf), and the windows in set
+// of the documents and comments of the query's body list as search's own-window legs read them
+// (ownWindowsOf), at floor: the fusion with nothing of the harness's sample or of its own ranking
+// in it. Every read runs as the caller whose answers keywords holds, who sees what viewer names
+// (copyRunViewer). vectors are the queries' vectors by set's embedder, whose identity is identity.
+// A query keywords holds no answer for is fused with no keyword hit.
 func fusedThroughTheArms(t testing.TB, ctx context.Context, database *store.Store, set vectorsets.Set, identity string, viewer model.Viewer, floor float64, queries []Query, vectors [][]float32, keywords SavedRun) [][]FusedRow {
 	t.Helper()
 	fused := make([][]FusedRow, len(queries))
 	statements := meaningOnlyStatements(t, set)
 	for index, query := range queries {
-		line, _ := keywords.Line(query.ID)
-		answer, _, err := keywordAnswerOf(ctx, database, viewer, query, line)
-		if err != nil {
-			t.Fatal(err)
-		}
 		rows, err := meaningOnlyRows(ctx, database, statements[query.Project != ""], vectors[index], floor, identity, query.Project, viewer)
 		if err != nil {
 			t.Fatalf("query %s: %v", query.ID, err)
 		}
-		own, err := ownWindowsOf(ctx, database, set, identity, vectors[index], answer.Hits)
+		meaning := make([]Item, len(rows))
+		for at, row := range rows {
+			meaning[at] = row.Item
+		}
+		line, _ := keywords.Line(query.ID)
+		answer, _, err := keywordAnswerOf(ctx, database, viewer, query, line, meaning)
+		if err != nil {
+			t.Fatal(err)
+		}
+		own, err := ownWindowsOf(ctx, database, set, identity, vectors[index], answer.Body)
 		if err != nil {
 			t.Fatalf("query %s: %v", query.ID, err)
 		}
@@ -91,12 +95,12 @@ func currentClient(t *testing.T, candidates []Candidate, signIn SignIn) (Candida
 // TestHarnessFusionMatchesMainsFullSearch is the harness's fusion control on the copy
 // (dispatch://INFRA-5538, RC7): in a copy run of main and the head's commit, both served with
 // production's embedder settings, main's keyword-only answers fused at the floor 0.25 with main's
-// meaning list of the copy's own vectors, read through main's meaning arms, and with the windows
-// of those answers' documents and comments, read as main's own-window legs read them
-// (fusedThroughTheArms), are main's full-search top 10, for each query neither run answered
-// degraded. embed-harness.sh's fusion-control mode runs it with the two saved runs of main the
-// copy Job wrote. A query whose two lists differ fails it; the tuning half's are named, and the
-// held-out half's counted.
+// meaning list of the copy's own vectors, read through main's meaning arms and held to each
+// query's conditions, and with the windows of the documents and comments of each query's body
+// list, read as main's own-window legs read them (fusedThroughTheArms), are main's full-search top
+// 10, for each query neither run answered degraded. embed-harness.sh's fusion-control mode runs it
+// with the two saved runs of main the copy Job wrote. A query whose two lists differ fails it; the
+// tuning half's are named, and the held-out half's counted.
 func TestHarnessFusionMatchesMainsFullSearch(t *testing.T) {
 	// Not parallel: a measurement on a copy, which embeds each query through a model service.
 	if os.Getenv(fusionControlEnv) != "1" {

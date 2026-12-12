@@ -1878,8 +1878,8 @@ Each mode but `unpack` and `dump-set` runs one test of `internal/dispatch/embedh
 
 | Mode | Test | What it does |
 | --- | --- | --- |
-| `compare` | `TestEmbeddingHarness` | Embeds the sample and the tuning half's queries through each candidate, and writes each setup's ranked meaning list and its ranked list of documents and comments as saved runs of `score_set.py`. With `--keywords` it also writes each meaning list fused with `main`'s keyword-only answers at each floor, with the nearest passages of those answers' documents and comments ([The floor fit](#the-floor-fit)). |
-| `fusion-control` | `TestHarnessFusionMatchesMainsFullSearch` | Fuses `main`'s keyword-only answers at the floor 0.25 with `main`'s meaning list of the copy's current vectors and with the windows of those answers' documents and comments in that set. It fails for each query whose top 10 is not `main`'s full-search top 10, and leaves out a query that either run answered degraded. |
+| `compare` | `TestEmbeddingHarness` | Embeds the sample and the tuning half's queries through each candidate, and writes each setup's ranked meaning list and its ranked list of documents and comments as saved runs of `score_set.py`. With `--keywords` it also writes each meaning list fused with `main`'s keyword-only answers at each floor, with the nearest passages of the documents and comments of each query's BM25 body list ([The floor fit](#the-floor-fit)). |
+| `fusion-control` | `TestHarnessFusionMatchesMainsFullSearch` | Fuses `main`'s keyword-only answers at the floor 0.25 with `main`'s meaning list of the copy's current vectors, held to each query's conditions, and with the windows in that set of the documents and comments of each query's BM25 body list. It fails for each query whose top 10 is not `main`'s full-search top 10, and leaves out a query that either run answered degraded. |
 | `sample-control` | `TestHarnessSampleControl` | In the gate run's Job, gives the mean share of the head's meaning-only top 10 that the harness's top 10 holds. It fails below 0.8. |
 | `fit-floor` | `TestFloorFit` | Chooses the floor from a table of measured floors. It reads no database. |
 | `unpack` | none | Writes the saved runs that `compare` or `sample-control` printed, from the copy run's raw log or from the script's output. |
@@ -1964,7 +1964,7 @@ The saved runs of a candidate named `embed-v5` are:
 | `embed-v5.text-1` | Text version 1 for every passage and issue. Written with `steps=all`. |
 | `embed-v5.text-2-issue-1` | The passages' version-2 context with each issue's version-1 text. Written with `steps=all`. |
 | `embed-v5.text-2-issue-<L>` | Text version 2 with each issue's spec cut at `<L>` runes. One for each length of `--spec-runes`. |
-| `<setup>.floor-<F>` | That setup's meaning list and the nearest passages of the keyword-only answers' documents and comments, fused with those answers at the floor `<F>` ([The floor fit](#the-floor-fit)). Written with `--keywords`. |
+| `<setup>.floor-<F>` | That setup's meaning list and the nearest passages of the documents and comments of each query's BM25 body list, fused with the keyword-only answers at the floor `<F>` ([The floor fit](#the-floor-fit)). Written with `--keywords`. |
 | `<setup>.documents-comments` | That setup's documents and comments alone, ranked by cosine similarity ([The measure of documents and comments](#the-measure-of-documents-and-comments)). Written for each setup, with or without `--keywords`. |
 
 To compare the candidates of RC3 on a copy, add an entry like this one to the head build's `scripts` list:
@@ -2001,9 +2001,9 @@ It writes every run or none: it refuses an output that was cut, a run whose line
 ### The floor fit
 
 With `--keywords`, `compare` fuses each setup's lists with `main`'s keyword-only answers as the head's search of the present fuses them, at each floor from 0.00 to 0.90 by 0.01 and at 1.01.
-A hit scores the sum of 1/(60 + its place) over the lists that hold it: its keyword-only score already sums the BM25 body and title lists, and the meaning list holds the setup's issues, asks and messages at or above the floor, beside each document and comment of the keyword-only answer whose windows fit its kind's window budget, at its nearest passage when that is at or above the floor.
+A hit scores the sum of 1/(60 + its place) over the lists that hold it: its keyword-only score already sums the BM25 body and title lists, and the meaning list holds the setup's issues, asks and messages at or above the floor that meet the query's conditions, beside each document and comment of the BM25 body list, walked in that list's order while their windows fit its kind's window budget, at its nearest passage when that is at or above the floor.
 An issue the query names by key leads, and an issue stands above the best of its own documents.
-A saved run holds a lifted issue's lifted score and not the sum of its own places, so before any floor `compare` reads each query's keyword lists once on the copy, through the head's own bm25 read (`api.ReadBM25`), as the copy run's caller, the shared agent token, and takes each issue's own places from them; its test log gives what those reads cost.
+A saved run holds a lifted issue's lifted score and not the sum of its own places, nor the keyword lists or the query's conditions, so before any floor `compare` reads each query's keyword lists and conditions once on the copy, through the head's own bm25 read (`api.ReadBM25`), as the copy run's caller, the shared agent token, and takes from them each candidate's own places, the body list's order and the conditions, which it tests on each item of the sample; its test log gives what those reads cost.
 `fusion-control` reads them the same way.
 `Fuse` (`internal/dispatch/embedharness/fusion.go`) says where a saved keyword-only run still holds too little for the fused answer to be the head's own.
 That is 92 more saved runs for each setup.

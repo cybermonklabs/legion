@@ -402,18 +402,19 @@ var documentCommentKinds = []string{KindDocument, KindComment}
 // kinds the head's meaning list of the present ranks (meaningListKinds), and its list of the
 // sample's documents and comments alone (DocumentsCommentsLabel). With main's keyword-only run it
 // also writes each setup's meaning list fused with those answers (Fuse) at each fitted floor and
-// at the control floor, each answer's documents and comments taking their nearest passages and
-// their counts of windows as the head's own-window legs take their windows (harnessSetup's
-// ownWindows), and holds the control: at 1.01 the fused answer of every query is its keyword-only
-// answer. Before any floor it reads each query's keyword lists once, as the caller of the
-// keyword-only run (cfg.viewer), through the head's own bm25 read (keywordAnswerOf), and logs what
-// those reads cost. It answers the path of each saved run by its label.
+// at the control floor, the documents and comments of each query's body list taking their nearest
+// passages and their counts of windows as the head's own-window legs take their windows
+// (harnessSetup's ownWindows), and holds the control: at 1.01 the fused answer of every query is
+// its keyword-only answer. Before any floor it reads each query's keyword lists and conditions
+// once, as the caller of the keyword-only run (cfg.viewer), through the head's own bm25 read
+// (keywordAnswerOf), tests the conditions on every item of the sample, and logs what those reads
+// cost. It answers the path of each saved run by its label.
 //
-// The lists a setup fuses are of the sample. A hit of a keyword answer that the sample does not
-// hold has no meaning row and, a document or a comment, spends none of its kind's window budget,
-// and a document or a comment that is not among its kind's KindDepth nearest in the sample has no
-// nearest window. A passage is ranked and counted whatever blocks it covers, where the head ranks
-// and counts only the windows the reader may see every covered block of.
+// The lists a setup fuses are of the sample. A keyword candidate that the sample does not hold has
+// no meaning row and, a document or a comment the own-window walk reaches, spends none of its
+// kind's window budget, and a document or a comment that is not among its kind's KindDepth nearest
+// in the sample has no nearest window. A passage is ranked and counted whatever blocks it covers,
+// where the head ranks and counts only the windows the reader may see every covered block of.
 //
 // A candidate's two window texts are each embedded once, and its issues once at text version 1
 // and once at each candidate length, since an issue's text is all that differs between the
@@ -445,12 +446,16 @@ func runHarness(t *testing.T, ctx context.Context, rig harnessRig, cfg harnessCo
 		// Each query's keyword lists are read once, here, before any floor: the keyword half of the
 		// fused answer is then one at every floor.
 		answers = make([]KeywordAnswer, len(queries))
+		meaning := make([]Item, len(sample.items))
+		for index, item := range sample.items {
+			meaning[index] = item.Item
+		}
 		var reads int
 		var took time.Duration
 		statements := map[int]int{}
 		for index, query := range queries {
 			line, _ := cfg.keywords.Line(query.ID)
-			answer, read, err := keywordAnswerOf(ctx, rig.database, cfg.viewer, query, line)
+			answer, read, err := keywordAnswerOf(ctx, rig.database, cfg.viewer, query, line, meaning)
 			if err != nil {
 				t.Fatal(err)
 			}

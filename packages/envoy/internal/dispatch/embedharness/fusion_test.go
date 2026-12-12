@@ -19,6 +19,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -169,6 +170,28 @@ func (w *world) seed(t *testing.T) {
 		"content": "# Night watch\n\nThe keeper logs the lamp rotation hourly.\n\n# Storm\n\nIn a storm the fog signal sounds every thirty seconds.\n",
 	})
 	post("/api/v1/artifacts/"+handbook.Artifact.ID+"/comments", map[string]any{"body": "The storm section should name the fog signal interval."})
+
+	// The walk's two documents, each of 130 sections and so of 130 windows, a heading starting
+	// each: either fits the document window budget alone, and the two together do not. The
+	// ledger's name holds both words of the walk's query, so the title list holds it, and its text
+	// holds them in its first section alone; the register's text holds them in every section, so
+	// the body list places it first.
+	sections := func(first int, heading, line string) string {
+		var text strings.Builder
+		for n := first; n < 130; n++ {
+			code := string(rune('a'+n/26)) + string(rune('a'+n%26))
+			text.WriteString("# " + heading + " " + code + "\n\n" + line + " " + code + " at slack water.\n\n")
+		}
+		return text.String()
+	}
+	post("/api/v1/projects/HARN/artifacts", map[string]string{
+		"name":    "Beacon ledger",
+		"content": "# Beacon ledger\n\nThe beacon ledger opens the watch.\n\n" + sections(1, "Tide", "The gauge read"),
+	})
+	post("/api/v1/projects/HARN/artifacts", map[string]string{
+		"name":    "Tide register",
+		"content": sections(0, "Register", "Beacon ledger entry"),
+	})
 }
 
 // index gives every owner of the world its windows, as the block-index tick's window arm writes
@@ -398,6 +421,11 @@ func topOf(got []Item, exact []Row, count int) bool {
 //     which no keyword list holds: its full answer holds rows its keyword-only answer does not;
 //   - unmatched: words no item holds beside common words, so the keywords alone answer nothing,
 //     and the full search answers its meaning list alone, place by place;
+//   - exclusion: a word and the exclusion of another, whose conditions leave out a row the meaning
+//     arms rank near the two words, which takes no place in the full answer;
+//   - walk: the words of the walk's two documents (seed), whose keyword-only answer places the one
+//     the title list holds ahead of the one the body list places first, so the head's walk of the
+//     body list gives the second its meaning and the first none;
 //   - nothing: a word no item holds;
 //   - held: a query of the held-out half, which the harness leaves out.
 func worldQueries() []Query {
@@ -408,6 +436,8 @@ func worldQueries() []Query {
 		{ID: "project", Text: "lamp wick", Part: "a", Class: "short", Project: "OTHR", Pool: map[string]int{}},
 		{ID: "sentence", Text: "how often does the keeper sound the fog signal during storms at night", Part: "b", Class: "question", Pool: map[string]int{}},
 		{ID: "unmatched", Text: "the zebra crossing at the corner", Part: "a", Class: "short", Pool: map[string]int{}},
+		{ID: "exclusion", Text: "lamp -fog", Part: "a", Class: "short", Pool: map[string]int{}},
+		{ID: "walk", Text: "beacon ledger", Part: "a", Class: "short", Pool: map[string]int{}},
 		{ID: "nothing", Text: "xylophone", Part: "a", Class: "short", Pool: map[string]int{}},
 		{ID: "held", Text: "pilot rota", Part: "a", Class: "short", HeldOut: true, Pool: map[string]int{}},
 	}
@@ -420,15 +450,15 @@ func worldQueries() []Query {
 // The head's server answers each query twice, by keywords alone and in full, each asked with the
 // world's shared agent token, as a copy run's runner asks them. The keyword-only answers go into a
 // saved run, as a copy run of main collects them. The harness then runs as it runs on a copy
-// (runHarness), as that caller (copyRunViewer): it reads each query's keyword lists once through
-// the head's own bm25 read (keywordAnswerOf), samples the corpus, reads each item's texts through
-// the head's own window writer and SQL functions, embeds them through the candidate's client,
-// ranks each query's meaning list and fuses it with the keyword-only answers at each floor. Its
-// fused run at the floor 0.25 must be the head's full answers. So must the keyword-only answers
-// fused with the meaning list read through the meaning-only rendering of the head's arms, the
-// reading the two controls on a copy make (fusedThroughTheArms); and the harness's top 10 must
-// hold the whole of that rendering's as the sample control reads it (sampleShare), since here the
-// sample is the corpus.
+// (runHarness), as that caller (copyRunViewer): it reads each query's keyword lists and conditions
+// once through the head's own bm25 read (keywordAnswerOf), samples the corpus, reads each item's
+// texts through the head's own window writer and SQL functions, embeds them through the
+// candidate's client, ranks each query's meaning list and fuses it with the keyword-only answers
+// at each floor. Its fused run at the floor 0.25 must be the head's full answers. So must the
+// keyword-only answers fused with the meaning list read through the meaning-only rendering of the
+// head's arms, the reading the two controls on a copy make (fusedThroughTheArms); and the
+// harness's top 10 must hold the whole of that rendering's as the sample control reads it
+// (sampleShare), since here the sample is the corpus.
 //
 // The sample holds every kind, and the setup's two lists rank it: its meaning run holds only the
 // kinds main's meaning statement holds an arm for (meaningListKinds), and its run of documents
@@ -538,6 +568,81 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 				t.Fatalf("the full answers hold %d rows the keyword-only answers hold too and %d they do not; want some of each", both, meaningOnly)
 			}
 
+			// The last two scenes are read through the head's own reads, each as the copy run's
+			// caller, who asked every search here.
+			viewer, err := copyRunViewer(ctx, w.rig.database)
+			if err != nil {
+				t.Fatal(err)
+			}
+			floor, err := FloorOf(vectorsets.DefaultFloor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			vectors, err := EmbedTexts(ctx, w.embedder, row.dimension, queryTexts(queries), embed.InputQuery, NewPace(w.embedder.Limits()), 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			statements := meaningOnlyStatements(t, read)
+			// The exclusion's full answer holds fewer results than the 50 asked for, and so every
+			// hit, and the head's meaning arms rank a row at or above the floor that it does not
+			// hold: the query's conditions left that row out of the meaning list.
+			exclusion := by["exclusion"]
+			armRows, err := meaningOnlyRows(ctx, w.rig.database, statements[false], vectors[exclusion], floor.Value(), identity, "", viewer)
+			if err != nil {
+				t.Fatalf("query exclusion: %v", err)
+			}
+			excluded, left := items(fullAnswers[exclusion].results()), 0
+			for _, arm := range armRows {
+				if !slices.Contains(excluded, arm.Item) {
+					left++
+				}
+			}
+			if len(excluded) == 0 || len(excluded) >= 50 || left == 0 {
+				t.Fatalf("the exclusion answers\n%s\nin full, and the head's meaning arms rank %v; want fewer than 50 results, and a row of the arms the answer does not hold", describe(fullAnswers[exclusion].results()), armRows)
+			}
+			// The walk's keyword-only answer is its two documents, the one the title list holds
+			// first; its body list places the other first; each has a window at or above the floor
+			// and fits the document window budget alone, and the two together do not; and the
+			// head's full search gives the body list's first a meaning place and the other none.
+			walk := by["walk"]
+			page := items(keywordAnswers[walk].results())
+			if len(page) != 2 || page[0].Kind != KindDocument || page[1].Kind != KindDocument {
+				t.Fatalf("the walk answers %v by keywords alone; want its two documents", page)
+			}
+			titled, first := page[0], page[1]
+			walkLine, _ := keywords.Line(queries[walk].ID)
+			lists, _, err := keywordAnswerOf(ctx, w.rig.database, viewer, queries[walk], walkLine, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := []Item{first, titled}; !slices.Equal(lists.Body, want) {
+				t.Fatalf("the walk's body list is %v; want %v, the second of its keyword-only answer first", lists.Body, want)
+			}
+			windows, err := ownWindowsOf(ctx, w.rig.database, read, identity, vectors[walk], page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			budget := contracts.SearchOwnWindowDocumentWindows
+			for _, item := range page {
+				if nearest, held := windows.Nearest[item]; !held || nearest.Similarity < floor.Value() || windows.Windows[item] > budget {
+					t.Fatalf("the walk's document %s has %d windows and its nearest is %+v; want at most %d, and the nearest at or above the floor %s", item.ID, windows.Windows[item], nearest, budget, floor)
+				}
+			}
+			if together := windows.Windows[titled] + windows.Windows[first]; together <= budget {
+				t.Fatalf("the walk's documents have %d windows together, which fit the document window budget of %d", together, budget)
+			}
+			scores := func(answer searchAnswer) map[Item]float64 {
+				scored := map[Item]float64{}
+				for _, result := range answer.results() {
+					scored[result.Item()] = *result.Score
+				}
+				return scored
+			}
+			alone, full := scores(keywordAnswers[walk]), scores(fullAnswers[walk])
+			if full[first] <= alone[first]+fusionTie || math.Abs(full[titled]-alone[titled]) > fusionTie {
+				t.Fatalf("the walk's documents score %v by keywords alone and %v in full; want the body list's first to take a meaning place and the other none", alone, full)
+			}
+
 			var specRunes int
 			if err := w.rig.database.Pool.QueryRow(ctx, `select embedding_issue_spec_runes()`).Scan(&specRunes); err != nil {
 				t.Fatalf("read the length the head cuts an issue's spec at: %v", err)
@@ -547,10 +652,6 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 				t.Fatal(err)
 			}
 			before := storeDigest(t, w.rig.database)
-			viewer, err := copyRunViewer(ctx, w.rig.database)
-			if err != nil {
-				t.Fatal(err)
-			}
 			cfg := harnessConfig{
 				set: set, out: t.TempDir(), candidates: candidates, specRunes: []int{specRunes},
 				sampleSize: 1000, seed: defaultSeed, limit: defaultLimit, keywords: &keywords, viewer: viewer, concurrency: 2,
@@ -572,10 +673,6 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 			if len(runs) != wantRuns {
 				t.Errorf("the harness wrote %d saved runs, want %d: each setup's meaning list, its list of documents and comments, and its meaning list fused at each fitted floor and the control floor", len(runs), wantRuns)
 			}
-			floor, err := FloorOf(vectorsets.DefaultFloor)
-			if err != nil {
-				t.Fatal(err)
-			}
 			fusedRun, err := ReadSavedRun(runs[FloorLabel(setup, floor)])
 			if err != nil {
 				t.Fatalf("the harness's fused run of %s at the floor %s: %v", setup, floor, err)
@@ -595,13 +692,8 @@ func TestHarnessFusionIsTheHeadsFusion(t *testing.T) {
 				t.Error("the harness answered a query of the held-out half")
 			}
 
-			vectors, err := EmbedTexts(ctx, w.embedder, row.dimension, queryTexts(queries), embed.InputQuery, NewPace(w.embedder.Limits()), 1)
-			if err != nil {
-				t.Fatal(err)
-			}
 			arms := fusedThroughTheArms(t, ctx, w.rig.database, read, identity, viewer, floor.Value(), queries, vectors, keywords)
 			head := make([][]Row, len(queries))
-			statements := meaningOnlyStatements(t, read)
 			for index, query := range queries {
 				want := items(fullAnswers[index].results())
 				line, _ := fusedRun.Line(query.ID)

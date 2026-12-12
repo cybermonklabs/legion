@@ -35,10 +35,11 @@ import (
 )
 
 // This file is what the harness reads of the database it measures, a copy of the corpus: the
-// meaning list of a vector set through search's own arms, the windows of a keyword-only answer's
-// documents and comments, the time search orders each item by, the sample, and each sample
-// item's text at each text version. The statements are here, in a test file, because a run of
-// the harness is a run of this package's tests and nothing else imports them.
+// meaning list of a vector set through search's own arms, the keyword lists and the conditions of
+// a query through search's own bm25 read, the windows of the documents and comments of a query's
+// body list, the time search orders each item by, the sample, and each sample item's text at each
+// text version. The statements are here, in a test file, because a run of the harness is a run of
+// this package's tests and nothing else imports them.
 
 // harnessRig is the database a run measures and the document service whose block-index tick
 // windows the sample's owners (windowPassages).
@@ -269,32 +270,38 @@ func meaningOnlyRows(ctx context.Context, database *store.Store, statement strin
 // registry's predicate reads a covered block's node (refs.VisibleEnd).
 var ownWindowBlockKinds = refs.KindsOf(refs.BlockNodeKind, refs.ItemComment.BlockKind())
 
-// ownWindowsOf is what the head's own-window legs read of the documents and comments among hits,
+// ownWindowsOf is what the head's own-window legs read of the documents and comments among items,
 // in the vector set set, for the query whose vector by set's embedder is vector (api's
 // searchOwnWindowLeg): how many windows of each the reader may see, which its kind's budget
 // counts, and the nearest of those to the query that set's embedder embedded, at its cosine
-// similarity, with the first block it covers. The reader may see a window when the acting
-// credential may see every block it covers, by the registry's own predicate over the block's
-// node; the credential is no proved author's, as meaningOnlyRows binds it. Over the embeddings
-// store's set the count reads the windows of every model and the nearest those of identity, the
-// set's embedder's, as main's legs do; over a set of the new store both read the set's own rows.
-// Fuse walks the budgets and applies the floor.
-func ownWindowsOf(ctx context.Context, database *store.Store, set vectorsets.Set, identity string, vector []float32, hits []RunResult) (OwnWindows, error) {
+// similarity, with the first block it covers and the item's owner as a saved run names it
+// (itemFacts), which a document the walk reaches past the keyword answer's page lifts its issue
+// by. The reader may see a window when the acting credential may see every block it covers, by
+// the registry's own predicate over the block's node; the credential is no proved author's, as
+// meaningOnlyRows binds it. Over the embeddings store's set the count reads the windows of every
+// model and the nearest those of identity, the set's embedder's, as main's legs do; over a set of
+// the new store both read the set's own rows. Fuse walks the budgets and applies the floor.
+func ownWindowsOf(ctx context.Context, database *store.Store, set vectorsets.Set, identity string, vector []float32, items []Item) (OwnWindows, error) {
 	own := OwnWindows{Nearest: map[Item]Row{}, Windows: map[Item]int{}}
 	blockKinds := map[string]string{KindDocument: refs.BlockNodeKind, KindComment: refs.ItemComment.BlockKind()}
+	var windowed []Item
 	var kinds, ids, windowKinds, ownerKeys, blocks []string
-	for _, hit := range hits {
-		item := hit.Item()
-		blockKind, windowed := blockKinds[item.Kind]
-		if !windowed {
+	for _, item := range items {
+		blockKind, held := blockKinds[item.Kind]
+		if !held {
 			continue
 		}
 		windowKind, ownerKey, _ := windowOwner(item)
+		windowed = append(windowed, item)
 		kinds, ids, blocks = append(kinds, item.Kind), append(ids, item.ID), append(blocks, blockKind)
 		windowKinds, ownerKeys = append(windowKinds, windowKind), append(ownerKeys, ownerKey)
 	}
 	if len(ids) == 0 {
 		return own, nil
+	}
+	facts, err := itemFacts(ctx, database, windowed)
+	if err != nil {
+		return OwnWindows{}, err
 	}
 	table, counted, match := "embeddings", "", "e.model = $7"
 	if set.Store == vectorsets.SetRowsStore {
@@ -327,7 +334,7 @@ func ownWindowsOf(ctx context.Context, database *store.Store, set vectorsets.Set
 		) w on true`,
 		embed.Literal(vector), kinds, ids, windowKinds, ownerKeys, blocks, identity, refs.VisibilityArg(model.Actor{}))
 	if err != nil {
-		return OwnWindows{}, fmt.Errorf("read the windows of the keyword answer's documents and comments: %w", err)
+		return OwnWindows{}, fmt.Errorf("read the windows of the body list's documents and comments: %w", err)
 	}
 	var kind, id, block string
 	var windows int
@@ -336,11 +343,11 @@ func ownWindowsOf(ctx context.Context, database *store.Store, set vectorsets.Set
 		item := Item{Kind: kind, ID: id}
 		own.Windows[item] = windows
 		if similarity != nil {
-			own.Nearest[item] = Row{Item: item, Similarity: *similarity, BlockID: block}
+			own.Nearest[item] = Row{Item: item, Similarity: *similarity, Owner: facts[item].Owner, BlockID: block}
 		}
 		return nil
 	}); err != nil {
-		return OwnWindows{}, fmt.Errorf("read the windows of the keyword answer's documents and comments: %w", err)
+		return OwnWindows{}, fmt.Errorf("read the windows of the body list's documents and comments: %w", err)
 	}
 	return own, nil
 }
@@ -825,9 +832,11 @@ type keywordRead struct {
 }
 
 // keywordAnswerOf is the keyword-only answer line holds for query, read as the caller whose answer
-// it is, who sees what viewer names (copyRunViewer): with the time the head's arms order each of
-// its hits by (itemTimes), and each issue hit's own keyword score (KeywordAnswer.Own). It answers
-// what its bm25 read cost too.
+// it is, who sees what viewer names (copyRunViewer), with what the head's bm25 read of the query
+// says beside it (KeywordAnswer): the read's body list, the time the head's arms order each hit
+// and each candidate by (itemTimes), each candidate's own keyword score, and which items of
+// meaning, every item a meaning row of the query may name, the query's conditions leave out
+// (conditionsUnmet). It answers what its bm25 read cost too.
 //
 // The own scores are the places of the head's keyword lists of the query on database, read once
 // for the query by the head's own bm25 read (api.ReadBM25), as the caller, and placed as the head
@@ -836,20 +845,11 @@ type keywordRead struct {
 // the one the answer was read on. A hit the database holds no time for, or whose score the read's
 // places do not give (exactly for a hit of any kind but an issue, and as an upper bound for an
 // issue, which the head may lift above its documents), is of another database's answer or another
-// caller's, and is refused.
-func keywordAnswerOf(ctx context.Context, database *store.Store, viewer model.Viewer, query Query, line RunLine) (KeywordAnswer, keywordRead, error) {
-	if line.Standing() == nil || len(line.Results) == 0 {
+// caller's, and is refused. A query answered with no hit is read as well, since its conditions
+// hold its meaning rows all the same.
+func keywordAnswerOf(ctx context.Context, database *store.Store, viewer model.Viewer, query Query, line RunLine, meaning []Item) (KeywordAnswer, keywordRead, error) {
+	if line.Standing() == nil {
 		return KeywordAnswer{}, keywordRead{}, nil
-	}
-	hits := items(line.Results)
-	times, err := itemTimes(ctx, database, hits)
-	if err != nil {
-		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: %w", query.ID, err)
-	}
-	for _, hit := range hits {
-		if _, held := times[hit]; !held {
-			return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: the copy holds no %s %s, a hit of the keyword-only answer: the answers are of another copy", query.ID, hit.Kind, hit.ID)
-		}
 	}
 	named := map[Item]bool{}
 	for _, hit := range line.Results {
@@ -869,8 +869,24 @@ func keywordAnswerOf(ctx context.Context, database *store.Store, viewer model.Vi
 		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: the bm25 read: %w", query.ID, err)
 	}
 	cost := keywordRead{took: time.Since(began), statements: tx.statements}
-	scores := keywordScores(read, named, times)
-	answer := KeywordAnswer{Hits: line.Results, UpdatedAt: times, Own: map[Item]float64{}}
+	answer := KeywordAnswer{Hits: line.Results, Own: map[Item]float64{}}
+	candidates := items(line.Results)
+	for index, list := range read.Lists {
+		item := Item{Kind: read.Kinds[index], ID: read.IDs[index]}
+		candidates = append(candidates, item)
+		if list == api.SearchListKeyword {
+			answer.Body = append(answer.Body, item)
+		}
+	}
+	if answer.UpdatedAt, err = itemTimes(ctx, database, candidates); err != nil {
+		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: %w", query.ID, err)
+	}
+	for _, hit := range line.Results {
+		if _, held := answer.UpdatedAt[hit.Item()]; !held {
+			return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: the copy holds no %s %s, a hit of the keyword-only answer: the answers are of another copy", query.ID, hit.Kind, hit.ID)
+		}
+	}
+	scores := keywordScores(read, named, answer.UpdatedAt)
 	for _, hit := range line.Results {
 		item := hit.Item()
 		if named[item] {
@@ -885,15 +901,53 @@ func keywordAnswerOf(ctx context.Context, database *store.Store, viewer model.Vi
 			return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: the keyword lists read here score the %s %s %v, and the keyword-only answer scores it %v: the answer is of another database or another caller",
 				query.ID, item.Kind, item.ID, score, answered)
 		}
-		if item.Kind == KindIssue {
+	}
+	for item, score := range scores {
+		if !named[item] {
 			answer.Own[item] = score
 		}
+	}
+	if answer.Unmet, err = conditionsUnmet(ctx, database, read.Conditions, meaning); err != nil {
+		return KeywordAnswer{}, keywordRead{}, fmt.Errorf("query %s: %w", query.ID, err)
 	}
 	return answer, cost, nil
 }
 
-// keywordScores is each hit's keyword score as the head's keyword statement of the present gives
-// it from read, the bm25 read's lists. Each list's candidates are in the read's order, r the
+// conditionsUnmet is each of items whose meaning row the conditions of a query leave out, as the
+// head's bm25 read reads them (api.SearchBM25Read.Conditions), by the rule of
+// searchBM25MeaningPage's ranked: a meaning row takes a place only where the conditions are empty,
+// or search_items holds its kind and id with `search @@ conditions::tsquery`. Each item is tested
+// by one read of search_items by its kind and id. A query that writes no operator has no
+// conditions, and nothing is read for it.
+func conditionsUnmet(ctx context.Context, database *store.Store, conditions string, items []Item) (map[Item]bool, error) {
+	if conditions == "" || len(items) == 0 {
+		return nil, nil
+	}
+	kinds, ids := make([]string, len(items)), make([]string, len(items))
+	for index, item := range items {
+		kinds[index], ids[index] = item.Kind, item.ID
+	}
+	found, err := database.Pool.Query(ctx, `
+		select o.kind, o.id
+		from unnest($1::text[], $2::text[]) as o (kind, id)
+		where not exists (select from search_items s where s.kind = o.kind and s.id = o.id and s.search @@ $3::tsquery)`,
+		kinds, ids, conditions)
+	if err != nil {
+		return nil, fmt.Errorf("test the meaning rows against the query's conditions: %w", err)
+	}
+	unmet := map[Item]bool{}
+	var item Item
+	if _, err := pgx.ForEachRow(found, []any{&item.Kind, &item.ID}, func() error {
+		unmet[item] = true
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("test the meaning rows against the query's conditions: %w", err)
+	}
+	return unmet, nil
+}
+
+// keywordScores is each candidate's keyword score as the head's keyword statement of the present
+// gives it from read, the bm25 read's lists. Each list's candidates are in the read's order, r the
 // negated place (api's searchBM25Top). An issue of named, an issue the query names by key, leaves
 // every list and stands in the body list at its place there, or above every other candidate where
 // the body list does not hold it (searchBM25Legs, r 0). Each kind's first KindDepth candidates of

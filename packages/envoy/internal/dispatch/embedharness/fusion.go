@@ -50,17 +50,22 @@ var ownWindowBudgets = [...]struct {
 // below the gap of two places of one list at the deepest place a list reaches, about 2.3e-6.
 const fusionTie = 1e-12
 
-// KeywordAnswer is one query's keyword-only answer: the results of a keyword-only saved run's
-// line, in the head's page order, each with the score the answer gave it; UpdatedAt, the time the
-// head's arms order each hit by; and Own, each issue hit's own keyword score, the sum its places in
-// the body and title lists give before the head lifts it above its documents, which the
-// answer's score is not where the lift raised it. A saved run holds neither the times nor the own
-// scores: keywordAnswerOf reads both from the database the answer is of, as the caller whose
-// answer it is.
+// KeywordAnswer is one query's keyword-only answer, with what the head's bm25 read of the query
+// says beside it. Hits is the results of a keyword-only saved run's line, in the head's page
+// order, each with the score the answer gave it. Body is the read's body list in its order, every
+// candidate of every kind, which the head's own-window legs walk. UpdatedAt is the time the head's
+// arms order each hit and each candidate by. Own is each candidate's own keyword score, the sum its
+// places in the body and title lists give before the head lifts an issue above its documents: the
+// answer's score of an issue the head lifted is the lifted one, and the answer gives no score for a
+// candidate past its page. Unmet is each item whose meaning row the query's conditions leave out.
+// A saved run holds none of these but the hits: keywordAnswerOf reads them from the database the
+// answer is of, as the caller whose answer it is.
 type KeywordAnswer struct {
 	Hits      []RunResult
+	Body      []Item
 	UpdatedAt map[Item]time.Time
 	Own       map[Item]float64
+	Unmet     map[Item]bool
 }
 
 // OwnWindows is what the head's own-window legs read of a query's documents and comments:
@@ -96,23 +101,28 @@ func compareMeaningPlaces(a, b Row) int {
 }
 
 // Fuse is the answer the head's full search of the present gives a query whose keyword-only
-// answer is keyword, whose meaning arms answer meaning and whose documents and comments have the
-// windows own, at the similarity floor floor. Each rule is the head's own:
+// answer and keyword lists are keyword, whose meaning arms answer meaning and whose documents and
+// comments have the windows own, at the similarity floor floor. Each rule is the head's own:
 //
 //   - The meaning list holds the rows of meaning at or above the floor, each kind's KindDepth
-//     nearest (searchBM25MeaningPage's ranked and legs), and the own-window rows
-//     (searchOwnWindowLegs): of each kind of ownWindowBudgets, the kind's hits of the keyword
-//     answer, walked in the answer's order while their windows together fit the kind's budget,
-//     each with its nearest window where that is at or above the floor. A document or a comment
-//     that is no keyword hit has no meaning row, as the head finds none by meaning alone.
+//     nearest (searchBM25MeaningPage's ranked and legs), but for the rows whose items the query's
+//     conditions leave out (keyword.Unmet): searchBM25MeaningPage's ranked keeps a meaning row of
+//     a query that writes an operator only where its item meets them, after the arms have cut each
+//     kind to its depth, so such a row takes no place and the rows after it move up.
+//   - Beside those it holds the own-window rows (searchOwnWindowLegs): of each kind of
+//     ownWindowBudgets, the kind's first KindDepth candidates of the body list (keyword.Body), in
+//     the order searchBM25MeaningPage's ranked places them, walked while their windows together
+//     fit the kind's budget, each with its nearest window where that is at or above the floor.
+//     Every candidate meets the query's conditions, as the bm25 read holds it to them. A document
+//     or a comment the walk does not reach has no meaning row, as the head finds none by meaning
+//     alone.
 //   - A hit's place in a list is its place among the list's distinct hits in the list's order
 //     (searchBM25FusedSQL): the meaning list's nearest first, then the newest, then by kind and id.
 //   - A hit's score is the sum of 1/(FusionK + place) over the lists that hold it
 //     (searchBM25FusedSQL): its keyword score, which sums its body and title places, plus its
-//     meaning place's. An issue's keyword score is keyword.Own's where it holds one, and every
-//     other hit's the keyword-only answer's. keywordAnswerOf places the keyword lists as
-//     searchBM25Legs does for an issue the query names by key, and as searchBM25FusedSQL does for
-//     every hit.
+//     meaning place's. A hit's keyword score is keyword.Own's where it holds one, and the
+//     keyword-only answer's otherwise. keywordAnswerOf places the keyword lists as searchBM25Legs
+//     does for an issue the query names by key, and as searchBM25FusedSQL does for every hit.
 //   - An issue the query names by key scores the own-key lead and its key's position whatever its
 //     places (searchBM25FusedSQL), as its keyword-only score already does, and still takes its
 //     place in the meaning list.
@@ -122,21 +132,12 @@ func compareMeaningPlaces(a, b Row) int {
 //   - The page orders the hits by score, the named issues among themselves by id, then the newest
 //     first, then by id (searchPageAndTailReading).
 //
-// meaning is the list as the arms answer it for a query that writes no operator: the head holds
-// each meaning row of a query that writes one (a quoted phrase, an exclusion, an OR) to the
-// query's conditions before the row takes a place, which Fuse does not.
-//
-// What a saved keyword-only run does not hold bounds how exact this is:
-//
-//   - It holds the first page of the keyword answer, where the full search fuses each kind's
-//     KindDepth best rows of each keyword list. A hit past the page that the meaning arms hold is
-//     fused here on its meaning place alone, and a document or a comment past the page takes no
-//     meaning place at all, since only a keyword hit takes one.
-//   - It holds no list a hit came from, so the own-window walk takes each kind's hits in the
-//     answer's order, where the head walks the body list's. A document the title list ranks
-//     higher can spend its kind's budget out of the head's order, and a document only the title
-//     list holds is walked here and not by the head. A comment has no title, and comes in the
-//     body list's order.
+// What a saved keyword-only run does not hold bounds how exact this is. It holds the first page of
+// the keyword answer, where the full search fuses each kind's KindDepth best rows of each keyword
+// list. A candidate past the page is a hit here only where it takes a meaning place, and it scores
+// its keyword.Own and that place: a document past the page that takes none lifts no issue above it
+// here, and an issue past the page that takes none is not lifted here above a document of its own
+// that takes one.
 //
 // The lists a run of the harness gives it have bounds of their own (runHarness).
 // TestHarnessFusionMatchesMainsFullSearch measures how far these bounds move a copy's top 10.
@@ -166,23 +167,22 @@ func Fuse(keyword KeywordAnswer, meaning []Row, own OwnWindows, floor float64) [
 	depth := map[string]int{}
 	list = slices.DeleteFunc(list, func(row Row) bool {
 		depth[row.Kind]++
-		return depth[row.Kind] > KindDepth
+		return depth[row.Kind] > KindDepth || keyword.Unmet[row.Item]
 	})
 	for _, kind := range ownWindowBudgets {
 		reach, walked := 0, 0
-		for _, hit := range keyword.Hits {
-			if hit.Kind != kind.kind {
+		for _, item := range keyword.Body {
+			if item.Kind != kind.kind {
 				continue
 			}
 			if walked++; walked > KindDepth {
 				break
 			}
-			item := hit.Item()
 			if reach += own.Windows[item]; reach > kind.budget {
 				break
 			}
 			if nearest, held := own.Nearest[item]; held && nearest.Similarity >= floor {
-				nearest.UpdatedAt = rows[at[item]].updatedAt
+				nearest.UpdatedAt = keyword.UpdatedAt[item]
 				list = append(list, nearest)
 			}
 		}
@@ -194,7 +194,7 @@ func Fuse(keyword KeywordAnswer, meaning []Row, own OwnWindows, floor float64) [
 		if !held {
 			index = len(rows)
 			at[found.Item] = index
-			rows = append(rows, fusedRow{FusedRow: FusedRow{Item: found.Item}, updatedAt: found.UpdatedAt})
+			rows = append(rows, fusedRow{FusedRow: FusedRow{Item: found.Item, Score: keyword.Own[found.Item]}, updatedAt: found.UpdatedAt})
 			if found.Owner != "" {
 				rows[index].Owner = &found.Owner
 			}

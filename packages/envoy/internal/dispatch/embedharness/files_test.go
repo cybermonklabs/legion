@@ -172,10 +172,10 @@ func TestHarnessReadsAndWritesScoreSetsFiles(t *testing.T) {
 		t.Errorf("the keyword-only answer of P001 reads as %+v, %t; want an answered query with no result", empty, held)
 	}
 
-	// The writers on an answer of the tuning half: A003's keyword-only answer, a comment, fused at
-	// 0.25 with a meaning list that holds an ask under no owner and an issue below the floor, and
-	// with the windows of the comment, of a document and of a comment on a project's document;
-	// P001 has no keyword hit and no meaning row.
+	// The writers on an answer of the tuning half: A003's keyword-only answer, a comment, which is
+	// its body list too, fused at 0.25 with a meaning list that holds an ask under no owner and an
+	// issue below the floor, and with the windows of the comment, of a document and of a comment on
+	// a project's document; P001 has no keyword hit and no meaning row.
 	const ask = "00000000-0000-0000-0000-000000000005"
 	meaning := map[string][]Row{"A003": {
 		{Item: Item{Kind: KindAsk, ID: ask}, Similarity: 0.5},
@@ -198,7 +198,7 @@ func TestHarnessReadsAndWritesScoreSetsFiles(t *testing.T) {
 		StartedAt: started, EndedAt: started.Add(3 * time.Second),
 	}, queries, func(query int) []RunResult {
 		line, _ := keywords.Line(queries[query].ID)
-		return FusedResults(Fuse(KeywordAnswer{Hits: line.Results}, meaning[queries[query].ID], own, 0.25), 50)
+		return FusedResults(Fuse(KeywordAnswer{Hits: line.Results, Body: items(line.Results)}, meaning[queries[query].ID], own, 0.25), 50)
 	})
 	if run.Header.Label != "candidate.text-2-issue-30000.floor-0.25" || run.Header.StartedAt != "2026-12-01T02:27:58.965229Z" {
 		t.Errorf("the run's header is %+v", run.Header)
@@ -207,8 +207,8 @@ func TestHarnessReadsAndWritesScoreSetsFiles(t *testing.T) {
 	score := func(value float64) *float64 { return &value }
 	// A hit's score is its keyword score plus 1/(60 + its place) in the meaning list, where that
 	// list holds it: the comment, a keyword hit, takes the first place by its nearest window, and
-	// the ask the second. The document and the project's comment are no keyword hit, so they have
-	// no meaning row, and the issue below the floor has none.
+	// the ask the second. The document and the project's comment are not in the body list, so the
+	// walk reaches neither and they have no meaning row, and the issue below the floor has none.
 	wantResults := []RunResult{
 		{ID: fixtureComment, Kind: KindComment, Owner: text("ACME-1"), Rank: 1, Score: score(0.0014903 + 1.0/61), BlockID: text("b1")},
 		{ID: ask, Kind: KindAsk, Rank: 2, Score: score(1.0 / 62)},
