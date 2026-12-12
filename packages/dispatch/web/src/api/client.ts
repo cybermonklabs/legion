@@ -2509,21 +2509,26 @@ export class DispatchApiClient {
     return this.put("/api/v1/settings/delivery", {}, input, bounds);
   }
 
-  /** One project's Legion daemon: the base URL its state is read from, the actor that first named
-   *  it and when it last changed, or `null` for a project that names none. There is no list of
-   *  every project's daemon, so the Settings page's daemon section reads this once per project
-   *  (`useLegionDaemons`): `null` is an ordinary answer rather than a failure. A key that is not a
-   *  project key is `400 INVALID_PROJECT`, and an unknown project `404 PROJECT_NOT_FOUND`. */
+  /** One project's typed Legion daemon address: the base URL Dispatch reads that daemon's state at
+   *  where no daemon accepts its snapshot request over the bus, the actor that first named it and
+   *  when it last changed. Dispatch records a project from its daemon's first good snapshot answer
+   *  with no address, so an address is an override: this is `null` for a project that names none,
+   *  and for an address that answer retired. There is no list of every project's daemon, so the
+   *  Settings page's daemon section reads this once per project (`useLegionDaemons`): `null` is an
+   *  ordinary answer rather than a failure. A key that is not a project key is
+   *  `400 INVALID_PROJECT`, and an unknown project `404 PROJECT_NOT_FOUND`. */
   getLegionDaemon(project: string) {
     return this.read("/api/v1/projects/{key}/legion/daemon", { key: project });
   }
 
-  /** Names the daemon a project's state is read from, and answers the row as it was stored.
-   *  Deployment-scoped (`scopeDeployment`), so a credential naming one project is refused it; a
-   *  `state_url` that is not an absolute http(s) URL with a host and no path, carrying no user,
-   *  password, query or fragment, is `400 LEGION_SETTING_INPUT` with the server's own reason
-   *  (`legionStateURL` in packages/envoy/internal/dispatch/api/settings_legion.go), and an
-   *  unknown project is `404 PROJECT_NOT_FOUND`. */
+  /** Names the address of a project's daemon, an override for a daemon whose release does not
+   *  answer the snapshot request, and answers the row as it was stored. The address is written
+   *  typed, which clears a retirement, so GET answers it again. Deployment-scoped
+   *  (`scopeDeployment`), so a credential naming one project is refused it; a `state_url` that is
+   *  not an absolute http(s) URL with a host and no path, carrying no user, password, query or
+   *  fragment, is `400 LEGION_SETTING_INPUT` with the server's own reason (`legionStateURL` in
+   *  packages/envoy/internal/dispatch/api/settings_legion.go), and an unknown project is
+   *  `404 PROJECT_NOT_FOUND`. */
   putLegionDaemon(project: string, stateUrl: string, bounds: WriteBounds) {
     return this.put(
       "/api/v1/projects/{key}/legion/daemon",
@@ -2533,8 +2538,14 @@ export class DispatchApiClient {
     );
   }
 
-  /** Stops reading a project's daemon: what was read stays, and nothing re-reads it. Scoped as
-   *  the PUT is; a project with no daemon is `404 NOT_FOUND`. */
+  /** Forgets a project's daemon: its address, typed or retired, or the cursor that follows the bus
+   *  for a project with no address, recorded from a snapshot or still owing its starting read. What
+   *  was read stays; the project's next state message makes a starting read over the bus, and its
+   *  daemon's first good snapshot answer records it again, while a daemon whose release answers no
+   *  snapshot request is read no more until an address is named again. Scoped as the PUT is. A
+   *  project recorded over the bus with no address is a `204` as well; `404 NOT_FOUND` only where
+   *  there is neither an address nor a cursor that follows the bus, and an unknown project is
+   *  `404 PROJECT_NOT_FOUND`. */
   async deleteLegionDaemon(project: string, bounds: WriteBounds): Promise<void> {
     await this.remove("/api/v1/projects/{key}/legion/daemon", { key: project }, bounds);
   }

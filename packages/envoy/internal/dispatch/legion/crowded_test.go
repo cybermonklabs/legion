@@ -26,94 +26,6 @@ func lastSeqOf(t *testing.T, rig *intakeRig, project string) int64 {
 	return last
 }
 
-// TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject: R3 holds back no project
-// behind another project's read, and each project that owes a read holds at most one message of
-// the consumer's window. A project keeps at most stateMaxWaiting messages waiting on its runner,
-// the one in a read included; past that, one message holds the read it owes and goes back to the
-// stream, and the others are acknowledged (judgeCrowded). So a project in a slow read holds
-// stateMaxWaiting+1 messages of the durable's window of stateMaxAckPending, 17 of 256, and fifteen
-// such projects hold 255. Fifteen projects each make a gap read that their daemon holds, and each
-// publishes stateMaxWaiting+2 more messages while that read is held. The test waits until every
-// one of them has been delivered and judged: each slow project's first message past the cap has
-// gone back to the stream holding the read after the one in flight, and the slow projects hold
-// exactly that share of the window. A message of a sixteenth project is then applied in its usual
-// time, and no slow project's daemon is asked for another read.
-func TestFifteenProjectsInSlowReadsLeaveTheWindowAMessageOfAnotherProject(t *testing.T) {
-	t.Parallel()
-	const slow = 15
-	const usual = 3 * time.Second
-	window := slow * (stateMaxWaiting + 1)
-	rig := newIntakeRig(t)
-	projects := make([]string, slow)
-	daemons := make([]*fakeDaemon, slow)
-	for i := range slow {
-		projects[i] = fmt.Sprintf("SLOW%02d", i+1)
-		daemons[i] = newFakeDaemon(t, daemonState(projects[i], 10, planning(projects[i])))
-		seedLegionProject(t, rig.database, projects[i], daemons[i].URL)
-	}
-	quick := newFakeDaemon(t, daemonState("QUICK", 10, planning("QUICK")))
-	seedLegionProject(t, rig.database, "QUICK", quick.URL)
-	rig.start()
-	rig.awaitWholeReads(slow + 1)
-	// Each starting read's minute passes, so each project's gap read is due at once.
-	rig.clock.advance(ReadRetryAfter + time.Second)
-
-	releases := make([]func(), slow)
-	for i, daemon := range daemons {
-		releases[i] = daemon.holds(t)
-	}
-	for _, project := range projects {
-		rig.publish(project, change(12, project+"-1", moved("phase", "testing")))
-	}
-	rig.waitFor(30*time.Second, func() bool {
-		return !slices.ContainsFunc(daemons, func(daemon *fakeDaemon) bool { return daemon.served() < 2 })
-	}, func() string { return "a slow project's gap read never began" })
-	for _, project := range projects {
-		for seq := 13; seq < 13+stateMaxWaiting+2; seq++ {
-			rig.publish(project, change(seq, project+"-1", moved("phase", "testing")))
-		}
-	}
-	last := rig.lastStreamSeq()
-	rig.waitFor(30*time.Second, func() bool {
-		info := rig.consumerInfo()
-		return info.Delivered.Stream >= last && len(rig.logRecords(heldLine)) == slow && info.NumAckPending == window
-	}, func() string {
-		return fmt.Sprintf("the slow projects' messages did not reach the intake: want every message through stream sequence %d delivered, one of each slow project's gone back to the stream (%d in all, %d logged) and %d held of the window: %+v",
-			last, slow, len(rig.logRecords(heldLine)), window, rig.consumerInfo())
-	})
-
-	published := time.Now()
-	rig.publish("QUICK", change(11, "QUICK-1", moved("phase", "implementing")))
-	if !testwait.Holds(usual, 25*time.Millisecond, func() bool { return lastSeqOf(t, rig, "QUICK") >= 11 }) {
-		t.Errorf("QUICK's message was not applied within %s of its publish while fifteen projects were in slow reads: the window is full: %+v",
-			usual, rig.consumerInfo())
-	} else {
-		t.Logf("QUICK's message was applied %s after its publish", time.Since(published).Round(time.Millisecond))
-	}
-	// The intake acknowledges QUICK's message after applyMessage commits QUICK's cursor (deliver), so
-	// the window can still count that message when the cursor reads 11: the test waits for the count.
-	held := 0
-	if !testwait.Holds(usual, 25*time.Millisecond, func() bool {
-		held = rig.consumerInfo().NumAckPending
-		return held == window
-	}) {
-		t.Errorf("the slow projects hold %d messages of the window, want %d: %d waiting on each runner and one held each", held, window, stateMaxWaiting)
-	}
-	// The window counts a held message from its delivery, and the intake logs heldLine only once
-	// its hand-back is made (deliver): the count can be in place a moment before the line is.
-	if holds := rig.awaitLogRecords(heldLine, slow); len(holds) != slow {
-		t.Errorf("%d messages went back to the stream, want one for each slow project: %v", len(holds), holds)
-	}
-	for i, daemon := range daemons {
-		if served := daemon.served(); served != 2 {
-			t.Errorf("%s's daemon served %d reads, want its starting read and its gap read alone", projects[i], served)
-		}
-	}
-	for _, release := range releases {
-		release()
-	}
-}
-
 // TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute: R3 keeps a project that
 // goes quiet at most one minute behind while its reads succeed. INFRA's gap read at 12 is in flight,
 // held by its daemon, which serves 30. Near the end of that read's minute on the intake's clock,
@@ -344,11 +256,16 @@ func TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap(t *tes
 
 	release := daemon.holds(t)
 	daemon.serves(daemonState("INFRA", 30, inPhase("implementing")))
+	before := rig.lastStreamSeq()
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "implementing")))
 	backlog := rig.lastStreamSeq()
 	rig.start()
-	if start := rig.consumerInfo().Config.OptStartSeq; start != backlog {
-		t.Fatalf("control: the take-over's durable starts at %d, want %d, the message at 12 the stopped intake never delivered", start, backlog)
+	// The take-over starts past the lane's last message the stopped intake acknowledged, and at the
+	// message at 12 or before it: the stream may hold the starting read's snapshot request between
+	// the two, on Dispatch's lane, which the durable does not take.
+	if start := rig.consumerInfo().Config.OptStartSeq; start <= before || start > backlog {
+		t.Fatalf("control: the take-over's durable starts at %d, want past %d and at %d at the most, the message at 12 the stopped intake never delivered",
+			start, before, backlog)
 	}
 	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 2 }, func() string {
 		return "control: the gap read of the message at 12 never began"
@@ -366,14 +283,14 @@ func TestAMessageATakeOverDeliversBeforeItsCallbackIsCountedAgainstTheCap(t *tes
 	if held := rig.awaitLogRecords(heldLine, 1)[0]; held["seq"] != float64(31) || held["reason"] != ReadReasonGap || held["handBack"] != float64(1) {
 		t.Errorf("the first message sent back = %v, want 31, the first message past the cap, holding the gap read once: the message the take-over delivered at once is counted among no messages waiting on INFRA's runner", held)
 	}
-	// The window is read once every message is delivered (intakeRig.storedSeq), so the 17 it wants
-	// is read with 32 and 33 delivered and judged beside the runner, not before the durable counts
-	// them.
+	// The window is read once every message is delivered (intakeRig.lastStreamSeq), so the 17 it
+	// wants is read with 32 and 33 delivered and judged beside the runner, not before the durable
+	// counts them.
 	var window int
 	var delivered, stored uint64
 	if !testwait.Holds(3*time.Second, 25*time.Millisecond, func() bool {
 		info := rig.consumerInfo()
-		window, delivered, stored = info.NumAckPending, info.Delivered.Stream, rig.storedSeq()
+		window, delivered, stored = info.NumAckPending, info.Delivered.Stream, rig.lastStreamSeq()
 		return info.NumPending == 0 && delivered >= stored && window == stateMaxWaiting+1
 	}) {
 		t.Errorf("INFRA holds %d messages of the window while 31 holds the gap read, with the durable delivered through stream sequence %d of %d stored, want %d, every message delivered: %d waiting on its runner and 31",
@@ -693,18 +610,18 @@ func awaitWaiting(t *testing.T, rig *intakeRig, project string, want int) {
 	})
 }
 
-// keyedThrough publishes a message of project, which has no Legion setting, and waits for the
-// intake to drop it (droppedLine). The durable delivers the stream's messages in order, and the
+// keyedThrough publishes a message of project, a key that is no Dispatch project, and waits for the
+// intake to drop it (noProjectLine). The durable delivers the stream's messages in order, and the
 // subscription's callback keys each of them before it takes the next (nats.go runs one
 // subscription's callbacks one at a time), so once that message has been handled, every message
-// published before it has been keyed. droppedLine is logged once per project per dropLogEvery, so
-// each call names a project of its own.
+// published before it has been keyed. noProjectLine is logged once per key per dropLogEvery, so
+// each call names a key of its own.
 func keyedThrough(t *testing.T, rig *intakeRig, project string) {
 	t.Helper()
 	rig.publish(project, change(1, project+"-1", moved("phase", "planning")))
-	testwait.Until(t, fmt.Sprintf("the intake to drop the message of %s, which has no setting", project), func() (int, bool) {
+	testwait.Until(t, fmt.Sprintf("the intake to drop the message of %s, which is no Dispatch project", project), func() (int, bool) {
 		dropped := 0
-		for _, record := range rig.logRecords(droppedLine) {
+		for _, record := range rig.logRecords(noProjectLine) {
 			if record["project"] == project {
 				dropped++
 			}
@@ -1075,6 +992,13 @@ func TestACallTheStopDroppedIsCalledAgainOnceTheSameIntakeTakesTheDurableOverAga
 	var calls *atomic.Int32
 	rig.startWith(func(in *Intake) { calls = queuedCalls(in) })
 	named := oweTheReadForRetry(t, rig)
+	// named's address is retired, as its daemon's first good snapshot answer would retire it, and is
+	// read as a typed one is: a typed address would have the take-over below call for an address
+	// read too (ReadReasonAddress), whose call, deferred to the minute's end where 12's call made the
+	// read first, could make the read after the minute in 13's place.
+	if _, err := rig.database.Pool.Exec(context.Background(), `update legion_settings set retired_at = now() where project = 'INFRA'`); err != nil {
+		t.Fatalf("retire INFRA's address: %v", err)
+	}
 	letFirst, _ := holdTwoMessages(t, rig)
 	letFirst()
 	testwait.Until(t, "the first message to queue the call for INFRA's owed read", func() (int32, bool) {

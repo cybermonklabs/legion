@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  The Legion state snapshot over the bus. `legionStateRequestedSubject(projectKey)` is the subject
+  Dispatch asks a daemon for its observed state on,
+  `notifications.dispatch.project.<KEY>.legion_state.requested` (Go
+  `contracts.LegionStateRequestedSubject`). `legionStateRequest` is the request,
+  `{project, requestId, requestedAt}`, and `legionStateSnapshot` each message of the daemon's
+  answer on its state lane: part 0, a body part carrying one base64 piece of the gzip of the
+  observed state, or an error. `LEGION_STATE_SNAPSHOT_ACCEPT_MS` (10 s, Go
+  `contracts.LegionStateSnapshotAccept`) is how long Dispatch waits for part 0,
+  `LEGION_STATE_REQUEST_MAX_AGE_MS` (70 s, `contracts.LegionStateRequestMaxAge`) the age past
+  which the daemon ignores a request, and `LEGION_STATE_SNAPSHOT_BUSY` and
+  `LEGION_STATE_SNAPSHOT_BUDGET` (`contracts.LegionStateSnapshotBusy`,
+  `contracts.LegionStateSnapshotBudget`) the two error words; `bun run gen:go` also writes the
+  request age and the two error words into `fixtures/legion-state-snapshot.json`, which the
+  daemon's copies are held to, and the daemon keeps no accept bound. The daemon API entry
+  20261211230120 state-snapshot adds its fixture, and `fixtures/daemon-api/state-snapshot.json`
+  and `fixtures/daemon-api/state-snapshot-request.json` are the daemon's goldens of the answer and
+  the request. The OpenAPI descriptions of `/api/v1/projects/{key}/legion/daemon` and its `/api/v2`
+  twin state that an address is an override, retired at the daemon's first good snapshot answer,
+  and those of the routes that read a project's Legion state say that Dispatch reads a daemon of
+  the project, with or without an address.
+time: 2026-12-12T06:33:19Z
+custom:
+  Issue: pr9062

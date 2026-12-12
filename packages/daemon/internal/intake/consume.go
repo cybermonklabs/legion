@@ -306,7 +306,7 @@ type RetryLater struct {
 func (r *RetryLater) Error() string { return r.Err.Error() }
 func (r *RetryLater) Unwrap() error { return r.Err }
 
-// Consumers are this project's three durable JetStream consumers, created before intake runs so a
+// Consumers are this project's four durable JetStream consumers, created before intake runs so a
 // daemon whose stream is missing refuses to boot instead of booting with no intake. repos is the
 // set GitHub intake hears and decodes, which SetRepositories replaces under mu; links is the
 // decoder's index of the pull requests the issues link (linkIndex), which LoadLinks, ReplaceLinks
@@ -336,6 +336,11 @@ type Consumers struct {
 	// ended is sent back and applied again after its delay (RetryLater, Waiting), and one
 	// that finds its claim released wakes it.
 	wake jetstream.Consumer
+	// requests is the durable on Dispatch's snapshot requests for the project
+	// (stateRequestConsumerConfig), which Run consumes outside the facts once AnswerStateRequests
+	// named answer, the daemon's answer to each request; answer is read and written under mu.
+	requests jetstream.Consumer
+	answer   StateRequests
 
 	progress struct{ dispatch, github, wake *consumerProgress }
 
@@ -349,18 +354,19 @@ type Consumers struct {
 }
 
 // OpenConsumers creates or updates this project's Dispatch, GitHub and listener-wake durable
-// consumers. A consumer created here for the first time starts at the next message, so a first
-// daemon on a stream that already holds history (production keeps 72 hours of it) does not replay
-// it into admission. Boot opens the consumers before it reads its Dispatch listing, so the listing
-// covers the state before them and the consumers everything published since, including what lands
-// while the listing is read. A consumer that exists keeps its position and the policy that created
-// it, and takes the rest of this boot's configuration. A consumer that applied messages before and
-// is now missing starts at the last one it applied (openConsumer). pool is required: it is where
-// facts are applied and positions kept. Both ReadDispatchEvent and ReadDispatchProjectEvent are
-// required for read-back before a Dispatch fact applies. A missing reader is refused by name,
-// before any consumer opens.
+// consumers, and the durable on Dispatch's snapshot requests for the project
+// (stateRequestConsumerConfig). A consumer created here for the first time starts at the next
+// message, so a first daemon on a stream that already holds history (production keeps 72 hours of
+// it) does not replay it into admission. Boot opens the consumers before it reads its Dispatch
+// listing, so the listing covers the state before them and the consumers everything published
+// since, including what lands while the listing is read. A consumer that exists keeps its position
+// and the policy that created it, and takes the rest of this boot's configuration. A consumer that
+// applied messages before and is now missing starts at the last one it applied (openConsumer). pool
+// is required: it is where facts are applied and positions kept. Both ReadDispatchEvent and
+// ReadDispatchProjectEvent are required for read-back before a Dispatch fact applies. A missing
+// reader is refused by name, before any consumer opens.
 //
-// Once the three are open, it deletes the consumers its earlier releases made for this project and
+// Once the four are open, it deletes the consumers its earlier releases made for this project and
 // this one no longer opens (deletePreviousConsumers, previousConsumerNames). A delete that fails,
 // which a daemon whose NATS user lacks the grant for it meets at every start, is logged and does
 // not stop the start. The deletes come after the opens, not before them: NATS keeps a refused
@@ -416,7 +422,11 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, fmt.Errorf("open the listener wake durable consumer: %w", err)
 	}
-	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, dispatch: dispatch, github: github, wake: wake,
+	requests, err := openConsumer(ctx, js, stream, pool, spec, remade, stateRequestConsumerConfig(spec))
+	if err != nil {
+		return nil, fmt.Errorf("open the snapshot request durable consumer: %w", err)
+	}
+	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, dispatch: dispatch, github: github, wake: wake, requests: requests,
 		maxAge: stream.CachedInfo().Config.MaxAge, remade: remade, sweepEvery: failureSweepEvery, repos: slices.Clone(spec.Repositories),
 		links: newLinkIndex(spec.Renames)}
 	opened := spec.Now()
@@ -904,10 +914,12 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 // sweepEvery (failureSweep). Each message acknowledged or terminated is recorded as its consumer's
 // last handled (Lag). The Dispatch consumer's own position, and admission's hold on it, are the
 // daemon's boot-owned concern (workflowRuntime.pollHoldRelease), not intake's: this loop knows
-// nothing about either.
+// nothing about either. Where AnswerStateRequests named an answer, it also consumes the snapshot
+// request durable, outside the facts (consumeStateRequests); otherwise that durable's requests
+// wait for a daemon that answers them.
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	c.mu.Lock()
-	dispatch, github := c.dispatch, c.github
+	dispatch, github, answer := c.dispatch, c.github, c.answer
 	c.mu.Unlock()
 	group, consumeContext := errgroup.WithContext(ctx)
 	group.Go(func() error {
@@ -922,20 +934,22 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 	group.Go(func() error {
 		return c.sweepFailures(consumeContext)
 	})
+	if answer != nil {
+		group.Go(func() error {
+			return c.consumeStateRequests(consumeContext, answer)
+		})
+	}
 	return group.Wait()
 }
 
-// consumeConsumer works through one durable consumer's messages, asking JetStream for
-// consumerFetchBatch of them at a time (jetstream.PullMaxMessages), which is what leaves each
-// message's acknowledgement window to that message's own work; the constant says why. Each
-// message handled is recorded in progress at spec.Now. A message's metadata is parsed once here,
-// for the lag watch and the handling both: the parse tokenizes the acknowledgement subject and
-// allocates.
+// consumeConsumer works through one durable consumer's messages (consumeUntilDone). Each message
+// handled is recorded in progress at spec.Now. A message's metadata is parsed once here, for the
+// lag watch and the handling both: the parse tokenizes the acknowledgement subject and allocates.
 func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) error {
 	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
 	dropped := newDroppedSettlements()
-	consuming, err := consumer.Consume(func(message jetstream.Msg) {
+	return consumeUntilDone(ctx, consumer, func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
 		if err != nil {
 			metadata = nil
@@ -946,7 +960,17 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Now())
 		}
-	}, jetstream.PullMaxMessages(consumerFetchBatch))
+	})
+}
+
+// consumeUntilDone hands each of consumer's messages to handle, one at a time, asking JetStream for
+// consumerFetchBatch of them at a time (jetstream.PullMaxMessages), which is what leaves each
+// message's acknowledgement window to that message's own work; the constant says why. Once ctx
+// ends it stops the consumption, waits for it to close and answers nil; a consumption that closes
+// while ctx runs is an error naming the durable. Every durable's loop runs through it: the fact
+// durables' (consumeConsumer) and the request durable's (consumeStateRequests).
+func consumeUntilDone(ctx context.Context, consumer jetstream.Consumer, handle jetstream.MessageHandler) error {
+	consuming, err := consumer.Consume(handle, jetstream.PullMaxMessages(consumerFetchBatch))
 	if err != nil {
 		return err
 	}
@@ -1897,6 +1921,12 @@ func githubConsumerName(project string) string {
 
 func wakeConsumerName(project string) string {
 	return "legion-go-" + project + "-wake"
+}
+
+// stateRequestConsumerName is the durable on Dispatch's snapshot requests for project
+// (stateRequestSubject), the fourth durable OpenConsumers opens.
+func stateRequestConsumerName(project string) string {
+	return "legion-go-" + project + "-state-requests"
 }
 
 // previousConsumerNames are the durable consumers of the notification stream that earlier releases

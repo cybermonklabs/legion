@@ -1,0 +1,21 @@
+-- 20261212014541_legion_settings_retired_at.up.sql — when a project's typed daemon address retired.
+--
+-- A whole read of a Legion daemon asks the daemon for a snapshot of its state over the bus first,
+-- and reads the project's address (legion_settings.state_url) over HTTP only where no daemon
+-- accepts that request (internal/dispatch/legion, fetchSnapshot). The first good snapshot read of a
+-- project whose address a person or an agent typed retires that address in the read's own
+-- transaction (legion's recordWhole): retired_at is when. A retired address keeps its row: it is
+-- still the daemon the project's cursor follows (legion_event_cursors.state_url), so retiring it
+-- moves no cursor and resets nothing, and still the address a read falls back to where the daemon
+-- was rolled back to a release that answers no snapshot request. A write of the setting
+-- (legion.PutSettings) names an address again and clears the column, and a delete
+-- (legion.DeleteSettings) deletes the row. retired_at is null for an address still typed, which is
+-- every row stored before this migration.
+--
+-- Expand only (cmd/dispatch/README.md, "Database migrations"): a nullable column with no default
+-- is a catalog change that rewrites no row, under the ACCESS EXCLUSIVE the ALTER takes on
+-- legion_settings for the catalog write alone, its wait bounded by the runner's lock_timeout
+-- (pgmigrate.LockTimeout, 5 s). The release before this one never names the column: it inserts and
+-- updates rows without it and reads a retired address as a typed one, which it reads over HTTP as
+-- it always has, so it rolls beside this release and reads every project after a rollback.
+alter table legion_settings add column retired_at timestamptz;

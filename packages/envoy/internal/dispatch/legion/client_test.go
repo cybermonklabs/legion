@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -132,11 +133,17 @@ func TestAStateOverTheOldCapIsReadWhole(t *testing.T) {
 // TestTheStateReadIsBoundedByTheRequestTimeout: the window is the daemon's own bound on the read,
 // sixty seconds (dispatch://INFRA-3931's D9), and New gives it to every client it builds, so a
 // daemon that accepts a connection and never answers ends one whole read rather than holding its
-// project's runner for good.
+// project's runner for good. It is also a snapshot read's transfer bound, which follows the accept
+// bound: the two add to the request age past which the daemon drops a request
+// (contracts.LegionStateRequestMaxAge), so no read waits longer than a daemon answers.
 func TestTheStateReadIsBoundedByTheRequestTimeout(t *testing.T) {
 	t.Parallel()
 	if RequestTimeout != 60*time.Second {
 		t.Fatalf("RequestTimeout = %s, want the daemon's own 60s bound on the read", RequestTimeout)
+	}
+	if waits := contracts.LegionStateSnapshotAccept + RequestTimeout; waits != contracts.LegionStateRequestMaxAge {
+		t.Fatalf("the accept bound %s and RequestTimeout %s add to %s, want the request age %s past which the daemon drops a request: a read must never wait longer",
+			contracts.LegionStateSnapshotAccept, RequestTimeout, waits, contracts.LegionStateRequestMaxAge)
 	}
 	if window := New("http://daemon.internal.example").http.Timeout; window != RequestTimeout {
 		t.Fatalf("New gives a client a %s window, want RequestTimeout (%s)", window, RequestTimeout)

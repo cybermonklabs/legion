@@ -135,7 +135,7 @@ func daemonGrantRefusals(logs *lockedBuffer, hub *testnatscallout.Hub, project s
 // daemonGrantCalls to the call that needs it, and the test fails on an entry the table does not
 // map. On the hub, with LogEvents capturing the connection's refusals:
 //
-//   - OpenConsumers creates the three durables, and a second OpenConsumers on a new connection
+//   - OpenConsumers creates the four durables, and a second OpenConsumers on a new connection
 //     reopens them (a restarted daemon).
 //   - The admin publishes the Dispatch fixture testdata/dispatch/issue-updated.json, the GitHub
 //     fixture testdata/github/pr-opened.json and a listener wake envelope built here (no wake

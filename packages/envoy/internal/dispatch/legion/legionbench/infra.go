@@ -3,6 +3,7 @@ package legionbench
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -399,10 +400,32 @@ func writeInfra(ctx context.Context, pool *store.Pool, spec Spec) (infraHistory,
 	if err := copyObservations(ctx, pool, history); err != nil {
 		return infraHistory{}, err
 	}
-	if _, err := legion.PutSettings(ctx, pool, Project, spec.StateURL, actor); err != nil {
-		return infraHistory{}, fmt.Errorf("write INFRA's legion_settings: %w", err)
+	if err := writeSetting(ctx, pool, spec.StateURL); err != nil {
+		return infraHistory{}, err
 	}
 	return history, nil
+}
+
+// writeSetting writes INFRA's legion_settings row, a typed address naming stateURL, with the
+// columns every schema the bench loads holds, main's included, which may hold no retired_at: the
+// row legion.PutSettings writes for a project with no cursor, and its notification on
+// legion.SettingsChannel, so a server that reads the database meanwhile takes the project's
+// starting point as it would after that write.
+func writeSetting(ctx context.Context, pool *store.Pool, stateURL string) error {
+	createdBy, err := json.Marshal(actor)
+	if err != nil {
+		return fmt.Errorf("encode the author of INFRA's legion_settings: %w", err)
+	}
+	if _, err := pool.Exec(ctx, `
+		with written as (
+			insert into legion_settings (project, state_url, created_by, updated_at) values ($1, $2, $3, now())
+			returning project
+		)
+		select pg_notify($4, project) from written
+	`, Project, stateURL, createdBy, legion.SettingsChannel); err != nil {
+		return fmt.Errorf("write INFRA's legion_settings: %w", err)
+	}
+	return nil
 }
 
 // copyRows writes rows into table's columns with one COPY.

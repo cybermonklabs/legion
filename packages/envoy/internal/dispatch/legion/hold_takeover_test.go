@@ -31,7 +31,7 @@ import (
 // quiet; the hand-back a take-over comes at is withheld (withhold), so the stop lands while the
 // message waits that hand-back out, drops it, and the take-over delivers the message again.
 //
-// At 88db4653 the take-over's own read of the owed project (takenOver, SettingsChanged,
+// At 88db4653 the take-over's own read of the owed project (takenOver, queueStartingPoints,
 // startingPoint, due since the last read began RequestTimeout before) runs on the project's runner
 // ahead of the held message's redelivery. With a daemon that times out, that read adds one
 // RequestTimeout to the hold, so the floor is held 12 reads long, and each further take-over adds
@@ -289,7 +289,7 @@ func startingReadHeld(t *testing.T, left time.Duration) (rig *intakeRig, daemon 
 	daemon.stalls(func() { rig.clock.advance(RequestTimeout) })
 	rig.clock.advance(due.Add(-left).Sub(rig.clock.Now()))
 	from = rig.clock.Now()
-	holder = rig.lastStreamSeq() + 1
+	holder = rig.nextStreamSeq()
 	first = rig.withholdOf(holder)
 	rig.publish("INFRA", change(12, "INFRA-1", moved("phase", "merging")))
 	held := rig.awaitLogRecords(heldLine, 1)[0]
@@ -446,23 +446,24 @@ func TestASettingWrittenWhileAMessageHoldsTheStartingReadKeepsTheFloorAboutEleve
 // write alone (intakeClock.deferrals).
 //
 // The order on the project's runner is forced, not left to the race the fix would win by chance.
-// The take-over's starting point (takenOver, SettingsChanged) and the message's redelivery reach the
-// runner in no fixed order, and where the redelivery came first and made the read, the starting
-// point would find a cursor that follows the daemon and join the read whatever the rule. So the
-// test holds legion_settings locked (access exclusive) while the second intake takes the durable
-// over. The redelivery waits for that lock on the project's runner (lockPosition), and the
-// take-over's settings read (ListSettings) waits for it before it queues the starting point. Once
-// both wait, the test lets the lock go, and the starting point queues behind the redelivery. And
-// the second intake's clock stands still clamp before the read is due until the redelivery has
-// gone back (heldLine), as it would where the redelivery came a moment before the minute ended: the
-// redelivery finds the read not due and goes back for clamp, and the starting point, which runs
-// right after it, finds the read due while the holder waits out its hand-back. The second intake
-// starts with startOn, which waits for the take-over's callback to have run its body and not for
-// the settings read it queued, which waits for the lock. The rig withholds the redelivery's
-// hand-back (withholdOf) until the test has seen the settings read run and then the starting
-// point it queued (barriers on settingsKey and on INFRA's runner), so no move of the clock brings
-// the message back before the test reads the daemon's count; each hand-back after it is armed on
-// the rig's clock, which runUntil moves on to its end once the rig is quiet.
+// The take-over's starting point (takenOver, queueStartingPoints) and the message's redelivery
+// reach the runner in no fixed order, and where the redelivery came first and made the read, the
+// starting point would find a cursor that follows the daemon and join the read whatever the rule.
+// So the test holds legion_settings locked (access exclusive) while the second intake takes the
+// durable over. The redelivery waits for that lock on the project's runner (lockPosition), and the
+// take-over's settings read (readSourceProjects, which reads legion_settings) waits for it before
+// it queues the starting point. Once both wait, the test lets the lock go, and the starting point
+// queues behind the redelivery. And the second intake's clock stands still clamp before the read
+// is due until the redelivery has gone back (heldLine), as it would where the redelivery came a
+// moment before the minute ended: the redelivery finds the read not due and goes back for clamp,
+// and the starting point, which runs right after it, finds the read due while the holder waits out
+// its hand-back. The second intake starts with startOn, which waits for the take-over's callback
+// to have run its body and not for the settings read it queued, which waits for the lock. The rig
+// withholds the redelivery's hand-back (withholdOf) until the test has seen the settings read run
+// and then the starting point it queued (barriers on settingsKey and on INFRA's runner), so no
+// move of the clock brings the message back before the test reads the daemon's count; each
+// hand-back after it is armed on the rig's clock, which runUntil moves on to its end once the rig
+// is quiet.
 //
 // The test catches a revert of the rule that a call no message makes joins a held starting read
 // (cursor.readFor): the take-over's starting point then reads the daemon, at once, and the daemon

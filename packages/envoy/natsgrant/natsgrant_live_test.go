@@ -4,17 +4,21 @@ package natsgrant_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -433,4 +437,109 @@ func TestTheEdgeGrantPublishesOnlyItsOwnLanes(t *testing.T) {
 		t.Errorf("the edge's grant refused the publishes on %s, its own lanes", strings.Join(lost, ", "))
 	}
 	require.Equal(t, edgeOwnLanes, accepted, "the edge's accepted publishes, in order")
+}
+
+// The Legion state snapshot travels under the grants as they are, so it needs no new one: with
+// users holding natsgrant.Dispatch, natsgrant.Daemon and natsgrant.Listener, on the hub's image and
+// a stream the listener's user owns,
+//   - the daemon's user creates its request durable, a pull consumer filtered on its project's
+//     request subject alone (contracts.LegionStateRequestedSubject), as the daemon opens it;
+//   - Dispatch's user publishes a snapshot request on Dispatch's lane as the Legion intake does,
+//     an Envoy envelope stored under the request's id (bus.Client.PublishStoredAck), and the
+//     stream acknowledges it;
+//   - the daemon's user pulls the request from its durable and acknowledges it;
+//   - Dispatch's user creates the Legion intake's durable (bus.DispatchLegionStateDurable) over
+//     every state lane, delivering to an inbox of its own;
+//   - the listener's user publishes a part of the answer on the daemon's state lane as the
+//     listener's publish route does, and Dispatch's durable delivers it to Dispatch's user, who
+//     acknowledges it.
+//
+// The server's configuration renders each grant's allows, as the rows above do, and not its
+// denies: the row reads those apart, and neither the request subject nor the state lane is denied
+// to the user that publishes it.
+func TestTheSnapshotPathNeedsNoNewGrant(t *testing.T) {
+	listenerSeed, listenerKey := testnats.User(t)
+	dispatchSeed, dispatchKey := testnats.User(t)
+	daemonSeed, daemonKey := testnats.User(t)
+	listener, dispatch, daemon := natsgrant.Listener("m"), natsgrant.Dispatch("d"), natsgrant.Daemon()
+	const project, token, requestID = "INFRA", "infra", "5b0e8c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f"
+	request, lane := contracts.LegionStateRequestedSubject(project), contracts.LegionStateSubject(token)
+	for _, denied := range dispatch.PublishDeny {
+		require.False(t, server.SubjectMatchesFilter(request, denied), "Dispatch's grant denies %s by %q", request, denied)
+	}
+	for _, denied := range listener.PublishDeny {
+		require.False(t, server.SubjectMatchesFilter(lane, denied), "the listener's grant denies %s by %q", lane, denied)
+	}
+	_, uri := testnats.StartImageConfig(t, testnats.HubImage, testnats.GrantedUsersConfig(
+		testnats.StaticUser{NKey: listenerKey, Publish: listener.Publish, Subscribe: listener.Subscribe},
+		testnats.StaticUser{NKey: dispatchKey, Publish: dispatch.Publish, Subscribe: dispatch.Subscribe},
+		testnats.StaticUser{NKey: daemonKey, Publish: daemon.Publish, Subscribe: daemon.Subscribe},
+	), []string{"-js"}, false)
+	ctx := testnats.Context(t)
+	owner, err := bus.ConnectOwningStream([]string{uri}, bus.WithName("listener"), seedEnvironment(listenerSeed))
+	require.NoError(t, err, "the listener's user creates the stream")
+	t.Cleanup(owner.Close)
+
+	daemonConn, daemonErrs := grantedConnection(t, uri, daemonSeed)
+	daemonJS, err := daemonConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	durable := "legion-go-" + project + "-state-requests"
+	_, err = daemonJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable: durable, FilterSubject: request, DeliverPolicy: natsgo.DeliverNewPolicy, AckPolicy: natsgo.AckExplicitPolicy,
+		InactiveThreshold: time.Hour,
+	}, natsgo.Context(ctx))
+	require.NoError(t, err, "the daemon's user creates its request durable on %s", request)
+	requests, err := daemonJS.PullSubscribe(request, durable, natsgo.Bind(bus.Stream, durable))
+	require.NoError(t, err, "the daemon's user binds its request durable")
+
+	dispatchClient, err := bus.Connect([]string{uri}, bus.WithName("dispatch"), seedEnvironment(dispatchSeed))
+	require.NoError(t, err, "Dispatch's user connects")
+	t.Cleanup(dispatchClient.Close)
+	payload, err := json.Marshal(map[string]string{"project": project, "requestId": requestID, "requestedAt": time.Now().UTC().Format(time.RFC3339Nano)})
+	require.NoError(t, err)
+	ack, err := dispatchClient.PublishStoredAck(ctx, request, contracts.Envelope{
+		EventID: requestID, Source: "dispatch", SourceEventID: requestID, Topic: request, DedupeKey: requestID,
+		IssuedAt: time.Now().UnixMilli(), PayloadSummary: project + " legion_state.requested", Payload: string(payload), TraceID: requestID,
+	}, requestID)
+	require.NoError(t, err, "Dispatch's user publishes the snapshot request on %s", request)
+	require.NotZero(t, ack.Sequence, "the stream acknowledged the request with no sequence")
+
+	fetched, err := requests.Fetch(1, natsgo.Context(ctx))
+	require.NoError(t, err, "the daemon's user pulls the request")
+	require.Len(t, fetched, 1)
+	require.Equal(t, request, fetched[0].Subject)
+	require.Equal(t, requestID, fetched[0].Header.Get(natsgo.MsgIdHdr), "the request's message id")
+	require.NoError(t, fetched[0].AckSync(natsgo.Context(ctx)), "the daemon's user acknowledges the request")
+
+	dispatchJS, err := dispatchClient.Conn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	inbox := dispatchClient.Conn.NewInbox()
+	parts, err := dispatchClient.Conn.SubscribeSync(inbox)
+	require.NoError(t, err)
+	require.NoError(t, dispatchClient.Conn.FlushWithContext(ctx))
+	_, err = dispatchJS.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable: bus.DispatchLegionStateDurable, DeliverSubject: inbox,
+		FilterSubject: contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix,
+		DeliverPolicy: natsgo.DeliverNewPolicy, AckPolicy: natsgo.AckExplicitPolicy, AckWait: 2 * time.Minute, MaxAckPending: 256,
+	}, natsgo.Context(ctx))
+	require.NoError(t, err, "Dispatch's user creates the Legion intake's durable")
+
+	part := fmt.Sprintf(`{"project":%q,"run":"8d1e5b2a-6c3f-4a97-b0e4-2f7c9a1d5e63","stateId":"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47","at":"2026-12-11T21:04:12.345678Z","snapshot":{"requestId":%q,"part":0}}`,
+		project, requestID)
+	_, err = owner.PublishAckWithin(ctx, contracts.Envelope{
+		EventID: "part-0", Source: "agent", SourceEventID: "part-0", Topic: lane, DedupeKey: "legion-state-snapshot:" + requestID + ":part-0",
+		IssuedAt: time.Now().UnixMilli(), PayloadSummary: project + " state snapshot " + requestID + " part-0", Payload: part, TraceID: "part-0",
+	})
+	require.NoError(t, err, "the listener's user publishes the part on %s", lane)
+	delivered := nextMsg(t, parts, "the part at Dispatch's durable")
+	require.Equal(t, lane, delivered.Subject)
+	var envelope contracts.Envelope
+	require.NoError(t, json.Unmarshal(delivered.Data, &envelope))
+	require.Equal(t, part, envelope.Payload)
+	require.NoError(t, delivered.AckSync(natsgo.Context(ctx)), "Dispatch's user acknowledges the part")
+	select {
+	case err := <-daemonErrs:
+		t.Fatalf("the server told the daemon's connection %v", err)
+	default:
+	}
 }

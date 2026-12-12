@@ -105,12 +105,13 @@ func readSubjectProjectFixture(t *testing.T) subjectProjectFixture {
 func TestTheGeneratedBuildersWriteTheSharedFixturesNames(t *testing.T) {
 	t.Parallel()
 	builders := map[string]func(args []string) string{
-		"dispatchIssueSubject": func(args []string) string { return DispatchIssueSubject(args[0], args[1], args[2]) },
-		"agentSubject":         func(args []string) string { return AgentSubject(args[0], args[1]) },
-		"legacyAgentSubject":   func(args []string) string { return LegacyAgentSubject(args[0]) },
-		"roleSubject":          func(args []string) string { return RoleSubject(args[0], args[1]) },
-		"legionWakeSubject":    func(args []string) string { return LegionWakeSubject(args[0]) },
-		"legionStateSubject":   func(args []string) string { return LegionStateSubject(args[0]) },
+		"dispatchIssueSubject":        func(args []string) string { return DispatchIssueSubject(args[0], args[1], args[2]) },
+		"agentSubject":                func(args []string) string { return AgentSubject(args[0], args[1]) },
+		"legacyAgentSubject":          func(args []string) string { return LegacyAgentSubject(args[0]) },
+		"roleSubject":                 func(args []string) string { return RoleSubject(args[0], args[1]) },
+		"legionWakeSubject":           func(args []string) string { return LegionWakeSubject(args[0]) },
+		"legionStateSubject":          func(args []string) string { return LegionStateSubject(args[0]) },
+		"legionStateRequestedSubject": func(args []string) string { return LegionStateRequestedSubject(args[0]) },
 	}
 	for _, row := range readSubjectProjectFixture(t).Builders {
 		build, ok := builders[row.Fn]

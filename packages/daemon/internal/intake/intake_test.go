@@ -1304,9 +1304,9 @@ func TestADispatchIssueDeployedEventIsNoFact(t *testing.T) {
 
 // The daemon opens no durable on Dispatch's announcement that every server process serves a build
 // (notifications.dispatch.server.started): no build wakes a production check any more, so the
-// subject is nobody's. A boot opens the Dispatch, GitHub and listener-wake durables and no
-// fourth; the durable an older daemon opened on it is deleted at each start
-// (TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther).
+// subject is nobody's. A boot opens the Dispatch, GitHub and listener-wake durables, whose lag the
+// state reads, and the snapshot request durable beside them, and no fifth; the durable an older
+// daemon opened on it is deleted at each start (TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther).
 func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -1316,9 +1316,9 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
-	want := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), wakeConsumerName(spec.Project)}
-	if got := lagNames(consumers.Lag(context.Background())); !slices.Equal(got, want) {
-		t.Fatalf("the boot's consumers = %q, want %q", got, want)
+	lagged := []string{dispatchConsumerName(spec.Project), githubConsumerName(spec.Project), wakeConsumerName(spec.Project)}
+	if got := lagNames(consumers.Lag(context.Background())); !slices.Equal(got, lagged) {
+		t.Fatalf("the boot's lagged consumers = %q, want %q", got, lagged)
 	}
 	var opened []string
 	names := stream.ConsumerNames(context.Background())
@@ -1328,6 +1328,7 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 	if err := names.Err(); err != nil {
 		t.Fatalf("list the stream's durables: %v", err)
 	}
+	want := append(slices.Clone(lagged), stateRequestConsumerName(spec.Project))
 	slices.Sort(opened)
 	slices.Sort(want)
 	if !slices.Equal(opened, want) {

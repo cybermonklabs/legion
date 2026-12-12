@@ -90,13 +90,14 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			slog.Error("dispatch delivery: connect NATS", "error", err)
 			os.Exit(1)
 		}
-		// dispatch://INFRA-3931: each project whose legion_settings row names a Legion daemon has
-		// its observations written from the state events that daemon publishes, which the Legion
-		// state intake takes from its held durable, with or without the GitHub App; it reads a
-		// daemon's `GET /legion/v1/state` whole only for the reasons legion's ReadReason constants
-		// name, a project's reads at least legion.ReadRetryAfter apart, and no recurring timer
-		// reads one. A connect that fails stops the delivery intakes before the exit, since they
-		// may hold their durables already.
+		// The Legion state intake writes each project's observations from the state events its
+		// daemon publishes, which it takes from its held durable, with or without the GitHub App,
+		// and needs no setting to name the daemon. It reads a daemon's state whole only for the
+		// reasons legion's ReadReason constants name: as a snapshot it asks the daemon for over the
+		// bus, or at the project's address where no daemon accepts that request, a project's reads
+		// at least legion.ReadRetryAfter apart, and no recurring timer reads one. A connect that
+		// fails stops the delivery intakes before the exit, since they may hold their durables
+		// already.
 		stopLegionIntake, err := legion.StartIntake(ctx, connectIntake, database.Pool, legionIntakeLeases, legionSettingsWake)
 		if err != nil {
 			slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)
