@@ -21,15 +21,18 @@
  *   the mdast tree mdast-util-from-markdown builds, positions included, and that tree as
  *   remark-inline-links leaves it must be identical to the unpatched packages', in plain, GFM
  *   and GFM + typed-block parses. Any difference is a defect in a patch. The GFM + typed-block
- *   parse sets the strict read's caps on nested marks (`strictCap` and `strictAttentionCap`);
- *   the oracle has no hunk that reads them, so marks nested within those caps must produce the
- *   same events and tree.
+ *   parse sets the strict read's caps on nested marks (`strictCap` and `strictAttentionCap`) and
+ *   an element count that never stops the parse (`strictElementCount`); the oracle has no hunk
+ *   that reads them, so marks nested within those caps must produce the same events and tree,
+ *   and the count must change neither, while some patched hunk calls it.
  * - **The bound** (../src/block-nesting.ts). The bound is the one change here that may alter a
  *   reading, and only for a document the document service refuses: a list or quote opener
  *   standing past `maxBlockNesting` reads as the text it is. So the patched engine reads every
  *   document twice, once before `boundBlockNesting()` and once after, and every document whose
- *   reading changed is put to Go: `pmdoc.Parse` and `pmdoc.ParseForWrite` must both refuse it
- *   (the dump gen/differential.sh runs). Any other document the bound changed fails the run.
+ *   reading changed is put to the service's own read: the engine's strict read with a write's
+ *   element budget and pmdoc's block schema, the read `pmdoc.Parse` and `pmdoc.ParseForWrite`
+ *   make of caller markdown, must refuse it; that read runs in this process, so the run needs no
+ *   Go. Any other document the bound changed fails the run.
  *
  * The oracle is installed under `$TMPDIR`, at the versions this workspace resolves, and the
  * workspace's own `node_modules` is never written to. The run asserts that the oracle's sources
@@ -47,17 +50,10 @@
  * lazy family generates (default 12,000), `--seed <n>` the first seed,
  * `--oracle <dir>` where the unpatched packages live, `--phase patches|all` to stop after the
  * patch comparison (`patches` leaves the bound uninstalled, for a run against a mutated
- * dependency tree), `--keep` to leave the Go inputs on disk.
+ * dependency tree).
  */
 
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Extension } from "micromark-util-types";
@@ -76,7 +72,6 @@ interface Settings {
   seed: number;
   oracle: string;
   phase: string;
-  keep: boolean;
 }
 
 function options(): Settings {
@@ -92,14 +87,17 @@ function options(): Settings {
     seed: Number(read("--seed", "1")),
     oracle: read("--oracle", join(tmpdir(), "proof-editor-parity-oracle")),
     phase: read("--phase", "all"),
-    keep: argv.includes("--keep"),
   };
 }
 
 const packages = [
   {
     name: "micromark",
-    sources: [{ file: "lib/initialize/document.js", marker: "lazyScanFrom" }],
+    sources: [
+      { file: "lib/initialize/document.js", marker: "lazyScanFrom" },
+      { file: "lib/initialize/document.js", marker: "elementCount" },
+      { file: "lib/initialize/text.js", marker: "elementCount" },
+    ],
   },
   {
     name: "micromark-util-subtokenize",
@@ -112,6 +110,8 @@ const packages = [
       { file: "lib/label-end.js", marker: "_resourceTitleFailed" },
       { file: "lib/attention.js", marker: "noOpenerBelow" },
       { file: "lib/list.js", marker: "markdownLineEnding" },
+      { file: "lib/list.js", marker: "elementCount" },
+      { file: "lib/hard-break-escape.js", marker: "elementCount" },
     ],
   },
   {
@@ -120,7 +120,10 @@ const packages = [
   },
   {
     name: "micromark-extension-gfm-table",
-    sources: [{ file: "lib/edit-map.js", marker: "this.changes" }],
+    sources: [
+      { file: "lib/edit-map.js", marker: "this.changes" },
+      { file: "lib/syntax.js", marker: "elementCount" },
+    ],
   },
   {
     name: "micromark-extension-gfm-footnote",
@@ -275,14 +278,25 @@ async function load(at: Tree): Promise<Engine> {
 }
 
 /**
- * The caps on nested marks a strict read's parse sets: `INLINE_NESTING_CAP` and the attention hook
- * in ../src/server-checks.ts, whose module loads the editor's schema and so stays out of this
- * script.
+ * The hooks a strict read's parse sets: the caps on nested marks, `INLINE_NESTING_CAP` and the
+ * attention hook in ../src/server-checks.ts, and the element count of ../src/element-stop.ts,
+ * here one that counts and never stops the parse, whose modules load the editor's schema and so
+ * stay out of this script.
  */
 const strictCap = {
   inlineNestingCap: { depth: 101, tokens: { emphasis: true, strong: true, strikethrough: true } },
 };
 const strictAttentionCap = { attentionNestingCap: { null: [101] } };
+let elementsCounted = 0;
+const strictElementCount = {
+  elementCount: {
+    null: [
+      () => {
+        elementsCounted += 1;
+      },
+    ],
+  },
+};
 
 /** One way of reading a document: a named parser configuration, run against both trees. */
 interface Reading {
@@ -315,7 +329,7 @@ function readings(engine: Engine): Reading[] {
     one("gfm", [engine.gfm], engine.gfmFromMarkdown(), [engine.gfmHtml]),
     one(
       "gfm+typed",
-      [engine.gfm, directiveContainerSyntax, strictAttentionCap],
+      [engine.gfm, directiveContainerSyntax, strictAttentionCap, strictElementCount],
       [...engine.gfmFromMarkdown(), strictCap],
       [engine.gfmHtml]
     ),
@@ -759,63 +773,38 @@ function* documents(settings: Settings): Generator<Document> {
   }
 }
 
-/** What Go answered for one document: the refusal of each of its two readers, or an empty string. */
-interface Verdict {
-  parse: string;
-  write: string;
-}
-
 /**
- * Whether `pmdoc.Parse` and `pmdoc.ParseForWrite` refuse each document, read from the dump
- * `TestDifferentialDump` writes - the same binary and the same two calls gen/differential.sh puts
- * every corpus document through. The dump reads one engine line per document and renders only
- * what Go read, so a null reading leaves it with Go's own two calls, which is all this asks.
+ * The document service's answer to each document: its refusal, or "" where it stores the
+ * document. The service reads caller markdown through the engine's strict read with a write's
+ * element budget (`readMarkdown` in packages/envoy/internal/dispatch/pmdoc/engine_read.go), here
+ * through the engine host itself with pmdoc's block schema. The host loads the editor's schema,
+ * and with it the bound (`boundBlockNesting` in ../src/lib-remark-directive-plugin.ts), so a
+ * static import would install the bound before the reads without it: it is imported only once
+ * the bound is installed. A throw of the engine that is no refusal is a defect, answered as
+ * `error:` and its message, which also fails the run.
  */
-function refusedByGo(changed: Document[], keep: boolean): Map<string, Verdict> {
-  const out = mkdtempSync(join(tmpdir(), "parity-fuzz-go-"));
-  const corpus = join(out, "corpus.jsonl");
-  const engine = join(out, "engine.jsonl");
-  const dump = join(out, "dump.jsonl");
-  writeFileSync(
-    corpus,
-    changed.map(({ label, body }) => `${JSON.stringify({ id: label, md: body })}\n`).join("")
+async function serviceAnswers(changed: Document[]): Promise<Map<string, string>> {
+  const { createEngineHost } = await import("../src/engine-host.js");
+  const host = createEngineHost(
+    JSON.parse(readFileSync(join(pmdoc, "schema", "blocks.json"), "utf8"))
   );
-  writeFileSync(
-    engine,
-    changed.map(({ label }) => `${JSON.stringify({ id: label, md: null })}\n`).join("")
-  );
-  const binary = join(out, "pmdoc.test");
-  const built = Bun.spawnSync(["go", "test", "-c", "-o", binary, "."], {
-    cwd: pmdoc,
-    env: { ...process.env, GOWORK: "off" },
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  if (built.exitCode !== 0) throw new Error("could not build the pmdoc test binary");
-  const run = Bun.spawnSync(
-    [binary, "-test.run", "^TestDifferentialDump$", "-test.count=1", "-test.timeout=0"],
-    {
-      cwd: pmdoc,
-      env: {
-        ...process.env,
-        PMDOC_DIFF_CORPUS: corpus,
-        PMDOC_DIFF_ENGINE: engine,
-        PMDOC_DIFF_OUT: dump,
-      },
-      stdout: "inherit",
-      stderr: "inherit",
-    }
-  );
-  if (run.exitCode !== 0) throw new Error("the pmdoc dump failed");
-  const verdicts = new Map<string, Verdict>();
-  for (const line of readFileSync(dump, "utf8").split("\n")) {
-    if (!line.trim()) continue;
-    const record = JSON.parse(line) as { id: string; parse?: string; write?: string };
-    verdicts.set(record.id, { parse: record.parse ?? "", write: record.write ?? "" });
+  await host.ready;
+  const policy = {
+    softBreaks: "space",
+    rawHtml: "refuse",
+    typedBlocks: "strict",
+    mintIds: false,
+    // MaxDocumentElements in packages/envoy/internal/dispatch/pmdoc/elements.go: one write's.
+    elements: { remaining: 65_536, server: 0 },
+  } as const;
+  const answers = new Map<string, string>();
+  for (const { label, body } of changed) {
+    const answer = host.call({ op: "read", markdown: body, policy });
+    if ("refusal" in answer) answers.set(label, answer.refusal.message);
+    else if ("error" in answer) answers.set(label, `error: ${answer.error.message}`);
+    else answers.set(label, "");
   }
-  if (!keep) Bun.spawnSync(["rm", "-rf", out]);
-  else console.log(`  the documents Go judged are in ${out}`);
-  return verdicts;
+  return answers;
 }
 
 interface Family {
@@ -896,6 +885,10 @@ console.log(
 for (const line of shown) console.log(`----\n${line}`);
 
 let failed = differences > 0;
+if (elementsCounted === 0) {
+  console.log("\nno patched hunk called the element count's hook: it counted nothing");
+  failed = true;
+}
 if (settings.phase !== "patches") {
   // The bound rewrites the constructs the patched engine already holds, so it is installed only
   // now, after every document has been read without it. Each sentinel is a document the bound
@@ -937,21 +930,25 @@ if (settings.phase !== "patches") {
       `${changed.length} documents read differently`
   );
   if (changed.length > 0) {
-    const verdicts = refusedByGo(changed, settings.keep);
-    const stored = changed.filter(({ label }) => (verdicts.get(label)?.parse ?? "") === "");
-    const written = changed.filter(({ label }) => (verdicts.get(label)?.write ?? "") === "");
-    console.log(`  pmdoc.Parse refuses ${changed.length - stored.length} of ${changed.length}`);
+    const answers = await serviceAnswers(changed);
+    const stored = changed.filter(({ label }) => (answers.get(label) ?? "") === "");
+    const broken = changed.filter(({ label }) => (answers.get(label) ?? "").startsWith("error:"));
     console.log(
-      `  pmdoc.ParseForWrite refuses ${changed.length - written.length} of ${changed.length}`
+      `  the service's strict read refuses ${changed.length - stored.length - broken.length} of ${changed.length}`
     );
     const first = changed[0];
-    console.log(`  the first of them, ${first.label}: ${verdicts.get(first.label)?.parse}`);
+    console.log(`  the first of them, ${first.label}: ${answers.get(first.label)}`);
     for (const { label, body } of stored.slice(0, 10)) {
       console.log(
-        `----\n${label} reads differently and pmdoc stores it\n  in: ${JSON.stringify(body.slice(0, 300))}`
+        `----\n${label} reads differently and the service stores it\n  in: ${JSON.stringify(body.slice(0, 300))}`
       );
     }
-    failed ||= stored.length > 0 || written.length > 0;
+    for (const { label, body } of broken.slice(0, 10)) {
+      console.log(
+        `----\n${label} reads differently and the engine fails on it: ${answers.get(label)}\n  in: ${JSON.stringify(body.slice(0, 300))}`
+      );
+    }
+    failed ||= stored.length > 0 || broken.length > 0;
   }
 }
 
