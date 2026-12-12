@@ -88,16 +88,17 @@ const codec = StringCodec();
 /** Publishes one normalized `pull_request` envelope of `repo`, the shape Envoy relays and the
  *  shape Dispatch's intake reads: the envelope's `payload` is the flat string map, and its subject
  *  is `notifications.github.<owner>.<repo>.pr.<number>` with each segment's dots written `_`. Its
- *  event id is `<idPrefix>-<number>-<action>-<first 7 of head_sha>`. It answers the subject. */
+ *  event id is `<idPrefix>-<number>-<action>-<first 7 of head_sha>` unless the caller gives one.
+ *  It answers the subject. */
 export async function publishPullRequestEnvelope(
   nats: NatsConnection,
   repo: string,
   payload: Record<string, string>,
-  idPrefix: string
+  idPrefix: string,
+  eventID = `${idPrefix}-${payload.number}-${payload.action}-${String(payload.head_sha).slice(0, 7)}`
 ): Promise<string> {
   const [owner, name] = repo.split("/");
   const subject = `notifications.github.${String(owner).replaceAll(".", "_")}.${String(name).replaceAll(".", "_")}.pr.${payload.number}`;
-  const eventID = `${idPrefix}-${payload.number}-${payload.action}-${String(payload.head_sha).slice(0, 7)}`;
   nats.publish(
     subject,
     codec.encode(

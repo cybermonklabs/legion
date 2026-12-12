@@ -276,8 +276,9 @@ start_stack() {
   for port in "$dispatch_port" "$proxy_port" "$envoy_port" "$github_port"; do
     port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
   done
-  start_process nats "$work/bin/natsd" -p -1 -store_dir "$dir/nats-store"
-  await_start nats "$nats_pid" 60 "natsd to be ready" grep -q 'Server is ready' "$dir/logs/nats.log"
+  start_process nats "$work/bin/natsd" -envoy-stream -p -1 -store_dir "$dir/nats-store"
+  await_start nats "$nats_pid" 60 "natsd to provision ENVOY_NOTIFICATIONS" \
+    grep -qF 'natsd: provisioned ENVOY_NOTIFICATIONS' "$dir/logs/nats.log"
   # The port is the kernel's pick (`-p -1`) and the address natsd's own, both read back from the
   # line the server logs once it listens.
   nats_address=$(report_address "$dir/logs/nats.log" 'Listening for client connections on ') ||

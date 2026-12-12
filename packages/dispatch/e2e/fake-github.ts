@@ -7,16 +7,17 @@ import { harnessPorts } from "./harness-ports";
 // the commit/tree/blob reads a sync walks, the commits read whose 422 says a repository
 // holds no such commit, empty delivery listings, and a seeded pull request, read as a pull
 // request and as the issue GitHub also answers it as, with its head's check runs and workflow
-// runs, and its commits where the fixture names their messages. Tests seed per-repository state
-// through /__fixture/repos and read how many times the server asked for each commit's check runs
-// through /__fixture/requests; the server reaches this via DISPATCH_GITHUB_API_BASE.
+// runs, and its commits. Tests seed per-repository state through /__fixture/repos and read
+// /__fixture/requests for check_runs counts by repository and commit and paths counts of
+// non-fixture GETs by pathname; the server reaches this via DISPATCH_GITHUB_API_BASE.
 //
 // Every request outside the fixture routes is also counted by the dependency it reads (its route
-// family, its key, its page and its attempt), which /__fixture/requests answers beside the
-// check-runs counts, with the peak of requests in flight. A fixture can hold each request of a
-// route for a delay (/__fixture/delays), answer a key a fault of its choosing a number of times
+// family, its key, its page and its attempt), which /__fixture/requests answers beside those
+// counts, with the peak of requests in flight. A fixture can hold each request of a route for a
+// delay (/__fixture/delays), answer a key a fault of its choosing a number of times
 // (/__fixture/faults), and gate an installation's requests behind the first answer of a route
-// (/__fixture/gate). None of them is set until a fixture sets it.
+// (/__fixture/gate). None of them is set until a fixture sets it. A seed (PUT /__fixture/repos)
+// and PUT /__fixture/requests clear every count.
 
 const ARCHITECTURE_DIR = ".dispatch/architecture";
 
@@ -38,10 +39,13 @@ interface FakePull {
   readonly updated_at?: string;
   readonly merge_commit_sha?: string;
   readonly merged_at?: string;
+  readonly author?: string;
+  readonly created_at?: string;
+  readonly labels?: readonly string[];
   /** The messages of the pull request's commits, oldest first: what
    *  `GET /repos/{o}/{r}/pulls/{n}/commits` answers, a page of `per_page` at a time (`pageOf`).
-   *  Unset, that read answers 404. */
-  readonly commit_messages?: readonly string[];
+   *  Unset, that read answers an empty list. */
+  readonly messages?: readonly string[];
 }
 
 /** One check run of a commit, in the check suite `check_suite_id` names. GitHub always answers
@@ -78,6 +82,30 @@ function pageOf<T>(items: readonly T[], url: URL): T[] {
   const perPage = Math.min(Number(url.searchParams.get("per_page") ?? 30), 100);
   const page = Number(url.searchParams.get("page") ?? 1);
   return items.slice((page - 1) * perPage, page * perPage);
+}
+
+/** The single-PR and commit-pulls reads return the same complete GitHub object. */
+function pullResponse(fullName: string, number: number, pull: FakePull) {
+  return {
+    base: { ref: pull.base_ref ?? "main", repo: { archived: false } },
+    body: pull.body ?? "",
+    created_at: pull.created_at ?? "2026-01-01T00:00:00Z",
+    head: {
+      ref: pull.head_ref ?? `branch-${number}`,
+      repo: { full_name: pull.head_repo ?? fullName },
+      sha: pull.head_sha,
+    },
+    html_url: `https://github.com/${fullName}/pull/${number}`,
+    labels: (pull.labels ?? []).map((name) => ({ name })),
+    merged: pull.merged ?? false,
+    merge_commit_sha: pull.merge_commit_sha ?? null,
+    merged_at: pull.merged_at ?? null,
+    number,
+    state: pull.state,
+    title: pull.title,
+    updated_at: pull.updated_at ?? "2026-01-01T00:00:00Z",
+    user: { login: pull.author ?? "octocat" },
+  };
 }
 
 interface FakeRepo {
@@ -155,9 +183,11 @@ let repos = new Map<string, FakeRepo>();
 
 // "owner/repo" → commit sha → how many check-runs reads (one a page) the fake has answered for
 // that commit since the last seed, faulted ones included. GET /__fixture/requests answers it as
-// `{check_runs: {"owner/repo": {"<sha>": <count>}}}`, and every PUT /__fixture/repos and
-// PUT /__fixture/requests empties it.
+// `check_runs: {"owner/repo": {"<sha>": <count>}}`, beside `paths: {"<pathname>": <count>}`, the
+// count of each non-fixture GET by pathname. Every PUT /__fixture/repos and PUT /__fixture/requests
+// empties both.
 let checkRunReads = new Map<string, Map<string, number>>();
+let pathReads: Record<string, number> = {};
 
 function countCheckRunRead(repo: string, sha: string): void {
   const commits = checkRunReads.get(repo) ?? new Map<string, number>();
@@ -331,6 +361,7 @@ let gate:
 
 function forgetRequests(): void {
   checkRunReads = new Map();
+  pathReads = {};
   answeredLog = [];
   answeredDropped = 0;
   keyCounts = new Map();
@@ -513,6 +544,7 @@ const fake = {
           [...checkRunReads].map(([repo, commits]) => [repo, Object.fromEntries(commits)])
         ),
         ...answeredRequests(),
+        paths: pathReads,
       });
     }
 
@@ -646,39 +678,25 @@ const fake = {
       if (seeded === undefined) {
         return Response.json({ message: "fixture has no pull request" }, { status: 500 });
       }
-      return Response.json({
-        base: { ref: seeded.base_ref ?? "main" },
-        body: seeded.body ?? "",
-        head: {
-          ref: seeded.head_ref ?? `branch-${pull[3]}`,
-          repo: { full_name: seeded.head_repo ?? `${pull[1]}/${pull[2]}` },
-          sha: seeded.head_sha,
-        },
-        merged: seeded.merged ?? false,
-        merge_commit_sha: seeded.merge_commit_sha ?? null,
-        merged_at: seeded.merged_at ?? null,
-        number: Number(pull[3]),
-        state: seeded.state,
-        title: seeded.title,
-        updated_at: seeded.updated_at ?? "2026-01-01T00:00:00Z",
-      });
+      return Response.json(pullResponse(`${pull[1]}/${pull[2]}`, Number(pull[3]), seeded));
     }
 
-    // A seeded pull request's commits, a page of `per_page` at a time, for a pull request whose
-    // fixture names their messages: what Dispatch's attribution reads where the title, the body,
-    // the branch and the links name no issue. Any other falls through to the 404 at the end.
     const pullCommits = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/pulls\/(\d+)\/commits$/);
-    const messages =
-      pullCommits === null
-        ? undefined
-        : repos.get(`${pullCommits[1]}/${pullCommits[2]}`)?.pulls?.[pullCommits[3] ?? ""]
-            ?.commit_messages;
-    if (request.method === "GET" && messages !== undefined) {
+    if (request.method === "GET" && pullCommits !== null) {
+      const seeded = repos.get(`${pullCommits[1]}/${pullCommits[2]}`)?.pulls?.[
+        pullCommits[3] ?? ""
+      ];
+      if (seeded === undefined) {
+        return Response.json({ message: "Not Found" }, { status: 404 });
+      }
       return Response.json(
         pageOf(
-          messages.map((message, index) => ({
-            commit: { message },
-            sha: new Bun.CryptoHasher("sha1").update(`${url.pathname} ${index}`).digest("hex"),
+          (seeded.messages ?? []).map((message, index) => ({
+            commit: {
+              author: { date: seeded.created_at ?? "2026-01-01T00:00:00Z" },
+              message,
+            },
+            sha: `${Number(pullCommits[3]).toString(16).padStart(32, "0")}${(index + 1).toString(16).padStart(8, "0")}`,
           })),
           url
         )
@@ -762,25 +780,7 @@ const fake = {
         numbers.flatMap((number) => {
           const seeded = repo.pulls?.[String(number)];
           if (seeded === undefined) return [];
-          return [
-            {
-              base: { ref: seeded.base_ref ?? "main" },
-              body: seeded.body ?? "",
-              head: {
-                ref: seeded.head_ref ?? `branch-${number}`,
-                repo: { full_name: seeded.head_repo ?? `${commitPulls[1]}/${commitPulls[2]}` },
-                sha: seeded.head_sha,
-              },
-              html_url: `https://github.com/${commitPulls[1]}/${commitPulls[2]}/pull/${number}`,
-              merged: seeded.merged ?? false,
-              merge_commit_sha: seeded.merge_commit_sha ?? null,
-              merged_at: seeded.merged_at ?? null,
-              number,
-              state: seeded.state,
-              title: seeded.title,
-              updated_at: seeded.updated_at ?? "2026-01-01T00:00:00Z",
-            },
-          ];
+          return [pullResponse(`${commitPulls[1]}/${commitPulls[2]}`, number, seeded)];
         })
       );
     }
@@ -903,6 +903,9 @@ const server = Bun.serve({
   port: harnessPorts().fakeGithub.port,
   fetch(request, server) {
     const path = new URL(request.url).pathname;
+    if (request.method === "GET" && !path.startsWith("/__fixture/")) {
+      pathReads[path] = (pathReads[path] ?? 0) + 1;
+    }
     if (path.startsWith("/__fixture/") || path === "/healthz") return fake.answer(request, server);
     return answerCounted(request, server, () => fake.answer(request, server));
   },

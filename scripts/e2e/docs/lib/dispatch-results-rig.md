@@ -40,9 +40,9 @@ Each takes what it acts on as arguments and holds no state of its own, so a driv
 
   the issue's role holders as its project's Legion daemon publishes them, `PUT /api/v1/issues/{key}/role-holders` over the agent token, naming the session `legion-daemon:<PROJECT>`
 
-- `publishPullRequestEnvelope(nats, repo, payload, idPrefix)`
+- `publishPullRequestEnvelope(nats, repo, payload, idPrefix, eventID?)`
 
-  one normalized `pull_request` envelope on `notifications.github.<owner>.<repo>.pr.<number>`, the one path Dispatch's delivery intake reads, with the event id `<idPrefix>-<number>-<action>-<first 7 of the head>`
+  one normalized `pull_request` envelope on `notifications.github.<owner>.<repo>.pr.<number>`, the one path Dispatch's delivery intake reads, with the supplied event id or `<idPrefix>-<number>-<action>-<first 7 of the head>`
 
 - `awaitDeliveryIntake(nats, waitMs, pollMs)`
 

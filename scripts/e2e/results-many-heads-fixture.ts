@@ -470,7 +470,7 @@ export function githubSeedOf(
           {
             base_ref: "main",
             body: each.body,
-            commit_messages: each.commit_messages,
+            messages: each.commit_messages,
             head_ref: each.head_ref,
             head_repo: each.repo,
             head_sha: each.head,
