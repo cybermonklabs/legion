@@ -302,7 +302,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The schema always reads math nodes; the parse list's math step (59), `remarkMath` from `./math`, parses new math only where the manifest allows creation: `src/lib.ts` gives `milkdownRemarkPlugins` and `setMarkdown`'s parse, and `src/lib-headless.ts` its parse and `applySerializerRemarkPlugins`, the `math` policy `mathCreatable` answers.
     The live editor installs `mathInputPlugin` before commonmark and `mathViewPlugin` from `./math-view`.
     Its code-block view receives the manifest too, so a stored `math` code fence draws as a formula, through `./math-view`'s `mathNodeView`, only where the manifest lets the editor create math.
-    The tokenizers, source serializers and formula views stay in those modules.
+    The tokenizers and source canonicalizer are in `./math`; attention planning and whole-unit readback are in `./fused-delimiter-runs` and `./attention-readback`, and formula views are in `./math-view`.
     Both entry points import `withoutEmptyInlineMath` and `withTextGroupSoftBreaksAsSpaces` from `./math` and apply them in that order before Markdown serialization.
     The first leaves out an erased inline formula, or one whose canonical source (`canonicalInlineSource`) is empty, so that such a formula writes no text or empty mark wrapper; the second writes each soft break of a textblock holding a formula whose canonical source holds `\text{` as a space, as pmdoc's writer writes every soft break, so that the break ends no line of the boundary scan.
     The boundary writer may spell such a space as a soft line ending, or use code-span line-ending padding, to keep a later literal brace off the formula's line without changing its source.

@@ -11,13 +11,12 @@
  * and emphasis with `_`, each a palette of markers and references together (`tryPalette`); then
  * micromark's letters alone, as Go's mathAttentionFlanks does. The first two stand only where every
  * boundary of the component, and each unit edge its spans reach, holds in both readers' own
- * classes, whitespace apart from punctuation (`settle`). Where none holds, Go's writer tries
- * Goldmark's closure too, which its own reader needs, and keeps it only where its own reader reads
- * it back; this one keeps the base writer's spelling of that component, with no reference. A
- * Goldmark reference can put punctuation just inside a run whose outside character micromark reads
- * as a letter, and the base writer (mdast-util-to-markdown's encodeInfo) then spells that
- * character as a reference as well, which reads back as U+FFFD where no reference names it. Every
- * other component keeps its own references.
+ * classes, whitespace apart from punctuation (`settle`). These component choices are provisional:
+ * delimiter pairing can cross a longer text. `attention-readback.ts` chooses a common writing,
+ * prefers the common base where it already holds, or tries empty links around attention
+ * delimiters. Their empty labels contribute no document content. This spelling is read back
+ * before it stands, and stays outside all link labels and opaque source. A rejected fallback
+ * retains an earlier supported writing, or the base rather than a failed partial repair.
  *
  * A palette's markers are this write's own choice for whole strong and emphasis nodes, never a
  * document attribute: the scanner, the strong and emphasis handlers and their `peek` read one
@@ -26,6 +25,12 @@
  * tree and plans with them.
  */
 import type { Handle, State } from "mdast-util-to-markdown";
+import {
+  type AttentionWriting,
+  copyWriting,
+  unitTypes,
+  type WriteNode,
+} from "./attention-readback";
 import {
   encodes,
   goldmarkClass,
@@ -43,12 +48,6 @@ const referenceLast = 2;
 
 const goldmarkLetter = 1;
 const micromarkLetter = 2;
-
-interface WriteNode {
-  type: string;
-  value?: string;
-  children?: WriteNode[];
-}
 
 interface WrittenEdge {
   character: string;
@@ -136,9 +135,6 @@ interface Wait {
 
 /** How many tries a component makes: `closeBoth`, each palette, then micromark's closure. */
 const tries = palettes.length + 2;
-
-/** The nodes whose phrasing is one unit: the inline run Go's mathAttentionFlanks takes. */
-const unitTypes = new Set(["paragraph", "heading", "tableCell", "root"]);
 
 /**
  * The keys of a unit's start and end junctions; a junction between two siblings is keyed by the
@@ -320,8 +316,10 @@ function spellMarkers(
   }
 }
 
-export function flankFusedRuns(node: WriteNode, state: State): void {
+export function flankFusedRuns(node: WriteNode, state: State): AttentionWriting | undefined {
   const pending: Boundary[] = [];
+  const originals = new Map<WriteNode, WriteNode>();
+  const originalLinks = new WeakMap<WriteNode, WriteNode>();
   // One component's boundaries, in the unit's order, and after them those its closure queues again.
   const component: Boundary[] = [];
   // How many components the walk has gathered, and the group of the one whose transactions run
@@ -330,6 +328,8 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
   let group = 0;
   // How many leaves the walk has collected, which places each boundary in the unit's order.
   let leaves = 0;
+  // Reset at each unit, so an attention span with no sibling junction is checked too.
+  let attentions = 0;
   // The edges the transaction running now has referenced, staged until it ends.
   const staged: WrittenEdge[] = [];
   const references = new Map<WriteNode, number>();
@@ -870,7 +870,8 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
    * lets a transaction wait, so no component waits twice, and each makes each of its tries at most
    * once.
    */
-  function flank(from: number, unit: WriteNode): void {
+  function flank(from: number, unit: WriteNode, hasAttention: boolean): void {
+    if (hasAttention) originals.set(unit, copyWriting(unit, originalLinks));
     unitBoundaries = pending.splice(from);
     unitBoundaries.sort(byPosition);
     for (const seed of unitBoundaries) {
@@ -886,6 +887,8 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
   // Cache each subtree's edges on the way up. Nested marks never cause another descent.
   function collect(node: WriteNode): WrittenNode {
     const from = pending.length;
+    const attentionFrom = attentions;
+    if (node.type === "strong" || node.type === "emphasis") attentions++;
     let first: WrittenNode | undefined;
     let previous: WrittenNode | undefined;
     if (node.children === undefined) leaves++;
@@ -911,7 +914,10 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
     }
     // A unit is one paragraph's, heading's or table cell's phrasing, through its marks and links:
     // the inline run Go's mathAttentionFlanks takes. Phrasing outside a textblock is the root's.
-    if (unitTypes.has(node.type)) flank(from, node);
+    if (unitTypes.has(node.type)) {
+      flank(from, node, attentions !== attentionFrom);
+      attentions = attentionFrom;
+    }
     const runMarker = markerOf(node);
     return runMarker === undefined
       ? literalEdges(node)
@@ -925,4 +931,5 @@ export function flankFusedRuns(node: WriteNode, state: State): void {
   collect(node);
   if (references.size > 0) writeReferences(node, references);
   if (markers !== undefined && markers.size > 0) spellMarkers(state, markers, baseline);
+  return originals.size > 0 ? { originals, links: originalLinks } : undefined;
 }

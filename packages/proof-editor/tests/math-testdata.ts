@@ -18,17 +18,17 @@ export interface MathPropertyRow {
   cell_canonical: string;
 }
 
-/** A live tree, the exact text both writers write of it, and the tree that text reads back as. */
+/** A live tree, exact writing, and an explicit expected reading only when it differs. */
 export interface MathWrittenTree {
   name: string;
   tree: DocumentJSON;
   written: string;
-  reads: DocumentJSON;
+  reads?: DocumentJSON;
 }
 
 /**
- * A tree holding a formula, Go's exact text of it (written) and the browser editor's own text of
- * it where that differs (browser_written); a refusal row holds the browser's text alone.
+ * A tree holding a formula, Go's exact text of it (written), and the browser editor's own text
+ * only where that genuinely differs (browser_written).
  */
 export interface MathAttentionMarkerRow {
   name: string;
@@ -66,17 +66,10 @@ export interface MathCanonicalData {
   nul_formulas: MathWrittenTree[];
   trailing_backslashes: MathWrittenTree[];
   fused_delimiter_runs: MathWrittenTree[];
-  attention_without_lossless_reference: {
-    name: string;
-    tree: DocumentJSON;
-    written: string;
-    browser_written?: string;
-  }[];
+  attention_without_lossless_reference: MathWrittenTree[];
   attention_markers: MathAttentionMarkerRow[];
   attention_unmarked: MathAttentionMarkerRow[];
-  attention_marker_refusals: (Omit<MathAttentionMarkerRow, "written"> & {
-    browser_written: string;
-  })[];
+  attention_marker_refusals: MathAttentionMarkerRow[];
   named_texts: {
     paragraph: string;
     markdown: string;

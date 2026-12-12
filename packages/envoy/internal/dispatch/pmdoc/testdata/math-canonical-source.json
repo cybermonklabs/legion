@@ -9973,30 +9973,7 @@
           }
         ]
       },
-      "written": "a\\\\$y$\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "a\\"
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "y"
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "a\\\\$y$\n"
     }
   ],
   "fused_delimiter_runs": [
@@ -10041,46 +10018,7 @@
           }
         ]
       },
-      "written": "**$x$***&#101;*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**$x$***&#101;*\n"
     },
     {
       "name": "emphasized text then strong formula",
@@ -10123,46 +10061,7 @@
           }
         ]
       },
-      "written": "*&#101;***$x$**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "*&#101;***$x$**\n"
     },
     {
       "name": "emphasized formula then strong text",
@@ -10205,46 +10104,7 @@
           }
         ]
       },
-      "written": "*$x$***&#101;**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "*$x$***&#101;**\n"
     },
     {
       "name": "strong text then emphasized formula",
@@ -10287,46 +10147,7 @@
           }
         ]
       },
-      "written": "**&#101;***$x$*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**&#101;***$x$*\n"
     },
     {
       "name": "strong formula then emphasized formula",
@@ -10374,51 +10195,7 @@
           }
         ]
       },
-      "written": "**$x$***$x$*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**$x$***$x$*\n"
     },
     {
       "name": "a digit referenced after a formula is punctuation beside a fused run",
@@ -10473,58 +10250,7 @@
           }
         ]
       },
-      "written": "**$x$&#49;***&#97;*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "1",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**$x$&#49;***&#97;*\n"
     },
     {
       "name": "a formula apart from strong text ending in punctuation, emphasized text",
@@ -10575,54 +10301,7 @@
           }
         ]
       },
-      "written": "$x$ and **a.***&#101;*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "a.",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$ and **a.***&#101;*\n"
     },
     {
       "name": "a reference propagates left through emphasis",
@@ -10677,58 +10356,7 @@
           }
         ]
       },
-      "written": "**&#97;***&#101;***$x$**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**&#97;***&#101;***$x$**\n"
     },
     {
       "name": "a reference propagates right through emphasis",
@@ -10783,58 +10411,7 @@
           }
         ]
       },
-      "written": "**$x$***&#101;***&#97;**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**$x$***&#101;***&#97;**\n"
     },
     {
       "name": "a reference propagates left through strong",
@@ -10889,58 +10466,7 @@
           }
         ]
       },
-      "written": "*&#97;***&#101;***$x$*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "*&#97;***&#101;***$x$*\n"
     },
     {
       "name": "a reference propagates right through strong",
@@ -10995,58 +10521,7 @@
           }
         ]
       },
-      "written": "*$x$***&#101;***&#97;*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "*$x$***&#101;***&#97;*\n"
     },
     {
       "name": "a reference propagates left through four texts",
@@ -11125,82 +10600,7 @@
           }
         ]
       },
-      "written": "**&#97;***&#101;***&#98;***&#105;***$x$**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "b",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "i",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**&#97;***&#101;***&#98;***&#105;***$x$**\n"
     },
     {
       "name": "a reference propagates right through four texts",
@@ -11279,82 +10679,7 @@
           }
         ]
       },
-      "written": "**$x$***&#105;***&#98;***&#101;***&#97;**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "i",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "b",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**$x$***&#105;***&#98;***&#101;***&#97;**\n"
     },
     {
       "name": "two strong letters before an emphasized formula",
@@ -11397,46 +10722,7 @@
           }
         ]
       },
-      "written": "**e&#101;***$x$*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "ee",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**e&#101;***$x$*\n"
     },
     {
       "name": "two strong letters after an emphasized formula",
@@ -11479,46 +10765,7 @@
           }
         ]
       },
-      "written": "*$x$***&#101;e**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "ee",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "*$x$***&#101;e**\n"
     },
     {
       "name": "two emphasized letters before a strong formula",
@@ -11561,46 +10808,7 @@
           }
         ]
       },
-      "written": "*e&#101;***$x$**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "ee",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "*e&#101;***$x$**\n"
     },
     {
       "name": "two emphasized letters after a strong formula",
@@ -11643,46 +10851,7 @@
           }
         ]
       },
-      "written": "**$x$***&#101;e*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "ee",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**$x$***&#101;e*\n"
     },
     {
       "name": "longer text and an unrelated word before a formula",
@@ -11753,74 +10922,7 @@
           }
         ]
       },
-      "written": "**a&#97;***&#101;***$x$** and **word**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "aa",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "word",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**a&#97;***&#101;***$x$** and **word**\n"
     },
     {
       "name": "longer text and an unrelated word after a formula",
@@ -11891,74 +10993,7 @@
           }
         ]
       },
-      "written": "**word** and **$x$***&#101;***&#97;a**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "word",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "aa",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**word** and **$x$***&#101;***&#97;a**\n"
     },
     {
       "name": "an astral letter after a strong formula",
@@ -12001,46 +11036,7 @@
           }
         ]
       },
-      "written": "**$x$***&#131105;*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "𠀡",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**$x$***&#131105;*\n"
     },
     {
       "name": "an astral letter before a strong formula",
@@ -12083,46 +11079,7 @@
           }
         ]
       },
-      "written": "*&#131105;***$x$**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "𠀡",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "*&#131105;***$x$**\n"
     },
     {
       "name": "an astral letter is not truncated punctuation after a letter",
@@ -12173,54 +11130,7 @@
           }
         ]
       },
-      "written": "$x$ and **a***𠀡*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "𠀡",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$ and **a***𠀡*\n"
     },
     {
       "name": "an astral letter is not truncated punctuation before a letter",
@@ -12271,54 +11181,7 @@
           }
         ]
       },
-      "written": "$x$ and *𠀡***a**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "𠀡",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$ and *𠀡***a**\n"
     },
     {
       "name": "an astral letter is not truncated whitespace before a letter",
@@ -12369,54 +11232,7 @@
           }
         ]
       },
-      "written": "$x$ and *𓀀***a**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "𓀀",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$ and *𓀀***a**\n"
     },
     {
       "name": "an astral letter is not truncated whitespace after a letter",
@@ -12467,54 +11283,7 @@
           }
         ]
       },
-      "written": "$x$ and **a***𓀀*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "𓀀",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$ and **a***𓀀*\n"
     },
     {
       "name": "an astral symbol after a strong formula",
@@ -12557,46 +11326,7 @@
           }
         ]
       },
-      "written": "**$x$***&#128512;*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "😀",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**$x$***&#128512;*\n"
     },
     {
       "name": "an astral symbol before a strong formula",
@@ -12639,46 +11369,7 @@
           }
         ]
       },
-      "written": "*&#128512;***$x$**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "😀",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "*&#128512;***$x$**\n"
     },
     {
       "name": "an astral symbol after an ASCII marked letter needs both references",
@@ -12729,54 +11420,7 @@
           }
         ]
       },
-      "written": "$x$ and **&#97;***&#128512;*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "😀",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$ and **&#97;***&#128512;*\n"
     },
     {
       "name": "an astral symbol before an ASCII marked letter needs both references",
@@ -12827,54 +11471,7 @@
           }
         ]
       },
-      "written": "$x$ and *&#128512;***&#97;**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "😀",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$ and *&#128512;***&#97;**\n"
     },
     {
       "name": "two astral symbols already agree in each reader",
@@ -12925,54 +11522,7 @@
           }
         ]
       },
-      "written": "$x$ and **😀***𝄞*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "😀",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "𝄞",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$ and **😀***𝄞*\n"
     },
     {
       "name": "astral punctuation after an ASCII marked letter needs both references",
@@ -13023,54 +11573,7 @@
           }
         ]
       },
-      "written": "$x$ and **&#97;***&#65792;*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "𐄀",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$ and **&#97;***&#65792;*\n"
     },
     {
       "name": "a symbol reference propagates through the whole astral character to a symbol",
@@ -13125,58 +11628,7 @@
           }
         ]
       },
-      "written": "**$x$***&#128512;***&#119070;**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "😀",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "𝄞",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**$x$***&#128512;***&#119070;**\n"
     },
     {
       "name": "a symbol reference propagates to the outside following symbol",
@@ -13223,50 +11675,7 @@
           }
         ]
       },
-      "written": "**$x$***&#128512;*&#119070;\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "😀",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "𝄞"
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**$x$***&#128512;*&#119070;\n"
     },
     {
       "name": "a symbol reference propagates to the outside preceding symbol",
@@ -13313,50 +11722,7 @@
           }
         ]
       },
-      "written": "&#119070;*&#128512;***$x$**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "𝄞"
-              },
-              {
-                "type": "text",
-                "text": "😀",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "&#119070;*&#128512;***$x$**\n"
     },
     {
       "name": "a raw astral symbol needs only the outside following reference",
@@ -13399,46 +11765,7 @@
           }
         ]
       },
-      "written": "$x$ and *😀*&#97;\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "😀",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "a"
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$ and *😀*&#97;\n"
     },
     {
       "name": "a raw astral symbol needs only the outside preceding reference",
@@ -13477,42 +11804,7 @@
           }
         ]
       },
-      "written": "$x$ and &#97;*😀*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and a"
-              },
-              {
-                "type": "text",
-                "text": "😀",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$ and &#97;*😀*\n"
     },
     {
       "name": "a tilde before a fused run needs no reference",
@@ -13578,69 +11870,7 @@
           }
         ]
       },
-      "written": "$x$ and **a~~x~~***e*\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "x",
-                "marks": [
-                  {
-                    "type": "strike_through"
-                  },
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$ and **a~~x~~***e*\n"
     },
     {
       "name": "a tilde after a fused run needs no reference",
@@ -13706,69 +11936,7 @@
           }
         ]
       },
-      "written": "$x$ and *e***~~x~~a**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "x",
-                "marks": [
-                  {
-                    "type": "strike_through"
-                  },
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "a",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$ and *e***~~x~~a**\n"
     },
     {
       "name": "a reference propagates to the outside following letter",
@@ -13815,50 +11983,7 @@
           }
         ]
       },
-      "written": "**$x$***&#101;*&#120;\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "x"
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**$x$***&#101;*&#120;\n"
     },
     {
       "name": "a reference propagates to the outside preceding letter",
@@ -13905,50 +12030,7 @@
           }
         ]
       },
-      "written": "&#120;*&#101;***$x$**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "x"
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "&#120;*&#101;***$x$**\n"
     },
     {
       "name": "only the outside following edge and no unrelated word changes",
@@ -14007,62 +12089,7 @@
           }
         ]
       },
-      "written": "**$x$***&#101;*&#120;x and **word**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "xx and "
-              },
-              {
-                "type": "text",
-                "text": "word",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**$x$***&#101;*&#120;x and **word**\n"
     },
     {
       "name": "only the outside preceding edge and no unrelated word changes",
@@ -14121,62 +12148,7 @@
           }
         ]
       },
-      "written": "**word** and x&#120;*&#101;***$x$**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "word",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and xx"
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**word** and x&#120;*&#101;***$x$**\n"
     },
     {
       "name": "formula and raw HTML reference-looking bytes stay literal",
@@ -14229,56 +12201,7 @@
           }
         ]
       },
-      "written": "**$&#x78;$***&#101;*&#120;<!-- &#x78; -->\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "&#x78;"
-                  }
-                ],
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "x"
-              },
-              {
-                "type": "html",
-                "attrs": {
-                  "value": "<!-- &#x78; -->"
-                }
-              }
-            ]
-          }
-        ]
-      }
+      "written": "**$&#x78;$***&#101;*&#120;<!-- &#x78; -->\n"
     },
     {
       "name": "a formula in another block selects only the necessary edges",
@@ -14358,83 +12281,7 @@
           }
         ]
       },
-      "written": "$x$\n\n**a&#97;***&#101;***.** and **word**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": "aa",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "e",
-                "marks": [
-                  {
-                    "type": "emphasis",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": ".",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": " and "
-              },
-              {
-                "type": "text",
-                "text": "word",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$\n\n**a&#97;***&#101;***.** and **word**\n"
     },
     {
       "name": "a reference to U+FEFF just inside a strong run completes the emoji's closure",
@@ -14490,59 +12337,7 @@
           }
         ]
       },
-      "written": "$x$\n\n**.**&#128512;**&#65279;**\n",
-      "reads": {
-        "type": "doc",
-        "content": [
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "math_inline",
-                "content": [
-                  {
-                    "type": "text",
-                    "text": "x"
-                  }
-                ]
-              }
-            ]
-          },
-          {
-            "type": "paragraph",
-            "content": [
-              {
-                "type": "text",
-                "text": ".",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              },
-              {
-                "type": "text",
-                "text": "😀"
-              },
-              {
-                "type": "text",
-                "text": "﻿",
-                "marks": [
-                  {
-                    "type": "strong",
-                    "attrs": {
-                      "marker": "*"
-                    }
-                  }
-                ]
-              }
-            ]
-          }
-        ]
-      }
+      "written": "$x$\n\n**.**&#128512;**&#65279;**\n"
     },
     {
       "name": "a component waits for the run's end until a later component references its character",
@@ -14604,8 +12399,11 @@
           }
         ]
       },
-      "written": "$x$\n\np&#65279;**.&#97;*&#65279;***\n",
-      "reads": {
+      "written": "$x$\n\np&#65279;**.&#97;*&#65279;***\n"
+    },
+    {
+      "name": "an interior FEFF keeps strong text before emphasized punctuation",
+      "tree": {
         "type": "doc",
         "content": [
           {
@@ -14627,11 +12425,67 @@
             "content": [
               {
                 "type": "text",
-                "text": "p﻿"
+                "text": "﻿"
               },
               {
                 "type": "text",
-                "text": ".a",
+                "text": "﷐a",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n﻿**﷐&#97;***.*\n"
+    },
+    {
+      "name": "an interior FEFF keeps strong text before emphasized FEFF",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "﻿"
+              },
+              {
+                "type": "text",
+                "text": "﷐a",
                 "marks": [
                   {
                     "type": "strong",
@@ -14650,7 +12504,57 @@
                     "attrs": {
                       "marker": "*"
                     }
-                  },
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n﻿**﷐&#97;***&#65279;*\n"
+    },
+    {
+      "name": "an interior FEFF keeps emphasized text before strong punctuation",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "﻿"
+              },
+              {
+                "type": "text",
+                "text": "﷐a",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
                   {
                     "type": "strong",
                     "attrs": {
@@ -14662,7 +12566,206 @@
             ]
           }
         ]
-      }
+      },
+      "written": "$x$\n\n﻿*﷐&#97;***.**\n"
+    },
+    {
+      "name": "an interior FEFF keeps emphasized text before strong FEFF",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "﻿"
+              },
+              {
+                "type": "text",
+                "text": "﷐a",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﻿",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n﻿*﷐&#97;***&#65279;**\n"
+    },
+    {
+      "name": "an interior FEFF keeps a common separator spelling",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "﻿"
+              },
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n﻿[]()**[]()a[]()**[]()[]()*[]()[]()*[]()\n"
+    },
+    {
+      "name": "a leading FEFF stays text before separator-backed marks and a formula",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "﻿"
+              },
+              {
+                "type": "text",
+                "text": "",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﻿",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ],
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "&#65279;[]()**[]()[]()**[]()[]()*[]()﻿[]()*[]()[]()**[]()$x$[]()**[]()\n"
+    },
+    {
+      "name": "a leading FEFF stays text without an attention boundary",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "﻿"
+              },
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "&#65279;$x$\n"
     }
   ],
   "attention_without_lossless_reference": [
@@ -14707,7 +12810,7 @@
           }
         ]
       },
-      "written": "$x$ and *😀*﷐ end\n"
+      "written": "$x$ and []()*[]()😀[]()*[]()﷐ end\n"
     },
     {
       "name": "a C0 control after an emphasized astral symbol",
@@ -14750,10 +12853,10 @@
           }
         ]
       },
-      "written": "$x$ and *😀*\u0001 end\n"
+      "written": "$x$ and []()*[]()😀[]()*[]()\u0001 end\n"
     },
     {
-      "name": "a C1 control past a letter's reference beside a fused run",
+      "name": "a C1 control beside adjacent strong and emphasis spans",
       "tree": {
         "type": "doc",
         "content": [
@@ -14801,10 +12904,10 @@
           }
         ]
       },
-      "written": "$x$ and **a****\n"
+      "written": "$x$ and []()**[]()a[]()**[]()[]()*[]()[]()*[]()\n"
     },
     {
-      "name": "a formula's reference stays before a component that would lose its character",
+      "name": "a marked formula stays before an unnameable text edge",
       "tree": {
         "type": "doc",
         "content": [
@@ -14864,10 +12967,10 @@
           }
         ]
       },
-      "written": "**$x$***&#101;* and *😀*﷐ end\n"
+      "written": "[]()**[]()$x$[]()**[]()[]()*[]()e[]()*[]() and []()*[]()😀[]()*[]()﷐ end\n"
     },
     {
-      "name": "a formula's reference stays after a component that would lose its character",
+      "name": "a marked formula stays after an unnameable text edge",
       "tree": {
         "type": "doc",
         "content": [
@@ -14923,10 +13026,10 @@
           }
         ]
       },
-      "written": "*😀*﷐ and *&#101;***$x$**\n"
+      "written": "[]()*[]()😀[]()*[]()﷐ and []()*[]()e[]()*[]()[]()**[]()$x$[]()**[]()\n"
     },
     {
-      "name": "a text's first edge keeps its reference though its last would lose its character",
+      "name": "a longer text keeps its first letter and unnameable last edge",
       "tree": {
         "type": "doc",
         "content": [
@@ -14982,10 +13085,10 @@
           }
         ]
       },
-      "written": "**$x$***&#101;*&#120;﷐*😀*\n"
+      "written": "[]()**[]()$x$[]()**[]()[]()*[]()e[]()*[]()x﷐[]()*[]()😀[]()*[]()\n"
     },
     {
-      "name": "a text's last edge keeps its reference though its first would lose its character",
+      "name": "a longer text keeps its unnameable first edge and last letter",
       "tree": {
         "type": "doc",
         "content": [
@@ -15041,10 +13144,10 @@
           }
         ]
       },
-      "written": "*😀*﷐&#120;*&#101;***$x$**\n"
+      "written": "[]()*[]()😀[]()*[]()﷐x[]()*[]()e[]()*[]()[]()**[]()$x$[]()**[]()\n"
     },
     {
-      "name": "references only Goldmark needs stay before a component that would lose its character",
+      "name": "an adjacent attention pair stays before an unnameable text edge",
       "tree": {
         "type": "doc",
         "content": [
@@ -15112,10 +13215,10 @@
           }
         ]
       },
-      "written": "$x$ and **&#97;***&#128512;* and *😀*﷐ end\n"
+      "written": "$x$ and []()**[]()a[]()**[]()[]()*[]()😀[]()*[]() and []()*[]()😀[]()*[]()﷐ end\n"
     },
     {
-      "name": "references only Goldmark needs stay after a component that would lose its character",
+      "name": "an adjacent attention pair stays after an unnameable text edge",
       "tree": {
         "type": "doc",
         "content": [
@@ -15179,10 +13282,10 @@
           }
         ]
       },
-      "written": "$x$ and *😀*﷐ and *&#128512;***&#97;**\n"
+      "written": "$x$ and []()*[]()😀[]()*[]()﷐ and []()*[]()😀[]()*[]()[]()**[]()a[]()**[]()\n"
     },
     {
-      "name": "a component that would lose its character keeps micromark's references",
+      "name": "a formula and adjacent emphasis spans retain an unnameable trailing edge",
       "tree": {
         "type": "doc",
         "content": [
@@ -15242,10 +13345,10 @@
           }
         ]
       },
-      "written": "**$x$***&#101;*&#97;*😀*﷐ end\n"
+      "written": "[]()**[]()$x$[]()**[]()[]()*[]()e[]()*[]()a[]()*[]()😀[]()*[]()﷐ end\n"
     },
     {
-      "name": "a failed micromark closure keeps no reference beside a fused run before U+FEFF",
+      "name": "an emphasized FEFF before a noncharacter keeps every raw character",
       "tree": {
         "type": "doc",
         "content": [
@@ -15298,11 +13401,10 @@
           }
         ]
       },
-      "written": "$x$\n\n**a***﻿*﷐\n",
-      "browser_written": "$x$\n\n**a***&#xFEFF;*&#xFDD0;\n"
+      "written": "$x$\n\n[]()**[]()a[]()**[]()[]()*[]()﻿[]()*[]()﷐\n"
     },
     {
-      "name": "Goldmark's closure keeps its reference after an emphasized astral symbol before U+FEFF",
+      "name": "an astral symbol and emphasized FEFF keep the plain letter between them",
       "tree": {
         "type": "doc",
         "content": [
@@ -15359,11 +13461,10 @@
           }
         ]
       },
-      "written": "$x$\n\n*😀*&#97;*﻿*﷐\n",
-      "browser_written": "$x$\n\n*😀*&#x61;*&#xFEFF;*&#xFDD0;\n"
+      "written": "$x$\n\n[]()*[]()😀[]()*[]()a[]()*[]()﻿[]()*[]()﷐\n"
     },
     {
-      "name": "a formula's reference stays before a component whose micromark closure fails",
+      "name": "a marked formula stays before adjacent strong and FEFF emphasis spans",
       "tree": {
         "type": "doc",
         "content": [
@@ -15435,11 +13536,10 @@
           }
         ]
       },
-      "written": "**$x$***&#101;* and **a***﻿*﷐\n",
-      "browser_written": "**$x$***&#101;* and **a***&#xFEFF;*&#xFDD0;\n"
+      "written": "[]()**[]()$x$[]()**[]()[]()*[]()e[]()*[]() and []()**[]()a[]()**[]()[]()*[]()﻿[]()*[]()﷐\n"
     },
     {
-      "name": "a formula's reference stays after a component whose micromark closure fails",
+      "name": "a marked formula stays after adjacent strong and FEFF emphasis spans",
       "tree": {
         "type": "doc",
         "content": [
@@ -15507,8 +13607,7 @@
           }
         ]
       },
-      "written": "**a***﻿*﷐ and *&#101;***$x$**\n",
-      "browser_written": "**a***&#xFEFF;*&#xFDD0; and *&#101;***$x$**\n"
+      "written": "[]()**[]()a[]()**[]()[]()*[]()﻿[]()*[]()﷐ and []()*[]()e[]()*[]()[]()**[]()$x$[]()**[]()\n"
     }
   ],
   "attention_markers": [
@@ -16232,7 +14331,47 @@
   ],
   "attention_unmarked": [
     {
-      "name": "an unverified Goldmark reference does not outlive a failed read-back",
+      "name": "an emphasized C1 control without a sibling attention boundary",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n[]()*[]()[]()*[]()\n"
+    },
+    {
+      "name": "an emphasized C1 control between strong letter and punctuation spans",
       "tree": {
         "type": "doc",
         "content": [
@@ -16292,10 +14431,10 @@
           }
         ]
       },
-      "written": "$x$ and **a******.**\n"
+      "written": "$x$ and []()**[]()a[]()**[]()[]()*[]()[]()*[]()[]()**[]().[]()**[]()\n"
     },
     {
-      "name": "a component no marker holds keeps its neighbour's references",
+      "name": "a strong C1 control after adjacent strong and emphasis spans",
       "tree": {
         "type": "doc",
         "content": [
@@ -16355,10 +14494,10 @@
           }
         ]
       },
-      "written": "$x$ and **&#97;***.*****\n"
+      "written": "$x$ and []()**[]()a[]()**[]()[]()*[]().[]()*[]()[]()**[]()[]()**[]()\n"
     },
     {
-      "name": "emphasis written with underscores does not hold where the strong after it cannot close",
+      "name": "a longer strong C1-control span after emphasized text",
       "tree": {
         "type": "doc",
         "content": [
@@ -16419,7 +14558,301 @@
           }
         ]
       },
-      "written": "$x$\n\n**.***a***﷐**\n"
+      "written": "$x$\n\n[]()**[]().[]()**[]()[]()*[]()a[]()*[]()[]()**[]()﷐[]()**[]()\n"
+    },
+    {
+      "name": "a longer noncharacter emphasis span between strong punctuation spans",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﷐",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n[]()**[]().[]()**[]()[]()*[]()﷐[]()*[]()[]()**[]().[]()**[]()\n"
+    },
+    {
+      "name": "a longer noncharacter emphasis span before a strong C1 control",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﷐a",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n[]()**[]().[]()**[]()[]()*[]()﷐a[]()*[]()[]()**[]()[]()**[]()\n"
+    },
+    {
+      "name": "strong punctuation spans around longer noncharacter text",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "a﷐"
+              },
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n[]()**[]().[]()**[]()a﷐[]()**[]().[]()**[]()\n"
+    },
+    {
+      "name": "a marked formula before a longer noncharacter emphasis span",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x[]()"
+                  }
+                ],
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﷐",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "[]()**[]()$x[]()$[]()**[]()[]()*[]()﷐[]()*[]()[]()**[]().[]()**[]()\n"
+    },
+    {
+      "name": "a marked formula after a longer noncharacter emphasis span",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": ".",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﷐",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x[]()"
+                  }
+                ],
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "[]()**[]().[]()**[]()[]()*[]()﷐[]()*[]()[]()**[]()$x[]()$[]()**[]()\n"
     }
   ],
   "attention_marker_refusals": [
@@ -16481,7 +14914,87 @@
           }
         ]
       },
-      "browser_written": "$x$\n\n﷐*w***😀**\\_y\n"
+      "written": "$x$\n\n﷐[]()*[]()w[]()*[]()[]()**[]()😀[]()**[]()\\_y\n"
+    },
+    {
+      "name": "a strong span closing at another component's boundary keeps the writer's markers",
+      "tree": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "math_inline",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "x"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "a",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "﷐"
+              },
+              {
+                "type": "text",
+                "text": "w",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "😀y",
+                "marks": [
+                  {
+                    "type": "strong",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "text",
+                "text": "😀",
+                "marks": [
+                  {
+                    "type": "emphasis",
+                    "attrs": {
+                      "marker": "*"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "written": "$x$\n\n[]()*[]()a[]()*[]()﷐[]()*[]()w[]()*[]()[]()**[]()😀y[]()**[]()[]()*[]()😀[]()*[]()\n"
     }
   ],
   "named_texts": [

@@ -19,6 +19,7 @@ import type {
 import remarkGfm from "remark-gfm";
 import remarkParse from "remark-parse";
 import { type Processor, type Transformer, unified } from "unified";
+import { guardAttentionWriting, protectLeadingMathText } from "./attention-readback";
 import { type BlockSchema, creatable } from "./block-schema";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
 import { flankFusedRuns } from "./fused-delimiter-runs";
@@ -112,6 +113,13 @@ export function inlineFormulaMarkdown(source: string, cell: boolean): string {
 }
 
 let inlineSourceReader: Processor<Root, Root, Root> | undefined;
+let attentionWritingReader: Processor<Root, Root, Root> | undefined;
+
+/** The attention guard's separate lazy reader, using this module's creating grammar. */
+function parseAttentionWriting(source: string): Root {
+  attentionWritingReader ??= unified().use(remarkParse).use(remarkGfm).use(remarkMath).freeze();
+  return attentionWritingReader.parse(source);
+}
 
 /**
  * Reads only a fixed paragraph or cell with the same micromark dollar extension and GFM table
@@ -1507,8 +1515,7 @@ export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) =
     const escapesDollars = state.unsafe.some(
       (pattern) => pattern.character === "$" && pattern.inConstruct === "phrasing"
     );
-    const holdsFormula = holdsWrittenMath(node as MathWriteNode);
-    const math = escapesDollars || holdsFormula;
+    const math = escapesDollars || holdsWrittenMath(node as MathWriteNode);
     if (math && !escapesDollars) state.unsafe.push({ character: "$", inConstruct: "phrasing" });
     if (math) {
       // Labels are decoded in the tree but references and definitions match as written.
@@ -1578,8 +1585,14 @@ export function withMathBoundaries(root: Handle, keepsCodeLine: (line: string) =
       codeLines.set(line, kept);
       return kept;
     });
-    writeDigitsAfterFormulas(node as MathWriteNode);
-    if (holdsFormula) flankFusedRuns(node as MathWriteNode, state);
+    const holdsFormula = writeDigitsAfterFormulas(node as MathWriteNode);
+    if (holdsFormula) {
+      protectLeadingMathText(state);
+      const writing = flankFusedRuns(node as MathWriteNode, state);
+      if (writing !== undefined) {
+        guardAttentionWriting(state, writing, parseAttentionWriting, canonicalInlineSource);
+      }
+    }
     return root(node, parent, state, info);
   };
 }
@@ -1677,13 +1690,15 @@ function writeMathBoundaries(
  * `dispatchNumericReference` node, which writes it as a numeric character reference, as pmdoc's
  * writer does (escape.go's `afterFormula`). Every other digit keeps its bytes, a price's among
  * them. Each parent's children are read once, and a parent that gives up no digit keeps its array.
+ * Formula detection must not short-circuit the digit pass through later children.
  */
-function writeDigitsAfterFormulas(node: MathWriteNode): void {
+function writeDigitsAfterFormulas(node: MathWriteNode): boolean {
+  let holdsFormula = node.type === "math_inline" || node.type === "math_block";
   const children = node.children;
-  if (children === undefined) return;
+  if (children === undefined) return holdsFormula;
   let written: MathWriteNode[] | undefined;
   for (const [index, child] of children.entries()) {
-    writeDigitsAfterFormulas(child);
+    if (writeDigitsAfterFormulas(child)) holdsFormula = true;
     const value = child.value ?? "";
     if (
       child.type !== "text" ||
@@ -1698,6 +1713,7 @@ function writeDigitsAfterFormulas(node: MathWriteNode): void {
     if (value.length > 1) written.push({ type: "text", value: value.slice(1) });
   }
   if (written !== undefined) node.children = written;
+  return holdsFormula;
 }
 
 /**

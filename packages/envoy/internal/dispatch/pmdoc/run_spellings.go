@@ -89,10 +89,8 @@ import (
 // references (mathAttentionFlanks), the search runs again with that preference: the first
 // spelling, then those of runSpellings, lastResorts and finalResorts that open marks as written,
 // the only ones that write those references, each list ranked as above and every writing read
-// whole. A writing kept reads back under inlineMarkdown; otherwise the first writing is restored,
-// unless it holds a component's closure by Goldmark's letters alone, which no reader has shown to
-// hold and the browser never writes (mathAttentionPlan.fallback): the run is written then as the
-// browser writes it, that component's characters raw.
+// whole. The search reports an own-reader success, or restores its first writing provisionally;
+// inlineWithEscapes decides the complete textblock before it is kept.
 //
 // A document holding a formula first plans its attention boundaries with the alternate markers
 // (mathMarkers), which a component whose closure by both readers' letters fails tries before any
@@ -101,23 +99,85 @@ import (
 // attention classes (readsBackWithAttention), and a writing that does not order its marks as
 // written spells them with `*`. Where no writing of that search reads back, the markers and their
 // references are taken back together and the run is searched again with the plan without them.
+//
+// The complete writing is also read back under the browser's attention classes. Otherwise the
+// unplanned base writing is searched and preferred where both readers hold it. Last, empty links
+// surround each strong and emphasis delimiter outside link labels, separating it from adjacent
+// syntax and from whitespace inside its span. Only a whole read under both readers keeps this
+// spelling. A rejected separator restores an earlier supported writing, or the base where neither
+// was supported; a failed partial reference repair is never the default restoration.
 func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlineContext) {
 	if !r.holdsFormula {
-		r.spellRun(nodes, prefix, context, false)
+		r.spellRun(nodes, prefix, context, false, nil)
 		return
 	}
 	from := r.b.Len()
+	context.leadingMathText = from == 0 && prefix == "" && !context.boundaries.cell
 	plan := mathAttentionFlanks(nodes, context.boundaries.cell, mathMicromarkLetter, mathRetryMarkers|mathRetryOther)
+	var readbacks *inlineReadbacks
+	if plan.attention {
+		readbacks = &inlineReadbacks{
+			labels: referencedLabels(nodes), signature: inlineSignature(nodes), math: r.math,
+			results: make(map[inlineReadKey]inlineReadResult),
+		}
+	}
 	if plan.markers != nil {
 		context.mathFlanks, context.mathMarkers = plan.references, plan.markers
-		if r.spellRun(nodes, prefix, context, false) || r.err != nil {
+		if r.spellRun(nodes, prefix, context, false, readbacks) || r.err != nil {
 			return
 		}
 		r.b.Truncate(from)
 		plan = mathAttentionFlanks(nodes, context.boundaries.cell, mathMicromarkLetter, mathRetryOther)
 	}
 	context.mathFlanks, context.mathMarkers = plan.references, nil
-	r.spellRun(nodes, prefix, context, plan.fallback)
+	preferredReads := r.spellRun(nodes, prefix, context, plan.fallback, readbacks)
+	if r.err != nil || !plan.attention {
+		return
+	}
+	preferredSource := inlineReadbackSource(r.b.Bytes()[from:], prefix)
+	preferredBrowser, _ := readbacks.read(preferredSource, browserAttentionMarkdown)
+	if preferredReads && preferredBrowser {
+		return
+	}
+	// Compare whole writings, not independently settled reference components:
+	// delimiter pairing can cross the two ends of a longer text.
+	preferred := preferredSource
+	if prefix != "" {
+		preferred = string(r.b.Bytes()[from:])
+	}
+	r.b.Truncate(from)
+	context.mathFlanks, context.mathMarkers = nil, nil
+	r.holdsFormula = false
+	baseReads := r.spellRun(nodes, prefix, context, false, readbacks)
+	r.holdsFormula = true
+	if r.err != nil {
+		return
+	}
+	baseSource := inlineReadbackSource(r.b.Bytes()[from:], prefix)
+	baseBrowser, _ := readbacks.read(baseSource, browserAttentionMarkdown)
+	if baseReads && baseBrowser {
+		return
+	}
+	base := baseSource
+	if prefix != "" {
+		base = string(r.b.Bytes()[from:])
+	}
+	r.b.Truncate(from)
+	r.writeInlineRun(nodes, prefix, context, runSpelling{
+		escapes: delimitersAll, angleURLs: true, tildeBackslash: true, codeAlone: true,
+		separateAttention: true,
+	})
+	if readbacks.depth(inlineReadbackSource(r.b.Bytes()[from:], prefix), true) > 0 {
+		return
+	}
+	// A rejected separator, including one suppressed inside a link label, never
+	// replaces an earlier supported writing. With neither supported, keep base.
+	r.b.Truncate(from)
+	if !baseReads && (preferredReads || preferredBrowser && !baseBrowser) {
+		r.b.WriteString(preferred)
+	} else {
+		r.b.WriteString(base)
+	}
 }
 
 // spellRun writes nodes in their first spelling and searches the others as inlineWithEscapes
@@ -128,7 +188,7 @@ func (r *renderer) inlineWithEscapes(nodes []*Node, prefix string, context inlin
 // always read back, whole, and under the browser's attention classes as well
 // (readsBackWithAttention), and tries no Goldmark-preferred vector: inlineWithEscapes searches it
 // again without them instead.
-func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext, fallback bool) bool {
+func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext, fallback bool, readbacks *inlineReadbacks) bool {
 	markers := context.mathMarkers != nil
 	from := r.b.Len()
 	fused := r.writeInlineRun(nodes, prefix, context, runSpelling{})
@@ -136,9 +196,14 @@ func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext,
 	if r.err != nil || needs == (runNeeds{}) && !markers && !fallback {
 		return true
 	}
-	labels, signature := referencedLabels(nodes), inlineSignature(nodes)
+	var local inlineReadbacks
+	if readbacks == nil {
+		local = inlineReadbacks{labels: referencedLabels(nodes), signature: inlineSignature(nodes), math: r.math}
+		readbacks = &local
+	}
+	labels, signature := readbacks.labels, readbacks.signature
 	readsBack := func(written []byte) int {
-		return readsBackWithAttention(written, prefix, labels, signature, r.math, markers)
+		return readbacks.depth(inlineReadbackSource(written, prefix), markers)
 	}
 	// firstReads is how many of the readBackReaderCount readers, from the first, the first writing
 	// reads back under.
@@ -235,11 +300,6 @@ func (r *renderer) spellRun(nodes []*Node, prefix string, context inlineContext,
 		}
 	}
 	r.b.Truncate(from)
-	if firstReads == 0 && fallback && r.err == nil {
-		context.mathFlanks = mathAttentionFlanks(nodes, context.boundaries.cell, mathMicromarkLetter, 0).references
-		r.writeInlineRun(nodes, prefix, context, runSpelling{})
-		return false
-	}
 	r.b.WriteString(written)
 	return firstReads > 0
 }
@@ -333,6 +393,7 @@ type runSpelling struct {
 	bareEmails                            bool
 	pairBackslash, tildeBackslash         bool
 	flankingFused, flankingAll, codeAlone bool
+	separateAttention                     bool
 }
 
 // discardsFused reports whether a writing in s that fused a delimiter run is thrown away: a
@@ -720,6 +781,40 @@ func writesAddressSyntax(nodes []*Node) (colons, dots, ats bool) {
 	return colons, dots, ats
 }
 
+// Cache reader results, not aggregate depths: marker and base searches use different policies.
+type inlineReadbacks struct {
+	labels, signature []string
+	math              bool
+	results           map[inlineReadKey]inlineReadResult
+}
+
+type inlineReadKey struct {
+	source string
+	reader inlineReader
+}
+
+type inlineReadResult struct {
+	matches, diverged bool
+}
+
+func (b *inlineReadbacks) read(source string, reader inlineReader) (bool, bool) {
+	key := inlineReadKey{source: source, reader: reader}
+	if result, ok := b.results[key]; ok {
+		return result.matches, result.diverged
+	}
+	if readBackObserver != nil {
+		readBackObserver(source, reader)
+	}
+	parsed, diverged, err := parseInlineWithDefinitions(source, b.labels, reader, b.math)
+	result := inlineReadResult{
+		matches: err == nil && slices.Equal(inlineSignature(parsed), b.signature), diverged: diverged,
+	}
+	if b.results != nil {
+		b.results[key] = result
+	}
+	return result.matches, result.diverged
+}
+
 // readsBackUnder is how many of the three readers, from the first, written, inline markdown a run
 // or a segment of one wrote (runSegments), reads back under as the nodes whose footnote labels are
 // labels and whose inlineSignature is signature, read in the grammar the render wrote it in (math,
@@ -738,10 +833,42 @@ func readsBackUnder(written []byte, prefix string, labels, signature []string, m
 }
 
 // readsBackWithAttention is readsBackUnder with an extra read under browserAttentionMarkdown
-// where markers holds, right after inlineMarkdown. A run written with alternate attention
-// markers (mathMarkers) must read back under both character classifications: the three readers
-// judge `*` and `_` runs by Goldmark's, while browserAttentionMarkdown uses micromark's.
-func readsBackWithAttention(written []byte, prefix string, labels, signature []string, math, markers bool) int {
+// when both is set, right after inlineMarkdown. Alternate markers and empty-link separators
+// must read back under both character classifications: the three readers judge `*` and `_`
+// runs by Goldmark's, while browserAttentionMarkdown uses micromark's.
+func readsBackWithAttention(written []byte, prefix string, labels, signature []string, math, both bool) int {
+	readbacks := inlineReadbacks{labels: labels, signature: signature, math: math}
+	return readbacks.depth(inlineReadbackSource(written, prefix), both)
+}
+
+func (b *inlineReadbacks) depth(source string, both bool) int {
+	reads, diverged := b.read(source, inlineMarkdown)
+	if !reads {
+		return 0
+	}
+	if both {
+		if browser, _ := b.read(source, browserAttentionMarkdown); !browser {
+			return 0
+		}
+	}
+	if strings.Contains(source, "~") {
+		if reads, diverged = b.read(source, storedMarkdown); !reads {
+			return 1
+		}
+	}
+	if diverged {
+		if reads, _ = b.read(source, flankingMarkdown); !reads {
+			return 2
+		}
+	}
+	return readBackReaderCount
+}
+
+// inlineReadbackSource removes only the textblock's continuation prefixes.
+func inlineReadbackSource(written []byte, prefix string) string {
+	if prefix == "" {
+		return string(written)
+	}
 	var lines strings.Builder
 	lines.Grow(len(written))
 	for start := 0; start < len(written); {
@@ -749,34 +876,7 @@ func readsBackWithAttention(written []byte, prefix string, labels, signature []s
 		lines.Write(written[start:stop])
 		start = next
 	}
-	source := lines.String()
-	readsBack := func(reader inlineReader) (bool, bool) {
-		if readBackObserver != nil {
-			readBackObserver(source, reader)
-		}
-		parsed, diverged, err := parseInlineWithDefinitions(source, labels, reader, math)
-		return err == nil && slices.Equal(inlineSignature(parsed), signature), diverged
-	}
-	reads, diverged := readsBack(inlineMarkdown)
-	if !reads {
-		return 0
-	}
-	if markers {
-		if browser, _ := readsBack(browserAttentionMarkdown); !browser {
-			return 0
-		}
-	}
-	if strings.Contains(source, "~") {
-		if reads, diverged = readsBack(storedMarkdown); !reads {
-			return 1
-		}
-	}
-	if diverged {
-		if reads, _ = readsBack(flankingMarkdown); !reads {
-			return 2
-		}
-	}
-	return readBackReaderCount
+	return lines.String()
 }
 
 var readBackObserver func(markdown string, reader inlineReader)

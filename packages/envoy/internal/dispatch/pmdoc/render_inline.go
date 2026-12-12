@@ -46,6 +46,8 @@ type inlineContext struct {
 	// paragraph reports whether the run is a paragraph's text, each line of which the browser
 	// editor's reading refuses where it reads as a directive (paragraphDirectiveReason).
 	paragraph bool
+	// Keep first-byte FEFF protection when the base probe temporarily disables planning.
+	leadingMathText bool
 	// mathFlanks is each node's edges, in nodes' order, that a document holding a formula writes
 	// as references beside its attention runs (mathAttentionFlanks).
 	mathFlanks []mathEdges
@@ -310,9 +312,6 @@ func fusesBeforePunctuation(nodes []*Node, index int, next, following []Mark) bo
 // at most once, those after a wait included; the closure's backtracking of one boundary per change
 // keeps its walk linear, and settle meets each junction a bounded number of times.
 func mathAttentionFlanks(nodes []*Node, escapePipes bool, preferred mathReaders, retry mathRetry) mathAttentionPlan {
-	if len(nodes) < 2 {
-		return mathAttentionPlan{}
-	}
 	attention := false
 	for _, node := range nodes {
 		if HasMark(node, "strong") || HasMark(node, "emphasis") {
@@ -322,6 +321,10 @@ func mathAttentionFlanks(nodes []*Node, escapePipes bool, preferred mathReaders,
 	}
 	if !attention {
 		return mathAttentionPlan{}
+	}
+	plan := mathAttentionPlan{attention: true}
+	if len(nodes) < 2 {
+		return plan
 	}
 	marks := make([][]Mark, len(nodes))
 	for index, node := range nodes {
@@ -333,7 +336,6 @@ func mathAttentionFlanks(nodes []*Node, escapePipes bool, preferred mathReaders,
 	for index := 1; index < len(nodes); index++ {
 		closure.boundaries[index] = mathBoundaryAt(nodes, marks, index)
 	}
-	var plan mathAttentionPlan
 	for lo := 1; lo < len(nodes); {
 		hi := closure.extent(lo)
 		plan.fallback = closure.decide(lo, hi, mathTryBoth, preferred, retry) || plan.fallback
@@ -1004,7 +1006,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				common = sharedMarks(active, next)
 				marksFrom := r.b.Len()
 				for i := len(active) - 1; i >= common; i-- {
-					r.closeInlineMark(active[i], nodes[index-1], escapePipes)
+					r.closeInlineMark(active[i], nodes[index-1], escapePipes, spelling.separateAttention && !containsMark(active, "link"))
 				}
 				closed := r.b.Len()
 				if fusesRuns(active, next, common) {
@@ -1017,7 +1019,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
 				flankFirst = afterRun && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
 				for _, mark := range next[common:] {
-					r.openInlineMark(mark, nodes, index, spelling.codeAlone)
+					r.openInlineMark(mark, nodes, index, spelling.codeAlone, spelling.separateAttention && !containsMark(next, "link"))
 				}
 				r.recordMarkRuns(marksFrom, closed)
 				wroteRun := r.b.Len() > marksFrom && markRunByte(r.b.Bytes()[r.b.Len()-1])
@@ -1082,28 +1084,31 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			if containsMark(next, "link") {
 				label = r.labelBrackets
 			}
+			followingCommon := sharedMarks(next, following)
+			flankFirst = flankFirst || context.leadingMathText && r.b.Len() == 0 && firstRune(n.Text) == '\uFEFF'
 			text := escapeContext{
 				footnoteLabels: r.footnoteLabels,
 				math:           r.math,
 				tableCell:      escapePipes,
 				label:          label,
 				followed:       index+1 < len(nodes) || len(next) > 0,
-				beforeLabel:    index+1 < len(nodes) && opensLabel(next, following, nodes[index+1]),
-				afterFormula:   r.math && index > 0 && nodes[index-1].Type == "math_inline",
-				heading:        context.boundaries.heading,
-				paragraph:      context.paragraph,
-				marked:         len(next) > 0,
-				opener:         adjacentDelimiter(next[common:]),
-				closer:         adjacentDelimiter(next[sharedMarks(next, following):]),
-				flankFirst:     flankFirst,
-				flankLast:      flankLast,
-				cuts:           cuts,
-				segment:        textSegment,
+				beforeLabel: index+1 < len(nodes) && opensLabel(next, following, nodes[index+1]) ||
+					spelling.separateAttention && (len(next) != followingCommon || len(following) != followingCommon),
+				afterFormula: r.math && index > 0 && nodes[index-1].Type == "math_inline",
+				heading:      context.boundaries.heading,
+				paragraph:    context.paragraph,
+				marked:       len(next) > 0,
+				opener:       adjacentDelimiter(next[common:]),
+				closer:       adjacentDelimiter(next[followingCommon:]),
+				flankFirst:   flankFirst,
+				flankLast:    flankLast,
+				cuts:         cuts,
+				segment:      textSegment,
 			}
 			text.spell(first, hasLink, bareURL)
 			r.writeInlineText(n, &position, prefix, text)
 		case "hardbreak":
-			r.closeMarks(active, nodes[:index], escapePipes)
+			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
 			active = nil
 			// A hard break is a backslash or two spaces before the newline. After text that
 			// already ends in a backslash the first form reads as one escaped backslash and a
@@ -1136,14 +1141,14 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			}
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
-			r.closeMarks(active, nodes[:index], escapePipes)
+			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
 			active = nil
 			image := attrsOf[ImageAttrs](n.Attrs.Core)
 			alt := r.withEscapedBraces(n, false, imageAlt(image.Alt.Value(), context))
 			r.writeSyntax("![" + alt + "](" + r.withEscapedBraces(n, true, imageResource(image, escapePipes)) + ")")
 			position.atLineStart, position.atTextStart = false, false
 		case "html":
-			r.closeMarks(active, nodes[:index], escapePipes)
+			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
 			active = nil
 			// HTML right after a text space written as a line ending (writeInlineText) stands at the
 			// start of that line, as HTML right after a hard break does, and its line is judged as
@@ -1156,7 +1161,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.writeInlineHTML(escapeTableHTMLPipes(value, escapePipes), prefix, r.breakLineHTML[n] || afterSlot)
 			position.atLineStart, position.atTextStart = false, false
 		case "footnote_reference":
-			r.closeMarks(active, nodes[:index], escapePipes)
+			r.closeMarks(active, nodes[:index], escapePipes, spelling.separateAttention)
 			active = nil
 			label := attrsOf[FootnoteAttrs](n.Attrs.Core).Label.Value()
 			r.writeSyntax("[^" + escapeFootnoteLabel(label, r.math) + "]")
@@ -1165,7 +1170,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			r.err = fmt.Errorf("%w: cannot render inline %q", ErrSchema, n.Type)
 		}
 	}
-	r.closeMarks(active, nodes, escapePipes)
+	r.closeMarks(active, nodes, escapePipes, spelling.separateAttention)
 	r.endLine(false)
 	return fused
 }
@@ -1276,24 +1281,37 @@ func (r *renderer) refusedByTheBrowserReading(written []byte, lineFrom int, cand
 }
 
 // closeMarks closes marks, which the last of written was written under.
-func (r *renderer) closeMarks(marks []Mark, written []*Node, escapePipes bool) {
+func (r *renderer) closeMarks(marks []Mark, written []*Node, escapePipes, separate bool) {
 	if len(marks) == 0 {
 		return
 	}
 	from := r.b.Len()
 	last := written[len(written)-1]
+	separate = separate && !containsMark(marks, "link")
 	for i := len(marks) - 1; i >= 0; i-- {
-		r.closeInlineMark(marks[i], last, escapePipes)
+		r.closeInlineMark(marks[i], last, escapePipes, separate)
 	}
 	r.recordMarkRuns(from, r.b.Len())
 }
 
-func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone bool) {
+// Link labels suppress padding because nested empty links would become literal text.
+func (r *renderer) writeAttentionDelimiter(mark Mark, separate bool) {
+	separate = separate && (mark.Type == "strong" || mark.Type == "emphasis")
+	if separate {
+		r.writeSyntax("[]()")
+	}
+	r.writeSyntax(openMark(mark))
+	if separate {
+		r.writeSyntax("[]()")
+	}
+}
+
+func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone, separate bool) {
 	if mark.Type == "link" {
 		r.labelBrackets = linkLabelBrackets(linkLabel(nodes, index, mark))
 	}
 	if mark.Type != "inlineCode" {
-		r.writeSyntax(openMark(mark))
+		r.writeAttentionDelimiter(mark, separate)
 		return
 	}
 	if alone {
@@ -1316,7 +1334,7 @@ func (r *renderer) openInlineMark(mark Mark, nodes []*Node, index int, alone boo
 // closeInlineMark writes what closes mark after last, the node written under it: a link's resource
 // (linkResource), with a backslash before each brace in it the line scan keeps from closing a
 // held group (formulaBoundaries), a code span's fence, or the delimiter that opened another mark.
-func (r *renderer) closeInlineMark(mark Mark, last *Node, escapePipes bool) {
+func (r *renderer) closeInlineMark(mark Mark, last *Node, escapePipes, separate bool) {
 	switch mark.Type {
 	case "link":
 		r.writeSyntax("](" + r.withEscapedBraces(last, true, linkResource(mark, escapePipes)) + ")")
@@ -1328,7 +1346,7 @@ func (r *renderer) closeInlineMark(mark Mark, last *Node, escapePipes bool) {
 		r.inlineCodeFence = ""
 		r.inlineCodePadded = false
 	default:
-		r.writeSyntax(openMark(mark))
+		r.writeAttentionDelimiter(mark, separate)
 	}
 }
 

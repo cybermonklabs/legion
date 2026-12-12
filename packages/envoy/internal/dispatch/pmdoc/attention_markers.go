@@ -48,10 +48,12 @@ const (
 // written with `_`, nil where every span keeps `*`, and whether a component keeps the closure by
 // the reader that mathAttentionFlanks did not prefer, which no other reader needs and which only
 // a read-back can show to hold.
+// attention records spans even in a run with no sibling boundary to plan.
 type mathAttentionPlan struct {
 	references []mathEdges
 	markers    []mathMarkers
 	fallback   bool
+	attention  bool
 }
 
 // underscoreMarker is the attributes of a strong or emphasis mark that the writer writes with `_`
