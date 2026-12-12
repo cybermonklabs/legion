@@ -4090,8 +4090,8 @@ func newListenerDeliveryHarnessOn(t *testing.T, client *bus.Client, sessionOptio
 // the routes make reads and arms its tries' deadline on the clock that armed the route's budget.
 func newListenerDeliveryHarnessWith(t *testing.T, client *bus.Client, stores []store.OpenOption, sessionOptions ...session.SessionRegistryOption) listenerDeliveryHarness {
 	t.Helper()
-	// A row whose server holds a stream of its own and no provisioning yet (cappedNotificationStream)
-	// is provisioned here (bustest.Fixture); a provisioned server is left as it is.
+	// Already-provisioned fixtures, including cappedNotificationStream's stamped stream, are
+	// left as they are; otherwise bustest.Fixture provisions the server.
 	bustest.Fixture(client.Conn)
 	registry, err := store.Open(t.Context(), client.Conn, append([]store.OpenOption{store.WithRequestWait(untilGiveUp(t))}, stores...)...)
 	if err != nil {

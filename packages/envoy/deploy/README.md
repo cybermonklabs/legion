@@ -382,7 +382,8 @@ listener's error gives.
 The listener refuses to bind a durable that has an idle heartbeat, or an ack policy other than
 `explicit`, because NATS cannot change either in place. The start logs
 `subscribe refused, shutting down` and exits 1. The line's `error` names the durable and each such
-setting.
+setting. The check runs immediately after the NATS connect, before the start waits for any
+missing copied bucket or opens a store.
 
 What a delete costs: a listener that finds no durable creates one at deliver policy `new`
 (`startListenerSubscription` in `cmd/listener/durable.go`). That durable reads only the messages

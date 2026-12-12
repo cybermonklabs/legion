@@ -495,18 +495,26 @@ authorization {
 // open. The connection logs `envoy nats async error` at WARN once per bucket and request kind,
 // until the server answers a request of that kind for that bucket. Once the server applies the
 // grant and the listener reconnects, its reconnect hook wakes the retry, which opens the bucket
-// and the routes serve.
+// and the routes serve. Until then the topology report names that bucket unreadable and health
+// is degraded, while the non-registry routes remain available.
 func TestAListenerWithoutTheRegistryGrantServesAndAnswersItsRoutes503(t *testing.T) {
 	t.Parallel()
 	bucket := "KV_" + bus.LegionAgentBucket
-	server, uri := testnats.StartConfig(t, listenerGrant(
+	server, uri := testnats.StartConfig(t, listenerGrant(), []string{"-js"}, false)
+	uri = asListenerUser(t, uri)
+	provisionListenerServer(t, uri, nil)
+	server.Restart(t, listenerGrant(
 		"$JS.API.STREAM.*."+bucket, "$JS.API.STREAM.*.*."+bucket,
 		"$JS.API.CONSUMER.*."+bucket, "$JS.API.CONSUMER.*."+bucket+".>",
 		"$JS.API.DIRECT.GET."+bucket+".>", "$KV."+bus.LegionAgentBucket+".>",
-	), []string{"-js"}, false)
-	uri = asListenerUser(t, uri)
-	listener := startListenerProcess(t, promptListenerBinary(t), uri, "no-registry-grant")
-	listener.waitHealthy(t)
+	))
+	listener := startListenerProcessAsIs(t, promptListenerBinary(t), uri, "no-registry-grant")
+	// Topology can report degraded before the caches warm and the route gate opens.
+	listener.WaitForOutput(t, "envoy-listener /v1 open")
+	listener.waitHealth(t, "degraded with only the registry bucket unreadable", func(health healthzReport) bool {
+		return health.Status == "degraded" && len(health.Topology.Missing) == 1 &&
+			health.Topology.Missing[0].Store == bucket && health.Topology.Missing[0].Reason == "unreadable"
+	})
 	ctx := testwait.Context(t)
 
 	if status, answer := callListenerWithinTest(t, ctx, listener.port, http.MethodGet, "/v1/sessions", ""); status != http.StatusOK {

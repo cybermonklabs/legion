@@ -4298,7 +4298,11 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 				continue
 			}
 			if _, named := uncaptured[topic]; named {
-				warnings = append(warnings, listenerwire.UncapturedTopicWarning(topic, body.SessionID))
+				// A malformed GitHub spelling gets its specific correction below, not a
+				// second warning suggesting a different topic family.
+				if parsed, github := parseGithubRepositoryTopic(topic); !github || len(parsed.name) == 1 {
+					warnings = append(warnings, listenerwire.UncapturedTopicWarning(topic, body.SessionID))
+				}
 			}
 		}
 		for _, topic := range registered.dropped {

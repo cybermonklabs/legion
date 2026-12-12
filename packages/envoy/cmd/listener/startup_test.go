@@ -515,17 +515,15 @@ func TestTheListenerStartsOverKeysAnEarlierListenerStored(t *testing.T) {
 // githubWebhookEnv mounts the listener's GitHub webhook route, the one route that uses the CI store.
 var githubWebhookEnv = []string{"ENVOY_WEBHOOKS=github", "ENVOY_GITHUB_WEBHOOK_SECRET=ci-route-secret", "ENVOY_REVIEWER_APP_ID=1"}
 
-// seedDueCIRecord creates the CI bucket as `envoy-infra buckets` creates a deployment's
-// (bus.CopiedBucketConfig at one copy), on a server the listener has not started on, so the
-// harness's provisioning finds it there and leaves it as it is, and stores one commit of
+// seedDueCIRecord opens the CI bucket the fixture provisioned and stores one commit of
 // owner/repo#number at sha whose checks finished a minute ago and have not settled, so any
 // summary loop reading the bucket settles it at its first pass after the record reaches its
 // cache, on the next tick of the loop's grid. It returns the bucket and the record's key.
 func seedDueCIRecord(t *testing.T, client *bus.Client, owner, repo, number, sha string) (natsgo.KeyValue, string) {
 	t.Helper()
-	kv, err := client.JS().CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Replicas: 1, Storage: natsgo.FileStorage, TTL: 7 * 24 * time.Hour})
+	kv, err := client.JS().KeyValue(bus.CIStateBucket)
 	if err != nil {
-		t.Fatalf("create the CI bucket: %v", err)
+		t.Fatalf("open the CI bucket: %v", err)
 	}
 	key := cistore.Key(owner, repo, number, sha)
 	record := `{"owner":"` + owner + `","repo":"` + repo + `","number":"` + number + `","sha":"` + sha + `",` +

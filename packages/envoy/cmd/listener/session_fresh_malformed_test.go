@@ -202,12 +202,13 @@ func TestAFreshSessionKeyHoldingAStreamInfoAnswerIsRefusedForThatSessionAlone(t 
 func TestAFreshSessionKeyHoldingACopiedLeaseMessageIsRefusedForThatSessionAlone(t *testing.T) {
 	t.Parallel()
 	uri, admin := selectionHub(t)
+	testnats.Provisioned(t, uri, preCutStore()...)
 	ctx := context.Background()
 	js, err := jetstream.New(admin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	leases, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: "envoy_listener"})
+	leases, err := js.KeyValue(ctx, "envoy_listener")
 	if err != nil {
 		t.Fatal(err)
 	}

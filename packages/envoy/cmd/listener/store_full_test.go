@@ -413,10 +413,11 @@ type storeFullRow struct {
 // pattern it neither has a row for nor names as one that writes no store. Each row serves the
 // route's own handler over the store it writes: a registration, an unsubscribe, a role claim, an
 // interest DELETE and a session DELETE over session, interest and role buckets whose every write
-// the server refuses as full (fullBucket); a send, a topic publish and both webhooks over a stream
-// filled to its byte limit; the Legion agent registry's three writes over its full bucket; a
-// GitHub CI record a full envoy_ci_state refused; and a request whose DPoP proof a full
-// envoy_dpop_proofs cannot record.
+// the server refuses as full (fullBucket); a conditional role claim over a full role bucket, with
+// session and interest stores writable so only the role bucket can refuse it; a send, a topic
+// publish and both webhooks over a stream filled to its byte limit; the Legion agent registry's
+// three writes over its full bucket; a GitHub CI record a full envoy_ci_state refused; and a
+// request whose DPoP proof a full envoy_dpop_proofs cannot record.
 func TestEveryRouteThatWritesAStoreAnswersAFullStoreAsFull(t *testing.T) {
 	t.Parallel()
 	met := metrics.New()
@@ -454,6 +455,11 @@ func TestEveryRouteThatWritesAStoreAnswersAFullStoreAsFull(t *testing.T) {
 			return recorder
 		}
 	}
+
+	// The conditional claim must reach the role write, not stop at a refused session refresh.
+	conditional := newConditionalClaimRig(t, holder)
+	setRegistryRoleKV(t, conditional.registry, fullBucket{KeyValue: registryRoleKV(t, conditional.registry)})
+	conditional.set = withStoreFullRefusals(refusals, conditional.set)
 
 	// A registration must also report a full known-session bucket after its session and
 	// interest writes succeed. Keep this listener's other handles writable.
@@ -535,6 +541,11 @@ func TestEveryRouteThatWritesAStoreAnswersAFullStoreAsFull(t *testing.T) {
 		})))},
 		{"/v1/roles/set", "a role claim", registration, func(t *testing.T) *httptest.ResponseRecorder {
 			return postRoleClaim(registrationRoutes, holder, "full-store-architect", instance, false)
+		}},
+		{"/v1/roles/set-if-holder", "a conditional role claim", []string{roles}, func(t *testing.T) *httptest.ResponseRecorder {
+			return conditional.claim(sendBody(map[string]any{
+				"session_id": holder, "role": "full-store-conditional", "if_holder_session_id": holder, "client_instance_id": instance,
+			}))
 		}},
 		{"/v1/interests/", "a DELETE of a session's interests, which releases its role", registration, serveRegistration(httptest.NewRequest(http.MethodDelete, "/v1/interests/"+holder, nil))},
 		{"/v1/sessions/", "a DELETE of a session", registration, serveRegistration(httptest.NewRequest(http.MethodDelete, "/v1/sessions/"+holder, nil))},

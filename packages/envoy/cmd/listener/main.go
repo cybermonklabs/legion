@@ -1829,6 +1829,21 @@ func main() {
 	// the whole start, the NATS connect and the cache warm-ups included, into an ordered shutdown of
 	// a start not yet serving.
 	starting := context.Background()
+	consumer := bus.ListenerDurable(cfg.MachineID)
+	// The durable is checked here, before the copied-bucket wait and the cache warm-ups below
+	// (up to 30 s each), so a refused one ends the start within the NATS connect. No retry can bind
+	// it, and while this listener starts, /healthz answers 200 "starting", so a rolling deploy
+	// waiting on it would take the task for healthy and stop the one it replaces. Nothing serves
+	// yet, so the start ends at once. A
+	// read the grant refuses ends it the same way (durableRefused); a lookup that fails otherwise
+	// is left to the bind, which retries it.
+	if _, err := listenerDurable(client, consumer); durableRefused(err) {
+		logger.Error(durableRefusedLine, slog.String("error", err.Error()))
+		client.Conn.Close()
+		os.Exit(1)
+	} else if err != nil {
+		logger.Warn("durable consumer check failed; the subscribe retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
+	}
 	// Read the deployed topology before opening copied stores. Every copied bucket found missing
 	// holds the start but the known-session bucket (optionalCopiedBucket), which the listener
 	// serves without. The report names every needed store it finds missing; one that holds no start
@@ -1850,20 +1865,6 @@ func main() {
 	// configured to take broker access tokens must open it before admitting registrations.
 	if err := brokerTokenAuth.open(starting, client.Conn, withSpentProofRequestWait(storeRequestWait())); err != nil {
 		log.Fatalf("open the spent-proof bucket: %v", err)
-	}
-	consumer := bus.ListenerDurable(cfg.MachineID)
-	// The durable is checked here, before the cache warm-ups below (up to 30 s each), so a refused
-	// one ends the start within the NATS connect. No retry can bind it, and while this listener
-	// starts, /healthz answers 200 "starting", so a rolling deploy waiting on it would take the task
-	// for healthy and stop the one it replaces. Nothing serves yet, so the start ends at once. A
-	// read the grant refuses ends it the same way (durableRefused); a lookup that fails otherwise
-	// is left to the bind, which retries it.
-	if _, err := listenerDurable(client, consumer); durableRefused(err) {
-		logger.Error(durableRefusedLine, slog.String("error", err.Error()))
-		client.Conn.Close()
-		os.Exit(1)
-	} else if err != nil {
-		logger.Warn("durable consumer check failed; the subscribe retries it", slog.String("consumer", consumer), slog.String("error", err.Error()))
 	}
 	// CI-summary aggregation state. Its WatchAll cache warms asynchronously like the registries
 	// below; the summary loop tolerates an empty cache until it fills. It opens ahead of them, as the

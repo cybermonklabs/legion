@@ -1308,36 +1308,25 @@ func TestSessionConsumerWithoutTheGrantIsRefusedAndWritesNothing(t *testing.T) {
 	rig.requireNothingWritten(t, "ses_ungranted_too")
 }
 
-// cappedNotificationStream creates the notifications stream on the server uri names, carrying its
-// own subjects, the stream's identity and at most limit consumers, for a case that needs a stream
-// the server refuses the next consumer create on.
-//
-// Nothing changes that stream's consumer cap afterwards: no program changes a stream, and the
-// provisioning the harness runs over it (bustest.Fixture) compares no stream's consumer cap, so the
-// cap holds. The create below carries every setting the case reads: the subjects, and the identity
-// a consumer registration answers with and is refused without
-// (bus.StreamIDMetadataKey, bus.SessionConsumers.StreamID). The cap is carried by the create
-// rather than written after it because a create takes it on every nats-server, while an update
-// that changes it needs that floor.
+// cappedNotificationStream provisions the server uri names (preCutStore), then gives its
+// notification stream at most limit consumers through the fixture's update helper. The topology
+// stamp keeps later harness opens from provisioning again (bustest.Fixture), so the cap stands.
 func cappedNotificationStream(t *testing.T, uri string, limit int) {
 	t.Helper()
+	testnats.Provisioned(t, uri, preCutStore()...)
 	conn := testnats.Connect(t, uri)
 	defer conn.Close()
 	js, err := conn.JetStream()
 	if err != nil {
-		t.Fatalf("open JetStream to create the capped stream: %v", err)
+		t.Fatalf("open JetStream to cap the stream: %v", err)
 	}
-	if _, err := js.AddStream(&natsgo.StreamConfig{
-		Name:         bus.Stream,
-		Subjects:     bus.StreamCarriedSubjects(),
-		Retention:    natsgo.LimitsPolicy,
-		Discard:      natsgo.DiscardNew,
-		Storage:      natsgo.FileStorage,
-		MaxConsumers: limit,
-		Metadata:     map[string]string{bus.StreamIDMetadataKey: id.New()},
-	}); err != nil {
-		t.Fatalf("create %s holding at most %d consumers: %v", bus.Stream, limit, err)
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s to cap its consumers: %v", bus.Stream, err)
 	}
+	config := info.Config
+	config.MaxConsumers = limit
+	testnats.UpdateStream(t, js, config)
 }
 
 // fillConsumerLimit creates durable consumers on the stream until it holds limit of them, so the
@@ -1372,8 +1361,7 @@ func TestSessionConsumerAtTheStreamsConsumerLimitIsRefusedAndWritesNothing(t *te
 	const limit = 8
 	url := testnats.URL(t)
 	cappedNotificationStream(t, url, limit)
-	// The server holds the capped stream (cappedNotificationStream), so the listener connects to
-	// it as it is, and the harness provisions the rest over it (bustest.Fixture).
+	// The server is provisioned and capped, so the harness leaves its stores as they are.
 	client, err := bus.Connect([]string{url})
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)

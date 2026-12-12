@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Keep malformed GitHub topics' specific repository-spelling or topic-kind correction
+  without an extra generic uncaptured-topic warning. Stop listener startup on a refused
+  durable before waiting for copied buckets or opening stores.
+time: 2026-12-12T07:39:13Z
+custom:
+  Issue: pr8478
