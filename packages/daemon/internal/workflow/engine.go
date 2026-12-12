@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -1506,23 +1507,58 @@ func (e *Engine) returnToOf(s TaskScope, fact intake.HandoffComplete, reported p
 // whether or not the promotion raised the entry since. A row a start ran stands on 1 or above, so
 // a completion of entry 0 writes none. Otherwise it writes nothing: the commit stays where it
 // stood, and the next run reads more. A step of another type, as the plan in force stores it for a
-// role of the deployment or of the plan alike, writes none, and nor does a completion naming no
-// commit.
+// role of the deployment or of the plan alike, writes none. A role of the deployment writes any
+// commit its completion names, and a completion naming none writes nothing and logs nothing. A
+// role of the plan writes only where stepCommitStays gives no reason, so its completion must also
+// name its commit as a head is spelled, as the agent's history keeps only a head
+// (record.RecordReview), and where it writes nothing it logs that reason.
 func (e *Engine) recordStepReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, fact intake.HandoffComplete) error {
-	if fact.Commit == "" || row.EntryTask == "" || fact.Entry != row.Entry {
-		return nil
-	}
 	w := s.walk
 	step, ok := record.StepAt(w.Steps, w.Place)
 	if !w.Stored || !ok || claim.Role(step.Role) != fact.Role || step.Type != plan.TypeReview {
 		return nil
 	}
+	holdsTask := row.EntryTask != ""
 	if e.keepsOneCommit(w, fact.Role) {
+		if fact.Commit == "" || !holdsTask || fact.Entry != row.Entry {
+			return nil
+		}
 		row.ReviewedHead = fact.Commit
-	} else if err := recordReview(s.issue, &row, fact.Commit); err != nil {
+		return e.store.PutPhase(ctx, tx, row)
+	}
+	if why := stepCommitStays(fact, row.Entry, holdsTask); why != "" {
+		e.logOnCommit(ctx, stepCommitStaysLog+why, "issue", fact.Issue, "role", fact.Role, "task", w.Task,
+			"step", w.Place.Position, "commit", fact.Commit, "completion_entry", fact.Entry, "entry", row.Entry)
+		return nil
+	}
+	if err := recordReview(s.issue, &row, fact.Commit); err != nil {
 		return err
 	}
 	return e.store.PutPhase(ctx, tx, row)
+}
+
+// stepCommitStaysLog begins the line recordStepReview logs for a completion of a review step of a
+// role of the plan that moves no reviewed commit, followed by its reason (stepCommitStays).
+const stepCommitStaysLog = "workflow: a review step's completion moves no reviewed commit: "
+
+// stepCommitStays is why fact, a completion of a step of the type review whose role the issue's
+// plan defines, leaves the commit the step's phases row holds for its agent where it stands
+// (recordStepReview), and "" where fact moves it to the commit it names (recordReview). The
+// completion must name its commit as a head is spelled (reviewround.IsHead), as a review footer's
+// head of another spelling names no commit, and it must be of the entry that stands: the row holds
+// the task of an entry (holdsTask, which recordStepReview reads from EntryTask, which the clear of
+// a generation empties and only a raise writes again) and stands on entry, the entry the completion
+// carries (fact.Entry). A completion of entry 0 moves none.
+func stepCommitStays(fact intake.HandoffComplete, entry int64, holdsTask bool) string {
+	switch {
+	case !reviewround.IsHead(fact.Commit):
+		return "its commit is not spelled as a head is"
+	case !holdsTask:
+		return "the step's row holds no entry's task"
+	case fact.Entry != entry:
+		return fmt.Sprintf("it completes entry %d and the step's row stands at entry %d", fact.Entry, entry)
+	}
+	return ""
 }
 
 func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete) (result intake.Result, err error) {

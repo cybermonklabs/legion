@@ -239,12 +239,18 @@ type podWaitKey struct {
 
 // podWaiter is one wait on an issue's pod for its update round (waitingRoles): the role of its
 // step, the slot its claim runs in, the task branch a start runs on, and what the pod lacks of
-// them (startPodLack), which the notice of the wait names (podMadeList).
+// them (startPodLack), which the notice of the wait names (podMadeList). unasked is whether the
+// wait runs in a slot of another name than its role (runtime.OtherSlot) and was judged by the zero
+// podPlanRoles, which asks the plan nothing and reads that role as no role of the plan
+// (podPlanRoles.judged): a claim (awaitingPodClaims) or a start the idle release names
+// (unownedPodWaiters). Such a role can be one the issue's plan defines rather than the deployment,
+// so the notice does not say the deployment defined it.
 type podWaiter struct {
-	role   claim.Role
-	slot   claim.Agent
-	branch string
-	lack   startLack
+	role    claim.Role
+	slot    claim.Agent
+	branch  string
+	lack    startLack
+	unasked bool
 }
 
 // key is how the walk marks w told (podWaitHeld).
@@ -257,7 +263,9 @@ func (w podWaiter) key() podWaitKey { return podWaitKey{role: w.role, slot: w.sl
 // it. It reads through the rule waitBegan reads through waitReasons (startPodLack), with the
 // reading of the plan the caller hands both (podDrift.plans). A claim is named with the slot and
 // the lack awaitingPodClaims read of it, and the pod is not read of it again: a pod replaced
-// between two reads would leave a claim the first took with no lack to name. A launch that waits
+// between two reads would leave a claim the first took with no lack to name. A claim in a slot of
+// another name than its role is named as judged without asking the plan of its role
+// (podWaiter.unasked), as awaitingPodClaims judges it by the zero reading. A launch that waits
 // on the pod for another cause, a pod with no exchange identity, is no wait here: every notice the
 // walk words from these waits says what the pod was made without or before (podMadeList).
 func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, waiting []record.WaitingStart, plans podPlanRoles) []podWaiter {
@@ -275,7 +283,7 @@ func (s *supervision) waitingRoles(issue, pod string, group []supervise.Claim, w
 	}
 	for _, a := range awaitingPodClaims(s.runtime, issue, pod, group) {
 		if !named(podWaitKey{role: a.claim.Role, slot: a.slot}) {
-			waiters = append(waiters, podWaiter{role: a.claim.Role, slot: a.slot, lack: a.lack})
+			waiters = append(waiters, podWaiter{role: a.claim.Role, slot: a.slot, lack: a.lack, unasked: runtime.OtherSlot(a.slot, a.claim.Role)})
 		}
 	}
 	return waiters
@@ -388,25 +396,30 @@ func waiterRoles(waiters []podWaiter) []claim.Role {
 // podMadeList is how a pod-wait-held notice says the pod was made, from what the pod lacks of each
 // of waiters, as podMade says it of the wait of one start: "without " the names of each wait whose
 // claim's slot the pod lacks (runtime.PodLack.Names); "before the deployment defined " the role of
-// each wait whose role alone of those two names the pod lacks; "before it could run the task
-// branch " each task branch the pod cannot adopt, as runtime.ErrAwaitsPodUpdate says it for the
-// outbox's wait of a start on a task's branch (taskBranchWaitsForItsPod); and, where the runtime
-// read no lack of a wait (unownedPodWaiters), "without a slot, a role or a task branch this start
-// needs", which names no cause the runtime did not read. Each is named once, the slots first, then
-// the roles, then the branches, then that, joined by ", and ", so the words name something of every
-// wait and are never empty. Two names of slots are joined by "; ", since each holds commas of its
-// own. Where the pod lacks the roles of the waits alone, the words name those roles, as podMade
-// names one.
+// each wait whose role alone of those two names the pod lacks, where the wait runs in its role's
+// own slot or a reading that asked the plan judged its role (podWaiter.unasked is false); "before
+// it could run the task branch " each task branch the pod cannot adopt, as
+// runtime.ErrAwaitsPodUpdate says it for the outbox's wait of a start on a task's branch
+// (taskBranchWaitsForItsPod); and, where the runtime read no lack of a wait (unownedPodWaiters), or
+// read the role alone of a wait the zero reading judged in a slot of another name
+// (podWaiter.unasked), whose role can be the plan's rather than the deployment's, "without a slot,
+// a role or a task branch this start needs", which names no cause the runtime or the reading
+// did not read. Each is named once, the slots first, then the roles, then the branches, then that,
+// joined by ", and ", so the words name something of every wait and are never empty. Two names of
+// slots are joined by "; ", since each holds commas of its own. Where the pod lacks the roles of
+// the waits alone, the words name those roles, as podMade names one.
 func podMadeList(waiters []podWaiter) string {
 	var slotMissing, branches []string
 	var roleOnly []claim.Role
-	unread := false
+	unnamed := false
 	for _, w := range waiters {
 		switch {
 		case w.lack.Slot:
 			if names := w.lack.Names(w.slot, w.role); !slices.Contains(slotMissing, names) {
 				slotMissing = append(slotMissing, names)
 			}
+		case w.lack.Role && w.unasked:
+			unnamed = true
 		case w.lack.Role:
 			if !slices.Contains(roleOnly, w.role) {
 				roleOnly = append(roleOnly, w.role)
@@ -415,7 +428,7 @@ func podMadeList(waiters []podWaiter) string {
 		if w.lack.Branch && !slices.Contains(branches, w.branch) {
 			branches = append(branches, w.branch)
 		}
-		unread = unread || !w.lack.Any()
+		unnamed = unnamed || !w.lack.Any()
 	}
 	var made []string
 	if len(slotMissing) > 0 {
@@ -429,7 +442,7 @@ func podMadeList(waiters []podWaiter) string {
 	} else if len(branches) > 1 {
 		made = append(made, "before it could run the task branches "+strings.Join(branches, ", "))
 	}
-	if unread {
+	if unnamed {
 		made = append(made, "without a slot, a role or a task branch this start needs")
 	}
 	return strings.Join(made, ", and ")
