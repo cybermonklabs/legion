@@ -36,9 +36,9 @@ import (
 // backend's lock request queued before it asks, and again after, and checks that the state request
 // is still unanswered, so the connection was busy for the whole of the readiness read
 // (lockwaittest.Waiting, whose package comment says why not from the wait event). A route that
-// touched the pool would wait there with everything else, and the test's client bounds every
-// request at ten seconds (startDaemon), so such a regression fails this test rather than hanging
-// the package.
+// touched the pool would wait there with everything else, and each readiness read carries a
+// context of its own that ends ten seconds after the read is sent (readyz), so such a regression
+// fails this test rather than hanging the package.
 //
 // On this change's base the same read answers 404 with the catch-all body that names no route
 // (`{"error":"no route"}`): the mux has no /readyz at all.
@@ -69,7 +69,7 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 	case <-held.Done():
 		t.Fatalf("the daemon answered /healthz but never reached the seam before its latch: %v", held.Err())
 	}
-	if status, body := d.request(http.MethodGet, "/readyz", nil, false); status != http.StatusServiceUnavailable || !strings.Contains(string(body), "the daemon to serve") {
+	if status, body := readyz(t, d); status != http.StatusServiceUnavailable || !strings.Contains(string(body), "the daemon to serve") {
 		t.Fatalf("GET /readyz while the daemon has not latched = %d %s, want 503 naming the serving it waits for", status, body)
 	}
 
@@ -94,7 +94,7 @@ func TestReadyzIsFalseUntilTheDaemonServes(t *testing.T) {
 	var status int
 	var body []byte
 	if !testwait.Holds(testwait.Bounded(t, 10*time.Second, time.Second), 20*time.Millisecond, func() bool {
-		status, body = d.request(http.MethodGet, "/readyz", nil, false)
+		status, body = readyz(t, d)
 		return status == http.StatusOK
 	}) {
 		t.Fatalf("GET /readyz once the daemon serves = %d %s, want 200", status, body)
@@ -138,4 +138,15 @@ func getStatus(ctx context.Context, d *daemon, path string) int {
 	defer response.Body.Close()
 	_, _ = io.Copy(io.Discard, response.Body)
 	return response.StatusCode
+}
+
+// readyz is one GET /readyz, its status and its body, under a context of its own: it ends ten
+// seconds after the read is sent, the test's own bound on the latch's 200 (its Holds), and is
+// cancelled once the body is read. Each read takes a fresh one, so no earlier wait of the test
+// spends it, and a read the route holds on the daemon's pool fails the test by its error.
+func readyz(t *testing.T, d *daemon) (int, []byte) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, 10*time.Second, time.Second))
+	defer cancel()
+	return d.requestUnder(ctx, http.MethodGet, "/readyz", nil, false)
 }

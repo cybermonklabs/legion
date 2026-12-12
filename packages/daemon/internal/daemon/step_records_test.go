@@ -765,7 +765,9 @@ func (r *stepRecordsRig) heldRequest(c *stepClaimant, model, path string, body a
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, r.d.base+path, bytes.NewReader(encoded))
+	replies, cancel := replyContext(t)
+	t.Cleanup(cancel)
+	request, err := http.NewRequestWithContext(replies, http.MethodPost, r.d.base+path, bytes.NewReader(encoded))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,6 +781,7 @@ func (r *stepRecordsRig) heldRequest(c *stepClaimant, model, path string, body a
 	}
 	answered := make(chan answer, 1)
 	go func() {
+		defer cancel()
 		response, err := r.d.client.Do(request)
 		if err != nil {
 			answered <- answer{err: err}

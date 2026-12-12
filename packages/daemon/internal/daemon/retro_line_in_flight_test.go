@@ -386,7 +386,7 @@ type phaseWords struct {
 // A read that fails, as one does while d stops, is no answer and is not counted.
 func watchPhaseWords(t *testing.T, d *daemon) *phaseWords {
 	t.Helper()
-	ctx, stop := context.WithCancel(context.Background())
+	ctx, stop := replyContext(t)
 	w := &phaseWords{named: map[phase.Phase]bool{}, stop: stop, done: make(chan struct{})}
 	go func() {
 		defer close(w.done)
