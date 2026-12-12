@@ -20,8 +20,11 @@ import { asUser } from "./users";
  *  it, whichever build: a ResizeObserver or MutationObserver callback whose source calls
  *  `.changed()` (block-places.ts's size and DOM watchers, whose size callback runs `publish`, and
  *  with it the card stacks' report pass), and an animation-frame callback whose source calls
- *  `.settle()` (block-places.ts's frame) or `withdrawPlacements` (the older frame, which reads
- *  every block). Minifying keeps property names, so the source text names them in either build.
+ *  `.settle()` (block-places.ts's frame) or `withdrawPlacements` (a frame that reads the placements:
+ *  the older frame, which reads every block, and the editor reader's frame in `LiveDocumentBody`,
+ *  which calls `readPlacements()` and publishes or reports what it read, whose own ResizeObserver
+ *  and fragment observer only schedule that frame). Minifying keeps property names, so the source
+ *  text names them in any of these builds.
  *  While one runs, `__placementTimedDepth` is above zero, so a card-stack pass that a timed dashboard
  *  records inside it (`__cardStackWork`, time-card-stack.cjs) is marked nested and counted once. */
 function timePlacementWork(): void {

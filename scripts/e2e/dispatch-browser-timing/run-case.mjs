@@ -57,8 +57,9 @@ async function stop() {
   if (database) {
     const made = database;
     database = undefined;
-    // --force ends the session a stopped server's backend can still hold for a moment after the
-    // harness ends; without it that drop fails and the case's reading is lost.
+    // A backend can go on running a statement of a server the harness has stopped for longer than
+    // the 5 s DROP DATABASE waits for other sessions; --force ends it, since a failed drop throws
+    // here and the case's row is never saved.
     for (const name of [made, `${made}_broker`]) {
       const dropped = await command([
         "dropdb",

@@ -128,6 +128,7 @@ for (const mode of ["caret", "select-all"]) {
       profiles: a.profiles,
       functions: a.functions,
       cardStackMedianMs: a.cardStackMedianMs,
+      readers: a.readers,
       regions: a.regions,
       mappedFrames: a.mappedFrames,
       unmappedScripts: a.unmappedScripts,
@@ -189,7 +190,7 @@ for (const p of pairs) {
 }
 for (const [mode, p] of Object.entries(blockPlaces.profile)) {
   console.log(
-    `profile ${mode}: median ${f(p.medianMs)} ms, mean ${f(p.meanMs)}, max ${f(p.maxMs)}, functions ${JSON.stringify(p.functions)}`
+    `profile ${mode}: median ${f(p.medianMs)} ms, mean ${f(p.meanMs)}, max ${f(p.maxMs)}, readers ${JSON.stringify(p.readers)}, functions ${JSON.stringify(p.functions)}`
   );
 }
 for (const [key, t] of Object.entries(blockPlaces.timed)) {

@@ -8,8 +8,9 @@
 #              commit, names `fixed`, `base` and `specs`
 #   BINS_FROM  the name of the source whose server binaries the cases run
 # It writes, under $OUTPUT_PREFIX$POD_NAME/, `dist-<name>.tar.gz` and `dist-<name>-timed.tar.gz` for
-# `fixed` and `base`, `sources-fixed.tar.gz` (the fixed commit's `packages/dispatch/web/src`, whose
-# function bodies placement-profile.mjs reads, since the dashboard's maps carry no source text) and
+# `fixed` and `base`, `sources-fixed.tar.gz` (the fixed commit's `packages/dispatch/web/src` and
+# `packages/proof-editor/src` at their repository paths, whose function bodies placement-profile.mjs
+# reads, since the dashboard's maps carry no source text) and
 # `dispatch-bins.tar.gz`, each with a `.sha256` of the archive, a `.files.sha256` of every file in
 # it and a `.commit.txt`; a log for each step; and `result.txt`, whose first word is `exit=0` only
 # when every step passed.
@@ -86,7 +87,12 @@ for entry in $SOURCES; do
   if [ "$name" != specs ]; then
     step "$name-web" env NODE_OPTIONS=--max-old-space-size=6144 bun run --cwd packages/dispatch build:web
     pack packages/dispatch/web/dist "dist-$name" "$commit"
-    [ "$name" != fixed ] || pack packages/dispatch/web/src sources-fixed "$commit"
+    if [ "$name" = fixed ]; then
+      mkdir -p "$W/sources"
+      tar -cf - packages/dispatch/web/src packages/proof-editor/src | tar -C "$W/sources" -xf -
+      pack "$W/sources" sources-fixed "$commit"
+      rm -rf "$W/sources"
+    fi
     # The timed dashboard, built for this measurement alone: time-card-stack.cjs rewrites this
     # checkout's card-stack.ts so that each card-stack pass records its time. Nothing built later
     # from this checkout reads that file, and the checkout is deleted after this source.
