@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -86,15 +85,6 @@ func startWorld(t *testing.T) *world {
 	return w
 }
 
-func jetStream(t *testing.T, conn *natsgo.Conn) jetstream.JetStream {
-	t.Helper()
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
-	return js
-}
-
 // streamID is stream's identity, from its metadata.
 func (w *world) streamID(t *testing.T, stream string) string {
 	t.Helper()
@@ -108,11 +98,7 @@ func (w *world) streamID(t *testing.T, stream string) string {
 // streamBytes is stream's stored bytes, as its leader answers.
 func (w *world) streamBytes(t *testing.T, stream string) uint64 {
 	t.Helper()
-	bytes, err := softlimit.LeaderBytes(w.operator, stream)(testnats.Context(t))
-	if err != nil {
-		t.Fatalf("read %s's bytes: %v", stream, err)
-	}
-	return bytes
+	return leaderBytes(t, w.operator, stream)
 }
 
 // owner is a partition owner as an arm runs it: the store's owner of partition, its copy writer,
@@ -241,12 +227,6 @@ func (w *world) purgeFiller(t *testing.T, stream string) {
 	}
 }
 
-// ctxN is the n-th context id: 64 lowercase hexadecimal characters, the form native.ContextID
-// writes.
-func ctxN(n int) string {
-	return fmt.Sprintf("%064x", n)
-}
-
 // mailboxOf is session sid's mailbox in context ctx.
 func mailboxOf(t *testing.T, sid, ctx string) string {
 	t.Helper()
@@ -291,11 +271,6 @@ func (w *world) publish(t *testing.T, js jetstream.JetStream, msg *natsgo.Msg) p
 		Header:   stored.Header,
 		Data:     stored.Data,
 	}
-}
-
-// body is a source body of size bytes.
-func body(size int) []byte {
-	return []byte(`{"test":"` + strings.Repeat("s", max(size-11, 0)) + `"}`)
 }
 
 // directMail stores, as the test writer, a source of size bytes on sid's direct subject, which the
