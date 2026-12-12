@@ -1,0 +1,25 @@
+{
+  "attempts": [
+    {
+      "request": "attempt-1.request.json",
+      "response": "attempt-1.response.sse",
+      "status": 200,
+      "content_type": "text/event-stream; charset=utf-8"
+    }
+  ],
+  "case": "agent-question",
+  "error": null,
+  "expected_verdict": "asks_agent_question",
+  "fault": "",
+  "finished_at": "2026-12-12T00:35:17.3427993Z",
+  "parse_error": null,
+  "requested_model": "claude-sonnet-4-6",
+  "served_model": "claude-sonnet-4-6",
+  "started_at": "2026-12-12T00:35:16.291286289Z",
+  "value": {
+    "verdict": "asks_agent_question",
+    "words": []
+  },
+  "verdict": "asks_agent_question",
+  "words": []
+}

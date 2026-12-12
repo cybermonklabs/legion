@@ -1,0 +1,7 @@
+<agent_text kind="comment">
+The operation joins the dependency-order condition to the result projection.
+</agent_text>
+
+<person_text kind="comment">
+I cannot understand this wording. Please say the same thing in plain words.
+</person_text>

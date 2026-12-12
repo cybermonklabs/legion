@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/dispatch/wordrecords"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
 
@@ -113,12 +114,8 @@ var checkKinds = map[string]checkClass{
 	"search_text_versions.search_text_versions_body_from_check":                words("textversions.BodySources", goWords(&textversions.BodySources), false),
 	"search_text_versions.search_text_versions_kind_check":                     words("textversions.ItemKinds", goWords(&textversions.ItemKinds), false),
 	"spec_check_run_reads.spec_check_run_reads_outcome_check":                  words("specresults.ReadOutcomes", goWords(&specresults.ReadOutcomes), false),
-	"word_questions.word_questions_source_check": reserving(
-		words("store.WordQuestionSources", goWords(&store.WordQuestionSources), false),
-		"Migration 20261119050003 reserves event for event classification; RecordDefineUse is the only writer and writes define.", "event"),
-	"word_questions.word_questions_state_check": reserving(
-		words("store.WordQuestionStates", goWords(&store.WordQuestionStates), false),
-		"Migration 20261119050003 reserves pending and failed for event classification; RecordDefineUse is the only writer and writes done.", "pending", "failed"),
+	"word_questions.word_questions_source_check":                               words("store.WordQuestionSources", goWords(&store.WordQuestionSources), false),
+	"word_questions.word_questions_state_check":                                words("store.WordQuestionStates", goWords(&store.WordQuestionStates), false),
 	"writing_check_events.writing_check_events_outcome_check": reserving(
 		words("store.WritingCheckOutcomes", goWords(&store.WritingCheckOutcomes), false),
 		"no writer in this build: the server-side reviewer does not ship",
@@ -328,7 +325,7 @@ var checkKinds = map[string]checkClass{
 	"user_threads.user_threads_kind_check":                                            onlySQL("user_threads_record and the triggers that call it choose the stored kind"),
 	"word_questions.word_questions_event":                                             rowInvariant,
 	"word_questions.word_questions_verdict":                                           rowInvariant,
-	"word_questions.word_questions_verdict_check":                                     onlySQL("RecordDefineUse writes asks_word_meaning as a SQL literal; the other verdicts are reserved for event classification, and no Go constants or predicate govern the verdict set"),
+	"word_questions.word_questions_verdict_check":                                     words("wordrecords.Verdicts", goWords(&wordrecords.Verdicts), true),
 	"word_records_cursor.word_records_cursor_singleton_check":                         singleton,
 	"write_suggestions.write_suggestions_check":                                       rowInvariant,
 	"write_suggestions.write_suggestions_check1":                                      rowInvariant,

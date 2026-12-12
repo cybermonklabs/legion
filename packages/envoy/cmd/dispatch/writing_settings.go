@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going"
@@ -17,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/dispatch/wordrecords"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -54,6 +57,11 @@ type modelGroupSpec struct {
 var rewriteDefineModelSpec = modelGroupSpec{"DISPATCH_REWRITE_DEFINE_MODEL_", "Rewrite and Define's", "rewrites and definitions", reviewer.DefaultOutputTokens,
 	reviewerPrompts(reviewer.PurposeRewrite, reviewer.PurposeDefine)}
 
+var wordRecordsModelSpec = modelGroupSpec{"DISPATCH_WORD_RECORDS_MODEL_", "the records job's", "classifications", wordrecords.CallOutputTokens,
+	func([]reviewer.RuleSet) (int, error) { return utf8.RuneCountInString(wordrecords.SelectPrompt), nil }}
+
+const defaultWordRecordsFrom = "2026-10-16T00:00:00Z"
+
 // reviewerPrompts is the shortest system prompt of the reviewer package's calls of purposes under
 // rules (reviewer.LeastSystemPromptRunes).
 func reviewerPrompts(purposes ...string) func([]reviewer.RuleSet) (int, error) {
@@ -86,6 +94,7 @@ var (
 	rewriteDefineReplyBound  = strconv.Itoa(rewriteDefineModelSpec.replyBound)
 	rewriteDefineLeastCharge = leastChargeText(rewriteDefineModelSpec)
 	testModelsLeastCharge    = leastChargeText(testModelSpec(modelKindAzure))
+	wordRecordsLeastCharge   = leastChargeText(wordRecordsModelSpec)
 )
 
 // answererLeastCharge is the least the answerer's calls are charged: the estimated tokens of what
@@ -130,7 +139,10 @@ type writingSettings struct {
 	// (DISPATCH_TEST_MODELS), read only under the test hooks, by name: each is the group of its
 	// kind's DISPATCH_TEST_MODELS_<KIND>_* settings with the name's id as its Deployment and the
 	// name's effort, if it names one, as its Effort.
-	TestModels map[string]modelGroup
+	TestModels       map[string]modelGroup
+	WordRecords      bool
+	WordRecordsFrom  time.Time
+	WordRecordsModel modelGroup
 }
 
 // modelGroup is one model group as resolveModelGroup checked it. Kind is "" where the group is
@@ -284,6 +296,19 @@ func resolveWritingSettings(env settingValues, testHooksEnabled bool, answerer a
 	if cfg.RewriteDefineModel, err = resolveModelGroup(env, spec.prefix, spec.whose, cfg.TestModelURL); err != nil {
 		return writingSettings{}, err
 	}
+	switch value := env.get("DISPATCH_WORD_RECORDS"); value {
+	case "", "on":
+		cfg.WordRecords = true
+	case "off":
+	default:
+		return writingSettings{}, fmt.Errorf("DISPATCH_WORD_RECORDS must be on or off")
+	}
+	if cfg.WordRecordsFrom, err = time.Parse(time.RFC3339, cmp.Or(env.get("DISPATCH_WORD_RECORDS_FROM"), defaultWordRecordsFrom)); err != nil {
+		return writingSettings{}, fmt.Errorf("DISPATCH_WORD_RECORDS_FROM must be an RFC3339 time: %w", err)
+	}
+	if cfg.WordRecordsModel, err = resolveModelGroup(env, wordRecordsModelSpec.prefix, wordRecordsModelSpec.whose, cfg.TestModelURL); err != nil {
+		return writingSettings{}, err
+	}
 	if cfg.ReviewerRules, err = listSetting(env, "DISPATCH_REVIEWER_RULES", reviewer.AllRuleSets, reviewer.DefaultRules); err != nil {
 		return writingSettings{}, err
 	}
@@ -375,6 +400,10 @@ func refuseQuotaNoCallFits(cfg writingSettings, answerer answererConfig) error {
 	if err := refuse(spec, cfg.RewriteDefineModel, spec.prefix+"TOKENS_PER_MINUTE", spec.prefix+"DEPLOYMENT"); err != nil {
 		return err
 	}
+	spec = wordRecordsModelSpec
+	if err := refuse(spec, cfg.WordRecordsModel, spec.prefix+"TOKENS_PER_MINUTE", spec.prefix+"DEPLOYMENT"); err != nil {
+		return err
+	}
 	for _, name := range slices.Sorted(maps.Keys(cfg.TestModels)) {
 		group := cfg.TestModels[name]
 		spec := testModelSpec(group.Kind)
@@ -401,9 +430,10 @@ const answererQuotaSetting = azureChatSettingPrefix + "TOKENS_PER_MINUTE"
 // and a group whose kind is missing or unknown is counted too, so resolveModelGroup's refusal of
 // that kind is the one an operator reads, not a refusal of the sign-in beside it.
 func modelGroupsReadSignIn(env settingValues) bool {
-	prefix := rewriteDefineModelSpec.prefix
-	if len(settingsSet(env, prefix)) > 0 && strings.TrimSpace(env.get(prefix+"KIND")) != modelKindAnthropic {
-		return true
+	for _, prefix := range []string{rewriteDefineModelSpec.prefix, wordRecordsModelSpec.prefix} {
+		if len(settingsSet(env, prefix)) > 0 && strings.TrimSpace(env.get(prefix+"KIND")) != modelKindAnthropic {
+			return true
+		}
 	}
 	for _, entry := range strings.Split(env.get(testModelsSetting), ",") {
 		if _, kind, found := strings.Cut(entry, "="); found && strings.TrimSpace(kind) != modelKindAnthropic {

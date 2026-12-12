@@ -1,0 +1,13 @@
+{
+  "provenance": "Captured 2026-12-12 through agentloop.Run using the embedded selector, native structured output, streaming, max_tokens 1024, and no temperature. All inputs are invented test texts. Each case directory preserves the HTTP request body, raw SSE response, input, native final value, and capture metadata. These are functional examples, not classifier-accuracy measurements.",
+  "models": ["claude-sonnet-5-5", "claude-sonnet-4-6"],
+  "cases": [
+    {"name":"word-meaning","verdict":"asks_word_meaning"},
+    {"name":"cannot-understand","verdict":"cannot_understand"},
+    {"name":"jargon-complaint","verdict":"jargon_complaint"},
+    {"name":"agent-question","verdict":"asks_agent_question"},
+    {"name":"none","verdict":"none"},
+    {"name":"quoted-clause-question","about_words":true,"quoted_words":"holds rows that a delete already removed"},
+    {"name":"quoted-question-done","verdict":"none"}
+  ]
+}

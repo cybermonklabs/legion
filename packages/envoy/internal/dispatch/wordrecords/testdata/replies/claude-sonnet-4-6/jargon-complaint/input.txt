@@ -1,0 +1,7 @@
+<agent_text kind="comment">
+The run crosses the workflow horizon.
+</agent_text>
+
+<person_text kind="comment">
+Stop calling it a workflow horizon.
+</person_text>

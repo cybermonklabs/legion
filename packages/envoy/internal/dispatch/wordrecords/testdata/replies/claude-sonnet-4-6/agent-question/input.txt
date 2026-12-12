@@ -1,0 +1,7 @@
+<agent_text kind="comment">
+The build stopped because the disk was full.
+</agent_text>
+
+<person_text kind="comment">
+Why was there no disk space?
+</person_text>

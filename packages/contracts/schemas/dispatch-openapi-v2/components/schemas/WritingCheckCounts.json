@@ -1,0 +1,48 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "days": {
+      "items": {
+        "$ref": "#/components/schemas/WritingCheckDay"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "first": {
+      "type": "string"
+    },
+    "items": {
+      "items": {
+        "$ref": "#/components/schemas/WritingCheckRow"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "last": {
+      "type": "string"
+    },
+    "limit": {
+      "type": "integer"
+    },
+    "offset": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "first",
+    "last",
+    "days",
+    "items",
+    "total",
+    "limit",
+    "offset"
+  ],
+  "type": "object"
+}

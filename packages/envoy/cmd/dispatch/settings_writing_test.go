@@ -169,6 +169,8 @@ func writingSettingCases() map[string]func(t *testing.T) {
 		},
 	}
 	maps.Copy(cases, modelGroupCases(rewriteDefineModel, rewriteDefineGroup))
+	maps.Copy(cases, modelGroupCases(recordsModelPrefix, recordsGroup))
+	maps.Copy(cases, recordsSettingCases())
 	// With none of the group's settings set, the server main builds boots with no Rewrite and no
 	// Define, and their routes say no model group is set.
 	kind := cases[rewriteDefineModel+"KIND"]

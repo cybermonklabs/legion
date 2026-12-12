@@ -1,0 +1,46 @@
+{
+  "id": 9,
+  "type": "ask.answered",
+  "actor": {
+    "id": "fixture@example.test",
+    "kind": "user",
+    "proven": true
+  },
+  "payload": {
+    "id": "28884b2b-f88b-4df3-847d-422f8e27417d",
+    "kind": "question",
+    "state": "answered",
+    "anchor": null,
+    "answer": {
+      "at": "2026-12-12T00:06:37.943194Z",
+      "text": "It is the save that reconciles the document with its indexed asks.",
+      "user": "fixture@example.test",
+      "selected": []
+    },
+    "author": {
+      "id": "fixture-s1",
+      "kind": "session"
+    },
+    "options": [],
+    "urgency": "med",
+    "asked_of": null,
+    "block_id": null,
+    "multiple": false,
+    "question": "What does document settlement mean?",
+    "edited_at": null,
+    "issue_key": "FREC-1",
+    "created_at": "2026-12-12T00:06:37.901652Z",
+    "artifact_id": null,
+    "asked_of_at": null,
+    "asked_of_by": null,
+    "thread_logins": [
+      "fixture@example.test"
+    ],
+    "opened_event_id": 8,
+    "scope_artifact_id": "8f46e127-2d30-4661-9e7d-04cbec837496"
+  },
+  "issue_key": "FREC-1",
+  "created_at": "2026-12-12T00:06:37.943194+00:00",
+  "artifact_id": null,
+  "project_key": null
+}

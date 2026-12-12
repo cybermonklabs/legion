@@ -1,0 +1,194 @@
+package store
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func agentComment(outcome string) WritingCheckEvent {
+	return WritingCheckEvent{Route: "/api/v1/issues/{key}/comments", Method: "POST", ActorKind: "session", ActorID: "fixture-session", Reader: "alice", Outcome: outcome}
+}
+
+// Compatibility-retained rows and emitted metrics are different inventories.
+func TestTheWritingCheckSweepKeepsEachRowTheCountsReadForItsRetention(t *testing.T) {
+	t.Parallel()
+	db := openTestStore(t)
+	ctx := t.Context()
+	var definition string
+	if err := db.Pool.QueryRow(ctx, `select pg_get_constraintdef(oid) from pg_constraint where conname='writing_check_events_outcome_check'`).Scan(&definition); err != nil {
+		t.Fatal(err)
+	}
+	var outcomes []string
+	for _, m := range regexp.MustCompile(`'([a-z_]+)'::text`).FindAllStringSubmatch(definition, -1) {
+		outcomes = append(outcomes, m[1])
+	}
+	if !slices.Contains(outcomes, "clean") || !slices.Contains(outcomes, "rewrite_requested") {
+		t.Fatalf("outcomes = %v", outcomes)
+	}
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	aged, past, fresh := now.Add(-WritingCheckRetention-48*time.Hour), now.Add(-WritingCheckCountedRetention-48*time.Hour), now.Add(-time.Hour)
+	const withRules = "reviewed_after_with_rules"
+	for _, at := range []time.Time{aged, past, fresh} {
+		for _, outcome := range outcomes {
+			e := agentComment(outcome)
+			e.Project = outcome
+			e.At = at
+			if err := db.InsertWritingCheckEvent(ctx, e); err != nil {
+				t.Fatal(err)
+			}
+		}
+		e := agentComment("reviewed_after")
+		e.Project = withRules
+		e.Rules = []string{"noslop"}
+		e.At = at
+		if err := db.InsertWritingCheckEvent(ctx, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	keptOutcomes := []string{"findings", "held", "passed", "posted_as_written", "posted_unreviewed", withRules, "rewrite_posted", "rewrite_requested"}
+	slices.Sort(keptOutcomes)
+	assertMetrics := func() {
+		t.Helper()
+		counts, err := db.CountWritingCheck(ctx, aged, aged, 200, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []WritingCheckRow{{Day: aged.Format(time.DateOnly), Project: "rewrite_requested", Person: "alice", RewriteUses: 1}}
+		if !slices.Equal(counts.Items, want) {
+			t.Errorf("only Rewrite should emit a metric: %+v", counts.Items)
+		}
+	}
+	assertMetrics()
+	every := len(outcomes) + 1
+	deleted, err := db.SweepWritingCheckEvents(ctx)
+	if err != nil || deleted != int64(2*every-len(keptOutcomes)) {
+		t.Fatalf("sweep = %d %v", deleted, err)
+	}
+	rows, err := db.Pool.Query(ctx, `select created_at,project from writing_check_events`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := map[time.Time][]string{}
+	for rows.Next() {
+		var at time.Time
+		var project string
+		if err := rows.Scan(&at, &project); err != nil {
+			t.Fatal(err)
+		}
+		kept[at.UTC()] = append(kept[at.UTC()], project)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(kept[aged])
+	if !slices.Equal(kept[aged], keptOutcomes) || len(kept[past]) != 0 || len(kept[fresh]) != every {
+		t.Errorf("kept aged=%v past=%v fresh=%d", kept[aged], kept[past], len(kept[fresh]))
+	}
+	assertMetrics()
+	counts, err := db.CountWritingCheck(ctx, aged, aged, 200, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if counts.Days[0].Outcomes["held"] != 1 || counts.Days[0].Outcomes["findings"] != 1 {
+		t.Errorf("raw day outcomes dropped compatibility rows: %+v", counts.Days)
+	}
+}
+
+func planOf(t *testing.T, tx pgx.Tx, statement string, args ...any) string {
+	t.Helper()
+	rows, err := tx.Query(t.Context(), `explain (costs off) `+statement, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var out strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatal(err)
+		}
+		out.WriteString(line + "\n")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return out.String()
+}
+
+func genericPlanOf(t *testing.T, tx pgx.Tx, statement string) string {
+	t.Helper()
+	results, err := tx.Conn().PgConn().Exec(t.Context(), `explain (generic_plan,costs off) `+statement).ReadAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	for _, result := range results {
+		if result.Err != nil {
+			t.Fatal(result.Err)
+		}
+		for _, row := range result.Rows {
+			out.WriteString(string(row[0]) + "\n")
+		}
+	}
+	return out.String()
+}
+
+func TestTheWritingCheckSweepAndCountsReadTheirRowsByIndex(t *testing.T) {
+	t.Parallel()
+	db := openTestStore(t)
+	ctx := t.Context()
+	if _, err := db.Pool.Exec(ctx, `
+		insert into writing_check_events(created_at,route,method,actor_kind,actor_id,outcome,rules)
+		select now()-(91+g%270)*interval '1 day','/comments','POST','session','fixture',
+			(array['findings','held','posted_as_written','reviewed_after'])[1+g%4],'{noslop}' from generate_series(1,4000) g;
+		insert into writing_check_events(created_at,route,method,actor_kind,actor_id,outcome)
+		select now()-(g%89)*interval '1 day','/comments','POST','session','fixture','clean' from generate_series(1,1000) g;
+		insert into writing_check_events(created_at,route,method,actor_kind,actor_id,outcome)
+		select now()-(91+g)*interval '1 day','/comments','POST','session','fixture','clean' from generate_series(1,20) g;
+		insert into writing_check_events(created_at,route,method,actor_kind,actor_id,outcome)
+		select now()-g*interval '1 day','/rewrites','POST','user','alice','rewrite_requested' from generate_series(1,1000) g;
+		insert into word_questions(source,text_key,event_id,person,written_at,day,state,verdict,words)
+		select 'event','fixture:'||g,g,'reader-'||g,now()-g*interval '1 day',(now()-g*interval '1 day')::date,'done','asks_word_meaning','{lane}' from generate_series(1,5000) g;
+		insert into word_questions(source,text_key,event_id,written_at,day) values ('event','pending:1',6000,now(),current_date);
+		analyze writing_check_events; analyze word_questions`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	for what, plan := range map[string]string{
+		"custom":  planOf(t, tx, sweepUncountedRows, fmt.Sprintf("%d seconds", int64(WritingCheckRetention/time.Second))),
+		"generic": genericPlanOf(t, tx, sweepUncountedRows),
+	} {
+		if !strings.Contains(plan, "writing_check_events_uncounted_idx") {
+			t.Errorf("%s uncounted delete misses its index:\n%s", what, plan)
+		}
+	}
+	if plan := planOf(t, tx, sweepPastCountedRetention, fmt.Sprintf("%d seconds", int64(WritingCheckCountedRetention/time.Second))); !strings.Contains(plan, "writing_check_events_created_at_idx") {
+		t.Errorf("age delete misses its index:\n%s", plan)
+	}
+	day := time.Now().UTC().AddDate(0, 0, -100).Truncate(24 * time.Hour)
+	if plan := planOf(t, tx, countWritingCheckRows, day, day, day, day.AddDate(0, 0, 1)); !strings.Contains(plan, "word_questions_day") || !strings.Contains(plan, "writing_check_events_created_at_idx") {
+		t.Errorf("day counts miss their indexes:\n%s", plan)
+	}
+	for _, q := range []struct {
+		sql, index string
+		args       []any
+	}{
+		{`select id from word_questions where state <> 'done' and next_attempt_at <= $1 order by next_attempt_at,id limit 100`, "word_questions_due", []any{time.Now()}},
+		{`select words from word_questions where person=$1 and state='done' order by written_at desc`, "word_questions_person", []any{"reader-1"}},
+	} {
+		if plan := planOf(t, tx, q.sql, q.args...); !strings.Contains(plan, q.index) {
+			t.Errorf("%s missing:\n%s", q.index, plan)
+		}
+	}
+}
