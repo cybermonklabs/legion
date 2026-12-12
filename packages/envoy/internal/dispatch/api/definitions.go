@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,12 +59,19 @@ const (
 	defineSelectionMax  = 500
 )
 
-// defineBound limits the request context used for Define's reads, model call, transaction,
+// DefineBound limits the request context used for Define's reads, model call, transaction,
 // listener send and answer read. A stalled transaction must not keep a Define and its key for
 // the keyed layer's ten-minute bound (contracts.IdempotencyRunLimit). Post-commit side-question
 // settlement deliberately uses postContext instead: the request's deadline must not prevent the
-// record of a confirmed delivery or a failed send from being written.
-const defineBound = 150 * time.Second
+// record of a confirmed delivery or a failed send from being written. A test process may shorten
+// it (Deps.DefineBound).
+const DefineBound = 150 * time.Second
+
+// defineBound is how long one of this server's Defines may run: Deps.DefineBound where a test
+// process set one, else DefineBound.
+func (s *server) defineBound() time.Duration {
+	return cmp.Or(s.deps.DefineBound, DefineBound)
+}
 
 // The states of a definition's side question (definitionAgent.State).
 const (
@@ -188,7 +196,7 @@ func (s *server) createDefinition(handle recoveryHandle[definitionRecovery]) htt
 }
 
 func (s *server) define(w http.ResponseWriter, r *http.Request, handle recoveryHandle[definitionRecovery]) {
-	deadline := s.clock().Now().Add(defineBound)
+	deadline := s.clock().Now().Add(s.defineBound())
 	bounded, cancel := s.clock().WithDeadline(r.Context(), deadline)
 	defer cancel()
 	r = r.WithContext(bounded)
@@ -354,12 +362,12 @@ func defineFailure(failed *reviewer.ModelError) string {
 }
 
 // boundDefineStatements has Postgres end each statement of tx, a Define's transaction, that runs
-// longer than what is left of the Define's bound (defineBound) as tx begins, up to deadline on the
-// server's clock. The bounded context ends the run at the deadline, but pgx answers a context's
-// end by closing the connection (pgconn's DeadlineContextWatcherHandler), and Postgres runs a
-// statement on until it next reads that connection: an insert a lock or a trigger holds would go
-// on holding what it took. The timeout is in whole milliseconds, rounded up, since Postgres reads
-// 0 as none.
+// longer than what is left of the Define's bound (server.defineBound) as tx begins, up to
+// deadline on the server's clock. The bounded context ends the run at the deadline, but pgx
+// answers a context's end by closing the connection (pgconn's DeadlineContextWatcherHandler), and
+// Postgres runs a statement on until it next reads that connection: an insert a lock or a trigger
+// holds would go on holding what it took. The timeout is in whole milliseconds, rounded up, since
+// Postgres reads 0 as none.
 func (s *server) boundDefineStatements(ctx context.Context, tx pgx.Tx, deadline time.Time) error {
 	left := deadline.Sub(s.clock().Now())
 	if left <= 0 {
