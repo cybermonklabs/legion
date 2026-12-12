@@ -102,6 +102,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"above the issue has is none of its own. "+
 			"404 ISSUE_NOT_FOUND.", contracts.IssueTitleMax),
 		Handler:  s.patchIssueV2,
+		Writing:  writingRoute{Reader: readerIssue},
 		Resource: "issues", Kind: kindItem, Key: "{key}",
 		Body: requestBody{Kind: bodyJSON, Type: patchIssueV2Input{}},
 		Shape: routeShape{

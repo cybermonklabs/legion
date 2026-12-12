@@ -15,6 +15,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"INVALID_VERSION for a blank summary, 400 NOT_DOCUMENT, 409 ISSUE_CLOSED, 404 ARTIFACT_NOT_FOUND. " +
 			specWriterDocumentText("a named version of its spec or Verification document"),
 		Handler:  s.createNamedVersionV2,
+		Writing:  writingRoute{Reader: readerDocument},
 		Resource: "versions", Kind: kindCollection, Key: "{number}",
 		Body:  requestBody{Kind: bodyJSON, Type: createVersionInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: model.Version{}},

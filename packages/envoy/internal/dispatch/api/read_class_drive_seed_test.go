@@ -470,6 +470,21 @@ func (w *driveWorld) seed(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed P's Define use: %v", err)
 	}
+	var countsDay string
+	if err := w.raw.Pool.QueryRow(context.Background(), `select day::text from word_questions where text_key = $1`, "define:"+definition).Scan(&countsDay); err != nil {
+		t.Fatalf("read the counts drive's fixed day: %v", err)
+	}
+	w.values["countsDay"] = countsDay
+	countsAt, err := time.Parse(time.DateOnly, countsDay)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.raw.InsertWritingCheckEvent(context.Background(), store.WritingCheckEvent{
+		Route: "/api/v1/asks/{id}/rewrites", Method: http.MethodPost, ActorKind: "user", ActorID: drivePerson,
+		Outcome: store.WritingCheckRewriteRequested, Reader: drivePerson, Project: driveProject, At: countsAt,
+	}); err != nil {
+		t.Fatalf("seed the counts drive's Rewrite: %v", err)
+	}
 
 	// A broadcast to S.
 	broadcast := postBroadcast(t, w.rig.handler, map[string]any{"body": "Report your state.", "delivery": "btw", "session_ids": []string{driveSession}}, ada)

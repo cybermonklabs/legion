@@ -13,7 +13,10 @@ var _ = declareRoute(routeDecl{
 	Auth:    authBearer,
 	Description: "Reply to a message delivery or report a delivery error. A failed read of the attempt is 500. Once the attempt is answered, ?follow_up=true posts other text as the session's follow-up, threaded under its first reply; with follow_up=false or absent, or with text the session already posted there, nothing is posted and the stored message comes back marked duplicate. Any other follow_up is 400 MESSAGE_INPUT. A reply, never a follow-up, names one block of message {id} in in_reply_to_block. " +
 		replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE") + "\n\n" + deliveryCallbackDescription,
-	Handler:    (*server).replyMessage,
+	Handler: (*server).replyMessage,
+	// A plugin's generated reply is recorded exempt_generated on this route and on POST
+	// /api/v1/comments/{id}/reply alone; /api/v2's replies take the header as no mark.
+	Writing:    writingRoute{Reader: readerMessageReply, Generated: true},
 	Successor:  successorIs(http.MethodPost, "/messages/{id}/replies"),
 	WriteClass: scopeSession,
 	ID:         &idRoute{Kind: "message", NotFound: apicode.MessageNotFound},

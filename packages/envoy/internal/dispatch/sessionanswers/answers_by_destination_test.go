@@ -178,7 +178,7 @@ func TestTheAnswersReadAnswersMainsRows(t *testing.T) {
 // holds something.
 //
 // The twelve reads run at once, each on a connection of its own from the fixture's pool, which
-// store.Open sizes far above twelve (sharedPoolSize, 64), so none waits for another. Each pair is
+// store.Open sizes far above twelve (sharedPoolSize, 63), so none waits for another. Each pair is
 // then compared on the test's goroutine, the one that may fail t, in the order the sessions and
 // windows are listed.
 func requireMainsRows(t *testing.T, f *answersFixture, step string) {

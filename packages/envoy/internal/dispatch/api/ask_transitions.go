@@ -94,8 +94,10 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 					return model.Ask{}, errorf(apicode.AskApprovalReview, "an approval is a review of a document version; record a new review on the document instead")
 				case !ask.Answer.At.Equal(*options.ReplacesAnswer):
 					return model.Ask{}, errorf(apicode.AskAnswerChanged, "the answer changed after you reviewed it; review the current answer and confirm your change")
-				case model.CanonicalLogin(ask.Answer.User) != model.CanonicalLogin(actor.ID):
-					return model.Ask{}, errorf(apicode.NotAnswerer, "only the person who gave the current answer may change it")
+				default:
+					if err := answererRefusal(ask.Answer, actor); err != nil {
+						return model.Ask{}, err
+					}
 				}
 				previousAnswer = ask.Answer
 			}
@@ -269,6 +271,8 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		s.writeHandlerError(w, r, err)
 		return model.Ask{}, false
 	}
+	// The writing check reads the answer's text before the transition opens its transaction.
+	s.writingCheck(r, actor, input)
 	// The agents and roles the answer's text names, each of whom the outbox sends the answer to
 	// beside whoever asked and each follower, read from the text as the ask stores it, with its
 	// line feeds. Nothing they name refuses the answer. An approve-only token's answer names
@@ -458,6 +462,7 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 			"reason may not begin with "+strconv.Quote(docs.SettlementRetractionReason)+", which marks a retraction the document's settlement wrote")
 		return model.Ask{}, false
 	}
+	s.writingCheck(r, actor, resolveAskInput{Kind: kind, Reason: reason})
 	// Read before closeAsk opens its transaction (specWriterOf), for the checks in Apply.
 	writer := s.specWriterOf(r, actor)
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
@@ -470,9 +475,8 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 			// closed request answers its state's refusal first, and the rolled-back transaction
 			// writes nothing. Unlike a reword, a permitted close is recorded as the actor that made
 			// it, a person's credential naming a session as that session.
-			if ask.Kind == "approval" && actor.Kind == "session" && !writer.person && !ask.Author.SameAs(actor) {
-				return model.Ask{}, errorf(apicode.NotAuthor,
-					"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
+			if err := approvalResolutionRefusal(&ask, actor, writer.person); err != nil {
+				return model.Ask{}, err
 			}
 			// The check of who writes an issue's spec or Verification document, on the block's
 			// document and each copy of the ask, before the first document call.
@@ -571,6 +575,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 		capExceeded(w, r, "note", length, contracts.DispatchEventBodyMax)
 		return model.Ask{}, false
 	}
+	s.writingCheck(r, actor, input)
 	// The resolve route refuses a reason opening with docs.SettlementRetractionReason because
 	// such a reason marks a retraction settlement itself wrote, which returning the block undoes
 	// (docs.settlementRetraction, which reads that prefix on a retraction alone). A decline is

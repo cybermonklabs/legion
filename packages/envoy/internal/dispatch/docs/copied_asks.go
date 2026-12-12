@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // copiedAskSources finds the ask each block of blocks was copied from, keyed by block id, among the
@@ -465,7 +466,7 @@ func ProjectsInLockOrder(ctx context.Context, tx pgx.Tx, projects []string) ([]s
 // copiesOf reads the other documents of document's owner holding the block of one of its asks with
 // no ask of their own under that block's id (owedCopiesQuery), with the block ids and their
 // opener's patterns paired as copyOpenerArgs pairs them.
-func copiesOf(ctx context.Context, tx pgx.Tx, document documentAsks) ([]string, error) {
+func copiesOf(ctx context.Context, tx store.Queryer, document documentAsks) ([]string, error) {
 	var blockIDs []string
 	for _, ask := range document.asks {
 		if ask.BlockID != nil {
@@ -521,7 +522,7 @@ func copyOpenerArgs(blockIDs ...string) (ids, patterns []string) {
 // stored row's. A read of which ask a new document's blocks have (readBlockAsks) can run before
 // that insert, and reads the owner whose documents a copy's source is looked for among, as
 // addressOfDocument answers for its address.
-func documentOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artifactOwner, error) {
+func documentOwner(ctx context.Context, tx store.Queryer, artifactID string) (artifactOwner, error) {
 	if address, pending := pendingArtifact(ctx, artifactID); pending {
 		owner := artifactOwner{Project: address.Project}
 		if address.IssueKey != "" {
@@ -559,14 +560,22 @@ func (s *Service) SettleCopiesOf(ctx context.Context, ask model.Ask) error {
 	return nil
 }
 
-// CopiesOf answers, sorted and once each, every other document of ask's owner showing a copy of it
-// (lockedCopiesOf), read in the transaction ctx joined, and marks nothing: a route that settles the
-// copies later in the same transaction (SettleCopiesOf) reads them first, to check who may write
-// each copy before its first document call. It takes the copy lock as lockedCopiesOf does, before
-// any pending row or event, and SettleCopiesOf takes it again in the same session, where an advisory
-// lock is re-entrant. ask is a block ask, its BlockID and BlockArtifactID set, and the caller holds
-// its owner lock, under which it read the ask.
+// CopiesOf answers, sorted and once each, every other document of ask's owner showing a copy of
+// it. A live writer joins its transaction and holds the ask's owner lock: this read then takes
+// the copy lock (lockedCopiesOf) before any pending row or event, as SettleCopiesOf does later in
+// the same transaction. Without a joined transaction, it reads the same selection from the pool
+// without locks or writes, for a rules computation that promises no later write.
+// ask is a block ask, its BlockID and BlockArtifactID set.
 func (s *Service) CopiesOf(ctx context.Context, ask model.Ask) ([]string, error) {
+	if _, joined := txFromContext(ctx); !joined {
+		document, err := readBlockAskDocument(ctx, s.store.Pool, ask)
+		if err != nil {
+			return nil, err
+		}
+		copies, err := copiesOf(ctx, s.store.Pool, document)
+		slices.Sort(copies)
+		return slices.Compact(copies), err
+	}
 	tx, document, err := blockAskDocument(ctx, ask)
 	if err != nil {
 		return nil, err
@@ -582,14 +591,20 @@ func blockAskDocument(ctx context.Context, ask model.Ask) (pgx.Tx, documentAsks,
 	if !joined {
 		return nil, documentAsks{}, errUnjoined
 	}
+	document, err := readBlockAskDocument(ctx, tx, ask)
+	return tx, document, err
+}
+
+// readBlockAskDocument reads the source's owner through the caller's read path, without locks.
+func readBlockAskDocument(ctx context.Context, q store.Queryer, ask model.Ask) (documentAsks, error) {
 	if ask.BlockID == nil || ask.BlockArtifactID == nil {
-		return nil, documentAsks{}, fmt.Errorf("ask %q is not a block ask", ask.ID)
+		return documentAsks{}, fmt.Errorf("ask %q is not a block ask", ask.ID)
 	}
-	owner, err := documentOwner(ctx, tx, *ask.BlockArtifactID)
+	owner, err := documentOwner(ctx, q, *ask.BlockArtifactID)
 	if err != nil {
-		return nil, documentAsks{}, err
+		return documentAsks{}, err
 	}
-	return tx, documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []model.Ask{ask}}, nil
+	return documentAsks{artifactID: *ask.BlockArtifactID, owner: owner, asks: []model.Ask{ask}}, nil
 }
 
 // likeLiteral escapes text for a LIKE pattern, under its default escape character.

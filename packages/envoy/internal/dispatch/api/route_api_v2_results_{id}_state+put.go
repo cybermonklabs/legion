@@ -20,6 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"any other retraction of a retracted result is 409 RESULT_RETRACTED. A blank reason is 400 " +
 			"RETRACTION_INPUT, any other state 400 STATE_INVALID; 404 RESULT_NOT_FOUND for an id no result has.",
 		Handler:  s.putResultStateV2,
+		Writing:  writingRoute{Reader: readerResult},
 		Resource: "state", Kind: kindState,
 		Body:  requestBody{Kind: bodyStateUnion, Arms: map[string]any{"retracted": retractResultStateInput{}}},
 		Shape: routeShape{Status: http.StatusOK, Response: displaymodel.CheckResult{}},

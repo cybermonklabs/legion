@@ -9,6 +9,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 import { routeAnswer } from "../../test/route-answers";
 import { selfOwner, writeAskgateRecord } from "../askgate-marker";
+import { saveWritingRulesSettings } from "../dispatch-session-state";
 
 const bun = hostTool("bun") ?? "bun";
 const ENTRY = resolve(import.meta.dir, "../../bin/dispatch.ts");
@@ -45,6 +46,10 @@ beforeEach(() => {
   home = makeDirectory();
   const owner = selfOwner(home);
   writeAskgateRecord(join(home, "sessions", SESSION), owner, "block");
+  saveWritingRulesSettings(join(home, "sessions", SESSION), {
+    readAt: new Date().toISOString(),
+    refusal: false,
+  });
   markers = join(owner.store, "markers");
   requests = [];
   status = 200;

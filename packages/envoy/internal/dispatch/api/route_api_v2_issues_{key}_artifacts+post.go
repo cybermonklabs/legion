@@ -14,6 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"discarded before the answer, and a body past the upload's bound is answered 413 REQUEST_TOO_LARGE instead. " +
 			specWriterDocumentText("an upload of its spec or Verification document, a file under the name verification.md among them,"),
 		Handler:  s.uploadIssueArtifactV2,
+		Writing:  writingRoute{Reader: readerIssue},
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
 		// An issue document whose issue advice could not be read carries the document half

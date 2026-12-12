@@ -1,0 +1,25 @@
+{
+  "properties": {
+    "extra": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "refusal": {
+      "enum": [
+        "on",
+        "off"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "refusal",
+    "extra"
+  ],
+  "type": "object"
+}

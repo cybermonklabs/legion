@@ -1,0 +1,35 @@
+{
+  "properties": {
+    "day": {
+      "type": "string"
+    },
+    "outcomes": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "routes": {
+      "additionalProperties": {
+        "type": "integer"
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "total": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "day",
+    "total",
+    "outcomes",
+    "routes"
+  ],
+  "type": "object"
+}

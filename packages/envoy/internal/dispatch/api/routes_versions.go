@@ -377,11 +377,15 @@ type routeRow struct {
 	Pattern string
 	// Auth is who may call the route, as its handler checks it.
 	Auth routeAuth
+	// AuthBeforeDecode authenticates before the query/body decoder reads this request.
+	AuthBeforeDecode bool
 	// Description is the route's prose, which the route index and the OpenAPI document both
 	// carry.
 	Description string
 	// Handler answers the route.
 	Handler http.HandlerFunc
+	// Writing declares the prose reader and header policy of this mounted row.
+	Writing writingRoute
 	// Versions is which versions serve the row; its zero value is both, and a row served in both
 	// is decoded and gated at both paths unless it is a row of the INFRA-979 tree (OfINFRA979),
 	// which neither path decodes (apiRoute.decoded). A row that answers for /api/v1 routes which
@@ -612,6 +616,7 @@ func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) ap
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
+		Writing: declaration.Writing,
 	}
 	name := row.Method + " " + row.Pattern
 	row.ProjectOf = projectPathOf(row.Pattern)

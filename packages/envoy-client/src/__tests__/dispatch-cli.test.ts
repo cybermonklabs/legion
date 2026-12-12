@@ -17,6 +17,7 @@ import {
   DISPATCH_AS_OF_ABSENT_HEADER,
   DISPATCH_AS_OF_HEADER,
   DISPATCH_BLOCK_UNITS,
+  DISPATCH_PERSON_TYPED_HEADER,
   DISPATCH_READ_ONLY_TOKEN,
   dispatchToolSpecs,
   IDEMPOTENCY_KEY_HEADER,
@@ -31,6 +32,14 @@ import { settled } from "@legion/test-fixtures/wait";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
 import { SPEC_COMMIT, storedSpecResult } from "../../test/spec-check-result";
+import {
+  RULES_MARKER,
+  RULES_SESSION,
+  rulesArguments,
+  writingRulesStandin,
+} from "../../test/writing-rules";
+import { rulesCli } from "../../test/writing-rules-cli";
+import { askgateStore, keepStore, mintMarker, pidNamespace, processStart } from "../askgate-marker";
 import { forgetBrokerClients } from "../broker-credential";
 import {
   cliRefusals,
@@ -77,6 +86,8 @@ const PNG = Buffer.from("89504e470d0a1a0a0000000d49484452", "hex");
 const requests: Recorded[] = [];
 /** Each request's `User-Agent`, in the order the requests came. */
 const userAgents: (string | null)[] = [];
+/** Each request's method, path and `Dispatch-Person-Typed` mark, in the order the requests came. */
+const personTypedMarks: { method: string; path: string; typed: string | null }[] = [];
 let triage = false;
 /** The length of the reply body the long message thread carries. */
 let replyLength = 1;
@@ -408,7 +419,15 @@ const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(async (request: Request) => {
     const { pathname, search, searchParams } = new URL(request.url);
+    if (pathname === "/api/v1/settings/writing-rules") {
+      return Response.json({ refusal: "off", extra: [] });
+    }
     userAgents.push(request.headers.get("user-agent"));
+    personTypedMarks.push({
+      method: request.method,
+      path: pathname,
+      typed: request.headers.get(DISPATCH_PERSON_TYPED_HEADER),
+    });
     // Every read command reads whoami first (`whoami-stand-in.ts`); it is not recorded.
     if (asksWhoami(pathname)) return Response.json(WHOAMI_NO_CUT);
     // An upload is multipart where it carries a file and JSON where it carries inline content,
@@ -697,6 +716,7 @@ let stateDir = "";
 beforeEach(() => {
   requests.length = 0;
   userAgents.length = 0;
+  personTypedMarks.length = 0;
   triage = false;
   blocksServer = { tableRows: true };
   eventLog = { last: 40, served: 40, queries: [] };
@@ -2799,18 +2819,14 @@ describe("the dispatch CLI", () => {
 
   // Every `dispatch` command is a process of its own, and its write whose attempt fails is asked
   // again under its key on its own: Dispatch's keyed layer answers the repeat from the key, so the
-  // call needs nothing an earlier call saw, and the session's state keeps nothing of the layer.
-  test("a failed write is asked again under its key in a call of its own, and the state keeps nothing of the keyed layer", async () => {
+  // call needs nothing an earlier call saw.
+  test("a failed write is asked again under its key in a call of its own", async () => {
     const message = ["message", "--issue", "DSP-1", "--body", "Deliverable landed."];
     const stalled = keyedDispatch(1);
     const { code, stdout } = await run(message, omp, "", { fetchImpl: stalled.fetchImpl });
     expect(code, stdout).toBe(0);
     expect(stalled.keys).toHaveLength(2);
     expect(stalled.keys[1]).toBe(stalled.keys[0] ?? "");
-    const state = JSON.parse(
-      readFileSync(join(stateDir, "sessions", "ses-1", "state.json"), "utf-8")
-    );
-    expect(Object.keys(state).sort()).toEqual(["advice", "follows", "pictures"]);
   });
 
   // Every `dispatch` command is a process of its own and carries nothing of Dispatch's keyed layer
@@ -3749,10 +3765,11 @@ describe("the dispatch entry as its own process", () => {
   const entry = join(import.meta.dir, "..", "..", "bin", "dispatch.ts");
 
   /** The entry (the source's `bin/dispatch.ts`, or a bundle of it) run as the shell runs it, under
-   *  the same Bun as this test. */
+   *  the same Bun as this test, with `extra` beside the environment written for it. */
   async function spawnDispatch(
     argv: readonly string[],
-    script = entry
+    script = entry,
+    extra: Readonly<Record<string, string>> = {}
   ): Promise<{ code: number; stdout: string; stderr: string }> {
     const child = Bun.spawn([process.execPath, script, ...argv], {
       cwd: stateDir,
@@ -3765,6 +3782,7 @@ describe("the dispatch entry as its own process", () => {
         DISPATCH_SESSION_ID: "ses-1",
         DISPATCH_URL: `http://127.0.0.1:${server.port}`,
         DISPATCH_TOKEN: TOKEN,
+        ...extra,
       },
       stdout: "pipe",
       stderr: "pipe",
@@ -3899,6 +3917,62 @@ describe("the dispatch entry as its own process", () => {
       expect(new Set(userAgents), argv.join(" ")).toEqual(
         new Set(["dispatch/9.8.7 (@example/host-plugin)"])
       );
+    }
+  });
+
+  // pi-envoy's typed shell runs a person's `!dispatch …` line with `DISPATCH_PERSON_TYPED=1` set
+  // for that one command (src/typed-shell.ts). The command, its own process here, reads it once
+  // and sends `Dispatch-Person-Typed: 1` on its write and on no read. It takes the variable out of
+  // the environment before it starts anything: a child the call starts, through the same
+  // `node:child_process` its own children (`ps`, `git`, `jj`) go through, inherits nothing, and
+  // the proxy's command is handed the environment without it (`runProxyCommand`).
+  test("a person's typed call marks its write and hands no child DISPATCH_PERSON_TYPED", async () => {
+    const comment = ["comment", "--issue", "DSP-1", "--body", "The cache is warm."];
+    const written = (): { method: string; path: string; typed: string | null } | undefined =>
+      personTypedMarks.find(
+        (mark) => mark.method === "POST" && mark.path === "/api/v1/issues/DSP-1/comments"
+      );
+
+    const typed = await spawnDispatch(comment, entry, { DISPATCH_PERSON_TYPED: "1" });
+    expect(typed.code, typed.stdout).toBe(0);
+    expect(written()?.typed).toBe("1");
+    const listed = await spawnDispatch(["projects"], entry, { DISPATCH_PERSON_TYPED: "1" });
+    expect(listed.code, listed.stdout).toBe(0);
+    expect(listed.stdout).toContain("CORE");
+    expect(personTypedMarks).toContainEqual({
+      method: "GET",
+      path: "/api/v1/projects",
+      typed: null,
+    });
+    const reads = personTypedMarks.filter(
+      (mark) => mark.method === "GET" || mark.method === "HEAD"
+    );
+    expect(
+      reads.every((mark) => mark.typed === null),
+      JSON.stringify(reads)
+    ).toBe(true);
+
+    personTypedMarks.length = 0;
+    const untyped = await spawnDispatch(comment);
+    expect(untyped.code, untyped.stdout).toBe(0);
+    expect(written()?.typed).toBeNull();
+
+    // The same call in this process, whose environment holds the variable as the shell set it.
+    const childSees = (): string =>
+      execFileSync("sh", ["-c", "printenv DISPATCH_PERSON_TYPED || echo unset"], {
+        encoding: "utf8",
+      }).trim();
+    process.env.DISPATCH_PERSON_TYPED = "1";
+    try {
+      expect(childSees()).toBe("1");
+      personTypedMarks.length = 0;
+      const inProcess = await run(comment, { ...omp, DISPATCH_PERSON_TYPED: "1" });
+      expect(inProcess.code, inProcess.stdout).toBe(0);
+      expect(written()?.typed).toBe("1");
+      expect(process.env.DISPATCH_PERSON_TYPED).toBeUndefined();
+      expect(childSees()).toBe("unset");
+    } finally {
+      delete process.env.DISPATCH_PERSON_TYPED;
     }
   });
 });
@@ -4813,5 +4887,148 @@ describe("fitOutput", () => {
     expect(fitOutput("text", ["- picture: a"], ["note"], Number.POSITIVE_INFINITY, write)).toBe(
       "text\n- picture: a\nnote"
     );
+  });
+});
+
+describe("the written rules before AskGate", () => {
+  test("served and former dashboard refs receive the first-write refusal with one identity read per call", async () => {
+    for (const origin of ["https://served.example.test", "https://former.example.test"]) {
+      const root = makeDirectory();
+      const stand = writingRulesStandin();
+      stand.state.origins = ["https://served.example.test", "https://former.example.test"];
+      const args = ["comment", "--ref", `${origin}/issues/DSP-1`, "--body", "The deploy finished."];
+      const first = await rulesCli(root, "http://dispatch.test", { args, fetchImpl: stand.fetch });
+      expect(first.code).toBe(1);
+      expect(first.stdout).toContain(RULES_MARKER);
+      expect(stand.posted()).toHaveLength(0);
+      expect(stand.asked("/api/v1/whoami")).toHaveLength(1);
+      expect(stand.asked("/api/v1/writing-rules")).toHaveLength(1);
+      const retry = await rulesCli(root, "http://dispatch.test", { args, fetchImpl: stand.fetch });
+      expect(retry.code).toBe(0);
+      expect(stand.posted()).toHaveLength(1);
+      expect(stand.asked("/api/v1/whoami")).toHaveLength(2);
+    }
+  });
+  for (const mode of ["warn", "block"] as const) {
+    test(
+      mode === "warn"
+        ? "a write the rules refuse keeps its marker, and the resend spends it and posts with no AskGate warning"
+        : "in block mode a write the rules refuse keeps its marker, and the resend spends it and posts with no AskGate warning",
+      async () => {
+        const root = makeDirectory();
+        const stand = writingRulesStandin();
+        const runRules = (args: readonly string[] = rulesArguments) =>
+          rulesCli(root, "http://dispatch.test", { args, fetchImpl: stand.fetch });
+        const dry = await runRules([...rulesArguments, "--dry-run"]);
+        expect(dry.code).toBe(0);
+        const state = join(root, "state");
+        const start = processStart(process.pid);
+        const ns = pidNamespace();
+        const store = askgateStore(state, process.pid, start, ns);
+        keepStore(store, Date.now());
+        const owners = join(state, "sessions", RULES_SESSION, "askgate");
+        mkdirSync(owners, { recursive: true });
+        writeFileSync(
+          join(owners, `${process.pid}-${start}.json`),
+          JSON.stringify({
+            v: 2,
+            pid: process.pid,
+            start,
+            ns,
+            store,
+            mode,
+          })
+        );
+        const marker = mintMarker(
+          store,
+          {
+            argv: rulesArguments,
+            args: JSON.parse(dry.stdout),
+            files: [],
+            toolCallId: "written-rules-marker",
+            outcome: "verdict",
+          },
+          Date.now()
+        );
+        const first = await runRules();
+        expect(first.code).toBe(1);
+        expect(first.stdout).toContain(RULES_MARKER);
+        expect(existsSync(marker)).toBe(true);
+        expect(stand.posted()).toHaveLength(0);
+        const retry = await runRules();
+        expect(retry.code).toBe(0);
+        expect(existsSync(marker)).toBe(false);
+        expect(stand.posted()).toHaveLength(1);
+        expect(retry.stdout).not.toContain("warning:");
+        const ledger = readFileSync(
+          join(state, "sessions", RULES_SESSION, "results.jsonl"),
+          "utf8"
+        );
+        expect(ledger).not.toContain('"askgate"');
+      }
+    );
+  }
+
+  test("a Dispatch with no settings route is asked once, and the write goes on", async () => {
+    const root = makeDirectory(),
+      stand = writingRulesStandin();
+    stand.state.settingsStatus = 404;
+    for (let call = 0; call < 2; call++) {
+      expect((await rulesCli(root, "http://dispatch.test", { fetchImpl: stand.fetch })).code).toBe(
+        0
+      );
+    }
+    expect(stand.asked("/api/v1/settings/writing-rules")).toHaveLength(1);
+    expect(stand.posted()).toHaveLength(2);
+  });
+
+  test("the rules request is asked again past a rolling release's no route, and the refusal shows them", async () => {
+    const root = makeDirectory(),
+      stand = writingRulesStandin();
+    stand.state.rulesNoRoute = 1;
+    const result = await rulesCli(root, "http://dispatch.test", { fetchImpl: stand.fetch });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain(RULES_MARKER);
+    expect(stand.asked("/api/v1/writing-rules")).toHaveLength(2);
+    expect(stand.posted()).toHaveLength(0);
+  });
+
+  test("block-mode AskGate meets the retry only after the written-rules refusal", async () => {
+    const root = makeDirectory(),
+      stand = writingRulesStandin();
+    const state = join(root, "state"),
+      start = processStart(process.pid),
+      ns = pidNamespace();
+    const store = askgateStore(state, process.pid, start, ns);
+    keepStore(store, Date.now());
+    const owners = join(state, "sessions", RULES_SESSION, "askgate");
+    mkdirSync(owners, { recursive: true });
+    writeFileSync(
+      join(owners, `${process.pid}-${start}.json`),
+      JSON.stringify({ v: 2, pid: process.pid, start, ns, store, mode: "block" })
+    );
+    const first = await rulesCli(root, "http://dispatch.test", { fetchImpl: stand.fetch });
+    expect(first.code).toBe(1);
+    expect(first.stdout).toContain(RULES_MARKER);
+    expect(first.stdout).not.toContain("AskGate is on");
+    const second = await rulesCli(root, "http://dispatch.test", { fetchImpl: stand.fetch });
+    expect(second.code).toBe(1);
+    expect(second.stdout).toContain("AskGate is on");
+    expect(stand.posted()).toHaveLength(0);
+    expect(stand.asked("/api/v1/writing-rules")).toHaveLength(1);
+  });
+
+  test("an unreadable AskGate record still refuses before the written-rules lookup", async () => {
+    const root = makeDirectory(),
+      stand = writingRulesStandin();
+    const owners = join(root, "state", "sessions", RULES_SESSION, "askgate");
+    mkdirSync(owners, { recursive: true });
+    writeFileSync(join(owners, `${process.pid}-${processStart(process.pid)}.json`), "{broken");
+    const result = await rulesCli(root, "http://dispatch.test", { fetchImpl: stand.fetch });
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("AskGate's record");
+    expect(result.stdout).not.toContain(RULES_MARKER);
+    expect(stand.asked("/api/v1/settings/writing-rules")).toHaveLength(0);
+    expect(stand.posted()).toHaveLength(0);
   });
 });

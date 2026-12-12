@@ -34,6 +34,7 @@ var _ = declareRoute(routeDecl{
 		"A refusal or failed rebuild leaves the document unchanged. The report's source_version identifies " +
 		"the latest saved version or the new version created from the supplied Markdown.",
 	Handler:     (*server).rebuildArtifact,
+	Writing:     writingRoute{Reader: readerDocument},
 	Successor:   successorIs(http.MethodPost, "/artifacts/{id}/rebuilds"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},

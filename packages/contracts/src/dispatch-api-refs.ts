@@ -93,6 +93,14 @@ export const CarriedBodyPayloadSchema = z.strictObject(carriedBodyFields).readon
 
 export type CarriedBodyPayload = z.output<typeof CarriedBodyPayloadSchema>;
 
+/** The mark on the event of a write a person typed themselves in a session: a `dispatch` command
+ *  sent with `DISPATCH_PERSON_TYPED_HEADER`. Absent on every other event, and on every event a
+ *  Dispatch older than the mark wrote. The ask, comment, message, issue, document and review
+ *  payloads carry it. */
+export const personTypedFields = {
+  person_typed: z.boolean().optional(),
+};
+
 export const replyBlockFields = {
   node: z.string(),
   ref: z.string().optional(),

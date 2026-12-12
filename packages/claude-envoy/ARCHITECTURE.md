@@ -12,6 +12,10 @@
 
 - `bin/dispatch`: puts the `dispatch` command on the Bash tool's `PATH`.
 
+- `hooks/session-hook.ts`: reports completed `SessionStart` events with `source: "compact"` to `@legion/envoy-client/dispatch-session-state` through `noteCompaction`.
+  Other session starts and subagent starts do not advance the written-rules state.
+  `docs/site/src/content/docs/dispatch/for-agents.md` at the repository root, "The written rules", describes the shared CLI refusal.
+
 - `src/legion-*.ts`: the Legion phase worker, which the server runs in a pane `legion claude-bridge` launched.
 
 - `scripts/build.ts`: builds the bundles and each role's plugin row under `legion/roles/<role>/`.

@@ -12,6 +12,7 @@ var _ = declareRow(func(s *server) routeRow {
 			artifactUploadRefusals("") + " 404 PROJECT_NOT_FOUND for a project that does " +
 			"not exist.",
 		Handler:  s.uploadProjectArtifactV2,
+		Writing:  writingRoute{Reader: readerProject},
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
 		// A project document has no issue state to report, so its write advice is the document

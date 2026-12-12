@@ -17,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"stands, its owed attempt sent first. 400 INVALID_MESSAGE or MESSAGE_INPUT for a message it refuses, 404 " +
 			"ISSUE_NOT_FOUND. " + replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  s.createIssueMessageV2,
+		Writing:  writingRoute{Reader: readerMessage},
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: createMessageInput{}},
 		Shape: routeShape{Status: http.StatusCreated, Response: shapedMessage{}, Advice: writeAdvice{}},

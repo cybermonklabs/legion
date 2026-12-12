@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "candidates",
+    srcs = ["candidates.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/writingcheck/candidates",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/writingcheck/prose",
+        "@com_github_jdkato_prose_v3//tag",
+        "@com_github_jdkato_prose_v3//tokenize",
+    ],
+)
+
+go_test(
+    name = "candidates_test",
+    srcs = ["candidates_test.go"],
+    embed = [":candidates"],
+    deps = [
+        "//packages/envoy/internal/dispatch/writingcheck/prose",
+        "//packages/envoy/internal/dispatch/writingcheck/rules",
+    ],
+)

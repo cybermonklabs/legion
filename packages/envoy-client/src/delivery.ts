@@ -148,6 +148,8 @@ export type DeliveryReplyArgs = Readonly<Pick<MessageReplyInput, "command_outcom
   readonly body?: string;
   readonly error?: string;
   readonly followUp?: boolean;
+  /** Plugin-produced report or error, not prose supplied by the model. */
+  readonly generated?: boolean;
 };
 
 /**
@@ -175,7 +177,7 @@ export async function postDeliveryReply(
   result: DeliveryReplyArgs,
   userAgent?: string
 ): Promise<void> {
-  const { followUp, ...reply } = result;
+  const { followUp, generated, ...reply } = result;
   const client = new DispatchClient(config.url, config.credential, fetch, {
     deadlineMs: DISPATCH_IN_PROCESS_DEADLINE_MS,
     userAgent,
@@ -189,7 +191,10 @@ export async function postDeliveryReply(
       ...delivery.replyFields,
       ...reply,
     },
-    followUp === undefined ? {} : { followUp }
+    {
+      ...(followUp === undefined ? {} : { followUp }),
+      ...(generated === undefined ? {} : { generated }),
+    }
   );
 }
 

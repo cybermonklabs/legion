@@ -59,6 +59,7 @@ func standInGroup(prefix, kind string, overrides map[string]string) map[string]s
 
 // A whole group of either kind parses into the group the server's model clients are built from.
 func TestAWholeModelGroupParses(t *testing.T) {
+	t.Run("records group", recordsWholeGroupParses)
 	if got, want := resolveWith(t, azureGroup(rewriteDefineModel, nil)).Writing.RewriteDefineModel, (modelGroup{
 		Kind: "azure", Endpoint: "https://models.example/models", Deployment: "grok-4.7",
 		Scope: embed.DefaultEntraScope, TokensPerMinute: 60000,
@@ -77,6 +78,7 @@ func TestAWholeModelGroupParses(t *testing.T) {
 // A group set in part refuses the boot, naming each setting it is missing: its kind, its endpoint,
 // its deployment and its ceiling, and an anthropic group's key file.
 func TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting(t *testing.T) {
+	t.Run("records group", recordsPartialGroupRefuses)
 	const prefix = rewriteDefineModel
 	for _, field := range []string{"KIND", "ENDPOINT", "DEPLOYMENT", "TOKENS_PER_MINUTE"} {
 		refusedWith(t, azureGroup(prefix, map[string]string{prefix + field: ""}), prefix+field+" missing")
@@ -93,6 +95,7 @@ func TestAModelGroupSetInPartRefusesBootNamingTheMissingSetting(t *testing.T) {
 // credential: the group needs no endpoint, key file or sign-in, and refuses them. The stand-in
 // alone sets no group.
 func TestTheStandInModelURLNeedsTheTestHooks(t *testing.T) {
+	t.Run("records group", recordsStandInNeedsHooks)
 	refusedWith(t, map[string]string{"DISPATCH_TEST_MODEL_URL": "http://127.0.0.1:9040"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODEL_URL")
 	refusedWith(t, standInGroup(rewriteDefineModel, "anthropic", map[string]string{"DISPATCH_TEST_HOOKS": ""}), "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_MODEL_URL")
 	if got, want := resolveWith(t, standInGroup(rewriteDefineModel, "anthropic", nil)).Writing.RewriteDefineModel,
@@ -132,6 +135,7 @@ var noAzureSignIn = map[string]string{"DISPATCH_AZURE_TENANT_ID": "", "DISPATCH_
 // An anthropic group asks for no thinking, and an azure group, a test model of either kind
 // included, sends no reasoning effort at all, since a Foundry chat deployment refuses `none`.
 func TestAnAzureGroupSendsNoReasoningEffort(t *testing.T) {
+	t.Run("records group", recordsGroupEffort)
 	models := resolveWith(t, testModelsEnv(nil)).Writing.TestModels
 	for name, want := range map[string]string{"grok-4.7": "", "claude-haiku-5-5": "off"} {
 		model, err := models[name].agentloopModel()
@@ -247,6 +251,7 @@ func leastCharged(t *testing.T) (least, bound int) {
 // so each kind's ceiling and each test model's quota are held to the charge of the shortest of
 // those.
 func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
+	t.Run("records group", recordsQuotaFloor)
 	const (
 		quotas        = "DISPATCH_MODEL_DEPLOYMENT_QUOTAS"
 		answererQuota = "DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE"
@@ -347,6 +352,7 @@ func TestAMinutesQuotaNoCallFitsRefusesBoot(t *testing.T) {
 // boot refuses, and serves it in the others. The boot models how the pacer picks a deployment's
 // rate and what it charges, and this holds the two together.
 func TestTheBootRefusesTheAnswerersQuotaWhereThePacerRefusesTheCall(t *testing.T) {
+	t.Run("records group", recordsAnswererQuotaMatchesPacer)
 	least, bound := leastCharged(t)
 	runes, err := reviewer.LeastSystemPromptRunes(reviewer.DefaultRules, reviewer.PurposeRewrite, reviewer.PurposeDefine)
 	if err != nil {
@@ -436,6 +442,7 @@ func TestAQuotaNoAnswererCallFitsRefusesBoot(t *testing.T) {
 // other host refuses the boot, naming the setting, for Rewrite and Define's group and for the
 // anthropic test models, and https to it starts.
 func TestAnAnthropicGroupCallsPlainHTTPOnlyInsideTheCluster(t *testing.T) {
+	t.Run("records group", recordsAnthropicHTTPIsClusterLocal)
 	for _, endpoint := range []string{
 		gatewayEndpoint, "http://model-gateway.model-gateway.svc:4000", "http://localhost:4000", "http://127.0.0.1:4000",
 		"http://[::1]:4000", "https://model-gateway.example:4000",

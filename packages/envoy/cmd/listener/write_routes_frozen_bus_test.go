@@ -294,9 +294,9 @@ func TestTheWriteRoutesAnswerABusThatStoppedAnsweringInsideTheBudget(t *testing.
 // POST /v1/roles/set's claim (store.Registry.SetRoleWithPrevious) and a soft claim's read of the
 // role's holder are role-bucket calls the claimant's registration write does not reach, so each
 // is frozen on its own here: the relay passes everything up to the first protocol line naming the
-// role bucket and swallows that line and every one after it. For the claim's read that is the
-// direct get of the claim, published to $JS.API.DIRECT.GET; for the claim's write it is the
-// hard claim's conditional publish of the claim to its own subject, which nats.go sends after
+// role bucket and swallows that line and every one after it. The hard claim reads the claim from
+// the stream's leader; a soft claim reads a replica with a direct get on $JS.API.DIRECT.GET. For
+// the claim's write it is the hard claim's conditional publish to its own subject, sent after
 // the read and the claimant's interest write have answered, so the write itself is what meets the
 // silent bus, and the rollback that follows a write that did not answer must not take the request
 // past its budget either. The negative control is a hard claim of another role
@@ -345,10 +345,20 @@ func TestAClaimWhoseRoleStoreStopsAnsweringIsAnsweredInsideTheBudget(t *testing.
 			request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(freeze.body))
 			if !freeze.callerEndsWrite {
 				refusal := answerFrozenRouteAtBudget(t, fake, rig.relay, rig.mux.ServeHTTP, request, sendRequestBudget)
-				// A JetStream timeout lacks the store's diagnostic for abandoning the claim read.
-				want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
-				if !strings.HasSuffix(refusal, want) {
-					t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)
+				// The outer claim-read bound or the inner leader read can end first.
+				if freeze.trigger == "role-store-read" {
+					claim := "read role " + freeze.trigger + "'s claim: "
+					leader := "read key " + freeze.trigger + " of KV bucket " + bus.RoleClaimBucket + " from its stream's leader: "
+					direct := claim + context.DeadlineExceeded.Error()
+					fromLeader := claim + leader + context.DeadlineExceeded.Error()
+					if !strings.HasSuffix(refusal, direct) && !strings.HasSuffix(refusal, fromLeader) {
+						t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s or %s)", route, refusal, direct, fromLeader)
+					}
+				} else {
+					want := "read role " + freeze.trigger + "'s claim: " + context.DeadlineExceeded.Error()
+					if !strings.HasSuffix(refusal, want) {
+						t.Fatalf("%s refusal = %q, want the claim read abandoned at the route's deadline (%s)", route, refusal, want)
+					}
 				}
 				return
 			}

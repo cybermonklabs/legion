@@ -112,8 +112,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -158,7 +156,9 @@ import (
 //
 // A refused step answers 403 LEGION_STATUS_SCOPE_REQUIRED (apicode.LegionStatusScopeRequired). A read that fails is an error, which
 // the caller answers 500: the read gates a write, so a failed read never lets the write through.
-func refuseLegionStatusWrite(ctx context.Context, q pgx.Tx, on bool, writer issueWriter, plan issueWritePlan) error {
+// Live writes hold the locks described above. The written-rules computation reads this same
+// policy through queryer without taking locks or writing anything.
+func refuseLegionStatusWrite(ctx context.Context, q queryer, on bool, writer issueWriter, plan issueWritePlan) error {
 	if !on || writer.system || writer.credential.Holds(model.ScopePerson) || writer.credential.Holds(model.ScopeLegionStatus) {
 		return nil
 	}
@@ -194,7 +194,7 @@ type architectCall struct {
 // (writtenByOwningArchitect), which reads its chains only for such a write. A status write that
 // the exception lets through does not end the judgement: rule (c) judges the same step's parent
 // change after it.
-func refuseLegionStatusStep(ctx context.Context, q pgx.Tx, call architectCall, step issueWriteStep) error {
+func refuseLegionStatusStep(ctx context.Context, q queryer, call architectCall, step issueWriteStep) error {
 	writesStatus := step.statusAfter != nil
 	walks := writesStatus || step.changesParent()
 	leavesNoLegionLabel := step.labelsAfter != nil && !holdsLegionLabel(*step.labelsAfter)
@@ -253,7 +253,7 @@ func refuseLegionStatusStep(ctx context.Context, q pgx.Tx, call architectCall, s
 // (from parentLeft). The issue's own role holders do not count. It reads nothing when the session
 // or the status rules the write out, and one walk when the step keeps its parent. status is the
 // status the step writes (step.statusAfter, which a status write sets).
-func (step issueWriteStep) writtenByOwningArchitect(ctx context.Context, q pgx.Tx, project, status string, call architectCall) (bool, error) {
+func (step issueWriteStep) writtenByOwningArchitect(ctx context.Context, q queryer, project, status string, call architectCall) (bool, error) {
 	if call.session == "" || !call.options.architectWrites(status) {
 		return false, nil
 	}
@@ -299,7 +299,7 @@ var owningArchitectSQL = `with recursive ` + issueChainSQL(`select null::text as
 // architectAbove reads owningArchitectSQL for the step's issue key: whether the chain from
 // parent, within project, names session as the architect of an issue. A nil parent is an empty
 // chain, which names no architect, so it reads nothing.
-func architectAbove(ctx context.Context, q pgx.Tx, key, project string, parent *string, session string) (bool, error) {
+func architectAbove(ctx context.Context, q queryer, key, project string, parent *string, session string) (bool, error) {
 	if parent == nil {
 		return false, nil
 	}
@@ -313,7 +313,7 @@ func architectAbove(ctx context.Context, q pgx.Tx, key, project string, parent *
 // legionIssueBefore reads key's stored row: its labels, its project and, when walk is set,
 // whether it is a Legion issue (legionManagedStatusWithLabelsSQL), in one statement. Without walk
 // it reads the labels and the project alone.
-func legionIssueBefore(ctx context.Context, q pgx.Tx, key string, walk bool) (stored storedLegionRow, legion bool, err error) {
+func legionIssueBefore(ctx context.Context, q queryer, key string, walk bool) (stored storedLegionRow, legion bool, err error) {
 	if walk {
 		err = q.QueryRow(ctx, legionManagedStatusWithLabelsSQL, key).Scan(&stored.labels, &stored.project, &legion)
 	} else {
@@ -347,7 +347,7 @@ func (step issueWriteStep) parentLeft() *string {
 // parent and the labels that the step leaves: the labels it writes, or the stored labels when it
 // keeps them. A step that changes neither the parent nor the labels keeps the answer before the
 // call, so it is answered without a second walk.
-func (step issueWriteStep) legionIssueAfter(ctx context.Context, q pgx.Tx, stored storedLegionRow, before bool) (bool, error) {
+func (step issueWriteStep) legionIssueAfter(ctx context.Context, q queryer, stored storedLegionRow, before bool) (bool, error) {
 	labels := stored.labels
 	if step.labelsAfter != nil {
 		labels = *step.labelsAfter

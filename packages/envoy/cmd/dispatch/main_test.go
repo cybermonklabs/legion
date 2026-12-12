@@ -1477,9 +1477,8 @@ func highestMigrationFile(t *testing.T) int {
 // it at five seconds, ECS replaces the task, and every in-flight request of every other client
 // is cancelled. The probe therefore takes its connection from a pool of its own, and the short
 // client timeout here is what tells a queued probe from an answered one. The shared pool here
-// holds four connections: the property holds at any size, and holding all of production's
-// sixty-four while the other packages' tests share the server would push a default Postgres
-// past its hundred.
+// holds four connections: the property holds at any size, and this test needs no more of the
+// server that the other packages' tests share.
 func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

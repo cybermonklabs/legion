@@ -23,6 +23,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
 			specWriterDocumentText("an edit of its spec or Verification document"),
 		Handler:  s.editArtifactV2,
+		Writing:  writingRoute{Reader: readerDocument},
 		Resource: "edits", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: editArtifactInput{}},
 		Shape: routeShape{

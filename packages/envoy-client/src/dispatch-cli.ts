@@ -1,6 +1,7 @@
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { WhoamiResponse } from "@legion/contracts";
 import {
   askgateState,
   bytesDigest,
@@ -77,6 +78,7 @@ import { printable } from "./runner-log";
 import { sessionDispatchSettings, sessionEnvoySettings } from "./session-settings";
 import { ToolInputError } from "./tool-input-errors";
 import { createEnvoyClient, EnvoyApiError } from "./transport";
+import { WRITING_RULES_COMMANDS, writingRulesRefusal } from "./writing-rules";
 
 export interface DispatchCliIo {
   /** Where the text the model reads goes: results, refusals and notices alike. */
@@ -390,10 +392,12 @@ async function runProxyCommand(
     );
     return OK;
   }
-  // The command's environment is the one the proxy was given, an empty variable kept as it is.
+  // The command's environment is the one the proxy was given, an empty variable kept as it is,
+  // less a person's typed mark (`personTypedCall`), which this call took for itself and which its
+  // command, a program of its own, did not type.
   const commandEnv: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
-    if (value !== undefined) commandEnv[name] = value;
+    if (name !== PERSON_TYPED_VARIABLE && value !== undefined) commandEnv[name] = value;
   }
   return await runDispatchProxy({
     socket,
@@ -406,6 +410,24 @@ async function runProxyCommand(
     userAgent: io.userAgent,
     stderr: (text) => io.stderr(text),
   });
+}
+
+/** The variable pi-envoy's typed shell sets for a `!dispatch` line a person typed. */
+const PERSON_TYPED_VARIABLE = "DISPATCH_PERSON_TYPED";
+
+/**
+ * Whether this call runs a person's own typed line: `DISPATCH_PERSON_TYPED=1`, which pi-envoy's
+ * typed shell puts before a `!dispatch …` line a person typed. The call reads it once, as it
+ * starts, and its clients send `Dispatch-Person-Typed: 1` on each write. It deletes the variable
+ * from `process.env` before the call logs in, presents a credential or starts any child process
+ * or proxy command, and every copy of the environment the call makes leaves it out, so nothing the
+ * call starts inherits it. A caller in this process that passes a detached `rawEnv` is read the
+ * same way.
+ */
+function personTypedCall(rawEnv: Readonly<Record<string, string | undefined>>): boolean {
+  const typed = rawEnv[PERSON_TYPED_VARIABLE] === "1";
+  delete process.env[PERSON_TYPED_VARIABLE];
+  return typed;
 }
 
 export async function runDispatchCli(
@@ -428,9 +450,10 @@ export async function runDispatchCli(
     if (io.stdoutBytes === undefined) io.stdout(new TextDecoder().decode(bytes));
     else io.stdoutBytes(bytes);
   };
+  const personTyped = personTypedCall(rawEnv);
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries(rawEnv)) {
-    if (value !== undefined && value !== "") env[name] = value;
+    if (name !== PERSON_TYPED_VARIABLE && value !== undefined && value !== "") env[name] = value;
   }
   // `dispatch login` logs the machine in, before any session of it exists: a person runs it in a
   // terminal, so it reads no host, no session and no envoy.json (`dispatch-commands/login.ts`).
@@ -612,6 +635,7 @@ export async function runDispatchCli(
     try {
       const client = new DispatchClient(url, credential, io.fetchImpl ?? fetch, {
         userAgent: io.userAgent,
+        personTyped,
       });
       const result = await sendApiCall(args, env, client);
       for (const warning of result.warnings ?? []) io.stderr(`${warning}\n`);
@@ -717,6 +741,20 @@ export async function runDispatchCli(
   for (const line of resolved.warnings) note(line);
   if ("problem" in resolved) return refuse(resolved.problem, USAGE, parsed.tool);
   const { config } = resolved;
+  // Origin resolution must see the same caller during the rules precheck, held execution and
+  // real execution. Keep this lazy and retry a failed lookup, as the executor's default does.
+  let identity: Promise<WhoamiResponse> | undefined;
+  const whoami = (): Promise<WhoamiResponse> => {
+    identity ??= new DispatchClient(config.url, config.credential, io.fetchImpl ?? fetch, {
+      userAgent: io.userAgent,
+    })
+      .whoami()
+      .catch((error: unknown) => {
+        identity = undefined;
+        throw error;
+      });
+    return identity;
+  };
   // The fields the executeDispatchTool calls below share,
   // named once so that a field added here reaches them. A function rather than a value, so the
   // session's title file is read as a call is built: inside that call's try, which makes a
@@ -725,14 +763,25 @@ export async function runDispatchCli(
   // the session's directory.
   const callFields = (): Pick<
     ExecuteDispatchToolInput,
-    "cwd" | "host" | "sessionId" | "sessionTitle" | "config" | "env" | "fetchImpl" | "userAgent"
+    | "cwd"
+    | "host"
+    | "sessionId"
+    | "sessionTitle"
+    | "config"
+    | "env"
+    | "fetchImpl"
+    | "whoami"
+    | "userAgent"
+    | "personTyped"
   > => ({
     cwd: io.cwd,
     host,
     sessionId,
     sessionTitle: env.DISPATCH_SESSION_TITLE ?? readSessionTitle(dir),
     config,
+    whoami,
     env,
+    personTyped,
     ...(io.fetchImpl === undefined ? {} : { fetchImpl: io.fetchImpl }),
     ...(io.userAgent === undefined ? {} : { userAgent: io.userAgent }),
   });
@@ -762,6 +811,54 @@ export async function runDispatchCli(
     }
   }
 
+  // A broken gate record still refuses first. A live gate checks these rules before
+  // spending its marker or recording its unreviewed-write warning.
+  let rulesChecked = false;
+  const writingRulesExit = async (): Promise<number | undefined> => {
+    rulesChecked = true;
+    if (personTyped || WRITING_RULES_COMMANDS[parsed.tool] !== true) return undefined;
+    try {
+      const refusal = await writingRulesRefusal({
+        tool: parsed.tool,
+        dir,
+        now: Date.now(),
+        warn: (line) => io.stderr(`${line}\n`),
+        client: new DispatchClient(config.url, config.credential, io.fetchImpl ?? fetch, {
+          userAgent: io.userAgent,
+        }),
+        settingsClient: new DispatchClient(config.url, config.credential, io.fetchImpl ?? fetch, {
+          userAgent: io.userAgent,
+          retryNoRoute: false,
+        }),
+        passesCheck: async () =>
+          (
+            await checkDispatchCall({
+              tool: parsed.tool,
+              args: parsed.args,
+              cwd: io.cwd,
+              env,
+              serverUrls: dispatchServerUrls(config),
+              whoami,
+            })
+          ).problems.length === 0,
+        heldRun: async () => {
+          const args = { ...parsed.args };
+          delete args.images;
+          return executeDispatchTool({
+            ...callFields(),
+            tool: parsed.tool,
+            args,
+            holdWrites: true,
+          });
+        },
+      });
+      if (refusal !== undefined) return refuse(refusal, REFUSED, parsed.tool);
+    } catch (error) {
+      return refuse(`dispatch: ${messageFor(error)}`, USAGE, parsed.tool);
+    }
+    return undefined;
+  };
+
   // AskGate: a session a live Oh My Pi process records with its gate bound (its AskGate record in
   // this directory) posts a gated write only with one marker the gate minted for this exact argv,
   // whatever ran the CLI. A session no live process records needs none.
@@ -779,6 +876,8 @@ export async function runDispatchCli(
         );
       }
       if (gate.kind === "on") {
+        const rulesExit = await writingRulesExit();
+        if (rulesExit !== undefined) return rulesExit;
         // Each file the argv names, read once: its digest for the check, and an upload's bytes,
         // which are then the bytes the upload sends, so nothing changes between the check and
         // the send. Only a regular file is read; any other file has no digest, which matches no
@@ -861,6 +960,10 @@ export async function runDispatchCli(
         { mode: "block", why: messageFor(error) }
       );
     }
+  }
+  if (!rulesChecked) {
+    const rulesExit = await writingRulesExit();
+    if (rulesExit !== undefined) return rulesExit;
   }
 
   // A result names an owner the session is not subscribed to, or the line that subscribes it,

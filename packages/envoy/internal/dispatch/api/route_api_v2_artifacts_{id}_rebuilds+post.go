@@ -17,6 +17,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"holds open is 409 DOCUMENT_LIVE, one whose history loads 409 DOCUMENT_LOADS, markdown given to a closed issue's " +
 			"document 409 ISSUE_CLOSED, a file or an image 400 NOT_DOCUMENT; 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.rebuildArtifactV2,
+		Writing:  writingRoute{Reader: readerDocument},
 		Resource: "rebuilds", Kind: kindCollection,
 		Body:        requestBody{Kind: bodyJSON, Type: rebuildArtifactInput{}},
 		Shape:       routeShape{Status: http.StatusOK, Response: docs.RebuildReport{}},

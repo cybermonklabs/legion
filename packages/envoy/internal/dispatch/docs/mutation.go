@@ -171,6 +171,8 @@ func (op *liveOperation) abandon() {
 	// renamed ids and any carried-forward authors on these before refusal - a later operation of
 	// the same transaction must not inherit them as its own.
 	op.write.addedAskBlockIDs, op.write.renamedAskBlockIDs, op.write.carriedAskAuthors = nil, nil, nil
+	op.write.changedAskBlockIDs = nil
+	op.write.stampedAskBlocks = nil
 }
 
 // change runs mutate, which writes the operation's fork, and captures every update it makes, for
@@ -464,9 +466,16 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	}
 	// The ask blocks the write added are read off the tree before it now, so that tree is done
 	// with ahead of the decode check the record runs.
-	var added map[string]struct{}
+	var added, changed map[string]struct{}
 	if contentChanged {
 		added = addedAskBlockIDs(before.Node(), tree.Node())
+		prior := askWordings(before.Node())
+		for _, ask := range write.stampedAskBlocks {
+			if wording, held := prior[ask.previous]; held && !ask.copied {
+				prior[ask.minted] = wording
+			}
+		}
+		changed = changedAskWordings(prior, askWordings(tree.Node()))
 	}
 	if err := refuseGrowth(growth{before: beforeMarkdown, after: markdown, unchanged: unchanged, margin: margin, anchors: anchorWatch{before: weighedFrom, after: tree.Node()}, serverState: func() bool {
 		return weighedFrom != nil && tree.Node().EqualOutsideServerState(weighedFrom)
@@ -531,6 +540,7 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 			return excluded
 		})
 		mergeInto(&op.write.addedAskBlockIDs, added)
+		mergeInto(&op.write.changedAskBlockIDs, changed)
 	}
 	return nil
 }
@@ -2199,13 +2209,13 @@ func (s *Service) prevalidateLiveOperations(ctx context.Context, artifactID stri
 	return s.prevalidateOperations(ctx, artifactID, tree, ops)
 }
 
-// prevalidationTree is the tree a conditional edit's table check reads. The check waits on rows
-// other transactions hold, so while the edit's write has not read the document it reads the
-// document as it stands - the resident room's, else the stored document's - rather than taking the
-// write's read (forkLive), which would fix the document the batch applies to before that wait: the
-// write reads it once the check is done (applyLive), its precondition is checked there, and the
-// transaction re-derives the table marks on it (verifyTableAnchorSnapshots). A write that has read
-// the document already checks its fork.
+// prevalidationTree reads a conditional edit's table-check tree without fixing the document
+// the batch will apply to. The caller's document-owner lock stabilizes the anchor rows, so
+// checkTableAnchorRows takes no row lock. When the write has not read the document, this reads
+// the resident room's tree if one exists, otherwise the stored tree. The write reads the
+// document after the table check (applyLive), checks its precondition there, and re-derives
+// the table marks (verifyTableAnchorSnapshots). A write that already read the document checks
+// its fork.
 func (s *Service) prevalidationTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
 	if write := joinedLiveWrite(ctx, artifactID); write == nil || write.fork != nil || len(write.updates) > 0 {
 		return s.docTree(ctx, artifactID)
@@ -2344,11 +2354,12 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		return s.applyOpsUnconditional(ctx, artifactID, ops, actor)
 	}
 	// The live document's locks, in their order (see liveWrite): its owner's lock and, unless the
-	// room has failed, its writer slot; then its advisory lock, held from before the table anchor
-	// rows are locked. The write's read of the document takes the lock again with the head
-	// (forkLive), after the table check, so the precondition is checked on the document the batch
-	// is applied to. A document no room holds is forked from the store under that lock (coldFork),
-	// which loads no room while the lock is held.
+	// room has failed, its writer slot, then its advisory lock. Table-anchor reads take no row
+	// locks: the owner's lock keeps those rows stable (checkTableAnchorRows). The write's read
+	// of the document takes the advisory lock again with the head (forkLive), after the table
+	// check, so the precondition is checked on the document the batch is applied to. A document
+	// no room holds is forked from the store under that lock (coldFork), which loads no room
+	// while the lock is held.
 	if _, err := s.joinLiveWrite(ctx, ledgerFrom(ctx), artifactID); err != nil {
 		return EditOutcome{}, err
 	}
@@ -2821,6 +2832,7 @@ func (s *Service) registerStampedAskBlocks(ctx context.Context, room string, sta
 		return
 	}
 	write := joinedLiveWrite(ctx, room)
+	write.stampedAskBlocks = append(write.stampedAskBlocks, stamped...)
 	renamed := make(map[string]struct{}, len(stamped))
 	for _, ask := range stamped {
 		renamed[ask.minted] = struct{}{}

@@ -20,6 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"BROADCAST_INPUT, INVALID_MESSAGE, CAP_EXCEEDED or DECISION_BLOCK_IN_BODY for a send it refuses, 503 " +
 			"ENVOY_UNAVAILABLE without a listener.",
 		Handler:  s.createBroadcastV2,
+		Writing:  writingRoute{Reader: readerNone},
 		Resource: "broadcasts", Kind: kindCollection, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: createBroadcastV2Input{}},
 		Shape:       routeShape{Status: http.StatusCreated, Response: broadcastCreated{}},

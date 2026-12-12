@@ -782,8 +782,10 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
 		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
 		// The reader's words, of both versions: alice reads her own.
-		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
-		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
+		"GET /api/v1/words":                url.Values{"reader": {"alice"}}.Encode(),
+		"GET /api/v2/words":                url.Values{"reader": {"alice"}}.Encode(),
+		"GET /api/v1/writing-check/counts": url.Values{"first": {now.Format(time.DateOnly)}, "last": {now.Format(time.DateOnly)}}.Encode(),
+		"GET /api/v2/writing-check/counts": url.Values{"first": {now.Format(time.DateOnly)}, "last": {now.Format(time.DateOnly)}}.Encode(),
 	}
 }
 

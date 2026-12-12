@@ -16,6 +16,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"session: any other session_id is 403 SESSION_SCOPE; a session_id that is no session id is 400 " +
 			"INVALID_SESSION_ID.",
 		Handler:  s.uploadAgentArtifactV2,
+		Writing:  writingRoute{Reader: readerConversation},
 		Resource: "artifacts", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyUpload, Type: jsonArtifactUpload{}},
 		Shape: routeShape{

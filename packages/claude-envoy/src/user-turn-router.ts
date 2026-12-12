@@ -253,10 +253,7 @@ export async function postThenRecordTake(
 export function answerBtw(
   delivery: DispatchDelivery,
   ask: (question: string) => Promise<string>,
-  reply: (
-    delivery: DispatchDelivery,
-    result: { readonly body?: string; readonly error?: string },
-  ) => Promise<void>,
+  reply: (delivery: DispatchDelivery, result: DeliveryReplyArgs) => Promise<void>,
   warn: (text: string) => void,
   taken: () => void,
 ): void {
@@ -265,7 +262,7 @@ export function answerBtw(
     try {
       body = await ask(delivery.body)
     } catch (error) {
-      await reply(delivery, { error: messageFor(error) })
+      await reply(delivery, { error: messageFor(error), generated: true })
       return
     }
     // Only the answer's own post failing gets an error reply: a take record that throws after
@@ -281,7 +278,7 @@ export function answerBtw(
       )
     } catch (error) {
       if (answerPosted || writeStillRunning(error)) throw error
-      await reply(delivery, { error: messageFor(error) })
+      await reply(delivery, { error: messageFor(error), generated: true })
     }
   })().catch((error: unknown) => {
     warn(btwAnswerWarning(delivery.id, error))
@@ -529,7 +526,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           forgetRow(expected)
           if (!(error instanceof ComposerSendRefused)) throw error
           try {
-            await post(delivery, { error: error.message })
+            await post(delivery, { error: error.message, generated: true })
           } catch (replyError) {
             if (!(replyError instanceof DispatchWriteLandedError)) throw replyError
             warn(replyWarning(delivery.id, replyError))
@@ -600,7 +597,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     const posting = () =>
       post(
         delivery,
-        { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) },
+        { body, generated: true, ...(outcome === undefined ? {} : { command_outcome: outcome }) },
         final?.acceptingSessionId,
       )
     try {

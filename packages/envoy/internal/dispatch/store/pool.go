@@ -270,12 +270,14 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // issue's row lock, a read of an unrelated issue waited the whole seventeen seconds the lock
 // was held, where sixteen connections served 3,853 such reads at a four-millisecond median.
 // The ceiling is picked here rather than derived from the task's CPU allotment or read out of
-// the DSN another repository's URL builder writes. It is 64, from 16, since 2026-10-27: a
+// the DSN another repository's URL builder writes. It grew from 16 to 64 on 2026-10-27: a
 // request takes a connection per statement one after another (an issue read once took six
 // statements, two more when the issue had documents, two more when it had open asks, and one per
 // artifact; it now takes two batches),
 // so under ~240 agent requests a minute the API held all sixteen and every other request waited
-// seconds for one. The database bounds it from above. Dispatch's database is the gcp:Dispatch
+// seconds for one. The shared pool has 63 connections and the records job reserves one lease
+// caller, whether or not it runs. Both count in the fixed ConnectionsPerProcess budget of 124.
+// The database bounds it from above. Dispatch's database is the gcp:Dispatch
 // component's Cloud SQL Postgres instance, whose default max_connections follows its tier's
 // memory (https://cloud.google.com/sql/docs/postgres/flags, max_connections), and every server
 // pod opens up to ConnectionsPerProcess. During a roll, every pod that holds connections (the
@@ -284,7 +286,7 @@ func (p *Pool) Sizes() PoolSizes { return p.sizes }
 // or the pod count is checked against it: read SHOW max_connections on the instance before
 // raising either. A new pool, or a new permanent Listener caller, goes into
 // ConnectionsPerProcess with it.
-const sharedPoolSize = 64
+const sharedPoolSize = 63
 
 // RoomsPoolSize bounds the connections document loads use. Loading takes no lock and always
 // finishes, so one is enough for the pool to be deadlock-free; a few let cold rooms load
@@ -302,7 +304,7 @@ const roomsApplicationName = "dispatch-rooms"
 // can open one ahead of its first batch (warmRoomAppends). A room's queued browser updates are
 // stored together, in one transaction, so a room holds a connection for its batch's few round
 // trips, and a handful of connections serve many rooms writing at once. Eight is twice the rooms
-// pool and an eighth of the shared one: every connection here is one more in the server's total
+// pool and about an eighth of the shared one: every connection here is one more in the server's total
 // against the database's limit, so it is small on purpose, and a room that finds all eight held
 // waits until one is given back.
 //
@@ -531,7 +533,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Twenty-five names are leased. The thirteen timer loops also record each pass in duty_passes
+// Twenty-six names are leased. The fourteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -551,8 +553,10 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //     (docs.Service.RunSettlementResumption).
 //   - server-processes: the server process registry's prune (processes.RunPrune).
 //   - text-tree-fill: the display tree fill (texttreefill.Run, texttreefill.fillLease).
+//   - word-records: the classification of committed person-written text (wordrecords.Job.Run),
+//     every ten seconds by default, first tick at start, holding its lease through model waits.
 //
-// The three leased woken loops bring those loops' names to sixteen:
+// The three leased woken loops bring those loops' names to seventeen:
 //   - reference-excerpts: the reference-excerpt reconciliation.
 //   - edit-notices: the edit-notice sweep.
 //   - legion-facts: the per-issue Legion facts (legionfacts.Lease), a pass on each of its three feeds' wakes,
@@ -586,6 +590,9 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // serialises them by itself. Nor is the suggestion outcome sweep: it takes no lease, since the
 // cursor row each of its pages holds for update serialises two processes by itself
 // (api/suggestion_outcomes.go).
+//
+// The word-records caller above is reserved as "word records", whether or not its loop runs.
+// With 63 connections in the shared pool, ConnectionsPerProcess is 124.
 //
 // Each of the three intakes also holds its durable's hold, whose every statement is one statement
 // on a connection of this pool for that statement alone. Two can be in flight per intake at once:
@@ -632,7 +639,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // goroutine added inside a caller that has reserved already, and one reservation passed to a
 // second consumer, take a connection nothing counted, and the count still matches: each caller
 // that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 33
+const LeasePoolSize = 34
 
 // Leases is the registry of the lease pool's callers. A periodic maintenance loop takes the
 // connection it holds its lease on here, so that only one process runs each pass

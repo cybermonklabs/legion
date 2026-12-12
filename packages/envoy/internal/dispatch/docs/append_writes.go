@@ -263,6 +263,7 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, room string, 
 	var owed owedUpdates
 	var authors []pendingAuthor
 	var askAuthors map[string]model.Actor
+	var changedAskBlockIDs map[string]struct{}
 	for index, appended := range updates {
 		version := head + int64(index) + 1
 		versions[index], contents[index], classes[index] = version, appended.Update, appended.ContentChanged
@@ -286,6 +287,9 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, room string, 
 			if _, named := askAuthors[block]; !named {
 				askAuthors[block] = actor
 			}
+		}
+		if appended.Credit != nil {
+			mergeInto(&changedAskBlockIDs, appended.Credit.changedAskBlockIDs)
 		}
 	}
 	last := versions[len(versions)-1]
@@ -323,7 +327,12 @@ func (p *PgVersioned) appendWrites(ctx context.Context, tx pgx.Tx, room string, 
 	if err := queuePendingAuthors(ctx, tx, &plan, room, authors); err != nil {
 		return appendPlan{}, err
 	}
-	if err := queueAskAuthors(ctx, tx, &plan, room, askAuthors); err != nil {
+	// These are browser updates, even when an API transaction flushes them under its own
+	// typed context. Published API writes record their own marks in recordSettlementCredit.
+	if err := queueAskAuthors(ctx, tx, &plan, room, askAuthors, false); err != nil {
+		return appendPlan{}, err
+	}
+	if err := queueBrowserAskChanges(ctx, tx, &plan, room, changedAskBlockIDs); err != nil {
 		return appendPlan{}, err
 	}
 	return plan, nil

@@ -2257,6 +2257,39 @@ func TestSpecWriteChecksEachCopyOfAResolvedAsk(t *testing.T) {
 		}
 	}
 
+	// The rules computation reads the same copies without joining a write transaction.
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, kind := range []string{"resolved", "retracted"} {
+			for _, block := range []string{copied, noted} {
+				before := rig.snapshot(t)
+				method, path := http.MethodPost, version+"/asks/"+rig.asks[block]+"/resolve"
+				body := map[string]any{"kind": kind, "reason": "The tester settles it."}
+				if version == "/api/v2" {
+					method, path = http.MethodPut, version+"/asks/"+rig.asks[block]+"/state"
+					body = map[string]any{"state": kind, "reason": "The tester settles it."}
+				}
+				body["actor"] = map[string]any{"kind": "session", "id": rig.cTester}
+				answer := rig.send(t, rig.cTester, http.MethodPost, version+"/writing-rules", map[string]any{
+					"route": method + " " + path,
+					"body":  body,
+				})
+				if block == copied {
+					if answer.Code != http.StatusForbidden || decodeBody[struct {
+						Code string `json:"code"`
+					}](t, answer).Code != "DOCUMENT_WRITER_NOT_ARCHITECT" {
+						t.Fatalf("rules for %s %s: %d %s, want the spec writer refusal", version, kind, answer.Code, answer.Body.String())
+					}
+				} else {
+					requireRulesAllowed(t, "resolution with a plain document copy", answer)
+				}
+				if state := rig.askState(t, rig.asks[block]); state != "open" {
+					t.Fatalf("rules for %s changed its state to %s", block, state)
+				}
+				rig.requireUnchanged(t, "the block ask's rules computation", before)
+			}
+		}
+	}
+
 	resolve := func(ask, kind string) func(t *testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			return rig.send(t, rig.cTester, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", map[string]any{"kind": kind, "reason": "The tester settles it."})

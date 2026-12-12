@@ -1085,6 +1085,16 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		// author always carries a credit. A published live write carries none; its commit
 		// recorded its blocks' authors (Ledger.recordSettlementCredit).
 		class.credit = s.creditContentChange(room, logged.Origin, &instance.hold, attributed)
+		// The ask blocks whose wording the commit changed against the room's previous rendering
+		// go with the credit too, so the append clears their person-typed marks: a browser's
+		// update is never typed in a session. A published live write and a catch-up carry no
+		// credit, since the transaction that made each recorded its own marks; the note still
+		// moved the room's baseline past them.
+		if class.credit != nil {
+			if note, ok := logged.Note.(*commitNote); ok {
+				class.credit.changedAskBlockIDs = note.changedAskBlockIDs
+			}
+		}
 	} else {
 		class.roomCredit = s.unchangedCredit(room, logged.Origin, &instance.hold)
 	}

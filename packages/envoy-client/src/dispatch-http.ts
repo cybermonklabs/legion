@@ -115,6 +115,9 @@ import type {
   WhoamiResponse,
   WithWriteRecipients,
   WriteValue,
+  WritingRulesInput,
+  WritingRulesResponse,
+  WritingRulesSettings,
 } from "@legion/contracts";
 import {
   answerNotKept,
@@ -128,7 +131,9 @@ import {
   DISPATCH_ASKS_HEADER,
   DISPATCH_DOCUMENT_RETIRED_HEADER,
   DISPATCH_DOCUMENT_RETIRED_VALUE,
+  DISPATCH_GENERATED_TEXT_HEADER,
   DISPATCH_INVALID_AS_OF,
+  DISPATCH_PERSON_TYPED_HEADER,
   everyBuildReadsSearch,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -1717,6 +1722,8 @@ type WriteRow = ZodType;
 interface WriteOptions {
   /** The write's query, such as `follow_up`. */
   readonly query?: object | undefined;
+  /** Request headers kept on every attempt of this write. */
+  readonly headers?: Readonly<Record<string, string>> | undefined;
   /** The caller's own `Idempotency-Key`, where it has one intent across calls and processes. */
   readonly key?: string | undefined;
   /** Cipher's proxy the write goes through (`#throughProxy`), for a person's review alone. */
@@ -1945,6 +1952,18 @@ function keyNamedBack(response: Response): string {
   return (response.headers.get(IDEMPOTENCY_KEY_HEADER)?.trim() ?? "").replace(/^"(.*)"$/, "$1");
 }
 
+/** A local capture of an unsent mutation. This is not a server-held write. */
+export class DispatchWriteHeld extends Error {
+  constructor(
+    readonly method: string,
+    readonly url: string,
+    readonly body: string | null
+  ) {
+    super(`captured unsent ${method} ${url}`);
+    this.name = "DispatchWriteHeld";
+  }
+}
+
 const WRITE_RECIPIENTS_PREFERENCE = 'return=representation; include="dispatch-recipients"';
 
 /** What a `DispatchClient` is built with beside its URL, its credential and its fetch. */
@@ -1969,6 +1988,10 @@ export interface DispatchClientOptions {
   /** The `User-Agent` every request sends, the program that made this client and its release
    *  (`<program>/<release>`); `DISPATCH_CLIENT_USER_AGENT` when unset. */
   readonly userAgent?: string | undefined;
+  /** This command was typed by a person. Marks writes only; never read from the environment. */
+  readonly personTyped?: boolean | undefined;
+  /** Capture every non-GET/non-HEAD request before credentials, attempts or transmission. */
+  readonly holdWrites?: boolean | undefined;
   /** Told once when a write waits for a run Dispatch may still be making of it. */
   readonly onRunWait?: ((wait: DispatchRunWait) => void) | undefined;
 }
@@ -2006,6 +2029,8 @@ export class DispatchClient {
   readonly #sleep: Sleep;
   readonly #retryNoRoute: boolean;
   readonly #userAgent: string;
+  readonly #personTyped: boolean;
+  readonly #holdWrites: boolean;
   readonly writeRetry: DispatchWriteRetry;
   /**
    * When this client was made, on the write clock: asks stop `inFlightWithinMs` after it, unless
@@ -2074,6 +2099,8 @@ export class DispatchClient {
     this.#sleep = options.sleep ?? sleep;
     this.#retryNoRoute = options.retryNoRoute ?? true;
     this.#userAgent = options.userAgent ?? DISPATCH_CLIENT_USER_AGENT;
+    this.#personTyped = options.personTyped === true;
+    this.#holdWrites = options.holdWrites === true;
     this.#madeAt = this.#now();
   }
 
@@ -2162,6 +2189,21 @@ export class DispatchClient {
       undefined,
       read
     );
+  }
+
+  /** The opt-in refusal settings, or null for an older server with no such route. */
+  async writingRulesSettings(): Promise<WritingRulesSettings | null> {
+    try {
+      return await this.#json("GET", ["api", "v1", "settings", "writing-rules"]);
+    } catch (error) {
+      if (isNoRoute(error) || error instanceof DispatchNoRouteError) return null;
+      throw error;
+    }
+  }
+
+  /** A keyed computation that stores no text and calls no model. */
+  async writingRules(input: WritingRulesInput): Promise<WritingRulesResponse> {
+    return this.#writingNothing(["api", "v1", "writing-rules"], WRITE_ROWS.writingRules, input);
   }
 
   /** `POST /api/v1/markdown/round-trip`: the markdown Dispatch would store for this text. The
@@ -2917,6 +2959,12 @@ export class DispatchClient {
     const path = ["api", "v1", "artifacts", artifactID, "versions", String(version), "reviews"];
     // Only the route's declared members reach the wire; JSON leaves out undefined values.
     const body = { actor: input.actor, state: input.state, reason: input.reason };
+    if (this.#holdWrites) {
+      this.#captureWrite("POST", this.#url(path), {
+        content: JSON.stringify(body),
+        type: "application/json",
+      });
+    }
     try {
       // A box sign-in whose token lacks approve approves through Cipher's proxy. A sign-in
       // whose token holds approve has no approve route, so the review goes straight to Dispatch.
@@ -3207,12 +3255,13 @@ export class DispatchClient {
    * body names the session as `actor` and the `attempt`). `followUp` is `messageReply`'s own
    * option: the attempt is settled by the first reply Dispatch takes, so a second answer to it -
    * the output a waiting reply promised - is posted only when it asks (`?follow_up=true`).
+   * `generated` marks a plugin's command report or error, never a model's answer.
    */
   async deliveryReply(
     resource: "message" | "comment",
     id: string,
     input: Readonly<Record<string, unknown>>,
-    options: { readonly followUp?: boolean } = {}
+    options: { readonly followUp?: boolean; readonly generated?: boolean } = {}
   ): Promise<void> {
     const collection = resource === "message" ? "messages" : "comments";
     await this.#write(
@@ -3220,7 +3269,10 @@ export class DispatchClient {
       ["api", "v1", collection, id, "reply"],
       WRITE_ROWS.deliveryReply,
       input,
-      { query: options.followUp === true ? { follow_up: "true" } : undefined }
+      {
+        query: options.followUp === true ? { follow_up: "true" } : undefined,
+        headers: options.generated === true ? { [DISPATCH_GENERATED_TEXT_HEADER]: "1" } : undefined,
+      }
     );
   }
 
@@ -4009,7 +4061,8 @@ export class DispatchClient {
       undefined,
       write,
       options.via,
-      options.beforeFirstSend
+      options.beforeFirstSend,
+      options.headers
     );
     return {
       status: answer.response.status,
@@ -4533,6 +4586,19 @@ export class DispatchClient {
     throw refusal;
   }
 
+  #captureWrite(method: string, url: string, body: EncodedBody | undefined): void {
+    if (!this.#holdWrites || method === "GET" || method === "HEAD") return;
+    throw new DispatchWriteHeld(
+      method,
+      url,
+      body === undefined
+        ? null
+        : typeof body.content === "string"
+          ? body.content
+          : new TextDecoder().decode(body.content)
+    );
+  }
+
   /** One request of `#send`'s (a read, a PUT, a DELETE or `sendRoute`'s write), presenting the
    *  credential for it, and the headers it presented; `signal` aborts it beside the client's own
    *  signal, and `headers` are the request's own. `writes` has the same default as `#send`.
@@ -4549,6 +4615,7 @@ export class DispatchClient {
     headers: Readonly<Record<string, string>> | undefined,
     writes = method !== "GET"
   ): Promise<Pick<SentRequest, "answer" | "presented">> {
+    this.#captureWrite(method, url, body);
     // The call's own deadline and the client's, which the credential is given too, less the
     // request's reserve (`#credentialSignal`): a broker credential waiting on a pod's missing
     // registration stops at it, naming the session, and one whose renewal goes unanswered answers
@@ -4565,6 +4632,9 @@ export class DispatchClient {
       Accept: accept,
       ...(body === undefined ? {} : { "Content-Type": body.type }),
       ...headers,
+      ...(this.#personTyped && method !== "GET" && method !== "HEAD"
+        ? { [DISPATCH_PERSON_TYPED_HEADER]: "1" }
+        : {}),
     };
     // The request as the unsettled message names it: `<METHOD> <url>`.
     const request = (): string =>
@@ -4683,8 +4753,10 @@ export class DispatchClient {
     signal: AbortSignal | undefined,
     write: WriteCall,
     via?: ProxyTransport,
-    beforeFirstSend?: () => void
+    beforeFirstSend?: () => void,
+    extraHeaders?: Readonly<Record<string, string>>
   ): Promise<WriteAnswer> {
+    this.#captureWrite(method, url, body);
     let limit = signal === undefined ? this.#signal : AbortSignal.any([this.#signal, signal]);
     const { key, progress } = write;
     const stores = rowStores(write.row);
@@ -4692,6 +4764,8 @@ export class DispatchClient {
     // a write through Cipher's proxy (`ProxyTransport.credential`).
     const credential = via?.credential ?? this.#credential;
     const headers: Record<string, string> = {
+      ...extraHeaders,
+      ...(this.#personTyped ? { [DISPATCH_PERSON_TYPED_HEADER]: "1" } : {}),
       Accept: accept,
       [IDEMPOTENCY_KEY_HEADER]: key,
       ...(write.row === WRITE_ROWS.syncArchitectureSources

@@ -25,7 +25,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"posts nothing and answers 200 the stored reply. An error marks the attempt failed and answers 200 the " +
 			"attempt. 404 COMMENT_NOT_FOUND for an id no comment has, or an attempt the mention does not have. " +
 			replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
-		Handler:  s.replyCommentV2,
+		Handler: s.replyCommentV2,
+		// No Generated: the generated-text header is a mark on the two /api/v1 delivery replies
+		// alone, and a reply here records as it would without it.
+		Writing:  writingRoute{Reader: readerCommentReply},
 		Resource: "replies", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: commentReplyInput{}},
 		Shape: routeShape{

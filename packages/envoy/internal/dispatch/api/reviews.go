@@ -493,6 +493,8 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 			return
 		}
 	}
+	// The writing check reads the review's reason before the transaction opens.
+	s.writingCheck(r, actor, input)
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -724,6 +726,8 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	if !ok {
 		return
 	}
+	// The writing check reads the summary before the coverage read and the transaction.
+	s.writingCheck(r, actor, input)
 	pool, err := s.readyPool()
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -835,6 +839,9 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 		return
 	}
 	if settled {
+		// Nothing here commits, the request's summary included, so its answer records no row of
+		// the writing check.
+		dropWritingCheck(r)
 		// The approval's reason is read where it stands: this answer carries what the request
 		// has just written, and the write beside it stored the tree.
 		return http.StatusOK, approvalRequestResponse{Ask: nil, ArtifactID: artifact.ID, Version: version,
@@ -894,9 +901,15 @@ func (s *server) requestApproval(w http.ResponseWriter, r *http.Request, input a
 	// documents are found under.
 	approvalScope := refs.AskScopeOf(model.Ask{IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID}, deref(issueSpec))
 	if open != nil {
-		if appended, err = s.renewApprovalAsk(documentCtx, tx, ledger, open, actor, documents, summary, now, approvalScope); err != nil {
+		// The renewal decides whether it stored new summary wording, using the same normalized
+		// comparison that decides the write.
+		var wroteSummary bool
+		if appended, wroteSummary, err = s.renewApprovalAsk(documentCtx, tx, ledger, open, actor, documents, summary, now, approvalScope); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+		if !wroteSummary {
+			dropWritingCheck(r)
 		}
 	} else {
 		if ask, opened, err = s.openApprovalAsk(documentCtx, tx, ledger, owner, artifact, actor, documents, question, now, approvalScope); err != nil {
@@ -1108,7 +1121,8 @@ func (s *server) openApprovalAsk(
 }
 
 // renewApprovalAsk answers a request on a document whose approval request is already open, and
-// returns the events it queued for this route to publish after Commit. summary is the request's,
+// returns the events it queued for this route to publish after Commit and whether it stored new
+// summary wording. summary is the request's,
 // "" when it named none, which keeps the open request's own; documents are the documents this
 // request names, which are added to the open request's, each at its current version. A request
 // that names fewer documents than the open one takes nothing away: the open request's documents
@@ -1135,10 +1149,10 @@ func (s *server) renewApprovalAsk(
 	summary string,
 	now time.Time,
 	scope string,
-) ([]*model.Event, error) {
+) ([]*model.Event, bool, error) {
 	openSummary, err := docs.ApprovalAskSummary(*open)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	// Read with line feeds alone, as requestApproval reads the request's summary: a question
 	// written before the route read summaries that way may hold a CR LF or a lone carriage return,
@@ -1153,23 +1167,25 @@ func (s *server) renewApprovalAsk(
 	// owner lock this request holds, so the turn read here is the one every read reports.
 	waitingOn, err := askWaitingOn(ctx, tx, open.ID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var appended []*model.Event
+	wroteSummary := false
 	switch {
 	case waitingOn == "human" && changed:
-		return nil, errorf(apicode.ApprovalWaitsOnHuman,
+		return nil, false, errorf(apicode.ApprovalWaitsOnHuman,
 			"the approval request already waits on the human, asking %q, and a different summary or another document would rewrite the card they are reading, so nothing was changed; raise what changed with the human first, in the request's thread or as an ask block in the document, and once they have agreed to every point in it and a reply or a new version leaves the request waiting on you, hand it back with the new summary",
 			open.Question)
 	case waitingOn == "agent":
 		if changed {
 			if err := docs.RewriteApprovalAsk(ctx, tx, s.deps.Events, open, actor, renewed, summary, s.deps.Origins); err != nil {
-				return nil, err
+				return nil, false, err
 			}
+			wroteSummary = summary != openSummary
 		}
 		handedBack, err := s.handBackApprovalAsk(ledger, open, actor, scope)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		appended = append(appended, handedBack)
 	}
@@ -1196,7 +1212,7 @@ func (s *server) renewApprovalAsk(
 	// (asks.Followed).
 	follow, err := asks.PlanFollowAuthor(ctx, tx, open.ID, actor, now)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	followCause := graphstore.NoEvent
 	if len(appended) > 0 {
@@ -1208,7 +1224,7 @@ func (s *server) renewApprovalAsk(
 		held, err = follow.Queue(b, followCause)
 		return err
 	}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	heldCause := followCause
 	if len(appended) == 0 && follow.Added {
@@ -1216,7 +1232,7 @@ func (s *server) renewApprovalAsk(
 			"ask.follower_added", actor, model.AskFollowerEventPayload{AskID: open.ID, SessionID: actor.ID, By: actor, ScopeArtifactID: scope},
 		))
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		appended = append(appended, followed)
 		heldCause = graphstore.LatestEvent
@@ -1225,12 +1241,12 @@ func (s *server) renewApprovalAsk(
 		graphstore.QueueCaused(b, held, heldCause)
 		return nil
 	}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{open}); err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return appended, nil
+	return appended, wroteSummary, nil
 }
 
 // renewedApprovalDocuments is the open request's documents, each keeping the requested_version

@@ -126,7 +126,7 @@ function expectedRelayTiming(request: unknown, storedAt: string) {
 
 interface RecordedReply {
   readonly target: DispatchDelivery
-  readonly result: { readonly body?: string; readonly error?: string; readonly followUp?: boolean }
+  readonly result: Parameters<UserTurnRouterOptions["reply"]>[1]
 }
 
 function recordingReply(): {
@@ -1136,6 +1136,8 @@ test("shutdown unregisters while Dispatch holds an accept and starts no queued w
       },
       openDelivery,
     )
+    await waitFor(async () => replies.length === 1, "the moved reply to reach Dispatch")
+    expect(replies).toEqual([movedSendReply(FIRST_SEND, recipient)])
     expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
     expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
   } finally {
@@ -1668,7 +1670,7 @@ test("answers a rejected targeted frame on Dispatch instead of notifying the mod
         issueKey: "CORE-1",
         body: "Can this ship?",
       },
-      result: { error: "Invalid Dispatch targeted delivery frame" },
+      result: { error: "Invalid Dispatch targeted delivery frame", generated: true },
     },
   ])
 })
@@ -2034,7 +2036,7 @@ test("answers a malformed targeted comment through its supplied comment reply ad
         issueKey: "CORE-1",
         body: "Please review this.",
       },
-      result: { error: "Invalid Dispatch targeted delivery frame" },
+      result: { error: "Invalid Dispatch targeted delivery frame", generated: true },
     },
   ])
 })
@@ -2066,9 +2068,9 @@ test("drops a malformed targeted frame that has no reply address", async () => {
   expect(replies).toEqual([])
 })
 
-/** The variables a pod's broker trade reads beside DISPATCH_URL, which `isolatePaneEnvironment`
- *  leaves alone: each test that sets one restores the process's own value after it. They are
- *  cipher-client's own list, less the home directories every process keeps. */
+/** The variables this test clears and restores for its synthetic broker trade, including selectors
+ *  also cleared by `isolatePaneEnvironment`: cipher-client's list plus DISPATCH_TOKEN_BROKER, less
+ *  the home directories every process keeps. */
 const brokerVariables = [
   "DISPATCH_TOKEN_BROKER",
   ...BROKER_VARIABLES.filter((name) => name !== "HOME" && name !== "XDG_STATE_HOME"),

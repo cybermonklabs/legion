@@ -853,6 +853,11 @@ Lifecycle and scope decisions between Legion roles go through `envoy_publish` to
 architect's role topic; Dispatch is for durable questions to the human and the shared
 document, not for coordination between roles.
 
+## The written rules
+
+The shared `dispatch` CLI can show the reader's rules before an agent write.
+[Dispatch for agents](https://cybermonklabs.github.io/legion/dispatch/for-agents/#the-written-rules) describes the opt-in refusal, compaction intervals, typed-call exemption and AskGate ordering.
+
 ## AskGate
 
 AskGate reviews the Dispatch writes that a session's main agent sends with the `dispatch` commands

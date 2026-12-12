@@ -18,6 +18,7 @@ var _ = declareRoute(routeDecl{
 		"rules as a comment quote. A block quote ambiguity does not include candidate ranges. A reply written " +
 		"before deletion keeps its body and place in the thread.",
 	Handler:    (*server).createMessage,
+	Writing:    writingRoute{Reader: readerMessage},
 	Successor:  successorIs(http.MethodPost, "/issues/{key}/messages"),
 	WriteClass: scopeProject,
 	Shape: routeShape{

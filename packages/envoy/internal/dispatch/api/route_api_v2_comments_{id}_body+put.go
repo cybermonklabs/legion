@@ -31,6 +31,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"/api/v2/comments/{id} makes, with its projection of the thread's margin record. " +
 			"A process of a build that has no body route answers this method 404 NO_ROUTE.",
 		Handler:  s.putCommentBodyV2,
+		Writing:  writingRoute{Reader: readerCommentEdit},
 		Resource: "body", Kind: kindSingleton,
 		Body:  requestBody{Kind: bodyJSON, Type: commentBodyInput{}},
 		Shape: routeShape{Status: http.StatusOK, Response: commentBodyV2{}},

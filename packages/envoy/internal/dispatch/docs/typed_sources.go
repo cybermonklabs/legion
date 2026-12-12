@@ -78,7 +78,7 @@ func blockAuthors(ctx context.Context, tx pgx.Tx, artifactID string, ids []strin
 	}
 	sources := settled
 	if sources == nil {
-		recorded, err := readRecordedAskAuthors(ctx, tx, artifactID)
+		recorded, _, err := readRecordedAskAuthors(ctx, tx, artifactID)
 		if err != nil {
 			return nil, err
 		}

@@ -264,6 +264,91 @@ it is reviewed.
 
 `{ "askgate": { "enabled": false } }` in the session's own `envoy.json` turns the review off.
 
+## The written rules
+
+The CLI's optional written-rules refusal is separate from the server's [record-only writing check](/legion/dispatch/running-dispatch/#writing-check).
+`DISPATCH_WRITING_RULES_REFUSAL` defaults to `off`, and `DISPATCH_WRITING_RULES_EXTRA` defaults to empty.
+With refusal `on`, the first agent `dispatch ask`, `issue`, `comment` or `message` shows the actual reader's written rules instead of posting.
+Compare each sentence with those rules.
+Revise the text where needed, then resend the command.
+The next call meets AskGate normally and posts if it passes.
+
+The refusal runs after the session and Dispatch configuration checks, before AskGate spends a marker or records its warning.
+A broken or unreadable AskGate record still refuses first.
+The rules refusal leaves any AskGate marker untouched and writes no AskGate warning.
+A person's [typed invocation](#person-typed-commands) bypasses the refusal without consuming the agent's first-show interval.
+None of these rules bypasses malformed session state, invalid command arguments or existing access checks.
+
+### Settings cache and failures
+
+The CLI reads `GET /api/v1/settings/writing-rules` and caches a successful answer for ten minutes.
+An older server's missing route is cached as refusal off.
+A failed settings request permits the write and is not cached.
+If computing the rules fails or returns empty text, the write proceeds.
+The CLI removes that call's showing claim so the next write can try again.
+
+A filesystem error claiming or removing a showing logs a warning without blocking the current write.
+A claim that remains suppresses another showing for that compaction count.
+
+### Compaction and showing state
+
+Each completed main-context compaction starts another once-only interval.
+Of the written-rules data, only the settings cache is in `state.json` in the session directory.
+Completed compactions append to `writing-rules-compactions.jsonl`.
+Exclusive creation of `writing-rules-shown-<count>` claims each showing, so two simultaneous CLI processes cannot both show the rules for that count.
+
+Oh My Pi counts completed main-session `session_compact` events.
+A task subagent's compaction does not advance its parent's count.
+Claude Code counts completed `SessionStart` events whose source is `compact`.
+Its hook uses a nonempty `ENVOY_SESSION_ID` override, otherwise the host's session ID, matching the CLI.
+Startup, resume, fork, clear and subagent starts do not advance that count.
+
+### The rules API
+
+Both API versions serve `GET /settings/writing-rules` and `POST /writing-rules` under their `/api/v1` or `/api/v2` prefix.
+The settings response is `{refusal, extra}`.
+The computation takes `{route, body}` for a proposed prose write and returns `{reader, text}`.
+It applies the target's current access checks before returning its reader or rules.
+It grants no additional authority and invokes neither the target handler nor its keyed-write layer.
+It stores no prose, record or event and calls no model.
+
+The text is the frozen plain-words skill and references embedded in `writingcheck/plainwords`, including the six phrases to stop.
+Optional `reader_words` and `ask_parts` extras appear in configured order.
+Reader words require a known reader whose [recorded words](/legion/dispatch/running-dispatch/#reader-words) the caller may read.
+Ask parts apply only to an ask write.
+The generated [Configuration reference](/legion/dispatch/reference/configuration/) and [HTTP API reference](/legion/dispatch/reference/api/) list the settings and routes.
+
+## Client text headers
+
+### Generated delivery replies
+
+`Dispatch-Generated-Text: 1` identifies a plugin's generated reply, such as a command report or error, not an agent's own answer.
+The server honors it only on `POST /api/v1/messages/{id}/reply` and `POST /api/v1/comments/{id}/reply`.
+Every other route ignores it, including `/api/v2` delivery replies.
+Both plugins mark their generated replies and leave an agent's own answers unmarked.
+A server without the writing check ignores the header everywhere.
+
+### Person-typed commands
+
+`Dispatch-Person-Typed: 1` identifies a person's own command.
+The CLI sends it on writes, never reads, and both API versions honor it on every write route.
+The server marks supported comment, message, ask, issue and review event payloads, and `artifact.created` and `artifact.version` maps, with `person_typed: true`.
+Other appended events remain unmarked.
+In Oh My Pi, a person's direct `!dispatch ...` line sets `DISPATCH_PERSON_TYPED=1` for that first command alone.
+The CLI consumes the flag, marks its writes and removes the flag before starting a child process.
+Later shell commands and child agents do not inherit the mark.
+The header changes no credential, scope, owner or validation rule.
+
+### Document authors and wording origin
+
+An ask block keeps its first author through document settlement, including settlement on another process.
+Only an actual change to its question or options replaces its durable person-typed wording mark (`docs.recordChangedAskAuthors`).
+The mark follows the last wording-changing write before settlement.
+It is true only for a typed write whose writer and first author name the same nonempty person.
+An untyped wording change, or one by another person's session, clears it without replacing the first author.
+A browser wording change clears only the changed blocks' existing marks.
+An ID stamp preserves the previous wording mark, and an unrelated block edit does not replace it.
+
 ## Ask, comment, suggest, or message
 
 Each kind of write reaches people differently. Pick by what you need from them.

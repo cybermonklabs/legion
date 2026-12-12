@@ -15,15 +15,20 @@ import { forgetShownPictures, shownPictures } from "../dispatch-picture-tools";
 import { sessionDirectory } from "../dispatch-session-directory";
 import {
   appendResult,
+  claimWritingRules,
   loadSessionMemory,
+  noteCompaction,
   pruneSessions,
   readResultsSince,
   readSessionTitle,
+  readWritingRulesSettings,
   recordOutcome,
   resultsEnd,
   saveSessionMemory,
+  saveWritingRulesSettings,
   writeLongOutput,
   writePicture,
+  writingRulesCompactions,
 } from "../dispatch-session-state";
 
 const root = temporaryDirectories("dispatch-state");
@@ -239,5 +244,21 @@ describe("per-session state", () => {
     expect(existsSync(old)).toBe(true);
     pruneSessions(r, now + 2 * 86_400_000);
     expect(existsSync(old)).toBe(false);
+  });
+
+  test("a normal memory save preserves freshly cached rules settings and append-only compactions", () => {
+    const dir = sessionDirectory({ DISPATCH_STATE_DIR: root() }, "rules-state");
+    const follows = loadSessionMemory(dir, "rules-state");
+    const settings = { readAt: new Date().toISOString(), refusal: true };
+    saveWritingRulesSettings(dir, settings);
+    noteCompaction(dir);
+    saveSessionMemory(dir, "rules-state", follows);
+    expect(readWritingRulesSettings(dir)).toEqual(settings);
+    expect(writingRulesCompactions(dir)).toBe(1);
+    expect(JSON.parse(readFileSync(join(dir, "state.json"), "utf8")).writingRules).toEqual({
+      settings,
+    });
+    expect(claimWritingRules(dir, 1)).toBe(true);
+    expect(claimWritingRules(dir, 1)).toBe(false);
   });
 });

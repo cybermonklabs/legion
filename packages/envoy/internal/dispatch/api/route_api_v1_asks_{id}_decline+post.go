@@ -28,6 +28,7 @@ var _ = declareRoute(routeDecl{
 		"advice. GET /api/v1/agents/{session_id}/answers shows declined_your_ask to the asking session and " +
 		"followers. Other sessions that received the decline see declined_an_ask without dispatch_words.",
 	Handler:     (*server).declineAsk,
+	Writing:     writingRoute{Reader: readerAskReply},
 	Successor:   successorIs(http.MethodPut, "/asks/{id}/state"),
 	WriteClass:  scopeProject,
 	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},

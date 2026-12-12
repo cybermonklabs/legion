@@ -19,6 +19,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"a question it refuses, 400 ASK_KIND_INPUT for any other kind, 400 CAP_EXCEEDED past a bound, 409 ISSUE_CLOSED on a closed issue, 404 " +
 			"ISSUE_NOT_FOUND.",
 		Handler:  s.createIssueAskV2,
+		Writing:  writingRoute{Reader: readerNewAsk},
 		Resource: "asks", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: createAskInput{}},
 		Shape: routeShape{

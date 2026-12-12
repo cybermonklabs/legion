@@ -1276,8 +1276,8 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
-	if actor.Kind != "session" || input.Attempt < 1 || (input.Body == nil) == (input.Error == nil) {
-		writeError(w, r, apicode.ReplyForbidden, "reply requires one body or error for a delivery attempt")
+	if err := deliveryReplyActorRefusal(actor, input.Attempt, input.Body, input.Error); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	if input.Body != nil {
@@ -1328,19 +1328,14 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	// always has. A read that fails is the route's 500. An attempt past
 	// message_deliveries.attempt's range names no delivery, so no read is made with it: the bound
 	// below (fitsIntegerColumn) answers it, where it always has.
-	var roleReply roleHolderReply
-	var err error
-	if fitsIntegerColumn(input.Attempt) {
-		roleReply, err = s.roleHolderReplyOf(r, actor, r.PathValue("id"), `
-		select coalesce(m.target, ''), d.session_id
-		from messages m left join message_deliveries d on d.message_id = m.id and d.attempt = $2
-		where m.id = $1
-	`, input.Attempt)
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	roleReply, err := s.messageReplyHolder(r, actor, input)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
+	// The writing check reads the reply's body or error report before the transaction opens. A
+	// definition's side question answered above is no message and records nothing here.
+	s.writingCheck(r, actor, input)
 
 	// A reply to an attempt Dispatch kept for a role is taken from the session holding that role
 	// now, which only the listener can say, so it is read here with nothing held, before the
@@ -1441,14 +1436,8 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 	// message went to now, while it is live, and a session that replaced the one the attempt
 	// names: a different session that took the role, or that replaced the session, is handed what
 	// that session had not read (lookUpRoleHolderReply).
-	if attempt.SessionID != actor.ID && !roleReply.allows(messageTarget(message.Target)) {
-		writeError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
-		return
-	}
-	// Acceptance proves the message was the person's own direct message to this session.
-	// Unlike the reply itself, its command outcome cannot come from a replacement session.
-	if input.CommandOutcome != nil && (!model.IsCommandLine(message.Body) || attempt.AcceptedAt == nil || attempt.SessionID != actor.ID) {
-		writeError(w, r, apicode.ReplyForbidden, "command_outcome requires the original session of an accepted direct command Send or Aside")
+	if err := messageReplyRecipientRefusal(actor, &message, &attempt, roleReply, input.CommandOutcome); err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	// Each outcome is a response, its status, and the event it appended, if any; they share one
@@ -1489,6 +1478,9 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			// The hydration wrote the block into the row the shape stands in front of, so the
 			// shape is taken again over it (display_trees.go).
 			shapeBuilt(wantsDisplayTrees(r), read.shape)
+			// A retry of the answer, or a follow-up already posted, writes nothing, and records no
+			// writing check row.
+			dropWritingCheck(r)
 		}
 		response = read
 		if posted != nil {
@@ -1496,6 +1488,9 @@ func (s *server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 			status = http.StatusCreated
 		}
 	case input.Error != nil && attempt.State == "failed":
+		// An error report repeated on an attempt already failed writes nothing, and records no
+		// writing check row.
+		dropWritingCheck(r)
 		response = attempt
 	case input.Error != nil:
 		updated, err := scanMessageDelivery(tx.QueryRow(r.Context(), `

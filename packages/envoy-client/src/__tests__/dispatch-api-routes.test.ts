@@ -18,6 +18,7 @@ import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-c
 /** The write methods with no row, each with why: no `dispatch` command calls it, or, for
  *  `sendRoute`, the route it sends is the one its caller names. */
 const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
+  writingRules: "the CLI's internal written-rules computation, not a user command",
   deliveryReply: "the plugins' answer to a delivery they took (src/delivery.ts)",
   acceptMessageDelivery:
     "Oh My Pi's acceptance of a person's direct message as its user's turn (pi-shared's accept-user-turn.ts)",

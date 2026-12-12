@@ -12,6 +12,7 @@ go_library(
         "rewrite.go",
         "rules.go",
         "schema.go",
+        "written_rules.go",
     ],
     embedsrcs = [
         "prompts/define-question.md",
@@ -19,6 +20,7 @@ go_library(
         "prompts/rewrite-question.md",
         "prompts/rewrite.md",
         "prompts/rules.md",
+        "prompts/written-rules.md",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/reviewer",
     visibility = ["//packages/envoy:__subpackages__"],

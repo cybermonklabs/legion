@@ -744,6 +744,11 @@ The other root skills stay out of this plugin because they belong to Legion's ro
 A phase worker on Claude Code gets them from its role's generated plugins under `legion/` (below).
 Link another root skill here only when a standalone Claude Code session needs it.
 
+## The written rules
+
+The shared `dispatch` CLI can show the reader's rules before an agent write.
+[Dispatch for agents](https://cybermonklabs.github.io/legion/dispatch/for-agents/#the-written-rules) describes the opt-in refusal, Claude Code's compaction counting and session identity, and failure behavior.
+
 ## Legion phase workers
 
 A Legion daemon can run a phase worker (planner, implementer, tester, reviewer or merger) on

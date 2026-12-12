@@ -65,6 +65,16 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
   A `/api/v1` file holds one `declareRoute(routeDecl{...})`; a `/api/v2` file holds one `declareRow` of a `routeRow` (`internal/dispatch/api/routes_table.go`).
   New routes use `/api/v2` row files, `route_api_v2_<path>+<method>.go`, except test hooks.
 
+- `internal/dispatch/api/writing_check.go` and `internal/dispatch/writingcheck`: the API writing check, which records structure-rule findings and exemptions without refusing writes.
+  `recordTakenWrites` records decisions after successful writes, outside their transactions.
+
+- `internal/dispatch/wordrecords`: the leased worker that classifies committed person-written text asynchronously.
+  `internal/dispatch/store/word_questions.go` owns its durable cursor, pending records, verdicts and retries.
+
+- `internal/dispatch/api/writing_check_counts.go`: the cross-project counts, restricted to authenticated callers who can read every project.
+  `internal/dispatch/store/writing_check_events.go` owns the counts queries and writing-check retention.
+  `docs/site/src/content/docs/dispatch/running-dispatch.md` at the repository root describes the writing check, word records, counts, retention and operating limits.
+
 - Two processes serve one database, and while a release rolls they are of two builds (`cmd/dispatch/README.md`, "Running more than one process" and "Two builds at once").
   So state that a later request needs lives in Postgres or in a signed cookie, never in one process's memory.
 

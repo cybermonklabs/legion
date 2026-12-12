@@ -1,0 +1,29 @@
+{
+  "id": 12,
+  "type": "artifact.approved",
+  "actor": {
+    "id": "fixture@example.test",
+    "kind": "user",
+    "proven": true
+  },
+  "payload": {
+    "kind": "person",
+    "name": "spec.md",
+    "actor": {
+      "id": "fixture@example.test",
+      "kind": "user",
+      "proven": true
+    },
+    "ask_id": null,
+    "reason": "The fixture text is ready.",
+    "version": 1,
+    "artifact_id": "8f46e127-2d30-4661-9e7d-04cbec837496",
+    "content_sha256": "e1f8288a14d2a980f822170407c00c89d2d31aa4a7ef778be673c8054612c506",
+    "carries_version": null,
+    "content_sha256_source": "insert"
+  },
+  "issue_key": "FREC-1",
+  "created_at": "2026-12-12T00:06:38.041164+00:00",
+  "artifact_id": null,
+  "project_key": null
+}

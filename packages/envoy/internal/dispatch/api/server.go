@@ -137,6 +137,8 @@ type Deps struct {
 	// a deployment that sets no model group for them (cmd/dispatch:
 	// DISPATCH_REWRITE_DEFINE_MODEL_*), whose Rewrite and Define routes answer 503.
 	RewriteDefine *RewriteDefine
+	// WritingRules configures the CLI's opt-in written-rules refusal.
+	WritingRules WritingRulesConfig
 	// TestModels are the models a request may name in its Dispatch-Test-Model header in place of
 	// Rewrite's and Define's own model (test_model.go; cmd/dispatch: DISPATCH_TEST_MODELS), each
 	// with its share of its deployment's pacer. Only a server with TestHooksEnabled reads the
@@ -445,6 +447,8 @@ type DepsInput struct {
 	Answerer Answerer
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
+	// WritingRules is the written-rules configuration. See Deps.WritingRules.
+	WritingRules WritingRulesConfig
 	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
 	TestModels               map[string]reviewer.Model
 	Events                   *events.Broker
@@ -615,6 +619,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Embedder:                 input.Embedder,
 		Answerer:                 input.Answerer,
 		RewriteDefine:            input.RewriteDefine,
+		WritingRules:             input.WritingRules,
 		TestModels:               input.TestModels,
 		Envoy:                    envoyClient,
 		Events:                   input.Events,
@@ -1180,6 +1185,12 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// through the decoder (v2Body, v2Upload), and never r.FormValue.
 		handler = s.readV2Upload(decoder, handler)
 	}
+	if route.Writing.Reader != "" {
+		// Just around the handler and inside the keyed layer, so the writing check's rows for a
+		// write that carries prose are recorded once its handler answered it 2xx, and a keyed
+		// replay, which runs no handler, records none a second time (writing_check.go).
+		handler = s.recordTakenWrites(handler)
+	}
 	keyedWrite := keyedMethod(route)
 	if keyedWrite {
 		handler = s.keyedWrites(route, handler)
@@ -1207,6 +1218,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		handler = s.readV2Body(decoder, handler)
 	}
 	if route.Method != http.MethodGet {
+		// A write a person typed in a session marks the events its batches append
+		// (markPersonTyped), whatever runs it inside: a fresh handler, never a keyed replay.
+		handler = markPersonTyped(handler)
 		// A write made for a run of the command bar: the one reader of its header, inside the
 		// checks below, so a caller they refuse is told that first, and outside the keyed
 		// layer and the upload's spool, so a run it refuses claims no key and costs no body
@@ -1256,6 +1270,14 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// refusal under the same key. It is inside the drain, so a client that asked to be
 		// told to continue is handled as it is for every other early answer.
 		handler = s.gateRouteScopes(route.OAuthScopes, handler)
+	}
+	if route.AuthBeforeDecode {
+		next := handler
+		handler = func(w http.ResponseWriter, r *http.Request) {
+			if s.requireAuthenticated(w, r) {
+				next(w, r)
+			}
+		}
 	}
 	// Outside the scope gate and every layer inside it, so a request that sends as_of to a row
 	// that holds no history, or an as_of the row cannot read, is refused before anything the row

@@ -101,7 +101,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
                 () =>
                   options.reply(
                     delivery,
-                    { body: said, command_outcome: "refused" },
+                    { body: said, command_outcome: "refused", generated: true },
                     acceptingSessionId,
                   ),
                 () => options.taken({ sessionId: acceptingSessionId, messageId: delivery.id }),

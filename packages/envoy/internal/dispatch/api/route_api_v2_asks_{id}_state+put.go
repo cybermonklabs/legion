@@ -39,6 +39,7 @@ var _ = declareRow(func(s *server) routeRow {
 			specWriterDocumentText("a retraction or a resolution of a block ask whose block, or a copy of it, is in its "+
 				"spec or Verification document,"),
 		Handler:  s.putAskStateV2,
+		Writing:  writingRoute{Reader: readerAskReply},
 		Resource: "state", Kind: kindState,
 		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
 			"answered":  answerAskStateInput{},

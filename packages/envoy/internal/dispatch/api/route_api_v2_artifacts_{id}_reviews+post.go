@@ -24,6 +24,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"changes. 409 NO_VERSION, 409 ISSUE_CLOSED, 400 NOT_DOCUMENT, 400 " +
 			"CAP_EXCEEDED for a reason past the bound, 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.createArtifactReviewV2,
+		Writing:  writingRoute{Reader: readerDocument},
 		Resource: "reviews", Kind: kindCollection, Key: "{id}",
 		Body: requestBody{Kind: bodyJSON, Type: artifactReviewV2Input{}},
 		Shape: routeShape{

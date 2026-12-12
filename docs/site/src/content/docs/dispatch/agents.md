@@ -448,6 +448,9 @@ If a different row holds focus, it keeps focus.
   A `!` with nothing after it is no command and reaches the agent as the message it is.
   What it printed appears in the conversation as your own message, is posted as the reply to your
   message, and is given to the agent to read at its next turn; it starts no turn.
+  A line whose first command word is `dispatch`, such as `!dispatch comment --issue KEY-1 --body 'A note.'`, is your typed call.
+  Its writes are marked separately from the agent's own prose.
+  The [written-rules refusal](/legion/dispatch/for-agents/#the-written-rules) does not stop it or consume the agent's first-show interval.
   If the session moves to another conversation (`/new`, `/resume`) while the command runs, the
   agent is not given it, so the other conversation never reads output that is not its own.
   If it moved before the command started, the command is not run at all and the reply says so, so

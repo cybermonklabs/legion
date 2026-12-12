@@ -222,6 +222,7 @@ func (startup *startupState) configureRuntime() {
 		slog.Info("dispatch: deciding access tokens the secrets broker issued", "broker", redact.URL(boot.AgentSecretsURL))
 	}
 	startup.embedder = embedder
+	startup.pacer = pacer
 	startup.gitHubCalls = gitHubCalls
 	startup.answersLatency = answersLatency
 	startup.built = built
@@ -376,6 +377,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentTokens = boot.AgentTokens
 	built.NewIssueLabel = boot.NewIssueLabel
 	built.NewIssueSession = boot.NewIssueSession
+	built.WritingRules = boot.Writing.WritingRules
 	built.ServedOrigins = boot.ServedOrigins
 	built.FormerOrigins = boot.FormerOrigins
 	built.ConversationFrameOrigins = boot.ConversationFrameOrigins

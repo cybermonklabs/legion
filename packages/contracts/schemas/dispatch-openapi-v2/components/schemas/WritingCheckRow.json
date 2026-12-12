@@ -1,0 +1,48 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "asks_answered": {
+      "type": "integer"
+    },
+    "asks_replied_before_answer": {
+      "type": "integer"
+    },
+    "day": {
+      "type": "string"
+    },
+    "define_uses": {
+      "type": "integer"
+    },
+    "person": {
+      "type": "string"
+    },
+    "project": {
+      "type": "string"
+    },
+    "rewrite_uses": {
+      "type": "integer"
+    },
+    "texts": {
+      "type": "integer"
+    },
+    "texts_unread": {
+      "type": "integer"
+    },
+    "word_questions": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "day",
+    "project",
+    "person",
+    "word_questions",
+    "texts",
+    "texts_unread",
+    "asks_answered",
+    "asks_replied_before_answer",
+    "rewrite_uses",
+    "define_uses"
+  ],
+  "type": "object"
+}

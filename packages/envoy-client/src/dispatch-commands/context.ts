@@ -74,6 +74,8 @@ export interface ExecuteDispatchToolInput {
   readonly signal?: AbortSignal;
   readonly env?: ExecutorEnvironment;
   readonly fetchImpl?: typeof fetch;
+  /** A lazy identity read shared by this call's precheck and execution, never session-wide. */
+  readonly whoami?: () => Promise<WhoamiResponse>;
   /** How each write asks Dispatch again under its key (`DISPATCH_WRITE_RETRY` unless set). */
   readonly writeRetry?: DispatchWriteRetry;
   /** The wait before each new attempt of a request Dispatch answered with no route
@@ -82,6 +84,10 @@ export interface ExecuteDispatchToolInput {
   /** The `User-Agent` the call's requests send (`DispatchClient`): the `dispatch` command names
    *  itself and the host plugin that ships it (`dispatchCommandUserAgent`). */
   readonly userAgent?: string;
+  /** A person's typed command, whose writes carry the origin mark. */
+  readonly personTyped?: boolean;
+  /** Capture an unsent mutation for the CLI's written-rules display. */
+  readonly holdWrites?: boolean;
   /** Told once when a write waits for a run Dispatch may still be making of it. */
   readonly onRunWait?: (wait: DispatchRunWait) => void;
   readonly exec?: ExecFn;
@@ -426,7 +432,15 @@ export type DispatchCommand = (context: CommandContext) => Promise<DispatchToolR
 export function dispatchClientFor(
   input: Pick<
     ExecuteDispatchToolInput,
-    "config" | "fetchImpl" | "signal" | "writeRetry" | "sleep" | "userAgent" | "onRunWait"
+    | "config"
+    | "fetchImpl"
+    | "signal"
+    | "writeRetry"
+    | "sleep"
+    | "userAgent"
+    | "onRunWait"
+    | "personTyped"
+    | "holdWrites"
   >,
   options: DispatchClientOptions = {}
 ): DispatchClient {
@@ -436,6 +450,8 @@ export function dispatchClientFor(
     sleep: input.sleep,
     userAgent: input.userAgent,
     onRunWait: input.onRunWait,
+    personTyped: input.personTyped,
+    holdWrites: input.holdWrites,
     ...options,
   });
 }

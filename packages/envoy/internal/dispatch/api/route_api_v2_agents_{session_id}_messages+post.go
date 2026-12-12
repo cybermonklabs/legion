@@ -22,6 +22,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"message it refuses, the second for an in_reply_to outside this session's conversation among others. " +
 			replyQuoteDescription("in_reply_to_block", "INVALID_MESSAGE"),
 		Handler:  s.createAgentMessageV2,
+		Writing:  writingRoute{Reader: readerNone},
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
 		Body:        requestBody{Kind: bodyJSON, Type: createAgentMessageInput{}},
 		Shape:       routeShape{Status: http.StatusCreated, Response: shapedMessage{}},

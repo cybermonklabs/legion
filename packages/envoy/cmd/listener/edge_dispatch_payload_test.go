@@ -392,6 +392,7 @@ func TestADirectMessagesKeysAreTheOnesDispatchWrites(t *testing.T) {
 		"references_changed_truncated":       "model.ReferenceChangesPayload: as references_changed",
 		"references_changed_truncated_kinds": "model.ReferenceChangesPayload: as references_changed",
 		"thread_logins":                      "model.MessageEventPayload: carried by message.created and message.answered events, absent on a delivery frame",
+		"person_typed":                       "events.Broker marks stored event payloads; finishPendingMessageDelivery builds its own delivery frame without that flag",
 	}
 	for _, c := range []struct {
 		name    string

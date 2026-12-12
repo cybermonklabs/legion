@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/modelpace"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -82,6 +83,7 @@ type startupState struct {
 	embedder        embed.Embedder
 	gitHubCalls     *githubrate.Counter
 	answersLatency  *sessionanswers.Latency
+	pacer           *modelpace.Pacer
 	built           routes.AppContextOptions
 	met             *metrics.Registry
 
@@ -142,9 +144,11 @@ type startupLeases struct {
 	textTreeFill            duty.Leases
 	parentStatusFix         duty.Leases
 	legionFacts             duty.Leases
-	intake                  delivery.IntakeLeases
-	legionIntake            delivery.DurableLeases
-	textVersions            *pgxpool.Pool
+	// wordRecords is the records job's one lease caller.
+	wordRecords  duty.Leases
+	intake       delivery.IntakeLeases
+	legionIntake delivery.DurableLeases
+	textVersions *pgxpool.Pool
 }
 
 type startupWakes struct {

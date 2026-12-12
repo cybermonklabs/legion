@@ -2540,6 +2540,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   // No named command sends these requests, so `dispatch api --method` is the one to use.
   acceptMessageDelivery: "api",
   nameArtifactVersion: "api",
+  writingRules: "api",
 };
 
 /** The methods whose request is the one write that the proxy sends with its key, a comment
