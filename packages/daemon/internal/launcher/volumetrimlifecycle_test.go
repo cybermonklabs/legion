@@ -609,11 +609,17 @@ func TestNoTrimmerRunsWithoutSettingsOrInTheControllersPod(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		result := make(chan error, 1)
 		stderr := &lockedBuffer{}
+		// The launcher takes the case's seams (launcherFor), as each fleet's does: it is taken for
+		// the container's first process, and a trimmer it started would run the case's loop
+		// (useLauncherTrimmer), which trims watches. A launcher that took none would not be the
+		// container's first process and so would build no trimmer in either form, and trims
+		// would see none for that reason, not for the form's.
+		cfg := launcherFor(t, Config{
+			Connect: "tcp://" + listener.Addr().String(), Token: token, Sandbox: "legion-legion-legion-208",
+			Role: podRoles[0], PodUID: "pod-1", PrivateDir: t.TempDir(), Stderr: stderr, StopGrace: 2 * time.Second,
+		})
 		go func() {
-			err := Run(ctx, Config{
-				Connect: "tcp://" + listener.Addr().String(), Token: token, Sandbox: "legion-legion-legion-208",
-				Role: podRoles[0], PodUID: "pod-1", PrivateDir: t.TempDir(), Stderr: stderr, StopGrace: 2 * time.Second,
-			})
+			err := Run(ctx, cfg)
 			listener.codeReturned(err)
 			result <- err
 		}()

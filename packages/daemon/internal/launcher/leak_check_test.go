@@ -42,7 +42,28 @@ const leakCheckPin = "leak-check-v15"
 func pinLeakCheck(t *testing.T, tag string) {
 	t.Helper()
 	withLauncher(t, func(cfg *Config) { cfg.leakCheckTag = tag })
-	for _, name := range []string{leakguard.TagVariable, "LEGION_GH_OWNERS_DIR", "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN"} {
+	requireUnset(t, append([]string{leakguard.TagVariable}, leakCheckGitHubVariables...)...)
+}
+
+// pinLeakCheckInEnvironment gives the launcher a test starts after it the pin tag where a pod's
+// launcher reads it, the variable leakguard.TagVariable of its own environment, with no pin on
+// its Config (Config.leakCheckTag), and holds that the environment names no gh directory and no
+// GitHub token, as pinLeakCheck does. It sets a variable of the whole process (t.Setenv), so
+// neither its caller nor a test above it runs beside another.
+func pinLeakCheckInEnvironment(t *testing.T, tag string) {
+	t.Helper()
+	t.Setenv(leakguard.TagVariable, tag)
+	requireUnset(t, leakCheckGitHubVariables...)
+}
+
+// leakCheckGitHubVariables are the variables through which an install could read GitHub: a gh
+// directory and the GitHub tokens.
+var leakCheckGitHubVariables = []string{"LEGION_GH_OWNERS_DIR", "GH_CONFIG_DIR", "GH_TOKEN", "GITHUB_TOKEN"}
+
+// requireUnset fails t if the test process carries any variable of names.
+func requireUnset(t *testing.T, names ...string) {
+	t.Helper()
+	for _, name := range names {
 		if value, ok := os.LookupEnv(name); ok {
 			t.Fatalf("the test process carries %s=%q, through which an install could read GitHub or its pin", name, value)
 		}
@@ -279,9 +300,11 @@ func TestTheGuardsVisibilityKeepIsInTheRolesOwnStateDirectory(t *testing.T) {
 // launcher whose environment names no pin says nothing of a check at all, and refuses a check
 // pushed to it anyway, writing nothing.
 func TestTheHelloNamesTheLaunchersLeakCheckPin(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets the variable a launcher reads its pin from, leakguard.TagVariable, in
+	// the whole process's environment (t.Setenv in pinLeakCheckInEnvironment): a pin given on the
+	// launcher (pinLeakCheck) would skip that reading, which is what this test is about.
 	t.Run("a pin", func(t *testing.T) {
-		pinLeakCheck(t, leakCheckPin)
+		pinLeakCheckInEnvironment(t, leakCheckPin)
 		g := newSessionRig(t, Config{LeakCheckDir: filepath.Join(t.TempDir(), "leak-check")})
 		if g.hello.LeakCheckTag != leakCheckPin || g.hello.LeakCheckInstalled {
 			t.Fatalf("the hello names leakCheckTag %q installed=%v, want the pin %s not yet installed",
@@ -289,7 +312,7 @@ func TestTheHelloNamesTheLaunchersLeakCheckPin(t *testing.T) {
 		}
 	})
 	t.Run("no pin", func(t *testing.T) {
-		pinLeakCheck(t, "")
+		pinLeakCheckInEnvironment(t, "")
 		parent := t.TempDir()
 		g := newSessionRig(t, Config{LeakCheckDir: filepath.Join(parent, "leak-check")})
 		if g.hello.LeakCheckTag != "" || g.hello.LeakCheckInstalled {

@@ -30,9 +30,12 @@ import (
 // entry, and a fixture that answered the paths itself would prove nothing about the clone a pod
 // holds.
 //
-// Every row runs beside the others: a row names the working directory its sweep derives the
-// workspace from (gitLockConfig.workDir, useLauncherWorkDir) rather than changing the whole
-// process's (t.Chdir), and sets what else it changes on its own launcher (withLauncher).
+// Every row but one runs beside the others: a row names the working directory its sweep derives
+// the workspace from (gitLockConfig.workDir, useLauncherWorkDir) rather than changing the whole
+// process's (t.Chdir), and sets what else it changes on its own launcher (withLauncher). The one
+// row about the launcher's own working directory
+// (TestTheLauncherTakesTheWorkspaceFromItsWorkingDirectory) changes the whole process's, because
+// the reading of it (os.Getwd in newGitLockSweep) is what that row is about, and so runs alone.
 
 // The repository and the issue every clone of these rows belongs to. They name directories
 // rather than anything the rows assert, but they have to be a repository and an issue
@@ -788,11 +791,13 @@ func TestTheFirstPassRunsBeforeTheFirstRoleStarts(t *testing.T) {
 // which clone is its own: it sweeps before it connects, and a role that starts at once works a
 // clone whose stale locks are gone.
 func TestTheLauncherTakesTheWorkspaceFromItsWorkingDirectory(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it changes the whole process's working directory (t.Chdir), the one the
+	// launcher's sweep reads (os.Getwd in newGitLockSweep): a directory named on the launcher
+	// (useLauncherWorkDir) would skip that reading, which is what this test is about.
 	c := newLockClone(t)
 	lock := c.lock("index.lock", "stale", time.Second)
 	worktree := c.worktreeLock("HEAD.lock", "stale", time.Second)
-	useLauncherWorkDir(t, c.dir)
+	t.Chdir(c.dir)
 	useSweepingLauncher(t)
 	f := newFleet(t, 2*time.Second, "tester")
 	for _, path := range []string{lock, worktree} {
