@@ -147,19 +147,14 @@ type firstLoadContract struct {
 	*tourContract
 }
 
-// newFirstLoadContract reads the committed /api/v1 document (OpenAPIDocumentPath).
+// newFirstLoadContract reads the committed /api/v1 document (committedOpenAPI).
 func newFirstLoadContract(t *testing.T) firstLoadContract {
 	t.Helper()
 	location, err := filepath.Abs(filepath.Join("..", "..", "..", "..", "..", filepath.FromSlash(OpenAPIDocumentPath)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	file, err := os.Open(location)
-	if err != nil {
-		t.Fatalf("open the committed /api/v1 document: %v", err)
-	}
-	defer file.Close()
-	read, err := jsonschema.UnmarshalJSON(file)
+	read, err := jsonschema.UnmarshalJSON(bytes.NewReader(committedOpenAPI(t)))
 	if err != nil {
 		t.Fatalf("read the committed /api/v1 document: %v", err)
 	}
