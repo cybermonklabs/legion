@@ -64,10 +64,12 @@ Everything under REPORTS_DIR is written by the run's own tests too, if they choo
 untrusted input. So a `.t` is matched as a literal substring, never compiled, and the reader
 bounds an artifact's size and member count before it unpacks it.
 """
+import errno
 import json
 import math
 import os
 import re
+import stat
 import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
@@ -100,6 +102,10 @@ CASE_ATTRIBUTES = ("time", "line", "file")
 # (skipped under a skipped describe, failed when it threw), and a --parallel worker that crashed.
 HOOK = "(unnamed)"
 CRASH = "(worker crashed)"
+# The lookup errors that mean a path names no file, as pathlib's is_file read them through
+# Python 3.13 (its _ignore_error): a missing name, a component that is no directory, a bad file
+# descriptor, and a loop of symbolic links.
+NO_FILE = (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP)
 
 
 def report_of(directory: Path, name: str) -> Path:
@@ -112,11 +118,15 @@ def beside(report: Path, suffix: str) -> Path:
 
 def held(path: Path):
     """Whether `path` is a file, and None; or False and the OSError its lookup raised: a name or
-    component longer than the filesystem's name limit, or a directory it may not search."""
+    component longer than the filesystem's name limit, or a directory it may not search. It stats
+    the path itself: from Python 3.14 Path.is_file returns False for every OSError, and so would
+    hide these errors. A NO_FILE error, or a NUL in the path (ValueError), is no file."""
     try:
-        return path.is_file(), None
+        return stat.S_ISREG(path.stat().st_mode), None
     except OSError as error:
-        return False, error
+        return False, (None if error.errno in NO_FILE else error)
+    except ValueError:
+        return False, None
 
 
 def runs(directory: Path) -> list:

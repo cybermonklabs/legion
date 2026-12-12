@@ -1767,6 +1767,19 @@ read_run_of 8 --root "$ws"
 check "a downloaded startTimeMillis of 400 digits: exits 1, naming the leg, with no traceback, beside the next leg's row" \
   "$(is "$status:$(unknowns):$(contains "$out" '^{"run": "8", "unknown": "the artifact bazel-bep-bz-bz-1 holds a bep.json that does not parse at line 1: OverflowError: '):$(contains "$out" Traceback):$(row 'c passes')" '1:1:true:false:{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-2 //scripts/bz:bun_test", "status": "pass"}')"
 
+echo "case: a live read of a run in progress matches no job to a leg whose start is past year 9999, and the leg is UNKNOWN"
+# A job of a run in progress has no end yet (completed_at null), so its start and end would hold any
+# later start, one no date holds too. Such a start matches no job: the leg's unknown line names it
+# in seconds, and its tests print with no job. The leg is the one the case above of a start past
+# year 9999 reads offline.
+zipped "$far_store/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/16/zip)"
+answer "actions/runs/14" '{"id": 14, "run_attempt": 1}'
+answer "actions/runs/14/attempts/1/jobs?per_page=30" '{"jobs": [{"id": 301, "name": "bz / bz", "conclusion": null, "started_at": "2026-11-27T10:00:00Z", "completed_at": null, "steps": [{"name": "Run the reached bz targets with Bazel", "conclusion": null}]}]}'
+answer "actions/runs/14/artifacts?per_page=100" '{"artifacts": [{"id": 16, "name": "bazel-bep-bz-bz-1", "expired": false, "size_in_bytes": 4096}]}'
+read_run_of 14 --root "$ws"
+check "a job with no end and a start of 99999999999999999: exits 1, naming the start in seconds, with no traceback, and prints the leg's row with no job" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": "14", "unknown": "the artifact bazel-bep-bz-bz-1 holds a bun_test target, and no job of the run whose name begins with the job it names ran when its Bazel command started (100000000000000.0 s from the epoch, outside the years 1 to 9999), so its tests are printed with no job"}$'):$(contains "$out" Traceback):$(row 'c passes')" '1:1:true:false:{"attempt": null, "file": "scripts/bz/c.test.ts", "job_id": null, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
+
 echo "case: a job list that cannot be read, or a gh that cannot start, makes the whole run UNKNOWN"
 rm -f "$(answer_file "actions/runs/7/attempts/2/jobs?per_page=30")"
 read_run ""

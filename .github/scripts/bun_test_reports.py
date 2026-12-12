@@ -538,13 +538,26 @@ def job_head(job: dict) -> dict:
     return {"job_id": job["id"], "job": job["name"], "attempt": job["attempt"]}
 
 
+def start_date(start):
+    """The start of a leg's Bazel command, given in epoch seconds, as a UTC datetime; None where
+    its bep.json gives none, or one outside the years 1 to 9999, which no datetime holds."""
+    if start is None:
+        return None
+    try:
+        return datetime.fromtimestamp(start, timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
 def leg_jobs(name: str, start, jobs: list) -> list:
     """The jobs of the run that can have run the leg the artifact `name` names: each whose caller
     (caller()) is the job the artifact names (`bazel-bep-<job>-<unit>-<leg>`), the longest caller
     that fits where more than one does (test and test-fixtures both fit
     bazel-bep-test-fixtures-test-fixtures-1, which names test-fixtures), and whose start and end,
-    which GitHub gives in whole seconds, hold the start of the leg's Bazel command."""
-    if start is None:
+    which GitHub gives in whole seconds, hold the start of the leg's Bazel command. A start outside
+    the years 1 to 9999 (start_date gives no date for it) matches no job, though a job of a run in
+    progress, which has no end yet, would hold it."""
+    if start_date(start) is None:
         return []
     leg = name.removeprefix(BAZEL_PREFIX)
     fits = [job for job in jobs if job["conclusion"] != "skipped" and job.get("started_at") is not None
@@ -613,14 +626,13 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
             yield leg_unknown("holds a bun_test target, and the run's job list holds no job's start, so the job that "
                               "ran its leg is unknown and its tests are printed with no job")
         else:
-            if leg["start"] is None:
+            date = start_date(leg["start"])
+            if date is not None:
+                when = date.isoformat(timespec="milliseconds")
+            elif leg["start"] is None:
                 when = "its bep.json gives no start"
             else:
-                try:
-                    when = datetime.fromtimestamp(leg["start"], timezone.utc).isoformat(timespec="milliseconds")
-                except (ValueError, OverflowError, OSError):
-                    # A start outside the years 1 to 9999, which no datetime holds.
-                    when = f"{leg['start']} s from the epoch, outside the years 1 to 9999"
+                when = f"{leg['start']} s from the epoch, outside the years 1 to 9999"
             yield leg_unknown(f"holds a bun_test target, and no job of the run whose name begins with the job it "
                               f"names ran when its Bazel command started ({when}), so its tests are printed with no "
                               "job")
