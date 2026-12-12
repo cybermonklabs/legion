@@ -181,8 +181,15 @@ type AuditProjection struct {
 	// offset is the row projection bytes the successful fills returned so far: the row offset
 	// the next fill starts at.
 	offset int64
-	// now is the fills' clock, nil for time.Now; a test sets one to drive the stop rule.
+	// now is the fills' clock, nil for time.Now; a test sets one to drive the stop rule. A fill
+	// on a context that carries an AuditSourceTimer is timed on it too.
 	now func() time.Time
+	// size counts the row's decoded source bytes across its timed fills (sourceSize); overruns
+	// counts the timed fills that ran past auditSourcePremise, and longest is the longest timed
+	// fill's duration.
+	size     sourceSize
+	overruns int
+	longest  time.Duration
 }
 
 // NewAuditProjection returns the projection, under the recorded codec version, of the audit row
@@ -217,6 +224,14 @@ func (p *AuditProjection) PureWindowCalls() int { return p.windows }
 // (fillFragments). A failed fill's line instead holds the pure projection's redaction state as
 // the failure left it (audit.Projection.RedactionState): offsets, bounded search and anchored
 // trial counts, and the last search's start, never scalar bytes.
+//
+// A fill on a context that carries an AuditSourceTimer is one of the source transactions it
+// times, from just before its BEGIN, the stop rule's start, to the end of its COMMIT or ROLLBACK,
+// on the fills' clock, and such fills count the row's decoded source bytes (sourceSize). A fill
+// past auditSourcePremise counts and logs its overrun line, before its own line, whether or not
+// it then fails. The fill that completes a row one or more of whose fills overran also logs the
+// row's line (logRowOverran): its exact decoded source bytes when its timed fills counted every
+// span row, its overrun count and its longest fill.
 func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done bool, err error) {
 	if p.err != nil {
 		clear(dst)
@@ -271,6 +286,9 @@ func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done b
 	done = ended == fillEndedRow
 	p.done = done
 	p.offset += int64(n)
+	if done && p.overruns > 0 {
+		logRowOverran(ctx, p.source.identity, p.overruns, p.longest, &p.size)
+	}
 	return n, done, nil
 }
 
@@ -293,7 +311,9 @@ func fillFragments(start int64, n int) int64 {
 
 // fill opens the fill's source operation, runs the pure Window over it until dst is full, the
 // row ends, the stop rule ends it or an error, and ends the operation before it returns. It
-// answers why the fill ended.
+// answers why the fill ended. With an AuditSourceTimer on ctx, it times the operation from just
+// before its BEGIN to the end of its COMMIT or ROLLBACK, on the fills' clock, and the operation
+// counts the row's decoded source bytes.
 func (p *AuditProjection) fill(ctx context.Context, dst []byte) (int, string, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, "", err
@@ -310,7 +330,17 @@ func (p *AuditProjection) fill(ctx context.Context, dst []byte) (int, string, er
 	f := watchFill(ctx, conn, p.source.identity, p.fetchRows)
 	f.read, f.fill, p.pid = p.readID, p.fills, conn.Conn().PgConn().PID()
 	f.data, p.data = p.data, nil
-	n, ended, err := p.read(ctx, f, dst)
+	timer := auditSourceTimerOf(ctx)
+	if timer != nil {
+		f.size = &p.size
+	}
+	now := p.now
+	if now == nil {
+		now = time.Now
+	}
+	// Just before its BEGIN: the start of the stop rule's time (fillStops) and of the timer's.
+	begin := now()
+	n, ended, err := p.read(ctx, f, dst, now, begin)
 	if err != nil {
 		if f.err != nil && !errors.Is(err, f.err) {
 			err = fmt.Errorf("%w: %w", err, f.err)
@@ -320,6 +350,9 @@ func (p *AuditProjection) fill(ctx context.Context, dst []byte) (int, string, er
 		}
 	}
 	endErr := f.end(ctx, err == nil)
+	if timer != nil {
+		p.timeFill(ctx, timer, now().Sub(begin))
+	}
 	p.statements += f.sent
 	if endErr != nil {
 		err = errors.Join(err, endErr)
@@ -331,19 +364,28 @@ func (p *AuditProjection) fill(ctx context.Context, dst []byte) (int, string, er
 	return n, ended, nil
 }
 
+// timeFill reports a fill that ran elapsed, from just before its BEGIN to the end of its COMMIT
+// or ROLLBACK, to timer: past auditSourcePremise its line names the row, the header's span count
+// and the row's decoded source bytes counted so far, never complete there, and the fill counts
+// as one of the row's overruns.
+func (p *AuditProjection) timeFill(ctx context.Context, timer *AuditSourceTimer, elapsed time.Duration) {
+	p.longest = max(p.longest, elapsed)
+	if timer.overran(ctx, sourceFill, p.source.identity.SourceGeneration, elapsed,
+		slog.Int64("audit_id", p.source.identity.AuditID), slog.Int64("spans", p.size.spans),
+		slog.Int64("source_bytes", p.size.bytes), slog.Bool("source_bytes_complete", false)) {
+		p.overruns++
+	}
+}
+
 // read opens the source operation and makes the fill's pure Window calls, each ending at the next
 // fragment boundary at most. At each boundary with room left in dst it times the fragment it has
-// just read (fragmentStep), the first from the moment open has read the header, and returns there
-// when the stop rule says so (fillStops). A step of less than half a fragment it does not time
-// and decides nothing at: scaled to a whole fragment, the few hundred bytes a fill can start
-// before a boundary would stop it there, for one more materialization of the row; the fill's next
-// step is timed from that boundary instead. It answers why the fill ended.
-func (p *AuditProjection) read(ctx context.Context, f *projectionFill, dst []byte) (int, string, error) {
-	now := p.now
-	if now == nil {
-		now = time.Now
-	}
-	begin := now()
+// just read (fragmentStep) on now, the first from the moment open has read the header, and
+// returns there when the stop rule says so (fillStops), its time counted from begin, just before
+// the BEGIN. A step of less than half a fragment it does not time and decides nothing at: scaled
+// to a whole fragment, the few hundred bytes a fill can start before a boundary would stop it
+// there, for one more materialization of the row; the fill's next step is timed from that
+// boundary instead. It answers why the fill ended.
+func (p *AuditProjection) read(ctx context.Context, f *projectionFill, dst []byte, now func() time.Time, begin time.Time) (int, string, error) {
 	if err := f.open(); err != nil {
 		return 0, "", err
 	}
@@ -470,6 +512,10 @@ type projectionFill struct {
 	// data holds the window's payloads in span order, borrowed from its AuditProjection for
 	// this fill. end clears its full capacity before native cleanup and returns it empty.
 	data []byte
+	// size counts the row's decoded source bytes for its AuditProjection's overrun lines: the
+	// header's span count and each span row a FETCH reads, once across the row's fills. It is
+	// nil for a fill on a context that carries no AuditSourceTimer, and for a run.
+	size *sourceSize
 	// sent counts the statements the operation sent on its connection, BEGIN through COMMIT or
 	// ROLLBACK: a caller fill logs it, and a run, which counts its own FETCHes, reads it nowhere.
 	sent int
@@ -553,13 +599,17 @@ func (f *projectionFill) open() error {
 	return nil
 }
 
-// header takes the header row's counts (projectionHeader).
+// header takes the header row's counts (projectionHeader), and its span count for the row's
+// size where the fill counts it.
 func (f *projectionFill) header(row *projectionRow) error {
 	counts, bases, err := projectionHeader(row)
 	if err != nil {
 		return err
 	}
 	f.counts, f.bases = counts, bases
+	if f.size != nil {
+		f.size.header(counts)
+	}
 	return nil
 }
 
@@ -625,6 +675,9 @@ func (f *projectionFill) readSpans(ctx context.Context, at audit.SpanPosition, d
 		span, err := f.span(r, at.Segment, at.Ordinal+int64(i))
 		if err != nil {
 			return err
+		}
+		if f.size != nil {
+			f.size.count(row+int64(i), len(span.Data))
 		}
 		f.window[i] = span
 		return nil

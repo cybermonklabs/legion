@@ -57,8 +57,9 @@ const (
 
 // The audit export's series on the broker's registry.
 const (
-	auditExportEnabledSeries = "cipher_audit_export_enabled"
-	auditExportLagSeries     = "cipher_audit_export_lag_seconds"
+	auditExportEnabledSeries  = "cipher_audit_export_enabled"
+	auditExportLagSeries      = "cipher_audit_export_lag_seconds"
+	auditExportOverrunsSeries = "cipher_audit_export_source_overruns_total"
 )
 
 // auditExportVerify verifies one batch index of the audit archive by its content, with the one
@@ -207,7 +208,9 @@ func oneLine(text string) string { return strings.Join(strings.Fields(text), " "
 // comes from st: a batch's ordinary rows from runs (store.AuditProjectionRun), each a bounded run
 // of rows in one source operation, and a row above a run's bound and each recheck of a stored row
 // from its own fills (store.AuditProjection); each closes its native resources before anything
-// is uploaded.
+// is uploaded. The exporter runs on a context that carries one store.AuditSourceTimer, which
+// counts each of its source transactions, fill, run or discovery, that passes 10 seconds from its
+// BEGIN in cipher_audit_export_source_overruns_total, registered only with the bucket set.
 func startAuditExport(ctx context.Context, cfg config.Config, registry *metrics.Registry, work *pgxpool.Pool, st *store.Store) error {
 	enabled := cfg.AuditExportBucket != ""
 	registry.NewGaugeFunc(auditExportEnabledSeries, "1 when BROKER_AUDIT_EXPORT_BUCKET is set and the broker exports its audit rows, 0 when it is unset and nothing is exported.", func() int64 {
@@ -243,7 +246,8 @@ func startAuditExport(ctx context.Context, cfg config.Config, registry *metrics.
 		return err
 	}
 	registry.NewOptionalFloatGaugeFunc(auditExportLagSeries, "Seconds by the database clock since the at of the oldest committed audit row not yet exported, rows behind a running transaction included; 0 when every generation's backlog is empty, absent until the first sample.", exporter.Lag)
-	go exporter.Run(ctx)
+	overruns := registry.NewCounter(auditExportOverrunsSeries, "Audit exporter source transactions, per-row fills, runs and discoveries, that ran past 10 seconds from their BEGIN to the end of their COMMIT or ROLLBACK, R6's transaction premise; each also logs one \"audit export source transaction overran\" line. No sample until the first.")
+	go exporter.Run(store.WithAuditSourceTimer(ctx, store.NewAuditSourceTimer(overruns)))
 	slog.Info("audit export on", "bucket", cfg.AuditExportBucket, "stand_in", cfg.AuditTestGCSURL != "")
 	return nil
 }

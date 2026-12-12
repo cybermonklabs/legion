@@ -18,6 +18,9 @@ body: |-
     Each later fill of a fragmented row stages up to four consecutive 4-MiB fragments in its one
     selection and stops at a fragment boundary early enough that its source transaction ends
     within 10 seconds of its BEGIN.
+    Each exporter source transaction, a fill, run or discovery, that passes 10 seconds from its
+    BEGIN counts in `cipher_audit_export_source_overruns_total` and logs a WARN line without row
+    content.
     Each projection FETCH costs one round trip once pgx has cached its description on the
     connection, so the broker refuses to start on a `BROKER_DATABASE_URL` that sets
     `description_cache_capacity` to 0.
