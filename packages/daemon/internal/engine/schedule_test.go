@@ -144,7 +144,7 @@ func TestAtMostEWorkersRunTasks(t *testing.T) {
 			}
 		}()
 	}
-	testwait.Eventually(t, "three tasks run", func() bool { return running.Load() == workers })
+	testwait.Eventually(t, "the workers fill", func() bool { return running.Load() >= workers })
 	testwait.Eventually(t, "every task takes its place", func() bool { return e.Series().QueuedTasks == tasks })
 	if testwait.Holds(200*time.Millisecond, 10*time.Millisecond, func() bool { return running.Load() > workers }) {
 		t.Fatalf("%d tasks ran at once on %d workers", running.Load(), workers)
@@ -276,7 +276,11 @@ func TestASubmitOnAKeyItsTaskHoldsIsRefused(t *testing.T) {
 	var inner, other error
 	otherRan := false
 	_, err := e.Submit(context.Background(), task("outer", func(ctx context.Context) error {
-		_, inner = e.Submit(ctx, task("same key", func(context.Context) error { return nil }, engine.Tree("A"), engine.Tree("B")))
+		// Bounded, so an engine that queues the task behind its own holder answers the deadline
+		// rather than hanging the test.
+		bounded, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		_, inner = e.Submit(bounded, task("same key", func(context.Context) error { return nil }, engine.Tree("A"), engine.Tree("B")))
 		_, other = e.Submit(ctx, task("other key", func(context.Context) error { otherRan = true; return nil }, engine.Tree("C")))
 		return nil
 	}, engine.Tree("A")))
