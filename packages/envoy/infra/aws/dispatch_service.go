@@ -528,8 +528,11 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 		}
 	}
 	if args := b.args; args.Tailnet != nil && (args.RunningTaskAlarm == nil || *args.RunningTaskAlarm) {
-		if err := b.alarm("no-running-task", noRunningTaskAlarm(s.physical("no-running-task"),
-			runningTaskAlarmDescription("Dispatch's service "+s.physical(""), logGroup), b.cluster, b.service.Name)); err != nil {
+		alarm := noRunningTaskAlarm(s.physical("no-running-task"), "", b.cluster, b.service.Name)
+		alarm.AlarmDescription = b.service.Name.ApplyT(func(name string) string {
+			return runningTaskAlarmDescription("Dispatch's service "+name, logGroup)
+		}).(pulumi.StringOutput)
+		if err := b.alarm("no-running-task", alarm); err != nil {
 			return err
 		}
 	}

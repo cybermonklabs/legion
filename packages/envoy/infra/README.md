@@ -3588,10 +3588,10 @@ Dispatch's database bootstrap and restore run `postgres:16.11-alpine`, and the b
 `postgres:17.11-alpine`, by the digest each component's nightly dump already runs. ECS resolves a
 tag to a digest only for a service, so a task run once by a tag runs whatever the tag names when it
 starts. `databaseClientImage` takes another image for the bootstrap and the restore, a tag
-included; the dumps keep their digests. At the first apply of this version each bootstrap runs once
-more, since its task definition is new, and the restore's task definition takes a new revision; no
-service restarts. The restore installs `aws-cli` with `apk add` when it runs, which a digest does
-not pin. Bump a digest as you bump the dump's.
+included; the dumps keep their digests. For Dispatch the image must be Alpine-based: the restore
+runs `apk add aws-cli`, and its installed package is not pinned by the image digest. At the first
+apply of this version each bootstrap runs once more, and the restore's task definition takes a new
+revision; no service restarts.
 
 A component that makes its alarm topic (`aws:WebhookListener`, `aws:Dispatch` and
 `aws:SecretsBroker` without `alarmTopicArn`) encrypts it under `<N>-alarms-key`, a key it makes, at
@@ -3602,26 +3602,24 @@ keys and decrypt for alarms of the same account (`aws:SourceAccount`, and `aws:S
 principal ARN, but the administrators' and CloudWatch's own (`aws:PrincipalServiceName`), every
 use and change of the key: only an administrator can publish to the topic by hand, as a test
 `aws sns publish` does. The administrators are Dispatch's `secretAdministrators` with its
-`secretDeployers`, or the broker's `administrators`; with neither set, and always on the listener,
-the identity that applies, with the same caution as for the master key above for a stack applied
-from more than one identity. Dispatch and the broker
-protect the key under `deletionProtection` and keep it on removal unless `disposable`. The listener,
-which has neither input, protects the key and keeps it on removal: before destroying a listener
-stack, `pulumi state unprotect` the key, and schedule its deletion by hand afterwards. An existing
-topic is updated in place and keeps its subscriptions; a message is encrypted only when it is sent
-after the change. `alarmTopicEncryption: "none"` keeps the unencrypted topic.
+`secretDeployers`, or the listener's or broker's `administrators`; unset, the applying identity.
+For a stack applied or refreshed by more than one identity, name each one before the first apply;
+otherwise only the first identity can repair the key policy. Dispatch and the broker protect the
+key under `deletionProtection` and keep it on removal unless `disposable`. The listener always
+protects and retains it. Switching to `alarmTopicEncryption: "none"` or an `alarmTopicArn` removes
+the key, so preview refuses the change while the key is protected. First unprotect it with
+`pulumi state unprotect`; the retained key must be scheduled for deletion by an administrator.
+An existing topic is updated in place and keeps its subscriptions.
 
-On a tailnet, Dispatch (with `startService`) and the broker register `<N>-no-running-task`, since
-nothing else watches their one task: the service's `AWS/ECS` `CPUUtilization` sample count, which
-ECS reports each minute a task of the service runs and not at all while none does, below one for
-three one-minute periods in a row, missing data counted as breaching, paging and clearing on the
-alarm topic. A deployment stops the one task before it starts the next, about two minutes in which
-ECS still reported the service's CPU every minute in the sandbox (it reports a task until the task
-has stopped), so the alarm stays OK through one. CloudWatch waits for late data before it counts the
-latest minutes as missing: with no task at all, the sandbox's alarm went to ALARM about ten minutes
-after the last sample, and back to OK once a task ran again. The metric is free and the alarm costs
-$0.10 a month. Behind a load balancer `no-healthy-targets` watches the task instead; NATS makes no
-alarm topic and has no such alarm.
+On a tailnet, Dispatch (with `startService`) and the broker register `<N>-no-running-task`. It
+evaluates `FILL(m1, 0)` over the service's one-minute `AWS/ECS` `CPUUtilization` sample count:
+missing minutes are zeros, and three consecutive values below one trigger the alarm. Missing
+expression data also counts as breaching. It pages and clears on the alarm topic. The metric is
+free and the alarm costs $0.10 a month. A planned stop of Dispatch, such as a restore, also pages
+if it lasts longer than the window. Before the stop, set `runningTaskAlarm: false` and apply, or
+disable the alarm's actions; restore the setting or actions after the service resumes. Behind a
+load balancer `no-healthy-targets` watches the task instead; NATS makes no alarm topic and has no
+such alarm.
 
 For a listener on the NATS service's network, give `clients` the groups of the listener's callers,
 including the load balancer's group when it has one, or name their CIDRs in `ingressCidrBlocks`.
@@ -3771,7 +3769,7 @@ are registered only when the input they stand in for is unset:
 | `<N>-execution-github-webhook-read`, `<N>-execution-slack-signing-read` | `aws:iam/rolePolicy:RolePolicy` | On the role the component makes: `secretsmanager:GetSecretValue` on each listed webhook's secret. A role you name must already read them. |
 | `<N>-task-role`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, with ECS Exec's channel permissions only when `ecsExec` is true. The listener calls no AWS API. |
 | `<N>-alarms` | `aws:sns/topic:Topic` | Without `alarmTopicArn`: the topic the alarms page and clear on, with no subscription, encrypted under `<N>-alarms-key` unless `alarmTopicEncryption` is `none`. |
-| `<N>-alarms-key` | `aws:kms/key:Key` | Without `alarmTopicArn` and with `alarmTopicEncryption` `key` (the default): the topic's key, rotated yearly, protected and kept on removal, administered by the identity that applies; see [Safe defaults](#safe-defaults). |
+| `<N>-alarms-key` | `aws:kms/key:Key` | Without `alarmTopicArn` and with `alarmTopicEncryption` `key` (the default): the topic's key, rotated yearly, protected and retained, administered by `administrators` or the applying identity when unset; see [Safe defaults](#safe-defaults). |
 | `<N>-log-group` | `aws:cloudwatch/logGroup:LogGroup` | `logGroupName`, kept `logRetentionDays` days. |
 | `cloudMapServiceLogicalName` | `aws:servicediscovery/service:Service` | `cloudMapServiceName` in the namespace: an `A` record, TTL 10 s, `MULTIVALUE`. |
 | `<N>-execution-api-token-read` | `aws:iam/rolePolicy:RolePolicy` | On the execution role (`executionRoleName`, or the role the component makes): `secretsmanager:GetSecretValue` on the API token's secret. |
@@ -3873,6 +3871,7 @@ it made, and `alarmTopicArn`, the topic its alarms page, yours or the one it mad
 | `senderMessageBurst` | unset | `ENVOY_SENDER_MESSAGE_BURST`, at least 1 and only with `senderMessagesPerMinute`: how many of those messages one session may send at once. Unset, it equals the rate. |
 | `alarmTopicArn` | `<N>-alarms` | The SNS topic the alarms page and clear on. |
 | `alarmTopicEncryption` | `key` | Without `alarmTopicArn`: `key` encrypts the topic under `<N>-alarms-key`; `none` keeps it unencrypted. Refused beside `alarmTopicArn`. See [Safe defaults](#safe-defaults). |
+| `administrators` | the identity applying the stack | `aws:PrincipalArn` patterns of the administrators of keys the listener makes. Each entry must start with `arn:`. Name every identity that applies or refreshes the stack before the first apply. |
 | `baseTags`, `metricNamespace` | `{}`, `Envoy/<N>` | As for `aws:NatsService`. |
 | `natsServiceArn` | unset | The NATS service's ARN. The component only orders its ECS service after it, so the listener rolls out after NATS, which by then holds the key the listener presents: pass the `NatsService`'s `serviceArn` output, not a literal. Unset, nothing orders the two. |
 | `adopt` | `false` | See [Moving an existing deployment onto them](#moving-an-existing-deployment-onto-them). |
@@ -3913,8 +3912,8 @@ the input:
   `webhooks` that lists one without `targetGroupArn`; a `vpcId` without `subnetIds`, and a
   `securityGroupId` or `targetGroupArn` without `subnetIds`; one of the token's two inputs, of `executionRoleArn` and
   `executionRoleName`, or of the namespace's two without the other; an `alarmTopicEncryption`
-  other than `key` or `none`, or one beside `alarmTopicArn`; then the role settings below; a
-  `baseTags` holding `service`.
+  other than `key` or `none`, or one beside `alarmTopicArn`; an `administrators` entry not starting
+  with `arn:`; then the role settings below; a `baseTags` holding `service`.
 - Either, of the role settings: `permissionsBoundaryArn`, `iamPath` or `namePrefix` given while both
   roles are named, so no role would take it; an `iamPath` that does not start and end with `/` or
   is over 512 characters; a `namePrefix` over 38 characters or holding a character a role name does
@@ -4045,7 +4044,8 @@ the Availability Zones (`ec2:DescribeAvailabilityZones`) when it makes its netwo
 CIDR (`ec2:DescribeVpcs`) when it makes a security group in it; for the listener given
 `subnetIds` without `vpcId`, the first subnet's VPC (`ec2:DescribeSubnets`), which its `vpcId`
 output needs, so that listener reads it on every preview; and, for the listener making an encrypted
-alarm topic, the identity that applies (`sts:GetCallerIdentity`), which its key's policy names. A
+alarm topic, the identity that applies (`sts:GetCallerIdentity`), used by its key's policy when
+`administrators` is unset. A
 read-only preview role must be allowed these calls. A subnet that another resource's output gives,
 unknown at a preview, leaves the VPC unknown rather than failing.
 
@@ -4362,7 +4362,7 @@ tailnet needs the component's own network, since a mount target goes in each sub
 | `databaseMinCapacity`, `databaseMaxCapacity` | `0.5`, `4` | the Aurora cluster's ACUs |
 | `databaseTls` | `verify` | Verify RDS instance and cluster endpoints; `require` keeps encrypted, unverified connections. Other hosts use `require`. |
 | `databaseMasterSecretProtection` | `key-and-policy` | For a made database: create a key and restrict the managed secret to the bootstrap execution role. `policy` keeps the existing key and adds the policy; `none` makes neither. Refused with `existingDatabaseServer`. See [Safe defaults](#safe-defaults). |
-| `databaseClientImage` | `postgres:16.11-alpine` by the digest the dump runs | the PostgreSQL client the database bootstrap and the restore run; a tag is taken too, and `postgres:16.11-alpine` keeps the image earlier versions ran. See [Safe defaults](#safe-defaults). |
+| `databaseClientImage` | `postgres:16.11-alpine` by the digest the dump runs | The PostgreSQL client the bootstrap and restore run. It must be Alpine-based because the restore runs `apk add aws-cli`. A tag is taken too. See [Safe defaults](#safe-defaults). |
 | `listener` | one of the two | `{listenerArn, loadBalancerArnSuffix, loadBalancerDnsName, loadBalancerSecurityGroupId, rulePriority, hostname}`: an internal load balancer listener Dispatch answers on |
 | `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName` |
 | `privateDns` | none | `{namespaceId, serviceLogicalName?}`: registers the listener's hostname in your Cloud Map namespace |
@@ -4518,7 +4518,7 @@ this package can show.
 | `metricNamespace`, `backupMetricNamespace` | `SecretsBroker/<N>`, `SecretsBroker/<N>-backup` | Where the refusal and dump-size metrics go. |
 | `deletionProtection`, `disposable` | `true`, `false` | Protection of the store, both keys and their aliases, the alarm topic's key, and the backup bucket (`<namePrefix><N>-pg-backups`, with `-<account id>-<region>` when `namePrefix` is unset); `disposable` skips the store's final snapshot, lets a destroy empty the bucket, and gives the agent secrets' key and the alarm topic's key a 7-day window instead of keeping them on removal. |
 | `permissionsBoundaryArn`, `scheduleRoleBoundary`, `retainRolesOnDelete` | none, `true`, `false` | The boundary of every role but the schedule's, which takes a boundary the component makes; `retainRolesOnDelete` keeps the broker's roles on removal, so nobody re-creates one under its name and is trusted as the broker. |
-| `administrators` | the identity applying the stack | `aws:PrincipalArn` patterns holding `kms:*` on both keys and the only ones who may change the backup bucket and the master secret. |
+| `administrators` | the identity applying the stack | `aws:PrincipalArn` patterns holding `kms:*` on the agent secrets, backup and, when made, alarm-topic keys, and the only ones who may change the backup bucket and master secret. |
 | `metadataReaders`, `kmsMetadataReadsSid` | none, `MetadataReads` | Patterns that may describe both keys and nothing else, and that statement's id. |
 | `keyUserRoleArns`, `keyUserAccessTag` | none, `AgentSecretsAccess = manage` | Roles outside the component that, while their session carries the tag, may create and update agent secrets under the key through Secrets Manager. |
 | `secretPolicies` | none | Resource policies you keep on secrets you pass by ARN; the broker's task definition waits for them. |

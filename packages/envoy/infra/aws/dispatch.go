@@ -97,9 +97,9 @@ type DispatchArgs struct {
 	DatabaseTls string `pulumi:"databaseTls,optional"`
 	// DatabaseMasterSecretProtection selects key-and-policy (default), policy, or none.
 	DatabaseMasterSecretProtection string `pulumi:"databaseMasterSecretProtection,optional"`
-	// DatabaseClientImage is the PostgreSQL client the database bootstrap and the restore run;
-	// unset, postgresImage, by digest. A tag is taken too: postgres:16.11-alpine keeps the image
-	// earlier versions ran, whatever the tag names when a task starts.
+	// DatabaseClientImage is the PostgreSQL client the database bootstrap and restore run.
+	// The restore runs apk add, so the image must be Alpine-based. Unset, postgresImage, by digest;
+	// postgres:16.11-alpine keeps the tag earlier versions ran.
 	DatabaseClientImage string `pulumi:"databaseClientImage,optional"`
 
 	// The way in: exactly one.
@@ -124,9 +124,8 @@ type DispatchArgs struct {
 	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
 	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
 	// RunningTaskAlarm (unset: true) registers <N>-no-running-task on a tailnet, where nothing else
-	// watches Dispatch's one task: it pages when the service has run no task for at least three
-	// minutes (about ten in the sandbox, as CloudWatch waits for late data). False
-	// keeps the alarms earlier versions registered. Behind a listener no-healthy-targets watches it.
+	// watches Dispatch's one task. False keeps the earlier alarms; behind a listener,
+	// no-healthy-targets watches it.
 	RunningTaskAlarm *bool  `pulumi:"runningTaskAlarm,optional"`
 	BackupSchedule   string `pulumi:"backupSchedule,optional"` // unset: cron(0 0 * * ? *)
 	// The description of the backup schedule's boundary policy; unset, a Legion sentence. IAM

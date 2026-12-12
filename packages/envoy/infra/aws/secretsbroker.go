@@ -152,9 +152,7 @@ type SecretsBrokerArgs struct {
 	// under; none keeps it unencrypted. Refused beside alarmTopicArn.
 	AlarmTopicEncryption string `pulumi:"alarmTopicEncryption,optional"`
 	// RunningTaskAlarm (unset: true) registers <N>-no-running-task on a tailnet, where nothing else
-	// watches the broker's one task: it pages when the service has run no task for at least three
-	// minutes (about ten in the sandbox, as CloudWatch waits for late data). False
-	// keeps the alarms earlier versions registered. Behind the load balancer
+	// watches the broker's one task. False keeps the earlier alarms; behind the load balancer,
 	// broker-no-healthy-targets watches it.
 	RunningTaskAlarm *bool  `pulumi:"runningTaskAlarm,optional"`
 	BackupSchedule   string `pulumi:"backupSchedule,optional"` // unset: cron(30 0 * * ? *)

@@ -37,31 +37,44 @@ func runRunningTask(t *testing.T, component string) runningTaskRun {
 	return runningTaskRun{children, "agent-secrets-no-running-task", "agent-secrets-broker-service", alarmTopicArn}
 }
 
-// A tailnet Dispatch and a tailnet broker run one task, which ECS stops before it starts the next,
-// and nothing else watches it: <N>-no-running-task reads the service's AWS/ECS CPUUtilization
-// sample count, which ECS reports each minute a task of the service runs, below one, paging and
-// clearing on the alarm topic.
+// Both tailnet services alarm on FILL of their one-minute CPU sample count, with three breaching
+// periods and the topic as both alarm and OK action.
 func TestRunningTaskAlarmWatchesTheService(t *testing.T) {
 	for _, component := range []string{"dispatch", "broker"} {
 		t.Run(component, func(t *testing.T) {
 			run := runRunningTask(t, component)
 			requireRegistered(t, run.children, metricAlarmType, run.alarm)
 			alarm := inputsOf(t, run.children, run.alarm)
-			for k, v := range map[string]any{
-				"namespace": "AWS/ECS", "metricName": "CPUUtilization", "statistic": "SampleCount", "period": 60.0,
-				"threshold": 1.0, "comparisonOperator": "LessThanThreshold",
-				// The mocks name an auto-named service by its logical name.
-				"dimensions":   map[string]any{"ClusterName": "example-cluster", "ServiceName": run.service},
-				"alarmActions": []any{run.topic}, "okActions": []any{run.topic},
-			} {
-				require.Equal(t, v, alarm[k], k)
-			}
+			require.Equal(t, 1.0, alarm["threshold"])
+			require.Equal(t, "LessThanThreshold", alarm["comparisonOperator"])
+			require.Equal(t, 3.0, alarm["evaluationPeriods"])
+			require.Equal(t, 3.0, alarm["datapointsToAlarm"])
+			require.Equal(t, "breaching", alarm["treatMissingData"])
+			require.Equal(t, []any{run.topic}, alarm["alarmActions"])
+			require.Equal(t, []any{run.topic}, alarm["okActions"])
+			require.Contains(t, alarm, "metricQueries")
+			queries := alarm["metricQueries"].([]any)
+			require.Len(t, queries, 2)
+			require.Equal(t, map[string]any{"id": "e1", "expression": "FILL(m1, 0)", "returnData": true}, queries[0])
+			require.Equal(t, map[string]any{
+				"id": "m1", "returnData": false,
+				"metric": map[string]any{
+					"namespace": "AWS/ECS", "metricName": "CPUUtilization", "stat": "SampleCount", "period": 60.0,
+					"dimensions": map[string]any{"ClusterName": "example-cluster", "ServiceName": run.service},
+				},
+			}, queries[1])
+			require.NotContains(t, alarm, "metricName")
 		})
 	}
 }
 
-// A minute no task runs reports nothing, so missing data is what the alarm pages on. Control: set
-// the alarm's treatMissingData to notBreaching.
+func TestRunningTaskAlarmDescriptionNamesDispatchService(t *testing.T) {
+	run := runRunningTask(t, "dispatch")
+	description := inputsOf(t, run.children, run.alarm)["alarmDescription"].(string)
+	require.Contains(t, description, "dispatch-service")
+}
+
+// If the expression itself reports no data, the alarm treats it as breaching.
 func TestRunningTaskAlarmTreatsMissingDataAsBreaching(t *testing.T) {
 	for _, component := range []string{"dispatch", "broker"} {
 		t.Run(component, func(t *testing.T) {
@@ -71,10 +84,7 @@ func TestRunningTaskAlarmTreatsMissingDataAsBreaching(t *testing.T) {
 	}
 }
 
-// The window is three one-minute periods, all of them breaching: longer than the gap a tailnet
-// deployment leaves with no task running (about 1.5 minutes from the old task's stop to the new
-// task's start in the sandbox, which left no minute without a sample), and short enough to page a
-// stopped service within minutes.
+// The window requires all three one-minute periods to breach.
 func TestRunningTaskAlarmWindow(t *testing.T) {
 	for _, component := range []string{"dispatch", "broker"} {
 		t.Run(component, func(t *testing.T) {
