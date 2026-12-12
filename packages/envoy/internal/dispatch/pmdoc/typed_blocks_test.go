@@ -73,11 +73,16 @@ type minutesAttributeTestRow struct {
 
 type minutesAttributeTestCases struct {
 	Valid   []minutesAttributeTestRow `json:"valid"`
+	Held    []minutesAttributeTestRow `json:"held"`
+	Stored  []minutesAttributeTestRow `json:"stored"`
 	Invalid []string                  `json:"invalid"`
 }
 
-// minutesTestCorpus is the written `minutes` values the kind reads (Valid) and those it refuses
-// (Invalid), from the corpus the editor's block-schema.test.ts and manifest-schema.test.ts read too.
+// minutesTestCorpus is the written `minutes` values the kind reads and a write may set (Valid),
+// the plain counts outside 1..contracts.MinutesAttributeMax a document may hold, which a read takes
+// and a write keeps but never sets (Held), the counts written with one `m` that only the read of a
+// stored document takes (Stored), and those refused everywhere (Invalid), from the corpus the
+// editor's block-schema.test.ts and manifest-schema.test.ts read too.
 func minutesTestCorpus(t testing.TB) minutesAttributeTestCases {
 	t.Helper()
 	raw, err := os.ReadFile("../../../../contracts/fixtures/minutes-attribute-values.json")
@@ -291,9 +296,8 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 		}
 	}
 	for _, value := range []any{
-		0.0, math.Copysign(0, -1), -1.0, 1.5, math.NaN(), math.Inf(1), math.Inf(-1),
-		float64(contracts.MinutesAttributeMax + 1), int64(contracts.MinutesAttributeMax + 1), int64(0), "90", "45m", true,
-		[]string{"45"}, nil,
+		-1.0, 1.5, math.NaN(), math.Inf(1), math.Inf(-1), float64(maxHeldMinutes + 1), int64(maxHeldMinutes + 1),
+		"90", "45m", true, []string{"45"}, nil,
 	} {
 		if err := validateAttributeValue("timed", "duration", attr, value); err == nil || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("validate %v (%T) = %v; want a refusal naming duration", value, value, err)
@@ -314,6 +318,219 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 		if err := tree.Validate(); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("tree duration %v (%T) = %v; want ErrSchema naming duration", value, value, err)
 		}
+	}
+	// A whole count outside 1..contracts.MinutesAttributeMax is one a document may hold: a tree
+	// holding it is valid and renders it as the plain count, but no default and no write sets it.
+	for _, value := range []any{
+		0.0, math.Copysign(0, -1), float64(contracts.MinutesAttributeMax + 1), int64(contracts.MinutesAttributeMax + 1),
+		int64(0), float64(maxHeldMinutes),
+	} {
+		count, _ := coreNumber(value)
+		if err := validateAttributeValue("timed", "duration", attr, value); err != nil {
+			t.Errorf("validate the held count %v (%T): %v", value, value, err)
+		}
+		if text, err := encodeTypedAttribute("timed", "duration", attr, value); err != nil || text != fmt.Sprintf("%.0f", math.Abs(count)) {
+			t.Errorf("encode the held count %v (%T) = %q, %v; want the plain count", value, value, text, err)
+		}
+		if err := validateBlockSchema(minutesTestSchema(value)); err == nil || !strings.Contains(err.Error(), minutesAttributeRule) {
+			t.Errorf("default %v (%T) = %v; want the refusal saying %s", value, value, err, minutesAttributeRule)
+		}
+		tree, err := Parse(":::timed{#timed-1}\nBody.\n:::\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := SetBlockAttributes(tree, "timed-1", map[string]any{"duration": value}); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), `attribute "duration" `+minutesAttributeRule) {
+			t.Errorf("setting duration %v (%T) = %v; want the refusal saying %s", value, value, err, minutesAttributeRule)
+		}
+		tree.Children[0].Attrs.Block["duration"] = value
+		if err := tree.Validate(); err != nil {
+			t.Errorf("a tree holding the count %v (%T): %v", value, value, err)
+		}
+	}
+}
+
+// A document a build stored with a `minutes` value written as ASCII digits followed by one `m`
+// (duration="90m"), the form build 6cece6d2 wrote, reads as that many minutes in every read of a
+// stored document, a count outside 1..contracts.MinutesAttributeMax among them (`0m`, `12000m`),
+// and so does a plain count outside it (duration="12000"), which a document holds once a write left
+// such a count unchanged: the parse (Parse, ParseRendering, ParseRenderingWithBlockIDs,
+// ParseWithSourceStarts, RenderingOutline), a version's source (VersionSource), whose listed value
+// travels as the JSON number, the display read, Yjs, and the read-back that renders it again and
+// compares (RenderingOf, readsAsRendering, FragmentReadsAs), which renders the plain count. An edit
+// of another part of the document keeps the count, renders it as the plain count and reads back,
+// and so does a write of the plain count over the document that holds it, or of the same count
+// under its attribute. Every write's parse refuses the `m` form, in the words it refuses any other
+// value with: a whole document's (ParseForWrite, ParseWritten, ParseWrittenAsReplacement), one
+// written over a document that holds the count, and a fragment's (ParseFragment,
+// ParseFragmentHolding, ParseFragmentInto). A write that sets a count outside the bound, or changes
+// one to another such count, is refused in the same words. Every value the corpus refuses is
+// refused by the stored read and by a write too. The read of `<digits>m` and the counts outside the
+// bound exist for the documents 6cece6d2 stored; #6231's raise converts those documents and
+// removes both, with this test.
+func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *testing.T) {
+	useTestBlockSchema(t, minutesTestSchema(nil))
+	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
+	corpus := minutesTestCorpus(t)
+	if len(corpus.Stored) == 0 || len(corpus.Held) == 0 {
+		t.Fatal("the corpus lists no stored form or no held count")
+	}
+	refusal := `attribute "duration" ` + minutesAttributeRule
+	refused := func(t *testing.T, what string, err error) {
+		t.Helper()
+		if !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), refusal) {
+			t.Errorf("%s = %v; want ErrSchema ending %q", what, err, refusal)
+		}
+	}
+	block := func(written, body string) string {
+		return ":::timed{#timed-1 duration=\"" + written + "\"}\n" + body + "\n:::\n"
+	}
+	for _, row := range append(slices.Clone(corpus.Stored), corpus.Held...) {
+		t.Run(row.Written, func(t *testing.T) {
+			markdown := block(row.Written, "Body.")
+			count := fmt.Sprintf("%.0f", row.Minutes)
+			rendering := block(count, "Body.")
+			holds := func(what string, tree *Node, err error) {
+				t.Helper()
+				if err != nil {
+					t.Errorf("%s: %v", what, err)
+					return
+				}
+				if got := tree.Children[0].Attrs.Block["duration"]; tree.Children[0].Type != "timed" || got != row.Minutes {
+					t.Errorf("%s holds a %s with duration %v (%T), want a timed block holding %v", what, tree.Children[0].Type, got, got, row.Minutes)
+				}
+			}
+			if value, err := parseStoredTypedAttributeValue("timed", "duration", attr, row.Written); err != nil || value != row.Minutes {
+				t.Errorf("the stored read of %q = %v, %v; want %v", row.Written, value, err, row.Minutes)
+			}
+			minted := 0
+			for name, read := range map[string]func() (*Node, error){
+				"Parse":          func() (*Node, error) { return Parse(markdown) },
+				"ParseRendering": func() (*Node, error) { return ParseRendering(markdown) },
+				"ParseRenderingWithBlockIDs": func() (*Node, error) {
+					return ParseRenderingWithBlockIDs(markdown, func() string {
+						minted++
+						return fmt.Sprintf("minted-%d", minted)
+					})
+				},
+				"ParseWithSourceStarts": func() (*Node, error) {
+					tree, _, err := ParseWithSourceStarts(markdown)
+					return tree, err
+				},
+				"ReadForDisplay": func() (*Node, error) { return ReadForDisplay(markdown, DisplayLatest), nil },
+			} {
+				tree, err := read()
+				holds(name+" of "+markdown, tree, err)
+			}
+			if outline, err := RenderingOutline(markdown); err != nil || len(outline.TypedBlocks) != 1 {
+				t.Errorf("RenderingOutline of %q = %+v, %v; want its one typed block", markdown, outline, err)
+			}
+			listed, err := VersionSource(markdown)
+			if err != nil || len(listed) == 0 || listed[0].Typed == nil || len(listed[0].Typed.Attributes) != 1 {
+				t.Fatalf("VersionSource of %q = %+v, %v; want the typed block and its one attribute", markdown, listed, err)
+			}
+			listedValue := listed[0].Typed.Attributes[0]
+			wire, err := json.Marshal(listedValue)
+			if want := `{"name":"duration","value":` + count + `,"kind":"minutes"}`; listedValue.Value != row.Written || err != nil || string(wire) != want {
+				t.Errorf("VersionSource lists %+v, travelling as %s (%v); want the value %q travelling as %s", listedValue, wire, err, row.Written, want)
+			}
+			again, read, err := RenderingOf(markdown)
+			if !read || err != nil || again != rendering {
+				t.Errorf("RenderingOf(%q) = %q, %t, %v; want %q", markdown, again, read, err, rendering)
+			}
+			if !readsAsRendering(markdown, rendering) || !FragmentReadsAs(markdown, rendering) {
+				t.Errorf("%q does not read as %q", markdown, rendering)
+			}
+
+			live, err := Parse(markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc := crdt.New()
+			fragment := doc.GetXmlFragment("prosemirror")
+			if err := doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, live) }); err != nil {
+				t.Errorf("write duration %q to Yjs: %v", row.Written, err)
+			}
+			fromYjs, err := Read(fragment)
+			holds("Yjs", fromYjs, err)
+
+			// An edit of another part of the document keeps the count.
+			paragraph := cloneNode(live.Children[0].Children[0])
+			paragraph.Children[0].Text = "Body changed."
+			after, err := SetBlockBody(live, "timed-1", []*Node{paragraph}, nil)
+			holds("the edit beside duration "+row.Written, after, err)
+			if err == nil {
+				if err := RefuseMisreadWrite(live, after); err != nil {
+					t.Errorf("the edit beside duration %q reads back otherwise: %v", row.Written, err)
+				}
+				if err := RefuseMisreadDocument(after); err != nil {
+					t.Errorf("the document the edit beside duration %q leaves reads back otherwise: %v", row.Written, err)
+				}
+				if rendered, err := Render(after); err != nil || rendered != block(count, "Body changed.") {
+					t.Errorf("the edit beside duration %q renders %q, %v; want the plain count", row.Written, rendered, err)
+				}
+			}
+			kept, err := ParseForWrite(rendering, live)
+			holds("the write of "+rendering+" over the document holding it", kept, err)
+			same, err := SetBlockAttributes(live, "timed-1", map[string]any{"duration": row.Minutes})
+			holds("setting duration to the count it holds", same, err)
+
+			if strings.HasSuffix(row.Written, "m") {
+				if _, err := parseTypedAttributeValue("timed", "duration", attr, row.Written); err == nil || err.Error() != refusal {
+					t.Errorf("the write's read of %q = %v; want the refusal %q", row.Written, err, refusal)
+				}
+				for name, write := range map[string]func() error{
+					"ParseForWrite": func() error { _, err := ParseForWrite(markdown, nil); return err },
+					"ParseForWrite over the document holding the count": func() error {
+						_, err := ParseForWrite(markdown, live)
+						return err
+					},
+					"ParseWritten": func() error { _, _, err := ParseWritten(markdown, nil); return err },
+					"ParseWrittenAsReplacement": func() error {
+						_, _, err := ParseWrittenAsReplacement(markdown)
+						return err
+					},
+					"ParseFragment": func() error { _, err := ParseFragment(markdown, true, NewWriteBudget()); return err },
+					"ParseFragmentHolding": func() error {
+						_, err := ParseFragmentHolding(markdown, false, NewWriteBudget(), live)
+						return err
+					},
+					"ParseFragmentInto": func() error {
+						_, err := ParseFragmentInto(markdown, "callout", NewWriteBudget(), live)
+						return err
+					},
+				} {
+					refused(t, name+" of "+markdown, write())
+				}
+			}
+			if _, inBound := minutesAttributeValue(row.Minutes); inBound {
+				return
+			}
+			_, err = ParseForWrite(rendering, nil)
+			refused(t, "the write of "+rendering+" over no document", err)
+			_, err = ParseFragment(rendering, true, NewWriteBudget())
+			refused(t, "the fragment "+rendering, err)
+			other, err := Parse(block("45", "Body."))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = SetBlockAttributes(other, "timed-1", map[string]any{"duration": row.Minutes})
+			refused(t, "setting duration "+count+" on a block holding 45", err)
+			_, err = ParseForWrite(rendering, other)
+			refused(t, "the write of "+rendering+" over a document holding 45", err)
+			changed := 0.0
+			if row.Minutes == 0 {
+				changed = float64(contracts.MinutesAttributeMax + 1)
+			}
+			_, err = SetBlockAttributes(live, "timed-1", map[string]any{"duration": changed})
+			refused(t, fmt.Sprintf("changing duration %s to %.0f", count, changed), err)
+		})
+	}
+	for _, raw := range corpus.Invalid {
+		if _, err := parseStoredTypedAttributeValue("timed", "duration", attr, raw); err == nil || err.Error() != refusal {
+			t.Errorf("the stored read of %q = %v; want the refusal %q", raw, err, refusal)
+		}
+		_, err := ParseForWrite(block(escapeDirectiveAttribute(raw), "Body."), nil)
+		refused(t, fmt.Sprintf("the write of duration %q", raw), err)
 	}
 }
 

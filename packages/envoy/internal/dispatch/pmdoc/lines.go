@@ -79,10 +79,10 @@ func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budge
 
 // readContext is the context one parse of a document's markdown with reader runs in - the
 // front-matter opener no line closes (frontmatterAttempt), the write's budget, the mark of a
-// display or a stored version's reader, and the count of what the parse makes on it, nil for a
-// budget that counts no elements - with that count. Every read of a document's markdown starts
-// here, the read-only reader of a body the parse refuses included (FindDecisionCard), so each of
-// them hands goldmark the same context and reads the same tree.
+// display, a stored version's or a write's reader, and the count of what the parse makes on it,
+// nil for a budget that counts no elements - with that count. Every read of a document's markdown
+// starts here, the read-only reader of a body the parse refuses included (FindDecisionCard), so
+// each of them hands goldmark the same context and reads the same tree.
 func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *WriteBudget, server int) (parser.Context, *parseCount) {
 	pc := parser.NewContext()
 	if unclosedFrontmatter {
@@ -96,6 +96,10 @@ func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *Write
 	// A stored version's reader's parse is marked as one (parseStoredDirectiveOpen).
 	if reader.stored {
 		pc.Set(storedOpeningKey, true)
+	}
+	// A write's parse is marked as one (typedDirective.written).
+	if reader.written {
+		pc.Set(writtenTextKey, true)
 	}
 	pc.Set(writeBudgetKey, budget)
 	return pc, budget.elements.countParse(pc, server)

@@ -6,6 +6,10 @@ body: |-
   number and given by each API read of a block's attributes as a JSON number. A build of 16
   or 17 reads `size` and creates none: `size` is created from 18, the version that creates
   `check.branches`. An omitted size stays absent.
+  A plan an earlier build of 16 stored with a size written as its total minutes and `m`
+  (`size="90m"`), any whole count from 0, still reads with that count until the raise that
+  creates `size` converts it: until then no write sets or changes a size, one that removes a
+  size is taken, and one that leaves a size unchanged writes it back as stored.
   During the roll from 15 to 16, every document editor is read-only on every process
   until every process runs 16; a later roll between builds of 16 adds no such freeze.
   After a rollback to 15, a page loaded at 16 stays read-only until it is reloaded, and a

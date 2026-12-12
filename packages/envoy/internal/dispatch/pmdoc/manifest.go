@@ -563,6 +563,13 @@ func creatable(element Element) bool {
 	return !active.Load().uncreatable[element]
 }
 
+// createsElement reports whether this build may write element now: one its manifest creates, or
+// one it stages while this test process creates what it stages (CreateStagedForTest), as
+// refuseUncreatable judges a write.
+func createsElement(element Element) bool {
+	return creatable(element) || createStaged.Load()
+}
+
 // DocumentSince returns D, the highest since among the declared elements doc holds: a client
 // whose schema version is D or more can represent all of doc. An element this build's manifest
 // does not declare counts for nothing, and a nil doc is 0. The walk stops at the first element
@@ -682,8 +689,14 @@ func refuseUncreatable(nodes []*Node, held func() *Node) error {
 	}
 	for _, element := range made {
 		if !present[element] {
-			return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again after the next release", ErrSchema, element)
+			return uncreatableRefusal(element)
 		}
 	}
 	return nil
+}
+
+// uncreatableRefusal is the refusal of a write that makes element, one this build reads but may not
+// create yet.
+func uncreatableRefusal(element Element) error {
+	return fmt.Errorf("%w: this Dispatch build reads %s but cannot write it yet. Remove it from your markdown, or write it again after the next release", ErrSchema, element)
 }

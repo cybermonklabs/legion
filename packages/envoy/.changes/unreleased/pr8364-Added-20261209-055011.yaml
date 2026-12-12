@@ -2,10 +2,11 @@ kind: Added
 body: |-
   Typed blocks support the generic `minutes` attribute kind through Markdown, JSON and Yjs.
   Values are whole minutes from 1 to 10000 (`contracts.MinutesAttributeMax`), written as a
-  base-10 integer and read with the standard integer parser; a unit such as `90m` or `1h30m`,
-  a fraction, a sign, zero and more than 10000 are refused, in a read and in a write. Each API
-  read that lists a typed block's attributes gives a `minutes` value as a JSON number. No
-  deployed block declaration, schema version or store migration changes.
+  base-10 integer and read with the standard integer parser; a write that sets or changes a
+  value refuses a unit such as `90m` or `1h30m`, a fraction, a sign, zero and more than 10000,
+  and a read refuses them too, except a plan task's stored `size` as block schema version 16
+  describes. Each API read that lists a typed block's attributes gives a `minutes` value as a
+  JSON number. No deployed block declaration, schema version or store migration changes.
 time: 2026-12-09T05:50:11Z
 custom:
   Issue: pr8364

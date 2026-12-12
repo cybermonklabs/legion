@@ -22,7 +22,7 @@ import { askReferenceProblem, otherIssueRefusal, parseBlockPointers } from "./bl
 import { maxDirectiveNesting } from "./directive-container.js";
 import { withBlockIdSpec } from "./editor/schema/block-ids.js";
 import { withDomAttributes } from "./editor/schema/dom-attributes.js";
-import { minutesValue, parseMinutesAttribute } from "./minutes-attribute.js";
+import { minutesText, minutesValue, parseMinutesAttribute } from "./minutes-attribute.js";
 import { firstRefusedParagraphLine } from "./paragraph-lines.js";
 import { markdownSource } from "./typed-block-drawing.js";
 
@@ -371,7 +371,7 @@ function attributeText(
   attribute: BlockAttributeSchema,
   value: unknown
 ): string {
-  if (attribute.kind === "minutes") return String(minutesValue(typeName, name, value));
+  if (attribute.kind === "minutes") return minutesText(typeName, name, value);
   if (attribute.kind === "string[]") return JSON.stringify(value);
   if (attribute.kind === "block[]") return (value as readonly string[]).join(" ");
   return String(value);

@@ -23,11 +23,14 @@ var anchorAttribute = regexp.MustCompile(`([a-zA-Z0-9_-]+)="([^"]*)"`)
 // ordinary markdown. Its list parser opens no empty item that would interrupt a paragraph
 // (emptyItemGuard). display marks the one reader whose parse is for display alone
 // (displayReader), which refuses nothing a reader must still be shown. stored marks the reader of
-// a stored version's own bytes (storedVersionReader, parseStoredDirectiveOpen).
+// a stored version's own bytes (storedVersionReader, parseStoredDirectiveOpen). written marks the
+// reader of markdown a caller writes (writtenReader), whose typed blocks' attributes are read as a
+// write takes them (typedDirective.written).
 type markdownReader struct {
 	md      goldmark.Markdown
 	display bool
 	stored  bool
+	written bool
 }
 
 var blockReader = markdownReader{md: goldmark.New(
@@ -47,6 +50,16 @@ var blockReader = markdownReader{md: goldmark.New(
 		parser.WithInlineParsers(util.Prioritized(elementInlineCounter{}, -1)),
 	),
 )}
+
+// writtenReader is blockReader marked as the reader of markdown a caller writes
+// (markdownReader.written): every write of markdown parses with it (parseForWriteHolding,
+// ParseWrittenAsReplacement), and every read of a stored document with blockReader. The two differ
+// in one value alone: a `minutes` value written as ASCII digits followed by one `m`
+// (parseStoredTypedAttributeValue), which a stored document's parse reads and a write's refuses
+// where this build creates the attribute (typedDirectiveRefusal). That read, and this reader with
+// it, exist for the documents build 6cece6d2 stored, which wrote a size as its total minutes and
+// one `m`; #6231's raise converts those documents and removes both.
+var writtenReader = markdownReader{md: blockReader.md, written: true}
 
 func blockParsers() []util.PrioritizedValue {
 	parsers := parser.DefaultBlockParsers()
@@ -238,18 +251,19 @@ func ParseWritten(markdown string, live *Node) (*Node, WrittenReadBack, error) {
 
 // ParseWrittenAsReplacement is ParseWritten of markdown as the most permissive replacement of a
 // whole document parses it: one whose live document holds every block id the markdown names on
-// two blocks and every element in it this build cannot create yet, so that it makes neither
-// refusal of a repeated id (RepeatedBlockID) nor of an element this build cannot create
-// (refuseUncreatable), which ParseWritten over no live document makes. It is the parse a
-// replacement makes when its live document holds the same, and every refusal it makes is one
-// every replacement of a whole document makes too. Every other step is ParseWritten's, as a
-// replacement makes it: the write budget, the schema, the ids, where a block id named twice stays
-// on its first block and each later block naming it is minted another (EnsureBlockIDs), and the
-// read-back. The live document it stands for is no document in particular, so it carries no id
-// onto a block the markdown leaves unchanged (carryBlockIDs), and a block naming none is minted
-// one, as a new document's is.
+// two blocks, every element in it this build cannot create yet and every `minutes` count outside
+// the bound on its block, so that it makes no refusal of a repeated id (RepeatedBlockID), of an
+// element this build cannot create (refuseUncreatable) or of such a count (refuseSetMinutes),
+// which ParseWritten over no live document makes. It is the parse a replacement makes when its
+// live document holds the same, and every refusal it makes is one every replacement of a whole
+// document makes too, the refusal of a `minutes` value written with a unit among them
+// (writtenReader). Every other step is ParseWritten's, as a replacement makes it: the write
+// budget, the schema, the ids, where a block id named twice stays on its first block and each
+// later block naming it is minted another (EnsureBlockIDs), and the read-back. The live document
+// it stands for is no document in particular, so it carries no id onto a block the markdown leaves
+// unchanged (carryBlockIDs), and a block naming none is minted one, as a new document's is.
 func ParseWrittenAsReplacement(markdown string) (*Node, WrittenReadBack, error) {
-	doc, err := parseUnstamped(LineFeeds(markdown), fromStart, true, NewWriteBudget())
+	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, true, "", NewWriteBudget(), nil)
 	if err != nil {
 		return nil, WrittenReadBack{}, err
 	}
@@ -315,8 +329,12 @@ func parseForWrite(markdown string, live *Node, readFrontmatter bool, within str
 // ParseFragmentHolding and ParseFragmentInto carry none, and hold the live document they write
 // into.
 func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter bool, within string, budget *WriteBudget) (*Node, error) {
-	doc, err := parseMarkdown(blockReader, LineFeeds(markdown), fromStart, readFrontmatter, within, budget, nil)
+	doc, err := parseMarkdown(writtenReader, LineFeeds(markdown), fromStart, readFrontmatter, within, budget, nil)
 	if err != nil {
+		return nil, err
+	}
+	// A write may keep a `minutes` count outside the bound that held holds, never set one.
+	if err := refuseSetMinutes([]*Node{doc}, func() *Node { return held }); err != nil {
 		return nil, err
 	}
 	if err := writtenContentError(doc); err != nil {
@@ -418,7 +436,8 @@ func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *Wr
 // of that source, 0 where it read none (a closed front-matter block is never empty).
 // ParseWithSourceStarts reads its starts there (sourceStarts), RenderingOutline its outline
 // (outlineOf) and VersionSource its listing (sourceBlocks). reader is the goldmark configuration
-// the parse reads with: blockReader, but for VersionSource's storedVersionReader.
+// the parse reads with: blockReader, but for VersionSource's storedVersionReader and a write's
+// writtenReader.
 //
 // Every U+0000 in markdown is read as U+FFFD (nulAsReplacement) before any parser sees a byte of
 // it, as CommonMark requires of a reader (§2.3 Insecure characters) and the browser editor's parser

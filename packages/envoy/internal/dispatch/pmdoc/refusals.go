@@ -187,7 +187,11 @@ func typedDefinitionRefusal(definition *extensionast.Footnote) error {
 // the manifest does not name is ErrUnknownElement as well, as the reader of a stored tree refuses
 // it: a stored version's markdown is a rendering, and a newer build's names what it knows. An
 // attribute the markdown never carries (BlockAttributeSchema.InMarkdown) is dropped, whatever it
-// says: no rendering writes one, so its value is the writer's claim and never the server's.
+// says: no rendering writes one, so its value is the writer's claim and never the server's. A
+// write's parse (typedDirective.written) reads each value of an attribute this build creates as
+// parseTypedAttributeValue does, and every other value, and every value of every other parse, as
+// parseStoredTypedAttributeValue does: a write may keep a value of an attribute this build cannot
+// create yet in the form a stored document holds it (refuseSetMinutes).
 func typedDirectiveRefusal(directive *typedDirective) error {
 	if !directive.Closed && directive.Parent().Kind() == ast.KindDocument {
 		return fmt.Errorf("%w: typed block %q is unclosed at document level", ErrSchema, directive.Name)
@@ -212,7 +216,11 @@ func typedDirectiveRefusal(directive *typedDirective) error {
 		if !definition.InMarkdown() {
 			continue
 		}
-		value, err := parseTypedAttributeValue(directive.Name, name, definition, raw)
+		read := parseStoredTypedAttributeValue
+		if directive.written && createsElement(Element{Kind: AttributeElement, Block: directive.Name, Name: name}) {
+			read = parseTypedAttributeValue
+		}
+		value, err := read(directive.Name, name, definition, raw)
 		if err != nil {
 			return fmt.Errorf("%w: typed block %q attribute %q: %w", ErrSchema, directive.Name, name, err)
 		}

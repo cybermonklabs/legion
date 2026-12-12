@@ -599,9 +599,15 @@ await test("minutes attributes parse, edit and serialize whole minutes", async (
       content: [{ ...before.child(0).toJSON(), attrs: { blockId: "timed-1", duration: value } }],
     });
     const serializeError = thrownBy(() => proof.serializeMarkdown(invalid));
+    // A whole count outside the bound is one a document may hold, which no write sets and the
+    // serializer writes as the plain count.
+    const held = typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
     assert(
-      serializeError?.message.includes('"duration"') === true,
-      `serialized invalid minutes ${value}`
+      held
+        ? serializeError === undefined &&
+            proof.serializeMarkdown(invalid) === markdown(String(value))
+        : serializeError?.message.includes('"duration"') === true,
+      `serialized minutes ${value}`
     );
   }
 

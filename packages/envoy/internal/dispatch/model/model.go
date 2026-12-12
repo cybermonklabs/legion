@@ -2278,7 +2278,13 @@ func (v BlockAttributeValue) MarshalJSON() ([]byte, error) {
 		type fields BlockAttributeValue
 		return json.Marshal(fields(v))
 	}
-	minutes, err := strconv.ParseUint(v.Value, 10, 64)
+	// A stored version's opening line can write the minutes as ASCII digits followed by one `m`,
+	// which the parse of a stored document reads as that many minutes (pmdoc's storedMinutes), and
+	// a version's source lists the value as its line writes it (pmdoc.VersionSource). The read of
+	// `<digits>m` exists for the documents build 6cece6d2 stored, which wrote a size as its total
+	// minutes followed by one `m`; #6231's raise converts those documents and removes it.
+	digits, _ := strings.CutSuffix(v.Value, "m")
+	minutes, err := strconv.ParseUint(digits, 10, 64)
 	if err != nil {
 		return nil, fmt.Errorf("attribute %q of kind %s holds %q, which is no whole number of minutes: %w", v.Name, v.Kind, v.Value, err)
 	}

@@ -7,16 +7,42 @@
     { "written": "10000", "minutes": 10000 },
     { "written": "090", "minutes": 90 }
   ],
+  "held": [
+    { "written": "0", "minutes": 0 },
+    { "written": "10001", "minutes": 10001 },
+    { "written": "12000", "minutes": 12000 },
+    { "written": "9007199254740991", "minutes": 9007199254740991 }
+  ],
+  "stored": [
+    { "written": "90m", "minutes": 90 },
+    { "written": "1m", "minutes": 1 },
+    { "written": "45m", "minutes": 45 },
+    { "written": "120m", "minutes": 120 },
+    { "written": "10000m", "minutes": 10000 },
+    { "written": "090m", "minutes": 90 },
+    { "written": "0m", "minutes": 0 },
+    { "written": "10001m", "minutes": 10001 },
+    { "written": "12000m", "minutes": 12000 },
+    { "written": "9007199254740991m", "minutes": 9007199254740991 }
+  ],
   "invalid": [
-    "90m",
     "1h30m",
     "30s",
     "2h",
+    "90s",
+    "90h",
+    "90M",
+    "90mm",
+    "90 m",
+    "m",
+    "-5m",
+    "+5m",
+    "1.5m",
+    "9007199254740992m",
+    "99999999999999999999999m",
     "1.5",
     "-1",
     "+5",
-    "0",
-    "10001",
     "",
     " ",
     " 90",
@@ -26,6 +52,7 @@
     "0x10",
     "1_000",
     "NaN",
+    "9007199254740992",
     "99999999999999999999999"
   ]
 }

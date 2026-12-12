@@ -3,10 +3,13 @@ body: |-
   The generic block attribute kind `minutes` holds a whole number of minutes from 1 to
   `MINUTES_ATTRIBUTE_MAX` (10000), which `dispatch-api-limits.ts` exports and the Go
   generator emits as `contracts.MinutesAttributeMax`. Its written form is a base-10 integer
-  (`90`), and writers write the plain integer; a unit, a fraction, a sign, zero and more than
-  the bound are refused. The OpenAPI `BlockAttributeValue` declares `value` as a string or an
-  integer: a `minutes` attribute's value is the JSON number of minutes. This adds no deployed
-  block attribute and changes no block-schema version.
+  (`90`), and a build that creates the attribute writes the plain integer; a write that sets or
+  changes a value refuses a unit, a fraction, a sign, zero and more than the bound. A read of a
+  stored document refuses a unit, a fraction and a sign too, but takes digits followed by one `m`
+  (`90m`) as that many minutes, and any whole count, zero and more than the bound among them, as
+  that count. The OpenAPI `BlockAttributeValue` declares `value` as a string or an integer: a
+  `minutes` attribute's value is the JSON number of minutes. This adds no deployed block
+  attribute and changes no block-schema version.
 time: 2026-12-09T05:50:11Z
 custom:
   Issue: pr8364

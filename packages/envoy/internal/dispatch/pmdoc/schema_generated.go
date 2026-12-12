@@ -134,11 +134,20 @@ const (
 // points at blocks: canonical block references (parseBlockPointerValue in @legion/contracts'
 // dispatch-block-ref.ts), each making an edge of the attribute's name. An `ask` attribute names one
 // ask of the block's own issue, as `dispatch://<ISSUE>/ask/<id>`, never a part of one. A `minutes`
-// attribute holds a whole number of minutes from 1 to MINUTES_ATTRIBUTE_MAX (@legion/contracts'
-// dispatch-api-limits.ts). Its written form is a base-10 integer, ASCII digits alone (90), and
-// writers write the plain integer; a unit, a fraction, a sign, a space, zero and more than the
-// bound are refused, and leading zeros read as the number they spell. JSON and Yjs store the
-// number, and each API read of a block's attributes gives it as a JSON number.
+// attribute holds a whole number of minutes. Its written form is a base-10 integer, ASCII digits
+// alone (90): leading zeros read as the number they spell, and a unit, a fraction, a sign and a
+// space are refused. Every read of a stored document also takes ASCII digits followed by exactly
+// one `m` (90m) as that many minutes, and takes any whole count a document holds as that count. A
+// write keeps a value it leaves unchanged and may remove one. A write sets or changes a value only
+// where the build creates the attribute: there only to a whole number of minutes from 1 to
+// MINUTES_ATTRIBUTE_MAX (@legion/contracts' dispatch-api-limits.ts), and it refuses the `m` form,
+// as any unit, and writes the plain integer. Where the build reads the attribute but does not
+// create it yet, as it reads a plan task's `size` before the block schema version that creates it,
+// every write that sets or changes a value is refused, a write may give a value it keeps in either
+// form, and the server writes each value back as its count followed by one `m`. The `m` form exists
+// for the documents build 6cece6d2 stored, which wrote a size as its total minutes followed by one
+// `m`; #6231's raise converts those documents and removes it. JSON and Yjs store the number, and
+// each API read of a block's attributes gives it as a JSON number.
 type BlockAttributeKind string
 
 const (

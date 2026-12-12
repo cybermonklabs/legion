@@ -280,6 +280,19 @@ test("task skills and docs are created at 16, size is read from 16 and created f
     expect(attrs.docs).toEqual(["README.md"]);
     expect(reader.serializeMarkdown(doc)).toContain(`size="${minutes}"`);
   }
+  // A document an earlier build of 16 stored can hold a size as its total minutes followed by one
+  // `m`, any whole count (`0m`, `12000m`), and a later write keeps a count outside the bound as the
+  // plain count (`12000`): the editor reads each as that count and writes the plain count. The read
+  // of `<digits>m` and the counts outside the bound exist for documents build 6cece6d2 stored;
+  // #6231's raise converts those documents and removes them.
+  for (const { written, minutes } of [
+    ...minutesAttributeValues.stored,
+    ...minutesAttributeValues.held,
+  ]) {
+    const doc = reader.parseMarkdown(`:::plan_task{#task size="${written}"}\nBody.\n:::`);
+    expect(blockOfType(doc, "plan_task").attrs.size).toBe(minutes);
+    expect(reader.serializeMarkdown(doc)).toContain(`size="${minutes}"`);
+  }
   // A block that names none of them holds null for each, which y-prosemirror writes no key for,
   // so a build before 16, which reads plan_task but none of them, still reads the block.
   const plain = reader.parseMarkdown(":::plan_task{#task}\nBody.\n:::");
@@ -347,6 +360,24 @@ test("task skills and docs are created at 16, size is read from 16 and created f
       expect(handle.setBlockAttributes("task", { size: 90 })).toBe(true);
       expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(90);
       expect(handle.getMarkdown()).toContain('size="90"');
+    },
+    { blockSchema: { ...manifest, version: sizeCreatableSince } }
+  );
+  // That editor keeps a stored count outside the bound when it sets another attribute of the task,
+  // writes it as the plain count, and sets no count outside the bound.
+  await withMarksEditor(
+    ':::plan_task{#task size="12000m"}\nBody.\n:::',
+    ({ handle, view }) => {
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(12000);
+      expect(handle.setBlockAttributes("task", { skills: ["developing-ci"] })).toBe(true);
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(12000);
+      expect(handle.getMarkdown()).toContain('size="12000"');
+      for (const size of [0, MINUTES_ATTRIBUTE_MAX + 1, 12001]) {
+        expect(() => handle.setBlockAttributes("task", { size })).toThrow(
+          `must be a whole number of minutes from 1 to ${MINUTES_ATTRIBUTE_MAX}`
+        );
+      }
+      expect(blockOfType(view.state.doc, "plan_task").attrs.size).toBe(12000);
     },
     { blockSchema: { ...manifest, version: sizeCreatableSince } }
   );
