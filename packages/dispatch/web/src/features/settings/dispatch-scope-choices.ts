@@ -99,6 +99,11 @@ export const SET_P0: DispatchScopeChoice<"p0"> = {
   label: "Set P0",
 };
 
+/** What the issue-create grant allows. The consent page names it under the broker's word
+ *  `person`, and a Settings token's row names a stored grant of it beside its boxes, which draw
+ *  no box for it until INFRA-4117's client stage accepts it as an input. */
+export const ISSUE_CREATE_ALLOWS = "Create issues in projects you can access.";
+
 /** The broker's consentable words, separate from the granular Settings token choices.
  *  `person` grants the ten resources and issue creation (`issue-create`), never approve; the
  *  broker takes no consent word of its own for issue creation. Contracts' own key type requires
@@ -110,7 +115,7 @@ const SIGN_IN_SCOPE_CHOICES: Readonly<
   person: {
     allows: [
       ...RESOURCE_SCOPE_CHOICES.map((scope) => scope.allows),
-      "Create issues in projects you can access.",
+      ISSUE_CREATE_ALLOWS,
     ].join(" "),
     id: "person",
     label: "Dispatch actions",

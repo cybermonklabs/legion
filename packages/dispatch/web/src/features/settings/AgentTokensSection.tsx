@@ -4,7 +4,12 @@ import { type FormEvent, type ReactNode, useState } from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
-import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
+import type {
+  AgentToken,
+  CreatedAgentToken,
+  DispatchScope,
+  DispatchTokenScope,
+} from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -46,6 +51,7 @@ import { settingsSubmitButton } from "./classes";
 import {
   APPROVE,
   type DispatchScopeChoice,
+  ISSUE_CREATE_ALLOWS,
   READ_ONLY,
   RESOURCE_SCOPE_CHOICES,
   SET_P0,
@@ -134,6 +140,13 @@ const NEW_TOKEN_SCOPES: readonly DispatchTokenScope[] = [
 function heldScopes(scopes: readonly string[] | null): DispatchTokenScope[] {
   return DISPATCH_TOKEN_SCOPES.filter((known) => scopes?.includes(known) ?? false);
 }
+
+/** The creation grant Dispatch stores, lists and keeps through a change of a token's scopes, but
+ *  which the mint and edit inputs do not take until INFRA-4117's client stage. A writing token's
+ *  row names it beside its boxes and draws no box for it, and no mint, PATCH or Replace sends it
+ *  (`heldScopes`), so only a revoke ends it. This type stops compiling once
+ *  `DISPATCH_TOKEN_SCOPES` takes the word as an input, when it gets a box instead. */
+const READER_ONLY_ISSUE_CREATE: Exclude<DispatchScope, DispatchTokenScope> = "issue-create";
 
 /** The whole set after one box is ticked or cleared: the words `offered` draws, in its order, and
  *  after them each word of `held` it does not draw, kept as it is. A row draws Set P0 only once
@@ -351,7 +364,9 @@ export function AgentTokensSection(): ReactNode {
         };
   const candidates = lost === null ? [] : lostTokens(tokens.data, lost);
   /** Revokes `token` - once the reader confirms it, by its label and when it was made - and then
-   *  mints another under its label, holding the scopes the lost one held. */
+   *  mints another under its label, holding the lost token's accepted input words (`heldScopes`).
+   *  A stored reader-only grant, issue-create before INFRA-4117's client stage, is not carried:
+   *  no mint may send it then, and a revoke is how such a grant ends. */
   const replaceLost = (token: AgentToken) => {
     const made = new Date(token.created_at).toLocaleString();
     if (
@@ -451,18 +466,25 @@ export function AgentTokensSection(): ReactNode {
                       {tokenScopes.includes("read") ? (
                         <ReadOnlyScopes held={tokenScopes} subject={token.name} />
                       ) : (
-                        <TokenScopeChoices
-                          chosen={WRITING_TOKEN_SCOPES.filter((scope) =>
-                            tokenScopes.includes(scope)
-                          )}
-                          disabled={token.revoked_at !== null}
-                          held={setTokenScopes.isPending}
-                          offered={offersP0 ? WRITING_SCOPES : WRITING_SCOPES_WITHOUT_P0}
-                          onChoose={(scopes) =>
-                            setTokenScopes.mutate({ id: token.id, name: token.name, scopes })
-                          }
-                          subject={token.name}
-                        />
+                        <>
+                          <TokenScopeChoices
+                            chosen={WRITING_TOKEN_SCOPES.filter((scope) =>
+                              tokenScopes.includes(scope)
+                            )}
+                            disabled={token.revoked_at !== null}
+                            held={setTokenScopes.isPending}
+                            offered={offersP0 ? WRITING_SCOPES : WRITING_SCOPES_WITHOUT_P0}
+                            onChoose={(scopes) =>
+                              setTokenScopes.mutate({ id: token.id, name: token.name, scopes })
+                            }
+                            subject={token.name}
+                          />
+                          {token.scopes?.includes(READER_ONLY_ISSUE_CREATE) ? (
+                            <p className={`mt-2 text-sm font-medium ${textSecondaryOnSurface}`}>
+                              {ISSUE_CREATE_ALLOWS}
+                            </p>
+                          ) : null}
+                        </>
                       )}
                     </TableCell>
                     <TableCell align="right">
