@@ -1179,7 +1179,7 @@ func listCallingTheNoteInAListItem(words, row, name string) blockInContainers {
 		read[index], written[index] = calls+" the note.", calls+"[^1] the note."
 	}
 	return blockInContainers{name: name, opener: "- The " + words + " outer item of " + row + ".\n  ", prefix: "  ",
-		items: read, bare: "- " + strings.Join(written, "\n- ")}
+		items: read, bare: "* " + strings.Join(written, "\n* ")}
 }
 
 // requireLatestVersionOneWithNoParents fails unless the latest version of document artifactID is
