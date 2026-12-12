@@ -1,0 +1,20 @@
+Control term-from-owner-key-only of fanout-v-engine: a contender takes its term from the owner key
+alone, one above the term the key holds, so after a restore of envoy_fanout to before a takeover its
+term is below the term the fences' versions name, both installs are refused as superseded, and the
+partition stays unowned.
+It must fail TestAContenderAfterAnEnvoyFanoutRestoreTakesATermAboveEveryFence:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestAContenderAfterAnEnvoyFanoutRestoreTakesATermAboveEveryFence$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/contender.go
++++ b/packages/envoy/internal/fanout/store/contender.go
+@@ -206,7 +206,9 @@
+ 				return fmt.Errorf("store: read partition %d's fence %s: %w", c.cfg.Partition, f.Subject, err)
+ 			}
+ 			if version != nil {
+-				term = max(term, version.fence.Term)
++				// Control term-from-owner-key-only: the fences' terms take no part in the
++				// contender's term.
++				_ = version
+ 			}
+ 		}
+ 		record := listenerwire.FanoutOwner{

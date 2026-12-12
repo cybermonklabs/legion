@@ -466,6 +466,71 @@ func TestAnEnvoyFanoutRestoreRebuildsFromTheRestoredCheckpoint(t *testing.T) {
 	}
 }
 
+// holderD is a fourth replica, which contends for a partition after the other three owned it.
+const holderD = "replica-d"
+
+// A restore of envoy_fanout to before a takeover takes the owner key back below the terms the
+// fences' versions name, and a contender still acquires both fences, at a term above every one of
+// them, while every former owner stays refused. Owner A acquires the partition at term 1;
+// envoy_fanout is snapshotted; B and then C take it over, at terms 2 and 3, and C's term stands in
+// both fences; envoy_fanout is restored from the snapshot, so its owner key names A, active at term
+// 1, at A's revision again. Contender D acquires in every step at its first attempt: at term 4, the
+// owner key active at D's fence sequences, and each fence holding one version, D's. A copy and a
+// control record under each former owner's fence are refused, and A's state batch, whose owner
+// revision the restore made current again, is refused once D holds the key; D's copy, control
+// record and state batch are stored. The writer hold of the restore stops a former owner whose
+// revision the restored stream's reused sequences may reach, so B and C write no state batch here.
+func TestAContenderAfterAnEnvoyFanoutRestoreTakesATermAboveEveryFence(t *testing.T) {
+	r := startRestoreRig(t)
+	const p = 0
+	a, aJS, _ := r.acquire(t, 0, config(p, holderA))
+	snap := r.snapshot(t, stateStream)
+	b, bJS, _ := r.acquire(t, 1, config(p, holderB))
+	c, cJS, _ := r.acquire(t, 2, config(p, holderC))
+	if b.Term() != 2 || c.Term() != 3 {
+		t.Fatalf("B and C hold terms %d and %d, want 2 and 3", b.Term(), c.Term())
+	}
+	r.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 3)
+	r.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 3)
+	r.restore(t, stateStream, snap, "fanout-state-restored", "restore-state-1")
+	r.requireOwner(t, p, 1, holderA, listenerwire.FanoutPhaseActive, a)
+
+	d, dJS, _ := r.acquire(t, 0, config(p, holderD))
+	if d.Term() != 4 {
+		t.Fatalf("D acquires at term %d, want 4, above the term 3 both fences' versions name", d.Term())
+	}
+	r.requireOwner(t, p, 4, holderD, listenerwire.FanoutPhaseActive, d)
+	r.requireVersions(t, bus.Stream, native.CopyFenceSubject(p), 4)
+	r.requireVersions(t, native.MailboxStream, native.MailboxFenceSubject(p), 4)
+
+	for _, former := range []struct {
+		name  string
+		owner *store.Owner
+		js    jetstream.JetStream
+	}{{"A", a, aJS}, {"B", b, bJS}, {"C", c, cJS}} {
+		_, err := r.copyUnder(t, former.js, p, r.source(t, p), former.owner.MailboxFence().Seq)
+		requireRefusedByFence(t, former.name+"'s copy after D acquired", err)
+		_, err = controlUnder(t, former.js, p, native.AuthorityPassSubject, former.owner.CopyFence().Seq)
+		requireRefusedByFence(t, former.name+"'s control record after D acquired", err)
+	}
+	src := r.source(t, p)
+	if err := a.Advance(testnats.Context(t), r.checkpointAt(t, src), nil); err != nil {
+		t.Fatalf("A's progress through %d: %v", src, err)
+	}
+	requireStop(t, "A's state batch after D acquired", a.Checkpoint(testnats.Context(t)), store.ErrStateWriteRefused)
+
+	if _, err := r.copyUnder(t, dJS, p, src, d.MailboxFence().Seq); err != nil {
+		t.Fatalf("D's copy under its mailbox fence: %v", err)
+	}
+	if _, err := controlUnder(t, dJS, p, native.AuthorityPassSubject, d.CopyFence().Seq); err != nil {
+		t.Fatalf("D's control record under its copy fence: %v", err)
+	}
+	r.commit(t, d, writerOf(t, d, 0), src)
+	if checkpoint, ok := r.checkpoint(t, p); !ok || checkpoint.SourceSeq != src {
+		t.Fatalf("partition %d's checkpoint is %+v (present %t), want D's at %d", p, checkpoint, ok, src)
+	}
+}
+
 // A source with no Nats-Msg-Id keeps its position publication id across a restore, so its rebuilt
 // copy is the copy written before (fanout-v-ids case 4). Context c1 of session B takes B's direct
 // mail; ENVOY_MAILBOXES is snapshotted; a source of direct mail to B with no Nats-Msg-Id is stored,

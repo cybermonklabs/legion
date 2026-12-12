@@ -6,13 +6,15 @@
 // # Acquisition
 //
 // A replica acquires a partition in ordered steps (Contender): it writes the owner key
-// owner.<partition> at a higher term, phase acquiring; it installs that term's copy fence and
-// mailbox fence, each by compare-and-set on its own subject's last sequence, with no Nats-Msg-Id
-// and no TTL; and it writes the owner key active with both fence sequences, by compare-and-set on
-// the revision it wrote. Only that activation makes an Owner, so nothing is processed before all
-// three are installed. A contender that stops part way is superseded by the next one's higher
-// term: its later fence installs find a higher term's version and are refused, and its activation
-// finds the owner key moved and is refused.
+// owner.<partition> at a term above the key's and above the term each fence's current version
+// names, phase acquiring, so an owner key a restore of envoy_fanout took back below a later
+// takeover's fences leaves no partition unowned; it installs that term's copy fence and mailbox
+// fence, each by compare-and-set on its own subject's last sequence, with no Nats-Msg-Id and no
+// TTL; and it writes the owner key active with both fence sequences, by compare-and-set on the
+// revision it wrote. Only that activation makes an Owner, so nothing is processed before all three
+// are installed. A contender that stops part way is superseded by the next one's higher term: its
+// later fence installs find a higher term's version and are refused, and its activation finds the
+// owner key moved and is refused.
 //
 // # Fences
 //

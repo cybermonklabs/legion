@@ -169,12 +169,16 @@ func Acquire(ctx context.Context, conn *nats.Conn, cfg Config) (*Owner, error) {
 // Term is the term the contender took at step 1; 0 before.
 func (c *Contender) Term() uint64 { return c.record.Term }
 
-// TakeOwnerKey is step 1: it writes the owner key at one term above the term it holds, phase
-// acquiring and no fence installed, by compare-and-set on the revision it read, or creates the key
-// at term 1 where the partition never had an owner. A bucket read may be answered by a copy behind
-// the key's last write, whose revision the write then names wrongly, and another contender may
-// write the key between the read and the write: either refuses the write, and TakeOwnerKey reads
-// and writes again, maxAttempts times in all, each time one term above the term it then reads.
+// TakeOwnerKey is step 1: it writes the owner key at one term above the highest of the term the
+// key holds and the terms the current versions of both fences name, each read at its stream's
+// leader, phase acquiring and no fence installed, by compare-and-set on the revision it read, or
+// creates the key where the partition never had an owner. A restore of envoy_fanout can take the
+// owner key back below a later takeover's term, which the fences, in the other streams, keep: a term
+// above the key's alone would be refused at both installs, and the partition would stay unowned. A
+// bucket read may be answered by a copy behind the key's last write, whose revision the write then
+// names wrongly, and another contender may write the key between the read and the write: either
+// refuses the write, and TakeOwnerKey reads and writes again, maxAttempts times in all, each time
+// at a term it reads again.
 func (c *Contender) TakeOwnerKey(ctx context.Context) error {
 	if c.revision != 0 {
 		return fmt.Errorf("store: partition %d's contender took the owner key already, at term %d", c.cfg.Partition, c.record.Term)
@@ -195,8 +199,18 @@ func (c *Contender) TakeOwnerKey(ctx context.Context) error {
 			}
 			revision = entry.Revision()
 		}
+		term := current.Term
+		for _, f := range []Fence{copyFenceOf(c.cfg.Partition), mailboxFenceOf(c.cfg.Partition)} {
+			version, err := currentVersion(ctx, c.h.js, f)
+			if err != nil {
+				return fmt.Errorf("store: read partition %d's fence %s: %w", c.cfg.Partition, f.Subject, err)
+			}
+			if version != nil {
+				term = max(term, version.fence.Term)
+			}
+		}
 		record := listenerwire.FanoutOwner{
-			Term:    current.Term + 1,
+			Term:    term + 1,
 			Holder:  c.cfg.Holder,
 			Phase:   listenerwire.FanoutPhaseAcquiring,
 			Unknown: current.Unknown,
