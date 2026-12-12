@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The pi-envoy job's pack (//packages/pi-envoy:pack), the release's pack (release.yaml's
+# The graph target //packages/pi-envoy:pack and the release's pack (release.yaml's
 # pi_envoy_build job): the manifest pointed at the one bundle, then scripts/pi-plugin-prepack.sh,
 # which bundles envoy.ts, writes dist/THIRD_PARTY_NOTICES (failing the pack on a bundled package
 # whose license cannot be determined) and stages this plugin's skills. The listing shows
@@ -7,8 +7,9 @@
 # its skills.
 #
 # It rewrites package.json, so it runs in a copy of the package (the target's). The tarball goes
-# to <destination>, by default the target's undeclared outputs, from which the job uploads
-# pi-envoy-pr.
+# to <destination>, by default the target's undeclared outputs. The test-x86_64 leg retains it
+# in bazel-bep-<job>-<leg>: find //packages/pi-envoy:pack in ordinary/bep.json, then test.outputs
+# beside that result's test.log, rather than assuming a leg number.
 #
 # Usage: scripts/pack-check.sh [destination]
 set -euo pipefail

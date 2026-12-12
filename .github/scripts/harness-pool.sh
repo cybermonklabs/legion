@@ -113,7 +113,7 @@
 # seconds. It is a seam for harness-pool.test.sh alone, which stops a harness at its bound in a
 # few seconds rather than in minutes; no workflow sets it.
 #
-# Its tests are in harness-pool.test.sh, which ci.yaml's test job runs.
+# Its tests are in harness-pool.test.sh, which a test leg of ci.yaml runs.
 set -euo pipefail
 shopt -s inherit_errexit
 

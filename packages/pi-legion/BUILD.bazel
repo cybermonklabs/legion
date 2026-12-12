@@ -196,8 +196,8 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: the release's pack (scripts/pack-check.sh): the tarball goes to the target's
-# undeclared outputs, from which the job uploads pi-legion-pr.
+# The test-arm64 leg retains //packages/pi-legion:pack's tarball in its undeclared outputs.
+# Find the label in the run's bazel-bep-* ordinary/bep.json, then its test.outputs beside test.log.
 bun_script_test(
     name = "pack",
     command = [

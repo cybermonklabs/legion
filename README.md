@@ -229,11 +229,12 @@ in five runs of 2026-11-27 that gave Bun no durations, the 224 s
 (probe run 46049571159). A file the timings do not name still
 runs; the order changes how long the step takes, never what runs. Refresh the file when a file's
 duration changes by minutes, from CI's runner: `bun test --parallel=4 --timings=<copy> --update-timings`
-writes each file's duration into the copy. The normal pi-legion CI lane's
-`//packages/pi-legion:bun_test` target adds `--update-timings` to its existing `test:main` run;
+writes each file's duration into the copy.
+The `//packages/pi-legion:bun_test` target adds `--update-timings` to its existing `test:main` run;
 it still uses four workers and the committed map as input, with no second suite invocation.
-The lane's `bazel-bep-pi-legion-pi-legion-1` artifact retains the generated map at
-`testlogs/packages/pi-legion/bun_test/test.outputs/test-timings.json`.
+Find that label in `ordinary/bep.json` across the run's `bazel-bep-*` artifacts (`bazel-bep-<job>-<leg>`).
+The matching artifact retains the generated map under `ordinary/testlogs/packages/pi-legion/bun_test/test.outputs/test-timings.json`.
+Use the test result's `test.log` URI to locate its testlogs directory if the configuration changes its path; packing can move the label between legs.
 Treat that map as evidence: update only the committed entries that need a refresh, not unrelated
 measurement noise.
 

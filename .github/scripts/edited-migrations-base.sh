@@ -64,7 +64,7 @@
 # On a dispatch with migration-base, --require-ancestor requires that commit to be an
 # ancestor of the checked commit and exits 2 otherwise. It deepens the checked commit
 # until the registry's first-parent range has no shallow boundary.
-# ci.yaml's test job runs edited-migrations-base.test.sh.
+# A test leg of ci.yaml runs edited-migrations-base.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 
