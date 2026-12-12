@@ -1423,8 +1423,9 @@ func (s *server) routeContext(limitWrites bool, handler http.HandlerFunc) http.H
 // through server.begin holds a slot, as every write transaction server.begin opens does. A
 // read-only transaction takes none on any route, such as the search's scan (beginSearchScan) and
 // the reads of an issue's Legion state (readLegionIssue) and of the Legion board (readRecorded).
+// ctx is also marked as the context whose end is the call's own (withCallContext).
 func (s *server) markCaller(ctx context.Context, limitWrites bool) context.Context {
-	marked := docs.WithCallerRequest(store.WithTransactionTracking(ctx))
+	marked := docs.WithCallerRequest(store.WithTransactionTracking(withCallContext(ctx)))
 	if !limitWrites {
 		return marked
 	}

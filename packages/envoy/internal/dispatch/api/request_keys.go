@@ -600,7 +600,9 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		// keepsFailure is the run's flag that a 5xx it answers is its key's answer, which its
 		// handler sets (keepKeyedFailure).
 		var keepsFailure atomic.Bool
-		runs := context.WithValue(detached, requestKeyClaimKey{}, claim)
+		// The run's own context is the call's (withCallContext): its limit, not the request's
+		// end, is what ends the call from here on.
+		runs := context.WithValue(withCallContext(detached), requestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, keepKeyedFailureKey{}, &keepsFailure)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running))
 		run(answer, r.WithContext(runs))

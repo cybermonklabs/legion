@@ -478,11 +478,12 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 // joins the context's deadline to its refusal, and closureBoundHit reads it there. The closure's
 // context ends referencesClosureBound and a second after the read starts, well inside the
 // docs.WriteWaitBound the request has from its start, so only that context can end the wait, and
-// the answer comes no earlier than it. The control is the read before the slots are held: the
-// same request answers 200.
+// the answer comes no earlier than it. The server runs under that bound itself
+// (testServerOptions' referencesBound), since a test server's own reads run past any run. The
+// control is the read before the slots are held: the same request answers 200.
 func TestIssueReferencesAnswerTheirOwnBoundWhileEveryWriteSlotIsHeld(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{referencesBound: referencesClosureBound})
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createReferenceAPIIssue(t, handler, "CORE")
 	if response := issueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {

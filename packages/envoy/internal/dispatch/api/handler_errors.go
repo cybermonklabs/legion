@@ -549,8 +549,12 @@ const (
 // context a pool or a tracer ended while the call's was live
 // (TestAReplyWhoseRouteReadFailsIsNotRefused), a context a handler's server cancelled under a
 // live request, or a bound a handler put on one of its waits
-// (TestAServerCancelStillAnswers500WithItsErrorLine). A nil r - a test hook's acknowledgement,
-// which answers for no request (runTestHook) - leaves only the server's lifetime to read.
+// (TestAServerCancelStillAnswers500WithItsErrorLine). A bound a handler put on the whole context
+// it hands on, as createDefinition's defineBound is, is one of those too: the call's own context is
+// the one the route or the keyed layer marked (withCallContext), not the one r carries by the
+// time the handler fails, so that bound ending leaves the call's own context live. A nil r - a test
+// hook's acknowledgement, which answers for no request (runTestHook) - leaves only the server's
+// lifetime to read.
 func (s *server) endedWithACancelledContext(r *http.Request, err error) callEnd {
 	var call context.Context
 	if r != nil {
@@ -560,7 +564,9 @@ func (s *server) endedWithACancelledContext(r *http.Request, err error) callEnd 
 }
 
 // endOfCall is endedWithACancelledContext for the call whose context is call, the one r carries,
-// and nil for none.
+// and nil for none. Whether the keyed run or the request ended is read on the call's own context
+// (callContext), and the whole-write bound on call's mark, which every context made from the
+// request carries.
 func (s *server) endOfCall(call context.Context, err error) callEnd {
 	deadline := errors.Is(err, context.DeadlineExceeded)
 	if !deadline && !errors.Is(err, context.Canceled) {
@@ -572,9 +578,10 @@ func (s *server) endOfCall(call context.Context, err error) callEnd {
 	if call == nil {
 		return callLive
 	}
+	own := callContext(call)
 	_, keyed := call.Value(requestKeyClaimKey{}).(requestKeyClaim)
 	switch {
-	case keyed && call.Err() != nil:
+	case keyed && own.Err() != nil:
 		return callKeyedRunLimit
 	// A call past WriteRequestBound has every DeadlineExceeded answered 503, a bound a handler put
 	// on one of its own waits included, since the error names no deadline. That edge stays: by
@@ -582,10 +589,30 @@ func (s *server) endOfCall(call context.Context, err error) callEnd {
 	// retryable 503 the call would be owed for that bound.
 	case deadline && docs.WriteRequestBoundPassed(call):
 		return callWriteBound
-	case call.Err() != nil:
+	case own.Err() != nil:
 		return callRequestEnded
 	}
 	return callLive
+}
+
+// callContextKey carries the context whose end is a call's own end (withCallContext).
+type callContextKey struct{}
+
+// withCallContext marks ctx as the context whose end is the call's own end: the request's, which
+// its client or net/http ends, as routeContext marks it (markCaller), or a keyed run's, which its
+// limit ends, as keyedWrites marks it. A context a handler makes from it keeps the mark, so
+// endOfCall reads the end of that context however the handler bounds its own work.
+func withCallContext(ctx context.Context) context.Context {
+	return context.WithValue(ctx, callContextKey{}, ctx)
+}
+
+// callContext is the context withCallContext marked on call, or call itself where nothing marked
+// one, as for a socket's call or a test that hands writeHandlerError a request of its own.
+func callContext(call context.Context) context.Context {
+	if own, ok := call.Value(callContextKey{}).(context.Context); ok {
+		return own
+	}
+	return call
 }
 
 // cutByABound reports whether err ended work of the call whose context is call by a bound of the

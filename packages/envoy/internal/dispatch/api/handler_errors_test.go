@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -172,8 +173,10 @@ func TestASearchItsClientClosedIsLoggedAs499(t *testing.T) {
 
 // A cancel the client did not cause leaves the request's own context live, so writeHandlerError
 // still answers it 500 with its ERROR line and the request line reads 500: a handler's context
-// the server cancelled, a handler's own deadline, and a failure of the handler's own after its
-// client closed, which is no cancel at all. A request its own client closed is the one that reads
+// the server cancelled, a handler's own deadline, a bound a handler put on the whole context it
+// hands on (as createDefinition's defineBound is), on a request or inside a keyed run, and a
+// failure of the handler's own after its client closed, which is no cancel at all. A request its
+// own client closed is the one that reads
 // 499 with the debug line in place of the ERROR line, and is answered 503
 // DOC_SERVICE_UNAVAILABLE, since its error is its own context's end (endedWithACancelledContext).
 // A call that a bound of the server's own ended - the shutdown, a keyed run's limit, the
@@ -214,15 +217,41 @@ func TestAServerCancelStillAnswers500WithItsErrorLine(t *testing.T) {
 			served: &server{lifetime: shutDown}, bound: callShutdown,
 		},
 		{
+			// A handler that bounds its whole work puts its deadline on the context the route
+			// marked as the call's own (markCaller's withCallContext), and fails on that.
+			name: "a bound the handler put on the request's context passed", err: fmt.Errorf("define words: %w", context.DeadlineExceeded),
+			call: func(request context.Context) context.Context {
+				bounded, stop := context.WithTimeout(withCallContext(request), 0)
+				testcleanup.Add(t, stop)
+				return bounded
+			},
+			fault: true,
+		},
+		{
 			// The keyed layer hands its handler the request on the run's own context, which
-			// keeps the request's values, carries the run's claim and ends at the run's limit.
+			// keeps the request's values, carries the run's claim, is marked as the call's own
+			// (withCallContext) and ends at the run's limit.
 			name: "a keyed run's limit passed", err: fmt.Errorf("list projects: %w", context.DeadlineExceeded),
 			call: func(request context.Context) context.Context {
 				run, stop := context.WithTimeout(context.WithoutCancel(request), 0)
 				testcleanup.Add(t, stop)
-				return context.WithValue(run, requestKeyClaimKey{}, requestKeyClaim{})
+				return context.WithValue(withCallContext(run), requestKeyClaimKey{}, requestKeyClaim{})
 			},
 			bound: callKeyedRunLimit,
+		},
+		{
+			// The same bound inside a keyed run whose limit has not passed: the run's own context
+			// is live, so the bound is the handler's, not the run's limit.
+			name: "a bound the handler put on a keyed run's context passed", err: fmt.Errorf("define words: %w", context.DeadlineExceeded),
+			call: func(request context.Context) context.Context {
+				run, stopRun := context.WithTimeout(context.WithoutCancel(request), time.Hour)
+				testcleanup.Add(t, stopRun)
+				runs := context.WithValue(withCallContext(run), requestKeyClaimKey{}, requestKeyClaim{})
+				bounded, stop := context.WithTimeout(runs, 0)
+				testcleanup.Add(t, stop)
+				return bounded
+			},
+			fault: true,
 		},
 		{
 			// Taken past the bound by its mark rather than by the clock, as the write-bound tests
