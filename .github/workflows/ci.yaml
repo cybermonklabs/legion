@@ -100,6 +100,7 @@ jobs:
       worker_image: ${{ steps.select.outputs.worker_image }}
       browser_image: ${{ steps.select.outputs.browser_image }}
       pgvector_textsearch_image: ${{ steps.select.outputs.pgvector_textsearch_image }}
+      llvm_image: ${{ steps.select.outputs.llvm_image }}
       merge_window_image: ${{ steps.select.outputs.merge_window_image }}
       contracts: ${{ steps.select.outputs.contracts }}
       test_fixtures: ${{ steps.select.outputs.test_fixtures }}
@@ -879,6 +880,18 @@ jobs:
       job: pgvector-textsearch-image
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
+  # why: .github/ci-notes/ci.md#why-the-llvm-toolchain-image-build-runs
+  llvm-image:
+    needs: changes
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.llvm_image == 'true') }}
+    uses: ./.github/workflows/ci-image-build.yaml
+    permissions: *image-build
+    with:
+      dockerfile: .github/llvm/llvm.Dockerfile
+      context: .github/llvm
+      job: llvm-image
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
   # why: .github/ci-notes/ci.md#the-merge-window-workers-image-is-built-on-every-change-to-what-it-builds-from
   merge-window-image:
     needs: changes
@@ -1049,6 +1062,7 @@ jobs:
       - worker-image
       - browser-image
       - pgvector-textsearch-image
+      - llvm-image
       - merge-window-image
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04-arm

@@ -1861,6 +1861,10 @@ commit's own `packages/envoy-client/scripts/build-dispatch-cli.sh`, and `go buil
 with `GOTOOLCHAIN=auto` and `-ldflags "-X main.buildCommit=<sha>"`.
 The install runs no lifecycle hook; the later commands generate and build their own inputs.
 `bun run build:web` is stamped with `DISPATCH_BUILD=<sha>`, so each commit builds the same web app wherever it runs.
+A commit with `packages/proof-editor/scripts/build-engine-bundle.ts` builds the Markdown engine
+bundle from that archive's own editor sources before `go build`, using the archive's own frozen
+install, and then needs the caller's cgo and pinned-clang environment (README.md, "Development").
+An older commit, which has no engine, builds as before.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"

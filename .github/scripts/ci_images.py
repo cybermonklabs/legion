@@ -95,6 +95,9 @@ BUILT_IMAGES = {
     ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": BuiltImage(
         "legion.pgvector-textsearch-image.source-sha256", ("linux/amd64", "linux/arm64")
     ),
+    ".github/llvm/llvm.Dockerfile": BuiltImage(
+        "legion.llvm-image.source-sha256", ("linux/amd64", "linux/arm64")
+    ),
 }
 
 

@@ -1,5 +1,8 @@
 exports_files(
-    ["runner.sh"],
+    [
+        "build.sh",
+        "runner.sh",
+    ],
     visibility = ["//visibility:public"],
 )
 

@@ -1,0 +1,9 @@
+#!/bin/sh
+# clang's -fuse-ld=lld runs this file. LLVM's release lld loads libxml2.so.2, which a newer host
+# carries under another name or not at all, so lld runs with the Debian 12 libxml2 and ICU
+# copied beside it in ../lib. `-flavor gnu` is what lld's ld.lld name selects.
+case $0 in
+  */*) dir=${0%/*} ;;
+  *) dir=$(dirname "$(command -v "$0")") ;;
+esac
+LD_LIBRARY_PATH="$dir/../lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" exec "$dir/lld" -flavor gnu "$@"

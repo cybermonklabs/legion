@@ -806,6 +806,24 @@ tools:
 # The URLs CI fetches that have no second source anywhere today, one entry per URL. Each is
 # allowed by its entry and by nothing else; the gate refuses any other unnamed release asset.
 no_second_source:
+  # Only llvm-image fetches the full release archives. It publishes a trimmed toolchain in the
+  # existing public CI image package; every build/test consumer fetches that image by digest,
+  # not these multi-gigabyte archives. A second copy of the inputs would duplicate the artifact
+  # whose derived image already answers for the toolchain's availability.
+  - url: https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-Linux-X64.tar.xz
+    digest: b3b7f2801d15d50736acea3c73982994d025b01c2f035b91ae3b49d1b575732b
+    pinned_in: .github/llvm/llvm.Dockerfile
+    pinned_as: ARG LLVM_X64_SHA256
+    why: >-
+      Only the LLVM image publisher reads the upstream archive, and all compilation jobs read
+      its much smaller derived image from this repository's package instead of the upstream.
+  - url: https://github.com/llvm/llvm-project/releases/download/llvmorg-21.1.8/LLVM-21.1.8-Linux-ARM64.tar.xz
+    digest: 65ce0b329514e5643407db2d02a5bd34bf33d159055dafa82825c8385bd01993
+    pinned_in: .github/llvm/llvm.Dockerfile
+    pinned_as: ARG LLVM_ARM64_SHA256
+    why: >-
+      Only the LLVM image publisher reads the upstream archive, and all compilation jobs read
+      its much smaller derived image from this repository's package instead of the upstream.
   # gitleaks, the engine .github/scripts/release-push.sh runs this repository's own private-name
   # rules with before each of its seven writes to a public GitHub repository. The version is the one
   # packages/daemon/go.mod holds for github.com/zricethezav/gitleaks/v8, so the binary that lane
