@@ -161,6 +161,14 @@ type Machine struct {
 	// armed is the time each armed timer is set for.
 	armed map[Timer]time.Time
 	out   []Effect
+
+	// moves are the old contexts of the scope changes in progress, in the order they began.
+	moves []*contextState
+	// ending says EndSession was taken, and closed that the session's Close went out; report is
+	// every answer the end's retirements took, in the order they came.
+	ending bool
+	closed bool
+	report []RetirementReport
 }
 
 // contextState is one context's state.
@@ -228,6 +236,15 @@ type contextState struct {
 	// each role receipt and lease read the context sends.
 	roles    []*roleState
 	attempts uint64
+
+	// leaving says a scope change stops the context: it takes no new item, sends no read and is
+	// never registered again; successor is that change's new context. predecessor is, for a new
+	// context, the old one whose last position write must be durable before it reads.
+	leaving     bool
+	successor   *contextState
+	predecessor *contextState
+	// retiring is the context's retirement, at a scope change or the session's end.
+	retiring *retirement
 }
 
 // activation is what the machine knows of a context's activation point: known with its point, or
@@ -286,12 +303,16 @@ const (
 	entryChained
 	// entryLive is a republished frame that waits for live handling.
 	entryLive
+	// entryReplay is an operator replay's copy that waits for the host, apart from any read.
+	entryReplay
 )
 
-// entry is one buffered frame, or a retention gap (gap set, frame empty) among a read's frames.
+// entry is one buffered frame, or a retention gap (gap set, frame empty) among a read's frames. A
+// copy frame holds its copy, or the permanent refusal it takes its place with.
 type entry struct {
 	frame   native.Frame
 	copy    *Copy
+	refusal *deadLetter
 	gap     *Gap
 	size    int
 	arrived uint64
@@ -318,13 +339,15 @@ type notice struct {
 	reg  *listenerwire.CatchupRegisterResult
 }
 
-// item is the copy or gap with the host: frame is the frame it passes, nil for a gap the machine
-// learned from an answer.
+// item is the copy or gap with the host, or the permanent refusal whose dead letter is in
+// progress: frame is the frame it passes, nil for a gap the machine learned from an answer and for
+// a replay.
 type item struct {
-	ticket uint64
-	frame  *native.Frame
-	copy   *Copy
-	gap    *Gap
+	ticket  uint64
+	frame   *native.Frame
+	copy    *Copy
+	gap     *Gap
+	refusal *deadLetter
 }
 
 type write struct {
@@ -469,13 +492,29 @@ func newContextState(sid string, cc ContextConfig) (*contextState, error) {
 }
 
 // Step takes one input and returns the effects it calls for, in order. An input of a context the
-// machine does not hold changes nothing and returns one Count.
+// machine does not hold changes nothing and returns one Count, and so does every input after the
+// session's Close.
 func (m *Machine) Step(in Input) []Effect {
+	if m.closed {
+		return []Effect{Count{Context: in.contextID(), Reason: CountSessionEnded}}
+	}
+	now := in.when()
+	switch in := in.(type) {
+	case EndSession:
+		m.endSession(now)
+		return m.flush()
+	case Suspend:
+		m.suspend()
+		return m.flush()
+	case ChangeScope:
+		m.changeScope(now, in)
+		m.moveScopes(now)
+		return m.flush()
+	}
 	c, ok := m.contexts[in.contextID()]
 	if !ok {
 		return []Effect{Count{Context: in.contextID(), Reason: CountUnknownContext}}
 	}
-	now := in.when()
 	switch in := in.(type) {
 	case Subscribed:
 		m.subscribe(c, now)
@@ -489,6 +528,10 @@ func (m *Machine) Step(in Input) []Effect {
 		m.catchupAnswer(c, now, in.Answer)
 	case RegistrationAnswer:
 		m.registrationAnswer(c, now, in.Answer)
+	case DeadLetterAnswer:
+		m.deadLetterAnswer(c, now, in.Answer)
+	case RetirementAnswer:
+		m.retirementAnswer(c, now, in.Answer)
 	case RequestFailed:
 		m.requestFailed(c, now, in.Verb, in.RequestID)
 	case HostAnswer:
@@ -506,7 +549,16 @@ func (m *Machine) Step(in Input) []Effect {
 	case TimerFired:
 		m.timerFired(c, now, in.Timer)
 	}
-	m.pump(c, now)
+	if m.contexts[c.id] == c {
+		m.pump(c, now)
+		m.retire(c, now)
+	}
+	m.moveScopes(now)
+	return m.flush()
+}
+
+// flush is the effects the step called for, which it hands the driver.
+func (m *Machine) flush() []Effect {
 	out := m.out
 	m.out = nil
 	return out
@@ -611,6 +663,11 @@ func (m *Machine) timerFired(c *contextState, now time.Time, t Timer) {
 		return
 	}
 	delete(m.armed, t)
+	if m.ending && t.Kind != TimerRetirement && t.Kind != TimerWrite && t.Kind != TimerRepeats {
+		// The session's end keeps the retirements and the position writes in flight; every other
+		// wait ends with it.
+		return
+	}
 	if t.Mailbox != "" {
 		m.roleTimerFired(c, now, t)
 		return
@@ -644,5 +701,17 @@ func (m *Machine) timerFired(c *contextState, now time.Time, t Timer) {
 		}
 	case TimerRepeats:
 		m.flushWrite(c)
+	case TimerDeadLetter:
+		if it := c.item; it != nil && it.refusal != nil {
+			// No answer within R, or the retry of a refused or failed attempt: pump sends the next
+			// one under a new request id.
+			it.refusal.wake()
+		}
+	case TimerRetirement:
+		if rt := c.retiring; rt != nil {
+			// No answer within R, or the retry of an unavailable or failed attempt: retire sends the
+			// next one under a new request id.
+			rt.wake()
+		}
 	}
 }

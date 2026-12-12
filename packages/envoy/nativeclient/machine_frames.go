@@ -13,14 +13,16 @@ import (
 
 // A context takes a live message as a frame only when native.DecodeFrame takes its header (which
 // holds Nats-Stream to ENVOY_MAILBOXES, every header its kind needs, and Nats-TTL to a republished
-// frame), when the mailbox it names is one the context may read, and when a copy's body is an
-// envelope; it drops and counts every other message. A taken frame waits in the live buffer until a
-// tail answer decides its mailbox_stream_id: until then it is neither compared with any position
-// nor given to the host.
+// frame) and when the mailbox it names is one the context may read; it drops and counts every
+// other message. A copy frame holds its copy with the verified origin native.ReadOrigin reads from
+// the frame, or the permanent refusal it takes its place with (machine_refusals.go). A taken frame
+// waits in the live buffer until a tail answer decides its mailbox_stream_id: until then it is
+// neither compared with any position nor given to the host.
 
 // subscribe takes a confirmed live subscription: the identity is held again only from the answer
 // of a tail request sent now. A subscription confirmed again with no Disconnected between is a
-// reconnect all the same.
+// reconnect all the same. At the session's end the connection only carries the context's
+// retirement: the reconnect recovers nothing else.
 func (m *Machine) subscribe(c *contextState, now time.Time) {
 	if c.subscribed {
 		m.disconnect(c)
@@ -28,6 +30,9 @@ func (m *Machine) subscribe(c *contextState, now time.Time) {
 	c.subscribed = true
 	c.held = ""
 	c.tail = nil
+	if m.ending {
+		return
+	}
 	m.sendTail(c, now, tailConnect)
 	m.arm(c, TimerHeartbeat, now.Add(m.periods.Heartbeat))
 	if c.reg != nil || !c.registered {
@@ -37,7 +42,8 @@ func (m *Machine) subscribe(c *contextState, now time.Time) {
 }
 
 // disconnect drops what went with the connection: the buffered frames, the requests in progress
-// and the read. A copy with the host, and a position write, go on.
+// and the read. A copy with the host, a dead letter's refused copy and a position write go on, and
+// a dead letter or retirement in flight is sent again on the next connection.
 func (m *Machine) disconnect(c *contextState) {
 	c.subscribed = false
 	c.held = ""
@@ -53,6 +59,14 @@ func (m *Machine) disconnect(c *contextState) {
 	c.gapDue, c.gapReported, c.gapQueued = false, false, false
 	if c.reg != nil {
 		c.reg.pending = false
+	}
+	if it := c.item; it != nil && it.refusal != nil && it.refusal.id != "" {
+		it.refusal.id = ""
+		m.disarm(c, TimerDeadLetter)
+	}
+	if rt := c.retiring; rt != nil && rt.id != "" {
+		rt.id = ""
+		m.disarm(c, TimerRetirement)
 	}
 	m.disarm(c, TimerTail)
 	m.disarm(c, TimerCatchup)
@@ -88,10 +102,20 @@ func (m *Machine) take(c *contextState, now time.Time, header map[string][]strin
 		m.count(c, CountWrongMailbox, f.Subject)
 		return
 	}
+	replay, ok := m.replayOf(c, header, &f)
+	if !ok {
+		return
+	}
 	e := &entry{frame: f, size: size}
 	if f.Item.Copy != nil {
-		if e.copy = m.decodeCopy(c, &f, data); e.copy == nil {
-			return
+		e.copy, e.refusal = m.decodeCopy(&f, data)
+		if replay != "" {
+			if e.refusal != nil {
+				// The replay's copy was refused, and dead-lettered, when the context first met it.
+				m.count(c, e.refusal.reason, e.refusal.detail)
+				return
+			}
+			e.copy.Replay = replay
 		}
 	}
 	if c.frames+1 > m.bufferFrames || c.bytes+e.size > m.bufferBytes {
@@ -105,27 +129,53 @@ func (m *Machine) take(c *contextState, now time.Time, header map[string][]strin
 	c.bytes += e.size
 }
 
-// decodeCopy is the copy frame f carries with body data, or nil, counted, when its body is no
-// envelope.
-func (m *Machine) decodeCopy(c *contextState, f *native.Frame, data []byte) *Copy {
+// replayOf is the operator identity of frame f, whose header is header, when it is a frame of an
+// operator's replay: a catch-up frame that carries listenerwire.CatchupReplayHeader. It is "" for
+// every other frame, and false, counted, for a replay frame the context does not take: one whose
+// value is no operator identity, one of another mailbox than its own, which a replay never reads,
+// and one that carries no copy, since a replay shows the host copies alone.
+func (m *Machine) replayOf(c *contextState, header map[string][]string, f *native.Frame) (string, bool) {
+	values := header[listenerwire.CatchupReplayHeader]
+	if len(values) == 0 || f.Kind != native.FrameKindCatchup {
+		return "", true
+	}
+	// DecodeFrame refused a header name that holds two values.
+	switch identity := values[0]; {
+	case !native.ValidSubjectToken(identity):
+		m.count(c, CountFrameRefused, native.RefusalInvalidHeader)
+	case f.Subject != c.mailbox:
+		m.count(c, CountWrongMailbox, f.Subject)
+	case f.Item.Copy == nil:
+		m.count(c, CountReplayDropped, f.Item.Type)
+	default:
+		return identity, true
+	}
+	return "", false
+}
+
+// decodeCopy is the copy frame f carries with body data, with the verified origin
+// native.ReadOrigin reads from the frame alone, or the permanent refusal it takes its place with:
+// a family copy the host must not see, or a body that is no envelope.
+func (m *Machine) decodeCopy(f *native.Frame, data []byte) (*Copy, *deadLetter) {
+	cp := f.Item.Copy
+	origin, err := native.ReadOrigin(f.Subject, cp.OriginSubject, cp.OriginProject, m.session)
+	if err != nil {
+		return nil, originRefusal(err)
+	}
 	var env listenerwire.Envelope
 	if err := json.Unmarshal(data, &env); err != nil {
-		m.count(c, CountEnvelopeRefused, err.Error())
-		return nil
+		return nil, envelopeRefusal(err)
 	}
 	if err := env.Validate(); err != nil {
-		m.count(c, CountEnvelopeRefused, err.Error())
-		return nil
+		return nil, envelopeRefusal(err)
 	}
-	cp := f.Item.Copy
 	return &Copy{
 		MailboxSubject:    f.Subject,
 		MailboxSeq:        f.Sequence,
 		PublicationDigest: cp.PublicationDigest,
-		OriginSubject:     cp.OriginSubject,
-		OriginProject:     cp.OriginProject,
+		Origin:            origin,
 		Envelope:          env,
-	}
+	}, nil
 }
 
 // overflow discards the buffer's volatile copies, the frame that would pass its bound among them,
@@ -153,9 +203,9 @@ func (m *Machine) overflow(c *contextState, now time.Time) {
 }
 
 // route moves the waiting frames whose identity is decided, in arrival order, to the work they
-// wait for: a catch-up frame to its attempt's chain, a republished frame to live handling. It stops
-// at the first frame it cannot decide, which waits for a tail answer: that frame starts one tail
-// request when none is pending, and only once.
+// wait for: a replay's copy to the host's queue, a catch-up frame to its attempt's chain, a
+// republished frame to live handling. It stops at the first frame it cannot decide, which waits
+// for a tail answer: that frame starts one tail request when none is pending, and only once.
 func (m *Machine) route(c *contextState, now time.Time) {
 	for i := 0; i < len(c.buf); {
 		e := c.buf[i]
@@ -176,7 +226,12 @@ func (m *Machine) route(c *contextState, now time.Time) {
 		if !c.ready() {
 			return
 		}
-		if e.frame.Kind != native.FrameKindCatchup {
+		switch {
+		case e.copy != nil && e.copy.Replay != "":
+			e.state = entryReplay
+			i++
+			continue
+		case e.frame.Kind != native.FrameKindCatchup:
 			e.state = entryLive
 			i++
 			continue
@@ -238,11 +293,16 @@ func (m *Machine) decide(c *contextState, id string, sentAt uint64) {
 		c.replacing = ""
 	default:
 		// The read in progress counts in the replaced stream's sequences, so it ends here; its
-		// accepted frames were of that stream, and the loop above settled them.
+		// accepted frames were of that stream, and the loop above settled them. So does a dead
+		// letter's refused copy: the restarted view meets it again under the new identity.
 		if c.attempt != nil {
 			c.attempt = nil
 			c.readHold = false
 			m.disarm(c, TimerCatchup)
+		}
+		if it := c.item; it != nil && it.refusal != nil {
+			c.item = nil
+			m.disarm(c, TimerDeadLetter)
 		}
 		m.dropGapEntries(c)
 		c.replacing = id

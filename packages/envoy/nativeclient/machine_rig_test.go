@@ -187,13 +187,20 @@ func sessionContexts(t *testing.T) []string {
 // copyHeader is the header fan-out stores on the copy of source src in mailbox, under stream.
 func copyHeader(t *testing.T, mailbox, stream string, src uint64) map[string][]string {
 	t.Helper()
+	return copyHeaderOf(t, mailbox, stream, src, originTopic, "INFRA")
+}
+
+// copyHeaderOf is the header fan-out stores on the copy of source src in mailbox, under stream,
+// whose source subject is origin, of project.
+func copyHeaderOf(t *testing.T, mailbox, stream string, src uint64, origin, project string) map[string][]string {
+	t.Helper()
 	h, err := native.BuildFanoutCopyHeader(native.FanoutCopy{
-		SourceSubject:   originTopic,
+		SourceSubject:   origin,
 		SourceStreamID:  sourceStream,
 		SourceSeq:       src,
 		Sender:          "s9",
 		PublicationID:   native.MsgIDPublicationID(fmt.Sprintf("publication-%d", src)),
-		OriginProject:   "INFRA",
+		OriginProject:   project,
 		MailboxSubject:  mailbox,
 		MailboxStreamID: stream,
 		SessionContexts: sessionContexts(t),

@@ -198,10 +198,11 @@ func TestARestoredContextActivatesOnTheMarkerOfItsPositionsRegistration(t *testi
 }
 
 // Rule 6, host delivery: one copy is with the host at a time, in order; the copy goes with its
-// publication digest, origin subject and project and decoded envelope; the position is written
-// only after the host applied it, and the next copy waits until that write is confirmed. The bug
-// it catches is a client that pipelines copies to the host before the last receipt is durable,
-// so a crash loses a receipt the host already acted on.
+// publication digest, its verified origin (the origin subject and project fan-out wrote, with no
+// agent input for a copy of another family) and decoded envelope; the position is written only
+// after the host applied it, and the next copy waits until that write is confirmed. The bug it
+// catches is a client that pipelines copies to the host before the last receipt is durable, so a
+// crash loses a receipt the host already acted on.
 func TestTheHostGetsOneCopyAtATimeAndTheNextWaitsForTheReceipt(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, activatedAt(3))
@@ -211,7 +212,7 @@ func TestTheHostGetsOneCopyAtATimeAndTheNextWaitsForTheReceipt(t *testing.T) {
 	d := one[nativeclient.Deliver](t, r.live(frame))
 	c := d.Copy
 	if c.MailboxSubject != r.mailbox || c.MailboxSeq != 4 || c.PublicationDigest != frame.header[native.HeaderPublicationDigest][0] ||
-		c.OriginSubject != originTopic || c.OriginProject != "INFRA" || c.Envelope.EventID != "event-4" {
+		c.Origin != (native.Origin{Subject: originTopic, Project: "INFRA"}) || c.Replay != "" || c.Envelope.EventID != "event-4" {
 		t.Fatalf("copy %+v, want copy 4's digest, origin and envelope", c)
 	}
 	none[nativeclient.Deliver](t, r.live(r.catchCopy(id, r.mailbox, 5, 4)))

@@ -7,22 +7,31 @@ import (
 )
 
 // Handling: a context gives the host one copy or gap at a time, in order, and the next waits until
-// the position write of the last is confirmed. A notice of the machine's own goes first; then,
-// while a read is in progress, the frames its attempts accepted; otherwise the buffered live
-// frames, by the activation rule. A frame at or behind read_seq is a duplicate, dropped without
-// moving the position; it raises repeats, which a write makes durable within a second.
+// the position write of the last is confirmed. A notice of the machine's own goes first, then an
+// operator replay's copies; then, while a read is in progress, the frames its attempts accepted;
+// otherwise the buffered live frames, by the activation rule. A frame at or behind read_seq is a
+// duplicate, dropped without moving the position; it raises repeats, which a write makes durable
+// within a second. A refused copy takes its turn the same way, with its dead letter in place of the
+// host.
 
 // pump moves the context, and each role mailbox it holds, as far as their state allows, then sends
-// the reads they wait for.
+// the reads they wait for and the dead letter in progress. A context a scope change stops only
+// finishes its item; at the session's end no context takes or sends anything new.
 func (m *Machine) pump(c *contextState, now time.Time) {
-	for {
-		m.route(c, now)
-		if !m.next(c, now) {
-			break
-		}
+	if m.ending {
+		return
 	}
-	m.pumpRoles(c, now)
-	m.sendRead(c, now)
+	if !c.leaving {
+		for {
+			m.route(c, now)
+			if !m.next(c, now) {
+				break
+			}
+		}
+		m.pumpRoles(c, now)
+		m.sendRead(c, now)
+	}
+	m.sendDeadLetter(c, now)
 }
 
 // next takes one step of the context's work, and says whether it took one.
@@ -44,6 +53,10 @@ func (m *Machine) next(c *contextState, now time.Time) bool {
 	}
 	if len(c.notices) > 0 {
 		m.takeNotice(c, now)
+		return true
+	}
+	if j := c.first(entryReplay); j >= 0 {
+		m.replay(c, j)
 		return true
 	}
 	if !c.reading {
@@ -132,10 +145,15 @@ func (m *Machine) takeLive(c *contextState, now time.Time, i int) bool {
 	return true
 }
 
-// handle gives a copy to the host, reports a gap marker as a gap, and passes a marker.
+// handle gives a copy to the host, or takes its permanent refusal, reports a gap marker as a gap,
+// and passes a marker.
 func (m *Machine) handle(c *contextState, e *entry) {
 	switch e.frame.Item.Type {
 	case native.ItemTypeCopy:
+		if e.refusal != nil {
+			m.refuse(c, e)
+			return
+		}
 		c.tickets++
 		c.item = &item{ticket: c.tickets, frame: &e.frame, copy: e.copy}
 		m.emit(Deliver{Context: c.id, Ticket: c.tickets, Copy: *e.copy})
@@ -149,6 +167,16 @@ func (m *Machine) handle(c *contextState, e *entry) {
 	default:
 		m.advance(c, &e.frame)
 	}
+}
+
+// replay gives the host the replay's copy at buffer index i, which passes no frame: whatever the
+// host answers, no position moves.
+func (m *Machine) replay(c *contextState, i int) {
+	e := c.buf[i]
+	m.remove(c, i)
+	c.tickets++
+	c.item = &item{ticket: c.tickets, copy: e.copy}
+	m.emit(Deliver{Context: c.id, Ticket: c.tickets, Copy: *e.copy})
 }
 
 func (m *Machine) reportGap(c *contextState, g Gap, f *native.Frame) {
@@ -173,24 +201,29 @@ func (m *Machine) redeliver(c *contextState) {
 	m.emit(ReportGap{Context: c.id, Ticket: it.ticket, Gap: *it.gap})
 }
 
-// advance moves the position past frame f: read_seq always, mailbox_seq for the context's own
-// mailbox, and source_seq for a copy, under its source stream. A marker that is the context's
-// activation point sets it.
-func (m *Machine) advance(c *contextState, f *native.Frame) {
+// pass moves the position past frame f: read_seq always, and mailbox_seq for the context's own
+// mailbox. A marker that is the context's activation point sets it.
+func (m *Machine) pass(c *contextState, f *native.Frame) {
 	own := f.Subject == c.mailbox
 	c.pos.ReadSeq = max(c.pos.ReadSeq, f.Sequence)
 	if own {
 		c.pos.MailboxSeq = max(c.pos.MailboxSeq, f.Sequence)
 	}
+	if own && !c.act.known && c.activatesAt(f) {
+		c.act = activation{known: true, point: f.Sequence}
+	}
+}
+
+// advance passes frame f, and for a copy the host handled moves source_seq under its source
+// stream: source_seq is the highest source the context handled, which a refused copy is not.
+func (m *Machine) advance(c *contextState, f *native.Frame) {
+	m.pass(c, f)
 	if cp := f.Item.Copy; cp != nil && cp.SourceSeq != nil {
 		if cp.SourceStreamID != c.pos.SourceStreamID {
 			c.pos.SourceStreamID, c.pos.SourceSeq = cp.SourceStreamID, *cp.SourceSeq
 		} else {
 			c.pos.SourceSeq = max(c.pos.SourceSeq, *cp.SourceSeq)
 		}
-	}
-	if own && !c.act.known && c.activatesAt(f) {
-		c.act = activation{known: true, point: f.Sequence}
 	}
 }
 
@@ -214,15 +247,15 @@ func (c *contextState) activatesAt(f *native.Frame) bool {
 
 // hostAnswer takes the host's answer for the item with it, the context's or a role mailbox's.
 // applied passes a copy as handled; already_applied passes it as a repeat and raises repeats; a
-// gap passes with outcome gap. wait and error move nothing, and the same item goes to the host
-// again after Periods.Retry.
+// gap passes with outcome gap; a replay's copy passes nothing. wait and error move nothing, and the
+// same item goes to the host again after Periods.Retry.
 func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outcome HostOutcome) {
 	if mb := c.roleItemOf(ticket); mb != nil {
 		m.roleHostAnswer(c, mb, now, outcome)
 		return
 	}
 	it := c.item
-	if it == nil || it.ticket != ticket {
+	if it == nil || it.refusal != nil || it.ticket != ticket {
 		m.count(c, CountStaleAnswer, "host")
 		return
 	}
@@ -235,6 +268,8 @@ func (m *Machine) hostAnswer(c *contextState, now time.Time, ticket uint64, outc
 	c.hostWaiting = false
 	m.disarm(c, TimerHost)
 	switch {
+	case it.copy != nil && it.copy.Replay != "":
+		// A replay's copy moves no position and writes nothing.
 	case it.copy != nil:
 		m.advance(c, it.frame)
 		if outcome == HostAlreadyApplied {

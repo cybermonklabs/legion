@@ -114,10 +114,13 @@ func TestAFrameOfAMailboxTheContextMayNotReadIsDroppedAndCounted(t *testing.T) {
 	}
 }
 
-// Rule 1, frame acceptance: a copy is taken only when its body decodes as an envelope. The bug it
-// catches is a client that hands the host a copy whose body is not an envelope, which no host can
-// show.
-func TestACopyWhoseBodyIsNoEnvelopeIsDroppedAndCounted(t *testing.T) {
+// Rule 1, frame acceptance: a copy whose body does not decode as an envelope never reaches the
+// host and never counts as handled: it is a permanent refusal, counted and dead-lettered with the
+// reason envelope_refused and its decoder's error, and the position waits for the dead letter. The
+// bug it catches is a client that hands the host a copy whose body is not an envelope, which no
+// host can show, or one that drops it in silence, so a catch-up read that meets it stalls for ever
+// on a chain that never passes it.
+func TestACopyWhoseBodyIsNoEnvelopeIsAPermanentRefusal(t *testing.T) {
 	t.Parallel()
 	for name, body := range map[string][]byte{
 		"not JSON":             []byte("not json"),
@@ -130,7 +133,12 @@ func TestACopyWhoseBodyIsNoEnvelopeIsDroppedAndCounted(t *testing.T) {
 			r.settle()
 			effects := r.live(republished(t, copyHeader(t, r.mailbox, streamA, 4), r.mailbox, 4, 3, body))
 			none[nativeclient.Deliver](t, effects)
+			none[nativeclient.WritePosition](t, effects)
 			wantCounts(t, effects, nativeclient.CountEnvelopeRefused)
+			dl := one[nativeclient.SendDeadLetter](t, effects).Request
+			if dl.MailboxSeq != 4 || dl.Reason != nativeclient.CountEnvelopeRefused || dl.Detail == "" {
+				t.Fatalf("dead letter %+v, want copy 4 refused as envelope_refused with its error", dl)
+			}
 		})
 	}
 }

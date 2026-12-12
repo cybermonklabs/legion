@@ -16,9 +16,10 @@ import (
 // pending request's id. It counts any other, and a request with no answer within
 // Periods.CatchupAnswer (R) is lost.
 
-// sendTail sends a tail request for purpose.
+// sendTail sends a tail request for purpose. At the session's end the connection carries the
+// retirements alone.
 func (m *Machine) sendTail(c *contextState, now time.Time, purpose tailPurpose) {
-	if !c.subscribed {
+	if !c.subscribed || m.ending {
 		c.tail = nil
 		return
 	}
@@ -103,9 +104,11 @@ func (m *Machine) startRead(c *contextState, now time.Time) {
 // sendRead sends the wanted read's next attempt: from read_seq with the view's mailbox_stream_id
 // before the activation point, from mailbox_seq after it. It waits until the context holds its
 // identity and is registered, no tail request is in progress, and nothing is with the host or
-// being written, so its cursor is the position every handled frame reached.
+// being written, so its cursor is the position every handled frame reached; and, for a scope
+// change's new context, until the old context's last position write is durable, so the merged view
+// reads the old mailbox only above every copy the old context handled.
 func (m *Machine) sendRead(c *contextState, now time.Time) {
-	if !c.reading || c.attempt != nil || c.readHold || !c.subscribed || !c.registered || !c.ready() || c.tail != nil {
+	if !c.reading || c.attempt != nil || c.readHold || !c.subscribed || !c.registered || !c.ready() || c.tail != nil || c.predecessor != nil {
 		return
 	}
 	if !c.idle() || len(c.notices) > 0 {
@@ -239,8 +242,12 @@ func (m *Machine) seeServiceTime(c *contextState, at time.Time) {
 	}
 }
 
-// register sends the context's registration, again under its request id when it is a retry.
+// register sends the context's registration, again under its request id when it is a retry. No
+// registration goes at the session's end or after, nor for a context a scope change stops.
 func (m *Machine) register(c *contextState, now time.Time) {
+	if m.ending || c.leaving {
+		return
+	}
 	if c.reg == nil {
 		c.reg = &registration{id: m.newRequestID()}
 	}
@@ -374,6 +381,16 @@ func (m *Machine) requestFailed(c *contextState, now time.Time, verb listenerwir
 		if g := c.reg; g != nil && g.pending && g.id == id {
 			g.pending = false
 			m.arm(c, TimerRegistration, retryAt)
+			return
+		}
+	case listenerwire.CatchupVerbDeadLetter:
+		if m.deadLetterFailed(c, id, retryAt) {
+			return
+		}
+	case listenerwire.CatchupVerbRetire:
+		if rt := c.retiring; rt != nil && rt.id != "" && rt.id == id {
+			rt.id, rt.hold = "", true
+			m.arm(c, TimerRetirement, retryAt)
 			return
 		}
 	}
