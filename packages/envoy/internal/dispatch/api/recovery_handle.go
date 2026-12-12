@@ -81,7 +81,16 @@ func bindRecoveryRoute[T recoveryPoint](
 			handle.server.writeHandlerError(w, r, fmt.Errorf("read a recovery point: %w", err))
 			return
 		}
-		replay(w, r, point, stored)
+		// The replay names the audience from the events the first answer named, and calls it
+		// unknown where that answer did (nameWriteRecipients); with no stored answer it names the
+		// post it reads again (writeRefreshed), or calls its audience unknown.
+		var previous struct {
+			Recipients *model.WriteRecipients `json:"write_recipients"`
+		}
+		_ = json.Unmarshal(stored, &previous)
+		handle.server.nameWriteRecipients(func(w http.ResponseWriter, r *http.Request) {
+			replay(w, r, point, stored)
+		}, previous.Recipients)(w, r)
 	}
 	if refuse != nil {
 		keyed.refuse = func(w http.ResponseWriter, r *http.Request, err error, raw json.RawMessage) {

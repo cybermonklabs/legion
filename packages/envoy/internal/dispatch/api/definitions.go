@@ -320,6 +320,11 @@ func (s *server) define(w http.ResponseWriter, r *http.Request, handle recoveryH
 		return
 	}
 	if writer != "" {
+		// The side question reaches the writer session as a frame with no event, which no write's
+		// recipients are read from, so the answer cannot name who the write reaches. A send that
+		// reports an error leaves it so: the frame can have reached the session before the error,
+		// a receipt that timed out (recordSideQuestionNotSent).
+		partialWriteRecipients(ctx)
 		if _, err := s.sendSideQuestion(ctx, id, writer, question); err != nil {
 			slog.Warn("dispatch: record a definition's side question", "definition", id, "error", err)
 		}
