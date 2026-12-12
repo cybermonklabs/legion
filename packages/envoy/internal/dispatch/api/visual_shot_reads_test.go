@@ -243,6 +243,7 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/projects/{key}/artifacts":            "/api/v1/projects/" + c.project + "/artifacts",
 		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
 		"/api/v1/projects/{key}/legion/daemon":        "/api/v1/projects/" + c.project + "/legion/daemon",
+		"/api/v1/reference-reads":                     shotReferenceReads(c),
 		"/api/v1/reference-targets":                   referenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
 		"/api/v1/settings/architecture-sources":       "/api/v1/settings/architecture-sources",
@@ -251,6 +252,20 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/signins":                             "/api/v1/signins",
 		"/api/v1/whoami":                              "/api/v1/whoami",
 	}
+}
+
+// shotReferenceReads is the read of several records the visual pages send for the links they draw
+// (GET /api/v1/reference-reads), naming single reads of the corpus that route answers
+// (referenceReadRoutes): the open ask, the issue's summary, the references to the issue, the
+// spec's question map and the runbook's summary.
+func shotReferenceReads(c shotCorpus) string {
+	return referenceReadsOf("v1",
+		"/api/v1/asks/"+c.ask,
+		"/api/v1/issues/"+c.issue+"/summary",
+		"/api/v1/references?to=dispatch://"+c.issue,
+		"/api/v1/references/questions?id="+c.spec+"&kind=artifact",
+		"/api/v1/projects/"+c.project+"/artifacts/"+c.runbookSlug+"/summary",
+	)
 }
 
 // shotRead reads target as the dashboard does, the person signed in with a session cookie as the
