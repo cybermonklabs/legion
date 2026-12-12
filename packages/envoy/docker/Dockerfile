@@ -207,13 +207,13 @@ COPY --from=build /out/listener /usr/local/bin/envoy-listener
 COPY --from=build /out/dispatch /usr/local/bin/envoy-dispatch
 COPY --from=build /out/cipherd /usr/local/bin/envoy-broker
 COPY --from=build /out/cipher /usr/local/bin/agent-secrets
-COPY --from=notices /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES
+# FAULT no-notices: the final image has no /usr/share/doc/legion/THIRD_PARTY_NOTICES
 COPY --from=web --chown=envoy:envoy /repo/packages/dispatch/web/dist /srv/dispatch-web
 # The Amazon RDS CA bundle, for a secrets broker that signs in to an RDS database by IAM token to
 # name as BROKER_DATABASE_URL's sslrootcert. It sits outside every file and directory Go's
 # crypto/x509 reads the system roots from (/etc/ssl/certs among them), so no binary here trusts an
 # RDS CA for any other connection; the smoke test (internal/smoke/rdsbundle_test.go) checks both.
-COPY packages/envoy/docker/rds-global-bundle.pem /etc/ssl/rds/global-bundle.pem
+# FAULT no-rds-bundle: the final image has no /etc/ssl/rds/global-bundle.pem
 
 # The same commit envoy-dispatch reports on /healthz, as the image's own label. Its presence is how
 # a deploy check knows the pinned image serves /healthz's commit and schema_version (the
