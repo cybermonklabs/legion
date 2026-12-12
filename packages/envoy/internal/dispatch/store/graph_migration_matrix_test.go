@@ -130,6 +130,48 @@ var graphLaterMigrationRows = []graphMigrationExpectation{
 		Required: []string{"agent_tokens"},
 		First:    []string{"agent_tokens"},
 	},
+	// The four files below each have the non-transactional marker as their first line and one
+	// statement, create index concurrently … on <table>: that table is the build's target, and no
+	// first lock is taken, as in the row of 20261210232943_check_results_id_text.up.sql.
+	{
+		Name:     "20261211052323_events_issue_created_by_session.up.sql",
+		Mode:     "nontransactional",
+		Allowed:  []string{"events"},
+		Required: []string{"events"},
+		Target:   "events",
+	},
+	{
+		Name:     "20261211052420_events_session_issue_created.up.sql",
+		Mode:     "nontransactional",
+		Allowed:  []string{"events"},
+		Required: []string{"events"},
+		Target:   "events",
+	},
+	{
+		Name:     "20261211052443_issue_sessions_session.up.sql",
+		Mode:     "nontransactional",
+		Allowed:  []string{"issue_sessions"},
+		Required: []string{"issue_sessions"},
+		Target:   "issue_sessions",
+	},
+	{
+		Name:     "20261211100639_delivery_run_jobs_failing.up.sql",
+		Mode:     "nontransactional",
+		Allowed:  []string{"delivery_run_jobs"},
+		Required: []string{"delivery_run_jobs"},
+		Target:   "delivery_run_jobs",
+	},
+	// The non-transactional marker, then drop index concurrently … delivery_run_jobs_failed, the
+	// index 20261126203311_delivery_run_jobs_failed.up.sql built on delivery_run_jobs: the drop takes
+	// SHARE UPDATE EXCLUSIVE on that table, its target, as in the frozen row of
+	// 20261207080201_drop_issues_in_flight.up.sql.
+	{
+		Name:     "20261211125128_drop_delivery_run_jobs_failed.up.sql",
+		Mode:     "nontransactional",
+		Allowed:  []string{"delivery_run_jobs"},
+		Required: []string{"delivery_run_jobs"},
+		Target:   "delivery_run_jobs",
+	},
 }
 
 func graphMigrationExpectations() (map[string]graphMigrationExpectation, error) {
