@@ -2419,6 +2419,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if eventContext.NATSController == nil {
 		eventContext.NATSController = workloadNodes{w}
 	}
+	if eventContext.Faults == nil {
+		eventContext.Faults = w.faultContext()
+	}
 	// nojs_requests takes its share of the calls the step has made since its schedule began.
 	var noJSFrom uint64
 	var noJSSince time.Time
@@ -2494,6 +2497,19 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		return err
 	}
 	var records []EventRecord
+	// The phase's planted fault runs over its first step (README.md, "The event catalogue"): armed
+	// before the schedule's clock starts, in effect through the load and the settle, and removed
+	// after the comparison cut. Its removal is deferred before the accounting, so it runs after
+	// the accounting's own removal on every path, and does nothing once that one ran.
+	var fault plantedFault
+	if phase.Fault != nil && index == 0 {
+		if fault, err = startPlantedFault(eventContext, *phase.Fault); err != nil {
+			return fmt.Errorf("load workload: %w", err)
+		}
+		defer func() { stepErr = errors.Join(stepErr, fault.disarm()) }()
+	}
+	// settled is when the deliveries settled after the schedule, zero until they have.
+	var settled time.Time
 	// sample records the registrations so far and a gauge sample, reads the consumers (previous is
 	// sampleConsumers') and samples the processes. It answers the start of its consumer read.
 	sample := func(ctx context.Context, previous time.Time) (time.Time, error) {
@@ -2562,7 +2578,20 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 			ended = time.Now().UTC()
 		}
 		registrations := sessions.recordRegistrations()
+		// count_at_send reads each listener's /metrics after its window before the transcripts are
+		// cut, so the after count covers every receipt the cut holds.
+		var cut faultCut
+		if fault != nil && phase.Fault.Name == "count_at_send" {
+			readCtx, readCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			if read := eventContext.Faults.ReadListenerMetrics; read != nil {
+				cut.AfterMetrics, cut.AfterMetricsErr = read(readCtx, "after")
+			} else {
+				cut.AfterMetricsErr = errors.New("count_at_send: no /metrics read")
+			}
+			readCancel()
+		}
 		frames := sessions.Transcripts()
+		comparisonCut := time.Now().UTC()
 		stored := []StoredMessage{}
 		var bytesRead uint64
 		for _, message := range w.tracker.StoredAfter(firstSeq) {
@@ -2575,6 +2604,19 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		absent := sessions.absentSessions()
 		counts := (DeliveryAccounting{Registrations: registrations}).CountStorageToReceipt(stored, w.ledger, frames, absent)
+		if fault != nil {
+			// The window's boundaries are the schedule's only once its clock started.
+			select {
+			case <-scheduleStarted:
+				cut.MeasuredFrom, cut.WorkloadStoppedAt = rampEnd, ended
+			default:
+			}
+			cut.Frames, cut.Counts, cut.Absent, cut.SettledAt, cut.ComparisonCutAt = frames, counts, absent, settled, comparisonCut
+			faultCtx, faultCancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			stepErr = errors.Join(stepErr, fault.finalize(faultCtx, cut), fault.disarm())
+			faultCancel()
+			records = append(records, fault.record())
+		}
 		kvRates := map[string]float64{}
 		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		afterKV, kvErr := w.kvSequences(endCtx)
@@ -2662,6 +2704,13 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		sessions.mu.Unlock()
 		close(scheduleStarted)
 		sampler.Go(runSampler)
+	}
+	if fault != nil {
+		options.BeforeClock = fault.arm
+		// A store fault is planted at the measured window's start.
+		if isStoreFault(phase.Fault.Name) {
+			options.Acts = append(options.Acts, ScheduleAct{At: phase.Ramp, Run: fault.act})
+		}
 	}
 	firstClient := func() (*listenerclient.Client, error) {
 		for _, replica := range eventContext.liveReplicas() {
@@ -2805,12 +2854,6 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 		}
 		events = append(events, event)
 	}
-	if phase.Fault != nil && index == 0 {
-		if _, ok := LookupEventMaker(phase.Fault.Name); !ok {
-			return fmt.Errorf("load workload: no fault maker %s", phase.Fault.Name)
-		}
-		events = append(events, *phase.Fault)
-	}
 	scheduleCtx := running
 	if stepHasDrive(events) {
 		hooks := w.opts.DriveHooks
@@ -2895,7 +2938,9 @@ func (w *loadWorkload) runStep(ctx context.Context, phase EffectivePhase, index 
 	if err := w.tracker.DrainTo(ctx, info.State.LastSeq); err != nil {
 		return err
 	}
-	if err := w.settleDeliveries(ctx, sessions, firstSeq); err != nil {
+	err = w.settleDeliveries(ctx, sessions, firstSeq)
+	settled = time.Now().UTC()
+	if err != nil {
 		return err
 	}
 	factor, err := strconv.ParseFloat(profile.Scale, 64)
@@ -2935,6 +2980,91 @@ func (w *loadWorkload) settleDeliveries(ctx context.Context, sessions *workloadS
 			return err
 		}
 	}
+}
+
+// faultContext is the run's own fault injection points, for a run whose options supply none:
+// count_at_send's raw /metrics reads of each live listener, each kept as an object, and its check
+// that every live listener runs the build with the tag envoyharnessfault. It supplies no store
+// fault's injector, so each store fault refuses.
+func (w *loadWorkload) faultContext() *FaultContext {
+	return &FaultContext{ReadListenerMetrics: w.readListenerMetrics, CountAtSendBuild: w.countAtSendBuild}
+}
+
+// readListenerMetrics reads GET /metrics of each live listener replica, when ("before" or "after")
+// count_at_send's window, and stores each body as the read /metrics-<when>. A refused answer or an
+// empty body is an error, never an empty read.
+func (w *loadWorkload) readListenerMetrics(ctx context.Context, when string) ([]ListenerMetricsRead, error) {
+	replicas := w.liveReplicas()
+	if len(replicas) == 0 {
+		return nil, errors.New("count_at_send: no live listener to read /metrics of")
+	}
+	reads := make([]ListenerMetricsRead, 0, len(replicas))
+	for _, replica := range replicas {
+		client := w.clients[replica.InstanceID]
+		if client == nil {
+			return reads, fmt.Errorf("count_at_send: listener %s has no client", replica.InstanceID)
+		}
+		body, err := client.Metrics(ctx)
+		at := time.Now().UTC()
+		if err != nil {
+			return reads, fmt.Errorf("count_at_send: listener %s's /metrics %s the window: %w", replica.InstanceID, when, err)
+		}
+		if len(body) == 0 {
+			return reads, fmt.Errorf("count_at_send: listener %s answered an empty /metrics %s the window", replica.InstanceID, when)
+		}
+		ref, err := w.storeRead(ctx, replica.InstanceID, "/metrics-"+when, body)
+		if err != nil {
+			return reads, err
+		}
+		reads = append(reads, ListenerMetricsRead{InstanceID: replica.InstanceID, At: at, Body: body, Object: ref})
+	}
+	return reads, nil
+}
+
+// countAtSendBuild refuses unless every live listener generation runs a build whose tags hold
+// faultBuildTag, and answers each such build's identity: its program, its commit or digest, its
+// tags and its binary's SHA-256 from the run's build results, with the instances that run it.
+func (w *loadWorkload) countAtSendBuild() (any, error) {
+	replicas := w.liveReplicas()
+	if len(replicas) == 0 {
+		return nil, errors.New("count_at_send: no live listener")
+	}
+	w.oc.Recorder.mu.Lock()
+	results := slices.Clone(w.oc.Recorder.builds)
+	w.oc.Recorder.mu.Unlock()
+	type taggedBuild struct {
+		Program      string   `json:"program"`
+		Commit       *string  `json:"commit"`
+		Digest       *string  `json:"digest"`
+		Tags         []string `json:"tags"`
+		BinarySHA256 string   `json:"binary_sha256"`
+		Instances    []string `json:"instances"`
+	}
+	var builds []taggedBuild
+	for _, replica := range replicas {
+		program, _, ok := w.generationOf(replica.InstanceID)
+		if !ok {
+			return nil, fmt.Errorf("count_at_send: listener %s is no generation of the run", replica.InstanceID)
+		}
+		index := slices.IndexFunc(results, func(r BuildResult) bool { return r.Program == program.Program })
+		if index < 0 {
+			return nil, fmt.Errorf("count_at_send: listener %s runs no recorded build of %s", replica.InstanceID, program.Program)
+		}
+		result := results[index]
+		if !slices.Contains(result.Tags, faultBuildTag) {
+			return nil, fmt.Errorf("count_at_send: listener %s runs the %s build with tags %v, without %s", replica.InstanceID, result.Program, result.Tags, faultBuildTag)
+		}
+		if result.BinarySHA256 == nil {
+			return nil, fmt.Errorf("count_at_send: the %s build records no binary SHA-256", result.Program)
+		}
+		if i := slices.IndexFunc(builds, func(b taggedBuild) bool { return b.Program == result.Program }); i >= 0 {
+			builds[i].Instances = append(builds[i].Instances, replica.InstanceID)
+			continue
+		}
+		builds = append(builds, taggedBuild{Program: result.Program, Commit: result.Commit, Digest: result.Digest, Tags: result.Tags,
+			BinarySHA256: *result.BinarySHA256, Instances: []string{replica.InstanceID}})
+	}
+	return builds, nil
 }
 
 // programConnectionName is the NATS connection name of a program's generation: the record's

@@ -52,6 +52,27 @@ type ListenerSessions struct {
 	// gapBaseline is the gap notices each running session had read when the record period began,
 	// by id: GapNotices counts a running session's notices from it.
 	gapBaseline map[string]int
+	// admit is the frame admission filter (SetFrameAdmission), nil for none, and rejected is the
+	// frames it rejected since it was set (RejectedFrames).
+	admit    func(FrameIdentity) bool
+	rejected []RejectedFrame
+}
+
+// FrameIdentity is the stored identity of one relay frame as the driver reads it
+// (listenerclient.ReadRelayFrame): the session it reached, its stored message's stream and stream
+// sequence, how many times the consumer has delivered it, and its reply subject.
+type FrameIdentity struct {
+	SessionID string `json:"session_id"`
+	StreamID  string `json:"stream_id"`
+	StreamSeq uint64 `json:"stream_seq"`
+	Delivered int    `json:"delivered"`
+	Reply     string `json:"reply_subject"`
+}
+
+// RejectedFrame is one relay frame the admission filter rejected, and when the driver rejected it.
+type RejectedFrame struct {
+	FrameIdentity
+	At time.Time `json:"at"`
 }
 
 // ListenerSessionsConfig is what ListenerSessions needs: how a session connects to NATS, with its
@@ -314,9 +335,11 @@ func (s *ListenerSessions) register(ctx context.Context, sess *listenerSession) 
 }
 
 // frameHandler takes sess's relay messages one at a time. A connection probe is answered done and
-// is no frame. An absent session reads nothing. Every other frame is recorded with its headers and
-// its gap notice, and answered with the word the session's policy draws, a slow session's no
-// sooner than its interval after its last answer; a silent session answers nothing.
+// is no frame. An absent session reads nothing. A stored message's frame the admission filter
+// rejects (SetFrameAdmission) gets no answer and no transcript, and goes to RejectedFrames. Every
+// other frame is recorded with its headers and its gap notice, and answered with the word the
+// session's policy draws, a slow session's no sooner than its interval after its last answer; a
+// silent session answers nothing.
 func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 	return func(m *nats.Msg) {
 		if listenerclient.IsConnectionProbe(m) {
@@ -324,6 +347,10 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 			return
 		}
 		frame := listenerclient.ReadRelayFrame(m)
+		// The filter is read before sess.mu is taken, since ResetRecords takes sess.mu under s.mu.
+		s.mu.Lock()
+		admit := s.admit
+		s.mu.Unlock()
 		sess.mu.Lock()
 		if sess.disconnected {
 			sess.mu.Unlock()
@@ -335,6 +362,18 @@ func (s *ListenerSessions) frameHandler(sess *listenerSession) nats.MsgHandler {
 		if policy.Absent {
 			sess.mu.Unlock()
 			return
+		}
+		// A frame with no stream sequence is no stored message's, and the filter does not see it.
+		if admit != nil && frame.StreamSeq != 0 {
+			identity := FrameIdentity{SessionID: sess.id, StreamID: frame.StreamID, StreamSeq: frame.StreamSeq, Delivered: frame.Delivered, Reply: frame.Reply}
+			if !admit(identity) {
+				sess.mu.Unlock()
+				rejected := RejectedFrame{FrameIdentity: identity, At: s.now()}
+				s.mu.Lock()
+				s.rejected = append(s.rejected, rejected)
+				s.mu.Unlock()
+				return
+			}
 		}
 		rec := FrameTranscript{
 			SessionID:        sess.id,
@@ -725,6 +764,28 @@ func (s *ListenerSessions) Transcripts() []FrameTranscript {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.frames)
+}
+
+// SetFrameAdmission sets the filter every session's relay frames pass before the session records
+// or answers them, nil to clear it: a stored message's frame for which admit answers false gets no
+// answer and no transcript, and is kept in RejectedFrames. It is the driver's, so it holds for the
+// sessions started, restarted or moved after it was set as well. Setting a filter starts a new
+// RejectedFrames; clearing it keeps the frames rejected so far.
+func (s *ListenerSessions) SetFrameAdmission(admit func(FrameIdentity) bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if admit != nil {
+		s.rejected = nil
+	}
+	s.admit = admit
+}
+
+// RejectedFrames is every frame the admission filter rejected since it was set, in the order the
+// driver rejected them, each retry of a message again.
+func (s *ListenerSessions) RejectedFrames() []RejectedFrame {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.rejected)
 }
 
 // Registrations is every registration the sessions sent in the record period, in the order they

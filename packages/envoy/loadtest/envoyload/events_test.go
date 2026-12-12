@@ -382,6 +382,99 @@ func TestTheWorkloadAndTheEventsRunOnAFakeSessionsDriver(t *testing.T) {
 	}
 }
 
+// BeforeClock runs once every session has started and every role is bound, before the schedule's
+// clock starts and before its first operation; its error ends the schedule with no operation run.
+// An act runs at its offset among the schedule's other operations, and an act at or past the
+// schedule's duration is refused.
+func TestBeforeClockRunsBeforeTheFirstOperationAndAnActRunsAtItsOffset(t *testing.T) {
+	t.Parallel()
+	sched := Schedule{
+		Seed:          71,
+		Duration:      100 * time.Millisecond,
+		Sessions:      []ProfileSession{{ID: 0, Topics: 1}, {ID: 1, Topics: 1}},
+		Roles:         []ProfileRole{{ID: 0, Session: 1}},
+		Registrations: []ProfileRegistration{{At: 10 * time.Millisecond, Session: 0, Topics: 2}},
+		Messages:      []ProfileMessage{{At: 20 * time.Millisecond, Family: "agent", Recipients: []ProfileRecipients{{Kind: "session", IDs: []int{1}}}}},
+	}
+	run := func(t *testing.T, beforeClock func(*EventContext, *eventTestSessions) func(context.Context) error, acts func(*EventContext, *eventTestSessions, *time.Time) []ScheduleAct) (*eventTestSessions, []EventRecord, error) {
+		t.Helper()
+		e, s, _ := newEventTestContext(t, 0)
+		var start time.Time
+		records, err := RunScheduleOnSessions(context.Background(), sched, s, nil, ScheduleRunOptions{
+			Events: e,
+			BindRole: func(_ context.Context, role, session string) error {
+				s.calls = append(s.calls, "bind "+role+" "+session)
+				return nil
+			},
+			ScheduleStarted: func(at time.Time) { start = at },
+			BeforeClock:     beforeClock(e, s),
+			Acts:            acts(e, s, &start),
+		})
+		return s, records, err
+	}
+	t.Run("before the clock and an act at its offset", func(t *testing.T) {
+		t.Parallel()
+		var beforeClockAt time.Time
+		var actOffset time.Duration
+		s, _, err := run(t, func(e *EventContext, s *eventTestSessions) func(context.Context) error {
+			return func(context.Context) error {
+				s.calls = append(s.calls, "before-clock")
+				beforeClockAt = e.now()
+				return nil
+			}
+		}, func(e *EventContext, s *eventTestSessions, start *time.Time) []ScheduleAct {
+			return []ScheduleAct{{At: 15 * time.Millisecond, Run: func(context.Context) error {
+				s.calls = append(s.calls, "act")
+				actOffset = e.now().Sub(*start)
+				return nil
+			}}}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := []string{
+			"start load-session-00000000 r0", "start load-session-00000001 r1", "bind load-role-0 load-session-00000001",
+			"before-clock", "follow load-session-00000000 2", "act", "direct load-session-00000000 load-session-00000001",
+		}
+		if !slices.Equal(s.calls, want) {
+			t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(s.calls, "\n"), strings.Join(want, "\n"))
+		}
+		if actOffset != 15*time.Millisecond {
+			t.Errorf("the act ran %s after the clock started, want 15ms", actOffset)
+		}
+		if beforeClockAt.IsZero() {
+			t.Error("BeforeClock did not run")
+		}
+	})
+	t.Run("an error before the clock runs no operation", func(t *testing.T) {
+		t.Parallel()
+		refused := errors.New("the fault could not be armed")
+		actRan := false
+		s, records, err := run(t, func(*EventContext, *eventTestSessions) func(context.Context) error {
+			return func(context.Context) error { return refused }
+		}, func(*EventContext, *eventTestSessions, *time.Time) []ScheduleAct {
+			return []ScheduleAct{{At: 0, Run: func(context.Context) error { actRan = true; return nil }}}
+		})
+		if err != refused {
+			t.Fatalf("the schedule returned %v, want BeforeClock's error as it is", err)
+		}
+		want := []string{"start load-session-00000000 r0", "start load-session-00000001 r1", "bind load-role-0 load-session-00000001"}
+		if !slices.Equal(s.calls, want) || actRan || len(records) != 0 {
+			t.Fatalf("calls %v, act ran %t, records %v; want only the starts and the bind", s.calls, actRan, records)
+		}
+	})
+	t.Run("an act at the schedule's duration is refused", func(t *testing.T) {
+		t.Parallel()
+		_, _, err := run(t, func(*EventContext, *eventTestSessions) func(context.Context) error { return nil },
+			func(*EventContext, *eventTestSessions, *time.Time) []ScheduleAct {
+				return []ScheduleAct{{At: sched.Duration, Run: func(context.Context) error { return nil }}}
+			})
+		if err == nil || !strings.Contains(err.Error(), "outside duration") {
+			t.Fatalf("an act at the schedule's duration ran: %v", err)
+		}
+	})
+}
+
 // An event's evidence fields hold the registrations and frames of its own sessions alone, from the
 // step's start, those before the event too: an event over two of three sessions and a move of two
 // of four sessions record only those two sessions' records. A reconnect_all acts on every session,

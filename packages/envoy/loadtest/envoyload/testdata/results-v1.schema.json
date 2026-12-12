@@ -1232,21 +1232,36 @@
         "at": { "$ref": "#/$defs/nullable_time" }
       }
     },
+    "fault_boundaries": {
+      "$comment": "A planted fault's times: armed before the schedule's clock, the measured window from the ramp's end to the schedule's end, the settle's end, the comparison cut of the transcripts, and the removal after it. A time the step did not reach is null.",
+      "type": "object",
+      "required": ["armed_at", "measured_from", "workload_stopped_at", "settled_at", "comparison_cut_at", "removed_at"],
+      "properties": {
+        "armed_at": { "$ref": "#/$defs/nullable_time" },
+        "measured_from": { "$ref": "#/$defs/nullable_time" },
+        "workload_stopped_at": { "$ref": "#/$defs/nullable_time" },
+        "settled_at": { "$ref": "#/$defs/nullable_time" },
+        "comparison_cut_at": { "$ref": "#/$defs/nullable_time" },
+        "removed_at": { "$ref": "#/$defs/nullable_time" }
+      }
+    },
     "drop_after_storage_fault": {
       "allOf": [{ "$ref": "#/$defs/event_common" }],
       "type": "object",
-      "required": ["every", "dropped", "lost", "lost_share"],
+      "required": ["every", "dropped", "lost", "lost_share", "boundaries"],
       "properties": {
         "every": { "type": "integer", "minimum": 1 },
         "dropped": { "$ref": "#/$defs/count" },
+        "rejected_attempts": { "$ref": "#/$defs/count" },
         "lost": { "$ref": "#/$defs/count" },
-        "lost_share": { "$ref": "#/$defs/nullable_number" }
+        "lost_share": { "$ref": "#/$defs/nullable_number" },
+        "boundaries": { "$ref": "#/$defs/fault_boundaries" }
       }
     },
     "count_at_send_fault": {
       "allOf": [{ "$ref": "#/$defs/event_common" }],
       "type": "object",
-      "required": ["absent_share", "delivered_counter", "distinct_receipts", "excess", "snapshots"],
+      "required": ["absent_share", "delivered_counter", "distinct_receipts", "excess", "snapshots", "boundaries"],
       "properties": {
         "absent_share": { "type": "number", "minimum": 0, "maximum": 1 },
         "delivered_counter": {
@@ -1260,7 +1275,8 @@
         },
         "distinct_receipts": { "$ref": "#/$defs/count" },
         "excess": { "$ref": "#/$defs/nullable_number" },
-        "snapshots": { "type": "array", "items": { "$ref": "#/$defs/object_ref" } }
+        "snapshots": { "type": "array", "items": { "$ref": "#/$defs/object_ref" } },
+        "boundaries": { "$ref": "#/$defs/fault_boundaries" }
       }
     },
     "store_fault": {
@@ -1272,7 +1288,8 @@
         "recipient_transcript": { "$ref": "#/$defs/comparison_side" },
         "committed_effect": { "$ref": "#/$defs/comparison_side" },
         "agree": { "type": "boolean" },
-        "detected": { "type": "boolean" }
+        "detected": { "type": "boolean" },
+        "boundaries": { "$ref": "#/$defs/fault_boundaries" }
       }
     },
     "faults": {

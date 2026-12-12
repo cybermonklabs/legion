@@ -1040,6 +1040,19 @@ type ScheduleRunOptions struct {
 	// initial session has started and every role is bound. Each operation runs at that time plus
 	// its offset, so a phase's steady window is measured from it.
 	ScheduleStarted func(time.Time)
+	// BeforeClock, where set, is called once every initial session has started and every role is
+	// bound, before the schedule's clock starts: a planted fault is armed there, before the first
+	// operation. Its error ends the schedule before any operation runs.
+	BeforeClock func(context.Context) error
+	// Acts are more operations of the schedule, each run at its offset in stable order with the
+	// others. An act outside [0, Duration) is refused as any operation is.
+	Acts []ScheduleAct
+}
+
+// ScheduleAct is one operation a caller adds to a schedule: Run runs at the offset At.
+type ScheduleAct struct {
+	At  time.Duration
+	Run func(context.Context) error
 }
 
 // RunScheduleOnSessions merges all schedule operations and events stably by
@@ -1247,7 +1260,18 @@ func RunScheduleOnSessions(ctx context.Context, sched Schedule, sessions Session
 	for _, event := range events {
 		actions = append(actions, action{event.At, func() error { record, err := RunEvent(ctx, e, event); records = append(records, record); return err }})
 	}
+	for _, act := range opts.Acts {
+		if act.Run == nil {
+			return nil, errors.New("schedule: an act has nothing to run")
+		}
+		actions = append(actions, action{act.At, func() error { return act.Run(ctx) }})
+	}
 	slices.SortStableFunc(actions, func(a, b action) int { return cmp.Compare(a.at, b.at) })
+	if opts.BeforeClock != nil {
+		if err := opts.BeforeClock(ctx); err != nil {
+			return nil, err
+		}
+	}
 	start := e.now()
 	if opts.ScheduleStarted != nil {
 		opts.ScheduleStarted(start.UTC())
