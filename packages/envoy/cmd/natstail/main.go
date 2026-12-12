@@ -106,7 +106,3 @@ func tail(ctx context.Context, urls []string, subject string, count int, out io.
 	}
 	return nil
 }
-
-func probeConditional(ctx context.Context, c *bus.Client) {
-	_, _ = c.PublishIfLastSubjectSequence(ctx, "S", bus.SubjectWrite{Subject: "s"}, "", 0)
-}
