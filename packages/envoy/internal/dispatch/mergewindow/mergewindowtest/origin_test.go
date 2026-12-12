@@ -60,6 +60,41 @@ func TestEachOriginIsItsTestsOwnCopy(t *testing.T) {
 	b.Clone(t)
 }
 
+// A commit Commit makes reaches the origin under its fixture ref whether or not the origin held its
+// parent: on a named fixture commit, on the commit Commit made just before, and on a commit made by
+// hand in the worktree and never pushed, which reaches the origin with it. A clone of the origin
+// made after them holds each, with the content Commit gave its file.
+func TestACommitReachesTheOriginWhetherOrNotTheOriginHeldItsParent(t *testing.T) {
+	t.Parallel()
+	o := mergewindowtest.NewOrigin(t)
+	work := o.Clone(t)
+	onFixture := o.Commit(t, work, o.SHA("main"), "on a fixture commit", map[string]string{"fixture.txt": "on main\n"})
+	chained := o.Commit(t, work, onFixture, "on the commit before", map[string]string{"chained.txt": "on the commit before\n"})
+	byHand := o.Git(t, work, "commit-tree", "-p", o.SHA("main"), "-m", "made by hand and never pushed", o.SHA("main")+"^{tree}")
+	onByHand := o.Commit(t, work, byHand, "on a commit made by hand", map[string]string{"nested/by-hand.txt": "on a commit made by hand\n"})
+
+	fresh := o.Clone(t)
+	for _, c := range []struct{ name, sha, path, content string }{
+		{"the commit on a fixture commit", onFixture, "fixture.txt", "on main"},
+		{"the commit on the commit Commit made before it", chained, "chained.txt", "on the commit before"},
+		{"the commit on a commit made by hand", onByHand, "nested/by-hand.txt", "on a commit made by hand"},
+	} {
+		if out, err := git(o, fresh, "cat-file", "-e", c.sha+"^{commit}"); err != nil {
+			t.Errorf("a clone of the origin lacks %s, %s: %v\n%s", c.name, c.sha, err, out)
+			continue
+		}
+		if got, err := git(o, fresh, "rev-parse", "--verify", "refs/fixture/"+c.sha); err != nil || got != c.sha {
+			t.Errorf("the origin's refs/fixture/%s, %s, names %q (%v), want the commit", c.sha, c.name, got, err)
+		}
+		if got, err := git(o, fresh, "show", c.sha+":"+c.path); err != nil || got != c.content {
+			t.Errorf("%s's %s reads %q (%v), want %q", c.name, c.path, got, err, c.content)
+		}
+	}
+	if out, err := git(o, fresh, "cat-file", "-e", byHand+"^{commit}"); err != nil {
+		t.Errorf("a clone of the origin lacks the commit made by hand, %s, under the commit on it: %v\n%s", byHand, err, out)
+	}
+}
+
 // git runs git in dir, a directory of the test's, under o's whole environment, and answers its
 // trimmed output and its error: a refusal is an answer here, where Origin.Git fails the test.
 func git(o *mergewindowtest.Origin, dir string, args ...string) (string, error) {

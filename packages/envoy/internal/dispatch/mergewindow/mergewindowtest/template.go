@@ -15,10 +15,10 @@ import (
 var template *originTemplate
 
 // originTemplate is the origin Run built: in dir, the tree testdata/origin.sh writes (server/ is
-// the origin server NewOrigin copies) and work/, the clone of o/r Clone copies. shas is the
-// script's commits by name, which every Origin made from the template shares: no method writes
-// it, and origin.sh fixes every commit's author and committer date, so every build of the script
-// names the same commits.
+// the origin server NewOrigin copies, its repository packed by buildTemplate) and work/, the clone
+// of o/r Clone copies. shas is the script's commits by name, which every Origin made from the
+// template shares: no method writes it, and origin.sh fixes every commit's author and committer
+// date, so every build of the script names the same commits.
 type originTemplate struct {
 	dir  string
 	shas map[string]string
@@ -37,9 +37,10 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // os.Exit(storetest.Run(func() int { return mergewindowtest.Main(m) })).
 //
 // Before run it makes a directory of its own (os.MkdirTemp, under TMPDIR), runs
-// testdata/origin.sh into it as NewOrigin does where no Run built one, and clones the origin
-// there as Clone does, under a HOME inside the directory. Where any of that fails it prints why,
-// with the script's or git's output, on stderr and returns 1 without running the tests. Once run
+// testdata/origin.sh into it as NewOrigin does where no Run built one, packs the origin's
+// repository, so each NewOrigin copies a few files, and clones the origin there as Clone does,
+// under a HOME inside the directory (buildTemplate). Where any of that fails it prints why, with
+// the script's or git's output, on stderr and returns 1 without running the tests. Once run
 // returns it removes the directory; a removal that fails is printed and turns a 0 code into 1.
 // Run sweeps nothing else: a binary that go test's alarm ends before run returns leaves its
 // directory under TMPDIR, as storetest leaves a binary's own templates on its server. Under
@@ -80,8 +81,12 @@ func listOnly() bool {
 	return list != nil && list.Value.String() != ""
 }
 
-// buildTemplate runs testdata/origin.sh into dir and clones its o/r into dir/work, with the
-// commands Clone runs, under dir/work-home as HOME.
+// buildTemplate runs testdata/origin.sh into dir, packs the origin's repository (server/o/r.git),
+// and clones its o/r into dir/work, with the commands Clone runs, under dir/work-home as HOME. The
+// script leaves a file for each object and each ref it writes, which each NewOrigin would copy;
+// the repository packed is a few files: one pack of every object, with no bitmap index, which a
+// repack of a bare repository writes by default, and one file of packed refs. It serves the same
+// commits under the same refs.
 func buildTemplate(dir string) (*originTemplate, error) {
 	shas, err := buildOrigin(dir)
 	if err != nil {
@@ -92,6 +97,11 @@ func buildTemplate(dir string) (*originTemplate, error) {
 		return nil, fmt.Errorf("make the HOME of the template clone: %w", err)
 	}
 	o := &Origin{root: dir, home: home, shas: shas}
+	for _, args := range [][]string{{"repack", "-a", "-d", "-n", "-q", "--no-write-bitmap-index"}, {"pack-refs", "--all"}} {
+		if _, err := o.run(context.Background(), o.repository(), nil, args...); err != nil {
+			return nil, fmt.Errorf("pack the template origin's repository: %w", err)
+		}
+	}
 	if err := o.clone(context.Background(), filepath.Join(dir, "work")); err != nil {
 		return nil, fmt.Errorf("clone the template origin: %w", err)
 	}
