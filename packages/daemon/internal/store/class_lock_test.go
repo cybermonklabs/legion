@@ -54,3 +54,24 @@ func TestAControllerClaimWithoutTheFactLockKeepsTheCallersClass(t *testing.T) {
 		t.Fatalf("controller admission acquisitions: supervise=%d facts=%d, want 1 and 0", supervision, facts)
 	}
 }
+
+func TestAClaimAdmissionThatTakesTheFactLockCountsAsFacts(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	openLingeringTree(t, store)
+	before := store.PG().ClassCounts()
+	ctx := pg.Track(context.Background(), pg.ClassSupervise)
+	root := supervise.Claim{
+		Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion",
+		Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued,
+	}
+	if _, err := store.AdmitClaim(ctx, root); err != nil {
+		t.Fatal(err)
+	}
+	after := store.PG().ClassCounts()
+	supervision := after[pg.ClassSupervise].Wait.Count - before[pg.ClassSupervise].Wait.Count
+	facts := after[pg.ClassFacts].Wait.Count - before[pg.ClassFacts].Wait.Count
+	if supervision != 0 || facts != 1 {
+		t.Fatalf("tree claim admission acquisitions: supervise=%d facts=%d, want 0 and 1", supervision, facts)
+	}
+}

@@ -128,8 +128,12 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 // launch; runtime work happens after this transaction commits. The project controller's claim
 // (`controller: daemon`) belongs to no tree, so it binds no lifecycle: it is written at epoch zero.
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if claim.IsController(c.Role, c.Issue, c.Tree) {
+	controller := claim.IsController(c.Role, c.Issue, c.Tree)
+	if !controller {
+		ctx = pg.InClass(ctx, pg.ClassFacts)
+	}
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if controller {
 			c.TreeEpoch = 0
 			return s.putClaim(ctx, tx, c)
 		}
