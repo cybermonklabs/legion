@@ -345,3 +345,42 @@ func TestAMoveWithNoPullRequestWritesNoPhaseEntryConflictLine(t *testing.T) {
 		t.Fatalf("the move of an issue with no pull request logged %d lines %q, want none", len(entries), PhaseEntryConflictLine)
 	}
 }
+
+// A head's checks that no read gave (record.HeadChecksUnread, "") are an input the evaluation did
+// not have, so the conflict rule's line leaves headChecks out at either site, as the record's own
+// JSON does (headChecks,omitempty): a reader tells them from a read that gave running or concluded
+// by the missing key, and no value is filled from the zero value.
+func TestAConflictRuleLineLeavesOutTheHeadChecksNoReadGave(t *testing.T) {
+	t.Parallel()
+	for _, site := range []string{conflictSitePhaseEntry, conflictSiteMergeStateRead} {
+		t.Run(site, func(t *testing.T) {
+			line := testlog.RenderedLine(t, ConflictRuleLine, conflictRuleAttrs(conflictRuleInputs{site: site,
+				issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-1", Project: "LEGION", Phase: phase.Testing, Generation: 1},
+				pr: &record.PullRequest{Repo: "sjawhar/legion", Number: 42, State: record.PullRequestOpen, HeadSHA: headOne,
+					HeadChecks: record.HeadChecksUnread}}))
+			line.WantMissing(t, "headChecks")
+		})
+	}
+}
+
+// GitHub's answer that carries no base branch gives the conflict rule's line no base under read:
+// read names what the answer carried, and the pull request's stored base, which the line names
+// beside it as base, is not written in its place.
+func TestAConflictRuleLineLeavesOutTheBaseTheAnswerDidNotCarry(t *testing.T) {
+	t.Parallel()
+	pool := seedConflictIssue(t, phase.Retro, "retro", settledGreen("lint"))
+	var logged bytes.Buffer
+	read := conflictingRead(&record.BaseRules{Required: []string{"ci"}})
+	read.Base = ""
+	for _, after := range []time.Duration{0, conflictConfirmWait} {
+		engine := readsAfter(after)
+		engine.log = testlog.ProductionLogger(&logged)
+		applyRefusingNothing(t, pool, engine, read)
+	}
+	rules := testlog.LoggedLines(t, logged.String(), ConflictRuleLine)
+	if len(rules) != 1 {
+		t.Fatalf("the two reads logged %d conflict rule lines, want the confirming read's one", len(rules))
+	}
+	rules[0].WantValues(t, map[string]any{"site": "merge-state-read", "base": "main"})
+	rules[0].Object(t, "read").WantMissing(t, "base")
+}
