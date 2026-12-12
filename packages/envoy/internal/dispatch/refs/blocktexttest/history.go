@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // designSource is docs/plans/2026-03-12-workspace-management-design.md and workerSource
@@ -390,7 +391,7 @@ func (d *Document) write(t testing.TB, markdown string, indexed bool) Version {
 		t.Fatalf("write version %d of %s: %v", version.Number, d.Slug, err)
 	}
 	if indexed {
-		_, won, _, err := refs.IndexBlocks(ctx, tx, d.ID, version.Number, version.At, rendered, version.Blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
+		_, won, _, err := refs.IndexBlocks(ctx, tx, versions.HeadForm, d.ID, version.Number, version.At, rendered, version.Blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 		if err != nil {
 			t.Fatalf("index version %d of %s: %v", version.Number, d.Slug, err)
 		}

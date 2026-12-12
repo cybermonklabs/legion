@@ -219,7 +219,7 @@ func requireSameBlocksAtTheCuts(t *testing.T, phase string, read *server, oracle
 		if err != nil {
 			t.Fatalf("%s: versionAtTheCut of %s: %v", phase, at, err)
 		}
-		got := map[string]string{at: fmt.Sprintf("markdown %s, token %v", markdownDigest(markdown), token)}
+		got := map[string]string{at: fmt.Sprintf("markdown %s, token %v", markdownDigest(markdown.Text), token)}
 		want := map[string]string{at: fmt.Sprintf("markdown %s, token %v", version.markdown, (*string)(nil))}
 		for block, body := range texts {
 			got[at+" "+block] = shownBlockText(body)
