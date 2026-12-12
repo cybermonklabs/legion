@@ -203,6 +203,14 @@ const SESSION_ROW: Readonly<Record<string, Row>> = {
   [SESSION_PATH]: { content: CONTENT, parts: [PART] },
 };
 
+/** What sessionStoreRead gives for `sessionPath`, each line with the newline psql ends it with:
+ * psql's printed answer for the path's row, the store's or the archive's, or "" for none. */
+async function printed(sessionPath: string, env: World["env"]): Promise<string> {
+  let text = "";
+  for await (const line of sessionStoreRead(sessionPath, env)) text += `${line}\n`;
+  return text;
+}
+
 /** The stand-in bucket over `archive`, named in the environment as a pod's is. */
 function bucketNamed(archive: StandInArchive): BucketStandIn {
   const bucket = serveBucket(archive);
@@ -218,7 +226,7 @@ test("with no archive named, the store's row is read with the one call the read 
   delete process.env.SESSION_ARCHIVE;
   const { env, hold, calls } = await world();
   await hold(SESSION_ROW);
-  expect(await sessionStoreRead(SESSION_PATH, env)).toBe(PRINTED);
+  expect(await printed(SESSION_PATH, env)).toBe(PRINTED);
   expect(await calls()).toEqual([SESSION_CALL]);
 });
 
@@ -229,7 +237,7 @@ test("with no archive named, a session whose rows are deleted reads as no row, w
   process.env.SESSION_ARCHIVE = "";
   const { env, archive, calls } = await world();
   await copied(archive);
-  expect(await sessionStoreRead(SESSION_PATH, env)).toBe("");
+  expect(await printed(SESSION_PATH, env)).toBe("");
   expect(await calls()).toEqual([SESSION_CALL]);
 });
 
@@ -241,10 +249,10 @@ test("a session past 14 days reads the same from a dir: archive with its rows de
   process.env.SESSION_ARCHIVE = `dir:${archive.root}`;
   await copied(archive);
   await hold(SESSION_ROW);
-  const withRows = await sessionStoreRead(SESSION_PATH, env);
+  const withRows = await printed(SESSION_PATH, env);
   expect(withRows).toBe(PRINTED);
   await hold({});
-  const fromArchive = await sessionStoreRead(SESSION_PATH, env);
+  const fromArchive = await printed(SESSION_PATH, env);
   expect(fromArchive).toBe(withRows);
   expect(await calls()).toEqual([SESSION_CALL, SESSION_CALL, DATABASE_CALL]);
 });
@@ -258,10 +266,10 @@ test("a session past 14 days reads the same from a gs:// archive with its rows d
   process.env.SESSION_ARCHIVE_TIMEOUT_MS = "10000";
   try {
     await hold(SESSION_ROW);
-    const withRows = await sessionStoreRead(SESSION_PATH, env);
+    const withRows = await printed(SESSION_PATH, env);
     expect(withRows).toBe(PRINTED);
     await hold({});
-    expect(await sessionStoreRead(SESSION_PATH, env)).toBe(withRows);
+    expect(await printed(SESSION_PATH, env)).toBe(withRows);
     expect(await calls()).toEqual([SESSION_CALL, SESSION_CALL, DATABASE_CALL]);
     const read = bucket.requests.filter(({ object }) => object === OBJECT);
     expect(read.map(({ query }) => query.get("generation"))).toEqual(["1"]);
@@ -284,7 +292,7 @@ test("a path the store holds is the store's, and the archive is asked nothing", 
       message: { role: "user", content: "One more thing." },
     });
     await hold({ [SESSION_PATH]: { content: CONTENT, parts: [PART, `${later}\n`] } });
-    expect(await sessionStoreRead(SESSION_PATH, env)).toBe(`${CONTENT}${PART}${later}\n\n`);
+    expect(await printed(SESSION_PATH, env)).toBe(`${CONTENT}${PART}${later}\n\n`);
     expect(await calls()).toEqual([SESSION_CALL]);
     expect(bucket.requests).toEqual([]);
   } finally {
@@ -299,7 +307,7 @@ test("a path the archive holds no copy of reads as the store's empty answer", as
   const { env, archive, calls } = await world();
   process.env.SESSION_ARCHIVE = `dir:${archive.root}`;
   await copied(archive, "legion_sessions_elsewhere");
-  expect(await sessionStoreRead(SESSION_PATH, env)).toBe("");
+  expect(await printed(SESSION_PATH, env)).toBe("");
   expect(await calls()).toEqual([SESSION_CALL, DATABASE_CALL]);
 });
 
@@ -311,7 +319,7 @@ test("a SESSION_ARCHIVE_TIMEOUT_MS that is no number of milliseconds fails the a
   const bucket = bucketNamed(archive);
   process.env.SESSION_ARCHIVE_TIMEOUT_MS = "soon";
   try {
-    await expect(sessionStoreRead(SESSION_PATH, env)).rejects.toThrow(
+    await expect(printed(SESSION_PATH, env)).rejects.toThrow(
       "SESSION_ARCHIVE_TIMEOUT_MS is no whole number of milliseconds"
     );
     expect(bucket.requests).toEqual([]);
