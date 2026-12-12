@@ -845,7 +845,7 @@ jobs:
   # why: .github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run
   worker-image:
     needs: changes
-    if: (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')) && needs.changes.outputs.worker_image == 'true'
+    if: (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event_name == 'merge_group' || github.event_name == 'schedule') && needs.changes.outputs.worker_image == 'true'
     uses: ./.github/workflows/worker-image.yaml
     # why: .github/ci-notes/ci.md#why-the-worker-image-job-grants-every-scope-the-called-workflow-declares
     permissions:
@@ -946,7 +946,7 @@ jobs:
   private-names:
     # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
     name: ${{ github.event_name == 'merge_group' && github.run_attempt == '1' && 'private-names' || github.event_name == 'schedule' && 'private-names (schedule)' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]') && 'private-names (dispatch)' || 'private-names (not run)' }}
-    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/force-march/') && (github.triggering_actor == 'sjawhar' || github.triggering_actor == 'sjawhar-agent[bot]')
+    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
