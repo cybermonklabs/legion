@@ -25,7 +25,7 @@ type handoffBodies struct {
 	Left []string `json:"left"`
 }
 
-// handoffBody is one id the answer answered: the handoff's body, the exact text written, or null
+// handoffBody is one id the answer answered: the handoff's body, the text as stored, or null
 // for an id that is no handoff of the issue the path names. For a caller that asked for the
 // trees, FieldTrees is the tree of each text the body's card draws, as handoffRead carries them,
 // and nil where they would take the answer past its limit (getHandoffBodies).
