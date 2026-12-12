@@ -109,3 +109,27 @@ func TestAPullRequestWriteThatMovesItsBaseOrReopensItQueuesAMergeStateRead(t *te
 		})
 	}
 }
+
+// A merge-state answer that names another base than the record holds records GitHub's base and
+// asks no read of its own: it is a read on that base, and the daemon's batch of the new base
+// follows it until GitHub answers a state (daemon's TestARetargetedPullRequestIsFollowedOnTheBaseGitHubNames,
+// which an owed read here would send over REST). The control is the planted write's move above,
+// which asks its read.
+func TestAMergeStateAnswerOnAnotherBaseAsksNoReadOfItsOwn(t *testing.T) {
+	// Not parallel: treelock.UseHooks sets the process's one hook.
+	pool := seedConflictIssue(t, phase.Implementing, "in_progress", record.PullRequest{})
+	var asked []PullRequestKey
+	engine := mergingEngineAt(firstConflictRead)
+	engine.cfg.ReadMergeState = func(pr PullRequestKey) { asked = append(asked, pr) }
+	if _, err := intake.ApplyFact(context.Background(), testpg.ForProject(pool), "github", "answer-on-release",
+		intake.PullRequestMergeability{Repo: "sjawhar/legion", Number: 42, Base: "release", HeadSHA: conflictHead,
+			Mergeable: record.MergeabilityUnknown, MergeState: record.MergeStateUnknown}, engine, admissionStub{}); err != nil {
+		t.Fatalf("apply the answer: %v", err)
+	}
+	if pr := recordedPR(t, pool, "LEGION-208"); pr.Base != "release" {
+		t.Fatalf("#42 is recorded on %q after the answer, want GitHub's base release", pr.Base)
+	}
+	if len(asked) != 0 {
+		t.Fatalf("the answer asked reads %v, want none: the batch of the new base follows it", asked)
+	}
+}
