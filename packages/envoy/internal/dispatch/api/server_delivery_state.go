@@ -33,6 +33,11 @@ type serverDeliveryState struct {
 	// was cut off by SIGTERM, which cancels that context before the HTTP drain even begins.
 	// Nothing stops it, so its Begin and Go never refuse, and their callers drop the answer.
 	detached duty.Work
+	// beforeTreeStore runs on each detached store of display trees before it stores anything
+	// (storeTreesDetached); nil, which every server the deployment builds leaves it, runs nothing.
+	// Only a test sets it, before its first request, to read what a write answers while the
+	// write's trees are not stored yet.
+	beforeTreeStore func()
 	// warnedUnmatchedRuns holds a warnedProductionRun for each deploy run productionApplies has
 	// asked about - one with no production job or no configured apply step - so this process asks
 	// delivery_run_warnings, which decides which process logs the warning (firstToWarn), once per
