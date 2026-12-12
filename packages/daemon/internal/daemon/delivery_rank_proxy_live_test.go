@@ -11,6 +11,8 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -33,9 +35,11 @@ type rankExchange struct {
 }
 
 type rankGate struct {
-	arrived chan rankExchange
-	release chan struct{}
-	once    sync.Once
+	arrived   chan rankExchange
+	release   chan struct{}
+	completed chan error
+	snapshot  rankExchange
+	once      sync.Once
 }
 
 func (g *rankGate) open() { g.once.Do(func() { close(g.release) }) }
@@ -80,8 +84,15 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 			gate.arrived <- answer
 			select {
 			case <-gate.release:
+				if err := resp.Request.Context().Err(); err != nil {
+					gate.completed <- err
+					return err
+				}
+				gate.completed <- nil
 			case <-resp.Request.Context().Done():
-				return resp.Request.Context().Err()
+				err := resp.Request.Context().Err()
+				gate.completed <- err
+				return err
 			}
 		}
 		resp.Body = io.NopCloser(bytes.NewReader(body))
@@ -131,10 +142,24 @@ func (p *rankProxy) hold(t *testing.T) *rankGate {
 	if p.next != nil {
 		t.Fatal("a rank answer hold is already armed")
 	}
-	g := &rankGate{arrived: make(chan rankExchange, 1), release: make(chan struct{})}
+	g := &rankGate{arrived: make(chan rankExchange, 1), release: make(chan struct{}), completed: make(chan error, 1)}
 	p.next = g
 	t.Cleanup(g.open)
 	return g
+}
+
+// openLive refuses a proof in which the held request timed out before the answer was released.
+func (g *rankGate) openLive(t *testing.T) {
+	t.Helper()
+	g.open()
+	select {
+	case err := <-g.completed:
+		if err != nil {
+			t.Fatalf("held rank request ended before its answer was released: %v", err)
+		}
+	case <-time.After(testwait.Bounded(t, 5*time.Second, time.Second)):
+		t.Fatal("the held rank response did not resume")
+	}
 }
 
 func (p *deliveryRankProof) snapshot(g *rankGate, expected ...string) rankExchange {
@@ -166,6 +191,7 @@ func (p *deliveryRankProof) snapshot(g *rankGate, expected ...string) rankExchan
 	if !slices.Equal(expected, actual) {
 		p.t.Fatalf("held snapshot order %v, want %v", actual, expected)
 	}
+	g.snapshot = answer
 	return answer
 }
 
@@ -355,6 +381,177 @@ func (p *deliveryRankProof) refusal() {
 	a.newWinner(n1, working.Key)
 }
 
+// The returned decision must survive a title-only event while its response is in flight.
+// A second response is held so a retry cannot conceal a rejected first decision.
+func (p *deliveryRankProof) unrelatedDuringRead() {
+	a, _, proxy := p.unreadBoards(1)
+	a.boot()
+	holder := a.putWorkerHolder("Slot holder")
+	first, second := a.file("First waiting issue", 2, nil), a.file("Second waiting issue", 2, nil)
+	a.todo(first, second)
+	a.line(rankBoard, first, second)
+	held := p.holdAfterFree(a, proxy, holder, first.Key, second.Key)
+	retry := proxy.hold(p.t)
+	original := p.rankDecision(held.snapshot).ReadAt
+	changed := a.patch(first.Key, asPerson, map[string]any{"title": "First waiting issue renamed"})
+	a.waitIssueAppliedWithin(changed, 5*time.Second)
+	held.openLive(p.t)
+	if !testwait.Holds(5*time.Second, 25*time.Millisecond, func() bool {
+		state := a.d.state()
+		return state.Admission.Rank != nil && state.Admission.Rank.ReadAt != nil &&
+			state.Admission.Rank.ReadAt.Equal(original) && slices.Contains(holders(state), first.Key)
+	}) {
+		p.t.Fatal("unrelated invalidation assertion: the original answer did not admit the issue")
+	}
+	retry.open()
+	a.newWinner(first)
+}
+
+// An old Dispatch event lacks a revision. It must fence the answer by the legacy sequence.
+func (p *deliveryRankProof) legacyDuringRead() {
+	p.t.Setenv("DELIVERY_RANK_BASE_COMMIT", "f7705423a455c87742034d80b5b62f0f02a56b96")
+	p.buildBase()
+	board := p.board()
+	a := board.project("A", rankBoard, 1)
+	proxy := newRankProxy(p.t, board.server.base, nil)
+	a.cfg.DispatchURL = proxy.url
+	a.boot()
+	holder := a.putWorkerHolder("Slot holder")
+	first := a.file("Waiting issue", 2, nil)
+	a.todo(first)
+	a.line(rankBoard, first)
+	// The old process starts before the answer is held, so its boot does not outlast the
+	// daemon's request deadline. It shares the first server's signing key, as a rollout does.
+	key, err := os.ReadFile(filepath.Join(board.server.home, ".local", "share", "dispatch", "signing-key"))
+	if err != nil {
+		p.t.Fatalf("read the first Dispatch process's signing key: %v", err)
+	}
+	old := newScratchDispatch(p.t, p.baseRoot, p.baseDispatch, board.server.database, p.t.TempDir())
+	old.natsURL, old.log = p.broker, p.dispatchLog
+	old.env = append(old.env, "DISPATCH_SIGNING_KEY="+strings.TrimSpace(string(key)))
+	old.start()
+	p.t.Cleanup(func() { old.stop() })
+	held := p.holdAfterFree(a, proxy, holder, first.Key)
+	retry := proxy.hold(p.t)
+	currentURL := a.baseURL
+	a.baseURL = old.base
+	changed := a.patch(first.Key, asPerson, map[string]any{"title": "Renamed by old Dispatch"})
+	a.baseURL = currentURL
+	a.waitIssueApplied(changed)
+	var payload []byte
+	if err := board.pool.QueryRow(p.t.Context(), `select payload from events where issue_key = $1 and seq = $2`, first.Key, changed.LastSeq).Scan(&payload); err != nil {
+		p.t.Fatal(err)
+	}
+	var event map[string]json.RawMessage
+	if err := json.Unmarshal(payload, &event); err != nil {
+		p.t.Fatal(err)
+	}
+	if _, found := event["rank_revision"]; found {
+		p.t.Fatalf("old Dispatch's event unexpectedly carries a rank revision: %s", payload)
+	}
+	held.openLive(p.t)
+	var next rankExchange
+	testwait.WithinPolling(p.t, 5*time.Second, 25*time.Millisecond, "the fenced answer to trigger a reread", func() bool {
+		select {
+		case next = <-retry.arrived:
+			return true
+		default:
+			if state := a.d.state(); slices.Contains(holders(state), first.Key) {
+				p.t.Fatalf("legacy invalidation assertion: stale answer started %s", first.Key)
+			}
+			return false
+		}
+	})
+	// A stale answer takes the slot before the daemon asks again, so the reread names its holder.
+	if state := a.d.state(); len(holders(state)) != 0 {
+		p.t.Fatalf("legacy invalidation assertion: stale answer started %v", holders(state))
+	}
+	retry.arrived <- next
+	p.snapshot(retry, first.Key)
+	retry.open()
+	a.newWinner(first)
+}
+
+// The priority source and the intermediate ancestor of a foreign lender are part of the read.
+func (p *deliveryRankProof) ancestorDuringRead() {
+	board := p.board()
+	a, foreign := board.project("A", rankPriority, 1), board.project("Q", rankPriority, 1)
+	proxy := newRankProxy(p.t, board.server.base, nil)
+	a.cfg.DispatchURL = proxy.url
+	a.boot()
+	holder := a.putWorkerHolder("Slot holder")
+	first, second := a.file("Earlier waiting issue", 2, nil), a.file("Later waiting issue", 2, nil)
+	grand := foreign.file("Priority grandparent", 3, nil)
+	parent := foreign.create(asSession, "Priority parent", map[string]any{"parent": grand.Key, "force": true})
+	foreign.create(asSession, "Priority lender", map[string]any{"parent": parent.Key, "blocked_by": []string{second.Key}, "force": true})
+	a.todo(first, second)
+	a.line(rankPriority, first, second)
+	held := p.holdAfterFree(a, proxy, holder, first.Key, second.Key)
+	retry := proxy.hold(p.t)
+	changed := foreign.patch(grand.Key, asPerson, map[string]any{"priority": 0})
+	var eventID string
+	if err := board.pool.QueryRow(p.t.Context(), `select id::text from events where issue_key = $1 and seq = $2`, grand.Key, changed.LastSeq).Scan(&eventID); err != nil {
+		p.t.Fatalf("read the grandparent event at sequence %d: %v", changed.LastSeq, err)
+	}
+	js := workflowJetStream(p.t, p.broker)
+	stream, err := js.Stream(p.t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	subject := "notifications.dispatch.issue." + grand.Key + ".issue.updated"
+	var streamSequence uint64
+	testwait.WithinPolling(p.t, 5*time.Second, 25*time.Millisecond, "the specific grandparent event to reach the stream", func() bool {
+		message, err := stream.GetLastMsgForSubject(p.t.Context(), subject)
+		if err != nil {
+			return false
+		}
+		var envelope struct {
+			SourceEventID string `json:"source_event_id"`
+		}
+		if err := json.Unmarshal(message.Data, &envelope); err != nil {
+			p.t.Fatalf("decode the grandparent event: %v", err)
+		}
+		if envelope.SourceEventID != eventID {
+			return false
+		}
+		streamSequence = message.Sequence
+		return true
+	})
+	consumer, err := js.Consumer(p.t.Context(), "ENVOY_NOTIFICATIONS", "legion-go-"+a.cfg.Project+"-dispatch")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	testwait.WithinPolling(p.t, 5*time.Second, 25*time.Millisecond, "the specific grandparent event to be acknowledged", func() bool {
+		info, err := consumer.Info(p.t.Context())
+		return err == nil && info.AckFloor.Stream >= streamSequence
+	})
+	held.openLive(p.t)
+	var next rankExchange
+	testwait.WithinPolling(p.t, 5*time.Second, 25*time.Millisecond, "the invalidated answer to trigger a reread", func() bool {
+		select {
+		case next = <-retry.arrived:
+			return true
+		default:
+			if state := a.d.state(); slices.Contains(holders(state), first.Key) {
+				p.t.Fatalf("grandparent invalidation assertion: stale answer started %s", first.Key)
+			}
+			return false
+		}
+	})
+	for _, holder := range p.rankDecision(next).Holders {
+		if holder.Issue == first.Key {
+			p.t.Fatalf("grandparent invalidation assertion: stale answer started %s", first.Key)
+		}
+	}
+	retry.arrived <- next
+	p.snapshot(retry, second.Key, first.Key)
+	if state := a.d.state(); len(holders(state)) != 0 {
+		p.t.Fatalf("grandparent change failed to fence the answer: holders %v", holders(state))
+	}
+	retry.open()
+	a.newWinner(second)
+}
+
 func (p *deliveryRankProof) moveDuringRead() {
 	a, b, proxy := p.unreadBoards(1)
 	a.boot()
@@ -378,7 +575,12 @@ func (p *deliveryRankProof) moveDuringRead() {
 // waitIssueApplied waits for the daemon to commit the issue fact from Dispatch.
 func (r *rankProject) waitIssueApplied(issue scratchIssue) {
 	r.t.Helper()
-	testwait.WithinPolling(r.t, 10*time.Second, 50*time.Millisecond, "the Dispatch fact for "+issue.Key+" to commit", func() bool {
+	r.waitIssueAppliedWithin(issue, 10*time.Second)
+}
+
+func (r *rankProject) waitIssueAppliedWithin(issue scratchIssue, bound time.Duration) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, bound, 50*time.Millisecond, "the Dispatch fact for "+issue.Key+" to commit", func() bool {
 		seq, err := store.ReadOnly(r.t.Context(), r.pool, "read the applied Dispatch sequence", func(ctx context.Context, tx pgx.Tx) (int64, error) {
 			return record.NewStore().DispatchIssueApplied(ctx, tx, issue.Key)
 		})
@@ -421,6 +623,9 @@ func (p *deliveryRankProof) holdAfterFree(a *rankProject, proxy *rankProxy, hold
 	answer := p.rankDecision(p.snapshot(held, order...))
 	if len(answer.Holders) != 0 {
 		p.t.Fatalf("held answer lists holders %+v, want none after freeing %s", answer.Holders, holder.Key)
+	}
+	if answer.Revisions == nil {
+		p.t.Fatal("held answer carries no rank revisions")
 	}
 	a.wait("slot free with the new answer held", func(s api.State) bool { return len(holders(s)) == 0 })
 	return held

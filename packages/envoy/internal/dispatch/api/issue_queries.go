@@ -951,7 +951,7 @@ func issueSummaryColumnsWithMoved(advances, moved string, values listingValues) 
 	       ` + advances + `,
 	       ` + moved + `,
 	       ` + values.priorityColumns + `,
-	       i.assignee, i.route, i.updated_at, i.last_seq, i.created_by, i.created_at,
+	       i.assignee, i.route, i.updated_at, i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, i.created_by, i.created_at,
 	       coalesce(spec.id, ''),
 	       ` + issueClaimColumns + `,
 	       case when i.closed_at is null then coalesce(open_asks.total, 0) else 0 end,
@@ -1888,6 +1888,10 @@ func writeIssueSummaryJSON(w *entryJSON, issue *model.IssueSummary) {
 	w.moment(issue.ClosedAt)
 	w.out = append(w.out, `,"last_seq":`...)
 	w.out = strconv.AppendInt(w.out, int64(issue.LastSeq), 10)
+	if issue.RankRevision != nil {
+		w.out = append(w.out, `,"rank_revision":`...)
+		w.out = strconv.AppendInt(w.out, *issue.RankRevision, 10)
+	}
 	w.out = append(w.out, `,"primary_artifact_id":`...)
 	w.out = appendJSONString(w.out, issue.PrimaryArtifactID)
 	w.out = append(w.out, `,"open_asks":`...)
@@ -1919,7 +1923,7 @@ func (r *issueSummaryRow) targets(leading ...any) []any {
 	targets := append(leading, &r.issue.Key, &r.issue.Title, &r.issue.Status, &r.issue.Priority, &r.issue.Rank, &r.issue.Labels, &r.issue.Parent, &r.issue.BlockedBy)
 	targets = append(targets, r.advances.targets()...)
 	targets = append(targets, &r.issue.MovedAt, &r.movedBy, &r.issue.ResolvedPriority, &r.issue.PriorityFrom)
-	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.createdBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
+	targets = append(targets, &r.issue.Assignee, &r.issue.Route, &r.issue.UpdatedAt, &r.issue.LastSeq, &r.issue.RankRevision, &r.createdBy, &r.issue.CreatedAt, &r.issue.PrimaryArtifactID)
 	targets = append(targets, r.claim.targets()...)
 	targets = append(targets, &r.issue.OpenAsks)
 	targets = append(targets, r.progress.targets()...)
@@ -2506,7 +2510,7 @@ func issueRowSelect(subjects, links, where, advances, components, progress strin
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedVerificationRole + `), ''),
 		       coalesce((select a.id::text from artifacts a where a.issue_key = i.key and ` + aliasedPlanRole + `), ''),
 		       coalesce((select a.id::text ` + refs.DecisionsDocumentOf("i.key", atCut) + `), ''), -- kept for one release: compat-objects
-		       i.last_seq, ` + issueClaimColumns + `,
+		       i.last_seq, ` + store.IssueRankRevisionOf("i.key") + `, ` + issueClaimColumns + `,
 		       ` + issueProgressColumns + `,
 		       ` + issueComponentsColumns + `,
 		       ` + refs.IssueRepoColumns + `, to_char(i.due_date, 'YYYY-MM-DD')` + links + `
@@ -2621,7 +2625,7 @@ func scanIssueRow(row pgx.Row, extra ...any) (model.Issue, model.IssueProgress, 
 	targets = append(targets, &issue.ResolvedPriority, &issue.PriorityFrom)
 	targets = append(targets,
 		&issue.Assignee, &issue.Route, &createdBy, &issue.CreatedAt, &issue.UpdatedAt, &issue.ClosedAt,
-		&issue.PrimaryArtifactID, &issue.VerificationArtifactID, &issue.PlanArtifactID, &issue.DecisionsArtifactID, &issue.LastSeq,
+		&issue.PrimaryArtifactID, &issue.VerificationArtifactID, &issue.PlanArtifactID, &issue.DecisionsArtifactID, &issue.LastSeq, &issue.RankRevision,
 	)
 	targets = append(targets, claim.targets()...)
 	targets = append(targets, progress.targets()...)

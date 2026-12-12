@@ -139,7 +139,7 @@ func Observed(project string, summary dispatch.IssueSummary) intake.IssueStatus 
 		parent = *summary.Parent
 	}
 	return intake.IssueStatus{Key: summary.Key, Project: project, Status: summary.Status, Blockers: summary.BlockedBy,
-		Seq: summary.LastSeq, ClaimedBy: summary.ClaimedBy, ClaimKnown: !summary.ClaimUnread, Parent: parent,
+		Seq: summary.LastSeq, RankRevision: summary.RankRevision, ClaimedBy: summary.ClaimedBy, ClaimKnown: !summary.ClaimUnread, Parent: parent,
 		Labels: summary.Labels, Rank: summary.Rank}
 }
 

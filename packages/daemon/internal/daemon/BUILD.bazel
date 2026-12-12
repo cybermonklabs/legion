@@ -745,6 +745,7 @@ go_test(
         "provisioning_lease_test.go",
         "pull_request_reads_test.go",
         "queued_root_entry_test.go",
+        "rank_gate_e2e_test.go",
         "rate_reading_boot_test.go",
         "rate_reading_test.go",
         "readback_bus_rig_test.go",

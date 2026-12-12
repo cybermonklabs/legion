@@ -152,6 +152,8 @@ export const issueFields = {
   // kept for one release: compat-objects
   decisions_artifact_id: z.string().optional(),
   last_seq: z.number().int(),
+  /** Revision of the issue's delivery-rank inputs; absent from an older Dispatch. */
+  rank_revision: z.number().int().nonnegative().optional(),
 };
 
 export const IssueSchema = z.strictObject(issueFields).readonly();
@@ -238,6 +240,8 @@ export const issueEventChangesFields = {
    *  other write does. A Dispatch older than the route sends no member, and the bus's reading
    *  (`IssueEventPayloadSchema`) drops it. */
   write_id: z.uuid().optional(),
+  /** Revision of this issue's delivery-rank inputs at the event. */
+  rank_revision: z.number().int().nonnegative().optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
@@ -267,6 +271,7 @@ export const IssueEventPayloadSchema = z.object({
   priority_from: issueFields.priority_from,
   rank: issueFields.rank.optional(),
   route: issueFields.route.optional(),
+  rank_revision: issueEventChangesFields.rank_revision,
   changed: issueEventChangesFields.changed,
   ancestors: issueEventChangesFields.ancestors,
   thread_logins: issueEventChangesFields.thread_logins,

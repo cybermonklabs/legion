@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -12,7 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -589,5 +592,303 @@ func TestRankNewWaitingIssueDoesNotReportAStallFromAnOldDecision(t *testing.T) {
 	}
 	if ask := rankAsk(t, a); !slices.Equal(ask.Starting, []string{rankFirst}) || len(ask.Returned) != 0 {
 		t.Fatalf("rank ask = %+v, want only %s starting", ask, rankFirst)
+	}
+}
+
+// An unrelated edit while Dispatch reads the decision must not stop a waiting issue.
+func TestRankReadSurvivesAnUnrelatedIssueEdit(t *testing.T) {
+	t.Parallel()
+	pool, a := migratedPool(t), quiet(t, 1)
+	seedWaiting(t, pool, rankFirst, "A")
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	answer.Revisions = &record.RankReadSet{Issues: map[string]int64{rankFirst: 0}, Projects: map[string]int64{}}
+	for seq := int64(2); seq <= 4; seq++ {
+		applyUnsettled(t, pool, "rank-test", fmt.Sprintf("unrelated-%d", seq), intake.DispatchIssue{
+			Key: rankFirst, Seq: seq, RankRevision: new(int64), Type: "issue.updated", Status: "todo", Title: fmt.Sprintf("title %d", seq),
+			Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true,
+		}, a)
+	}
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if !holdsSlot(t, pool, rankFirst) {
+		t.Fatalf("%s did not start after unrelated edits, rank state = %+v", rankFirst, readTestRank(t, pool, a))
+	}
+}
+
+// sameRevisions gives every issue and project of the decision's read set a revision of 0, as
+// Dispatch answers for inputs that never changed.
+func sameRevisions(answer *record.RankDecision) {
+	revisions := record.RankReadSet{Issues: map[string]int64{}, Projects: map[string]int64{}}
+	for key := range answer.ReadSet.Issues {
+		revisions.Issues[key] = 0
+	}
+	for project := range answer.ReadSet.Projects {
+		revisions.Projects[project] = 0
+	}
+	answer.Revisions = &revisions
+}
+
+// Three decisions and observations each with a later sequence: a decision without revisions is
+// stale, as before revisions; a decision with revisions and an observation without one, from an
+// older Dispatch, is stale; and a decision without revisions is stale after an unrelated update.
+func TestADecisionWithoutRevisionsComparesSequences(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name              string
+		decisionRevisions bool
+		observed          *int64
+		rank              string
+	}{
+		{"decision without revisions", false, new(int64), "B"},
+		{"observation without a revision", true, nil, "B"},
+		{"decision without revisions and an unrelated update", false, nil, "A"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, a := migratedPool(t), quiet(t, 1)
+			seedWaiting(t, pool, rankFirst, "A")
+			rankBoot(t, pool, a)
+			ask := rankAsk(t, a)
+			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+			if tc.decisionRevisions {
+				sameRevisions(&answer)
+			}
+			applyUnsettled(t, pool, "rank-test", "observation", intake.DispatchIssue{
+				Key: rankFirst, Seq: answer.ReadSet.Issues[rankFirst] + 1, RankRevision: tc.observed, Type: "issue.updated",
+				Status: "todo", Title: "renamed", Rank: tc.rank, ResolvedRepo: "acme/widgets", HandedOver: true,
+			}, a)
+			applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+			if holdsSlot(t, pool, rankFirst) || readTestRank(t, pool, a).Unread == nil {
+				t.Fatalf("the decision stood after a later sequence: rank %+v", readTestRank(t, pool, a))
+			}
+		})
+	}
+}
+
+// An issue of the decision's priority chain changes: an observation of it with a later revision
+// makes the decision stale with a reason that names it. A later sequence of the subject with the
+// same revision, its title alone changed, leaves the decision current.
+func TestALaterRevisionOfAReadIssueMakesTheDecisionStale(t *testing.T) {
+	t.Parallel()
+	const grandparent = "OTHER-3"
+	for _, tc := range []struct {
+		name   string
+		fact   intake.Fact
+		starts bool
+	}{
+		{"grandparent priority", intake.ForeignIssue{Key: grandparent, Seq: 6, RankRevision: new(int64(1)), Status: "todo"}, false},
+		{"subject title", intake.DispatchIssue{Key: rankFirst, Seq: 9, RankRevision: new(int64), Type: "issue.updated",
+			Status: "todo", Title: "renamed", Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, a := migratedPool(t), quiet(t, 1)
+			seedWaiting(t, pool, rankFirst, "A")
+			rankBoot(t, pool, a)
+			ask := rankAsk(t, a)
+			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+			answer.ReadSet.Issues[grandparent] = 5
+			sameRevisions(&answer)
+			applyUnsettled(t, pool, "rank-test", "observation", tc.fact, a)
+			applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+			if got := holdsSlot(t, pool, rankFirst); got != tc.starts {
+				t.Fatalf("issue started = %t, want %t, rank %+v", got, tc.starts, readTestRank(t, pool, a))
+			}
+			if !tc.starts {
+				if unread := readTestRank(t, pool, a).Unread; unread == nil || !strings.Contains(unread.Reason, grandparent) {
+					t.Fatalf("stale reason = %+v, want one naming %s", unread, grandparent)
+				}
+			}
+		})
+	}
+}
+
+// Another project's rank setting is an input of a decision that read one of its issues: a later
+// revision of it makes the decision stale, and an update of it at the same revision does not.
+func TestASettingChangeOfAnotherProjectMakesTheDecisionStale(t *testing.T) {
+	t.Parallel()
+	const other = "OTHER"
+	for _, tc := range []struct {
+		name     string
+		revision int64
+		starts   bool
+	}{
+		{"unrelated project update", 0, true},
+		{"changed setting", 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool, a := migratedPool(t), quiet(t, 1)
+			seedWaiting(t, pool, rankFirst, "A")
+			rankBoot(t, pool, a)
+			ask := rankAsk(t, a)
+			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+			answer.ReadSet.Issues["OTHER-1"] = 3
+			answer.ReadSet.Projects[other] = 1
+			sameRevisions(&answer)
+			applyUnsettled(t, pool, "rank-test", "project", intake.ProjectUpdated{Project: other, Seq: 2, RankRevision: &tc.revision}, a)
+			applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+			if got := holdsSlot(t, pool, rankFirst); got != tc.starts {
+				t.Fatalf("issue started = %t, want %t, rank %+v", got, tc.starts, readTestRank(t, pool, a))
+			}
+		})
+	}
+}
+
+// The rules of the rank decision that revisions do not replace still hold for a decision that
+// carries revisions, with every observation at the decision's own revisions.
+func TestTheRestOfTheRankRuleHoldsWithRevisions(t *testing.T) {
+	t.Parallel()
+	t.Run("outside-blocker", func(t *testing.T) {
+		t.Parallel()
+		pool, a := migratedPool(t), quiet(t, 1)
+		seedWaiting(t, pool, rankFirst, "A")
+		rankBoot(t, pool, a)
+		ask := rankAsk(t, a)
+		answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+		sameRevisions(&answer)
+		applyUnsettled(t, pool, "rank-test", "new-dependency", intake.ForeignIssue{
+			Key: "OTHER-4", Seq: 2, RankRevision: new(int64), Status: "todo", Blockers: []string{rankFirst},
+		}, a)
+		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+		if holdsSlot(t, pool, rankFirst) || readTestRank(t, pool, a).Unread == nil {
+			t.Fatal("an issue outside the read that waits on one in it did not make the decision stale")
+		}
+	})
+	t.Run("line", func(t *testing.T) {
+		t.Parallel()
+		const older, newer = "LEGION-31", "LEGION-32"
+		pool, a := migratedPool(t), quiet(t, 1)
+		returnedAt := func(key string, at time.Time) {
+			t.Helper()
+			if _, err := pool.Exec(t.Context(), `update outbox set created_at = $2 where kind = $3 and issue = $1`,
+				key, at, string(record.OutboxKindSupervise)); err != nil {
+				t.Fatalf("date the owed start of %s: %v", key, err)
+			}
+		}
+		for _, key := range []string{older, newer} {
+			putIssue(t, pool, quietRootRecord(key, "A", phase.Implementing))
+			seedLifecycle(t, pool, key)
+			oweStart(t, pool, key, key, phase.Implementing)
+		}
+		returnedAt(older, fixedNow.Add(-2*time.Hour))
+		returnedAt(newer, fixedNow.Add(-time.Hour))
+		rankBoot(t, pool, a)
+		ask := rankAsk(t, a)
+		answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+		sameRevisions(&answer)
+		returnedAt(older, fixedNow.Add(-30*time.Minute))
+		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+		if got := readTestRank(t, pool, a); got.Decision != nil || got.Unread == nil || !strings.Contains(got.Unread.Reason, "current line") {
+			t.Fatalf("rank state = %+v, unread %+v; want the line mismatch", got, got.Unread)
+		}
+	})
+	t.Run("holders", func(t *testing.T) {
+		t.Parallel()
+		const low, high = "LEGION-8", "LEGION-9"
+		pool, a := migratedPool(t), quiet(t, 3)
+		seedQuietRoot(t, pool, high, "D", phase.Implementing)
+		seedQuietRoot(t, pool, low, "C", phase.Implementing)
+		seedWaiting(t, pool, rankFirst, "A")
+		rankBoot(t, pool, a)
+		ask := rankAsk(t, a)
+		answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+		sameRevisions(&answer)
+		// The answer names a holder the line does not have.
+		answer.Holders[1].Issue = "OTHER-5"
+		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+		if got := readTestRank(t, pool, a); got.Decision != nil || got.Unread == nil || got.Unread.Reason != record.RankReasonHoldersChanged {
+			t.Fatalf("rank state = %+v, unread %+v; want the holder mismatch", got, got.Unread)
+		}
+	})
+	t.Run("waiting", func(t *testing.T) {
+		t.Parallel()
+		const blocker = "LEGION-77"
+		pool, a := migratedPool(t), quiet(t, 1)
+		seedWaiting(t, pool, rankFirst, "A")
+		seedMirror(t, pool, rankFirst, "todo", blocker)
+		seedMirror(t, pool, blocker, "in_progress")
+		rankBoot(t, pool, a)
+		ask := rankAsk(t, a)
+		answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+		sameRevisions(&answer)
+		inTx(t, pool, func(tx pgx.Tx) {
+			done := record.DispatchReading{Key: blocker, Project: testProject, Seq: 2,
+				Status: record.Carry("done"), Parent: record.Carry(""), Blockers: record.Carry([]string{})}
+			if err := record.NewStore().PutDispatchIssue(t.Context(), tx, done); err != nil {
+				t.Fatal(err)
+			}
+		})
+		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+		if got := readTestRank(t, pool, a); got.Decision != nil || got.Unread == nil || got.Unread.Reason != record.RankReasonWaitingChanged {
+			t.Fatalf("rank state = %+v, unread %+v; want %q", got, got.Unread, record.RankReasonWaitingChanged)
+		}
+	})
+	t.Run("hidden-expiry", func(t *testing.T) {
+		t.Parallel()
+		pool, a := migratedPool(t), quiet(t, 1)
+		seedSlotted(t, pool, "LEGION-9", "A")
+		seedWaiting(t, pool, rankFirst, "B")
+		rankBoot(t, pool, a)
+		ask := rankAsk(t, a)
+		answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+		sameRevisions(&answer)
+		answer.HiddenInputs = true
+		answer.RequestedAt = fixedNow
+		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+		deadline := fixedNow.Add(record.HiddenRankTTL)
+		a.UseClock(func() time.Time { return deadline })
+		rankFact(t, pool, a, "expired", intake.RankExpired{At: deadline})
+		if got := readTestRank(t, pool, a).Unread; got == nil || got.Reason != record.RankReasonExpired {
+			t.Fatalf("expiry = %+v, want an unread decision", got)
+		}
+	})
+}
+
+// Listing, detail and controller observations preserve a rank-revision-aware answer across a
+// title-only change. An older Dispatch read without a revision still fences by sequence.
+func TestRankReadSurvivesUnrelatedIssueObservations(t *testing.T) {
+	t.Parallel()
+	for _, path := range []string{"listing", "detail", "controller"} {
+		for _, carriesRevision := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/revision=%t", path, carriesRevision), func(t *testing.T) {
+				pool, a := migratedPool(t), quiet(t, 1)
+				seedWaiting(t, pool, rankFirst, "A")
+				rankBoot(t, pool, a)
+				ask := rankAsk(t, a)
+				answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+				answer.Revisions = &record.RankReadSet{Issues: map[string]int64{rankFirst: 0}, Projects: map[string]int64{}}
+				var revision *int64
+				if carriesRevision {
+					revision = new(int64)
+				}
+				switch path {
+				case "listing":
+					issue := dispatch.IssueSummary{Key: rankFirst, LastSeq: 2, RankRevision: revision,
+						Title: "new title", Status: "todo", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"}
+					if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+						_, err := a.Recover(ctx, tx, []intake.DispatchIssue{intake.ListedIssue(issue)}, 0, intake.DispatchConsumerPosition{Idle: true})
+						return err
+					}); err != nil {
+						t.Fatal(err)
+					}
+				case "detail":
+					const key = "OTHER-9"
+					answer.ReadSet.Issues[key] = 1
+					answer.Revisions.Issues[key] = 0
+					issue := dispatch.Issue{Key: key, Project: "OTHER", LastSeq: 2, RankRevision: revision,
+						Title: "new title", Status: "done", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"}
+					applyUnsettled(t, pool, "rank-test", "detail", intake.ObservedIssue(issue), a)
+				case "controller":
+					summary := dispatch.IssueSummary{Key: rankFirst, LastSeq: 2, RankRevision: revision,
+						Title: "new title", Status: "todo", Rank: "A", HandedOver: true, ResolvedRepo: "acme/widgets"}
+					applyUnsettled(t, pool, "rank-test", "controller", intake.ControllerTick{
+						Observed: []intake.IssueStatus{blockers.Observed(testProject, summary)},
+					}, a)
+				}
+				applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+				if started := holdsSlot(t, pool, rankFirst); started != carriesRevision {
+					t.Fatalf("issue started = %t, want %t, rank = %+v", started, carriesRevision, readTestRank(t, pool, a))
+				}
+			})
+		}
 	}
 }

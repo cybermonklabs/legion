@@ -44,13 +44,14 @@ type Fact interface{ namedIssue() (string, bool) }
 // the raw list rides on the fact as well (Labels), for the copy of Dispatch's issues, which is
 // its one reader (blockers.Mirror).
 type DispatchIssue struct {
-	Key    string
-	Seq    int64
-	Type   string
-	Status string
-	Title  string
-	Parent string
-	Rank   string
+	Key          string
+	Seq          int64
+	RankRevision *int64
+	Type         string
+	Status       string
+	Title        string
+	Parent       string
+	Rank         string
 	// HandedOver is whether the event's own labels carried dispatch.LegionLabel.
 	HandedOver bool
 	// Priority is the issue's own Dispatch priority as the observation showed it: an event's
@@ -320,7 +321,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 		parent = *issue.Parent
 	}
 	links, linksKnown := DetailLinks(issue)
-	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, Status: issue.Status, Title: issue.Title, Parent: parent,
+	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		Labels: issue.Labels, ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.Claim.Holder(),
 		ClaimKnown: !issue.ClaimUnread, Links: links, LinksKnown: linksKnown, Observed: true}
@@ -369,7 +370,7 @@ func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	if issue.Parent != nil {
 		parent = *issue.Parent
 	}
-	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, Status: issue.Status, Title: issue.Title, Parent: parent,
+	return DispatchIssue{Key: issue.Key, Seq: issue.LastSeq, RankRevision: issue.RankRevision, Status: issue.Status, Title: issue.Title, Parent: parent,
 		Rank: issue.Rank, Priority: dispatchPriority(issue.Priority), Resolved: dispatchResolved(issue.Resolved), HandedOver: issue.HandedOver,
 		ResolvedRepo: issue.ResolvedRepo, Blockers: issue.BlockedBy, ClaimedBy: issue.ClaimedBy, ClaimKnown: !issue.ClaimUnread}
 }
@@ -1073,12 +1074,13 @@ type IssueStatus struct {
 	// Project is the Dispatch project of Key, as the read that saw the issue reports it, since a
 	// turn re-reads blockers of other projects too (workflowRuntime.readObserved) and the mirror
 	// row of such a key is that project's rather than the daemon's (blockers.Mirror.put).
-	Project    string
-	Status     string
-	Blockers   []string
-	Seq        int64
-	ClaimedBy  string
-	ClaimKnown bool
+	Project      string
+	Status       string
+	Blockers     []string
+	Seq          int64
+	RankRevision *int64
+	ClaimedBy    string
+	ClaimKnown   bool
 	// Parent is the key of the issue's Dispatch parent, empty for an issue Dispatch shows under
 	// none. The children-first rule reads the copy's parent column to find what hangs under an
 	// issue (record.Store.DispatchChildren), so every observation carries the parent it saw, and

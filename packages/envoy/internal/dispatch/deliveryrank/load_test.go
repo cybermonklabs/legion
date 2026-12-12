@@ -5,6 +5,7 @@ import (
 	"errors"
 	"maps"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -248,4 +249,325 @@ func snapshot(t *testing.T, db *store.Store) pgx.Tx {
 	}
 	t.Cleanup(func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) })
 	return tx
+}
+
+// walkRankColumns walks every column of the tables the load reads: the issues, the projects and
+// the rank setting (TestEveryRankInputAdvancesItsRevision). It changes each column on a fixture
+// and loads the decision's inputs before and after. A change that moves what the load orders by
+// must advance the revision of an issue or a project of the read. A blocked_by link added and
+// removed, from each of its two issues, must too. The walk must see rank, priority, status and
+// parent_key move the inputs, so a walk that changes nothing fails.
+func walkRankColumns(t *testing.T, db *store.Store) {
+	seed(t, db, `insert into projects (key, name, default_assignee) values ('REV', 'Revision', 'alice'), ('OTH', 'Other', 'alice');
+		insert into project_rank_orders (project_key, rank_order) values ('REV', 'priority_first');
+		insert into issues (key, project_key, number, title, created_by, rank, priority, status) values
+		  ('REV-1', 'REV', 1, 'subject', '{"kind":"user","id":"alice"}', 'b', null, 'todo'),
+		  ('REV-2', 'REV', 2, 'other candidate', '{"kind":"user","id":"alice"}', 'c', 2, 'todo'),
+		  ('REV-3', 'REV', 3, 'parent', '{"kind":"user","id":"alice"}', 'd', 1, 'todo'),
+		  ('REV-4', 'REV', 4, 'another parent', '{"kind":"user","id":"alice"}', 'e', 3, 'todo'),
+		  ('REV-5', 'REV', 5, 'dependent lender', '{"kind":"user","id":"alice"}', 'f', 0, 'todo'),
+		  ('OTH-1', 'OTH', 1, 'dependent elsewhere', '{"kind":"user","id":"alice"}', 'a', 0, 'todo');
+		update issues set parent_key = 'REV-3' where key = 'REV-1';
+		insert into issue_links (issue_key, kind, target_key) values ('REV-5', 'blocked_by', 'REV-2')`)
+	ctx := t.Context()
+	where := map[string]string{"issues": "key = 'REV-1'", "projects": "key = 'REV'", "project_rank_orders": "project_key = 'REV'"}
+	type change struct{ set, where string }
+	// A change the load must see, or one its constraints accept: a value the fixture reads, and
+	// columns its constraints tie together changed together.
+	claim := change{set: `claimed_by = '{"kind":"user","id":"bob"}', claimed_at = now()`}
+	tasks := change{set: "tasks_done = 1, tasks_total = 2, tasks_version = 1"}
+	changes := map[string]change{
+		"issues.parent_key": {set: "parent_key = 'REV-4'"}, "issues.priority": {set: "priority = 0"}, "issues.rank": {set: "rank = 'a0'"},
+		// A candidate's own status orders nothing; a lender's does: a finished dependent lends no priority.
+		"issues.status": {set: "status = 'done'", where: "key = 'REV-5'"},
+		"issues.number": {set: "number = 1000"}, "issues.created_by": {set: `created_by = '{"kind":"user","id":"bob"}'`},
+		"issues.search":     {set: "search = to_tsvector('simple', 'walk')"},
+		"issues.claimed_by": claim, "issues.claimed_at": claim,
+		"issues.tasks_done": tasks, "issues.tasks_total": tasks, "issues.tasks_version": tasks,
+		"projects.visibility": {set: "visibility = 'private'"}, "projects.gated_steps": {set: "gated_steps = array['spec']"},
+		"projects.slack_channels":        {set: "slack_channels = array['C0ABCDEF1']"},
+		"project_rank_orders.rank_order": {set: "rank_order = 'board_rank_alone'"},
+	}
+	// A column the walk cannot change on its own, with the reason.
+	unchangeable := map[string]string{
+		"issues.key":                      "the issue's identity; a new key is another issue",
+		"issues.project_key":              "moving an issue between projects is not a write Dispatch makes",
+		"projects.key":                    "the project's identity",
+		"project_rank_orders.project_key": "the setting's identity",
+	}
+	read := func(tx pgx.Tx) (Loaded, map[string]int64) {
+		t.Helper()
+		return readRankInputs(t, tx, "REV", []string{"REV-1", "REV-2", "REV-4"})
+	}
+	advanced := revisionAdvanced
+	moved := map[string]bool{}
+	for _, column := range rankTableColumns(t, db) {
+		name := column.table + "." + column.name
+		if _, skip := unchangeable[name]; skip || column.generated {
+			continue
+		}
+		chosen, found := changes[name]
+		if !found {
+			var value string
+			value, found = changeOf(column)
+			chosen = change{set: pgx.Identifier{column.name}.Sanitize() + " = " + value}
+		}
+		if !found {
+			t.Errorf("the walk has no change for %s of type %s: give it one, or a reason it cannot change", name, column.kind)
+			continue
+		}
+		if chosen.where == "" {
+			chosen.where = where[column.table]
+		}
+		func() {
+			tx, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			before, beforeRevisions := read(tx)
+			if _, err := tx.Exec(ctx, "update "+column.table+" set "+chosen.set+" where "+chosen.where); err != nil {
+				t.Errorf("change %s: %v", name, err)
+				return
+			}
+			after, afterRevisions := read(tx)
+			if reflect.DeepEqual(before, after) {
+				// A change that moves no input must not make a current decision stale.
+				if advanced(beforeRevisions, afterRevisions) {
+					t.Errorf("a change of %s moved none of the load's inputs and advanced a revision", name)
+				}
+				return
+			}
+			moved[name] = true
+			if !advanced(beforeRevisions, afterRevisions) {
+				t.Errorf("a change of %s moved the load's inputs and advanced no revision", name)
+			}
+		}()
+	}
+	for _, name := range []string{"issues.rank", "issues.priority", "issues.status", "issues.parent_key"} {
+		if !moved[name] {
+			t.Errorf("the walk did not see %s move the load's inputs", name)
+		}
+	}
+	// The subject lends its P1 to REV-4, at P3; OTH-1 lends its P0 to the subject, at P1.
+	for _, link := range []struct{ dependent, blocker string }{{"REV-1", "REV-4"}, {"OTH-1", "REV-1"}} {
+		name := link.dependent + " blocked_by " + link.blocker
+		func() {
+			tx, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			before, beforeRevisions := read(tx)
+			if _, err := tx.Exec(ctx, `insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, link.dependent, link.blocker); err != nil {
+				t.Fatalf("add %s: %v", name, err)
+			}
+			added, addedRevisions := read(tx)
+			if reflect.DeepEqual(before, added) || !advanced(beforeRevisions, addedRevisions) {
+				t.Errorf("adding %s: inputs moved %t, a revision advanced %t; want both", name, !reflect.DeepEqual(before, added), advanced(beforeRevisions, addedRevisions))
+			}
+			if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key = $2`, link.dependent, link.blocker); err != nil {
+				t.Fatalf("remove %s: %v", name, err)
+			}
+			removed, removedRevisions := read(tx)
+			if reflect.DeepEqual(added, removed) || !advanced(addedRevisions, removedRevisions) {
+				t.Errorf("removing %s: inputs moved %t, a revision advanced %t; want both", name, !reflect.DeepEqual(added, removed), advanced(addedRevisions, removedRevisions))
+			}
+		}()
+	}
+}
+
+// readRankInputs is the load's inputs for starting in project, with the read set and the
+// revisions the answer carries cleared, and the revision of every issue and every project.
+func readRankInputs(t *testing.T, tx pgx.Tx, project string, starting []string) (Loaded, map[string]int64) {
+	t.Helper()
+	ctx := t.Context()
+	loaded, err := Load(ctx, tx, project, nil, starting, nil, nil)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	revisions := map[string]int64{}
+	rows, err := tx.Query(ctx, `select 'issue ' || issue_key, revision from delivery_rank_issue_revisions
+		union all select 'project ' || project_key, revision from delivery_rank_project_revisions`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var key string
+		var revision int64
+		if err := rows.Scan(&key, &revision); err != nil {
+			t.Fatal(err)
+		}
+		revisions[key] = revision
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	loaded.readSet, loaded.revisions = ReadSet{}, ReadSet{}
+	return loaded, revisions
+}
+
+// revisionAdvanced is whether a revision of after is greater than its revision in before.
+func revisionAdvanced(before, after map[string]int64) bool {
+	for key, revision := range after {
+		if revision > before[key] {
+			return true
+		}
+	}
+	return false
+}
+
+type rankTableColumn struct {
+	table, name, kind string
+	generated         bool
+}
+
+// rankTableColumns is every column information_schema names for the tables the load reads.
+func rankTableColumns(t *testing.T, db *store.Store) []rankTableColumn {
+	t.Helper()
+	rows, err := db.Pool.Query(t.Context(), `select table_name, column_name, udt_name, is_generated = 'ALWAYS'
+		from information_schema.columns
+		where table_schema = current_schema() and table_name in ('issues', 'projects', 'project_rank_orders')
+		order by table_name, ordinal_position`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	columns, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (rankTableColumn, error) {
+		var column rankTableColumn
+		err := row.Scan(&column.table, &column.name, &column.kind, &column.generated)
+		return column, err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(columns) == 0 {
+		t.Fatal("information_schema named no column of the rank tables")
+	}
+	return columns
+}
+
+// changeOf is a change of a column by its type alone.
+func changeOf(column rankTableColumn) (string, bool) {
+	name := pgx.Identifier{column.name}.Sanitize()
+	switch column.kind {
+	case "text", "varchar", "bpchar":
+		return "coalesce(" + name + ", '') || 'z'", true
+	case "int2", "int4", "int8", "numeric":
+		return "coalesce(" + name + ", 0) + 1", true
+	case "bool":
+		return "not coalesce(" + name + ", false)", true
+	case "timestamptz", "timestamp":
+		return "coalesce(" + name + ", now()) + interval '1 day'", true
+	case "date":
+		return "coalesce(" + name + ", current_date) + 1", true
+	case "_text":
+		return "array_append(coalesce(" + name + ", '{}'::text[]), 'walk')", true
+	case "uuid":
+		return "gen_random_uuid()", true
+	}
+	return "", false
+}
+
+// A subject with no priority of its own takes it from its grandparent through a parent with none.
+// The decision carries the revisions of all three, and each change on the chain advances one.
+func TestAGrandparentsPriorityIsARankInput(t *testing.T) {
+	db := storetest.Open(t)
+	seed(t, db, `insert into projects (key, name, default_assignee) values ('REV', 'Revision', 'alice')`)
+	seed(t, db, `insert into issues (key, project_key, number, title, created_by, rank, priority)
+		values ('REV-1', 'REV', 1, 'subject', '{"kind":"user","id":"alice"}', 'a', null),
+		       ('REV-2', 'REV', 2, 'parent', '{"kind":"user","id":"alice"}', 'b', null),
+		       ('REV-3', 'REV', 3, 'grandparent', '{"kind":"user","id":"alice"}', 'c', 2)`)
+	seed(t, db, `update issues set parent_key = 'REV-2' where key = 'REV-1';
+		update issues set parent_key = 'REV-3' where key = 'REV-2'`)
+	read := func() Loaded {
+		t.Helper()
+		loaded, err := Load(t.Context(), snapshot(t, db), "REV", nil, []string{"REV-1"}, nil, nil)
+		if err != nil || loaded.Unread != nil {
+			t.Fatalf("read rank: %v, unread %+v", err, loaded.Unread)
+		}
+		return loaded
+	}
+	priority := func(loaded Loaded) int {
+		t.Helper()
+		if p := loaded.candidates["REV-1"].Base.Priority; p != nil {
+			return int(*p)
+		}
+		t.Fatalf("the subject has no resolved priority: %+v", loaded.candidates["REV-1"])
+		return 0
+	}
+	before := read()
+	for _, key := range []string{"REV-1", "REV-2", "REV-3"} {
+		if _, ok := before.revisions.Issues[key]; !ok {
+			t.Fatalf("the decision carries no revision of %s: %+v", key, before.revisions)
+		}
+	}
+	if got := priority(before); got != 2 {
+		t.Fatalf("the subject's priority = P%d, want P2 from its grandparent", got)
+	}
+	seed(t, db, `update issues set priority = 0 where key = 'REV-3'`)
+	grandparent := read()
+	if grandparent.revisions.Issues["REV-3"] <= before.revisions.Issues["REV-3"] || priority(grandparent) != 0 {
+		t.Fatalf("after the grandparent's P0: revisions %+v (were %+v), priority P%d", grandparent.revisions, before.revisions, priority(grandparent))
+	}
+	seed(t, db, `update issues set priority = 1 where key = 'REV-2'`)
+	parent := read()
+	if parent.revisions.Issues["REV-2"] <= grandparent.revisions.Issues["REV-2"] || priority(parent) != 1 {
+		t.Fatalf("after the parent's own P1: revisions %+v (were %+v), priority P%d", parent.revisions, grandparent.revisions, priority(parent))
+	}
+	seed(t, db, `update issues set title = 'subject renamed' where key = 'REV-1'`)
+	if renamed := read(); !maps.Equal(renamed.revisions.Issues, parent.revisions.Issues) {
+		t.Fatalf("a title change moved the revisions: %+v, were %+v", renamed.revisions, parent.revisions)
+	}
+}
+
+// A visible, unfinished issue of another project that waits on the subject is read as its
+// dependent. The decision keys its revision by issue, and each project's by project.
+func TestADecisionKeysRevisionsByIssueAndProject(t *testing.T) {
+	db := storetest.Open(t)
+	seed(t, db, `insert into projects (key, name, default_assignee) values ('INF', 'Infra', 'alice'), ('OTH', 'Other', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank, priority) values
+		  ('INF-1', 'INF', 1, 'subject', '{"kind":"user","id":"alice"}', 'a', 2),
+		  ('OTH-1', 'OTH', 1, 'dependent', '{"kind":"user","id":"alice"}', 'a', 0);
+		insert into issue_links (issue_key, kind, target_key) values ('OTH-1', 'blocked_by', 'INF-1')`)
+	read := func() ReadSet {
+		t.Helper()
+		loaded, err := Load(t.Context(), snapshot(t, db), "INF", nil, []string{"INF-1"}, nil, nil)
+		if err != nil || loaded.Unread != nil {
+			t.Fatalf("read rank: %v, unread %+v", err, loaded.Unread)
+		}
+		return loaded.revisions
+	}
+	before := read()
+	if _, ok := before.Issues["OTH-1"]; !ok {
+		t.Fatalf("the decision carries no revision of the dependent OTH-1: %+v", before)
+	}
+	for _, project := range []string{"INF", "OTH"} {
+		if _, ok := before.Projects[project]; !ok {
+			t.Fatalf("the decision carries no revision of project %s: %+v", project, before)
+		}
+	}
+	seed(t, db, `insert into project_rank_orders (project_key, rank_order) values ('OTH', 'board_rank_alone')`)
+	if after := read(); after.Projects["OTH"] <= before.Projects["OTH"] || after.Projects["INF"] != before.Projects["INF"] {
+		t.Fatalf("OTH's setting change: project revisions %+v, were %+v; want OTH's alone advanced", after.Projects, before.Projects)
+	}
+}
+
+// The answer keeps the sequences the base answered in its read set; the revisions sit beside them.
+func TestTheAnswerKeepsItsSequencesBesideTheRevisions(t *testing.T) {
+	db := storetest.Open(t)
+	seed(t, db, `insert into projects (key, name, default_assignee, last_seq) values ('REV', 'Revision', 'alice', 40);
+		insert into issues (key, project_key, number, title, created_by, rank, priority, last_seq) values
+		  ('REV-1', 'REV', 1, 'subject', '{"kind":"user","id":"alice"}', 'a', 2, 7)`)
+	seed(t, db, `update issues set priority = 1 where key = 'REV-1'`)
+	loaded, err := Load(t.Context(), snapshot(t, db), "REV", nil, []string{"REV-1"}, nil, nil)
+	if err != nil || loaded.Unread != nil {
+		t.Fatalf("read rank: %v, unread %+v", err, loaded.Unread)
+	}
+	answer := BuildAnswer("REV", nil, []string{"REV-1"}, nil, []string{"REV-1"}, loaded)
+	if answer.ReadSet.Issues["REV-1"] != 7 || answer.ReadSet.Projects["REV"] != 40 {
+		t.Fatalf("read set = %+v, want the sequences 7 and 40", answer.ReadSet)
+	}
+	if answer.Revisions == nil || answer.Revisions.Issues["REV-1"] != 1 || answer.Revisions.Projects["REV"] != 0 {
+		t.Fatalf("revisions = %+v, want REV-1 at 1 and REV at 0", answer.Revisions)
+	}
 }

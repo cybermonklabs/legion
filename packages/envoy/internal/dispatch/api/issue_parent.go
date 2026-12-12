@@ -660,7 +660,11 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 	if err := assertNoWaitPath(ctx, tx, from, waitNode{key: issue}); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `delete from issue_links where issue_key = $1 and kind = 'blocked_by'`, issue); err != nil {
+	// Only the edges that change are written: each written edge advances the issue's delivery-rank
+	// revision (store migration delivery_rank_link_trigger), and an unchanged set changes no input.
+	if _, err := tx.Exec(ctx, `
+		delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key <> all($2::text[])
+	`, issue, targets); err != nil {
 		return err
 	}
 	if len(targets) == 0 {
@@ -668,7 +672,10 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, issue, project, caller strin
 	}
 	_, err := tx.Exec(ctx, `
 		insert into issue_links (issue_key, kind, target_key)
-		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
+		select $1, 'blocked_by', wanted.target_key from unnest($2::text[]) as wanted(target_key)
+		where not exists (
+			select 1 from issue_links held
+			where held.issue_key = $1 and held.kind = 'blocked_by' and held.target_key = wanted.target_key)
 	`, issue, targets)
 	return err
 }

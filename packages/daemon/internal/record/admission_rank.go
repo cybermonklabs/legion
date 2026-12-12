@@ -29,6 +29,7 @@ type RankDecision struct {
 	First        string       `json:"first"`
 	Holders      []RankHolder `json:"holders"`
 	ReadSet      RankReadSet  `json:"read_set"`
+	Revisions    *RankReadSet `json:"rank_revisions,omitempty"`
 	HiddenInputs bool         `json:"hidden_inputs"`
 	ReadAt       time.Time    `json:"read_at"`
 	RequestedAt  time.Time    `json:"requested_at"` // The daemon's clock at the start of the request.
@@ -114,7 +115,7 @@ type RankHolder struct {
 	BelowFirst bool   `json:"below_first"`
 }
 
-// RankReadSet gives the last sequence Dispatch read for each visible input.
+// RankReadSet gives a value for each visible issue and project.
 type RankReadSet struct {
 	Issues   map[string]int64 `json:"issues"`
 	Projects map[string]int64 `json:"projects"`
