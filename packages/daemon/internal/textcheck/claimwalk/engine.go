@@ -20,28 +20,57 @@ type ssaStatement struct {
 }
 
 func walkSSA(root, table string, methods ...string) (Result, error) {
-	if err := libpgQueryMissing(); err != nil {
+	walks, err := walkTablesSSA(root, []string{table}, methods...)
+	if err != nil {
 		return Result{}, err
 	}
-	relation := newTableRelation(table)
-	var output Result
-	var found []ssaStatement
-	var unreadUses []string
+	return walks[0].result()
+}
+
+// tableWalk is what a walk found of one table: its relation, the source calls and declarations
+// the walk records whatever the table, the statements that read the table and the unread uses of
+// its text.
+type tableWalk struct {
+	table      string
+	relation   *tableRelation
+	output     Result
+	found      []ssaStatement
+	unreadUses []string
+}
+
+// walkTablesSSA walks the source once for every table: it loads each target and reads each send's
+// texts once, which no table changes, and judges each text against each table's relation. A
+// refusal refuses every table, as it refuses the walk of each alone.
+func walkTablesSSA(root string, tables []string, methods ...string) ([]*tableWalk, error) {
+	if err := libpgQueryMissing(); err != nil {
+		return nil, err
+	}
+	walks := make([]*tableWalk, len(tables))
+	relations := make([]*tableRelation, len(tables))
+	for i, table := range tables {
+		relations[i] = newTableRelation(table)
+		walks[i] = &tableWalk{table: table, relation: relations[i]}
+	}
 	err := eachSourceTarget(root, func(program *sourceProgram) error {
 		reader := newSSAValueReader(program)
-		reader.relation = relation
+		reader.relations = relations
 		reader.findDirectives()
 		uses := newSSASourceUses(program)
-		for _, declaration := range program.methodDeclarations() {
-			if !slices.Contains(output.Declarations, declaration) {
-				output.Declarations = append(output.Declarations, declaration)
+		declarations := program.methodDeclarations()
+		calls := program.namedCalls(methods)
+		for _, walk := range walks {
+			for _, declaration := range declarations {
+				if !slices.Contains(walk.output.Declarations, declaration) {
+					walk.output.Declarations = append(walk.output.Declarations, declaration)
+				}
+			}
+			for _, call := range calls {
+				if !slices.Contains(walk.output.Calls, call) {
+					walk.output.Calls = append(walk.output.Calls, call)
+				}
 			}
 		}
-		for _, call := range program.namedCalls(methods) {
-			if !slices.Contains(output.Calls, call) {
-				output.Calls = append(output.Calls, call)
-			}
-		}
+		reads := make([]bool, len(walks))
 		for _, send := range program.sends() {
 			if send.reason != "" {
 				return program.sendError(send.call, send.reason)
@@ -66,16 +95,20 @@ func walkSSA(root, table string, methods ...string) (Result, error) {
 				if alternative.data.migration != "" {
 					statement := program.statementAt(call)
 					statement.Text = "{" + alternative.data.migration + ".SQL}"
-					found = append(found, ssaStatement{statement, program.program.Fset.Position(program.callPosition(call)), true})
+					for _, walk := range walks {
+						walk.found = append(walk.found, ssaStatement{statement, program.program.Fset.Position(program.callPosition(call)), true})
+					}
 					continue
 				}
 				text, known := alternative.data.string()
 				if !known {
 					return program.sendError(call, "a text that reads {"+alternative.data.label+"}: "+alternative.data.reason)
 				}
-				reads, err := relation.readsTable(text)
-				if err != nil {
-					return program.sendError(call, err.Error())
+				for i, walk := range walks {
+					var err error
+					if reads[i], err = walk.relation.readsTable(text); err != nil {
+						return program.sendError(call, err.Error())
+					}
 				}
 				// The walk read the whole text and judged it, so each constant and
 				// argument that went into it is accounted for, listed or not.
@@ -83,33 +116,49 @@ func walkSSA(root, table string, methods ...string) (Result, error) {
 				uses.calls[call] = true
 				uses.consume(alternative.data)
 				uses.consumePassed(alternative.passed)
-				if !reads {
-					continue
+				for i, walk := range walks {
+					if !reads[i] {
+						continue
+					}
+					statement := program.statementAt(call)
+					statement.Text = flatten(rendered(text))
+					position := program.callPosition(call)
+					walk.found = append(walk.found, ssaStatement{statement, program.program.Fset.Position(position), false})
 				}
-				statement := program.statementAt(call)
-				statement.Text = flatten(rendered(text))
-				position := program.callPosition(call)
-				found = append(found, ssaStatement{statement, program.program.Fset.Position(position), false})
 			}
 		}
 		for _, write := range program.driverWrites() {
-			reason := write.reason
-			if reason == "" {
-				reason = reader.driverText(write, relation)
+			if write.reason != "" {
+				return program.refusalAt(write.function, instructionPosition(write.instruction), write.reason)
 			}
-			if reason != "" {
-				return program.refusalAt(write.function, instructionPosition(write.instruction), reason)
+			for _, walk := range walks {
+				if reason := reader.driverText(write, walk.relation); reason != "" {
+					return program.refusalAt(write.function, instructionPosition(write.instruction), reason)
+				}
 			}
 		}
 		if err := program.queryRewriterConversions(); err != nil {
 			return err
 		}
-		unreadUses = append(unreadUses, uses.unread(relation, reader)...)
+		// Each table's audit observes only its own relation, so the reads one table's audit makes
+		// mark no value for another's: each table's unread uses are those its walk alone lists.
+		for _, walk := range walks {
+			reader.relations = []*tableRelation{walk.relation}
+			walk.unreadUses = append(walk.unreadUses, uses.unread(walk.relation, reader)...)
+		}
+		reader.relations = relations
 		return nil
 	})
 	if err != nil {
-		return Result{}, err
+		return nil, err
 	}
+	return walks, nil
+}
+
+// result is the walk's Result for its table, with its unread uses as an *UnreadUses beside it.
+func (w *tableWalk) result() (Result, error) {
+	output := w.output
+	found := slices.Clone(w.found)
 	// Orders count distinct listed source calls, not target-specific SSA copies.
 	// A helper call with several texts is one source call and keeps one key.
 	slices.SortFunc(found, func(a, b ssaStatement) int {
@@ -151,9 +200,10 @@ func walkSSA(root, table string, methods ...string) (Result, error) {
 			output.Statements = append(output.Statements, statement)
 		}
 	}
-	if len(unreadUses) > 0 {
-		slices.Sort(unreadUses)
-		return output, &UnreadUses{Uses: slices.Compact(unreadUses)}
+	if len(w.unreadUses) > 0 {
+		unread := slices.Clone(w.unreadUses)
+		slices.Sort(unread)
+		return output, &UnreadUses{Uses: slices.Compact(unread)}
 	}
 	return output, nil
 }
