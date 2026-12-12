@@ -83,15 +83,15 @@ say "8937-production.patch sha256 $(sha256sum <"$ART/8937-production.patch" | cu
 
 cat >"$ART/control-950-1011-hold.patch" <<'CONTROL_PATCH' || stop "cannot write the control patch"
 diff --git a/packages/envoy/cmd/listener/api.go b/packages/envoy/cmd/listener/api.go
-index 35b65ed43..1b84ddb71 100644
+index 35b65ed43..76ea4541f 100644
 --- a/packages/envoy/cmd/listener/api.go
 +++ b/packages/envoy/cmd/listener/api.go
 @@ -1139,6 +1139,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
  		// entry within the gone horizon is not gone to this route while the known-session store
  		// holds its record, which it answers from memory: only a session neither store knows is
  		// the 404 a sender routes around the pane on.
-+		ctx, answered := i8446Hold(ctx, item)
-+		defer answered()
++		ctx, i8446Release := i8446Hold(ctx, item)
++		defer i8446Release()
  		target, recipientState, err := liveSessionEntry(ctx, d.clk(), d.sessions, targetSession, sendRequestBound(sendSessionReadTimeout), notGone, d.sessions.Refresh)
  		// At the edge a target is one only while the token that registered it lists one of the
  		// sender's projects and the stream's leader confirms that record is a writer's
@@ -99,8 +99,8 @@ index 35b65ed43..1b84ddb71 100644
  		// moment of the publish, read from memory alone but for a controller notice lane's role
  		// claim, read once, so they cost any other publish below no JetStream request. Only this
  		// branch counts: a role send names its holder, and a refused topic reaches nobody.
-+		ctx, answered := i8446Hold(ctx, item)
-+		defer answered()
++		ctx, i8446Release := i8446Hold(ctx, item)
++		defer i8446Release()
  		jetStream := d.client.PublishTakesJetStream(ctx, item.Topic)
  		recipients, connected := recipientCounts(r.Context(), d, item.Topic, item.SourceSession, jetStream)
  		item.Sender = senderStamp(ctx, d.clk(), d.registry, d.sessions, item.SourceSession)
