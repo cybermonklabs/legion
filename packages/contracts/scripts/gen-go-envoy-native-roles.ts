@@ -4,7 +4,9 @@ import {
   ROLE_LEASE_READ_PROTOCOL,
   ROLE_LEASE_RESULTS,
   ROLE_RECEIPT_REQUEST_PROTOCOL,
+  ROLE_SERVICE_PREFIX,
   ROLE_SERVING_SIDES,
+  ROLE_SESSION_VERBS,
 } from "../src/envoy-native-roles";
 
 // gen-go's output packages/envoy/listenerwire/native/roles_generated.go: the protocol versions,
@@ -69,5 +71,14 @@ ${words("HolderState", "Holder", "holderStates", ROLE_HOLDER_STATES)}
 type ServingSide string
 
 ${words("ServingSide", "Serving", "servingSides", ROLE_SERVING_SIDES)}
+
+// RoleServicePrefix is the role service's subject family, and RoleSessionVerb a verb of a session
+// context's request there, envoy.roles.v1.<verb>.session.<sid>.<ctx> (RoleSessionSubject), and
+// roleSessionVerbs every verb. Generated from ROLE_SERVICE_PREFIX and ROLE_SESSION_VERBS.
+const RoleServicePrefix = ${JSON.stringify(ROLE_SERVICE_PREFIX)}
+
+type RoleSessionVerb string
+
+${words("RoleSessionVerb", "RoleSessionVerb", "roleSessionVerbs", ROLE_SESSION_VERBS)}
 `;
 }
