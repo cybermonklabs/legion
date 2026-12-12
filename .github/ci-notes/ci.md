@@ -1210,11 +1210,11 @@ The check runs in the lint job, which runs on a merge group and on the daily run
 The TypeScript scanner's bun run resolves typescript from this repository, where the scanner stands: in CI from the node_modules that the lint job's bun install --frozen-lockfile fills from bun.lock.
 A local run with no node_modules does not fail on that: Bun installs typescript itself into its own cache, at the version the root package.json and bun.lock give.
 
-## envoy-go's build and checks: held on pull requests
+## envoy-go's build and checks: run on pull requests
 
 envoy-go's build and checks (envoy-go-build: the format and generated-code checks, the vets,
 the migration check and the build and pack of the envoy commands), with each source producer's
-admission recorded in the configured catalog and measured placement policy.
+admission recorded in the configured catalog, and none of them held by the measured placement policy.
 The admitted format, generated-code, OpenAPI, pmdoc and migration steps run under
 `envoy-go-build / envoy-go-build-share` when Bazel reaches their configured targets.
 The retired `envoy-go-build / envoy-go-build` name supplies no current proof.
@@ -2421,8 +2421,8 @@ The guard tests use `testcheckout` for Git access to the real checkout and run o
 ## envoy-go-checks: envoy's script tests
 
 envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
-and infra/scripts/), over fakes. A pull request runs them when Bazel reaches their targets, and
-envoy-go-build's build and checks are held on pull requests.
+and infra/scripts/), over fakes. A pull request runs them when Bazel reaches their targets, as it
+runs envoy-go-build's build and checks.
 The job sets up what they read (Bun, the workspace install and Go), so no harness lacks a tool it
 reads; it restores no Go cache, since each harness that names go puts a stand-in on PATH
 (.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners). Each harness is a Bazel target of the job's one unit
