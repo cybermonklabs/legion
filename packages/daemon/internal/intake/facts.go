@@ -1115,7 +1115,7 @@ func (ControllerTick) namedIssue() (string, bool) { return "", false }
 // EntrySweep is the daemon's periodic convergence of the phase entries, applied as a synthetic
 // fact every entrySweepInterval by the workflow runtime's own ticker (internal/daemon's
 // tickEntrySweep) and never decoded from an event. Admission sends each role that is behind
-// the entry its phases row names that entry's work (admit.Admission.convergeEntries).
+// the entry its phases row names that entry's work (admit.operation.convergeEntries).
 // Workflow also ends a deferred technical review's wait after its deadline.
 //
 // It carries nothing, because the difference it closes is one the record already holds and the
@@ -1200,7 +1200,7 @@ func (SignalDeadline) namedIssue() (string, bool) { return "", false }
 // made it, in a pause's actor shape, why and when. The routes leave Change.Project empty: admission
 // writes its own project there. Admission is its one handler: it appends the change
 // (store.RecordP0BoundChangeTx) and then runs the admission pass whatever it wrote, in the same
-// transaction, so the bound is in force from that pass on (admit.Admission.applyFact). The workflow
+// transaction, so the bound is in force from that pass on (admit.operation.applyFact). The workflow
 // engine and the blockers mirror do nothing for it.
 type P0BoundChanged struct {
 	Change store.P0BoundChange
@@ -1291,6 +1291,11 @@ type PullRequestSynchronized struct {
 	Base      string
 	Body      string
 	UpdatedAt time.Time
+	// ReadHeadSHA and ReadHeadUpdatedAt fence a read-origin synchronize against the record it
+	// looked up. When ReadHeadSHA is set, both must still match in the apply transaction.
+	// Webhooks leave them empty and keep the lifecycle-clock rule alone.
+	ReadHeadSHA       string
+	ReadHeadUpdatedAt time.Time
 }
 
 func (PullRequestSynchronized) namedIssue() (string, bool) { return "", false }
@@ -2589,6 +2594,18 @@ type VolumeNearFull struct {
 
 func (f VolumeNearFull) namedIssue() (string, bool) { return f.Issue, true }
 
+// ClaimLaunched is a process that actually started, before its registration or ready.
+// Profile belongs to this generation's launch spec; it is never read from current settings.
+// The launch row and any step-run boundary are recorded together when this fact applies.
+type ClaimLaunched struct {
+	Issue      string
+	Claim      claim.Token
+	Generation uint64
+	Profile    string
+}
+
+func (f ClaimLaunched) namedIssue() (string, bool) { return f.Issue, true }
+
 // ClaimReady is a claim ready to be prompted, from either of two sources: the supervision
 // observation of a launch's ready, its agent having taken its Envoy role and said it can be
 // prompted (workflowRuntime.applyTerminal), and a start the outbox runs that finds an architect
@@ -2626,11 +2643,11 @@ type ClaimReady struct {
 func (f ClaimReady) namedIssue() (string, bool) { return f.Issue, true }
 
 // TaskConfirmed is a role's agent taking the work the daemon gave it: a turn of its pending
-// delivery started (supervise's confirmCarrying). The workflow changes nothing on it; admission's
-// pass rule (admit.Admission.Apply) runs the pass on it whatever it wrote, since it stands for the
-// confirmation the supervisor wrote outside the fact, so a root whose wait was held because its
-// architect had not yet taken its task is decided here rather than at the next tick (workflow's
-// ReconcileAwaiting).
+// delivery started (supervise's confirmCarrying). The workflow changes nothing on it; admission
+// owes a pass on it whatever it wrote (admit.Admission.applyFact), since it stands for the
+// confirmation the supervisor wrote outside the fact. So a root whose wait was held because its
+// architect had not yet taken its task is decided at the owed pass (OwedPass, within one rest)
+// rather than at the next tick (workflow's ReconcileAwaiting).
 type TaskConfirmed struct {
 	Issue      string
 	Role       claim.Role
@@ -3316,8 +3333,7 @@ func ChildNotAdoptable(key, tree, reason string) *Refusal {
 }
 
 // NotCurrentPhase is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion from role, which
-// does not work p, the phase issue stands in: the code every phase worker's prompt names for a
-// completion of a phase it no longer works (prompts/go/worker-common.md). The workflow's handoff
+// does not work p, the phase issue stands in. The workflow's handoff
 // answers it for such a completion it does not record (its leftItsPhase), and the entry fence
 // (EntryFence) for one whose entry differs from the role's phases row, which the completion route
 // judges before the fact (api's answerCompletion) and the workflow's handoff again under the

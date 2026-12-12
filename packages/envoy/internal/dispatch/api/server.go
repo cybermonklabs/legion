@@ -92,6 +92,10 @@ type AgentPublisher interface {
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
+// WriteDestinationResolver reads destinations for stored events without publishing them.
+// It can return partial destinations with an error.
+type WriteDestinationResolver func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error)
+
 // Deps are the API's application dependencies.
 type Deps struct {
 	Store       *store.Store
@@ -137,9 +141,10 @@ type Deps struct {
 	// Rewrite's and Define's own model (test_model.go; cmd/dispatch: DISPATCH_TEST_MODELS), each
 	// with its share of its deployment's pacer. Only a server with TestHooksEnabled reads the
 	// header; nil names none.
-	TestModels map[string]reviewer.Model
-	Envoy      *envoy.Client
-	Events     *events.Broker
+	TestModels               map[string]reviewer.Model
+	Envoy                    *envoy.Client
+	Events                   *events.Broker
+	ResolveWriteDestinations WriteDestinationResolver
 	// GitHub calls the GitHub App API for architecture-source access checks and the web app's
 	// GitHub reads; nil is the "no app credentials yet" state and answers ErrNoAppKey.
 	GitHub *githubapp.Client
@@ -232,6 +237,11 @@ type Deps struct {
 	// DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW, under the test hooks), so a send to a session that
 	// is gone settles without sleeping the production window.
 	ListenerTakeoverWindow time.Duration
+	// DefineBound replaces how long one Define may run (DefineBound, definitions.go). Zero keeps
+	// 150 seconds; a deployment leaves it zero, and only a test process sets a shorter one
+	// (cmd/dispatch: DISPATCH_TEST_DEFINE_BOUND, under the test hooks), so a browser row whose
+	// Define the database holds sees Dispatch end it without sleeping the production bound.
+	DefineBound time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace how long a pending event-horizon
 	// observation waits before the process logs its stall warning, and how often each of that
 	// Horizon's three warnings repeats - the stall warning while the stall stands, the
@@ -294,11 +304,12 @@ type Deps struct {
 	ListenerRosterUncached bool
 	// OutboxPublishes is that an outbox publishes this deployment's events: cmd/dispatch sets it
 	// unless NATS is disabled (DISPATCH_NATS_DISABLED=1). A mention's send then goes only once no
-	// earlier event of its comment's owner still owes a send its session may take
+	// earlier event of its comment's owner still owes a send its recipient may take
 	// (model.MentionCopyHolderSQL, deliverResolvedCommentMention), the order the outbox keeps for its
-	// own sends. With no outbox no event is ever sent, so there is no order to keep with them and
-	// the wait would never end: the send goes at once, as it does in every test of this package
-	// that runs no outbox.
+	// own sends; the recipient is the session the send goes to, or, for a send to a role no live
+	// session holds, the role it is published for (mentionCopyRecipientOf). With no outbox no event
+	// is ever sent, so there is no order to keep with them and the wait would never end: the send
+	// goes at once, as it does in every test of this package that runs no outbox.
 	OutboxPublishes bool
 	// Metrics is the process's registry, which register adds the gauges of the mention sends held
 	// behind an earlier event to (registerHeldGauges); nil adds none, as this package's tests run.
@@ -411,14 +422,17 @@ type DepsInput struct {
 	// the listener's audience (cmd/dispatch: ENVOY_ACCOUNT_TOKEN_FILE), which every listener call
 	// reads and presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
 	// EnvoyToken. It is the one credential the listener takes a send's source dispatch and role
-	// mark from.
+	// mark, and the post a role publish delivers, from.
 	EnvoyAccountTokenFile string
 	// EnvoyGoogleAudience is the audience of the identity token the metadata server mints for
 	// Dispatch's Google Cloud machine (cmd/dispatch: ENVOY_ACCOUNT_GOOGLE_AUDIENCE), which every
 	// listener call presents in EnvoyToken's place (envoy.WithGoogleIdentity); empty presents none.
 	// With neither it nor EnvoyAccountTokenFile, Dispatch presents no identity and refuses every
-	// send (envoy.ErrNoListenerIdentity), since every send carries the source dispatch, which the
-	// listener takes from Dispatch's identity alone.
+	// send and every publish for a role (envoy.ErrNoListenerIdentity): every send carries the
+	// source dispatch, which the listener takes from Dispatch's identity alone, and a publish for a
+	// role no live session holds whose project answers carries that source and the post it
+	// delivers, so the listener keeps it and tells Dispatch the end of its copy's hour
+	// (publishForRole).
 	EnvoyGoogleAudience string
 	// EnvoyTimeout replaces the listener client's window. Zero keeps the client's own default;
 	// a test exercising a receipt timeout sets a short one rather than waiting that out.
@@ -437,8 +451,9 @@ type DepsInput struct {
 	// RewriteDefine is Rewrite and Define; nil is none. See Deps.RewriteDefine.
 	RewriteDefine *RewriteDefine
 	// TestModels are the models the Dispatch-Test-Model header may name; see Deps.TestModels.
-	TestModels map[string]reviewer.Model
-	Events     *events.Broker
+	TestModels               map[string]reviewer.Model
+	Events                   *events.Broker
+	ResolveWriteDestinations WriteDestinationResolver
 	// Renames is the rename pairs the boot read; see Deps.Renames. The zero value holds none.
 	// NewDeps builds Deps.Attributor of them.
 	Renames refs.Renames
@@ -497,6 +512,8 @@ type DepsInput struct {
 	// ListenerTakeoverWindow replaces the twelve-second listener take-over window; see
 	// Deps.ListenerTakeoverWindow.
 	ListenerTakeoverWindow time.Duration
+	// DefineBound replaces the 150-second bound of one Define; see Deps.DefineBound.
+	DefineBound time.Duration
 	// HorizonStallAfter and HorizonWarnEvery replace the five-second stall threshold and the
 	// thirty-second repeat of every event-horizon warning; see Deps.HorizonStallAfter.
 	HorizonStallAfter time.Duration
@@ -593,54 +610,56 @@ func NewDeps(input DepsInput) (Deps, error) {
 		heartbeat = defaultStreamHeartbeat
 	}
 	deps := Deps{
-		Store:                  input.Store,
-		Identity:               input.Identity,
-		AgentTokens:            input.AgentTokens,
-		NewIssueLabel:          newIssue.Label,
-		NewIssueSession:        newIssue.Session,
-		SpecForm:               *specForm,
-		Origins:                origins,
-		WhoamiOrigins:          input.WhoamiOrigins,
-		Docs:                   input.Docs,
-		Embedder:               input.Embedder,
-		Answerer:               input.Answerer,
-		RewriteDefine:          input.RewriteDefine,
-		TestModels:             input.TestModels,
-		Envoy:                  envoyClient,
-		Events:                 input.Events,
-		GitHub:                 github,
-		Architecture:           architecture.NewImporter(input.Store, github, input.Events),
-		Renames:                input.Renames,
-		Attributor:             delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
-		MergeWindowRepos:       input.MergeWindowRepos,
-		MergeWindowQueueCaps:   input.MergeWindowQueueCaps,
-		ConflictWorker:         input.ConflictWorker,
-		OIDC:                   input.OIDC,
-		BrokerTokens:           input.BrokerTokens,
-		AgentStream:            input.AgentStream,
-		AgentPublisher:         input.AgentPublisher,
-		AgentSecrets:           agentSecretsClient,
-		LegionStatusScope:      input.LegionStatusScope,
-		IssueCreateScope:       input.IssueCreateScope,
-		SearchHedgeAfter:       input.SearchHedgeAfter,
-		SearchItemsWorkerRuns:  input.SearchItemsWorkerRuns,
-		Files:                  input.Files,
-		TestHooksEnabled:       input.TestHooksEnabled,
-		StreamHeartbeat:        heartbeat,
-		RouteRosterTTL:         input.RouteRosterTTL,
-		ListenerTakeoverWindow: input.ListenerTakeoverWindow,
-		HorizonStallAfter:      input.HorizonStallAfter,
-		HorizonWarnEvery:       input.HorizonWarnEvery,
-		ListenerRosterUncached: input.ListenerRosterUncached,
-		OutboxPublishes:        input.OutboxPublishes,
-		Metrics:                input.Metrics,
-		AnswersLatency:         input.AnswersLatency,
-		DashboardEntry:         input.DashboardEntry,
-		BuildCommit:            input.BuildCommit,
-		QuestionMapETagKeys:    input.QuestionMapETagKeys,
-		DashboardAssets:        input.DashboardAssets,
-		Clock:                  input.Clock,
-		ParentStatusRule:       input.ParentStatusRule,
+		Store:                    input.Store,
+		Identity:                 input.Identity,
+		AgentTokens:              input.AgentTokens,
+		NewIssueLabel:            newIssue.Label,
+		NewIssueSession:          newIssue.Session,
+		SpecForm:                 *specForm,
+		Origins:                  origins,
+		WhoamiOrigins:            input.WhoamiOrigins,
+		Docs:                     input.Docs,
+		Embedder:                 input.Embedder,
+		Answerer:                 input.Answerer,
+		RewriteDefine:            input.RewriteDefine,
+		TestModels:               input.TestModels,
+		Envoy:                    envoyClient,
+		Events:                   input.Events,
+		ResolveWriteDestinations: input.ResolveWriteDestinations,
+		GitHub:                   github,
+		Architecture:             architecture.NewImporter(input.Store, github, input.Events),
+		Renames:                  input.Renames,
+		Attributor:               delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
+		MergeWindowRepos:         input.MergeWindowRepos,
+		MergeWindowQueueCaps:     input.MergeWindowQueueCaps,
+		ConflictWorker:           input.ConflictWorker,
+		OIDC:                     input.OIDC,
+		BrokerTokens:             input.BrokerTokens,
+		AgentStream:              input.AgentStream,
+		AgentPublisher:           input.AgentPublisher,
+		AgentSecrets:             agentSecretsClient,
+		LegionStatusScope:        input.LegionStatusScope,
+		IssueCreateScope:         input.IssueCreateScope,
+		SearchHedgeAfter:         input.SearchHedgeAfter,
+		SearchItemsWorkerRuns:    input.SearchItemsWorkerRuns,
+		Files:                    input.Files,
+		TestHooksEnabled:         input.TestHooksEnabled,
+		StreamHeartbeat:          heartbeat,
+		RouteRosterTTL:           input.RouteRosterTTL,
+		ListenerTakeoverWindow:   input.ListenerTakeoverWindow,
+		DefineBound:              input.DefineBound,
+		HorizonStallAfter:        input.HorizonStallAfter,
+		HorizonWarnEvery:         input.HorizonWarnEvery,
+		ListenerRosterUncached:   input.ListenerRosterUncached,
+		OutboxPublishes:          input.OutboxPublishes,
+		Metrics:                  input.Metrics,
+		AnswersLatency:           input.AnswersLatency,
+		DashboardEntry:           input.DashboardEntry,
+		BuildCommit:              input.BuildCommit,
+		QuestionMapETagKeys:      input.QuestionMapETagKeys,
+		DashboardAssets:          input.DashboardAssets,
+		Clock:                    input.Clock,
+		ParentStatusRule:         input.ParentStatusRule,
 	}
 	return deps, nil
 }
@@ -1160,6 +1179,9 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		decoder = mustV2Decoder(route)
 	}
 	handler := route.Handler
+	if reportsWriteRecipients(route) {
+		handler = s.nameWriteRecipients(handler)
+	}
 	if decoder != nil {
 		// Just around the handler, inside the keyed layer that spools an upload's body as it
 		// spools every upload's: the handler reads the upload's declared fields and its file
@@ -2692,6 +2714,10 @@ func readJSONBodyAllowingNUL(r *http.Request, value any, limit int64, tooLarge *
 
 // WriteJSON writes body as the JSON response with the given status.
 func WriteJSON(w http.ResponseWriter, status int, body any) {
+	if writer, ok := w.(interface{ writeJSON(int, any) }); ok {
+		writer.writeJSON(status, body)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(body); err != nil {
@@ -2820,11 +2846,12 @@ func (s *server) appendCausingEvent(ctx context.Context, tx pgx.Tx, event model.
 // context, which by here has committed and holds no connection of the pool, or a background
 // writer's. A caller that publishes while its transaction is still open stores nothing, and loses
 // no tree by it: such an event carries a text its own write already stored.
-func (s *server) publish(ctx context.Context, events ...model.Event) {
-	for _, event := range events {
+func (s *server) publish(ctx context.Context, committed ...model.Event) {
+	for _, event := range committed {
 		s.deps.Events.Publish(event)
 	}
-	s.storeEventDisplayTrees(ctx, events)
+	events.ObserveCommitted(ctx, committed...)
+	s.storeEventDisplayTrees(ctx, committed)
 }
 
 // clock is the clock the server's timers run on and the deploy routes and every route that judges

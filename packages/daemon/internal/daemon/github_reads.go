@@ -76,17 +76,17 @@ func (w *workflowRuntime) unapplied(ctx context.Context, eventID string) bool {
 // intake.PullRequestMergeability.BaseSHA), the base repository as GitHub names it now
 // (baseRepository), head branch and commit, when it last changed, its
 // nullable, lazily computed `mergeable`, which the list leaves out, and `mergeable_state`,
-// GitHub's own merge state for the head, which the list leaves out too. Merged
-// and MergeCommitSHA are whether GitHub merged it and the commit the merge made, which the
-// merge-queue read applies as the merge (outbox's mergeQueueRead): GitHub answers a merged pull
-// request `closed`, so State alone cannot tell a merge from a close. MergedAt is when it merged
-// (zero where GitHub sends null), which the merge read reads (outbox_merge_read's mergeAnswerOf).
-// The list leaves Merged out, and only the read of one pull request names it. RequestedReviewers
+// GitHub's own merge state for the head, which the list leaves out too. Merged,
+// MergeCommitSHA and MergedAt name GitHub's merge and when it happened. The authoritative
+// readers record it at GitHub's actual head and base, including when a whole GraphQL answer
+// replaces an earlier open REST answer. GitHub answers a merged pull request `closed`, so State
+// alone cannot tell a merge from an unmerged close. The list leaves Merged out, and only the read
+// of one pull request names it. RequestedReviewers
 // and RequestedTeams are the review requests GitHub holds open on the pull request, each one
 // person, App or team asked for a review not given yet (reviewsRequested); a list GitHub left out
-// or answered null decodes to nil. batch is set only on a pull request a base's GraphQL batch
-// answered (graphQLPull), which counts the requests and reads the head's rollup in its own query,
-// so neither is rebuilt into the REST lists.
+// or answered null decodes to nil. batch is set on a whole GraphQL answer (graphQLPull), from
+// a base's batch or the query that replaces a REST answer. It counts review requests and reads
+// the head's rollup in that same answer, so neither is rebuilt into the REST lists.
 type githubPullRequest struct {
 	Number  int    `json:"number"`
 	State   string `json:"state"`
@@ -136,8 +136,9 @@ func (p githubPullRequest) reviewsRequested() *int {
 
 // baseRepository is the repository the pull request merges into as GitHub names it now
 // (base.repo.full_name), whatever name the read asked under: GitHub answers a read made under a
-// repository's earlier name with the repository it renamed it to. "" where the answer names none,
-// as a base's GraphQL batch does (graphQLPull).
+// repository's earlier name with the repository it renamed it to. "" where the answer names none.
+// The base's GraphQL batch carries the same repository through baseRepository.nameWithOwner
+// (graphQLPull).
 func (p githubPullRequest) baseRepository() string {
 	if p.Base.Repo == nil {
 		return ""
@@ -191,7 +192,7 @@ func (p githubPullRequest) mergeState() record.MergeState {
 // GitHub's last answer for the same pull request, and GitHub's 304, which costs the installation's
 // rate limit nothing, answers that same pull request again. The caller applies it as the answer it
 // is, so a 304 leaves the record holding what it held and only moves the time it was read
-// (applyMergeability). The client it returns sends its further reads whole.
+// (applyMergeabilityAnswer). The client it returns sends its further reads whole.
 //
 // The read is made of the repository GitHub serves the recorded one under (repositories.serving),
 // as every GitHub call the daemon makes for a recorded tree is: a record keeps the name it was

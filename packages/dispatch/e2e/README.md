@@ -754,10 +754,13 @@ Monotonic timestamps share one machine's clock, not a wall-clock epoch.
 Each span start and its record carry `entryResources`, read just before `entryNs`, and each record carries `exitResources`, read just after `exitNs`.
 Only those resource snapshots are outside the timestamps: span-start persistence, load-hook observations and cache hashing still run inside the measured interval.
 A snapshot's `atNs` is read first, on that monotonic nanosecond clock; `cpuUserUs` and `cpuSystemUs` are the whole process's cumulative user and system CPU microseconds (`process.cpuUsage()`); `eventLoop` holds the main thread's cumulative `idleMs` and `activeMs` milliseconds (`performance.eventLoopUtilization()` from `node:perf_hooks`), or is `null` before that loop starts, while Node reports zeros.
-Exit minus entry is a span's CPU and event-loop time; summed over billable spans only, as wall time is, no nested span counts twice, and an entry `eventLoop` of `null` leaves that span's idle time unknown.
+A span's CPU time is exit (user + system) minus entry (user + system), and its event-loop time is exit minus entry.
+Both are summed over billable spans only, as wall time is, so no nested span counts twice.
+An entry `eventLoop` of `null` leaves that span's idle time unknown.
 CPU time includes every thread of the process, so it is not capped at the span's wall time and can exceed it; its resolution is the kernel's, and under gVisor it can advance in 10 ms steps.
+Under gVisor, time can move between the user and system counters, so a per-part delta can be negative while the total is non-decreasing.
 Event-loop idle time is the main thread waiting for I/O or a timer: it shows that other main-thread work could run during an await, not that the process was idle.
-The reader refuses a missing, negative or non-finite counter, a non-integer CPU counter, an entry snapshot after `entryNs` or an exit snapshot before `exitNs`, a counter that decreases from entry to exit, and a span start whose entry snapshot differs from its record's.
+The reader refuses a missing, negative or non-finite counter, a CPU counter that is not a safe integer, an entry snapshot after `entryNs` or an exit snapshot before `exitNs`, a CPU total (user + system) or event-loop counter that decreases from entry to exit, an event loop that becomes unknown after starting, and a span start whose entry snapshot differs from its record's.
 These counters attribute no span's cost to parsing, compilation, garbage collection or any other cause.
 The collector requires Node's synchronous `registerHooks` and Playwright's synchronous transform loader; unsupported loaders remain unknown.
 `bun test e2e/__tests__/module-timing-collector.test.ts`, `e2e/__tests__/module-timing-reader.test.ts` and `e2e/__tests__/module-timing-observer.test.ts` prove the mechanism without browsers: lifecycle and row witnesses, cache, failed, killed and replacement workers, activation modes, the reader's refusals and framing, and observer-only IO failures.
@@ -1103,6 +1106,10 @@ see the module doc of `web/src/components/focus-place.ts`.
 side: the sidebar it shows narrows the pane area, whose commit disables that control, and the
 row reads the focus on the pane; a native `disabled` takes the focus with no `focusout`. See the
 module doc of `web/src/components/focus-place.ts`.
+`agent-workspace`'s empty-composer row takes the focused right composer away through another tab's sidebar.
+It checks body focus and every scroll offset beside the populated left transcript as its pane widens.
+The empty composer must keep its height.
+See the module doc of `web/src/components/focus-place.ts`.
 Delayed margin disclosures, whose focus and scroll frames the engine schedules: `issue-page-h`'s
 marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
 the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
@@ -1226,6 +1233,8 @@ container-query engine, and the one-socket invariant also run in WebKit, the eng
 Safari uses. So does an empty box that grows with its text, which WebKit sizes without its
 placeholder and the touch floor holds to one line: `ask-header-at-width`'s row on the empty
 reason box and answer box.
+`agent-view`'s empty-composer row checks that the actual textarea does not scroll with the phone keyboard up.
+The complete delivery-mode prefix stays visible while the footer and its picker are hidden.
 So do the nine phone Inbox rows (bar and chips, reading strip, keyboard and navigation),
 the two Snooze refusals that must wrap without widening the page, the phone reading view
 row that answers, reviews and hands on a question, and the three rows in which a dialog meets
@@ -1344,6 +1353,29 @@ The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clea
 HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
 grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
 priorities table by its grip and reads the order back.
+The engine makes a box that scrolls a Tab stop of its own, holding controls or not, where
+Chromium and WebKit make no stop of a box that holds a control, so these rows read each
+such box's stop: `scroll-box-names`' three rows, the sweep that finds every box that
+scrolls on each scanned page by its computed style, the Tab walk over a wide table, code
+block and Mermaid preview in a document and in a node's words and a wide code block in an ask
+footer, and the Tab walk over a handoff's data in the issue's history ("a handoff whose data
+runs past its box makes no unnamed Tab stop"); and the per-site rows in `issues-table.e2e.ts`
+("the issues table box makes no unnamed Tab stop"), `board.e2e.ts` ("a board lane box that
+draws no card is a Tab stop with a name"), `nav.e2e.ts` ("the sidebar navigation box makes no
+unnamed Tab stop"),
+`keyed-writes.e2e.ts` ("the pending changes list makes no unnamed Tab stop"),
+`agent-view.e2e.ts` ("the agent thread viewport makes no unnamed Tab stop" and "a tool
+call's arguments that stream in past their box are a Tab stop with a name"),
+`issue-page-i.e2e.ts` ("a tall staged document box makes no unnamed Tab stop"),
+`inbox-reading-pane.e2e.ts` ("the Inbox list beside the reading column is a Tab stop with a
+name"), `delivery.e2e.ts` ("the Delivery page at 1280 px makes no unnamed Tab stop" and
+"the PR list box makes no unnamed Tab stop"), `issue-page-j.e2e.ts` ("the Outline sheet list
+makes no unnamed Tab stop"), `margin-composer-hold.e2e.ts` ("the phone margin Thread dialog
+box makes no unnamed Tab stop"), `phone-conversation.e2e.ts` ("the phone Conversation Thread
+list makes no unnamed Tab stop" and "a phone reply composer taller than its frame makes no
+unnamed Tab stop"), `inbox-phone.e2e.ts` ("the phone Inbox More menu taller than its box
+makes no unnamed Tab stop"), and `broadcast.e2e.ts` ("the Broadcast notice on a short screen
+makes no unnamed Tab stop"). Each per-site row carries the same tag and names this clause.
 The CSP report the engine sends for a script from an origin the report-only policy does not
 allow: `csp`'s delivery row, which adds such a script element to the page and reads the
 server's count of the report the engine sends to the policy's `report-uri`.
