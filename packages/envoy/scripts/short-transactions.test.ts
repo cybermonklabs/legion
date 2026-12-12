@@ -37,6 +37,7 @@ import {
   postgresScramVerifier,
   productionPathTableProblems,
   type RecoverySnapshot,
+  type RestartAdmission,
   runSiteCleanups,
   SampleOutput,
   SITES,
@@ -146,6 +147,8 @@ interface Tx {
   }[];
   /** One final activity report after the lock reader no longer sees this id. */
   tailXactStart?: number;
+  /** Its backend's start, BACKEND_START by default. */
+  backendStart?: number;
 }
 
 /** R3's long-transaction record, as longtx.Transaction marshals it. */
@@ -461,6 +464,19 @@ interface ColdCase {
   sampledUntil?: number;
   /** PostgreSQL's log of the stopped server (logs/postgresql-before.log); none by default. */
   serverLog?: readonly string[];
+  /** When the new start's log says it accepts connections; COLD_START + 10 ms by default. */
+  readyUs?: number;
+  /**
+   * Every sampler's first answer after the start; by default the activity sampler's is the first
+   * sample from COLD_START + 30 ms on, and the clock and lock samplers' from COLD_START + 50 ms on.
+   */
+  firstAnswerUs?: number;
+  /**
+   * A restart's admission record (restart-admission.json), made by restartAdmission and then
+   * changed by this; run.json then names it and records RESTART_RELEASE as its client release. A
+   * restart without it is a run of a recipe whose restart had no admission barrier.
+   */
+  restartAdmission?: (admission: RestartAdmission) => void;
 }
 
 const COLD_STOP = LOAD_START + 0.3 * S;
@@ -532,6 +548,57 @@ function recoverySnapshot(): RecoverySnapshot {
       options: method === "gin" ? ["fastupdate=off"] : null,
       blocks: [],
     })),
+  };
+}
+
+/** A restart's admission: ready 20 ms after the start, and the release 90 ms after that. */
+const RESTART_READY = COLD_START + 0.02 * S;
+const RESTART_RELEASE = COLD_START + 0.11 * S;
+
+/**
+ * restartAdmission is a restart's admission record whose every check holds: its session connected
+ * 10 ms after ready, both real logins were refused, no other session was there, embeddings' block
+ * counters read the same first and last, and the release came at RESTART_RELEASE.
+ */
+function restartAdmission(): RestartAdmission {
+  const statio = () => ({
+    table: {
+      heap_blks_read: 900,
+      heap_blks_hit: 4000,
+      idx_blks_read: 600,
+      idx_blks_hit: 3000,
+      toast_blks_read: 0,
+      toast_blks_hit: 0,
+      tidx_blks_read: 0,
+      tidx_blks_hit: 0,
+    },
+    indexes: [
+      { index: "embeddings_cosine", idx_blks_read: 500, idx_blks_hit: 2500 },
+      { index: "embeddings_pkey", idx_blks_read: 100, idx_blks_hit: 500 },
+    ],
+  });
+  return {
+    schema: "short-transactions/restart-admission/v1",
+    data_directory: "/fixture/data",
+    role: "snapshot_fixture",
+    pid: 2911,
+    backend_start_us: RESTART_READY + 0.01 * S,
+    postmaster_start_us: COLD_START,
+    clock_us: RESTART_READY + 0.012 * S,
+    statio_first: statio(),
+    statio_last: statio(),
+    other_sessions: [],
+    rules: recoverySnapshot().rules,
+    probes: [
+      { login: "administrative", role: "postgres", blocked: true, code: "28000" },
+      { login: "application", role: "dispatch", blocked: true, code: "28000" },
+    ],
+    client_release_us: RESTART_RELEASE,
+    release_verified_us: RESTART_RELEASE + 0.01 * S,
+    hba_before_sha256: "a".repeat(64),
+    hba_restored_sha256: "a".repeat(64),
+    auto_before_sha256: "b".repeat(64),
+    auto_restored_sha256: "b".repeat(64),
   };
 }
 
@@ -1097,11 +1164,12 @@ function writeRun(c: Case): string {
   ];
   let due = T0;
   for (const tx of transactions) {
-    lines.push({ type: "text", key: `${tx.pid}:${BACKEND_START}:${tx.from}`, query: tx.query });
+    const backendStart = tx.backendStart ?? BACKEND_START;
+    lines.push({ type: "text", key: `${tx.pid}:${backendStart}:${tx.from}`, query: tx.query });
     for (const run of tx.statementRuns ?? [])
       lines.push({
         type: "text",
-        key: `${tx.pid}:${BACKEND_START}:${run.queryStartUs ?? run.from}`,
+        key: `${tx.pid}:${backendStart}:${run.queryStartUs ?? run.from}`,
         query: run.query,
       });
   }
@@ -1112,7 +1180,7 @@ function writeRun(c: Case): string {
     if (
       c.coldCase !== undefined &&
       t > (c.coldCase.sampledUntil ?? COLD_STOP) &&
-      t < COLD_START + 0.03 * S
+      t < (c.coldCase.firstAnswerUs ?? COLD_START + 0.03 * S)
     ) {
       lines.push({ type: "error", t_us: t, message: "connection refused" });
       continue;
@@ -1144,7 +1212,7 @@ function writeRun(c: Case): string {
         xactStart,
         latest?.queryStartUs ?? latest?.from ?? tx.from,
         active ? (latest?.from ?? tx.from) : (tx.idleStateChangeUs ?? latest?.to ?? tx.from),
-        BACKEND_START,
+        tx.backendStart ?? BACKEND_START,
         tx.waitType ?? "",
         tx.waitType === undefined ? "" : "advisory",
         "",
@@ -1203,7 +1271,7 @@ function writeRun(c: Case): string {
               stop_us: COLD_STOP,
               stopped_us: COLD_STOPPED,
               postmaster_start_us: COLD_START,
-              ready_us: COLD_START + 0.01 * S,
+              ready_us: c.coldCase.readyUs ?? COLD_START + 0.01 * S,
               statements_start_us: failover ? COLD_START + 0.015 * S : COLD_STATEMENTS,
               reconnected_us:
                 c.coldCase.reconnectedUs === undefined ? COLD_RECONNECT : c.coldCase.reconnectedUs,
@@ -1221,7 +1289,12 @@ function writeRun(c: Case): string {
                     validation_load_start_us: VALIDATION_START,
                     validation_load_end_us: loadEnd,
                   }
-                : {}),
+                : c.coldCase.restartAdmission === undefined
+                  ? {}
+                  : {
+                      restart_admission: "restart-admission.json",
+                      client_release_us: RESTART_RELEASE,
+                    }),
             },
           }),
       tail_s: 1,
@@ -1313,6 +1386,11 @@ function writeRun(c: Case): string {
         join(dir, "logs", "postgresql-before.log"),
         `${c.coldCase.serverLog.join("\n")}\n`
       );
+    }
+    if (c.coldCase.restartAdmission !== undefined) {
+      const admission = restartAdmission();
+      c.coldCase.restartAdmission(admission);
+      writeFileSync(join(dir, "restart-admission.json"), JSON.stringify(admission));
     }
     if (failover) {
       if (c.coldCase.recoverySnapshot !== null) {
@@ -1540,11 +1618,15 @@ function writeRun(c: Case): string {
         },
       })
     );
+  // The clock and lock samplers answer nothing from the stop to their first answer after the start.
+  const samplerOutage =
+    c.coldCase === undefined
+      ? []
+      : [{ from: COLD_STOP, to: c.coldCase.firstAnswerUs ?? COLD_START + 0.05 * S }];
   if (c.clock !== null) {
-    const outage = c.coldCase === undefined ? [] : [{ from: COLD_STOP, to: COLD_START + 0.05 * S }];
     const samples = pacedSamples(T0, WINDOW_END + extra + 2 * S, [
       ...(c.clock?.gaps ?? []),
-      ...outage,
+      ...samplerOutage,
     ]).map((sample) => c.clock?.timing?.(sample) ?? sample);
     const errors = c.clock?.errors ?? [];
     writeFileSync(
@@ -1584,10 +1666,9 @@ function writeRun(c: Case): string {
     ].filter((gap) =>
       c.clock?.gaps.some((other) => other.from === gap.from && other.to === gap.to)
     );
-    const outage = c.coldCase === undefined ? [] : [{ from: COLD_STOP, to: COLD_START + 0.05 * S }];
     const samples = pacedSamples(T0, WINDOW_END + extra + 2 * S, [
       ...(c.locks?.gaps ?? shared),
-      ...outage,
+      ...samplerOutage,
     ]).map(
       (sample) =>
         c.locks?.timing?.(sample) ??
@@ -1734,6 +1815,7 @@ interface Analysis {
       dir: string;
       same: Record<string, boolean>;
       inputs_differ: string[] | null;
+      resources_differ: string[] | null;
       pressure: unknown;
     } | null;
   };
@@ -4327,6 +4409,78 @@ test("a head requires a base run on the same processors and records the base's s
   });
 });
 
+/** A CPU model as /proc/cpuinfo's first model name gives it. */
+const CPU_MODEL = "AMD EPYC 9B14 96-Core Processor";
+
+test("a compared run may run on a node of another size with the same CPU model, and on no other model, quota, or other count beside an unrecorded model", () => {
+  // The head's container on a 90-processor node, with the quota RESOURCES names.
+  const ours = { ...RESOURCES, processors_online: "90", cpu_model: CPU_MODEL };
+  const oursPath = join(work, `resources-${runs++}.json`);
+  writeFileSync(oursPath, JSON.stringify(ours));
+  // --match-run's own comparison, as the drive runs it before its setup.
+  const match = (theirs: Record<string, unknown>) => {
+    const theirsPath = join(work, `resources-${runs++}.json`);
+    writeFileSync(theirsPath, JSON.stringify(theirs));
+    return Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "match-resources",
+      "--resources",
+      oursPath,
+      "--compared",
+      theirsPath,
+    ]);
+  };
+  const larger = match({ ...ours, processors_online: "180" });
+  expect(larger.stdout.toString()).toBe("");
+  expect(larger.exitCode).toBe(0);
+  const otherModel = "Intel(R) Xeon(R) Platinum 8581C CPU @ 2.10GHz";
+  for (const [theirs, line] of [
+    [
+      { ...ours, processors_online: "180", cpu_model: otherModel },
+      `cpu_model: "${CPU_MODEL}" here, "${otherModel}" in the compared run`,
+    ],
+    // A record of an earlier recipe names no model, so the online processors must be the same.
+    [
+      { ...RESOURCES, processors_online: "180" },
+      'processors_online: "90" here, "180" in the compared run',
+    ],
+    [
+      { ...ours, cgroup: { ...RESOURCES.cgroup, cpu_max: "800000 100000" } },
+      'cgroup.cpu_max: "400000 100000" here, "800000 100000" in the compared run',
+    ],
+  ] as const) {
+    const refused = match(theirs);
+    expect(refused.stdout.toString()).toBe(`${line}\n`);
+    expect(refused.exitCode).toBe(1);
+  }
+  // The analysis's comparison with its base run holds the same rule.
+  const compared = (theirs: Record<string, unknown>) => {
+    const base = join(work, `base-node-${runs++}`);
+    writeBaseRun(base, inputs, theirs);
+    const head = writeRun({});
+    writeFileSync(join(head, "resources.json"), JSON.stringify(ours));
+    return {
+      base,
+      result: analyzeRaw(head, "head", ["--production-io", PRODUCTION_IO, "--compared-run", base]),
+    };
+  };
+  const sameModel = compared({ ...ours, processors_online: "180" });
+  expect(sameModel.result.failures).toEqual([]);
+  expect(sameModel.result.pressure.compared_run).toMatchObject({
+    same: { "resources.json": true },
+    resources_differ: [],
+  });
+  const otherNode = compared({ ...ours, processors_online: "180", cpu_model: otherModel });
+  expect(otherNode.result.failures).toEqual([
+    `resources.json is not the compared base run's (${otherNode.base})`,
+  ]);
+  expect(otherNode.result.pressure.compared_run).toMatchObject({
+    same: { "resources.json": false },
+    resources_differ: ["cpu_model"],
+  });
+});
+
 test("a head requires its base run to meet cache pressure and statement-pair rules", () => {
   // A base run that is no run under production's cache pressure, or whose time per block read
   // has no valid pair, is no base run of this head.
@@ -5476,8 +5630,9 @@ const POSTMASTER_START_US = 1_797_069_376_735_851;
  * COLD_WINDOW_SHELL runs st_cold_window for the case $6 as st_drive calls it, with stand-ins for
  * PostgreSQL, the server, the stub embedder and short-transactions.ts's load and priming; get and
  * manifest are short-transactions.ts's own ($3, run by $7). PostgreSQL's new start is $5, read
- * from pg_postmaster_start_time() for restart and from the recovery snapshot for failover, and R3's
- * reader is $4. The stub embedder is no process, so its pause and resumption (kill -STOP and -CONT)
+ * from pg_postmaster_start_time() for restart and from the recovery snapshot for failover; the
+ * restart's admission writes its client release to restart-admission.json. R3's reader is $4. The
+ * stub embedder is no process, so its pause and resumption (kill -STOP and -CONT)
  * do nothing: in a gVisor pod, stopping a process of the test's own process group hangs the whole
  * group up (SIGHUP), the test runner with it.
  * The load opens its request stream in the directory --out names, as runLoad does, making none,
@@ -5505,10 +5660,11 @@ kill() {
 st_log() { :; }
 st_refuse() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 2; }
 st_die() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 1; }
-for stub in st_cache_state st_statements st_reboot st_psql st_stop_samplers baseline_stop_server \\
+for stub in st_cache_state st_reboot st_psql st_stop_samplers baseline_stop_server \\
   st_copy_server_logs; do
   eval "$stub() { :; }"
 done
+st_statements() { st_statements_read_us="$(date +%s%6N)"; }
 st_now_us() { date +%s%6N; }
 curl() { printf '%s\\n' '{"db":true}'; }
 st_admin_psql() {
@@ -5522,9 +5678,14 @@ st_pg() {
   case "$1" in
     ctl) [[ " $* " != *" stop "* ]] || : >"$root/stopped" ;;
     barrier)
-      printf '{"postmaster_start_us":%s,"recovery_ready_us":%s,"statements_started_us":%s,"client_release_us":%s}\\n' \\
-        "$postmaster_us" "$((postmaster_us + 1000))" "$((postmaster_us + 2000))" "$((postmaster_us + 3000))" \\
-        >"$st_out/recovery-snapshot.json"
+      if [[ " $* " == *" --kind restart "* ]]; then
+        [[ " $* " != *" --action admit "* ]] ||
+          printf '{"client_release_us":%s}\\n' "$((postmaster_us + 3000))" >"$st_out/restart-admission.json"
+      else
+        printf '{"postmaster_start_us":%s,"recovery_ready_us":%s,"statements_started_us":%s,"client_release_us":%s}\\n' \\
+          "$postmaster_us" "$((postmaster_us + 1000))" "$((postmaster_us + 2000))" "$((postmaster_us + 3000))" \\
+          >"$st_out/recovery-snapshot.json"
+      fi
       ;;
   esac
 }
@@ -5981,6 +6142,132 @@ test("a cold case's outage starts at PostgreSQL's own receipt of the stop where 
   });
   expect(late.notes).not.toContainEqual(expect.stringMatching(/receipt of the stop/));
 });
+
+/** Each sampler's first answer after a restart: 130 ms after ready, 40 ms after the release. */
+const RESTART_FIRST_ANSWER = RESTART_RELEASE + 0.04 * S;
+
+/** An application transaction after a restart's release, on a backend that started after it. */
+const RESTART_CLIENT: Tx = {
+  pid: 2912,
+  vxid: "29/12",
+  from: COLD_START + 0.25 * S,
+  to: COLD_START + 0.5 * S,
+  query: "select 1 from issues where key = $1",
+  backendStart: RESTART_RELEASE + 0.005 * S,
+};
+
+/**
+ * restartAdmitted analyses a restart's head whose samplers first answer at RESTART_FIRST_ANSWER,
+ * with its admission record changed by admission, or none where admission is undefined.
+ */
+function restartAdmitted(
+  admission: ((admission: RestartAdmission) => void) | undefined,
+  client: Tx = RESTART_CLIENT
+): Analysis {
+  return analyzeCold(
+    writeRun({
+      coldCase: {
+        case: "restart",
+        readyUs: RESTART_READY,
+        firstAnswerUs: RESTART_FIRST_ANSWER,
+        restartAdmission: admission,
+      },
+      transactions: [client],
+    }),
+    "head"
+  );
+}
+
+test("a restart whose admission barrier holds judges its start side from the release, and one without the record from ready_us", () => {
+  // The barrier refused the samplers as it refused every client, so each first answered 130 ms
+  // after ready_us and 40 ms after the release, and the client's backend started after it.
+  const admitted = restartAdmitted(() => {});
+  expect(admitted.failures).toEqual([]);
+  expect(admitted.verdict).toBe("pass");
+  expect(admitted.exit).toBe(0);
+  expect(admitted.cold_case).toMatchObject({
+    incomplete: [],
+    admission: {
+      record: "restart-admission.json",
+      start_side_from: "client_release_us",
+      session_connected: isoOf(RESTART_READY + 0.01 * S),
+      ready_to_session_ms: 10,
+      release: isoOf(RESTART_RELEASE),
+      ready_to_release_ms: 90,
+      first_answers: ["activity sampler", "clock sampler", "lock sampler"].map((sampler) => ({
+        sampler,
+        answered: isoOf(RESTART_FIRST_ANSWER),
+        after_ready_ms: 130,
+        after_release_ms: 40,
+      })),
+      problems: [],
+    },
+  });
+  // The same run as a restart without an admission barrier records it: no record, so the start
+  // side is judged from ready_us, and the samplers' first answers are 130 ms after it.
+  const unadmitted = restartAdmitted(undefined);
+  expect(unadmitted.exit).toBe(1);
+  for (const sampler of ["activity sampler", "clock sampler"])
+    expect(unadmitted.failures).toContainEqual(
+      `${sampler}: coverage gap exceeds 100 ms beside the deliberate PostgreSQL outage`
+    );
+  expect(unadmitted.cold_case).toMatchObject({
+    incomplete: [],
+    admission: { record: null, start_side_from: "ready_us", ready_to_release_ms: null },
+  });
+});
+
+for (const [name, change, problem, client] of [
+  [
+    "records a connected application-login probe",
+    (admission: RestartAdmission) => {
+      admission.probes[1] = {
+        login: "application",
+        role: "dispatch",
+        blocked: false,
+        code: "connected",
+      };
+    },
+    "the application login (dispatch) was not refused with 28000 or 28P01 while the restart's barrier held: connected",
+    RESTART_CLIENT,
+  ],
+  [
+    "records a client release other than run.json's",
+    (admission: RestartAdmission) => {
+      admission.client_release_us = RESTART_RELEASE + 0.005 * S;
+    },
+    `restart-admission.json records the client release at ${isoOf(RESTART_RELEASE + 0.005 * S)}, not run.json's client_release_us ${isoOf(RESTART_RELEASE)}`,
+    RESTART_CLIENT,
+  ],
+  [
+    "lets an application backend in before its release",
+    () => {},
+    `backend pid ${RESTART_CLIENT.pid}, which the samples show after the start, started at ${isoOf(COLD_START + 0.05 * S)}, before the client release at ${isoOf(RESTART_RELEASE)}: the restart's barrier let it in early`,
+    { ...RESTART_CLIENT, backendStart: COLD_START + 0.05 * S },
+  ],
+  [
+    "reads a block counter of embeddings_cosine that grew between its two readings",
+    (admission: RestartAdmission) => {
+      const cosine = admission.statio_last.indexes[0];
+      if (cosine !== undefined) cosine.idx_blks_read += 1;
+    },
+    "embeddings' block counters changed between the admission session's first and last readings, so its blocks were read before the release: embeddings_cosine idx_blks_read from 500 to 501",
+    RESTART_CLIENT,
+  ],
+] as const) {
+  test(`a restart's admission that ${name} leaves the case incomplete, judged from ready_us`, () => {
+    const result = restartAdmitted(change, client);
+    expect(result.verdict).toBe("incomplete");
+    expect(result.exit).toBe(1);
+    expect(result.cold_case).toMatchObject({
+      incomplete: [problem],
+      admission: { start_side_from: "ready_us", problems: [problem] },
+    });
+    expect(result.failures).toContainEqual(
+      "activity sampler: coverage gap exceeds 100 ms beside the deliberate PostgreSQL outage"
+    );
+  });
+}
 
 test("a cold case lists apart an R3 coverage record of the old postmaster that the stop ended within 5 s", () => {
   // The record's candidate began 4.95 s before PostgreSQL's log ended its backend, and 5.041 s

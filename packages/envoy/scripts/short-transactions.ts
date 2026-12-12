@@ -10,6 +10,8 @@
 //              plan and whether the run drives it) that a baseline run and a head run must share
 //   match-inputs  names each input two runs' inputs.json files hold apart, leaving out the
 //              lock-wait phase's own (--match-run)
+//   match-resources  names each field two runs' resources.json files hold apart that makes them
+//              runs on different machines (--match-run)
 //   query-vectors  writes the stub embedder's -query-vectors file: each search query of the
 //              fixture answered with one vector the seed wrote
 //   docs       creates the fixture's editable documents through Dispatch's API
@@ -79,11 +81,12 @@ const KINDS: Kind[] = [
 const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
 
   inputs    [--rate kind=r,...] [--concurrency N] [--cold-s N] [--duration-s N]
-            [--sample-interval-ms N] [--lock-waits drives|none]
+            [--sample-interval-ms N] [--lock-waits drives|none] [--case restart|failover]
             --fixture-fingerprint SHA256 --loadgen-sha256 SHA256 --stub-port N
             --query-vectors-sha256 SHA256 --recipe-sha256 SHA256 [--r3-reader-sha256 SHA256]
             [--natsd-sha256 SHA256] [--listener-sha256 SHA256] [--oidc-issuer-sha256 SHA256]
   match-inputs --inputs FILE --compared FILE
+  match-resources --resources FILE --compared FILE
   query-vectors --queries FILE --vector FILE --out FILE
   docs      --url URL --token-env NAME --project KEY --count N --large-every N --out FILE
   preflight --url URL --token-env NAME --fixture FILE --commit SHA --out FILE [--server-log FILE]
@@ -104,8 +107,9 @@ const USAGE = `usage: bun short-transactions.ts <subcommand> [flags]
   postgres-record --label LABEL --data DIR --out FILE [--cgroup DIR] [--device yes]
   window-summary --run DIR --out FILE [--after tail]
   prime     --database-env NAME --statements FILE --out FILE
-  recovery-barrier --action prepare|snapshot|release|restore --state FILE --out FILE
-                   [--database-env NAME --app-database-env NAME --data DIR]
+  recovery-barrier [--kind failover|restart] --action prepare|snapshot|release|admit|restore
+                   --state FILE --out FILE [--database-env NAME --app-database-env NAME --data DIR]
+            failover (the default) takes snapshot and release; restart takes admit
   manifest  --out FILE [--fingerprint yes] -- KEY:TYPE=VALUE...
             TYPE is s (string), n (number), b (true or false), lines (a file's lines), json (a
             file's JSON) or json-member (FILE:MEMBER, one member of a file's JSON object); a
@@ -131,6 +135,7 @@ function main(argv: string[]): Promise<number> {
   const handlers: Record<string, (flags: Flags, items: string[]) => Promise<number>> = {
     inputs: runInputs,
     "match-inputs": runMatchInputs,
+    "match-resources": runMatchResources,
     "query-vectors": runQueryVectors,
     docs: runDocs,
     preflight: runPreflight,
@@ -356,8 +361,11 @@ interface Inputs {
    * this concurrency. The arms compare their cache pressure and time per block read over it.
    */
   duration_s: number;
-  /** The cache state the window starts from and every step that warms it (CACHE_PREPARATION). */
-  cache_preparation: typeof CACHE_PREPARATION;
+  /**
+   * The cache state the window starts from and every step that warms it (CACHE_PREPARATION), and
+   * for a cold-case restart its admission session (RESTART_ADMISSION_STEP).
+   */
+  cache_preparation: typeof CACHE_PREPARATION & { restart_admission?: string };
   sample_interval_ms: number;
   /** The lock-wait phase a drive runs inside the measured load, after the load span (LockPlan). */
   lock_waits: LockPlan;
@@ -432,7 +440,8 @@ const MAX_COLD_S = 3600;
  * runs none: a fixture's embeddings_cosine is at least 2.58 times shared_buffers
  * (st_index_ratio), as production's is, and the measured window reads it under that pressure.
  * The one step that may still read the run's database before the window is a caller's meaning
- * catalog generator, which each run records whether it ran (Run.meaning_catalog_generation).
+ * catalog generator, which each run records whether it ran (Run.meaning_catalog_generation). A
+ * cold-case restart adds one inside its window, its admission session (RESTART_ADMISSION_STEP).
  */
 const CACHE_PREPARATION = {
   cold_state:
@@ -442,6 +451,15 @@ const CACHE_PREPARATION = {
   meaning_catalog_generator:
     "a --meaning-catalog-command, where the caller gives one, reads the run's database after the first boot's stop and before the measured boot, so it can warm shared_buffers and the page cache; run.json's meaning_catalog_generation records whether it ran, its command and sha256, the catalog's sha256 and the database's block hits and reads around it, and a head that ran one the compared base did not run is held to the base's 0.521 read-share floor",
 } as const;
+
+/**
+ * RESTART_ADMISSION_STEP is the step a cold-case restart adds to its cache preparation, and only
+ * it, so its control and its head record the same step while a drive's inputs stay as they were:
+ * the restart's admission session (recovery-barrier --kind restart --action admit), which reads
+ * catalogs and statistics views and no relation of Dispatch's.
+ */
+const RESTART_ADMISSION_STEP =
+  "a cold-case restart's admission: after PostgreSQL's new start and before any client is let in, one session of a private role connects to the run's database, and that connection and the system catalogs and views it reads (pg_stat_activity, pg_hba_file_rules, and pg_statio_user_tables and pg_statio_user_indexes for embeddings, first and last) can bring catalog blocks into shared_buffers and the page cache; it reads no relation of Dispatch's schema (restart-admission.json)";
 
 /** The widest sampling interval: twice it stays within the 100 ms gap the analysis allows. */
 const MAX_SAMPLE_INTERVAL_MS = 50;
@@ -532,25 +550,84 @@ function inputsDiffer(ours: unknown, theirs: unknown): string[] {
  */
 async function runMatchInputs(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--inputs", "--compared"]);
-  const read = (flag: string): Record<string, unknown> => {
-    const path = required(flags, flag);
-    let value: unknown;
-    try {
-      value = JSON.parse(readFileSync(path, "utf8"));
-    } catch (error) {
-      throw new InputError(`${flag} ${path} is no JSON file: ${messageOf(error)}`);
-    }
-    if (value === null || typeof value !== "object" || Array.isArray(value)) {
-      throw new InputError(`${flag} ${path} holds no JSON object`);
-    }
-    return value as Record<string, unknown>;
-  };
-  const ours = read("--inputs");
-  const theirs = read("--compared");
+  const ours = readRecordFlag(flags, "--inputs");
+  const theirs = readRecordFlag(flags, "--compared");
   const differ = inputsDiffer(ours, theirs);
   for (const key of differ) {
     console.log(
       `${key}: ${canonical(ours[key] ?? null)} here, ${canonical(theirs[key] ?? null)} in the compared run`
+    );
+  }
+  return differ.length === 0 ? 0 : 1;
+}
+
+/** readRecordFlag reads the JSON object in the file a flag names, or refuses the flag. */
+function readRecordFlag(flags: Flags, flag: string): Record<string, unknown> {
+  const path = required(flags, flag);
+  let value: unknown;
+  try {
+    value = JSON.parse(readFileSync(path, "utf8"));
+  } catch (error) {
+    throw new InputError(`${flag} ${path} is no JSON file: ${messageOf(error)}`);
+  }
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new InputError(`${flag} ${path} holds no JSON object`);
+  }
+  return value as Record<string, unknown>;
+}
+
+/**
+ * resourcesDiffer names each field two runs' resources.json files (st_resources) hold apart that
+ * makes them runs on different machines, by its dotted path, with both values, in order. A
+ * container's CPU is its quota (cgroup.cpu_max) and GOMAXPROCS; a node's online processors vary
+ * with its size within one machine family, and the CPU model fixes the per-core speed. So every
+ * field but processors_online and cpu_model must be equal; where both records name a CPU model the
+ * two must be equal, and where either names none, as a record of an older recipe does, the online
+ * processors must be.
+ */
+function resourcesDiffer(
+  ours: unknown,
+  theirs: unknown
+): { field: string; ours: unknown; theirs: unknown }[] {
+  const fields = (value: unknown, prefix = "", into = new Map<string, unknown>()) => {
+    if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+      for (const [key, item] of Object.entries(value)) fields(item, `${prefix}${key}.`, into);
+    } else if (prefix !== "") {
+      into.set(prefix.slice(0, -1), value);
+    }
+    return into;
+  };
+  const mine = fields(ours);
+  const other = fields(theirs);
+  const model = (record: Map<string, unknown>) => {
+    const value = record.get("cpu_model");
+    return typeof value === "string" && value !== "" ? value : null;
+  };
+  const compared =
+    model(mine) !== null && model(other) !== null ? "cpu_model" : "processors_online";
+  return [...new Set([...mine.keys(), ...other.keys()])]
+    .filter(
+      (field) => field === compared || (field !== "cpu_model" && field !== "processors_online")
+    )
+    .filter((field) => canonical(mine.get(field) ?? null) !== canonical(other.get(field) ?? null))
+    .sort()
+    .map((field) => ({ field, ours: mine.get(field) ?? null, theirs: other.get(field) ?? null }));
+}
+
+/**
+ * runMatchResources is --match-run's comparison of a drive's resources.json with the compared
+ * run's (resourcesDiffer): each field they hold apart, a line each with both values, and exit 1
+ * where any is, 0 where none is.
+ */
+async function runMatchResources(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--resources", "--compared"]);
+  const differ = resourcesDiffer(
+    readRecordFlag(flags, "--resources"),
+    readRecordFlag(flags, "--compared")
+  );
+  for (const { field, ours, theirs } of differ) {
+    console.log(
+      `${field}: ${JSON.stringify(ours)} here, ${JSON.stringify(theirs)} in the compared run`
     );
   }
   return differ.length === 0 ? 0 : 1;
@@ -564,6 +641,7 @@ async function runInputs(flags: Flags): Promise<number> {
     "--duration-s",
     "--sample-interval-ms",
     "--lock-waits",
+    "--case",
     "--fixture-fingerprint",
     "--loadgen-sha256",
     "--stub-port",
@@ -584,6 +662,10 @@ async function runInputs(flags: Flags): Promise<number> {
   if (lockWaits !== "drives" && lockWaits !== "none") {
     throw new InputError("--lock-waits must be drives or none");
   }
+  const coldCase = optional(flags, "--case");
+  if (coldCase !== undefined && coldCase !== "restart" && coldCase !== "failover") {
+    throw new InputError("--case must be restart or failover");
+  }
   const digest = (flag: string): string => {
     const value = optional(flags, flag);
     return value === undefined ? "" : hex(value, flag, 64);
@@ -595,7 +677,10 @@ async function runInputs(flags: Flags): Promise<number> {
         ? DEFAULT_CONCURRENCY
         : integer(concurrency, "--concurrency", 1, 256),
     cold_s: cold === undefined ? DEFAULT_COLD_S : integer(cold, "--cold-s", MIN_COLD_S, MAX_COLD_S),
-    cache_preparation: CACHE_PREPARATION,
+    cache_preparation:
+      coldCase === "restart"
+        ? { ...CACHE_PREPARATION, restart_admission: RESTART_ADMISSION_STEP }
+        : CACHE_PREPARATION,
     duration_s:
       duration === undefined
         ? DEFAULT_DURATION_S
@@ -2923,13 +3008,168 @@ function restoreRecoveryFiles(state: RecoveryBarrierState) {
 }
 
 /**
+ * RestartAdmission is restart-admission.json, a cold-case restart's admission (recovery-barrier
+ * --kind restart --action admit): the one session the barrier lets into the new start, what it
+ * read, and the release that lets every client in. Its times are microseconds since the epoch, the
+ * session's on the server's clock and the release's on the clock of the process that ran it,
+ * PostgreSQL's own container in a counted run.
+ */
+export interface RestartAdmission {
+  schema: string;
+  data_directory: string;
+  /** The private role, the one login the barrier's HBA admits. */
+  role: string;
+  /** The session's backend and its start, PostgreSQL's start and the server's clock, read at once. */
+  pid: number;
+  backend_start_us: number;
+  postmaster_start_us: number;
+  clock_us: number;
+  /** embeddings' block counters: the session's first statement, and its last before the release. */
+  statio_first: EmbeddingsStatio;
+  statio_last: EmbeddingsStatio;
+  /** Every other session of a database (pg_stat_activity's rows with a datid). */
+  other_sessions: unknown[];
+  rules: RecoverySnapshot["rules"];
+  probes: ({ login: "administrative" | "application" } & RecoverySnapshot["probes"][number])[];
+  client_release_us?: number;
+  release_verified_us?: number;
+  hba_before_sha256: string;
+  hba_restored_sha256?: string;
+  auto_before_sha256: string;
+  auto_restored_sha256?: string;
+}
+
+/**
+ * EmbeddingsStatio is one reading of embeddings' block counters: the table's heap, index, TOAST
+ * and TOAST index block reads and hits (pg_statio_user_tables, a TOAST pair null where the table
+ * has none), and each of its indexes' (pg_statio_user_indexes), by name.
+ */
+export interface EmbeddingsStatio {
+  table: Record<string, number | null> | null;
+  indexes: { index: string; idx_blks_read: number; idx_blks_hit: number }[];
+}
+
+/** Every other session of a database, which a barrier's session must find none of. */
+async function barrierCensus(sql: SQL): Promise<unknown[]> {
+  return await sql`
+    select pid, backend_type, usename, datname, application_name
+    from pg_stat_activity where pid <> pg_backend_pid() and datid is not null`;
+}
+
+/** The HBA rules the file holds, as pg_hba_file_rules parses them, in the file's order. */
+async function barrierRules(sql: SQL): Promise<RecoverySnapshot["rules"]> {
+  return await sql`
+    select type, database, user_name, address, netmask, auth_method, error
+    from pg_hba_file_rules order by line_number`;
+}
+
+/**
+ * A login of each real role, the administrative one first and then the application's, each
+ * blocked where the server refused it with 28000 or 28P01.
+ */
+async function barrierProbes(state: RecoveryBarrierState): Promise<RecoverySnapshot["probes"]> {
+  const probes: RecoverySnapshot["probes"] = [];
+  for (const conninfo of [state.admin, state.app]) {
+    const probe = connect(conninfo);
+    try {
+      await probe`select 1`;
+      probes.push({ role: conninfo.user, blocked: false, code: "connected" });
+    } catch (error) {
+      const code =
+        [member(error, "errno"), member(error, "code")]
+          .map(String)
+          .find((code) => code === "28000" || code === "28P01") ??
+        String(member(error, "code") ?? "");
+      probes.push({ role: conninfo.user, blocked: code === "28000" || code === "28P01", code });
+    } finally {
+      await probe.close();
+    }
+  }
+  return probes;
+}
+
+/**
+ * readEmbeddingsStatio reads embeddings' block counters (EmbeddingsStatio) in one statement, so
+ * both views come from one snapshot of the statistics. It reads catalogs and statistics, and no
+ * block of embeddings or of its indexes.
+ */
+async function readEmbeddingsStatio(sql: SQL): Promise<EmbeddingsStatio> {
+  const rows: { statio: string }[] = await sql`
+    select json_build_object(
+      'table', (select json_build_object('heap_blks_read', heap_blks_read,
+          'heap_blks_hit', heap_blks_hit, 'idx_blks_read', idx_blks_read,
+          'idx_blks_hit', idx_blks_hit, 'toast_blks_read', toast_blks_read,
+          'toast_blks_hit', toast_blks_hit, 'tidx_blks_read', tidx_blks_read,
+          'tidx_blks_hit', tidx_blks_hit)
+        from pg_statio_user_tables where relid = 'embeddings'::regclass),
+      'indexes', (select coalesce(json_agg(json_build_object('index', indexrelname,
+          'idx_blks_read', idx_blks_read, 'idx_blks_hit', idx_blks_hit) order by indexrelname), '[]')
+        from pg_statio_user_indexes where relid = 'embeddings'::regclass))::text as statio`;
+  const statio = rows[0]?.statio;
+  if (statio === undefined) throw new Error("the statistics answered no reading of embeddings");
+  return JSON.parse(statio) as EmbeddingsStatio;
+}
+
+/**
+ * admitClients is the restart's admission session. The barrier admits its role alone, so its
+ * backend is the new start's first, and it builds its catalog caches before any client's does. It
+ * reads embeddings' block counters as its first statement and again as its last, and between them
+ * its own backend with PostgreSQL's start and the server's clock, the HBA rules in force, a login
+ * of each real role and the census of every other session. It reads no relation of Dispatch's, so
+ * the two readings are equal unless something else read embeddings or its indexes meanwhile.
+ */
+async function admitClients(sql: SQL, state: RecoveryBarrierState): Promise<RestartAdmission> {
+  const statioFirst = await readEmbeddingsStatio(sql);
+  const facts: {
+    pid: number;
+    backend_start_us: number;
+    postmaster_start_us: number;
+    clock_us: number;
+  }[] = await sql`
+    select pg_backend_pid() as pid,
+      (extract(epoch from backend_start) * 1000000)::float8 as backend_start_us,
+      (extract(epoch from pg_postmaster_start_time()) * 1000000)::float8 as postmaster_start_us,
+      (extract(epoch from clock_timestamp()) * 1000000)::float8 as clock_us
+    from pg_stat_activity where pid = pg_backend_pid()`;
+  const fact = facts[0];
+  if (fact === undefined) throw new Error("pg_stat_activity holds no row of the admission session");
+  const rules = await barrierRules(sql);
+  const probes = (await barrierProbes(state)).map((probe, n) => ({
+    login: n === 0 ? ("administrative" as const) : ("application" as const),
+    ...probe,
+  }));
+  const otherSessions = await barrierCensus(sql);
+  const statioLast = await readEmbeddingsStatio(sql);
+  return {
+    schema: "short-transactions/restart-admission/v1",
+    data_directory: state.data,
+    role: state.snapshot.user,
+    pid: fact.pid,
+    backend_start_us: fact.backend_start_us,
+    postmaster_start_us: fact.postmaster_start_us,
+    clock_us: fact.clock_us,
+    statio_first: statioFirst,
+    statio_last: statioLast,
+    other_sessions: otherSessions,
+    rules,
+    probes,
+    hba_before_sha256: sha256(state.hba.text),
+    auto_before_sha256: sha256(state.auto.text),
+  };
+}
+
+/**
  * The crash kills every old backend. HBA then admits only a random, password-protected snapshot
  * superuser, with autovacuum disabled in the private cluster. Every other role is rejected,
  * including when the application and observers share a login. Capture retains rules, rejected
  * real-login probes and both endpoint censuses. Release records its marker before restoring files.
+ * --kind restart prepares the same HBA and role before a clean stop, and neither disables
+ * autovacuum nor creates an extension; its admit (admitClients) writes restart-admission.json and
+ * then releases as the failover's release does.
  */
 async function runRecoveryBarrier(flags: Flags): Promise<number> {
   refuseUnknown(flags, [
+    "--kind",
     "--action",
     "--state",
     "--out",
@@ -2937,6 +3177,9 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
     "--app-database-env",
     "--data",
   ]);
+  const kind = optional(flags, "--kind") ?? "failover";
+  if (kind !== "failover" && kind !== "restart")
+    throw new InputError("recovery-barrier --kind takes failover or restart");
   const action = required(flags, "--action");
   const path = required(flags, "--state");
   const out = required(flags, "--out");
@@ -2974,10 +3217,12 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
       await sql.unsafe(
         `create role ${user} login superuser password '${postgresScramVerifier(password)}'`
       );
-      await sql.unsafe("alter system set autovacuum = off");
-      // Expose the existing observation module in this private DB so one exclusive backend
-      // reads both counters and buffers; no production extension or setting is changed.
-      await sql.unsafe("create extension if not exists pg_stat_statements");
+      if (kind === "failover") {
+        await sql.unsafe("alter system set autovacuum = off");
+        // Expose the existing observation module in this private DB so one exclusive backend
+        // reads both counters and buffers; no production extension or setting is changed.
+        await sql.unsafe("create extension if not exists pg_stat_statements");
+      }
       writeFileSync(hba, rules);
     } catch (error) {
       if (saved !== undefined) {
@@ -2990,10 +3235,15 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
     }
     return 0;
   }
-  if (!["snapshot", "release", "restore"].includes(action))
+  if (kind === "failover" && !["snapshot", "release", "restore"].includes(action))
     throw new InputError("recovery-barrier --action takes prepare, snapshot, release or restore");
+  if (kind === "restart" && !["admit", "restore"].includes(action))
+    throw new InputError(
+      "recovery-barrier --kind restart --action takes prepare, admit or restore"
+    );
   const state = readJSON<RecoveryBarrierState>(path);
   if (action === "restore") restoreRecoveryFiles(state);
+  const releases = action === "release" || action === "admit";
   const sql = connect(state.snapshot);
   try {
     if (action === "snapshot") {
@@ -3018,31 +3268,9 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
       const fact = facts[0];
       if (fact === undefined || fact.recovery || fact.autovacuum !== "off")
         throw new Error("recovery is incomplete or autovacuum is not excluded");
-      const census = async () =>
-        await sql`
-        select pid, backend_type, usename, datname, application_name
-        from pg_stat_activity where pid <> pg_backend_pid() and datid is not null`;
-      const before = await census();
-      const rules: RecoverySnapshot["rules"] = await sql`
-        select type, database, user_name, address, netmask, auth_method, error
-        from pg_hba_file_rules order by line_number`;
-      const probes: RecoverySnapshot["probes"] = [];
-      for (const conninfo of [state.admin, state.app]) {
-        const probe = connect(conninfo);
-        try {
-          await probe`select 1`;
-          probes.push({ role: conninfo.user, blocked: false, code: "connected" });
-        } catch (error) {
-          const code =
-            [member(error, "errno"), member(error, "code")]
-              .map(String)
-              .find((code) => code === "28000" || code === "28P01") ??
-            String(member(error, "code") ?? "");
-          probes.push({ role: conninfo.user, blocked: code === "28000" || code === "28P01", code });
-        } finally {
-          await probe.close();
-        }
-      }
+      const before = await barrierCensus(sql);
+      const rules = await barrierRules(sql);
+      const probes = await barrierProbes(state);
       // The actual first counters precede priming and every admitted application session.
       // Keep a missing entry missing in the record; only the analysis's v21 rule may admit
       // zero counters for it. As st_statements does, record the extension's state and the server's
@@ -3101,7 +3329,7 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
             from buffers b where b.relfilenode = pg_relation_filenode(t.oid))
         ) order by t.relname) as relations
         from targets t left join pg_am a on a.oid = t.relam`;
-      const after = await census();
+      const after = await barrierCensus(sql);
       const snapshot: RecoverySnapshot = {
         schema: "short-transactions/recovery-snapshot/v1",
         data_directory: state.data,
@@ -3132,10 +3360,11 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
         throw new Error("the recovery barrier did not exclude every other database session");
       return 0;
     }
-    if (action === "release") {
-      const snapshot = readJSON<RecoverySnapshot>(out);
-      snapshot.client_release_us = nowMicros();
-      writeFileSync(out, canonical(snapshot));
+    if (action === "admit") writeFileSync(out, canonical(await admitClients(sql, state)));
+    if (releases) {
+      const record = readJSON<RecoverySnapshot | RestartAdmission>(out);
+      record.client_release_us = nowMicros();
+      writeFileSync(out, canonical(record));
       restoreRecoveryFiles(state);
     }
     const reloadRequestedUs = nowMicros();
@@ -3158,12 +3387,12 @@ async function runRecoveryBarrier(flags: Flags): Promise<number> {
   const admin = connect(state.admin);
   try {
     await admin.unsafe(`drop role if exists ${state.snapshot.user}`);
-    if (action === "release") {
-      const snapshot = readJSON<RecoverySnapshot>(out);
-      snapshot.release_verified_us = nowMicros();
-      snapshot.hba_restored_sha256 = sha256(readFileSync(state.hba.path, "utf8"));
-      snapshot.auto_restored_sha256 = sha256(readIfPresent(state.auto.path) ?? "");
-      writeFileSync(out, canonical(snapshot));
+    if (releases) {
+      const record = readJSON<RecoverySnapshot | RestartAdmission>(out);
+      record.release_verified_us = nowMicros();
+      record.hba_restored_sha256 = sha256(readFileSync(state.hba.path, "utf8"));
+      record.auto_restored_sha256 = sha256(readIfPresent(state.auto.path) ?? "");
+      writeFileSync(out, canonical(record));
     }
     unlinkSync(path);
   } finally {
@@ -14379,6 +14608,12 @@ interface ColdCaseRecord {
   /** The new start's own log lines of the shutdown it found and the recovery it ran. */
   recovery: string;
   recovery_snapshot?: string;
+  /**
+   * A restart's admission record (RestartAdmission), absent from a run of a recipe whose restart
+   * had no admission barrier.
+   */
+  restart_admission?: string;
+  /** When the barrier let every client in: a failover's snapshot's, or a restart's admission's. */
   client_release_us?: number;
   setup_load_start_us?: number;
   setup_load_end_us?: number;
@@ -16367,6 +16602,225 @@ function readR3(
   };
 }
 
+/**
+ * barrierRulesHold says whether HBA rules, as pg_hba_file_rules gave them, are a barrier's own: the
+ * private role's SCRAM line for Unix sockets, IPv4 and IPv6, then a reject of every login for each.
+ */
+function barrierRulesHold(rules: RecoverySnapshot["rules"], role: string): boolean {
+  const endpoints = [
+    ["local", null, null],
+    ["host", "0.0.0.0", "0.0.0.0"],
+    ["host", "::", "::"],
+  ] as const;
+  return (
+    Array.isArray(rules) &&
+    rules.length === 6 &&
+    !rules.some((rule, n) => {
+      const endpoint = endpoints[n % 3];
+      return (
+        endpoint === undefined ||
+        rule.type !== endpoint[0] ||
+        rule.address !== endpoint[1] ||
+        rule.netmask !== endpoint[2] ||
+        rule.error !== null ||
+        canonical(rule.database) !== canonical(["all"]) ||
+        canonical(rule.user_name) !== canonical([n < 3 ? role : "all"]) ||
+        rule.auth_method !== (n < 3 ? "scram-sha-256" : "reject")
+      );
+    })
+  );
+}
+
+/** The counters of embeddings itself that each reading of EmbeddingsStatio holds. */
+const STATIO_TABLE_COUNTERS = [
+  "heap_blks_read",
+  "heap_blks_hit",
+  "idx_blks_read",
+  "idx_blks_hit",
+  "toast_blks_read",
+  "toast_blks_hit",
+  "tidx_blks_read",
+  "tidx_blks_hit",
+] as const;
+
+/**
+ * statioChanges names each counter that differs between two readings of embeddings' block
+ * counters, by relation and counter with both values, or answers null where either reading lacks
+ * the table's counters or any index of it.
+ */
+function statioChanges(first: unknown, last: unknown): string[] | null {
+  const counters = (reading: unknown): Map<string, number | null> | null => {
+    const table = member(reading, "table");
+    const indexes = member(reading, "indexes");
+    if (
+      STATIO_TABLE_COUNTERS.some((counter) => {
+        const value = member(table, counter);
+        return value !== null && typeof value !== "number";
+      }) ||
+      !Array.isArray(indexes) ||
+      indexes.length === 0 ||
+      indexes.some(
+        (index) =>
+          typeof member(index, "index") !== "string" ||
+          typeof member(index, "idx_blks_read") !== "number" ||
+          typeof member(index, "idx_blks_hit") !== "number"
+      )
+    )
+      return null;
+    return new Map<string, number | null>([
+      ...STATIO_TABLE_COUNTERS.map(
+        (counter) => [`embeddings ${counter}`, member(table, counter) as number | null] as const
+      ),
+      ...indexes.flatMap((index) =>
+        (["idx_blks_read", "idx_blks_hit"] as const).map(
+          (counter) =>
+            [`${member(index, "index")} ${counter}`, member(index, counter) as number] as const
+        )
+      ),
+    ]);
+  };
+  const before = counters(first);
+  const after = counters(last);
+  if (before === null || after === null) return null;
+  const value = (reading: Map<string, number | null>, key: string) =>
+    reading.has(key) ? String(reading.get(key)) : "absent";
+  return [...new Set([...before.keys(), ...after.keys()])]
+    .filter((key) => before.get(key) !== after.get(key))
+    .map((key) => `${key} from ${value(before, key)} to ${value(after, key)}`);
+}
+
+/**
+ * backendsBeforeRelease answers each backend the activity samples show from PostgreSQL's new start
+ * on that started before releaseUs, the private role's left out: a client a restart's barrier let
+ * in before its release. Every row of a sample is a backend of the run's database (SAMPLE_QUERY).
+ */
+async function backendsBeforeRelease(
+  path: string,
+  startUs: number,
+  releaseUs: number,
+  role: string
+): Promise<{ pid: number; backend_start_us: number }[]> {
+  const early = new Map<string, { pid: number; backend_start_us: number }>();
+  let columns = new Map<string, number>();
+  for await (const line of gzipLines(path)) {
+    const record = parseJSON(line) as {
+      type?: string;
+      columns?: string[];
+      t_us?: number;
+      rows?: unknown[][];
+    } | null;
+    if (record?.type === "header") {
+      columns = new Map((record.columns ?? []).map((column, index) => [column, index]));
+      continue;
+    }
+    if (record?.type !== "sample" || typeof record.t_us !== "number" || record.t_us < startUs)
+      continue;
+    for (const values of record.rows ?? []) {
+      const value = (column: string) => values[columns.get(column) ?? -1];
+      const pid = value("pid");
+      const backendStart = value("backend_start_us");
+      if (
+        typeof pid !== "number" ||
+        typeof backendStart !== "number" ||
+        backendStart >= releaseUs ||
+        value("usename") === role
+      )
+        continue;
+      early.set(`${pid}:${backendStart}`, { pid, backend_start_us: backendStart });
+    }
+  }
+  return [...early.values()];
+}
+
+/**
+ * restartAdmissionProblems names each check a restart's admission record (RestartAdmission, the
+ * file run.json names) fails; with none, the restart's start side is judged from its release, as
+ * a failover's is. Its times are present and in order: PostgreSQL's start, which is run.json's,
+ * the session's backend start, the client release, which is run.json's, and the release's
+ * verification. Its HBA rules are the private role's three lines and the three rejects, its census
+ * is empty, both real logins were refused, its two readings of embeddings' block counters are
+ * equal, and the original files were put back. early is each backend the samples show from the new
+ * start on that started before the release (backendsBeforeRelease).
+ */
+function restartAdmissionProblems(
+  name: string,
+  admission: RestartAdmission | null,
+  cold: ColdCaseRecord,
+  early: { pid: number; backend_start_us: number }[]
+): string[] {
+  if (admission === null)
+    return [`${name} is missing or no JSON object, so the restart's admission is not recorded`];
+  const problems: string[] = [];
+  const at = (us: unknown) =>
+    typeof us === "number" && Number.isFinite(us) ? isoOf(us) : "no time";
+  const times = [
+    admission.postmaster_start_us,
+    admission.backend_start_us,
+    admission.client_release_us,
+    admission.release_verified_us,
+  ];
+  if (
+    times.some((time) => typeof time !== "number" || !Number.isFinite(time)) ||
+    times.some((time, n) => n > 0 && (time as number) < (times[n - 1] as number))
+  )
+    problems.push(
+      `${name}'s times are missing or out of order: PostgreSQL's start ${at(times[0])}, the admission session's backend start ${at(times[1])}, the client release ${at(times[2])}, the release verified ${at(times[3])}`
+    );
+  if (admission.postmaster_start_us !== cold.postmaster_start_us)
+    problems.push(
+      `${name} records PostgreSQL's start at ${at(admission.postmaster_start_us)}, not run.json's ${at(cold.postmaster_start_us)}`
+    );
+  if (admission.client_release_us !== cold.client_release_us)
+    problems.push(
+      `${name} records the client release at ${at(admission.client_release_us)}, not run.json's client_release_us ${at(cold.client_release_us)}`
+    );
+  if (!Number.isInteger(admission.pid) || admission.pid <= 0)
+    problems.push(`${name} names no backend of the admission session`);
+  if (
+    typeof admission.role !== "string" ||
+    admission.role === "all" ||
+    !barrierRulesHold(admission.rules, admission.role)
+  )
+    problems.push(
+      `${name}'s HBA rules are not the private role's three lines followed by the three rejects`
+    );
+  if (!Array.isArray(admission.other_sessions))
+    problems.push(`${name} records no census of the other sessions`);
+  else if (admission.other_sessions.length > 0)
+    problems.push(
+      `${name}'s census holds ${admission.other_sessions.length} other sessions of a database: ${JSON.stringify(admission.other_sessions).slice(0, 2000)}`
+    );
+  for (const login of ["administrative", "application"] as const) {
+    const probe = Array.isArray(admission.probes)
+      ? admission.probes.find((probe) => probe.login === login)
+      : undefined;
+    if (probe === undefined) problems.push(`${name} records no probe of the ${login} login`);
+    else if (!probe.blocked || !["28000", "28P01"].includes(probe.code))
+      problems.push(
+        `the ${login} login (${probe.role}) was not refused with 28000 or 28P01 while the restart's barrier held: ${probe.code}`
+      );
+  }
+  const changes = statioChanges(admission.statio_first, admission.statio_last);
+  if (changes === null)
+    problems.push(`${name} holds no two whole readings of embeddings' block counters`);
+  else if (changes.length > 0)
+    problems.push(
+      `embeddings' block counters changed between the admission session's first and last readings, so its blocks were read before the release: ${changes.join("; ")}`
+    );
+  for (const kind of ["hba", "auto"] as const) {
+    const before = admission[`${kind}_before_sha256`];
+    if (!/^[0-9a-f]{64}$/.test(before ?? "") || before !== admission[`${kind}_restored_sha256`])
+      problems.push(`the original ${kind} configuration was not restored exactly`);
+  }
+  for (const backend of early.slice(0, FAILURE_LINES))
+    problems.push(
+      `backend pid ${backend.pid}, which the samples show after the start, started at ${isoOf(backend.backend_start_us)}, before the client release at ${at(admission.client_release_us)}: the restart's barrier let it in early`
+    );
+  if (early.length > FAILURE_LINES)
+    problems.push(`and ${early.length - FAILURE_LINES} more backends started before the release`);
+  return problems;
+}
+
 /** The raw auth rules and interval, not a sleep or a username assumption, prove exclusion. */
 function recoverySnapshotProblems(
   snapshot: RecoverySnapshot | null,
@@ -16412,29 +16866,7 @@ function recoverySnapshotProblems(
     problems.push(
       "the retained setup load and fresh full-length validation load have no ordered boundaries"
     );
-  const rules = snapshot.rules;
-  const endpoints = [
-    ["local", null, null],
-    ["host", "0.0.0.0", "0.0.0.0"],
-    ["host", "::", "::"],
-  ] as const;
-  if (
-    !Array.isArray(rules) ||
-    rules.length !== 6 ||
-    rules.some((rule, n) => {
-      const endpoint = endpoints[n % 3];
-      return (
-        endpoint === undefined ||
-        rule.type !== endpoint[0] ||
-        rule.address !== endpoint[1] ||
-        rule.netmask !== endpoint[2] ||
-        rule.error !== null ||
-        canonical(rule.database) !== canonical(["all"]) ||
-        canonical(rule.user_name) !== canonical([n < 3 ? snapshot.snapshot_role : "all"]) ||
-        rule.auth_method !== (n < 3 ? "scram-sha-256" : "reject")
-      );
-    })
-  )
+  if (!barrierRulesHold(snapshot.rules, snapshot.snapshot_role))
     problems.push("the recovery HBA did not exclude every login except the private snapshot role");
   if (
     snapshot.recovery_in_progress !== false ||
@@ -16759,10 +17191,42 @@ async function runAnalyze(flags: Flags): Promise<number> {
     snapshotText === undefined ? null : (parseJSON(snapshotText) as RecoverySnapshot | null);
   const recoveryProblems =
     coldCase?.case === "failover" ? recoverySnapshotProblems(recoverySnapshot, coldCase, run) : [];
+  // A restart's admission (RestartAdmission), where run.json names one; a run of an older recipe
+  // names none, and its start side stays judged from ready_us below.
+  const admissionName = coldCase?.case === "restart" ? coldCase.restart_admission : undefined;
+  const admissionText =
+    admissionName === undefined ? undefined : readIfPresent(`${dir}/${admissionName}`);
+  const admissionValue = admissionText === undefined ? null : parseJSON(admissionText);
+  const restartAdmission =
+    admissionValue !== null && typeof admissionValue === "object" && !Array.isArray(admissionValue)
+      ? (admissionValue as RestartAdmission)
+      : null;
+  const admissionProblems =
+    admissionName === undefined || coldCase === null
+      ? []
+      : restartAdmissionProblems(
+          admissionName,
+          restartAdmission,
+          coldCase,
+          typeof restartAdmission?.client_release_us === "number"
+            ? await backendsBeforeRelease(
+                `${dir}/samples.ndjson.gz`,
+                coldCase.postmaster_start_us,
+                restartAdmission.client_release_us,
+                restartAdmission.role
+              )
+            : []
+        );
+  // The start side of the outage is judged from the client release where a barrier whose every
+  // check holds kept every client out until then: a failover's snapshot, or a restart's admission.
+  const releasedByBarrier =
+    coldCase?.case === "failover"
+      ? recoveryProblems.length === 0
+      : admissionName !== undefined && admissionProblems.length === 0;
   const outageEnd =
     coldCase === null
       ? null
-      : coldCase.case === "failover" && recoveryProblems.length === 0
+      : releasedByBarrier
         ? (coldCase.client_release_us ?? coldCase.postmaster_start_us)
         : (coldCase.ready_us ?? coldCase.postmaster_start_us);
   // A cold case's outage starts at the earlier of stop_us and PostgreSQL's own receipt of the
@@ -17346,6 +17810,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       "fewer than two samples follow the window's end, so a transaction open at its end has no bound"
     );
   }
+  const clockSamples = await readSamplerTiming(`${dir}/clock-samples.ndjson.gz`);
   const nodePauses = judgeNodePauses({
     windowStart,
     windowEnd,
@@ -17355,7 +17820,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     unpaced,
     hidden: hiddenAcross,
     activityHeldOff,
-    clock: await readSamplerTiming(`${dir}/clock-samples.ndjson.gz`),
+    clock: clockSamples,
     locks: lockSamples,
     waits: lockWaits?.waits ?? [],
     outage:
@@ -18555,8 +19020,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const storage = storageOf(spanMs);
   const windowStorage = storageOf(windowMs);
   // The base run a head run is compared with: its inputs but the lock-wait phase's
-  // (inputsDiffer), processors, memory and PostgreSQL settings must be this run's, and its load
-  // span's share and time per block read (a cold case's: its window's) stand beside this one's.
+  // (inputsDiffer), its machine (resourcesDiffer) and its PostgreSQL settings must be this run's,
+  // and its load span's share and time per block read (a cold case's: its window's) stand beside
+  // this one's.
   // A meaning catalog generator reads the run's database after the first boot and before the
   // measured boot, so it can warm what the cold phase and the measured window start from. Only a
   // head whose record says ran false is not held to the base's read-share floor for it; a missing
@@ -18569,6 +19035,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
     dir: string;
     same: Record<string, boolean>;
     inputs_differ: string[] | null;
+    resources_differ: string[] | null;
     pressure: unknown;
     postgres_container: unknown;
     meaning_catalog_generation: ReturnType<typeof catalogGenerationOf>;
@@ -18582,14 +19049,24 @@ async function runAnalyze(flags: Flags): Promise<number> {
             parseJSON(readIfPresent(`${dir}/inputs.json`) ?? "null"),
             parseJSON(theirInputs)
           );
+    // The machine is the compared run's where resourcesDiffer holds no field apart: its online
+    // processors may differ where both name the same CPU model.
+    const ourResources = readIfPresent(`${dir}/resources.json`);
+    const theirResources = readIfPresent(`${comparedDir}/resources.json`);
+    const resourcesApart =
+      ourResources === undefined || theirResources === undefined
+        ? null
+        : resourcesDiffer(parseJSON(ourResources), parseJSON(theirResources)).map(
+            ({ field }) => field
+          );
+    const theirSettings = readIfPresent(`${comparedDir}/postgres-settings.json`);
     const same: Record<string, boolean> = {
       "inputs.json": inputsApart !== null && inputsApart.length === 0,
+      "resources.json": resourcesApart !== null && resourcesApart.length === 0,
+      "postgres-settings.json":
+        theirSettings !== undefined &&
+        theirSettings === readIfPresent(`${dir}/postgres-settings.json`),
     };
-    for (const name of ["resources.json", "postgres-settings.json"]) {
-      const theirs = readIfPresent(`${comparedDir}/${name}`);
-      const ours = readIfPresent(`${dir}/${name}`);
-      same[name] = theirs !== undefined && theirs === ours;
-    }
     const theirText = readIfPresent(`${comparedDir}/analysis.json`);
     const theirs: unknown = theirText === undefined ? null : JSON.parse(theirText);
     const theirRunText = readIfPresent(`${comparedDir}/run.json`);
@@ -18600,6 +19077,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
       dir: comparedDir,
       same,
       inputs_differ: inputsApart,
+      resources_differ: resourcesApart,
       postgres_container: member(theirs, "postgres_container"),
       pressure:
         theirs !== null && typeof theirs === "object" && "pressure" in theirs
@@ -18739,7 +19217,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // A cold case's own record, kept whole: the stop under the measured load, the page-cache hint,
   // the start's recovery lines, Dispatch's reconnection and what the load got on each side of
   // it. A record it lacks leaves the case incomplete, whatever its transactions show.
-  const caseIncomplete: string[] = [...recoveryProblems];
+  const caseIncomplete: string[] = [...recoveryProblems, ...admissionProblems];
   if (coldCase?.case === "failover") {
     const primeText = readIfPresent(`${dir}/prime.json`);
     const prime = primeText === undefined ? null : parseJSON(primeText);
@@ -18994,6 +19472,41 @@ async function runAnalyze(flags: Flags): Promise<number> {
         "the control did not reproduce the cold long transaction: no embedding commit after PostgreSQL's start was seen open past 5 s or confirmed long by R3"
       );
     }
+    // A restart's admission: when its session connected and when the release came, each from
+    // ready_us, and each sampler's first answer after the start, from ready_us and from the release.
+    let admission: Record<string, unknown> | null = null;
+    if (coldCase.case === "restart") {
+      const ready = coldCase.ready_us ?? coldCase.postmaster_start_us;
+      const release = coldCase.client_release_us;
+      const connected = restartAdmission?.backend_start_us;
+      const since = (from: number | undefined, to: number | undefined) =>
+        typeof from === "number" && typeof to === "number" ? (to - from) / 1000 : null;
+      admission = {
+        record: admissionName ?? null,
+        start_side_from: releasedByBarrier ? "client_release_us" : "ready_us",
+        session_pid: restartAdmission?.pid ?? null,
+        session_connected: typeof connected === "number" ? isoOf(connected) : null,
+        ready_to_session_ms: since(ready, connected),
+        release: typeof release === "number" ? isoOf(release) : null,
+        ready_to_release_ms: since(ready, release),
+        first_answers: (
+          [
+            ["activity sampler", pacedActivity],
+            ["clock sampler", clockSamples?.samples ?? []],
+            ["lock sampler", lockSamples?.samples ?? []],
+          ] as const
+        ).map(([sampler, samples]) => {
+          const answered = samples.find((sample) => sample[3] >= coldCase.postmaster_start_us)?.[3];
+          return {
+            sampler,
+            answered: answered === undefined ? null : isoOf(answered),
+            after_ready_ms: since(ready, answered),
+            after_release_ms: since(release, answered),
+          };
+        }),
+        problems: admissionProblems,
+      };
+    }
     caseReport = {
       case: coldCase.case,
       interpretation:
@@ -19001,6 +19514,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
           ? "owner's accepted emulation stand-in; not an observed Cloud SQL failover"
           : "database restart",
       recovery_snapshot: recoverySnapshot,
+      admission,
       judged_window: { from: isoOf(coldCase.postmaster_start_us), to: isoOf(windowEnd) },
       failover_margin_ms: coldCase.case === "failover" ? 2500 : null,
       relation_cases:
@@ -19939,6 +20453,11 @@ async function runAnalyze(flags: Flags): Promise<number> {
     pressureLines.push(
       `- cold case ${coldCase?.case} (${coldCase?.stop_mode} stop): ${verdict}${caseIncomplete.length > 0 ? `, incomplete: ${caseIncomplete.join("; ")}` : ""}`,
       `- the stop and the start: ${JSON.stringify(caseReport.outage)}`,
+      ...(caseReport.admission === null
+        ? []
+        : [
+            `- the restart's admission (its session's connection, the client release and each sampler's first answer after the start): ${JSON.stringify(caseReport.admission)}`,
+          ]),
       `- R3's coverage records and gaps that only the deliberate outage explains (listed apart; they fail nothing): ${JSON.stringify(caseReport.r3_outage)}`,
       `- the page cache after the hint (mincore): ${JSON.stringify(caseReport.residency)}`,
       `- the start's log lines: ${JSON.stringify(caseReport.recovery_lines)}`,

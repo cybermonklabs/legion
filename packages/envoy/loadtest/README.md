@@ -5457,7 +5457,8 @@ sha256. The base's counted run (`--lock-waits none`) starts no natsd, listener o
 `--match-run` leaves their digests out of the inputs it compares, with the lock-wait phase's other
 inputs. The base server is 605c67fb plus the R3/sweep-hook tree 31c9b42d and a separately recorded
 operator observer patch; it contains no cause fix. Both arms restore the same repaired fixture,
-keep resources.json and postgres-settings.json byte-identical, and record every patch/file digest.
+run on the same machine as `match-resources` reads `resources.json`, keep postgres-settings.json
+byte-identical, and record every patch/file digest.
 
 
 A run is a production-sized seed and a load of at least 10 minutes, so it runs in a `builds-linux`
@@ -5859,11 +5860,17 @@ this drive read them, the sha256 of the NATS server, Envoy listener and identity
 the lock-wait phase (empty for a drive that runs none), and the sha256 of R3's reader.
 `--match-run <run dir>` refuses a drive whose `inputs.json` differs from that run's in any input
 but the lock-wait phase's own (`lock_wait_phase`, the plan and the three binaries' sha256), as
-`short-transactions.ts match-inputs` compares them and names each that differs, or whose
-`resources.json` (the processors, the cgroup's and the Downward API's limits, GOMAXPROCS) or
-`postgres-settings.json` (`shared_buffers` and `track_io_timing` among them) differs from that
-run's by one byte, which is how the head arm and a reverted control run on the baseline arm's
-exact inputs, machine and settings: the same drive recipe, reader, rates, concurrency, cold phase
+`short-transactions.ts match-inputs` compares them and names each that differs; whose
+`resources.json` is another machine's, as `short-transactions.ts match-resources` compares them
+and names each field that differs; or whose `postgres-settings.json` (`shared_buffers` and
+`track_io_timing` among them) differs from that run's by one byte. A container's CPU is its quota
+and `GOMAXPROCS`, so every field of `resources.json` must be equal (the cgroup's and the Downward
+API's limits, `GOMAXPROCS`) but the node's online processors and its CPU model: a node's online
+processors vary with its size within one machine family, and the CPU model fixes the per-core
+speed. Where both runs record a CPU model, the two must be the same and the online processors may
+differ; where either records none, as a run of an earlier recipe, the online processors must be
+the same. That is how the head arm and a reverted control run on the baseline arm's exact inputs,
+machine and settings: the same drive recipe, reader, rates, concurrency, cold phase
 and load span, cache preparation and sampling, and the same fixture with its query vectors and
 embedded rows. The whole window's length is no input: a base's window may end with its load span
 while the head's goes on through its drives. The recipe's sha256 names what drove the run, the
@@ -6660,6 +6667,48 @@ then executes that form with NULL parameters.
 It updates no row and performs no HNSW insert, but its planning can read index metadata.
 It is not described as warming nothing.
 
+Restart also keeps every client out of its new start until one session of its own has connected,
+a light form of the failover's barrier (`recovery-barrier --kind restart`).
+Before the stop it saves the HBA and `postgresql.auto.conf` exactly, creates the same private
+login and writes the same HBA rules; it neither disables autovacuum nor creates an extension.
+After `pg_ctl start` returns, one session of that login connects to the run's database, which
+builds its backend's catalog caches.
+It reads `embeddings`' block counters (`pg_statio_user_tables` and `pg_statio_user_indexes`) as
+its first statement and again as its last before the release, and between them its pid and
+`backend_start`, PostgreSQL's start, the server's clock, the HBA rules in force, a login of the
+administrative and of the application role, each of which must be refused, and the census of
+every other session of a database.
+It then releases as the failover does: `client_release_us` is recorded before the files are
+restored, the exact bytes are put back, the reload is checked, `release_verified_us` and the
+restored hashes are recorded, the role is dropped and its private state removed
+(`restart-admission.json`, and `run.json`'s `cold_case.client_release_us`).
+The prime, the statement read, the measured start's cache state and the stub embedder's resumption
+all come after the release, in their usual order.
+Until the release the barrier refuses the samplers as it refuses every client, so no client
+reaches the new start before the samplers can sample it, and the analysis judges the start side of
+the outage from the release, as it does a failover's.
+Judged from readiness instead, a sampler's first answer waits for its next tick and for a fresh
+backend that builds its catalog caches from nothing, while Dispatch's pool and the load reconnect
+at once.
+What it costs: Dispatch reconnects only after that one connection to a freshly started server,
+and every client waits for the release.
+What it does not do: it reads no buffer of `embeddings` or of any relation of Dispatch's, and it
+changes no setting.
+Its connection, and the catalogs and views it reads, are a step of the restart's cache
+preparation (`inputs.json`'s `cache_preparation.restart_admission`), which a drive's and a
+failover's inputs do not hold, so a restart's control and head record the same step.
+The analysis judges the start side from the release only where every check of the record holds:
+its times are in order (PostgreSQL's start, which is `run.json`'s, the session's backend start,
+the release, which is `run.json`'s, and its verification); its rules are the private login's three
+lines followed by the three rejects; its census is empty; both logins were refused; its two
+readings of `embeddings`' counters are equal; the original files were restored; and every backend
+the samples show after the start, the private login's left out, started at or after the release.
+A record that fails a check leaves the case incomplete, each problem named, and its start side is
+judged from readiness; a restart whose `run.json` names no record, as a run of an earlier recipe,
+is judged from readiness too.
+`cold_case.admission` reports the session's connection, the release and the time from readiness
+to each, and each sampler's first answer after the start, from readiness and from the release.
+
 `run.json` records the stop, old postmaster's exit, new postmaster's start, recovery readiness,
 first counter read, snapshot completion, client release, setup and validation load boundaries,
 stub pause/resume, priming status and Dispatch reconnection.
@@ -6705,8 +6754,8 @@ The analysis adds these rules to the drive's:
   R3's reading after the event (`r3.json`) starts at the new postmaster's start to the
   microsecond, `pg_postmaster_start_time()` given to the reader with its fraction, so it takes in
   no record of the outage from before that start.
-- **R3's records of the outage.** The outage ends at the client release of a failover with a
-  valid barrier, else at readiness: the new start admits no client before it.
+- **R3's records of the outage.** The outage ends at the client release of a failover or a
+  restart with a valid barrier, else at readiness: the new start admits no client before it.
   R3's watch opens a candidate on a connection only once that connection has connected, when it
   writes a message that can open a transaction, and a coverage record's `From` is the start of
   that call on the client's side; so a record of either reading whose `From` is before the
@@ -6929,8 +6978,9 @@ come after the generator.
 | `run.json` | The server commit and binary's sha256, the recipe's commit, the fixture, the application role, the times of the first boot, the window, both phases' loads, a drive's load span's end and when the reads there began (`load_span_end_us`, `load_span_read_us`) and its lock-wait phase (microseconds since the epoch), the lock-wait phase's exit status, the fills' bound and record, R3's reader and its sha256, and the inputs; a drive with `--lock-waits none` has no lock-wait phase's times, and a cold case's has `cold_case` in place of the load span and the lock-wait phase |
 | `residency.json`, `recovery.txt`, `statements-before-stop.json`, `prime.json`, `logs/pg-stop.log`, `logs/pg-start.log`, `logs/prime.log`, `logs/load-measured.log`, `logs/postgresql-before.log` | A cold case's page-cache write-back, hint and residency, the new start's log lines of the shutdown it found and the recovery it ran, `pg_stat_statements` before the stop, the priming's forms tried and the one executed, `pg_ctl`'s output, the priming's output, the measured load's output, and PostgreSQL's log before the stop, whose receipt of the stop and ended backends the analysis reads (`logs/postgresql.log` is the one after the start) |
 | `recovery-snapshot.json`, `logs/recovery-barrier.log`, `load/setup/` | Emulated failover's isolated post-recovery block-level buffer snapshot, HBA rules, rejected-login probes, session censuses, exact restoration hashes and separate recovery/counter/snapshot/release boundaries; the retained pre-crash setup load and its requests |
+| `restart-admission.json`, `logs/restart-admission.log` | A restart's admission: its private session's pid, backend start, PostgreSQL's start and the server's clock, `embeddings`' block counters read first and last, the census of other sessions, the HBA rules, both rejected-login probes, the client release, its verification and the restoration hashes |
 | `inputs.json`, `preflight.json`, `postgres-settings.json` | The inputs, the preflight's answers, and the PostgreSQL settings the run read, each as `SHOW` gives it, with `shared_buffers` in bytes beside it |
-| `resources.json` | What the drive ran on: the processors the machine reports (a container sees the host's whatever its quota), the cgroup's CPU and memory limits as its files say them, the limits a Job hands in through its Downward API as `ST_LIMITS_CPU` and `ST_LIMITS_MEMORY`, and `GOMAXPROCS` as the drive's shell had it; a value no file or variable holds is empty, which the analysis reports as unknown. The servers run with Go's own `GOMAXPROCS`, which `lib-baseline.sh` leaves to Go and the server reports nowhere, so it stays unknown |
+| `resources.json` | What the drive ran on: the processors the machine reports (a container sees the host's whatever its quota) and its CPU model (`/proc/cpuinfo`'s first `model name`, empty under gVisor, which names it `unknown`), the cgroup's CPU and memory limits as its files say them, the limits a Job hands in through its Downward API as `ST_LIMITS_CPU` and `ST_LIMITS_MEMORY`, and `GOMAXPROCS` as the drive's shell had it; a value no file or variable holds is empty, which the analysis reports as unknown. The servers run with Go's own `GOMAXPROCS`, which `lib-baseline.sh` leaves to Go and the server reports nowhere, so it stays unknown |
 | `fills.json` | The first boot's fill passes (FILL_LEASES): each lease's line that ended its pass, what any lease still owed, and the verdict, with the bound and how long the boot waited |
 | `cache-state-cold-start.json`, `cache-state-measured-start.json`, `cache-state-load-span-end.json`, `cache-state-measured-end.json` | `shared_buffers`' state before the measured boot, at the measured load's start, at a drive's load span's end and at the measured load's end, read through `pg_buffercache`: PostgreSQL's start time, buffer size, buffers in use, database buffers, twenty largest buffer residents, and every HNSW index of `embeddings` with its size and buffers. Also every index's identity, size, block reads and hits from `pg_statio_user_indexes`, the database's stats reset, the time of the read, and the session that read them |
 | `samples.ndjson.gz` | Activity-only raw samples: a version 4 header; each sample's `t_us`, due/woke/sent/answered times, lateness, query time, and backend pid, type, application name, user, client, state, `xact_start`, `query_start`, `state_change`, `backend_start`, wait event, `backend_xid`, `backend_xmin`, `query_id` and CPU ticks; separate `text` records keep whole statements; `held_off` records keep CPU and pressure readings |
@@ -7066,7 +7116,8 @@ writes `analysis.json` and `analysis.md`:
   A final attempt containing a pause fails.
   Clock-query failures are excused only when their failure answer and timestamp lie inside the
   deliberate PostgreSQL outage (extended through client release only by a validated exclusive
-  recovery barrier); an outage never excuses other errors or deletes their raw records.
+  barrier, a failover's or a restart's); an outage never excuses other errors or deletes their raw
+  records.
   Such a failure's wake, send and answer must be in order, and its due time bounds nothing: the
   sampler's sleep can wake tens of microseconds before it, as a successful query's can.
   CPU and pressure diagnostics include `steal_ms`, `throttled_ms`, `self_cpu_ms`,
@@ -7246,13 +7297,15 @@ writes `analysis.json` and `analysis.md`:
   into the census. The cold phase's long transactions do not decide this measured-window verdict:
   they are recorded separately, and every one needs resolution through `c-cold-index`.
   `--compared-run` must name the base run with the same inputs but the lock-wait phase's
-  (`pressure.compared_run.inputs_differ` names each that differs) and byte-identical resources and
-  PostgreSQL settings, so a base whose window ended with its load span stands beside a head whose
-  window went on through its drives. The compared base must itself have a numeric index read share
-  at least 0.521 and a valid statement pair over its load span; a head cannot use an invalid base
-  as its comparison. The head records its own read share and access count over both spans beside
-  that base's. The base's 0.521 floor binds the head where the head may warm the cache in a way
-  the base does not, over the load span and over the whole measured window: a head that ran a
+  (`pressure.compared_run.inputs_differ` names each that differs), the same machine as
+  `match-resources` reads `resources.json` (`pressure.compared_run.resources_differ` names each
+  field that differs) and byte-identical PostgreSQL settings, so a base whose window ended with its
+  load span stands beside a head whose window went on through its drives. The compared base must
+  itself have a numeric index read share at least 0.521 and a valid statement pair over its load
+  span; a head cannot use an invalid base as its comparison. The head records its own read share
+  and access count over both spans beside that base's. The base's 0.521 floor binds the head where
+  the head may warm the cache in a way the base does not, over the load span and over the whole
+  measured window: a head that ran a
   meaning catalog generator, unless both arms hold a complete, successful run of the same command
   (by its sha256), or whose generation is unknown (no record, or a `ran` that is not a boolean),
   needs 0.521 itself (`pressure.meaning_catalog_floor`, with its reason). Only a head that records

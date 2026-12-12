@@ -840,7 +840,8 @@ st_recipe_sha256() {
 # -info.json): the server's clock just before the read of FILE began (read_us), so an entry whose
 # stats_since is earlier existed when that read began, pg_stat_statements.max and .save,
 # pg_stat_statements_info's dealloc count and stats_reset, and the postmaster's start.
-# All three times are microseconds since the epoch.
+# All three times are microseconds since the epoch. read_us is also left in st_statements_read_us,
+# for a caller that orders the read against other events on the server's clock.
 # The analysis takes two reads as a pair of the same entries only where both records show the same
 # dealloc count, stats_reset and postmaster start: no entry was evicted to make room for another,
 # and no reset or restart fell between them. .save is recorded since only with it on does an entry
@@ -849,6 +850,7 @@ st_statements() {
   local read_us
   read_us=$(st_psql "$1" -tA -c 'select (extract(epoch from clock_timestamp()) * 1000000)::bigint') ||
     st_die "could not read the server's clock before reading pg_stat_statements into $3"
+  st_statements_read_us=$read_us
   st_psql "$1" -tA -v name="$2" >"$3" <<'SQL' || st_die "could not read pg_stat_statements into $3"
 select coalesce(json_agg(json_build_object('queryid', queryid::text, 'userid', userid::text,
   'dbid', dbid::text, 'toplevel', toplevel, 'stats_since', stats_since::text, 'calls', calls,
@@ -976,14 +978,23 @@ SQL
 }
 
 # st_resources FILE: writes what the drive ran on to FILE: the processors this machine reports
-# (which a container sees whatever its CPU quota), the cgroup's CPU and memory limits where its
-# files say them (v2 cpu.max and memory.max, else v1's quota, period and limit), the limits a
-# Job hands in through its Downward API (ST_LIMITS_CPU, ST_LIMITS_MEMORY), unset where none, and
-# GOMAXPROCS as this shell has it: lib-baseline.sh clears every variable before it starts a
-# server, so a server runs with Go's own default, which it reports nowhere. A value no file
-# holds is written null, never guessed.
+# (which a container sees whatever its CPU quota) and its CPU model (/proc/cpuinfo's first model
+# name), the cgroup's CPU and memory limits where its files say them (v2 cpu.max and memory.max,
+# else v1's quota, period and limit), the limits a Job hands in through its Downward API
+# (ST_LIMITS_CPU, ST_LIMITS_MEMORY), unset where none, and GOMAXPROCS as this shell has it:
+# lib-baseline.sh clears every variable before it starts a server, so a server runs with Go's own
+# default, which it reports nowhere. A value no file holds is written null, never guessed.
+# A container's CPU is its quota and GOMAXPROCS, which a compared run must share; a node's online
+# processors vary with its size within one machine family, and the CPU model fixes the per-core
+# speed, so a compared run may run on a node of another size with the same CPU model
+# (short-transactions.ts resourcesDiffer).
 st_resources() {
-  local file=$1 cpu_max="" memory_max="" quota="" period="" limit=""
+  local file=$1 cpu_max="" memory_max="" quota="" period="" limit="" cpu_model=""
+  cpu_model="$(grep -m 1 '^model name' /proc/cpuinfo 2>/dev/null)" || cpu_model=""
+  cpu_model="${cpu_model#*:}"
+  cpu_model="${cpu_model# }"
+  # gVisor's /proc/cpuinfo names no model: its model name line says "unknown".
+  [[ "$cpu_model" != unknown ]] || cpu_model=""
   [[ ! -r /sys/fs/cgroup/cpu.max ]] || cpu_max="$(</sys/fs/cgroup/cpu.max)"
   [[ ! -r /sys/fs/cgroup/memory.max ]] || memory_max="$(</sys/fs/cgroup/memory.max)"
   [[ ! -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ]] || quota="$(</sys/fs/cgroup/cpu/cpu.cfs_quota_us)"
@@ -997,6 +1008,7 @@ st_resources() {
       "postgres.cpu_max:json-member=$st_out/postgres-start.json:cpu_max")
   bun "$st_ts" manifest --out "$file" -- \
     "processors_online:s=$(getconf _NPROCESSORS_ONLN 2>/dev/null || printf '')" \
+    "cpu_model:s=$cpu_model" \
     "cgroup.cpu_max:s=$cpu_max" \
     "cgroup.memory_max:s=$memory_max" \
     "cgroup.cpu_cfs_quota_us:s=$quota" \
@@ -1870,6 +1882,9 @@ st_drive() {
   [[ -z "$duration" ]] || inputs_args+=(--duration-s "$duration")
   [[ -z "$interval" ]] || inputs_args+=(--sample-interval-ms "$interval")
   inputs_args+=(--lock-waits "$lock_waits")
+  # A cold-case restart's cache preparation names its admission session, which a drive's and a
+  # failover's do not run.
+  [[ -z "$st_case" ]] || inputs_args+=(--case "$st_case")
   local inputs_status=0
   bun "$st_ts" inputs "${inputs_args[@]}" >"$st_out/inputs.json" || inputs_status=$?
   [[ "$inputs_status" -eq 0 ]] || exit "$inputs_status"
@@ -1881,14 +1896,18 @@ st_drive() {
     local differ
     differ="$(bun "$st_ts" match-inputs --inputs "$st_out/inputs.json" --compared "$match/inputs.json")" ||
       st_refuse "the inputs differ from --match-run's: $(printf '%s' "$differ" | tr '\n' ' ')"
-    # A compared run runs on the same processors, memory and PostgreSQL settings (shared_buffers
-    # and track_io_timing among them) as the run it is compared with.
+    # A compared run runs on the same machine as the run it is compared with: the same CPU quota,
+    # GOMAXPROCS, memory and CPU model, its node's online processors apart where both name that
+    # model (short-transactions.ts resourcesDiffer); and on the same PostgreSQL settings
+    # (shared_buffers and track_io_timing among them).
     local same
     for same in resources.json postgres-settings.json; do
       [[ -f "$match/$same" ]] || st_refuse "--match-run holds no $same"
-      cmp -s "$st_out/$same" "$match/$same" ||
-        st_refuse "$same differs from --match-run's: $(diff "$match/$same" "$st_out/$same" | tr '\n' ' ')"
     done
+    differ="$(bun "$st_ts" match-resources --resources "$st_out/resources.json" --compared "$match/resources.json")" ||
+      st_refuse "resources.json differs from --match-run's: $(printf '%s' "$differ" | tr '\n' ' ')"
+    cmp -s "$st_out/postgres-settings.json" "$match/postgres-settings.json" ||
+      st_refuse "postgres-settings.json differs from --match-run's: $(diff "$match/postgres-settings.json" "$st_out/postgres-settings.json" | tr '\n' ' ')"
   fi
   local interval_ms duration_s cold_s input_keys
   input_keys="$(bun "$st_ts" get --file "$st_out/inputs.json" --keys sample_interval_ms,duration_s,cold_s)" ||
@@ -2080,6 +2099,11 @@ SQL
         "cold_case.setup_load_end_us:n=$setup_load_end_us"
         "cold_case.validation_load_start_us:n=$load_start_us"
         "cold_case.validation_load_end_us:n=$load_end_us"
+      )
+    else
+      manifest+=(
+        "cold_case.restart_admission:s=restart-admission.json"
+        "cold_case.client_release_us:n=$client_release_us"
       )
     fi
   else
@@ -2376,12 +2400,15 @@ st_r3_drive_readings() {
 # its disk to the node that takes over. With the cluster stopped, page-cache drops every file of its
 # data directory from the page cache and reads the residency left (residency.json); PostgreSQL then
 # starts on the same data directory, and the start's log lines of the shutdown it found and the
-# recovery it ran are kept (recovery.txt). Dispatch keeps running: its connections fail and it
-# reconnects, which /healthz's db shows. pg_stat_statements and shared_buffers' state are read at
-# the start and at the measured load's end, so the window after the start has a pair of reads of
-# its own; R3 reads the window from the start to the tail. As in a drive, pg_stat_statements is also
-# read before the measured boot (statements-cold-start.json) and nothing resets it, so the cold
-# phase's statements are the difference from that read to the one at the start.
+# recovery it ran are kept (recovery.txt). A barrier keeps every client out of the new start until
+# it releases them: the failover's after its isolated snapshot (recovery-snapshot.json), the
+# restart's after one session of its own has connected (restart-admission.json). Dispatch keeps
+# running: its connections fail and it reconnects, which /healthz's db shows. pg_stat_statements
+# and shared_buffers' state are read at the start and at the measured load's end, so the window
+# after the start has a pair of reads of its own; R3 reads the window from the start to the tail.
+# As in a drive, pg_stat_statements is also read before the measured boot
+# (statements-cold-start.json) and nothing resets it, so the cold phase's statements are the
+# difference from that read to the one at the start.
 st_cold_window() {
   local data="$st_case_dir/data" mode=fast
   [[ "$st_case" == restart ]] || mode=immediate
@@ -2459,14 +2486,27 @@ select coalesce(json_agg(json_build_object('relation', c.relname, 'filenode', pg
 SQL
     st_die "could not read the filenodes of embeddings and its indexes"
   st_statements "$stats_conninfo" "$database" "$st_out/statements-before-stop.json"
+  # The barrier that keeps every client out of the new start: HBA rules that admit only a private
+  # role, written before the stop and read by the start (short-transactions.ts recovery-barrier).
+  # The failover's barrier holds while its isolated snapshot reads the recovered buffers. The
+  # restart's (--kind restart) changes no setting and holds while one session of that role connects
+  # and builds its catalog caches; until its release the samplers are refused as every client is,
+  # so no client reaches the new start before they can, and the start side of the outage is judged
+  # from the release.
+  st_barrier_state="$st_work/recovery-barrier.json"
+  printf '%s\0%s\0' "$admin_conninfo" "$st_conninfo" >"$st_work/recovery-credentials"
+  chmod 600 "$st_work/recovery-credentials"
   if [[ "$st_case" == failover ]]; then
-    st_barrier_state="$st_work/recovery-barrier.json"
-    printf '%s\0%s\0' "$admin_conninfo" "$st_conninfo" >"$st_work/recovery-credentials"
-    chmod 600 "$st_work/recovery-credentials"
     st_pg barrier "$st_work/recovery-credentials" --action prepare --database-env ST_RECOVERY_DATABASE \
       --app-database-env ST_RECOVERY_APP --data "$data" --state "$st_barrier_state" \
       --out "$st_out/recovery-snapshot.json" >"$st_out/logs/recovery-barrier.log" 2>&1 ||
       st_die "the isolated recovery barrier could not be prepared"
+  else
+    st_pg barrier "$st_work/recovery-credentials" --kind restart --action prepare \
+      --database-env ST_RECOVERY_DATABASE --app-database-env ST_RECOVERY_APP --data "$data" \
+      --state "$st_barrier_state" --out "$st_out/restart-admission.json" \
+      >"$st_out/logs/restart-admission.log" 2>&1 ||
+      st_die "the restart's admission barrier could not be prepared: $(tail -n 5 "$st_out/logs/restart-admission.log")"
   fi
   st_log "PostgreSQL stops (pg_ctl stop -m $mode) under the load"
   stop_us="$(st_now_us)"
@@ -2494,6 +2534,13 @@ SQL
       st_die "could not read the recovery snapshot's boundaries"
     { read -r postmaster_start_us; read -r ready_us; read -r statements_start_us; read -r client_release_us; } <<<"$recovery_keys"
   else
+    # The admission session connects as the private role, records what restart-admission.json
+    # holds, and releases every client; the reads below all run after that release.
+    st_pg barrier none --kind restart --action admit --state "$st_barrier_state" \
+      --out "$st_out/restart-admission.json" >>"$st_out/logs/restart-admission.log" 2>&1 ||
+      st_die "the restart's admission barrier did not release the clients and restore the original auth/config: $(tail -n 5 "$st_out/logs/restart-admission.log")"
+    client_release_us="$(bun "$st_ts" get --file "$st_out/restart-admission.json" --keys client_release_us)" ||
+      st_die "could not read the restart's client release"
     postmaster_start_us="$(st_admin_psql -tAc 'select (extract(epoch from pg_postmaster_start_time()) * 1000000)::bigint')" ||
       st_die "could not read PostgreSQL's start time"
   fi
@@ -2510,14 +2557,19 @@ SQL
   else
     st_log "the embedding commit's entry was not primed (prime.json): the window's pair stands on the entry as the start left it"
   fi
+  # statements_start_us and embedder_resumed_us are read on the server's clock, as the failover's
+  # snapshot records its read: the analysis orders them against each other and against the
+  # server's own times, and the runner's date has read hundreds of milliseconds away from that
+  # clock across the restart.
   if [[ "$st_case" != failover ]]; then
-    statements_start_us="$(st_now_us)"
     st_statements "$stats_conninfo" "$database" "$st_out/statements-measured-start.json"
+    statements_start_us=$st_statements_read_us
   fi
   st_cache_state "$admin_conninfo" measured-start
   kill -CONT "$st_stub_pid" || st_die "could not resume the stub embedder"
   st_stub_paused=""
-  embedder_resumed_us="$(st_now_us)"
+  embedder_resumed_us="$(st_admin_psql -tAc 'select (extract(epoch from clock_timestamp()) * 1000000)::bigint')" ||
+    st_die "could not read the server's clock after resuming the stub embedder"
   after_log="$(st_admin_psql -tAc 'select pg_current_logfile()')" || after_log=""
   if [[ -n "$after_log" && -r "$after_log" ]]; then
     # The startup process's own lines: the shutdown it found, the recovery it ran and when it began
