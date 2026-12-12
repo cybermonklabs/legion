@@ -34,10 +34,11 @@
 #     failed build refused by name, and each variable passed to the ordinary run; gh_read_test's
 #     real Runner.Worker case, run where the part holds that target and not otherwise, a failure
 #     refused by name; the PostgreSQL 18 client, installed where the part holds api_group2_test and
-#     not otherwise, a failed install refused by name; the contract-order stamp, where a target of
-#     the part links it and not otherwise: HEAD's history fetched with origin/main left alone, the
-#     two options in the frozen runtime.bazelrc, and a failed fetch refused by name; and the usage
-#     errors.
+#     not otherwise, a failed install refused by name; HEAD's history, fetched once, with origin/main
+#     left alone, where a target of the part links the contract order or the part holds the worker
+#     image's target, and not otherwise, a failed fetch refused by name; the contract-order stamp,
+#     where a target of the part links it and not otherwise, its two options in the frozen
+#     runtime.bazelrc; and the usage errors.
 #
 # Bazel, Docker, Git and Go are stand-ins, written below, on PATH ahead of everything else; jq,
 # sha256sum and the rest are the machine's. The checkout the script runs in is written here under
@@ -917,8 +918,46 @@ export STUB_INHERITS=$inherits_all STUB_GIT_FETCH_EXIT=128
 leg prepare test-arm64 1
 check "exits 1" "$(is "$status" 1)"
 check "names the fetch and the target" \
-  "$(contains "$err" "fetching the history of $head_sha failed, so bazel/go/contract-order-status.sh cannot read the contract order for ${merge_order_test}_inner")"
+  "$(contains "$err" "fetching the history of $head_sha failed, so scripts/daemon-contract-order.sh cannot read the contract order for ${merge_order_test}_inner")"
 check "writes no stamp option" "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo yes || echo no)" no)"
+
+new_case "prepare fetches HEAD's history once, before any test, where the part holds the worker image's target"
+select_leg test-arm64 1 '["//:pass_test", "//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "says which target it fetches for" "$(has "$out" "  //packages/daemon:worker_image")"
+check "fetches HEAD's whole history without its files, and moves no ref" \
+  "$(is "$git_calls" "rev-parse --is-shallow-repository
+fetch --no-tags --filter=blob:none --unshallow origin $head_sha")"
+check "runs no test in prepare" "$(is "$(grep -c '^test ' <<<"$calls" || true)" 0)"
+check "writes no stamp option or record, since the target links no contract order" \
+  "$(is "$(test -e "$temp/runtime.bazelrc.d/stamp.bazelrc" && echo option) $(test -e "$temp/leg/stamp" && echo record)" " ")"
+leg service test-arm64 1
+export STUB_ORDINARY_BEP="$shapes/cold/bep.json"
+leg ordinary test-arm64 1
+check "the ordinary run exits 0" "$(is "$status" 0)"
+check "the leg fetched once in all, in prepare, before its test run" \
+  "$(is "$(count "$git_calls" "fetch ")" 1)"
+
+new_case "a part that holds the worker image's target and a target that links the contract order fetches once"
+select_leg test-arm64 1 "[\"//packages/daemon:worker_image\", \"$merge_order_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all
+leg prepare test-arm64 1
+check "exits 0" "$(is "$status" 0)"
+check "fetches once" "$(is "$git_calls" "rev-parse --is-shallow-repository
+fetch --no-tags --filter=blob:none --unshallow origin $head_sha")"
+check "names both targets it fetches for" \
+  "$(is "$(has "$out" "  ${merge_order_test}_inner") $(has "$out" "  //packages/daemon:worker_image")" "true true")"
+check "stamps for the target that links the order alone" "$(is "$(cat "$temp/leg/stamp")" "${merge_order_test}_inner")"
+
+new_case "a failed fetch for the worker image's target fails the leg by name"
+select_leg test-arm64 1 '["//packages/daemon:worker_image"]' '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
+export STUB_INHERITS=$inherits_all STUB_GIT_FETCH_EXIT=128
+leg prepare test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the fetch and the target" \
+  "$(contains "$err" "fetching the history of $head_sha failed, so scripts/daemon-contract-order.sh cannot read the contract order for //packages/daemon:worker_image")"
 
 new_case "prepare installs the PostgreSQL 18 client where the part holds api_group2_test"
 select_leg test-arm64 1 "[\"//:pass_test\", \"$group2_test\"]" '[]' '.legs["test-arm64"]["1"].bun_checkout = true'
