@@ -1944,15 +1944,19 @@ test("pa inserted over pha inside Alpha marks both characters while the browser 
  * update carrying the new text, beforeinput of insertCompositionText, compositionend, then input.
  * The end comes before the DOM observer reads the edit, so ProseMirror carries its pending
  * composition ID into that read. The one-line insertText takeover must not run on this path.
+ * `earlier` are steps taken after the start and before that last update, each given the view,
+ * such as an update ProseMirror reads while it composes (`update`).
  */
 async function insertAsAComposition(
   view: EditorView,
   words: string,
-  edit: (view: EditorView, text: string) => PagePlace
+  edit: (view: EditorView, text: string) => PagePlace,
+  earlier: readonly ((view: EditorView) => void)[] = []
 ): Promise<void> {
   const { from, to } = view.state.selection;
   const selected = view.state.doc.textBetween(from, to, "\n");
   composeOnThePage(view, "compositionstart", selected);
+  for (const step of earlier) step(view);
   composeOnThePage(view, "compositionupdate", words);
   const event = new window.InputEvent("beforeinput", {
     bubbles: true,
@@ -2069,6 +2073,94 @@ for (const suffix of ["", "y"]) {
       expect(authoredRuns(sharedDocument(ydoc, view))).toEqual(expected);
       expect(view.state.selection.head).toBe(from + words.length);
     });
+  });
+}
+
+/**
+ * Firefox can deliver the same one-piece insert as a composition whose edit ProseMirror reads only
+ * after `compositionend` (`insertAsAComposition`), when it no longer composes, and the diff again
+ * keeps the shared prefix and suffix and offers only `**Zed**`. The composition's full text still
+ * sets the coverage, so the read leaves the delimiters literal and every character the typist's.
+ * Each row fails where that read applies the strong rule to the middle it offers.
+ */
+for (const suffix of ["", "y"]) {
+  test(`x **Zed**${suffix} inserted as Firefox's composition over x Old${suffix} stays literal when ProseMirror reads it after compositionend`, async () => {
+    await withMarksEditor(`Alpha x Old${suffix}Bravo`, async ({ view, ydoc }) => {
+      view.focus();
+      const from = before(view.state.doc, "x Old");
+      view.dispatch(
+        view.state.tr.setSelection(
+          TextSelection.create(view.state.doc, from, from + `x Old${suffix}`.length)
+        )
+      );
+      const offered = offeredTexts(view);
+      const words = `x **Zed**${suffix}`;
+      await insertAsAComposition(view, words, (view, text) =>
+        oneBlockHolding(view, `Alpha ${text}Bravo`, "Alpha ".length + text.length)
+      );
+      expect(offered, "the DOM diff kept the shared prefix and suffix").toEqual(["**Zed**"]);
+      const expected: AuthoredRun[][] = [
+        [
+          ["Alpha ", [], null],
+          [words, [], TYPIST],
+          ["Bravo", [], null],
+        ],
+      ];
+      expect(authoredRuns(view.state.doc)).toEqual(expected);
+      expect(authoredRuns(sharedDocument(ydoc, view))).toEqual(expected);
+      expect(view.state.selection.head).toBe(from + words.length);
+    });
+  });
+}
+
+/**
+ * A composition can reach that late read after an earlier update ProseMirror read while it
+ * composed, which leaves the caret at the end of the text composed so far: here `x **Zed*` over
+ * `x Old`, then `x **Zed**` read only after `compositionend`, which offers just the last `*`.
+ * The composition's full text still sets the coverage. In an editor that marks authorship, the
+ * document marks the text read so far while the page, as ProseMirror leaves it during the
+ * composition, does not, so a later read's diff starts at the composition's first character (as
+ * for the reads of the `Zed composed ...` rows above). These rows use an editor that marks no
+ * authorship (`proofMarks: false`), whose late read offers only the `*`. Each row fails where that
+ * read applies the strong rule.
+ */
+for (const suffix of ["", "y"]) {
+  test(`x **Zed**${suffix} composed over x Old${suffix} stays literal when ProseMirror reads only its last update after compositionend`, async () => {
+    await withMarksEditor(
+      `Alpha x Old${suffix}Bravo`,
+      async ({ view }) => {
+        view.focus();
+        const from = before(view.state.doc, "x Old");
+        view.dispatch(
+          view.state.tr.setSelection(
+            TextSelection.create(view.state.doc, from, from + `x Old${suffix}`.length)
+          )
+        );
+        const offered = offeredTexts(view);
+        const sofar = `x **Zed*${suffix}`;
+        const words = `x **Zed**${suffix}`;
+        await insertAsAComposition(
+          view,
+          words,
+          (view, text) =>
+            oneBlockHolding(view, `Alpha ${text}Bravo`, "Alpha ".length + text.length),
+          [
+            update(sofar, (view) =>
+              oneBlockHolding(view, `Alpha ${sofar}Bravo`, `Alpha ${sofar}`.length)
+            ),
+            (view) =>
+              expect(
+                [view.state.selection.empty, view.state.selection.head],
+                "the caret the read while composing leaves"
+              ).toEqual([true, from + sofar.length]),
+          ]
+        );
+        expect(offered, "the texts ProseMirror offered handleTextInput").toEqual(["**Zed*", "*"]);
+        expect(markedRuns(view.state.doc)).toEqual([[[`Alpha ${words}Bravo`, []]]]);
+        expect(view.state.selection.head).toBe(from + words.length);
+      },
+      { proofMarks: false }
+    );
   });
 }
 

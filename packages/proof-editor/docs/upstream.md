@@ -129,11 +129,17 @@ Over a cross-block selection or the whole document, the selection goes at `compo
 
 The input-rule plugin records the full data of a one-line `insertText` over a nonempty selection inside one text block without preventing the browser's edit.
 The DOM diff can keep a shared prefix or suffix and offer only the middle to `handleTextInput`, but the rule's match must still cover the full input.
-The record applies only in the state it was recorded in and within the selected range, where the offered text and the kept prefix and suffix reconstruct the recorded input.
-Each text input consumes it, and any transaction, another beforeinput or a composition start clears it.
+The record applies only in the state it was recorded in, where the offered text, the text before it and the kept text up to the end of the recorded range spell the recorded input inside that range.
+Each text input consumes it, any transaction, another beforeinput or a composition start clears it, and a composition end replaces it.
 `tests/whole-text-input.test.ts`'s `x **Zed** inserted over x Old stays literal while the browser makes the edit` and `x **Zed**y inserted over x Oldy stays literal while the browser makes the edit` read the real DOM diff, which offers only `**Zed**`, and hold the full input literal.
 Its `a selection input record does not limit a later DOM read after the selection moves` row records `x **Zed**` over `x Old`, then selects `Old` inside that range.
 The DOM read that replaces `Old` with `**Zed**` makes `Zed` bold, so the record from before the selection change does not limit that read.
+
+A `compositionend` that keeps the composition coverage limit records the composition's full text the same way, over any selection inside one text block, so a read of the composition's last edit that ProseMirror makes after that end, when it no longer composes, takes its coverage from the whole composition.
+The composition's text ends at the selection's end: the end of the selection it replaces where ProseMirror has read none of it, or the caret after the part ProseMirror read while it composed, so the recorded range starts at the start of the text block.
+`x **Zed** inserted as Firefox's composition over x Old stays literal when ProseMirror reads it after compositionend` and `x **Zed**y inserted as Firefox's composition over x Oldy stays literal when ProseMirror reads it after compositionend` send Firefox's composition of one update, whose read after the end offers only `**Zed**`, and hold the text literal and every character the typist's.
+`x **Zed** composed over x Old stays literal when ProseMirror reads only its last update after compositionend` and `x **Zed**y composed over x Oldy stays literal when ProseMirror reads only its last update after compositionend` read `x **Zed*` (with its `y`) while ProseMirror composes, then only the last `*` after the end, in an editor that marks no authorship.
+Each of the four rows fails where that read applies the strong rule to the text it offers.
 
 The composition coverage limit also requires `view.composing` at the custom `compositionend`, which runs before ProseMirror's own handler.
 `a composition of x **Zed** that a write ends with no later update ends with Zed bold, as the unpatched plugin leaves it` reads literal delimiters before the end and a strong mark after it.

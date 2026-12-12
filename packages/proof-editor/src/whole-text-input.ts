@@ -238,6 +238,8 @@ function typeOver(view: EditorView, text: string): void {
  *  the default dispatch, as ProseMirror's keypress handler gives a typed key. */
 function offerText(view: EditorView, text: string, put: () => Transaction): void {
   const { from, to } = view.state.selection;
+  // ProseMirror's own transaction flag: it keeps the caret in sight on the text the reader has
+  // just put in - the editor following the reader's own caret, not the page holding their place.
   const insert = () => put().scrollIntoView();
   if (!view.someProp("handleTextInput", (handle) => handle(view, from, to, text, insert)))
     view.dispatch(insert());

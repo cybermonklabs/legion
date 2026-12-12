@@ -36,24 +36,27 @@ while `d**` put in after `x **Ze` makes `Zed` bold. A key typed one by one is on
 every match covers, so typing keeps the result it had.
 
 A DOM diff can keep a prefix or suffix shared with a selection and offer only the middle to `handleTextInput`.
-For a one-line `beforeinput` of `insertText` over a nonempty selection inside one text block, the plugin records the full data without preventing the browser's edit.
+For a one-line `beforeinput` of `insertText` over a nonempty selection inside one text block, the plugin records the full data and the selected range without preventing the browser's edit.
 The matching read uses that data's length for coverage: `x **Zed**` over `x Old` stays literal even where the DOM diff offers only `**Zed**`.
-The record applies only in the same state, inside the selected range, where the diff's new text and the kept prefix and suffix reconstruct the full input.
-Each text input consumes the record; any transaction, another beforeinput or a composition start clears it.
-A caret and a one-character key keep their former paths.
+The record applies only in the state it was recorded in, where the diff's new text, the text before it and the text after it up to the range's end spell the full input inside the range.
+Each text input consumes the record; any transaction, another beforeinput or a composition start clears it, and a composition end replaces it with its own record or none.
+A key typed at a caret records nothing, and one typed over a selection records its one character, which every match covers.
 
 The same coverage limit holds at the end of a composition of one line.
 The plugin follows each composition from its `compositionstart`, while ProseMirror is not yet composing (`limited`).
 It limits the end's match only where ProseMirror is still composing when the custom `compositionend` handler runs, before ProseMirror's own handler, and no update or end text holds a line break.
 So a composed `x **Zed**` stays as it came and a composed `**Zed**` makes `Zed` bold.
-Every other end runs every rule at the caret with no limit, as the unpatched package does: an end with a line break or no text; an earlier multiline update; a start while ProseMirror still composes; an update while it does not; a write that ends ProseMirror's composition with no further update; or a start the plugin did not see.
+A browser can end a composition before ProseMirror reads the page's last edit of it: Firefox can deliver a one-piece insert of `x **Zed**` over `x Old` as one composition, whose edit ProseMirror reads only after `compositionend`, when it no longer composes, and that read's diff offers only `**Zed**`.
+So an end that keeps the limit also records the composition's full text over the selection, where the selection stands inside one text block, and the later read takes its coverage from that record as an `insertText` read does.
+The composition's text ends at the selection's end, which is the caret after any part ProseMirror read while it composed, so the recorded range starts at the start of the text block.
+Every other end records nothing and runs every rule at the caret with no limit, as the unpatched package does: an end with a line break or no text; an earlier multiline update; a start while ProseMirror still composes; an update while it does not; a write that ends ProseMirror's composition with no further update; or a start the plugin did not see.
 Each editor's plugin follows its own editor's compositions.
 
 Milkdown 7.25.0's `run` hands its rules the same range, so the first change stays until upstream
 holds an equivalent.
 
 diff --git a/lib/index.js b/lib/index.js
-index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..3b4d78ff1681159006b1a7e395116ecc37c4c2df 100644
+index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..00ae549ea5e7d86e4e89acebbc2b191f6936977d 100644
 --- a/lib/index.js
 +++ b/lib/index.js
 @@ -38,8 +38,8 @@ var browser = /*#__PURE__*/Object.freeze({
@@ -78,7 +81,7 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..3b4d78ff1681159006b1a7e395116ecc
      if (!tr) continue;
      if (matcher.undoable !== false)
        tr.setMeta(plugin, { transform: tr, from, to, text });
-@@ -61,30 +64,71 @@ function run(view, from, to, text, rules, plugin) {
+@@ -61,30 +64,76 @@ function run(view, from, to, text, rules, plugin) {
    }
    return false;
  }
@@ -116,9 +119,11 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..3b4d78ff1681159006b1a7e395116ecc
 +        const input = selected;
 +        selected = void 0;
 +        if (/[\r\n]/.test(text)) return false;
-+        const covers = input && input.state === view.state && from >= input.from && to <= input.to &&
-+          view.state.doc.textBetween(input.from, from, void 0, "\uFFFC") + text +
-+          view.state.doc.textBetween(to, input.to, void 0, "\uFFFC") === input.text
++        const after = input && input.state === view.state && to <= input.to
++          ? view.state.doc.textBetween(to, input.to, void 0, "\uFFFC") : void 0;
++        const start = after === void 0 ? from : from - (input.text.length - text.length - after.length);
++        const covers = after !== void 0 && start >= input.from && start <= from &&
++          view.state.doc.textBetween(start, from, void 0, "\uFFFC") + text + after === input.text
 +          ? input.text.length : text.length;
 +        return run(view, from, to, text, rules, plugin, insert, covers);
        },
@@ -147,6 +152,9 @@ index 79eb4a2f281c12558370bb72bf996fc9223fc5bb..3b4d78ff1681159006b1a7e395116ecc
 +          const composed = event.data || "";
 +          const covers = limited && view.composing && !/[\r\n]/.test(composed) ? composed.length : 0;
 +          limited = false;
++          const { $from, $to, to } = view.state.selection;
++          selected = covers && $from.sameParent($to) && $from.parent.isTextblock
++            ? { state: view.state, from: $from.start(), to, text: composed } : void 0;
            setTimeout(() => {
              const { $cursor } = view.state.selection;
 -            if ($cursor) run(view, $cursor.pos, $cursor.pos, "", rules, plugin);
