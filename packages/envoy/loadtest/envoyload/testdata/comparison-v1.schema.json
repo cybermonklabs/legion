@@ -28,7 +28,7 @@
     "checks": {
       "$comment": "The side B checks this record serves: run.checks of results.json, side B's alone.",
       "type": "array",
-      "items": { "enum": ["h-v-events", "h-v-counters", "h-v-recipients", "h-v-api-accounting", "h-v-traffic", "h-v-probe"] },
+      "items": { "enum": ["h-v-events", "h-v-counters", "h-v-recipients", "h-v-api-accounting", "h-v-traffic", "h-v-probe", "hb-v-production"] },
       "minItems": 1,
       "uniqueItems": true
     },
