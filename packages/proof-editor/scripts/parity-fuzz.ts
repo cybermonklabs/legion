@@ -97,6 +97,7 @@ const packages = [
       { file: "lib/initialize/document.js", marker: "lazyScanFrom" },
       { file: "lib/initialize/document.js", marker: "elementCount" },
       { file: "lib/initialize/text.js", marker: "elementCount" },
+      { file: "lib/initialize/text.js", marker: "elementGuard" },
     ],
   },
   {
@@ -151,6 +152,10 @@ const packages = [
     ],
   },
   {
+    name: "mdast-util-to-markdown",
+    sources: [{ file: "lib/util/safe.js", marker: "position in infos" }],
+  },
+  {
     name: "mdast-util-find-and-replace",
     sources: [{ file: "lib/index.js", marker: "function placeOf(siblings, node)" }],
   },
@@ -190,6 +195,7 @@ function locate(from: string): Tree {
   const autolinkLiteral = resolve("mdast-util-gfm-autolink-literal", mdastGfm);
   resolve("mdast-util-find-and-replace", autolinkLiteral);
   resolve("remark-inline-links", from);
+  resolve("mdast-util-to-markdown", from);
   return at;
 }
 
@@ -306,6 +312,9 @@ const strictElementCount = {
         elementsCounted += 1;
       },
     ],
+  },
+  elementGuard: {
+    null: [() => { elementsCounted += 1; }],
   },
 };
 
