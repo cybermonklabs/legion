@@ -2428,6 +2428,16 @@ func withoutIntakeCoverageGaps(state State) (State, bool) {
 	return state, copied
 }
 
+// withoutIntakeRepairGiveUps removes `intakeGiveUps.repairs` for a caller predating it. Its slice
+// is not written through, so the original state keeps it.
+func withoutIntakeRepairGiveUps(state State) (State, bool) {
+	if state.IntakeGiveUps.Repairs == nil {
+		return state, false
+	}
+	state.IntakeGiveUps.Repairs = nil
+	return state, true
+}
+
 // withoutIntakeGiveUps is state with no `intakeGiveUps`, the one key intakeGiveUpsContract added
 // to the state; the rest of that contract is two answers of their own routes, which no older
 // plugin calls. The key is left off rather than emptied, because the strict reader before the

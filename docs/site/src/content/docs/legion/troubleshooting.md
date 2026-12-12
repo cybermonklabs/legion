@@ -2668,9 +2668,11 @@ and the controller with its `legion` tool's `replay_give_up` and `discard_give_u
 record by its id (`--give-up`, or `giveUp`), or every open record of one consumer at or below a
 stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughSeq`).
 
-1. **Read the give-ups.** `legion state` prints one line for each consumer with open give-ups,
-   with how many and the newest stream sequence among them, and one line for each of the ten
-   newest:
+1. **Read the give-ups.** `legion state` prints one line for each consumer with open give-ups of
+   stream messages, with how many and the newest stream sequence among them, one line for each
+   consumer with open give-ups a coverage repair made (`intake repair give-ups <consumer>: <n>
+   open, each by --give-up <id>`, records of Dispatch events, which only `--give-up` takes), and
+   one line for each of the ten newest:
 
    ```text
    intake give-ups legion-go-WIDGETS-dispatch: 1 open, newest seq 48213
@@ -2680,7 +2682,8 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    `legion state --config legion.yaml --json | jq .intakeGiveUps` lists the 50 newest, each with
    the first 300 characters of its `lastError` ([Running Legion](/legion/legion/running-legion/#observe)).
    The controller reads the counts in `read_state`'s summary, as
-   `intake give-ups <consumer> open <n> newest seq <seq>`, and the record ids in the notice.
+   `intake give-ups <consumer> open <n> newest seq <seq>` and
+   `intake repair give-ups <consumer> open <n>, each by its id`, and the record ids in the notice.
 2. **Find the cause in the last error.** The subject names the event:
    `notifications.dispatch.issue.<KEY>.…` is an event of that issue, and
    `notifications.github.<owner>.<repo>.…` an event of that repository. Search the daemon's log

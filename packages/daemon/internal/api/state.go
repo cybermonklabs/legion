@@ -231,21 +231,33 @@ func ConsumerLagViewsOf(lags []intake.ConsumerLag) []ConsumerLagView {
 }
 
 // IntakeGiveUpsView is the intake's open give-ups as the state shows them (record.IntakeGiveUps):
-// Consumers, each consumer with an open give-up, by name, with how many it has and the newest
-// stream sequence among them; and Newest, the newest open give-ups, latest given up first, as many
-// as the projection lists (projection's stateNewestGiveUps), so a reader of the state finds the id
-// of a record to replay or discard and the consumer and sequence of a bulk one.
+// Consumers, each consumer with an open give-up of a stream message, by name, with how many it has
+// and the newest stream sequence among them; Repairs, each consumer with an open give-up a
+// coverage repair made, by name, with how many, absent when none is open; and Newest, the newest
+// open give-ups of both kinds, latest given up first, as many as the projection lists
+// (projection's stateNewestGiveUps), so a reader of the state finds the id of a record to replay
+// or discard and the consumer and sequence of a bulk one.
 type IntakeGiveUpsView struct {
-	Consumers []IntakeGiveUpCountView `json:"consumers"`
-	Newest    []IntakeGiveUpView      `json:"newest"`
+	Consumers []IntakeGiveUpCountView       `json:"consumers"`
+	Repairs   []IntakeRepairGiveUpCountView `json:"repairs,omitempty"`
+	Newest    []IntakeGiveUpView            `json:"newest"`
 }
 
-// IntakeGiveUpCountView is one consumer's open give-ups: how many, and the newest stream sequence
-// among them, which a bulk replay or discard of all of them names as its `throughSeq`.
+// IntakeGiveUpCountView is one consumer's open give-ups of stream messages: how many, and the
+// newest stream sequence among them, which a bulk replay or discard of all of them names as its
+// `throughSeq`.
 type IntakeGiveUpCountView struct {
 	Name      string `json:"name"`
 	Open      int    `json:"open"`
 	NewestSeq uint64 `json:"newestSeq"`
+}
+
+// IntakeRepairGiveUpCountView is how many open give-ups a coverage repair made of one consumer's
+// Dispatch events (contract entry intake-coverage-gap). A replay or discard takes each by its id;
+// no bulk one takes them.
+type IntakeRepairGiveUpCountView struct {
+	Name string `json:"name"`
+	Open int    `json:"open"`
 }
 
 // IntakeGiveUpView is one open give-up as the state lists it, without the message's headers and

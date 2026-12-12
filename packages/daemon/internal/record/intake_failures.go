@@ -140,17 +140,26 @@ type OpenFailure struct {
 	StreamSeq uint64
 }
 
-// IntakeGiveUpCount is one consumer's open give-ups: how many, and the highest stream sequence
-// among them, which a bulk replay or discard of all of them names.
+// IntakeGiveUpCount is one consumer's open give-ups of stream messages: how many, and the highest
+// stream sequence among them, which a bulk replay or discard of all of them names.
 type IntakeGiveUpCount struct {
 	Consumer  string
 	Open      int
 	NewestSeq uint64
 }
 
-// IntakeGiveUps is what the state reads of a project's open give-ups (OpenIntakeGiveUps).
+// IntakeRepairGiveUpCount is how many of one consumer's open give-ups a coverage repair made,
+// records of Dispatch events, which a replay or discard takes by id and no bulk one takes.
+type IntakeRepairGiveUpCount struct {
+	Consumer string
+	Open     int
+}
+
+// IntakeGiveUps is what the state reads of a project's open give-ups (OpenIntakeGiveUps): each
+// consumer's count of stream give-ups and of repair give-ups, and the newest of them all.
 type IntakeGiveUps struct {
 	Consumers []IntakeGiveUpCount
+	Repairs   []IntakeRepairGiveUpCount
 	Newest    []IntakeFailure
 }
 
@@ -582,25 +591,41 @@ func inStreamOrder(a, b IntakeFailure) int {
 	return cmp.Or(cmp.Compare(a.Consumer, b.Consumer), cmp.Compare(a.StreamSeq, b.StreamSeq), a.StoredAt.Compare(b.StoredAt), cmp.Compare(a.ID, b.ID))
 }
 
-// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count and
-// highest stream sequence, by consumer, and the newest of them, at most newest, latest given up
-// first. The records are read without their headers and payload, which the state does not show.
+// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count of
+// stream give-ups and their highest stream sequence, each consumer's count of repair give-ups, by
+// consumer, and the newest of them all, at most newest, latest given up first. The records are
+// read without their headers and payload, which the state does not show.
 func (s *Postgres) OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, newest int) (IntakeGiveUps, error) {
-	rows, err := tx.Query(ctx, `select consumer, count(*), max(stream_seq) from intake_failures
-		where project = $1 and origin = 'stream' and `+openGiveUp+`
+	rows, err := tx.Query(ctx, `select consumer, count(*) filter (where origin = 'stream'),
+		coalesce(max(stream_seq) filter (where origin = 'stream'), 0), count(*) filter (where origin = 'repair')
+		from intake_failures where project = $1 and `+openGiveUp+`
 		group by consumer order by consumer`, project)
 	if err != nil {
 		return IntakeGiveUps{}, fmt.Errorf("count %s's open give-ups: %w", project, err)
 	}
-	consumers, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (IntakeGiveUpCount, error) {
-		var count IntakeGiveUpCount
+	type counts struct {
+		stream  IntakeGiveUpCount
+		repairs int
+	}
+	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (counts, error) {
+		var count counts
 		var seq int64
-		err := row.Scan(&count.Consumer, &count.Open, &seq)
-		count.NewestSeq = uint64(seq)
+		err := row.Scan(&count.stream.Consumer, &count.stream.Open, &seq, &count.repairs)
+		count.stream.NewestSeq = uint64(seq)
 		return count, err
 	})
 	if err != nil {
 		return IntakeGiveUps{}, fmt.Errorf("count %s's open give-ups: %w", project, err)
+	}
+	var consumers []IntakeGiveUpCount
+	var repairs []IntakeRepairGiveUpCount
+	for _, count := range read {
+		if count.stream.Open != 0 {
+			consumers = append(consumers, count.stream)
+		}
+		if count.repairs != 0 {
+			repairs = append(repairs, IntakeRepairGiveUpCount{Consumer: count.stream.Consumer, Open: count.repairs})
+		}
 	}
 	rows, err = tx.Query(ctx, `select `+intakeGiveUpColumns+` from intake_failures
 		where project = $1 and `+openGiveUp+`
@@ -612,7 +637,7 @@ func (s *Postgres) OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project str
 	if err != nil {
 		return IntakeGiveUps{}, fmt.Errorf("list %s's newest open give-ups: %w", project, err)
 	}
-	return IntakeGiveUps{Consumers: consumers, Newest: listed}, nil
+	return IntakeGiveUps{Consumers: consumers, Repairs: repairs, Newest: listed}, nil
 }
 
 // IntakeRecords is every row of intake_failures, of every project, in id order, each read whole

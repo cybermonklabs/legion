@@ -3955,11 +3955,12 @@ func TestPlainStateGivesEachDurableConsumersLag(t *testing.T) {
 	}
 }
 
-// An operator reading plain `legion state` is told, one line per consumer with an open give-up,
-// how many it has and the newest stream sequence among them, which `legion intake` takes as
-// --through-seq; then the newest give-ups, at most plainStateGiveUps, each with its id, consumer,
-// subject, sequence, when and after how many deliveries it was given up, why, and the first line of
-// its error. With none open the one line says so.
+// An operator reading plain `legion state` is told, one line per consumer with an open give-up of
+// a stream message, how many it has and the newest stream sequence among them, which `legion
+// intake` takes as --through-seq; one line per consumer with an open give-up of a coverage repair,
+// how many, each taken by its id; then the newest give-ups, at most plainStateGiveUps, each with
+// its id, consumer, subject, sequence, when and after how many deliveries it was given up, why, and
+// the first line of its error. With none open the one line says so.
 func TestPlainStateGivesTheOpenGiveUps(t *testing.T) {
 	t.Parallel()
 	gaveUpAt := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
@@ -3990,6 +3991,21 @@ func TestPlainStateGivesTheOpenGiveUps(t *testing.T) {
 				60-i, 300-i, 6044896-i, gaveUpAt.Add(-time.Duration(i)*time.Minute).Format(time.RFC3339)))
 		}
 		if !slices.Equal(got, want) {
+			t.Fatalf("intakeGiveUpLines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	})
+	t.Run("a consumer with only repair give-ups is counted, not none", func(t *testing.T) {
+		giveUps := api.IntakeGiveUpsView{
+			Repairs: []api.IntakeRepairGiveUpCountView{{Name: "legion-go-LEGION-dispatch", Open: 1}},
+			Newest: []api.IntakeGiveUpView{{ID: 7, Consumer: "legion-go-LEGION-dispatch", Subject: "dispatch-log:41", StreamSeq: 41,
+				Deliveries: 21, GaveUpAt: gaveUpAt, Reason: "bound", LastError: "apply the issue event: failed"}},
+		}
+		want := []string{
+			"intake repair give-ups legion-go-LEGION-dispatch: 1 open, each by --give-up <id>",
+			"intake give-up 7 legion-go-LEGION-dispatch dispatch-log:41 seq 41 gave up " + gaveUpAt.Format(time.RFC3339) +
+				" after 21 deliveries (bound): apply the issue event: failed",
+		}
+		if got := intakeGiveUpLines(giveUps); !slices.Equal(got, want) {
 			t.Fatalf("intakeGiveUpLines =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 		}
 	})

@@ -5,7 +5,8 @@ body: |-
   Dispatch repair re-reads Dispatch's global log across its out-of-order publishing, and keeps its
   gap while Dispatch cannot be read, backing off to 5 minutes; an event that keeps failing is given
   up alone with a record. A GitHub repair that keeps failing is given up at the bound. The daemon
-  state reports unresolved coverage gaps, and a gap closed as given up for a day after.
+  state reports unresolved coverage gaps, a gap closed as given up for a day after, and each
+  consumer's count of open repair give-ups (`intakeGiveUps.repairs`), which `legion state` prints.
 time: 2026-12-12T07:43:54Z
 custom:
     Issue: INFRA-8387

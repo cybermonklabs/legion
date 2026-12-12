@@ -12,7 +12,11 @@
         "consumers.*.givenUpGap.note",
         "consumers.*.givenUpGap.reason",
         "consumers.*.givenUpGap.resolvedAt",
-        "consumers.*.givenUpGap.to"
+        "consumers.*.givenUpGap.to",
+        "intakeGiveUps.repairs",
+        "intakeGiveUps.repairs.*",
+        "intakeGiveUps.repairs.*.name",
+        "intakeGiveUps.repairs.*.open"
       ]
     }
   ],

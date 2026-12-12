@@ -181,3 +181,16 @@ func TestTheStateCountsAndListsTheProjectsOpenGiveUps(t *testing.T) {
 		}
 	})
 }
+
+// The state's view of the open give-ups carries each consumer's count of repair give-ups as the
+// record reads it, and leaves the list out while the record has none.
+func TestTheStateCarriesEachConsumersRepairGiveUpCount(t *testing.T) {
+	t.Parallel()
+	view := intakeGiveUpsView(record.IntakeGiveUps{Repairs: []record.IntakeRepairGiveUpCount{{Consumer: "legion-go-LEGION-dispatch", Open: 2}}})
+	if want := []api.IntakeRepairGiveUpCountView{{Name: "legion-go-LEGION-dispatch", Open: 2}}; !slices.Equal(view.Repairs, want) {
+		t.Fatalf("the view's repairs = %+v, want %+v", view.Repairs, want)
+	}
+	if none := intakeGiveUpsView(record.IntakeGiveUps{}); none.Repairs != nil {
+		t.Fatalf("a record with no repair give-up projects repairs %+v, want none", none.Repairs)
+	}
+}

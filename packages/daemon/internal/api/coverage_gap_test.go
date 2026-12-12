@@ -9,13 +9,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// withCoverageGap is state with one consumer's open coverage gap and another's gap given up.
+// withCoverageGap is state with one consumer's open coverage gap, another's gap given up, and a
+// count of repair give-ups (the three keys of intakeCoverageGapContract).
 func withCoverageGap(state State) State {
 	state.Consumers = []ConsumerLagView{
 		{Name: "dispatch", CoverageGap: &ConsumerCoverageGap{From: 4, To: 8, Reason: "retention"}},
 		{Name: "github", GivenUpGap: &ConsumerGivenUpGap{From: 2, To: 3, Reason: "retention",
 			ResolvedAt: time.Date(2026, 12, 12, 13, 0, 0, 0, time.UTC), Note: "gave up after 21 attempts; the 2 stream messages of the gap were not read again"}},
 	}
+	state.IntakeGiveUps.Repairs = []IntakeRepairGiveUpCountView{{Name: "dispatch", Open: 1}}
 	return state
 }
 
@@ -83,5 +85,40 @@ func TestCoverageGapRespectsTheCallerContract(t *testing.T) {
 	}
 	if state.Consumers[0].CoverageGap == nil || state.Consumers[1].GivenUpGap == nil {
 		t.Fatal("serving an older client mutated the original state")
+	}
+}
+
+// A caller below the entry is served no `intakeGiveUps.repairs`, and the state it was cut from
+// keeps the count; a caller at the entry is served it.
+func TestRepairGiveUpCountsRespectTheCallerContract(t *testing.T) {
+	t.Parallel()
+	state := withCoverageGap(populatedState(t))
+	handler := stateServer(t, state, podClaims(DaemonAPIVersion()))
+	for _, tc := range []struct {
+		name     string
+		contract int
+		want     bool
+	}{
+		{"older", entryNumber(intakeCoverageGapContract) - 1, false},
+		{"current", entryNumber(intakeCoverageGapContract), true},
+	} {
+		// These share a handler; the mutation check below runs after both responses.
+		t.Run(tc.name, func(t *testing.T) {
+			var served struct {
+				IntakeGiveUps map[string]json.RawMessage `json:"intakeGiveUps"`
+			}
+			if err := json.Unmarshal(stateStating(t, handler, "192.0.2.1:4100", tc.contract), &served); err != nil {
+				t.Fatal(err)
+			}
+			if _, got := served.IntakeGiveUps["repairs"]; got != tc.want {
+				t.Fatalf("intakeGiveUps.repairs present = %t, want %t", got, tc.want)
+			}
+		})
+	}
+	if len(state.IntakeGiveUps.Repairs) != 1 {
+		t.Fatal("serving an older client mutated the original state")
+	}
+	if _, changed := withoutIntakeRepairGiveUps(State{}); changed {
+		t.Fatal("stripping absent repair counts reported a change")
 	}
 }

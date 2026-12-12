@@ -1751,21 +1751,26 @@ func consumerLines(consumers []api.ConsumerLagView, startedAt, now time.Time) []
 const plainStateGiveUps = 10
 
 // intakeGiveUpLines are the lines an operator reads for the intake's open give-ups
-// (api.IntakeGiveUpsView): one per consumer with any, `intake give-ups <consumer>: <n> open,
-// newest seq <seq>`, the newest sequence being what `legion intake replay` and `legion intake
-// discard` take as --through-seq to reach all of them; then the newest at most plainStateGiveUps,
+// (api.IntakeGiveUpsView): one per consumer with any stream message's, `intake give-ups
+// <consumer>: <n> open, newest seq <seq>`, the newest sequence being what `legion intake replay`
+// and `legion intake discard` take as --through-seq to reach all of them; one per consumer with
+// any coverage repair's, `intake repair give-ups <consumer>: <n> open, each by --give-up <id>`,
+// which no --through-seq reaches; then the newest at most plainStateGiveUps,
 // `intake give-up <id> <consumer> <subject> seq <n> gave up <time> after <d> deliveries
 // (<reason>): <first line of the error>`, each id what --give-up takes. The subject and the error
 // are terminalText: the publisher wrote the subject, and the error can quote it. With none open
 // the one line says so.
 func intakeGiveUpLines(giveUps api.IntakeGiveUpsView) []string {
-	if len(giveUps.Consumers) == 0 {
+	if len(giveUps.Consumers) == 0 && len(giveUps.Repairs) == 0 {
 		return []string{"intake give-ups: none"}
 	}
 	listed := giveUps.Newest[:min(len(giveUps.Newest), plainStateGiveUps)]
-	lines := make([]string, 0, len(giveUps.Consumers)+len(listed))
+	lines := make([]string, 0, len(giveUps.Consumers)+len(giveUps.Repairs)+len(listed))
 	for _, consumer := range giveUps.Consumers {
 		lines = append(lines, fmt.Sprintf("intake give-ups %s: %d open, newest seq %d", consumer.Name, consumer.Open, consumer.NewestSeq))
+	}
+	for _, repair := range giveUps.Repairs {
+		lines = append(lines, fmt.Sprintf("intake repair give-ups %s: %d open, each by --give-up <id>", repair.Name, repair.Open))
 	}
 	for _, giveUp := range listed {
 		firstLine, _, _ := strings.Cut(giveUp.LastError, "\n")
