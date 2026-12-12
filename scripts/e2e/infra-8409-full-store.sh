@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=$(git rev-parse --show-toplevel)
+: "${EVIDENCE_DIR:?}"
+out=$EVIDENCE_DIR
+for group in store textcheck; do
+  EVIDENCE_DIR="$out/$group" bash "$root/scripts/e2e/lib/infra-8885-full.sh" "$group"
+  jq -rj 'select(.Output != null) | .Output' "$out/$group/audit.jsonl" > "$out/$group/named.log"
+done
+source "$root/scripts/e2e/lib/go-tests-passed.sh"
+if go_tests_passed "$out/store/named.log" TestNameThatWasNotRun; then
+  echo 'UNKNOWN: named-test control accepted an absent test' >&2
+  exit 1
+fi
+go_tests_passed "$out/store/named.log" \
+  TestTheHeapOfADecodedClaimIsMeasured TestMeasuredClaimPagesMustHaveTheSameVisibility \
+  TestMeasuredClaimPageDescriptionKeepsEveryState TestLegacySandboxCensusIgnoresRetiredClaims \
+  TestTheBootsDatabaseReadsAreOneStatementEach TestEveryStoreStatementThatReadsClaimsUsesItsIndex
+go_tests_passed "$out/textcheck/named.log" TestEveryStatementThatReadsClaimsIsInTheInventory TestNoClaimStatementReadsTheWholeProject
+echo 'VERDICT pass'
