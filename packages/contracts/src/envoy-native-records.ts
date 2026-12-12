@@ -1,0 +1,712 @@
+import { TMUX_LAYOUT_MAX } from "./dispatch-api-constants";
+import { utf8Bytes } from "./dispatch-text-rules";
+import { isStreamId, JSON_SEQUENCE_MAX, parseCanonicalTime } from "./envoy-native-frames";
+import { isContextId, isEnvoySessionId, parseSessionMailboxSubject } from "./envoy-native-subjects";
+import {
+  BASE64URL_ALPHABET,
+  base64,
+  CONTROL_CHARACTER,
+  isDigestHex,
+  isRandomId,
+  isWellFormedText,
+  isWholeNumber,
+  readNativeJson,
+} from "./envoy-native-text";
+import { goBlankPattern } from "./go-blank";
+import { SUBJECT_MAX_BYTES } from "./subject";
+
+/**
+ * The records of Envoy's native delivery that services, Dispatch, the daemon and the client
+ * libraries share: a client instance's presence in `envoy_presence`, a session's positions in
+ * `envoy_session_positions` and a session's transfer key in `envoy_transfers`. Each is a JSON
+ * object with snake_case names. A decoder here refuses an unknown protocol version, a missing
+ * field, a field it does not know and a value past its bound; the Go twins in
+ * `packages/envoy/listenerwire/native` (`presence.go`, `position.go`, `transfer.go`) encode the
+ * same objects in one fixed field order, and `fixtures/envoy-native/presence.json`,
+ * `position.json` and `transfer.json` hold both languages to the same bytes. Every constant here
+ * is written into Go by `scripts/gen-go-envoy-native-records.ts`.
+ */
+
+/** The protocol version each record carries; a decoder refuses any other. */
+export const ENVOY_PRESENCE_PROTOCOL = 1;
+export const ENVOY_POSITION_PROTOCOL = 1;
+export const ENVOY_TRANSFER_PROTOCOL = 1;
+
+/** The presence key's instance token for a client that sent no instance id: base64url of any
+ *  bytes is never one character, so no encoded id is this. */
+export const ENVOY_PRESENCE_MISSING_INSTANCE = "_" as const;
+/** The position key of a session's legacy path, `<sid>.legacy`; a context id is never this. */
+export const ENVOY_LEGACY_POSITION_TOKEN = "legacy" as const;
+
+/** Why the last write of a native position advanced it: a handled copy, a repeat answered
+ *  `already-applied`, a refusal after its dead letter, a gap, or a transfer. */
+export const ENVOY_POSITION_OUTCOMES = ["handled", "repeat", "refused", "gap", "transfer"] as const;
+export type EnvoyPositionOutcome = (typeof ENVOY_POSITION_OUTCOMES)[number];
+
+/** The states of a session's transfer key, in the order a forward move writes them, and the
+ *  state a move back writes last. */
+export const ENVOY_TRANSFER_STATES = [
+  "prepared",
+  "committed",
+  "open",
+  "activated",
+  "aborted",
+] as const;
+export type EnvoyTransferState = (typeof ENVOY_TRANSFER_STATES)[number];
+
+/** The reason of the Cipher transition a move appends: this prefix, then the transfer id. */
+export const ENVOY_TRANSFER_REASON_PREFIX = "envoy-transfer:" as const;
+
+/**
+ * The bound of each presence field, in UTF-8 bytes unless it says otherwise. Each text field also
+ * holds no control character, so its JSON is at most twice its bytes and two quotes.
+ */
+export const ENVOY_PRESENCE_LIMITS = {
+  /** Twice the 32 hexadecimal characters every client mints (`newClientInstanceID` in
+   *  `@legion/envoy-client`'s transport). */
+  client_instance_id: 64,
+  /** npm's limit on a package name. */
+  plugin: 214,
+  /** node-semver's limit on a version. */
+  plugin_version: 256,
+  /** The longest listener machine id (`bus.CheckListenerMachineID`: `listener-<id>` within NATS's
+   *  255-byte consumer name). */
+  machine_id: 246,
+  /** The longest DNS name. */
+  host: 253,
+  /** Linux's PATH_MAX. */
+  dir: 4096,
+  /** One line a person reads in a listing of sessions. */
+  title: 1024,
+  /** One capability word (`DELIVERY_CAPABILITIES`, `SHELL_INPUT_CAPABILITY`). */
+  capability: 32,
+  /** How many capability words one presence names. */
+  capabilities: 16,
+  /** Each name and id of a tmux place but its layout. */
+  tmux_name: 256,
+  /** A tmux place's layout: `TMUX_LAYOUT_MAX`, past which the client already drops it. */
+  tmux_layout: TMUX_LAYOUT_MAX,
+  /** A window's or pane's index, a C int in tmux. */
+  tmux_index: 2_147_483_647,
+} as const;
+
+/** The bound of each transfer field, in UTF-8 bytes. The profile's name and version and the
+ *  role-side cut are visible ASCII; the reason of an unknown floor is text a person reads. */
+export const ENVOY_TRANSFER_LIMITS = {
+  target_profile: 64,
+  target_profile_version: 64,
+  floor_unknown_reason: 1024,
+  role_cut: 256,
+} as const;
+
+/**
+ * The largest encoded transfer value. Its followed subjects are a session's consumer filter
+ * subjects, which the listener sends in one consumer create request and so already holds within
+ * NATS's 1 MiB max payload: a registration whose filter does not fit is refused
+ * (`refused` in packages/envoy/cmd/listener/session_delivery.go, and the max payload in
+ * `apiBodyLimit`'s comment in packages/envoy/cmd/listener/body_limit.go). The transfer value is
+ * one KV message under the same max payload, less the room a compare-and-set write's headers
+ * take (`kvchunk.HeaderBytes`, 1 KiB), so the move tool refuses a session whose value does not fit
+ * rather than lose a followed subject.
+ */
+export const ENVOY_TRANSFER_VALUE_MAX_BYTES = (1 << 20) - (1 << 10);
+
+/** A profile's name and version and a role-side cut's identity: visible ASCII alone. */
+const VISIBLE_ASCII = /^[\x21-\x7e]+$/;
+const CAPABILITY = /^[a-z][a-z0-9-]*$/;
+/** Go's zero time, which a Go record writes for no time at all. */
+const GO_ZERO_TIME = "0001-01-01T00:00:00Z";
+
+type Fields = Record<string, unknown>;
+
+class RecordReader {
+  constructor(
+    readonly what: string,
+    readonly fields: Fields
+  ) {}
+
+  static parse(what: string, text: string, maxBytes?: number): RecordReader {
+    if (maxBytes !== undefined && utf8Bytes(text) > maxBytes) {
+      throw new Error(`${what}: an encoding longer than ${maxBytes} bytes`);
+    }
+    let value: unknown;
+    try {
+      value = readNativeJson(text);
+    } catch (error) {
+      throw new Error(`${what}: not JSON: ${(error as Error).message}`);
+    }
+    return RecordReader.of(what, value);
+  }
+
+  static of(what: string, value: unknown): RecordReader {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error(`${what}: not a JSON object`);
+    }
+    return new RecordReader(what, value as Fields);
+  }
+
+  fail(reason: string): never {
+    throw new Error(`${this.what}: ${reason}`);
+  }
+
+  /** Refuses a field outside required and optional, and a missing required one. */
+  keys(required: readonly string[], optional: readonly string[] = []): this {
+    for (const key of Object.keys(this.fields)) {
+      if (!required.includes(key) && !optional.includes(key)) this.fail(`unknown field ${key}`);
+    }
+    for (const key of required) {
+      if (!(key in this.fields)) this.fail(`missing field ${key}`);
+    }
+    return this;
+  }
+
+  has(key: string): boolean {
+    return key in this.fields;
+  }
+
+  protocol(version: number): void {
+    if (this.fields.protocol !== version) {
+      this.fail(`unknown protocol version ${JSON.stringify(this.fields.protocol)}`);
+    }
+  }
+
+  /** A text field: well-formed, with no control character, of at most max bytes. */
+  text(key: string, max: number, nonEmpty = false): string {
+    const value = this.fields[key];
+    if (typeof value !== "string") this.fail(`${key} is not a string`);
+    if (!isWellFormedText(value) || CONTROL_CHARACTER.test(value)) {
+      this.fail(`${key} holds a control character or no UTF-8 encoding`);
+    }
+    if (utf8Bytes(value) > max) this.fail(`${key} is longer than ${max} bytes`);
+    if (nonEmpty && value === "") this.fail(`${key} is empty`);
+    return value;
+  }
+
+  matching(key: string, valid: (value: string) => boolean, what: string): string {
+    const value = this.fields[key];
+    if (typeof value !== "string" || !valid(value)) this.fail(`${key} is not ${what}`);
+    return value;
+  }
+
+  /** A field of visible ASCII alone, of at most max bytes. */
+  visibleText(key: string, max: number, what: string): string {
+    return this.matching(key, (value) => value.length <= max && VISIBLE_ASCII.test(value), what);
+  }
+
+  streamIdentity(key: string): string {
+    return this.matching(key, isStreamId, "a stream identity");
+  }
+
+  session(key: string): string {
+    const value = this.fields[key];
+    if (typeof value !== "string" || !isEnvoySessionId(value))
+      this.fail(`${key} is not a session id`);
+    return value;
+  }
+
+  /** A whole number from 0 to max. */
+  integer(key: string, max = JSON_SEQUENCE_MAX): number {
+    const value = this.fields[key];
+    if (!isWholeNumber(value, max)) this.fail(`${key} is not a whole number from 0 to ${max}`);
+    return value;
+  }
+
+  boolean(key: string): boolean {
+    const value = this.fields[key];
+    if (typeof value !== "boolean") this.fail(`${key} is not true or false`);
+    return value;
+  }
+
+  /** A time's canonical text (`parseCanonicalTime`) other than Go's zero time. */
+  time(key: string): string {
+    const value = this.fields[key];
+    if (
+      typeof value !== "string" ||
+      value === GO_ZERO_TIME ||
+      parseCanonicalTime(value) === undefined
+    ) {
+      this.fail(`${key} is not a canonical RFC 3339 time in UTC`);
+    }
+    return value;
+  }
+
+  array(key: string): readonly unknown[] {
+    const value = this.fields[key];
+    if (!Array.isArray(value)) this.fail(`${key} is not a list`);
+    return value;
+  }
+
+  object(key: string): RecordReader {
+    return RecordReader.of(`${this.what} ${key}`, this.fields[key]);
+  }
+}
+
+function sessionId(sid: string): string {
+  if (!isEnvoySessionId(sid)) throw new Error(`not a session id: ${JSON.stringify(sid)}`);
+  return sid;
+}
+
+/** A tmux place as a presence carries it, in the names every side of the listener's hop uses. */
+export interface EnvoyTmuxPlace {
+  readonly socket: string;
+  readonly server_pid: string;
+  readonly session_name: string;
+  readonly window_id: string;
+  readonly window_index: number;
+  readonly window_name: string;
+  readonly pane_id: string;
+  readonly pane_index: number;
+  readonly layout?: string;
+  readonly zoomed: boolean;
+}
+
+/**
+ * One client instance's presence: the stable instance, or `instance_missing` for a client that
+ * sent none, the session's metadata of the listener's session record (`SessionEntry`), the plugin
+ * and its version, and the protocol. No field is a time: a reader takes a presence's age from the
+ * entry's server-stored time.
+ */
+export interface EnvoyPresence {
+  readonly protocol: typeof ENVOY_PRESENCE_PROTOCOL;
+  readonly session_id: string;
+  readonly client_instance_id: string;
+  readonly instance_missing: boolean;
+  readonly plugin: string;
+  readonly plugin_version: string;
+  readonly machine_id: string;
+  readonly host: string;
+  readonly dir: string;
+  readonly title: string;
+  readonly capabilities: readonly string[];
+  readonly tmux_place?: EnvoyTmuxPlace;
+}
+
+/** The presence key of a session's client instance: `<sid>.<base64url of the id's UTF-8, no
+ *  padding>`, and `<sid>._` for a client that sent no id, for which no id is made up. */
+export function envoyPresenceKey(sid: string, clientInstanceId: string): string {
+  sessionId(sid);
+  if (clientInstanceId === "") return `${sid}.${ENVOY_PRESENCE_MISSING_INSTANCE}`;
+  const reader = new RecordReader("presence key", { client_instance_id: clientInstanceId });
+  reader.text("client_instance_id", ENVOY_PRESENCE_LIMITS.client_instance_id);
+  return `${sid}.${base64(new TextEncoder().encode(clientInstanceId), BASE64URL_ALPHABET, false)}`;
+}
+
+function decodeTmuxPlace(reader: RecordReader): EnvoyTmuxPlace {
+  reader.keys(
+    [
+      "socket",
+      "server_pid",
+      "session_name",
+      "window_id",
+      "window_index",
+      "window_name",
+      "pane_id",
+      "pane_index",
+      "zoomed",
+    ],
+    ["layout"]
+  );
+  const name = ENVOY_PRESENCE_LIMITS.tmux_name;
+  const index = ENVOY_PRESENCE_LIMITS.tmux_index;
+  return {
+    socket: reader.text("socket", name, true),
+    server_pid: reader.text("server_pid", name, true),
+    session_name: reader.text("session_name", name, true),
+    window_id: reader.text("window_id", name, true),
+    window_index: reader.integer("window_index", index),
+    window_name: reader.text("window_name", name),
+    pane_id: reader.text("pane_id", name, true),
+    pane_index: reader.integer("pane_index", index),
+    ...(reader.has("layout")
+      ? { layout: reader.text("layout", ENVOY_PRESENCE_LIMITS.tmux_layout, true) }
+      : {}),
+    zoomed: reader.boolean("zoomed"),
+  };
+}
+
+export function decodeEnvoyPresence(text: string): EnvoyPresence {
+  const reader = RecordReader.parse("presence", text).keys(
+    [
+      "protocol",
+      "session_id",
+      "client_instance_id",
+      "instance_missing",
+      "plugin",
+      "plugin_version",
+      "machine_id",
+      "host",
+      "dir",
+      "title",
+      "capabilities",
+    ],
+    ["tmux_place"]
+  );
+  reader.protocol(ENVOY_PRESENCE_PROTOCOL);
+  const sid = reader.session("session_id");
+  const limits = ENVOY_PRESENCE_LIMITS;
+  const clientInstanceId = reader.text("client_instance_id", limits.client_instance_id);
+  const instanceMissing = reader.boolean("instance_missing");
+  if (instanceMissing !== (clientInstanceId === "")) {
+    reader.fail("instance_missing must be true exactly when client_instance_id is empty");
+  }
+  const capabilities = reader.array("capabilities");
+  if (capabilities.length > limits.capabilities) {
+    reader.fail(`capabilities names more than ${limits.capabilities}`);
+  }
+  for (const capability of capabilities) {
+    if (
+      typeof capability !== "string" ||
+      capability.length > limits.capability ||
+      !CAPABILITY.test(capability)
+    ) {
+      reader.fail(`capabilities holds ${JSON.stringify(capability)}, which is no capability word`);
+    }
+  }
+  return {
+    protocol: ENVOY_PRESENCE_PROTOCOL,
+    session_id: sid,
+    client_instance_id: clientInstanceId,
+    instance_missing: instanceMissing,
+    plugin: reader.text("plugin", limits.plugin),
+    plugin_version: reader.text("plugin_version", limits.plugin_version),
+    machine_id: reader.text("machine_id", limits.machine_id),
+    host: reader.text("host", limits.host),
+    dir: reader.text("dir", limits.dir),
+    title: reader.text("title", limits.title),
+    capabilities: capabilities as string[],
+    ...(reader.has("tmux_place")
+      ? { tmux_place: decodeTmuxPlace(reader.object("tmux_place")) }
+      : {}),
+  };
+}
+
+/** A session's legacy position: the source stream's identity and the session's source position
+ *  on it, which only the listener's durable acknowledgements advance. */
+export interface EnvoyLegacyPosition {
+  readonly protocol: typeof ENVOY_POSITION_PROTOCOL;
+  readonly source_stream_id: string;
+  readonly source_seq: number;
+}
+
+/**
+ * A native context's position, each field as the parent design's "Context admission and
+ * eligibility" gives it: the mailbox stream's identity and the context's mailbox subject, the last
+ * copy handled from it (`mailbox_seq`), the registration in force (`registration_seq`), the merged
+ * view's cursor (`read_seq`), the highest source handled (`source_stream_id`, `source_seq`), the
+ * retention watermark (`accounted_seq`, and `accounted_at`, a catch-up service time, absent until
+ * the first watermark), why the last write advanced it (`outcome`) and the repeats it counted.
+ */
+export interface EnvoyNativePosition {
+  readonly protocol: typeof ENVOY_POSITION_PROTOCOL;
+  readonly mailbox_stream_id: string;
+  readonly mailbox_subject: string;
+  readonly mailbox_seq: number;
+  readonly registration_seq: number;
+  readonly read_seq: number;
+  readonly source_stream_id: string;
+  readonly source_seq: number;
+  readonly accounted_seq: number;
+  readonly accounted_at?: string;
+  readonly outcome: EnvoyPositionOutcome;
+  readonly repeats: number;
+}
+
+export function envoyLegacyPositionKey(sid: string): string {
+  return `${sessionId(sid)}.${ENVOY_LEGACY_POSITION_TOKEN}`;
+}
+
+export function envoyNativePositionKey(sid: string, ctx: string): string {
+  if (!isContextId(ctx)) throw new Error(`not a context id: ${JSON.stringify(ctx)}`);
+  return `${sessionId(sid)}.${ctx}`;
+}
+
+export function decodeEnvoyLegacyPosition(text: string): EnvoyLegacyPosition {
+  const reader = RecordReader.parse("legacy position", text).keys([
+    "protocol",
+    "source_stream_id",
+    "source_seq",
+  ]);
+  reader.protocol(ENVOY_POSITION_PROTOCOL);
+  return {
+    protocol: ENVOY_POSITION_PROTOCOL,
+    source_stream_id: reader.streamIdentity("source_stream_id"),
+    source_seq: reader.integer("source_seq"),
+  };
+}
+
+export function decodeEnvoyNativePosition(text: string): EnvoyNativePosition {
+  const reader: RecordReader = RecordReader.parse("native position", text).keys(
+    [
+      "protocol",
+      "mailbox_stream_id",
+      "mailbox_subject",
+      "mailbox_seq",
+      "registration_seq",
+      "read_seq",
+      "source_stream_id",
+      "source_seq",
+      "accounted_seq",
+      "outcome",
+      "repeats",
+    ],
+    ["accounted_at"]
+  );
+  reader.protocol(ENVOY_POSITION_PROTOCOL);
+  const mailbox = reader.fields.mailbox_subject;
+  if (typeof mailbox !== "string" || parseSessionMailboxSubject(mailbox) === undefined) {
+    reader.fail("mailbox_subject is not a session context's mailbox");
+  }
+  const outcome = reader.fields.outcome;
+  if (!(ENVOY_POSITION_OUTCOMES as readonly unknown[]).includes(outcome)) {
+    reader.fail(
+      `outcome ${JSON.stringify(outcome)} is none of ${ENVOY_POSITION_OUTCOMES.join(", ")}`
+    );
+  }
+  const accountedSeq = reader.integer("accounted_seq");
+  const accountedAt = reader.has("accounted_at") ? reader.time("accounted_at") : undefined;
+  if (accountedSeq > 0 && accountedAt === undefined) {
+    reader.fail("accounted_seq is above 0 with no accounted_at");
+  }
+  return {
+    protocol: ENVOY_POSITION_PROTOCOL,
+    mailbox_stream_id: reader.streamIdentity("mailbox_stream_id"),
+    mailbox_subject: mailbox,
+    mailbox_seq: reader.integer("mailbox_seq"),
+    registration_seq: reader.integer("registration_seq"),
+    read_seq: reader.integer("read_seq"),
+    source_stream_id: reader.streamIdentity("source_stream_id"),
+    source_seq: reader.integer("source_seq"),
+    accounted_seq: accountedSeq,
+    ...(accountedAt === undefined ? {} : { accounted_at: accountedAt }),
+    outcome: outcome as EnvoyPositionOutcome,
+    repeats: reader.integer("repeats"),
+  };
+}
+
+/** One followed subject of a transfer and its one eligibility interval: the sources after
+ *  `after`, which is at or after the transfer's start. */
+export interface EnvoyFollowedSubject {
+  readonly subject: string;
+  readonly after: number;
+}
+
+/** The identity of the Cipher transition a forward move appended: its place in the chain, its
+ *  link digest and its commit time. */
+export interface EnvoyTransition {
+  readonly place: number;
+  readonly digest: string;
+  readonly committed_at: string;
+}
+
+interface EnvoyTransferBase {
+  readonly protocol: typeof ENVOY_TRANSFER_PROTOCOL;
+  readonly transfer_id: string;
+  readonly session_id: string;
+  readonly source_stream_id: string;
+  readonly target_profile: string;
+  readonly target_profile_version: string;
+}
+
+/** A transfer before its start is known, or after a move back. */
+export interface EnvoyTransferUncommitted extends EnvoyTransferBase {
+  readonly state: "prepared" | "aborted";
+}
+
+/** A committed transfer: its start (the floor, or with `floor_unknown` and its reason the
+ *  retained start), the session's followed subjects and the transition's identity. */
+export interface EnvoyTransferCommitted extends EnvoyTransferBase {
+  readonly state: "committed";
+  readonly start: number;
+  readonly floor_unknown: boolean;
+  readonly floor_unknown_reason?: string;
+  readonly followed: readonly EnvoyFollowedSubject[];
+  readonly transition: EnvoyTransition;
+}
+
+/** An open or activated transfer: the committed fields and the role-side cut's identity. */
+export interface EnvoyTransferOpen extends Omit<EnvoyTransferCommitted, "state"> {
+  readonly state: "open" | "activated";
+  readonly role_cut: string;
+}
+
+export type EnvoyTransfer = EnvoyTransferUncommitted | EnvoyTransferCommitted | EnvoyTransferOpen;
+
+/** The fields a registration record that activates a transfer copies from its `open` state, as
+ *  that record's `transfer` member. */
+export interface EnvoyTransferRegistration {
+  readonly transfer_id: string;
+  readonly start: number;
+  readonly floor_unknown: boolean;
+  readonly followed: readonly EnvoyFollowedSubject[];
+}
+
+/** The key of a session's transfer in `envoy_transfers`: the session id alone. */
+export function envoyTransferKey(sid: string): string {
+  return sessionId(sid);
+}
+
+export function envoyTransitionReason(transferId: string): string {
+  if (!isRandomId(transferId)) {
+    throw new Error(`not a transfer id: ${JSON.stringify(transferId)}`);
+  }
+  return `${ENVOY_TRANSFER_REASON_PREFIX}${transferId}`;
+}
+
+/** The transfer id a transition's reason names, and undefined for a reason of any other form,
+ *  which names no transfer. */
+export function parseEnvoyTransitionReason(reason: string): string | undefined {
+  if (!reason.startsWith(ENVOY_TRANSFER_REASON_PREFIX)) return undefined;
+  const transferId = reason.slice(ENVOY_TRANSFER_REASON_PREFIX.length);
+  return isRandomId(transferId) ? transferId : undefined;
+}
+
+/** Whether `subject` is a followed subject: a NATS subject under `notifications.`, whose tokens are
+ *  non-empty, with `*` and `>` only as whole tokens and `>` only last, and no white space as Go's
+ *  `unicode.IsSpace` reads it (`goBlankPattern`) or control character. */
+function isFollowedSubject(subject: string): boolean {
+  if (!subject.startsWith("notifications.") || utf8Bytes(subject) > SUBJECT_MAX_BYTES) return false;
+  if (
+    !isWellFormedText(subject) ||
+    CONTROL_CHARACTER.test(subject) ||
+    Array.from(subject).some((character) => goBlankPattern.test(character))
+  ) {
+    return false;
+  }
+  const tokens = subject.split(".");
+  return tokens.every(
+    (token, i) =>
+      token !== "" &&
+      (!token.includes("*") || token === "*") &&
+      (!token.includes(">") || (token === ">" && i === tokens.length - 1))
+  );
+}
+
+function decodeFollowed(reader: RecordReader, start: number): EnvoyFollowedSubject[] {
+  const seen = new Set<string>();
+  return reader.array("followed").map((entry, i) => {
+    const item: RecordReader = RecordReader.of(`${reader.what} followed[${i}]`, entry).keys([
+      "subject",
+      "after",
+    ]);
+    const subject = item.fields.subject;
+    if (typeof subject !== "string" || !isFollowedSubject(subject)) {
+      item.fail("subject is not a subject under notifications.");
+    }
+    if (seen.has(subject)) item.fail(`subject ${subject} is followed twice`);
+    seen.add(subject);
+    const after = item.integer("after");
+    if (after < start) item.fail(`its eligibility interval begins before the start ${start}`);
+    return { subject, after };
+  });
+}
+
+function decodeTransition(reader: RecordReader): EnvoyTransition {
+  reader.keys(["place", "digest", "committed_at"]);
+  return {
+    place: reader.integer("place"),
+    digest: reader.matching(
+      "digest",
+      isDigestHex,
+      "a digest of 64 lowercase hexadecimal characters"
+    ),
+    committed_at: reader.time("committed_at"),
+  };
+}
+
+const TRANSFER_BASE_FIELDS = [
+  "protocol",
+  "state",
+  "transfer_id",
+  "session_id",
+  "source_stream_id",
+  "target_profile",
+  "target_profile_version",
+] as const;
+const TRANSFER_COMMIT_FIELDS = ["start", "floor_unknown", "followed", "transition"] as const;
+
+/**
+ * Decodes a session's transfer key. A `prepared` or `aborted` state carries no start, transition
+ * or role-side cut; a `committed` state carries the start and the transition and no role-side
+ * cut; an `open` or `activated` state carries all three; `floor_unknown` carries its reason, and
+ * a reason comes with nothing else.
+ */
+export function decodeEnvoyTransfer(text: string): EnvoyTransfer {
+  const reader = RecordReader.parse("transfer", text, ENVOY_TRANSFER_VALUE_MAX_BYTES);
+  reader.protocol(ENVOY_TRANSFER_PROTOCOL);
+  const state = reader.fields.state;
+  if (!(ENVOY_TRANSFER_STATES as readonly unknown[]).includes(state)) {
+    reader.fail(`state ${JSON.stringify(state)} is none of ${ENVOY_TRANSFER_STATES.join(", ")}`);
+  }
+  const committed = state !== "prepared" && state !== "aborted";
+  const opened = state === "open" || state === "activated";
+  for (const key of [...TRANSFER_COMMIT_FIELDS, "floor_unknown_reason", "role_cut"]) {
+    const allowed = key === "role_cut" ? opened : committed;
+    if (!allowed && reader.has(key)) reader.fail(`a ${String(state)} state carries ${key}`);
+  }
+  reader.keys(
+    [
+      ...TRANSFER_BASE_FIELDS,
+      ...(committed ? TRANSFER_COMMIT_FIELDS : []),
+      ...(opened ? ["role_cut"] : []),
+    ],
+    committed ? ["floor_unknown_reason"] : []
+  );
+  const limits = ENVOY_TRANSFER_LIMITS;
+  const base: EnvoyTransferBase = {
+    protocol: ENVOY_TRANSFER_PROTOCOL,
+    transfer_id: reader.matching("transfer_id", isRandomId, "a transfer id"),
+    session_id: reader.session("session_id"),
+    source_stream_id: reader.streamIdentity("source_stream_id"),
+    target_profile: reader.visibleText("target_profile", limits.target_profile, "a profile name"),
+    target_profile_version: reader.visibleText(
+      "target_profile_version",
+      limits.target_profile_version,
+      "a profile version"
+    ),
+  };
+  if (!committed) return { ...base, state: state as "prepared" | "aborted" };
+  const start = reader.integer("start");
+  const floorUnknown = reader.boolean("floor_unknown");
+  if (floorUnknown !== reader.has("floor_unknown_reason")) {
+    reader.fail("floor_unknown and floor_unknown_reason come together");
+  }
+  const commit = {
+    ...base,
+    start,
+    floor_unknown: floorUnknown,
+    ...(floorUnknown
+      ? {
+          floor_unknown_reason: reader.text(
+            "floor_unknown_reason",
+            limits.floor_unknown_reason,
+            true
+          ),
+        }
+      : {}),
+    followed: decodeFollowed(reader, start),
+    transition: decodeTransition(reader.object("transition")),
+  };
+  if (!opened) return { ...commit, state: "committed" };
+  return {
+    ...commit,
+    state: state as "open" | "activated",
+    role_cut: reader.visibleText("role_cut", limits.role_cut, "a role-side cut's identity"),
+  };
+}
+
+/** Decodes the `transfer` member of a registration record that activated a transfer, from its JSON
+ *  text. */
+export function decodeEnvoyTransferRegistration(text: string): EnvoyTransferRegistration {
+  const reader = RecordReader.parse(
+    "transfer registration",
+    text,
+    ENVOY_TRANSFER_VALUE_MAX_BYTES
+  ).keys(["transfer_id", "start", "floor_unknown", "followed"]);
+  const start = reader.integer("start");
+  return {
+    transfer_id: reader.matching("transfer_id", isRandomId, "a transfer id"),
+    start,
+    floor_unknown: reader.boolean("floor_unknown"),
+    followed: decodeFollowed(reader, start),
+  };
+}

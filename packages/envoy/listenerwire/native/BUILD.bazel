@@ -1,0 +1,75 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "native",
+    srcs = [
+        "agentinput.go",
+        "budget.go",
+        "context.go",
+        "digest.go",
+        "doc.go",
+        "frame.go",
+        "frames_generated.go",
+        "gap.go",
+        "header.go",
+        "json.go",
+        "position.go",
+        "presence.go",
+        "receipt.go",
+        "records.go",
+        "records_generated.go",
+        "sizes.go",
+        "subjects.go",
+        "subjects_generated.go",
+        "transfer.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/listenerwire/native",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "native_test",
+    srcs = [
+        "agent_input_vectors_test.go",
+        "budgets_vectors_test.go",
+        "context_vectors_test.go",
+        "digest_vectors_test.go",
+        "frames_vectors_test.go",
+        "position_vectors_test.go",
+        "presence_vectors_test.go",
+        "receipts_vectors_test.go",
+        "sizes_test.go",
+        "subjects_vectors_test.go",
+        "transfer_vectors_test.go",
+    ],
+    data = [
+        "//packages/contracts:fixtures/envoy-native/agent-input.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/budgets.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/context.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/digest.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/frames.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/position.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
+    ],
+    deps = [
+        ":native",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+    ],
+)
+
+# The files gen-go.ts --check compares with its renders and the Bun tests of //packages/contracts
+# read, named in their data.
+# keep
+filegroup(
+    name = "reads_contracts",
+    srcs = [
+        "frames_generated.go",
+        "records_generated.go",
+        "subjects_generated.go",
+    ],
+    visibility = ["//packages/contracts:__pkg__"],
+)

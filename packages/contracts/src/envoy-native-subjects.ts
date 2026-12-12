@@ -1,0 +1,413 @@
+import { utf8Bytes } from "./dispatch-text-rules";
+import { PROJECT_KEY_PATTERN } from "./dispatch-tools-constants";
+import { CONTROL_CHARACTER, isDigestHex, isWellFormedText } from "./envoy-native-text";
+import { goBlankPattern } from "./go-blank";
+import { isLegionProjectToken, legionProjectToken } from "./legion-roles";
+import {
+  LEGION_NOTICE_TOPIC_PREFIX,
+  legionWakeSubject,
+  NO_PROJECT,
+  SUBJECT_MAX_BYTES,
+  sanitizeSubjectSegment,
+} from "./subject";
+
+/**
+ * The subjects of Envoy's native delivery: the mailboxes, live subjects, control records and
+ * request subjects that fan-out, catch-up, the role service and the client libraries share, and
+ * the daemon's agent-input family. Each constant here is the one source of its words:
+ * `scripts/gen-go-envoy-native-subjects.ts` writes them into
+ * `packages/envoy/listenerwire/native/subjects_generated.go`, and the Go builders in that package
+ * use the generated names. `fixtures/envoy-native/subjects.json` and
+ * `fixtures/envoy-native/agent-input.json` hold both languages to the same subjects.
+ *
+ * A project-less direct message keeps today's name, `agentSubject(NO_PROJECT, sid)`
+ * (`notifications.agent._.<sid>`), so no builder for it is added here.
+ */
+
+/** A session context's mailbox in ENVOY_MAILBOXES: `<prefix><sid>.<ctx>`. */
+export const ENVOY_SESSION_MAILBOX_PREFIX = "notifications.envoy.mailbox.session." as const;
+/** A role's mailbox in ENVOY_MAILBOXES: `<prefix><project>.<role>`, the project a token of its own. */
+export const ENVOY_ROLE_MAILBOX_PREFIX = "notifications.envoy.mailbox.role." as const;
+/** The mailbox stream's fence of one fan-out partition: `<prefix><partition>`. */
+export const ENVOY_MAILBOX_FENCE_PREFIX = "notifications.envoy.mailbox.fence." as const;
+/** The live subject a session context's copies are republished to: `<prefix><sid>.<ctx>`. */
+export const ENVOY_SESSION_LIVE_PREFIX = "envoy.live.session." as const;
+/** A repository's authority record: `<prefix><owner>.<repo>`, in the lower-case encoding below. */
+export const ENVOY_AUTHORITY_RECORD_PREFIX = "notifications.envoy.authority.repository." as const;
+/** The authority writer's pass record, one subject for every pass. */
+export const ENVOY_AUTHORITY_PASS_SUBJECT = "notifications.envoy.authority.pass" as const;
+/** A session context's own control record: `<prefix><sid>.<ctx>`. */
+export const ENVOY_CONTEXT_PREFIX = "notifications.envoy.context." as const;
+/** The copy fence of one fan-out partition on the source stream: `<prefix><partition>`. */
+export const ENVOY_COPY_FENCE_PREFIX = "notifications.envoy.fanout.owner." as const;
+/** A session context's dead letters: `<prefix><sid>.<ctx>`. */
+export const ENVOY_DEAD_LETTER_PREFIX = "notifications.envoy.deadletter." as const;
+/** Catch-up's request subjects: `<prefix><verb>.session.<sid>.<ctx>` for a session context and
+ *  `<prefix>read.daemon.<token>` for a daemon's trusted read. */
+export const ENVOY_CATCHUP_PREFIX = "envoy.catchup.v1." as const;
+/** The reply prefix of a session context's requests: `<prefix><sid>.<ctx>`. */
+export const ENVOY_SESSION_INBOX_PREFIX = "_INBOX_envoy.session." as const;
+/** The reply prefix of a daemon's requests: `<prefix><token>`. */
+export const ENVOY_DAEMON_INBOX_PREFIX = "_INBOX_envoy.daemon." as const;
+/** The barrier the operator's `agent-input-cut` verb publishes, a named control family of
+ *  ENVOY_NOTIFICATIONS that answers no project. */
+export const AGENT_INPUT_CUT_SUBJECT = "notifications.envoy.agentinput.cut" as const;
+/** The KV buckets of presence, session positions and transfers. */
+export const ENVOY_PRESENCE_BUCKET = "envoy_presence" as const;
+export const ENVOY_POSITIONS_BUCKET = "envoy_session_positions" as const;
+export const ENVOY_TRANSFERS_BUCKET = "envoy_transfers" as const;
+/** What a private project's lane begins with, before the project and the public subject. */
+export const PRIVATE_PROJECT_SUBJECT_PREFIX = "private." as const;
+
+/**
+ * The most bytes a session id of the native path holds. A session's legacy consumer is named
+ * `s-<sid>` (`bus.SessionConsumerName`), and NATS refuses a consumer name over 255 bytes
+ * (`maxConsumerNameBytes` in packages/envoy/internal/bus/stream.go), so no session the listener
+ * delivers to today has a longer id, and every subject below that names one stays far under
+ * `SUBJECT_MAX_BYTES`.
+ */
+export const ENVOY_SESSION_ID_MAX_BYTES = 253;
+
+/** A catch-up verb: one lowercase word. */
+const CATCHUP_VERB = /^[a-z][a-z0-9_-]*$/;
+
+/**
+ * Whether `token` is one NATS subject token that names nothing but itself: non-empty, well-formed
+ * text holding no `.`, `*`, `>`, white space as Go's `unicode.IsSpace` reads it, or control
+ * character as `unicode.IsControl` does. The rule of `natsgrant.SessionToken`, which the Go twin,
+ * `native.ValidSubjectToken`, restates because the wire package imports no other Envoy package.
+ */
+export function isSubjectToken(token: string): boolean {
+  if (token === "" || !isWellFormedText(token)) return false;
+  for (const character of token) {
+    if (character === "." || character === "*" || character === ">") return false;
+    if (goBlankPattern.test(character) || CONTROL_CHARACTER.test(character)) return false;
+  }
+  return true;
+}
+
+/** Whether `sid` is a session id of the native path: one subject token (`isSubjectToken`) of at
+ *  most `ENVOY_SESSION_ID_MAX_BYTES` bytes. */
+export function isEnvoySessionId(sid: string): boolean {
+  return isSubjectToken(sid) && utf8Bytes(sid) <= ENVOY_SESSION_ID_MAX_BYTES;
+}
+
+/** Whether `ctx` is a context id: lowercase hexadecimal SHA-256 (`contextId`). */
+export function isContextId(ctx: string): boolean {
+  return isDigestHex(ctx);
+}
+
+/** The session and context a session context's mailbox subject names (`sessionMailboxSubject`),
+ *  or undefined for any other subject. */
+export function parseSessionMailboxSubject(
+  subject: string
+): { readonly sid: string; readonly ctx: string } | undefined {
+  if (!subject.startsWith(ENVOY_SESSION_MAILBOX_PREFIX)) return undefined;
+  const [sid = "", ctx = "", ...extra] = subject
+    .slice(ENVOY_SESSION_MAILBOX_PREFIX.length)
+    .split(".");
+  return extra.length === 0 && isEnvoySessionId(sid) && isContextId(ctx) ? { sid, ctx } : undefined;
+}
+
+/** The project a Legion project token names, as the `notifications.legion.>` row of
+ *  `subjectProject` reads it: the token's upper case when the token is lowercase letters and
+ *  digits and that upper case is a project key, and undefined otherwise. */
+export function legionTokenProject(token: string): string | undefined {
+  if (!isLegionProjectToken(token)) return undefined;
+  const project = token.toUpperCase();
+  return PROJECT_KEY_PATTERN.test(project) ? project : undefined;
+}
+
+function refuse(what: string, value: unknown): never {
+  throw new Error(`${what}: ${JSON.stringify(value)}`);
+}
+
+function sessionAndContext(sid: string, ctx: string): string {
+  if (!isEnvoySessionId(sid)) refuse("not a session id of the native path", sid);
+  if (!isContextId(ctx)) refuse("not a context id", ctx);
+  return `${sid}.${ctx}`;
+}
+
+function bounded(subject: string): string {
+  if (utf8Bytes(subject) > SUBJECT_MAX_BYTES) {
+    refuse(`a subject longer than ${SUBJECT_MAX_BYTES} bytes`, subject);
+  }
+  return subject;
+}
+
+function partitionToken(partition: number): string {
+  if (!Number.isSafeInteger(partition) || partition < 0) {
+    refuse("not a partition number", partition);
+  }
+  return String(partition);
+}
+
+function legionToken(token: string): string {
+  if (!isLegionProjectToken(token)) refuse("not a Legion project token", token);
+  return token;
+}
+
+export function sessionMailboxSubject(sid: string, ctx: string): string {
+  return `${ENVOY_SESSION_MAILBOX_PREFIX}${sessionAndContext(sid, ctx)}`;
+}
+
+/** A role's mailbox, under its project as a token of its own: a project key, or `NO_PROJECT` for a
+ *  role of no project. */
+export function roleMailboxSubject(project: string, role: string): string {
+  if (project !== NO_PROJECT && !PROJECT_KEY_PATTERN.test(project)) {
+    refuse("not a project key", project);
+  }
+  if (!isSubjectToken(role)) refuse("not a role of one subject token", role);
+  return bounded(`${ENVOY_ROLE_MAILBOX_PREFIX}${project}.${role}`);
+}
+
+export function sessionLiveSubject(sid: string, ctx: string): string {
+  return `${ENVOY_SESSION_LIVE_PREFIX}${sessionAndContext(sid, ctx)}`;
+}
+
+/**
+ * A repository's authority record, keyed by the GitHub producers' own encoding of the repository
+ * (`sanitizeSubjectSegment` of the owner and of the name, as `githubSubject` writes them) in lower
+ * case, so `acme/a.b` and `acme/A_B` share one key. Only ASCII letters are lowered: a GitHub owner
+ * and name are ASCII, and both languages lower those alike.
+ */
+export function repositoryAuthoritySubject(owner: string, repo: string): string {
+  const key = [owner, repo].map((part) => {
+    const token = sanitizeSubjectSegment(part).replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+    if (!isSubjectToken(token)) refuse("not a repository part of one subject token", part);
+    return token;
+  });
+  return bounded(`${ENVOY_AUTHORITY_RECORD_PREFIX}${key.join(".")}`);
+}
+
+export function contextSubject(sid: string, ctx: string): string {
+  return `${ENVOY_CONTEXT_PREFIX}${sessionAndContext(sid, ctx)}`;
+}
+
+/** A session context's catch-up request: `envoy.catchup.v1.<verb>.session.<sid>.<ctx>`. */
+export function sessionServiceSubject(verb: string, sid: string, ctx: string): string {
+  if (!CATCHUP_VERB.test(verb)) refuse("not a catch-up verb", verb);
+  return bounded(`${ENVOY_CATCHUP_PREFIX}${verb}.session.${sessionAndContext(sid, ctx)}`);
+}
+
+export function sessionReplyPrefix(sid: string, ctx: string): string {
+  return `${ENVOY_SESSION_INBOX_PREFIX}${sessionAndContext(sid, ctx)}`;
+}
+
+export function copyFenceSubject(partition: number): string {
+  return `${ENVOY_COPY_FENCE_PREFIX}${partitionToken(partition)}`;
+}
+
+export function mailboxFenceSubject(partition: number): string {
+  return `${ENVOY_MAILBOX_FENCE_PREFIX}${partitionToken(partition)}`;
+}
+
+export function deadLetterSubject(sid: string, ctx: string): string {
+  return `${ENVOY_DEAD_LETTER_PREFIX}${sessionAndContext(sid, ctx)}`;
+}
+
+/** The subject of a session's transfer key, `<sid>` in the `envoy_transfers` bucket. */
+export function transferKeySubject(sid: string): string {
+  if (!isEnvoySessionId(sid)) refuse("not a session id of the native path", sid);
+  return `$KV.${ENVOY_TRANSFERS_BUCKET}.${sid}`;
+}
+
+/** A Legion daemon's trusted read, under its project token. */
+export function daemonReadSubject(token: string): string {
+  return `${ENVOY_CATCHUP_PREFIX}read.daemon.${legionToken(token)}`;
+}
+
+export function daemonReplyPrefix(token: string): string {
+  return `${ENVOY_DAEMON_INBOX_PREFIX}${legionToken(token)}`;
+}
+
+/** Every native family of the source and mailbox streams, each as the pattern naming all of it:
+ *  `subjectProject` has a row for each, answering no project. */
+export function envoyNativeFamilies(): string[] {
+  return [
+    `${ENVOY_SESSION_MAILBOX_PREFIX}>`,
+    `${ENVOY_ROLE_MAILBOX_PREFIX}>`,
+    `${ENVOY_MAILBOX_FENCE_PREFIX}>`,
+    `${ENVOY_CONTEXT_PREFIX}>`,
+    `${ENVOY_AUTHORITY_RECORD_PREFIX}>`,
+    ENVOY_AUTHORITY_PASS_SUBJECT,
+    `${ENVOY_COPY_FENCE_PREFIX}>`,
+    `${ENVOY_DEAD_LETTER_PREFIX}>`,
+    AGENT_INPUT_CUT_SUBJECT,
+  ];
+}
+
+/**
+ * A project's wake lane: `legionWakeSubject` of the project's token (`legionProjectToken`), so
+ * `INFRA` wakes on `notifications.legion.infra.wake`; a private project's lane is
+ * `private.<project>.` followed by that subject, which needs the project to be one subject token.
+ * The Go twin is `listenerwire.ProjectWakeSubject`.
+ */
+export function projectWakeSubject(project: string, isPrivate: boolean): string {
+  const subject = legionWakeSubject(legionProjectToken(project, "project"));
+  if (!isPrivate) return subject;
+  if (!isSubjectToken(project)) refuse("not a private project of one subject token", project);
+  return bounded(`${PRIVATE_PROJECT_SUBJECT_PREFIX}${project}.${subject}`);
+}
+
+/** The token after a daemon's project token that opens its agent-input family. */
+export const AGENT_INPUT_SEGMENT = "input" as const;
+/** The one version of the agent-input family this build reads and writes. */
+export const AGENT_INPUT_VERSION = "v1" as const;
+export const AGENT_INPUT_KINDS = ["instruction", "control"] as const;
+export type AgentInputKind = (typeof AGENT_INPUT_KINDS)[number];
+
+/** What `parseAgentInputSubject` tells a subject apart as: one of the family, a subject under the
+ *  family's prefix that does not parse, and a subject outside the family. */
+export const AGENT_INPUT_IN_FAMILY = "agent_input" as const;
+export const AGENT_INPUT_MALFORMED = "malformed" as const;
+export const AGENT_INPUT_OUTSIDE = "outside" as const;
+
+/** Why a subject under the family's prefix does not parse, in the order the parser asks. */
+export const AGENT_INPUT_MALFORMED_REASONS = [
+  "empty_token",
+  "wildcard_token",
+  "project_less_token",
+  "token_names_no_project",
+  "token_count",
+  "unsupported_version",
+  "invalid_session",
+  "unknown_kind",
+] as const;
+export type AgentInputMalformedReason = (typeof AGENT_INPUT_MALFORMED_REASONS)[number];
+
+/** The permanent refusal a library gives a family copy it does not hand the host, and its cases:
+ *  a copy from a role mailbox, a copy for another session, a copy whose origin project is not its
+ *  token's, a copy of a version or kind the library does not support, and an origin subject under
+ *  the family's prefix that does not parse. */
+export const AGENT_INPUT_REFUSED = "agent_input_refused" as const;
+export const AGENT_INPUT_REFUSAL_CASES = [
+  "role_mailbox",
+  "other_session",
+  "project_mismatch",
+  "unsupported_version_or_kind",
+  "malformed",
+] as const;
+export type AgentInputRefusalCase = (typeof AGENT_INPUT_REFUSAL_CASES)[number];
+
+/** One agent input's subject read back: the daemon's project token and the project it names, the
+ *  addressed session, the kind and the version. */
+export interface AgentInput {
+  readonly token: string;
+  readonly project: string;
+  readonly session: string;
+  readonly kind: AgentInputKind;
+  readonly version: string;
+}
+
+export type AgentInputParse =
+  | { readonly class: typeof AGENT_INPUT_IN_FAMILY; readonly input: AgentInput }
+  | { readonly class: typeof AGENT_INPUT_MALFORMED; readonly reason: AgentInputMalformedReason }
+  | { readonly class: typeof AGENT_INPUT_OUTSIDE };
+
+function isAgentInputKind(kind: string): kind is AgentInputKind {
+  return (AGENT_INPUT_KINDS as readonly string[]).includes(kind);
+}
+
+/** The subject of one daemon instruction or control:
+ *  `notifications.legion.<token>.input.v1.<sid>.<kind>`. The token must name a project. */
+export function agentInputSubject(token: string, sid: string, kind: string): string {
+  if (legionTokenProject(token) === undefined) refuse("not a token that names a project", token);
+  if (!isEnvoySessionId(sid)) refuse("not a session id of the native path", sid);
+  if (!isAgentInputKind(kind)) refuse("not an agent-input kind", kind);
+  return `${LEGION_NOTICE_TOPIC_PREFIX}${token}.${AGENT_INPUT_SEGMENT}.${AGENT_INPUT_VERSION}.${sid}.${kind}`;
+}
+
+/**
+ * Reads `subject` against the agent-input family. A subject under the family's prefix,
+ * `notifications.legion.<token>.input.` followed by at least one more token, is one of the family
+ * only when it is exactly `<token>.input.v1.<sid>.<kind>` with a token that names a project, a
+ * session id and a known kind; any other subject under the prefix is malformed, with the first
+ * reason found. Every other subject is outside the family, `notifications.legion.infra.state`
+ * among them.
+ */
+export function parseAgentInputSubject(subject: string): AgentInputParse {
+  const tokens = subject.split(".");
+  const [notifications, legion, token = "", segment] = tokens;
+  if (
+    tokens.length < 5 ||
+    `${notifications}.${legion}.` !== LEGION_NOTICE_TOPIC_PREFIX ||
+    segment !== AGENT_INPUT_SEGMENT
+  ) {
+    return { class: AGENT_INPUT_OUTSIDE };
+  }
+  const malformed = (reason: AgentInputMalformedReason): AgentInputParse => ({
+    class: AGENT_INPUT_MALFORMED,
+    reason,
+  });
+  if (token === "") return malformed("empty_token");
+  if (token === "*" || token === ">") return malformed("wildcard_token");
+  if (token === NO_PROJECT) return malformed("project_less_token");
+  const project = legionTokenProject(token);
+  if (project === undefined) return malformed("token_names_no_project");
+  const rest = tokens.slice(4);
+  if (rest.length !== 3) return malformed("token_count");
+  const [version = "", session = "", kind = ""] = rest;
+  if (version !== AGENT_INPUT_VERSION) return malformed("unsupported_version");
+  if (!isEnvoySessionId(session)) return malformed("invalid_session");
+  if (!isAgentInputKind(kind)) return malformed("unknown_kind");
+  return { class: AGENT_INPUT_IN_FAMILY, input: { token, project, session, kind, version } };
+}
+
+/** The verified origin a library gives the host for one copy: the origin subject and project
+ *  fan-out wrote, and, for the agent-input family alone, the parsed input. */
+export interface NativeOrigin {
+  readonly subject: string;
+  readonly project: string;
+  readonly agentInput?: AgentInput;
+}
+
+export interface AgentInputRefusal {
+  readonly reason: typeof AGENT_INPUT_REFUSED;
+  readonly case: AgentInputRefusalCase;
+}
+
+/** The copy a library reads the origin of: the mailbox subject the frame names, the copy's
+ *  `Envoy-Origin-Subject` and `Envoy-Origin-Project`, and the session receiving it. */
+export interface NativeOriginFrame {
+  readonly mailboxSubject: string;
+  readonly originSubject: string;
+  readonly originProject: string;
+  readonly session: string;
+}
+
+/**
+ * The origin of one accepted copy, or the refusal of a family copy the host must not handle. A
+ * subject outside the family is ordinary input whatever its body says. A subject under the
+ * family's prefix is refused when it comes from a role mailbox, when it does not parse (an
+ * unsupported version or kind, or any other malformed subject), when it addresses another session
+ * and when its origin project is not its token's, in that order.
+ */
+export function readNativeOrigin(
+  frame: NativeOriginFrame
+): { readonly origin: NativeOrigin } | { readonly refused: AgentInputRefusal } {
+  const refused = (refusalCase: AgentInputRefusalCase) => ({
+    refused: { reason: AGENT_INPUT_REFUSED, case: refusalCase },
+  });
+  const parsed = parseAgentInputSubject(frame.originSubject);
+  if (parsed.class === AGENT_INPUT_OUTSIDE) {
+    return { origin: { subject: frame.originSubject, project: frame.originProject } };
+  }
+  if (frame.mailboxSubject.startsWith(ENVOY_ROLE_MAILBOX_PREFIX)) return refused("role_mailbox");
+  if (parsed.class === AGENT_INPUT_MALFORMED) {
+    return refused(
+      parsed.reason === "unsupported_version" || parsed.reason === "unknown_kind"
+        ? "unsupported_version_or_kind"
+        : "malformed"
+    );
+  }
+  if (parsed.input.session !== frame.session) return refused("other_session");
+  if (parsed.input.project !== frame.originProject) return refused("project_mismatch");
+  return {
+    origin: {
+      subject: frame.originSubject,
+      project: frame.originProject,
+      agentInput: parsed.input,
+    },
+  };
+}

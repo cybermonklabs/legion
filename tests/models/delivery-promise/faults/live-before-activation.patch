@@ -1,0 +1,12 @@
+# live-before-activation: N handles a live frame before its activation point and skips O's unhandled copy, which violates deliveredOrGap.
+--- a/tests/models/delivery-promise/delivery_promise.qnt
++++ b/tests/models/delivery-promise/delivery_promise.qnt
+@@ -443,7 +443,7 @@
+     all {
+       liveEnabled(c),
+       if (q <= k.rseq) all { clients' = clients.set(c, rest), fate' = fate }
+-      else if (not(activated(c))) all { clients' = clients.set(c, startRead(k)), fate' = fate }
++      else if (k.sid != mailbox.sid) all { clients' = clients.set(c, startRead(k)), fate' = fate }
+       else if (pred(c, q) == k.mseq) all { clients' = clients.set(c, handle(rest, c, q)), fate' = outcome(fate, c, q) }
+       else all { clients' = clients.set(c, startRead(k)), fate' = fate },
+       env' = env, stream' = stream, mailbox' = mailbox, fanout' = fanout,

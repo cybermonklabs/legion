@@ -84,6 +84,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/id",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
     ],
 )
 

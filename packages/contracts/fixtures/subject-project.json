@@ -15,7 +15,17 @@
     "notifications.envoy.exceptions.>",
     "notifications.envoy.kept.>",
     "notifications.envoy.resume.>",
-    "notifications.envoy.takeover.>"
+    "notifications.envoy.takeover.>",
+    "notifications.envoy.mailbox.session.>",
+    "notifications.envoy.mailbox.role.>",
+    "notifications.envoy.mailbox.fence.>",
+    "notifications.envoy.context.>",
+    "notifications.envoy.authority.repository.>",
+    "notifications.envoy.authority.pass",
+    "notifications.envoy.fanout.owner.>",
+    "notifications.envoy.deadletter.>",
+    "notifications.envoy.agentinput.cut",
+    "$KV.envoy_transfers.>"
   ],
   "builders": [
     {
@@ -264,6 +274,48 @@
       "ok": true
     },
     { "subject": "notifications.envoy.deliver.ses_a", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.mailbox.role.PRIV.legion-priv-priv-1-architect",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.envoy.mailbox.fence.3", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.envoy.context.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    {
+      "subject": "notifications.envoy.authority.repository.acme.widgets",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.envoy.authority.pass", "project": "_", "repo": "", "ok": true },
+    { "subject": "notifications.envoy.fanout.owner.0", "project": "_", "repo": "", "ok": true },
+    {
+      "subject": "notifications.envoy.deadletter.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "project": "_",
+      "repo": "",
+      "ok": true
+    },
+    { "subject": "notifications.envoy.agentinput.cut", "project": "_", "repo": "", "ok": true },
+    { "subject": "$KV.envoy_transfers.ses_a", "project": "_", "repo": "", "ok": true },
+    { "subject": "$KV.envoy_presence.ses_a._", "project": "", "repo": "", "ok": false },
+    {
+      "subject": "notifications.legion.priv.input.v1.ses_a.instruction",
+      "project": "PRIV",
+      "repo": "",
+      "ok": true
+    },
     { "subject": "notifications.somethingnew.PRIV.x", "project": "_", "repo": "", "ok": true },
     { "subject": "agent.stream.ses_a.frames", "project": "", "repo": "", "ok": false },
     { "subject": "", "project": "", "repo": "", "ok": false }

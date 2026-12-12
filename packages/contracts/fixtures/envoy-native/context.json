@@ -1,0 +1,86 @@
+{
+  "description": "Context ids (contextId in src/envoy-native-context.ts, native.ContextID in packages/envoy/listenerwire/native): lowercase hexadecimal SHA-256 of the UTF-8 text JSON.stringify writes for [\"envoy-context-v1\", sid, scope, read_only, projects], with projects each once and in UTF-8 byte order. json is that text. A project list in another order or with a duplicate gives the same id; read_only and the session each change it; the mixed-case list sorts bytewise, never by locale (alpha, Alpha, beta, Beta would hash to de0d480e1348d04dbb849c074fc8f06df6525c5bac8f94ab110522596269da0e); the code-point list sorts by UTF-8 bytes, not UTF-16 units; and the escaped scope is written as JSON.stringify writes it, with <, >, &, U+2028, DEL and / unescaped.",
+  "vectors": [
+    {
+      "name": "two projects in byte order",
+      "sid": "ses_a",
+      "scope": "projects",
+      "read_only": false,
+      "projects": ["INFRA", "LEGION"],
+      "json": "[\"envoy-context-v1\",\"ses_a\",\"projects\",false,[\"INFRA\",\"LEGION\"]]",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "name": "the same projects in another order",
+      "sid": "ses_a",
+      "scope": "projects",
+      "read_only": false,
+      "projects": ["LEGION", "INFRA"],
+      "json": "[\"envoy-context-v1\",\"ses_a\",\"projects\",false,[\"INFRA\",\"LEGION\"]]",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "name": "the same projects with a duplicate",
+      "sid": "ses_a",
+      "scope": "projects",
+      "read_only": false,
+      "projects": ["INFRA", "LEGION", "INFRA"],
+      "json": "[\"envoy-context-v1\",\"ses_a\",\"projects\",false,[\"INFRA\",\"LEGION\"]]",
+      "ctx": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "name": "read only",
+      "sid": "ses_a",
+      "scope": "projects",
+      "read_only": true,
+      "projects": ["INFRA", "LEGION"],
+      "json": "[\"envoy-context-v1\",\"ses_a\",\"projects\",true,[\"INFRA\",\"LEGION\"]]",
+      "ctx": "27a8f9ad843ca09a7525409623aac4a1a8e9353f465ec6111e4a832f25abcc8b"
+    },
+    {
+      "name": "another session",
+      "sid": "ses_b",
+      "scope": "projects",
+      "read_only": false,
+      "projects": ["INFRA", "LEGION"],
+      "json": "[\"envoy-context-v1\",\"ses_b\",\"projects\",false,[\"INFRA\",\"LEGION\"]]",
+      "ctx": "5d269917838503b46a57356907cb848ea65d829393139559bd059a876d5f32c9"
+    },
+    {
+      "name": "mixed case sorts bytewise",
+      "sid": "ses_a",
+      "scope": "projects",
+      "read_only": false,
+      "projects": ["beta", "Alpha", "alpha", "Beta"],
+      "json": "[\"envoy-context-v1\",\"ses_a\",\"projects\",false,[\"Alpha\",\"Beta\",\"alpha\",\"beta\"]]",
+      "ctx": "490099e506134e30f1b9829639eeb6b7225f581b29714122d44060e7df7bd427"
+    },
+    {
+      "name": "code points sort by UTF-8 bytes",
+      "sid": "ses_a",
+      "scope": "projects",
+      "read_only": false,
+      "projects": ["\ud83d\ude00", "\uff21", "a"],
+      "json": "[\"envoy-context-v1\",\"ses_a\",\"projects\",false,[\"a\",\"\uff21\",\"\ud83d\ude00\"]]",
+      "ctx": "2275129f4ddd534042c7782a155b611532c97c91bbd0523e7baaa9c74a80fbc0"
+    },
+    {
+      "name": "no projects",
+      "sid": "ses_a",
+      "scope": "all",
+      "read_only": true,
+      "projects": [],
+      "json": "[\"envoy-context-v1\",\"ses_a\",\"all\",true,[]]",
+      "ctx": "c93ba55e9fcc590d43e7eb51f809ff0a155efe1839c0fbaaa9f1b740dcca86d6"
+    },
+    {
+      "name": "a scope JSON.stringify escapes only where it must",
+      "sid": "ses_a",
+      "scope": "a\"b\\c\nd\u0001e<f>&g\u2028h/\u007f",
+      "read_only": false,
+      "projects": ["INFRA"],
+      "json": "[\"envoy-context-v1\",\"ses_a\",\"a\\\"b\\\\c\\nd\\u0001e<f>&g\u2028h/\u007f\",false,[\"INFRA\"]]",
+      "ctx": "973e0d71b237ced16f3312ca1d2f4c8dd1c90432f2c77f1dbe1678b6cacc0200"
+    }
+  ]
+}

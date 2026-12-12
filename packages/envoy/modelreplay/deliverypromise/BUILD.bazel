@@ -1,0 +1,10 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "deliverypromise_test",
+    srcs = ["trace_test.go"],
+    data = [
+        "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
+    ],
+    deps = ["//packages/envoy/modelreplay"],
+)

@@ -1,0 +1,57 @@
+package native
+
+import (
+	"fmt"
+	"math/bits"
+)
+
+// The encoded maxima of the records, which the provisioning sizes the native stores by. Each text
+// field of a record is bounded and holds no control character, and the codecs write JSON with no
+// HTML escape, so a text field's JSON is at most twice its bytes and two quotes: a quote and a
+// backslash are each written as two bytes. sizes_test.go encodes the maximal record of each and
+// holds the constant to its length.
+
+// PresenceMaxBytes is the encoded maximum of a presence (EncodePresence): the session id at
+// SessionIDMaxBytes, every text field at its Presence*MaxBytes bound, each byte one JSON writes
+// as two, a client instance id (so instance_missing is false), PresenceCapabilitiesMax capability
+// words of PresenceCapabilityMaxBytes, and a tmux place at every bound, zoomed false, its indexes
+// at PresenceTmuxIndexMax and its layout at PresenceTmuxLayoutMaxBytes.
+const PresenceMaxBytes = 20801
+
+// PositionMaxBytes is the encoded maximum of a native position (EncodeNativePosition), above the
+// legacy position's: both stream identities at StreamIDMaxBytes, whose characters JSON writes as
+// they are, the mailbox subject of a session id at SessionIDMaxBytes of bytes JSON writes as two,
+// every sequence and count at JSONSequenceMax, an accounted_at with nine fractional digits, and
+// the longest outcome.
+const PositionMaxBytes = 1069
+
+// TransferMaxBytes is the encoded maximum of a transfer value (EncodeTransfer):
+// TransferValueMaxBytes, whose derivation is in packages/contracts' ENVOY_TRANSFER_VALUE_MAX_BYTES.
+// The followed subjects are bounded by that value rather than by a count: they are the session's
+// consumer filter subjects, which the listener already sends in one consumer create request
+// within NATS's 1 MiB max payload (refused in cmd/listener/session_delivery.go), and the transfer
+// value is one KV message under the same max payload, less the compare-and-set headers' room.
+const TransferMaxBytes = TransferValueMaxBytes
+
+// presenceInstancesPerConnection is how many times the live client instances the envoy_presence
+// bucket holds room for: ten times the instances measured.
+const presenceInstancesPerConnection = 10
+
+// PresenceBucketBytes is the size of the envoy_presence bucket for liveSessions live sessions,
+// each with connectionsPerSession native hub connections: ten times the live client instances,
+// each at PresenceMaxBytes. Its inputs are the delivery benchmark's reading of live sessions (T5)
+// and its reading of native hub connections for each live session (T15). A key keeps one entry, and
+// the bucket keeps an entry one hour after its last put, so an instance that stopped within the
+// hour still holds its room; the factor of ten covers those and growth. A product past 2^64 - 1 is
+// refused.
+func PresenceBucketBytes(liveSessions, connectionsPerSession uint64) (uint64, error) {
+	product := uint64(presenceInstancesPerConnection)
+	for _, factor := range []uint64{liveSessions, connectionsPerSession, PresenceMaxBytes} {
+		high, low := bits.Mul64(product, factor)
+		if high != 0 {
+			return 0, fmt.Errorf("native: the presence bucket for %d live sessions of %d connections each is past 2^64 - 1 bytes", liveSessions, connectionsPerSession)
+		}
+		product = low
+	}
+	return product, nil
+}

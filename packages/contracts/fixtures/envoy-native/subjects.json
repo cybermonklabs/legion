@@ -1,0 +1,199 @@
+{
+  "description": "The native subjects (src/envoy-native-subjects.ts and packages/envoy/listenerwire/native/subjects.go): each builder's subject for its arguments, each refused argument, the native families subjectProject has a row for, the session ids of the native path, and each project's wake lane (projectWakeSubject, listenerwire.ProjectWakeSubject), whose project goes through legionProjectToken: INFRA wakes on notifications.legion.infra.wake, never notifications.legion.INFRA.wake. A project-less direct message keeps agentSubject(NO_PROJECT, sid).",
+  "families": [
+    "notifications.envoy.mailbox.session.>",
+    "notifications.envoy.mailbox.role.>",
+    "notifications.envoy.mailbox.fence.>",
+    "notifications.envoy.context.>",
+    "notifications.envoy.authority.repository.>",
+    "notifications.envoy.authority.pass",
+    "notifications.envoy.fanout.owner.>",
+    "notifications.envoy.deadletter.>",
+    "notifications.envoy.agentinput.cut"
+  ],
+  "builders": [
+    {
+      "fn": "sessionMailboxSubject",
+      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "want": "notifications.envoy.mailbox.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "roleMailboxSubject",
+      "args": ["INFRA", "legion-infra-infra-12-architect"],
+      "want": "notifications.envoy.mailbox.role.INFRA.legion-infra-infra-12-architect"
+    },
+    {
+      "fn": "roleMailboxSubject",
+      "args": ["_", "lead-reviewer"],
+      "want": "notifications.envoy.mailbox.role._.lead-reviewer"
+    },
+    {
+      "fn": "sessionLiveSubject",
+      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "want": "envoy.live.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "repositoryAuthoritySubject",
+      "args": ["Acme", "Widgets"],
+      "want": "notifications.envoy.authority.repository.acme.widgets"
+    },
+    {
+      "fn": "repositoryAuthoritySubject",
+      "args": ["sjawhar", ".github"],
+      "want": "notifications.envoy.authority.repository.sjawhar._github"
+    },
+    {
+      "fn": "repositoryAuthoritySubject",
+      "args": ["acme", "a.b"],
+      "want": "notifications.envoy.authority.repository.acme.a_b"
+    },
+    {
+      "fn": "repositoryAuthoritySubject",
+      "args": ["ACME", "A_B"],
+      "want": "notifications.envoy.authority.repository.acme.a_b"
+    },
+    {
+      "fn": "contextSubject",
+      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "want": "notifications.envoy.context.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "sessionServiceSubject",
+      "args": ["read", "ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "want": "envoy.catchup.v1.read.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    {
+      "fn": "sessionServiceSubject",
+      "args": [
+        "register",
+        "ses_b",
+        "5d269917838503b46a57356907cb848ea65d829393139559bd059a876d5f32c9"
+      ],
+      "want": "envoy.catchup.v1.register.session.ses_b.5d269917838503b46a57356907cb848ea65d829393139559bd059a876d5f32c9"
+    },
+    {
+      "fn": "sessionReplyPrefix",
+      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "want": "_INBOX_envoy.session.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    { "fn": "copyFenceSubject", "args": [0], "want": "notifications.envoy.fanout.owner.0" },
+    { "fn": "copyFenceSubject", "args": [17], "want": "notifications.envoy.fanout.owner.17" },
+    { "fn": "mailboxFenceSubject", "args": [3], "want": "notifications.envoy.mailbox.fence.3" },
+    {
+      "fn": "deadLetterSubject",
+      "args": ["ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"],
+      "want": "notifications.envoy.deadletter.ses_a.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+    },
+    { "fn": "transferKeySubject", "args": ["ses_a"], "want": "$KV.envoy_transfers.ses_a" },
+    { "fn": "daemonReadSubject", "args": ["infra"], "want": "envoy.catchup.v1.read.daemon.infra" },
+    {
+      "fn": "daemonReadSubject",
+      "args": ["cybermonklabslegion"],
+      "want": "envoy.catchup.v1.read.daemon.cybermonklabslegion"
+    },
+    { "fn": "daemonReplyPrefix", "args": ["infra"], "want": "_INBOX_envoy.daemon.infra" },
+    { "fn": "agentSubject", "args": ["_", "ses_a"], "want": "notifications.agent._.ses_a" },
+    { "fn": "authorityPassSubject", "args": [], "want": "notifications.envoy.authority.pass" },
+    { "fn": "agentInputCutSubject", "args": [], "want": "notifications.envoy.agentinput.cut" }
+  ],
+  "refused": [
+    {
+      "fn": "sessionMailboxSubject",
+      "args": ["ses.a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+    },
+    {
+      "fn": "sessionMailboxSubject",
+      "args": ["", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+    },
+    {
+      "fn": "sessionMailboxSubject",
+      "args": ["ses a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+    },
+    {
+      "fn": "sessionMailboxSubject",
+      "args": ["ses_*", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+    },
+    { "fn": "sessionMailboxSubject", "args": ["ses_a", "C20B9F"] },
+    {
+      "fn": "sessionMailboxSubject",
+      "args": ["ses_a", "C20B9F433FBD8005EC339BDE4E04DE0363A672A4750190B6C8E6BE7C6EBFBACE"]
+    },
+    {
+      "fn": "contextSubject",
+      "args": [
+        "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ]
+    },
+    { "fn": "roleMailboxSubject", "args": ["infra", "legion-infra-infra-12-architect"] },
+    { "fn": "roleMailboxSubject", "args": ["INFRA", "lead.reviewer"] },
+    { "fn": "roleMailboxSubject", "args": ["INFRA", "*"] },
+    { "fn": "roleMailboxSubject", "args": ["INFRA", ""] },
+    { "fn": "repositoryAuthoritySubject", "args": ["", "widgets"] },
+    { "fn": "repositoryAuthoritySubject", "args": ["acme", "wid\u00a0gets"] },
+    {
+      "fn": "sessionServiceSubject",
+      "args": ["READ", "ses_a", "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"]
+    },
+    {
+      "fn": "sessionServiceSubject",
+      "args": [
+        "read.all",
+        "ses_a",
+        "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace"
+      ]
+    },
+    { "fn": "copyFenceSubject", "args": [-1] },
+    { "fn": "mailboxFenceSubject", "args": [1.5] },
+    { "fn": "transferKeySubject", "args": ["ses>a"] },
+    { "fn": "transferKeySubject", "args": ["INFRA.ses_a"] },
+    { "fn": "daemonReadSubject", "args": ["INFRA"] },
+    { "fn": "daemonReadSubject", "args": ["_"] },
+    { "fn": "daemonReplyPrefix", "args": ["infra.x"] }
+  ],
+  "sessionIds": [
+    { "sid": "ses_a", "valid": true },
+    { "sid": "01a2672e-af01-788a-8b88-caa4ee824007", "valid": true },
+    { "sid": "s\u00e9ssion", "valid": true },
+    { "sid": "\"quoted\"", "valid": true },
+    { "sid": "a\ufeffb", "valid": true },
+    {
+      "sid": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "valid": true
+    },
+    {
+      "sid": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "valid": false
+    },
+    { "sid": "", "valid": false },
+    { "sid": "ses.a", "valid": false },
+    { "sid": "ses*", "valid": false },
+    { "sid": "ses>", "valid": false },
+    { "sid": "ses a", "valid": false },
+    { "sid": "ses\ta", "valid": false },
+    { "sid": "ses\u00a0a", "valid": false },
+    { "sid": "ses\u0085a", "valid": false },
+    { "sid": "ses\u2028a", "valid": false },
+    { "sid": "ses\u3000a", "valid": false },
+    { "sid": "ses\u0000a", "valid": false },
+    { "sid": "ses\u007fa", "valid": false },
+    { "sid": "ses\u0090a", "valid": false }
+  ],
+  "wakes": [
+    { "project": "INFRA", "private": false, "want": "notifications.legion.infra.wake" },
+    {
+      "project": "cybermonklabs/legion",
+      "private": false,
+      "want": "notifications.legion.cybermonklabslegion.wake"
+    },
+    { "project": "PRIV", "private": true, "want": "private.PRIV.notifications.legion.priv.wake" },
+    {
+      "project": "cybermonklabs/legion",
+      "private": true,
+      "want": "private.cybermonklabs/legion.notifications.legion.cybermonklabslegion.wake"
+    },
+    { "project": "-/_ ", "private": false, "refused": true },
+    { "project": "a.b", "private": true, "refused": true },
+    { "project": "PRIV QA", "private": true, "refused": true }
+  ]
+}

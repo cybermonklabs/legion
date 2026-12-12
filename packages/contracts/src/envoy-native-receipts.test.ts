@@ -1,0 +1,62 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { decodeRoleReceiptAnswer, encodeRoleReceiptAnswer } from "./envoy-native-receipts";
+
+// fixtures/envoy-native/receipts.json, which the Go twin runs too
+// (packages/envoy/listenerwire/native/receipts_vectors_test.go), so the two decoders of a role
+// receipt answer cannot drift apart. `context` names the receipt and the project's position the
+// answer was given at, which the decoder never reads: the answer alone decides.
+const fixture = JSON.parse(
+  readFileSync(path.join(import.meta.dir, "../fixtures/envoy-native/receipts.json"), "utf8")
+) as {
+  answers: {
+    name: string;
+    answer: string;
+    context?: { receipt_seq: number; project_position: number };
+    decoded?: Record<string, string | number>;
+    refused?: true;
+  }[];
+};
+
+test("the shared receipt fixture holds its rows", () => {
+  expect(fixture.answers.length).toBeGreaterThanOrEqual(27);
+});
+
+describe("decodeRoleReceiptAnswer", () => {
+  for (const vector of fixture.answers) {
+    test(`${vector.name} is ${vector.refused ? "refused" : `a ${vector.decoded?.outcome}`}`, () => {
+      const answer = decodeRoleReceiptAnswer(vector.answer);
+      if (vector.refused) {
+        expect(answer).toBeUndefined();
+        return;
+      }
+      expect(answer).toBeDefined();
+      if (answer === undefined) return;
+      const decoded = Object.fromEntries(
+        Object.entries(answer).map(([key, value]) => [
+          key,
+          typeof value === "bigint" ? Number(value) : value,
+        ])
+      );
+      expect(decoded).toEqual(vector.decoded as Record<string, string | number>);
+      expect(encodeRoleReceiptAnswer(answer)).toBe(vector.answer);
+    });
+  }
+
+  // A success names the project's current position, which a same-pair resend finds above its
+  // own receipt; a refusal stays a refusal although the receipt is below the position.
+  test("a success keeps the project's position, never the receipt's sequence, and a refusal names none", () => {
+    for (const vector of fixture.answers) {
+      if (vector.context === undefined) continue;
+      const answer = decodeRoleReceiptAnswer(vector.answer);
+      if (answer?.outcome === "success") {
+        expect(Number(answer.position)).toBe(vector.context.project_position);
+      }
+      if (answer?.outcome === "refused") {
+        expect(answer).not.toHaveProperty("position");
+        expect(vector.context.receipt_seq).toBeLessThan(vector.context.project_position);
+      }
+    }
+  });
+});

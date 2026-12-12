@@ -249,6 +249,103 @@
           "use": "go-test-data"
         }
       ]
+    },
+    {
+      "id": "delivery-promise",
+      "kind": "quint",
+      "protocol": "This model specifies the delivery promise of Envoy's native delivery: fan-out's fenced, checkpointed copies into session mailboxes, and each session's catch-up, live delivery, change of scope and explicit gaps.",
+      "owner": "INFRA-8631",
+      "dir": "tests/models/delivery-promise",
+      "code": ["packages/envoy/listenerwire/native"],
+      "quint": {
+        "main": "delivery_promise.qnt",
+        "module": "deliveryPromise",
+        "tests": ["delivery_promise.qnt"]
+      },
+      "properties": [
+        { "name": "deliveredOrGap", "kind": "hold" },
+        { "name": "othersUndelayed", "kind": "hold" },
+        { "name": "windowNoLoss", "kind": "hold" },
+        { "name": "quietFollowApplies", "kind": "hold" },
+        { "name": "formerOwnerRefused", "kind": "hold" },
+        { "name": "ackAfterDurable", "kind": "hold" },
+        { "name": "sourceOrder", "kind": "hold" },
+        { "name": "deliveredSeen", "kind": "witness" },
+        { "name": "retentionGapSeen", "kind": "witness" },
+        { "name": "storeLossGapSeen", "kind": "witness" },
+        { "name": "contextRetiredGapSeen", "kind": "witness" },
+        { "name": "repositoryWithheldGapSeen", "kind": "witness" },
+        { "name": "quietFollowAfterTakeoverSeen", "kind": "witness" },
+        { "name": "mergedViewSeen", "kind": "witness" },
+        { "name": "tracesDecode", "kind": "hold", "go_test": "traces" }
+      ],
+      "go_tests": [
+        {
+          "name": "traces",
+          "module": "packages/envoy",
+          "package": "./modelreplay/deliverypromise",
+          "run": "^TestEachOutcomeTraceDecodes$"
+        }
+      ],
+      "faults": [
+        {
+          "name": "full-window-loses-work",
+          "patch": "tests/models/delivery-promise/faults/full-window-loses-work.patch",
+          "violates": "windowNoLoss"
+        },
+        {
+          "name": "ack-before-copy",
+          "patch": "tests/models/delivery-promise/faults/ack-before-copy.patch",
+          "violates": "ackAfterDurable"
+        },
+        {
+          "name": "quiet-follow-on-later-traffic",
+          "patch": "tests/models/delivery-promise/faults/quiet-follow-on-later-traffic.patch",
+          "violates": "quietFollowApplies"
+        },
+        {
+          "name": "stale-owner-commit",
+          "patch": "tests/models/delivery-promise/faults/stale-owner-commit.patch",
+          "violates": "formerOwnerRefused"
+        },
+        {
+          "name": "tail-without-heartbeat",
+          "patch": "tests/models/delivery-promise/faults/tail-without-heartbeat.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "withheld-without-gap",
+          "patch": "tests/models/delivery-promise/faults/withheld-without-gap.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "inherited-source-seq-skip",
+          "patch": "tests/models/delivery-promise/faults/inherited-source-seq-skip.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "live-before-activation",
+          "patch": "tests/models/delivery-promise/faults/live-before-activation.patch",
+          "violates": "deliveredOrGap"
+        },
+        {
+          "name": "floor-under-old-stream-id",
+          "patch": "tests/models/delivery-promise/faults/floor-under-old-stream-id.patch",
+          "violates": "deliveredOrGap"
+        }
+      ],
+      "depths": {
+        "ci": {
+          "limit": "5m",
+          "simulate": { "seed": "0x51a7", "samples": 20000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "2G" }
+        },
+        "deep": {
+          "simulate": { "samples": 200000, "steps": 40 },
+          "exhaustive": { "workers": 2, "heap": "4G" }
+        }
+      },
+      "inputs": []
     }
   ]
 }
