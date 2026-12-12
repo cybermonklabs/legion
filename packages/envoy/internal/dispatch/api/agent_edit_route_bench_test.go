@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -92,6 +93,8 @@ type agentEditRouteRow struct {
 // settlement out of its timed writes the same way), so no settlement runs inside a row.
 //
 // Every row reports the fixture's markdown length beside B/op, as the document service's rows do.
+// Each finished document is compacted after the service quiesces, with the timer stopped:
+// compact-B/op reports that later pass, not part of the edit's B/op.
 func BenchmarkAgentEditRoute(b *testing.B) {
 	for _, size := range []struct {
 		name  string
@@ -232,6 +235,7 @@ func (f *agentEditRouteFixture) editedPhrase() string {
 // iteration builds its own document, holds or refuses its room, and lets the room go again, all
 // outside the timer.
 func (f *agentEditRouteFixture) run(b *testing.B, row agentEditRouteRow) {
+	var compactBytes uint64
 	b.ReportAllocs()
 	b.ResetTimer()
 	for iteration := range b.N {
@@ -259,9 +263,24 @@ func (f *agentEditRouteFixture) run(b *testing.B, row agentEditRouteRow) {
 		b.StopTimer()
 		f.checkEdit(b, row, artifactID, response)
 		f.releaseDocument(b, peer, artifactID)
+		if err := f.documents.Quiesce(context.Background()); err != nil {
+			b.Fatalf("quiesce after the edit of %s: %v", artifactID, err)
+		}
+		var compactBefore, compactAfter runtime.MemStats
+		runtime.ReadMemStats(&compactBefore)
+		deleted, err := docs.NewPgVersioned(f.database).Compact(context.Background(), artifactID, 1)
+		runtime.ReadMemStats(&compactAfter)
+		compactBytes += compactAfter.TotalAlloc - compactBefore.TotalAlloc
+		if err != nil {
+			b.Fatalf("compact after the edit of %s: %v", artifactID, err)
+		}
+		if row.anchors > 0 && deleted == 0 {
+			b.Fatalf("the anchored document %s compacted no update rows", artifactID)
+		}
 		b.StartTimer()
 	}
 	b.StopTimer()
+	b.ReportMetric(float64(compactBytes)/float64(b.N), "compact-B/op")
 	b.ReportMetric(float64(len(f.markdown)), "markdown-bytes")
 }
 

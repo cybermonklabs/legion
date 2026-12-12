@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -106,6 +107,9 @@ type agentEditRow struct {
 // Every row reports the fixture's markdown length beside B/op and the rise in text_trees rows
 // across the measured iterations. Document writes rely on display reads to fill missing trees,
 // so these edits and loads store none.
+// After each edit, both services quiesce and the finished document is compacted with the timer
+// stopped. compact-B/op reports that later pass separately; no earlier document's queued
+// compaction can allocate inside the next edit's timed window.
 func BenchmarkAgentEdit(b *testing.B) {
 	for _, size := range []struct {
 		name  string
@@ -249,6 +253,7 @@ func (f *agentEditFixture) editedPhrase() string {
 // its room, and lets the room go again, all outside the timer.
 func (f *agentEditFixture) runEdit(b *testing.B, row agentEditRow) {
 	var storedTrees, caughtUp int64
+	var compactBytes uint64
 	b.ReportAllocs()
 	b.ResetTimer()
 	for iteration := range b.N {
@@ -290,9 +295,26 @@ func (f *agentEditFixture) runEdit(b *testing.B, row agentEditRow) {
 		storedTrees += f.storedTreeRows(b) - before
 		f.checkEdit(b, row, artifactID, replacement)
 		f.releaseDocument(b, peer, artifactID)
+		for _, service := range []*Service{f.service, f.other} {
+			if err := service.Quiesce(context.Background()); err != nil {
+				b.Fatalf("quiesce after the edit of %s: %v", artifactID, err)
+			}
+		}
+		var compactBefore, compactAfter runtime.MemStats
+		runtime.ReadMemStats(&compactBefore)
+		deleted, err := NewPgVersioned(f.database).Compact(context.Background(), artifactID, 1)
+		runtime.ReadMemStats(&compactAfter)
+		compactBytes += compactAfter.TotalAlloc - compactBefore.TotalAlloc
+		if err != nil {
+			b.Fatalf("compact after the edit of %s: %v", artifactID, err)
+		}
+		if row.anchors > 0 && deleted == 0 {
+			b.Fatalf("the anchored document %s compacted no update rows", artifactID)
+		}
 		b.StartTimer()
 	}
 	b.StopTimer()
+	b.ReportMetric(float64(compactBytes)/float64(b.N), "compact-B/op")
 	b.ReportMetric(float64(len(f.markdown)), "markdown-bytes")
 	b.ReportMetric(float64(storedTrees)/float64(b.N), "store-version-trees")
 	if row.room == behindRoom {
@@ -371,6 +393,11 @@ func (f *agentEditFixture) runRead(b *testing.B, anchors int, render bool) {
 		b.StartTimer()
 	}
 	b.StopTimer()
+	for _, service := range []*Service{f.service, f.other} {
+		if err := service.Quiesce(context.Background()); err != nil {
+			b.Fatalf("quiesce after reading %s: %v", artifactID, err)
+		}
+	}
 	b.ReportMetric(float64(len(f.markdown)), "markdown-bytes")
 	b.ReportMetric(float64(storedTrees)/float64(b.N), "store-version-trees")
 }
