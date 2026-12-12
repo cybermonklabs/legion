@@ -139,6 +139,17 @@ A context shared by a direct start and keeper pass carries both that deadline an
 Under `-timeout 0`, `answeredStart` leaves the bus's own guard in place.
 A row that tests a bound itself keeps that bound, and a row that owns a fake keeps its clock.
 
+`TestALostRequestFailsAtTheReconnectWhileEveryConnectionLineIsHeld` keeps its logger held from construction.
+Its setup uses a client-owned `WithClock` fake wrapped by `movedAtTheGiveUp` and a `WithoutRealClockBound` context.
+It gives the client's `WithWriteDeadline` and `WithConnectTimeout` the shared give-up too.
+In a bounded run, those timers cannot end setup before the shared wait gives up.
+The connection loss and reconnect timing assertions still use the real clock.
+
+`waitForAckPending` and `waitForAckFloor` each create their own `clock.WithShownDeadline(testwait.Context(t))` before polling.
+Each helper defers the returned release function and uses that context for every `SessionConsumers.Info` call.
+In fresh mode, the reported deadline prevents `consumernames.KVStore.bound` from adding its five-second default.
+The wrapper preserves the shared wait's cancellation and reports a deadline under `-timeout 0` without arming a timer.
+
 `WithCoreSendAnswerWait` sets only one client's subscription-confirmation flush wait in `sendCore`, in place of `coreSendAnswerWait`'s two seconds.
 Zero or less keeps two seconds.
 It changes no other flush, request or publish-window bound.

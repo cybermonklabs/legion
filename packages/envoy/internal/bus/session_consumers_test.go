@@ -14,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/shapetest"
@@ -987,8 +988,10 @@ func untilAnAttemptDecides(t *testing.T, want, prefix string, attempt func(sessi
 // floor.
 func waitForAckFloor(t *testing.T, consumers *SessionConsumers, sessionID string, floor uint64) {
 	t.Helper()
+	ctx, release := clock.WithShownDeadline(testwait.Context(t))
+	defer release()
 	waitUntil(t, fmt.Sprintf("the ack floor of %s to reach %d", sessionID, floor), func() (bool, string) {
-		info, err := consumers.Info(context.Background(), sessionID)
+		info, err := consumers.Info(ctx, sessionID)
 		if err != nil {
 			t.Fatalf("info: %v", err)
 		}
@@ -1664,9 +1667,11 @@ func TestAConsumerCreatedAgainAtTheRecordedFloorHandsBackNothingTheSessionAcked(
 // answers the info that read it.
 func waitForAckPending(t *testing.T, consumers *SessionConsumers, sessionID string, want int) *jetstream.ConsumerInfo {
 	t.Helper()
+	ctx, release := clock.WithShownDeadline(testwait.Context(t))
+	defer release()
 	var info *jetstream.ConsumerInfo
 	waitUntil(t, fmt.Sprintf("the consumer of %s to hold %d messages awaiting an ack", sessionID, want), func() (bool, string) {
-		read, err := consumers.Info(context.Background(), sessionID)
+		read, err := consumers.Info(ctx, sessionID)
 		if err != nil {
 			t.Fatalf("info: %v", err)
 		}
