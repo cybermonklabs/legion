@@ -70,10 +70,14 @@ const (
 	compactUnfoldable
 )
 
-// compactResult is a compaction's outcome and how many rows it deleted.
+// compactResult is a compaction's outcome and how many rows it deleted. For rows that do not fold
+// (compactUnfoldable) it also holds how many rows at or below the fold point it left as stored, and
+// their bytes: what the compaction sweep counts (compactionSweepPass).
 type compactResult struct {
-	outcome compactOutcome
-	deleted int
+	outcome         compactOutcome
+	deleted         int
+	unfoldableRows  int
+	unfoldableBytes int64
 }
 
 // rowVersion names a row: its version and the transaction that wrote it, Postgres's xmin, which
@@ -90,9 +94,10 @@ type foldedRow struct {
 }
 
 // compactFold is what a compaction's read and fold found: the rows at or below the fold point,
-// oldest first, and the state they fold into, or misread naming why they do not fold.
+// oldest first, their bytes, and the state they fold into, or misread naming why they do not fold.
 type compactFold struct {
 	rows    []foldedRow
+	bytes   int64
 	state   []byte
 	misread error
 }
@@ -100,6 +105,12 @@ type compactFold struct {
 // point is the fold point, the newest row the fold read.
 func (f compactFold) point() rowVersion {
 	return f.rows[len(f.rows)-1].rowVersion
+}
+
+// unfoldable is the result of a compaction that leaves the rows it read as stored, since they do
+// not fold.
+func (f compactFold) unfoldable() compactResult {
+	return compactResult{outcome: compactUnfoldable, unfoldableRows: len(f.rows), unfoldableBytes: f.bytes}
 }
 
 // compactRoom folds the room's rows at or below the fold point rule picks into that row, which then
@@ -148,6 +159,9 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 		}
 		return compactResult{}, err
 	}
+	if ended == compactUnfoldable {
+		return folded.unfoldable(), p.passRoomLock(ctx, pool, room, wait)
+	}
 	if folded.rows == nil {
 		return compactResult{outcome: ended}, p.passRoomLock(ctx, pool, room, wait)
 	}
@@ -156,7 +170,7 @@ func (p *PgVersioned) compactRoom(ctx context.Context, room string, rule compact
 	}
 	if folded.misread != nil {
 		p.recordUnfoldable(room, folded.point(), folded.misread)
-		return compactResult{outcome: compactUnfoldable}, p.passRoomLock(ctx, pool, room, wait)
+		return folded.unfoldable(), p.passRoomLock(ctx, pool, room, wait)
 	}
 	result, err := p.writeCompaction(ctx, pool, room, wait, folded)
 	if err == nil && result.outcome == compactCompacted {
@@ -182,7 +196,8 @@ func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room
 // readCompaction reads the rows at or below the room's fold point and folds them: in memory once
 // its transaction has ended when they total at most foldBufferBytes, streamed inside it otherwise
 // (foldRead, which a load shares). It returns no rows, and the outcome the compaction ends with,
-// when there is nothing to fold or the negative cache already holds this fold point.
+// when there is nothing to fold, and the rows it read with compactUnfoldable, unfolded, when the
+// negative cache already holds this fold point.
 func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -224,8 +239,9 @@ func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, ro
 	if len(folded.rows) < 2 {
 		return compactFold{}, compactNothing, nil
 	}
+	folded.bytes = total
 	if p.knownUnfoldable(room, folded.point()) {
-		return compactFold{}, compactUnfoldable, nil
+		return folded, compactUnfoldable, nil
 	}
 	through := persistence.Version(*point)
 	if err := p.foldRead(ctx, tx, room, through, len(folded.rows), total, "compaction read", func(updates updateSource) error {

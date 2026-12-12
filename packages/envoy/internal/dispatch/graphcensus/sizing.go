@@ -108,14 +108,15 @@ type SizingReport struct {
 // the last 28 days of events, the size of every table this branch's migrations touch, the
 // tuples and nodes a write of each kind states, where graph_tuples and graph_nodes reach in a
 // year at the rate the database has been written at, and what the block-index reconciliation
-// still owes documents.
+// still owes documents. history is the block history as its statements read it
+// (blockHistoryRows), of the relation the census locked before its snapshot.
 //
 // The sizing migrates nothing (`census --store --sizing`), so it can read a database this build's
 // migrations have not reached, as the release before left it. So the form its document versions
 // are stored in is read once from the catalogue (versions.ReadForm), and each read of a version's
 // text, the replay of the moved parents and the backlog's dates, is written for that form: on a
 // database without the version form's table it is the release before's own SQL.
-func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
+func readSizing(ctx context.Context, tx pgx.Tx, history string) (*SizingReport, error) {
 	report := &SizingReport{}
 	form, err := versions.ReadForm(ctx, tx)
 	if err != nil {
@@ -141,7 +142,7 @@ func readSizing(ctx context.Context, tx pgx.Tx) (*SizingReport, error) {
 		sizes[table.name] = size
 		report.Tables = append(report.Tables, size)
 	}
-	kinds, err := readStoreKinds(ctx, tx, form)
+	kinds, err := readStoreKinds(ctx, tx, form, history)
 	if err != nil {
 		return nil, err
 	}
