@@ -108,10 +108,15 @@ func retryingServerClient(t *testing.T, uri string, options ...ConnectOption) *C
 // Receive, so a pin that never comes fails the row naming it. It connects through
 // ConnectLettingRetries, and its client's JetStream requests wait to the test's give-up (answered)
 // unless options set a wait of their own.
+// It prepends WithWriteDeadline(UntilGiveUp(t)) before caller options, so the default minute cannot
+// end setup, live confirmation or reconnect-work writes before the shared give-up. The native bound
+// stays on the real clock and reuses the sampled duration for each write. Under -timeout 0,
+// UntilGiveUp supplies its positive 24-hour fallback. A caller's later WithWriteDeadline wins,
+// including zero, which keeps the native default. All supplied clocks stay unchanged.
 func heldHandshakeClient(t *testing.T, options ...ConnectOption) (*Client, *testnats.HandshakeHold) {
 	t.Helper()
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
-	client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{hold.URL()}, answered(t, options...)...)
+	client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{hold.URL()}, answered(t, append([]ConnectOption{WithWriteDeadline(UntilGiveUp(t))}, options...)...)...)
 	if err != nil {
 		t.Fatalf("connect through the handshake hold: %v", err)
 	}

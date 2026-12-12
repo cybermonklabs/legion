@@ -59,6 +59,18 @@ Set `WithConnectTimeout` before constructing the client or calling `Dial` to own
 `testnats.OwnConnectTimeout` changes only later handshake attempts on an existing connection.
 The stopped-dial row, `TestARecoveryStoppedMidDialInstallsNothingAndLogsNoError`, sets `WithConnectTimeout` to its give-up and always awaits the abandoned connection's close callbacks before reading its error log.
 
+`heldHandshakeClient` prepends `WithWriteDeadline(UntilGiveUp(t))` before caller options on its own client.
+That client needs its setup, live confirmation and reconnect-work writes answered, rather than ended by nats.go's default one-minute socket write bound.
+`WithClock` does not reach that real-clock bound.
+`UntilGiveUp(t)` samples the shared wait's remaining duration once, and nats.go applies that duration afresh before each write.
+In a bounded run, this keeps the native deadline from ending a write before the shared give-up.
+`UntilGiveUp(t)` supplies its positive 24-hour fallback under `-timeout 0`.
+
+Caller options remain later, so an explicit `WithWriteDeadline` still wins, including zero, which keeps the native default minute.
+All caller-supplied clocks remain unchanged.
+This ownership changes neither `answered` nor production defaults.
+Tests of the native write bound and omitted or zero option values use their own constructors.
+
 `WithDrainTimeout` sets nats.go's connection-drain timeout on the client's first and fresh replacement connections, and on `Dial`'s connection.
 Omitted, zero and negative values keep nats.go's 30-second default.
 No deployment sets this option, and no caller outside a test may pass it.
