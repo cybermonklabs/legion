@@ -24,7 +24,12 @@ import {
   type ModResult,
   modSocketPath,
 } from "../hooks/mod-protocol"
-import { type ModLink, ModRequestNotSentError, startModLink } from "../src/mod-link"
+import {
+  MOD_POLL_HOLD_VARIABLE,
+  type ModLink,
+  ModRequestNotSentError,
+  startModLink,
+} from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import { createUserTurnRouter } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
@@ -353,6 +358,46 @@ test("a poll with nothing to do answers an empty list once the hold is up, rathe
     jest.advanceTimersByTime(MOD_POLL_HOLD_MS)
     const answer = unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
     expect(answer).toEqual({ status: 200, body: { requests: [] } })
+  })
+})
+
+// The real-binary rows name a short hold (`MOD_POLL_HOLD_VARIABLE`): Claude Code run headless
+// waits for the mod's poll in flight before a queued turn and before it exits.
+test("a link whose environment names a shorter hold answers an empty poll once that hold is up", async () => {
+  const dir = await directory()
+  const link = await startModLink({
+    sessionId: "s7",
+    env: { XDG_RUNTIME_DIR: dir, [MOD_POLL_HOLD_VARIABLE]: "250" },
+  })
+  links.push(link)
+  await onHeldPoll(link, async (poll) => {
+    // To the named hold exactly: the fake clock never reaches the default's 5 s, so a link that
+    // held the poll that long never answers, and the wait for the answer names it.
+    jest.advanceTimersByTime(250)
+    const answer = unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
+    expect(answer).toEqual({ status: 200, body: { requests: [] } })
+  })
+})
+
+// The window in which the mod counts as connected stays two of the default hold's length, 10 s
+// after its last poll, whatever hold the variable names, so the delivery modes read off
+// `connected()` are the same with a short hold.
+test("a link whose environment names a shorter hold still counts the mod as connected for 10 s after its last poll", async () => {
+  const dir = await directory()
+  const link = await startModLink({
+    sessionId: "s7",
+    env: { XDG_RUNTIME_DIR: dir, [MOD_POLL_HOLD_VARIABLE]: "250" },
+  })
+  links.push(link)
+  const window = MOD_POLL_HOLD_MS * 2
+  await onHeldPoll(link, async (poll) => {
+    jest.advanceTimersByTime(250)
+    unwrap(await beforeTheRowsDeadline("the held poll's answer", link, poll))
+    // The poll came at the fake clock's start and is answered: only its time keeps the link live.
+    jest.advanceTimersByTime(window - 100 - 250)
+    expect(link.connected(), `${window - 100} ms after the mod's last poll`).toBe(true)
+    jest.advanceTimersByTime(200)
+    expect(link.connected(), `${window + 100} ms after the mod's last poll`).toBe(false)
   })
 })
 
