@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -297,4 +298,95 @@ type attemptReadingStaging struct {
 
 func (g attemptReadingStaging) AttemptStarted(ctx context.Context, repo string, run int64, attempt int) (time.Time, error) {
 	return g.attempt.AttemptStarted(ctx, repo, run, attempt)
+}
+
+func retryPairSetRig(t *testing.T, shape string) (*stagingRig, *fixtureFlakyRecord, []mergebot.RetryPair) {
+	t.Helper()
+	r, record := retryRig(t)
+	pairs := []mergebot.RetryPair{
+		{Target: "//pkg:x_test", Key: strings.Repeat("a", 64), Members: []int{2}},
+		{Target: "//other:y_test", Key: strings.Repeat("b", 64), Members: []int{1}},
+	}
+	var failed mergebot.FailedTargetsFile
+	if err := json.Unmarshal(stagingFile(t, "staging-failed-targets.json"), &failed); err != nil {
+		t.Fatal(err)
+	}
+	if shape == "keys" {
+		pairs[1].Target, pairs[1].Members = pairs[0].Target, []int{2}
+		failed.Targets[0].FailedInputKeys = []string{pairs[0].Key, pairs[1].Key}
+	} else {
+		failed.Packages = append(failed.Packages, "other")
+		failed.Targets = append(failed.Targets, mergebot.FailedTarget{
+			Label: pairs[1].Target, Status: "FAILED",
+			Inputs: []string{"other/BUILD.bazel", "other/1.go"}, FailedInputKeys: []string{pairs[1].Key},
+		})
+	}
+	second := record.record.ConfirmedFlaky[0]
+	second.Target, second.InputKey = pairs[1].Target, pairs[1].Key
+	record.record.ConfirmedFlaky = append(record.record.ConfirmedFlaky, second)
+	data, err := json.Marshal(failed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(data)}
+	return r, record, pairs
+}
+
+func TestMergeBotRetryRequiresEveryTargetAndKey(t *testing.T) {
+	t.Parallel()
+	for _, shape := range []string{"targets", "keys"} {
+		for _, missing := range []int{-1, 0, 1} {
+			t.Run(fmt.Sprintf("%s/missing_%d", shape, missing), func(t *testing.T) {
+				r, _, pairs := retryPairSetRig(t, shape)
+				r.step(t)
+				if st := r.first(t); st.Verdict != "" || len(st.Pushes) != 2 || len(st.Pushes[1].Retry) != 2 {
+					t.Fatalf("both outstanding pairs were not admitted: %+v", st)
+				}
+				r.g.jobs[200] = greenStagingJobs()
+				for i, pair := range pairs {
+					if i != missing {
+						r.g.executed[200] = append(r.g.executed[200], mergebot.ExecutedTarget{
+							Label: pair.Target, Status: "PASSED", Spawns: []mergebot.ExecutedSpawn{{Key: pair.Key}},
+						})
+					}
+				}
+				r.step(t)
+				st := r.first(t)
+				left := recoveryLeft(t, r)
+				if missing < 0 {
+					if st.Verdict != mergebot.StagingPassed || len(left) != 0 {
+						t.Fatalf("two proved pairs did not pass: %+v %+v", st, left)
+					}
+				} else if st.Verdict != mergebot.StagingLeaves || len(left) != 1 || left[0].Number != pairs[missing].Members[0] || left[0].Test != pairs[missing].Target {
+					t.Fatalf("an unproved pair lost its own failure attribution: %+v %+v", st, left)
+				}
+			})
+		}
+	}
+}
+
+func TestMergeBotRetryRequiresEveryTargetToBeConfirmedInEitherOrder(t *testing.T) {
+	t.Parallel()
+	for _, unconfirmedFirst := range []bool{false, true} {
+		t.Run(fmt.Sprint(unconfirmedFirst), func(t *testing.T) {
+			r, record, _ := retryPairSetRig(t, "targets")
+			record.record.ConfirmedFlaky = record.record.ConfirmedFlaky[:1]
+			if unconfirmedFirst {
+				var failed mergebot.FailedTargetsFile
+				if err := json.Unmarshal(r.g.failures[100].Jobs[0].TargetsFile, &failed); err != nil {
+					t.Fatal(err)
+				}
+				failed.Targets[0], failed.Targets[1] = failed.Targets[1], failed.Targets[0]
+				data, err := json.Marshal(failed)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.g.failures[100] = mergebot.RunFailures{Jobs: failureEntries(data)}
+			}
+			requireNoRetry(t, r, mergebot.StagingLeaves)
+			if left := recoveryLeft(t, r); len(left) != 2 {
+				t.Fatalf("a partly confirmed cause lost an independently named member: %+v", left)
+			}
+		})
+	}
 }
