@@ -334,9 +334,9 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 			},
 		},
 		HealthCheckCustomConfig: servicediscovery.ServiceHealthCheckCustomConfigArgs{
-			//nolint:staticcheck // AWS ignores failureThreshold and always uses 1. Its only replacement,
-			// an empty block, changes this service's registered input, and failure_threshold is
-			// ForceNew, so it would replace the Cloud Map service of every existing deployment.
+			//nolint:staticcheck // AWS always uses 1, but the provider sends the custom health check only
+			// when this field is set: without it ECS health stops reaching Cloud Map, and the change
+			// replaces the Cloud Map service of every existing deployment.
 			FailureThreshold: pulumi.Int(1),
 		},
 		Tags: tags(name),
