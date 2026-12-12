@@ -549,6 +549,21 @@ last three projects of the list run.
 It also moves a thread above an already-read cursor and checks its original Reply field through the complete walk that omits it and the owed refetch.
 The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root during the first read and an open Reply displaced to the next page.
 
+`e2e/deep-layout.e2e.ts` draws the five deepest documents of the pmdoc corpus on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` draws every other corpus document as a stored version at 1280 by 720 and at 390 by 844.
+Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
+Both run in `chromium` on the full lane, each step or document under a deadline the row holds, and attach a JSON record and screenshots under each row's output directory.
+Each compares against a base, and its record names it.
+By default the base is the head's own page with the nesting gates taken out of its stylesheets (`nestingGates` in `e2e/nesting-layout.ts`).
+With `DISPATCH_E2E_LAYOUT_BASE_WEB_DIST` set, the base is another build's web dist: each row opens a second page whose document, scripts and stylesheets come from that dist, against this run's server, and refuses a base page that holds a nesting gate.
+Build the base and run both specs against it, from the repository root, with the harness's Postgres provider set as above:
+
+```bash
+packages/envoy/scripts/build-dispatch-build.sh --commit <base> --web-only --out "$TMPDIR/layout-base"
+cd packages/dispatch
+DISPATCH_E2E_LAYOUT_BASE_WEB_DIST="$TMPDIR/layout-base/web" \
+  bun run e2e -- e2e/deep-layout.e2e.ts e2e/shallow-layout.e2e.ts --project=chromium
+```
+
 `iphone` runs, from those same specs, only the tests tagged `@phone` (written at the end of the
 test's or its `test.describe`'s title). A phone width is one under 768 px. A test takes the tag
 only where the phone can change what it asserts: its layout, touch (`e2e/touch.ts`), a surface
