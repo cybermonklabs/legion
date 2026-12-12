@@ -16,6 +16,8 @@
 # it runs with nothing of this box but its model and its broker identity: `env -i`, a HOME of its
 # own that holds only the model's configuration and credential (peer_home_make), no OUTSIDE_*
 # variable, and no built-in tool (`--no-tools`), so sending Envoy messages is all it can do.
+# DISPATCH_E2E_BOUNDED_TOKENS, the one setting of the test that bounds the run, reaches it too, and
+# only when that test set it.
 
 # The peer's instructions. It stamps nothing: the public leg times a card from its envelope's
 # `at`, which the peer's Envoy client sets as it sends, and this leg times what the peer is shown
@@ -89,7 +91,7 @@ peer_home_make() {
 # AGENT_SECRETS_* but the projects, GCE_METADATA_HOST and XDG_RUNTIME_DIR), with the directory the
 # client reads a person's sign-in from pinned to this box's own, since the peer's HOME is another.
 # OUTSIDE_PEER_ENV names any other variable the model needs, such as a provider's key, passed as
-# it is.
+# it is. peer_start passes bounded_marker beside it.
 peer_env_make() {
   local name
   peer_vars=(
@@ -153,22 +155,47 @@ peer_watch() {
   done
 }
 
+# peer_prompt_drawn CAPTURE: whether CAPTURE, a capture of the peer's pane (`capture-pane -p -J`),
+# holds the whole of peer_prompt, both read with their runs of whitespace and line breaks made one
+# space: the Oh My Pi TUI wraps the typed prompt at word boundaries over three lines of its input
+# box, each continuation line indented.
+peer_prompt_drawn() {
+  local text want
+  text=$(printf '%s' "$1" | tr -s '[:space:]' ' ')
+  want=$(printf '%s' "$peer_prompt" | tr -s '[:space:]' ' ')
+  case $text in *"$want"*) return 0 ;; *) return 1 ;; esac
+}
+
 # peer_start: starts the peer peer_setup prepared and sets `peer`, its session id, or
 # peer_problem; then starts peer_watch. The Oh My Pi peer runs in a tmux server of its own; the
 # scripted one is outside-agent-probe.ts's `peer`.
 peer_start() {
-  local ready deadline _
+  local ready deadline
+  # How long the TUI may take to name its directory, and the scripted peer to print
+  # `"ready":true`: bounds on a peer that never starts, not measurements.
+  local pane_ready_s=60 peer_ready_s=60
+  # Each look at the session list starts a probe and asks the listener, so looks come 3 s apart
+  # (a pace), and 30 s bounds a peer that never registers. Neither is a measurement.
+  local peer_list_s=30 peer_list_every_s=3
+  # How long the pane may take to show the whole typed prompt before Enter. See "Peer pane captures"
+  # in outside-agent-acceptance.md: the pane held no word 0.25 s after the keys and all of it from
+  # 0.5 s on. The 10 s bound stops a pane that never draws it. Enter is never sent before the prompt
+  # is drawn. A test sets peer_prompt_draw_s to make the bound short: whole seconds
+  # from 1 to 999999, read in base 10; any other value reads as 10.
+  local prompt_draw_s
+  prompt_draw_s=$(whole_seconds "${peer_prompt_draw_s-}" 10)
   [ -z "$peer_problem" ] || return 0
   if [ "$peer_kind" = omp ]; then
     peer_dir="$work/outside-e2e-peer-$nonce"
     mkdir -p "$peer_dir" "$peer_sessions"
     peer_dir=$(cd "$peer_dir" && pwd -P)
     say "starting the peer, omp in tmux (tmux -S $peer_tmux attach -t outside-e2e-peer)"
-    env -i "${peer_vars[@]}" tmux -S "$peer_tmux" new-session -d -s outside-e2e-peer -x 220 -y 50 \
+    env -i ${bounded_marker[@]+"${bounded_marker[@]}"} "${peer_vars[@]}" \
+      tmux -S "$peer_tmux" new-session -d -s outside-e2e-peer -x 220 -y 50 \
       -c "$peer_dir" omp --no-extensions -e "$peer_plugin/dist/envoy.js" --no-skills --no-rules \
       --no-context-files --no-tools --session-dir "$peer_sessions" </dev/null
     ready=''
-    deadline=$(($(now) + 60))
+    deadline=$(($(now) + pane_ready_s))
     while [ -z "$ready" ] && [ "$(now)" -lt "$deadline" ]; do
       case $(tmux -S "$peer_tmux" capture-pane -p -J -S -5000 -t outside-e2e-peer 2>/dev/null) in
         *"outside-e2e-peer-$nonce"*) ready=yes ;;
@@ -177,23 +204,31 @@ peer_start() {
     done
     omp_clear_screens "$peer_tmux" outside-e2e-peer
     peer=''
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
-      [ -n "$ready" ] || break
+    deadline=$(($(now) + peer_list_s))
+    while [ -n "$ready" ] && [ "$(now)" -lt "$deadline" ]; do
       peer=$(json_field at_dir "$(env -i "${probe_env[@]}" AGENT_SECRETS_PROJECTS="$project" \
         OUTSIDE_PROBE_SESSION="outside-e2e-peer-finder-$nonce" OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" \
         OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" bun "$here/outside-agent-probe.ts" sessions "$peer_dir" \
         2>>"$work/probe.log" </dev/null)")
       [ -z "$peer" ] || [ "$peer" = null ] || break
       peer=''
-      sleep 3
+      [ "$(now)" -lt "$deadline" ] || break
+      sleep "$peer_list_every_s"
     done
     if [ -z "$ready" ]; then
-      peer_problem="the peer's Oh My Pi TUI did not name its directory within 60 s"
+      peer_problem="the peer's Oh My Pi TUI did not name its directory within $pane_ready_s s"
     elif [ -z "$peer" ]; then
       peer_problem="the peer's Oh My Pi session is not on $OUTSIDE_LISTENER_URL's session list"
     else
       tmux -S "$peer_tmux" send-keys -t outside-e2e-peer -l "$peer_prompt"
-      sleep 1
+      deadline=$(($(now) + prompt_draw_s))
+      until peer_prompt_drawn "$(tmux -S "$peer_tmux" capture-pane -p -J -S -5000 -t outside-e2e-peer 2>/dev/null)"; do
+        if [ "$(now)" -ge "$deadline" ]; then
+          peer_problem="the peer's Oh My Pi TUI did not draw the typed prompt within $prompt_draw_s s"
+          return 0
+        fi
+        pause
+      done
       tmux -S "$peer_tmux" send-keys -t outside-e2e-peer Enter
     fi
   else
@@ -202,7 +237,7 @@ peer_start() {
       OUTSIDE_LISTENER_URL="$OUTSIDE_LISTENER_URL" OUTSIDE_DISPATCH_URL="http://127.0.0.1:1" \
       bun "$here/outside-agent-probe.ts" peer >"$work/peer.log" 2>&1 </dev/null &
     background="$background $!"
-    deadline=$(($(now) + 60))
+    deadline=$(($(now) + peer_ready_s))
     while [ "$(now)" -lt "$deadline" ]; do
       case $(cat "$work/peer.log") in *'"ready":true'* | *'"unknown"'*) break ;; esac
       pause
@@ -238,6 +273,9 @@ peer_stop() {
 # the edge, and foreign_in_project.
 foreign_start() {
   local deadline
+  # How long the foreign probe may take to print its registration and the edge's answer: a bound
+  # on a probe that never reports, not a measurement.
+  local foreign_ready_s=60
   foreign_in_project=''
   foreign_problem=$(lacking OUTSIDE_INTERNAL_LISTENER_URL OUTSIDE_FOREIGN_PROJECT OUTSIDE_LISTENER_URL)
   [ -n "$foreign_problem" ] || [ "${OUTSIDE_FOREIGN_PROJECT:-}" != "$project" ] ||
@@ -253,7 +291,7 @@ foreign_start() {
     OUTSIDE_FOREIGN_EDGE_URL="$OUTSIDE_LISTENER_URL" OUTSIDE_FOREIGN_PROJECT="$OUTSIDE_FOREIGN_PROJECT" \
     bun "$here/outside-agent-probe.ts" foreign >"$work/foreign.log" 2>&1 </dev/null &
   background="$background $!"
-  deadline=$(($(now) + 60))
+  deadline=$(($(now) + foreign_ready_s))
   while [ "$(now)" -lt "$deadline" ]; do
     case $(cat "$work/foreign.log") in *'"foreign":"'* | *'"unknown"'*) break ;; esac
     pause

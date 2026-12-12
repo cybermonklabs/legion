@@ -1,26 +1,119 @@
 # shellcheck shell=bash
-# The preamble the acceptance drivers share: the bearer each run reads, the directory it works in,
-# the lines it prints for a check, the CLI it runs and the steps of the three looks at production.
-# Sourced, never run. Each function that refuses prints why on stderr and exits the calling script
-# with 2; one that names its usage calls the caller's own `usage`.
-#
-# The functions below read what the run sets: `token` (read_bearer), `work` (work_dir), and
-# `bun_bin`, `saved_path`, `saved_tmpdir` and the `home` and `state` directories under $work
-# (cli_env). `cli` needs three more, which each driver sets itself and nothing here sets: the
-# `base` URL it talks to, the driver's own `session` and its `cli_entry`. `hold_roles` sends
-# through the driver's own `send` function, which nothing here defines either.
-#
-# The check vocabulary below (body, want_status, expect, query) reads the caller's own `work`,
-# `status`, `base` and `database_url`, which every driver sets after sourcing this file and before
-# its first check: a function resolves them when it runs, not when it is read. The HTTP vocabulary
-# at the end reads `driver`, the script's name its first PASS line names, `session`, the session
-# its bearer writes act for, `stamp`, the run's own suffix, `login`, the person person_send sends
-# as, and `key`, the issue invoke writes a lens on; checked_issue adds to `keys`, the issues the
-# caller closes when it exits. Those are named below so a reader of this file - and shellcheck,
-# which reads one file at a time - sees what it reads of its caller. The caller assigns each it
-# uses before its first check, and may make its own readonly afterwards.
-: "${work:=}" "${status:=}" "${base:=}" "${database_url:=}"
-: "${driver:=}" "${session:=}" "${stamp:=}" "${login:=}" "${key:=}" "${cli_entry:=}"
+# The shell drivers' one Dispatch request function, dispatch_request, the PASS and FAIL lines of a
+# check, and the three production looks' common steps: input checks, the bearer and scratch
+# directory, the fleet and log reads, and the probe of its own reads that each look sends.
+# Sourced, never run. A missing input or command stops a look with exit 2.
+# `require_env` and `read_bearer` call the caller's own `usage` when they refuse a missing input.
+# A file that sources this only for `dispatch_request`, like `outside-agent-lib.sh`, defines no
+# `usage` and calls neither function.
+
+# dispatch_request OUT URL [options]: write the answer's body to OUT, pass through the write-out
+# bytes on stdout, and return curl's status. The default format is %{http_code}; on failure with
+# that format, print 000 if curl printed nothing, as where it never ran because the --stderr file
+# or the write-out's scratch file could not be opened; then the status is that failure's, never 0.
+# Choose exactly one credential: --bearer-file FILE, --cookie-file FILE with --origin URL, or
+# --no-credential. A credential's file holds the whole Authorization or Cookie header and is
+# passed by reference, never by value.
+# Other options: --method METHOD, --json-file FILE, --max-time SECONDS, --write-out FORMAT,
+# --compressed, --user-agent AGENT, --no-proxy, --stderr FILE, and --header-file FILE, a file of
+# more headers, one `Name: value` a line, which curl reads by reference, so no value of it
+# reaches argv.
+dispatch_request() {
+  if [ "$#" -lt 2 ]; then
+    printf 'dispatch_request: OUT and URL are required\n' >&2
+    return 2
+  fi
+  local out="$1" url="$2" credential='' origin='' origin_given='' write_out='%{http_code}' stderr=''
+  local -a args=(-q -sS -g -o "$out")
+  shift 2
+  while [ "$#" -gt 0 ]; do
+    case $1 in
+      --bearer-file | --cookie-file | --no-credential)
+        if [ -n "$credential" ]; then
+          printf 'dispatch_request: choose exactly one credential option (got %s and %s)\n' "$credential" "$1" >&2
+          return 2
+        fi
+        credential=$1
+        ;;
+    esac
+    case $1 in
+      --no-credential) shift; continue ;;
+      --compressed) args+=(--compressed); shift; continue ;;
+      --no-proxy) args+=(--noproxy '*'); shift; continue ;;
+      --bearer-file | --cookie-file | --origin | --method | --json-file | --max-time | --write-out | --user-agent | --stderr | --header-file)
+        if [ "$#" -lt 2 ]; then
+          printf 'dispatch_request: %s requires a value\n' "$1" >&2
+          return 2
+        fi
+        ;;
+      *) printf 'dispatch_request: unknown option %s\n' "$1" >&2; return 2 ;;
+    esac
+    case $1 in
+      --bearer-file | --cookie-file | --header-file) args+=(-H "@$2") ;;
+      --origin) origin=$2; origin_given=1 ;;
+      --method) args+=(-X "$2") ;;
+      --json-file) args+=(-H 'Content-Type: application/json' --data-binary "@$2") ;;
+      --max-time) args+=(--max-time "$2") ;;
+      --write-out) write_out=$2 ;;
+      --user-agent) args+=(-A "$2") ;;
+      --stderr) stderr=$2 ;;
+    esac
+    shift 2
+  done
+  case $credential in
+    '')
+      printf 'dispatch_request: choose a credential: --bearer-file, --cookie-file or --no-credential\n' >&2
+      return 2
+      ;;
+    --cookie-file)
+      if [ -z "$origin" ]; then
+        printf 'dispatch_request: --cookie-file requires --origin\n' >&2
+        return 2
+      fi
+      args+=(-H "Origin: $origin")
+      ;;
+    *)
+      if [ -n "$origin_given" ]; then
+        printf 'dispatch_request: --origin goes with --cookie-file\n' >&2
+        return 2
+      fi
+      ;;
+  esac
+  {
+    local written='' status=0
+    if [ -n "$stderr" ]; then
+      exec 3>"$stderr" || {
+        status=$?
+        [ "$write_out" != '%{http_code}' ] || printf '%s' 000 || :
+        return "$status"
+      }
+    fi
+
+    if [ "$write_out" = '%{http_code}' ]; then
+      # Capture bytes without stripping trailing newlines or calling curl in a subshell.
+      written=$(mktemp "${TMPDIR:-/tmp}/dispatch-request.XXXXXX") || {
+        status=$?
+        printf '%s' 000 || :
+        return "$status"
+      }
+      if ! exec 4>"$written"; then
+        rm -f -- "$written" || :
+        printf '%s' 000 || :
+        return 1
+      fi
+    fi
+    curl "${args[@]}" -w "$write_out" -- "$url" >&4 2>&3 4>&- 3>&- </dev/null || status=$?
+    if [ -n "$written" ]; then
+      if [ -s "$written" ]; then
+        cat -- "$written" || :
+      elif [ "$status" -ne 0 ]; then
+        printf '%s' 000 || :
+      fi
+      rm -f -- "$written" || :
+    fi
+    return "$status"
+  } 3>&2 4>&1
+}
 
 # require_env NAME…: refuses the first named environment variable that is unset or empty.
 require_env() {
@@ -34,31 +127,6 @@ require_env() {
   done
 }
 
-# loopback_database_url URL: succeeds only for a single loopback postgres URL authority.
-# Connection overrides and escaped parameter names are refused, and so is any `@` after the
-# authority: libpq reads user credentials up to the first `@` or `/`, not stopping at `?`, so a query
-# value holding `@` can name the host, and an override can replace even an explicit loopback one.
-loopback_database_url() {
-  local url="$1" authority host query parameter name
-  [[ "$url" == postgres://* || "$url" == postgresql://* ]] || return 1
-  [[ "$url" != *\#* ]] || return 1
-  authority="${url#*://}"
-  authority="${authority%%[/?]*}"
-  [[ "${url#*://"$authority"}" != *@* ]] || return 1
-  host="${authority#*@}"
-  [[ "$host" =~ ^(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?$ ]] || return 1
-  if [[ "$url" == *\?* ]]; then
-    query="${url#*\?}"
-    while :; do
-      parameter="${query%%&*}"
-      name="${parameter%%=*}"
-      case "$name" in host | hostaddr | service | *%*) return 1 ;; esac
-      [[ "$query" == *'&'* ]] || break
-      query="${query#*&}"
-    done
-  fi
-}
-
 # require_commands COMMAND…: refuses the first named command that is not on PATH.
 require_commands() {
   local command
@@ -70,19 +138,14 @@ require_commands() {
   done
 }
 
-# require_server_bin sets the caller's readonly `server_bin` to the envoy-dispatch binary the run
-# serves or runs, DISPATCH_E2E_SERVER_BIN made absolute or else $TMPDIR/bin/envoy-dispatch, this
-# head's build, and refuses a path that is not an executable file.
-require_server_bin() {
-  # shellcheck disable=SC2031 # the TMPDIR `cli` exports is its own; this one is the caller's
-  server_bin="${DISPATCH_E2E_SERVER_BIN:-${TMPDIR:-/tmp}/bin/envoy-dispatch}"
-  [[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
-  readonly server_bin
-  [[ -x "$server_bin" ]] || {
-    printf 'DISPATCH_E2E_SERVER_BIN names %s, which is not an executable file\n' "$server_bin" >&2
-    usage
-    exit 2
-  }
+# pass SECTION WHAT: a clause of a check that holds prints its PASS line on stdout.
+pass() { printf 'PASS: %s %s\n' "$1" "$2"; }
+
+# fail SECTION WHAT GOT: the first clause that does not hold prints its FAIL line, with what it
+# read, on stderr and exits 1.
+fail() {
+  printf 'FAIL: %s %s: %s\n' "$1" "$2" "$3" >&2
+  exit 1
 }
 
 # read_bearer sets the caller's unexported `token` to the agent bearer, DISPATCH_TOKEN or else
@@ -120,307 +183,9 @@ work_dir() {
   readonly work
 }
 
-# cli_env saves what `cli` needs from the environment it scrubs — the caller's `bun_bin`,
-# `saved_path` and `saved_tmpdir` — and makes the `home` and `state` directories under $work that
-# `cli` points the CLI at. A driver that runs the CLI calls it after work_dir.
-cli_env() {
-  bun_bin="$(command -v bun)"
-  readonly bun_bin
-  readonly saved_path="$PATH"
-  readonly saved_tmpdir="${TMPDIR:-}"
-  mkdir "$work/home" "$work/state"
-}
-
-pass() { printf 'PASS: %s %s\n' "$1" "$2"; }
-fail() {
-  printf 'FAIL: %s %s: %s\n' "$1" "$2" "$3" >&2
-  exit 1
-}
-skip() { printf 'SKIP: %s %s\n' "$1" "$2"; }
-
-# body: the head of the last answer's body, for a failure message.
-body() { head -c 600 "$work/body"; }
-
-# want_status CODE SECTION WHAT: the last answer's status is CODE.
-want_status() {
-  [[ "$status" == "$1" ]] || fail "$2" "$3" "HTTP $status, want $1: $(body)"
-}
-
-# expect SECTION WHAT WANT JQ-ARGS...: jq -cS JQ-ARGS over the last answer's body prints WANT.
-expect() {
-  local section="$1" what="$2" want="$3" got
-  shift 3
-  got="$(jq -cS "$@" "$work/body" 2>&1)" || fail "$section" "$what" "jq: $got; body: $(body)"
-  [[ "$got" == "$want" ]] || fail "$section" "$what" "got $got, want $want"
-  pass "$section" "$what"
-}
-
 # q VALUE: VALUE as one path or query component of a URL.
 # shellcheck disable=SC2016 # the jq filter names a jq variable, not a shell one
 q() { jq -rn --arg v "$1" '$v|@uri'; }
-
-# query SECTION WHAT SQL: one value of one row, read through DATABASE_URL into $answer. psql runs
-# without PGHOSTADDR, which libpq would otherwise connect to in place of the DSN's host, and without
-# PGSERVICE and PGSERVICEFILE, whose service entry can carry a hostaddr of its own: the DSN alone
-# names the server, as the loopback guard read it.
-# shellcheck disable=SC2034 # $answer is this function's answer, read by its caller
-query() {
-  local section="$1" what="$2" sql="$3"
-  answer="$(env -u PGHOSTADDR -u PGSERVICE -u PGSERVICEFILE psql "$database_url" -Atqc "$sql" 2>"$work/psql")" ||
-    fail "$section" "$what" "psql: $(<"$work/psql")"
-}
-
-# psql_run SECTION WHAT ARGS…: psql against DATABASE_URL with ARGS, stopping at the first error, its
-# output in $work/psql.out; it runs without PGHOSTADDR, as query does. Its stdin is the caller's, so
-# SQL a heredoc gives it may name a psql variable ARGS binds (-v NAME=VALUE, read as :'NAME'),
-# which psql substitutes there and not in a -c command.
-psql_run() {
-  local section="$1" what="$2"
-  shift 2
-  env -u PGHOSTADDR psql "$database_url" -X -q -At -v ON_ERROR_STOP=1 "$@" >"$work/psql.out" 2>&1 ||
-    fail "$section" "$what" "psql: $(<"$work/psql.out")"
-}
-
-# with_vars SECTION WHAT SQL NAME=VALUE…: runs SQL with each NAME bound as a psql variable (read as
-# :'NAME'), its one value in $answer. The SQL is read from stdin, where psql substitutes a variable.
-# shellcheck disable=SC2034 # $answer is this function's answer, read by its caller
-with_vars() {
-  local section="$1" what="$2" sql="$3" pair
-  shift 3
-  local -a vars=()
-  for pair in "$@"; do
-    vars+=(-v "$pair")
-  done
-  answer="$(env -u PGHOSTADDR psql "$database_url" -X -q -At -v ON_ERROR_STOP=1 "${vars[@]}" <<<"$sql" 2>"$work/psql")" ||
-    fail "$section" "$what" "psql: $(<"$work/psql")"
-}
-
-# want_value SECTION WHAT WANT SQL: the one value SQL reads is WANT.
-want_value() {
-  query "$1" "$2" "$4"
-  [[ "$answer" == "$3" ]] || fail "$1" "$2" "read '$answer', want '$3' (from: $4)"
-  pass "$1" "$2"
-}
-
-# The real `dispatch` CLI as an agent session runs it, in an environment holding only what this
-# driver names: nothing a calling shell exported (its Dispatch URL, token file or Envoy config)
-# reaches it. It reads the caller's $base, $token, $session, $work, $cli_entry and what cli_env
-# saved.
-cli() {
-  (
-    set +x
-    local name
-    local -a exported
-    mapfile -t exported < <(compgen -e)
-    for name in "${exported[@]}"; do
-      unset "$name" 2>/dev/null || true
-    done
-    export PATH="$saved_path" HOME="$work/home" DISPATCH_STATE_DIR="$work/state"
-    if [[ -n "$saved_tmpdir" ]]; then
-      export TMPDIR="$saved_tmpdir"
-    fi
-    # shellcheck disable=SC2154 # session is set by the driver that sources this file
-    export DISPATCH_HOST=omp DISPATCH_SESSION_ID="$session" DISPATCH_URL="$base"
-    export DISPATCH_TOKEN="$token"
-    # shellcheck disable=SC2154 # cli_entry is set by the driver that sources this file
-    exec "$bun_bin" "$cli_entry" "$@"
-  )
-}
-
-# run SECTION WHAT ARGS...: runs the CLI with ARGS, its output in $work/out; a non-zero exit fails.
-run() {
-  local section="$1" what="$2"
-  shift 2
-  cli "$@" >"$work/out" 2>&1 || fail "$section" "$what" "dispatch $1 exited $?: $(<"$work/out")"
-}
-
-# --- the HTTP vocabulary of a driver that talks to a Dispatch server ----------------------------
-#
-# Each request goes to the caller's $base and leaves the answer's body in $work/body, its HTTP
-# status in $status and its Content-Type in $content_type. The agent bearer is the header line the
-# caller writes to $work/auth once read_bearer has read it, and a person's token the line
-# mint_token writes, so no bearer reaches an argument list. A driver that defines one of these
-# names itself keeps its own.
-
-# The ten lens kinds the catalogue's migration seeds, those of the lens research the catalogue is
-# seeded from (a record outside this repository).
-seeded_kinds='["best-practice","boring-solution","botec","conway","first-principles","inversion","pre-mortem","reversibility","second-order","trade-off"]'
-
-# The id of the personal token mint_token minted for each person, by login, which revoke_tokens
-# revokes.
-declare -A minted=()
-
-# request AS METHOD PATH [JSON [RUN]]: sends METHOD PATH as AS: `agent`, the bearer in $work/auth;
-# `cookie:<login>`, the session cookie sign_in left in $work/jar.<login>, with the server's origin,
-# which the server requires of every write a cookie authenticates (enforceCookieOrigin); or
-# `token:<login>`, the personal token mint_token left in $work/auth.<login>. RUN names a run of the
-# command bar in the Dispatch-Going-Run header (contracts.GoingRunHeader). A request is given up
-# after $max_time seconds, 60 unless the caller sets fewer.
-# shellcheck disable=SC2034 # $content_type is this function's answer, read by its caller
-request() {
-  local -a auth data=() run=()
-  local host answer
-  case "$1" in
-    cookie:*)
-      host="${base#*://}"
-      auth=(-b "$work/jar.${1#cookie:}" -H "Origin: ${base%%://*}://${host%%/*}")
-      ;;
-    token:*) auth=(-H "@$work/auth.${1#token:}") ;;
-    *) auth=(-H "@$work/auth") ;;
-  esac
-  [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
-  [[ $# -lt 5 ]] || run=(-H "Dispatch-Going-Run: $5")
-  if answer="$(curl -sS --max-time "${max_time:-60}" -X "$2" -o "$work/body" -w '%{http_code} %{content_type}' \
-    "${auth[@]}" "${data[@]}" "${run[@]}" "$base$3" 2>"$work/curl")"; then
-    status="${answer%% *}" content_type="${answer#* }"
-  else
-    status="curl failed: $(<"$work/curl")" content_type=""
-  fi
-}
-
-# send METHOD PATH [JSON]: request as the agent bearer.
-send() { request agent "$@"; }
-# person_send METHOD PATH [JSON]: request as the person $login names, whom sign_in signed in.
-person_send() { request "cookie:$login" "$@"; }
-
-# actor: the session the caller's writes act for.
-actor() { jq -cn --arg s "$session" '{kind: "session", id: $s}'; }
-
-# close_issue KEY: the agent bearer closes the issue KEY, from a cleanup trap: a refusal is printed
-# on stderr and stops nothing.
-close_issue() {
-  send PATCH "/api/v1/issues/$1" "$(jq -cn --argjson a "$(actor)" '{status: "done", actor: $a}')"
-  [[ "$status" == 200 ]] ||
-    printf '%s: could not close %s: HTTP %s: %s\n' "$driver" "$1" "$status" "$(body)" >&2
-}
-
-# sign_in SECTION LOGIN [MORE]: signs LOGIN in through the server's dev sign-in route,
-# /auth/_dev/signin, keeping the session cookie in $work/jar.LOGIN. Its line is `PASS: SECTION
-# signed in as LOGIN`, with MORE after it where given.
-sign_in() {
-  status="$(curl -sS --max-time 60 -o "$work/body" -w '%{http_code}' -c "$work/jar.$2" \
-    "$base/auth/_dev/signin?login=$(q "$2")" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
-  want_status 302 "$1" "dev sign-in as $2"
-  grep -q $'\tdsession\t' "$work/jar.$2" || fail "$1" "dev sign-in as $2" "the answer set no session cookie"
-  pass "$1" "signed in as $2${3-}"
-}
-
-# mint_token LOGIN: LOGIN's cookie mints a personal token with a name and no scopes, so it holds
-# that person's own scopes (POST /api/v1/me/agent-tokens, as e2e/api.ts's mintAgentToken does). Its
-# plaintext, the answer's `token`, goes to $work/auth.LOGIN as the header request sends, and its id
-# to minted[LOGIN]. The answer, which holds the plaintext, is cleared once read, so no failure
-# message prints it.
-mint_token() {
-  local plaintext scopes
-  request "cookie:$1" POST /api/v1/me/agent-tokens "$(jq -cn --arg n "${driver%.sh} $1 $stamp" '{name: $n}')"
-  want_status 201 setup "mint a personal token for $1"
-  plaintext="$(jq -er '.token | select(type == "string" and . != "")' "$work/body")" ||
-    fail setup "mint a personal token for $1" "the answer holds no token"
-  minted[$1]="$(jq -er '.id' "$work/body")" || fail setup "mint a personal token for $1" "the answer holds no id"
-  scopes="$(jq -c '.scopes' "$work/body")"
-  printf 'Authorization: Bearer %s\n' "$plaintext" >"$work/auth.$1"
-  : >"$work/body"
-  pass setup "minted a personal token for $1 with no scopes asked for; it holds $scopes"
-}
-
-# revoke_tokens: each person's cookie revokes the token mint_token minted for them, from a cleanup
-# trap: a refusal is printed on stderr and stops nothing.
-revoke_tokens() {
-  local person
-  for person in "${!minted[@]}"; do
-    request "cookie:$person" DELETE "/api/v1/me/agent-tokens/$(q "${minted[$person]}")"
-    [[ "$status" == 2?? ]] ||
-      printf '%s: could not revoke the token %s minted: HTTP %s: %s\n' "$driver" "$person" "$status" "$(body)" >&2
-  done
-}
-
-# invoke SECTION WHAT AS BODY: AS invokes the lens BODY names on the caller's issue $key (POST
-# /api/v1/issues/{key}/lenses), and the answer is 201. It sets $lens to the lens's address and
-# $lens_id to its uuid, and keeps the answer in $work/invoked.
-invoke() {
-  request "$3" POST "/api/v1/issues/$key/lenses" "$4"
-  want_status 201 "$1" "$2"
-  cp "$work/body" "$work/invoked"
-  lens="$(jq -er '.address' "$work/invoked")" || fail "$1" "$2" "no address: $(body)"
-  lens_id="$(jq -er '.id' "$work/invoked")" || fail "$1" "$2" "no id: $(body)"
-  [[ "$lens" == "dispatch://lens/$lens_id" ]] ||
-    fail "$1" "$2" "the lens answers the address $lens, want dispatch://lens/$lens_id"
-  pass "$1" "$2 ($lens)"
-}
-
-# seeded_catalogue: the agent bearer reads the lens catalogue (GET /api/v1/schema/blocks), kept in
-# $work/catalogue.json, and it holds the ten kinds of $seeded_kinds. Its line, read before any lens
-# is written, is `PASS: <driver> the catalogue holds its ten kinds`.
-seeded_catalogue() {
-  local held
-  send GET /api/v1/schema/blocks
-  want_status 200 "$driver" "read the catalogue"
-  cp "$work/body" "$work/catalogue.json"
-  held="$(jq -cS --argjson want "$seeded_kinds" '[.lens_kinds[].id] as $ids | [$want[] | select(. as $id | $ids | index($id))]' \
-    "$work/catalogue.json")" || fail "$driver" "read the catalogue" "unreadable: $(body)"
-  [[ "$held" == "$seeded_kinds" ]] ||
-    fail "$driver" "the catalogue holds its ten kinds" "it holds $held of $seeded_kinds"
-  pass "$driver" "the catalogue holds its ten kinds"
-}
-
-# checked_issue SECTION PROJECT TITLE: the agent bearer creates an issue in PROJECT titled TITLE,
-# adds it to the caller's `keys`, the issues it closes when it exits, and writes the issue's
-# verification document holding one check, c1, which it reads back among that document's blocks as
-# a check. It sets $checked_key to the issue, $checked_check to the check's address and
-# $checked_assignee to the person the issue went to: the project's default assignee, since the
-# bearer acts for no person, and so a person who has signed in.
-# shellcheck disable=SC2034 # $checked_assignee is this function's answer, read by its caller
-checked_issue() {
-  send POST /api/v1/issues "$(jq -cn --arg p "$2" --arg t "$3" --argjson a "$(actor)" \
-    '{project: $p, title: $t, spec: "An issue whose verification document holds one check.", force: true, actor: $a}')"
-  want_status 201 "$1" "create the issue \"$3\" in $2"
-  checked_key="$(jq -er '.key' "$work/body")" || fail "$1" "create the issue \"$3\" in $2" "no key: $(body)"
-  keys+=("$checked_key")
-  checked_assignee="$(jq -r '.assignee // empty' "$work/body")"
-  send POST "/api/v1/issues/$checked_key/artifacts" "$(jq -cn --arg k "$checked_key" --argjson a "$(actor)" \
-    '{name: "verification.md", content: "How \($k) is proved.\n\n:::check{#c1}\nThe one check of \($k).\n:::\n", actor: $a}')"
-  want_status 201 "$1" "write the verification document of $checked_key"
-  checked_check="dispatch://$checked_key/artifact/verification-md#b-c1"
-  send GET "/api/v1/issues/$checked_key/artifacts/verification-md/blocks"
-  want_status 200 "$1" "read the blocks of the verification document of $checked_key"
-  expect "$1" "created $checked_key in $2, whose verification document holds the check $checked_check" '["check"]' \
-    '[.[] | select(.id == "c1") | .type]'
-}
-
-# another_project SECTION ASSIGNEE: the agent bearer creates a project of the run's own, whose
-# default assignee is ASSIGNEE, a person who has signed in: the bearer acts for no person, so the
-# create names one (createProject in packages/envoy/internal/dispatch/api/projects.go). It sets
-# $other_project to the project's key, an X and nine letters spelling the run's second, modulo
-# 100 000, and the last four digits of its process id. No route removes a project, so it stays on
-# the server.
-another_project() {
-  other_project="X$(printf '%09d' "$((($(date +%s) % 100000) * 10000 + $$ % 10000))" | tr 0-9 A-J)"
-  send POST /api/v1/projects "$(jq -cn --arg k "$other_project" --arg d "$2" --arg n "${driver%.sh} $stamp" \
-    --argjson a "$(actor)" '{key: $k, name: "Another project of \($n)", default_assignee: $d, actor: $a}')"
-  want_status 201 "$1" "create the project $other_project, whose default assignee is $2"
-  pass "$1" "created the project $other_project, whose default assignee is $2"
-}
-
-# hold_roles SECTION ISSUE ROLE=SESSION...: publishes the session that holds each named Legion role
-# of ISSUE, the issue's whole set, as the Legion daemon of ISSUE's project publishes it: PUT
-# /api/v1/issues/ISSUE/role-holders through the caller's own `send` (METHOD PATH JSON, over the
-# agent bearer), naming the session legion-daemon:<PROJECT>, <PROJECT> the key up to its first `-`.
-# Dispatch stores, as a result's role, the role its recording session holds on the issue it is
-# recorded on, so a driver that reads a role back gives its session that role before its first
-# result there. A server with DISPATCH_LEGION_STATUS_SCOPE on takes the write from a daemon's own
-# broker token alone, and a project with proven_sessions on from a credential that proves that
-# session, so the shared bearer publishes only where both are off, as on the local harness.
-# shellcheck disable=SC2016 # the jq filter names jq variables, not shell ones
-hold_roles() {
-  local section="$1" issue="$2"
-  shift 2
-  send PUT "/api/v1/issues/$issue/role-holders" "$(jq -nc --arg d "legion-daemon:${issue%%-*}" \
-    '{actor: {kind: "session", id: $d},
-      holders: [$ARGS.positional[] | split("=") | {role: .[0], session: (.[1:] | join("="))}]}' \
-    --args "$@")"
-  want_status 200 "$section" "give the roles of $issue: $*"
-  pass "$section" "gave the roles of $issue: $*"
-}
 
 # The looks at production, priorities-production.sh, priority-list-production.sh and
 # priority-page-production.sh, share what follows: each reads Dispatch's access log in
@@ -460,9 +225,11 @@ p90_rank() { printf '%s' $(((9 * $1 + 9) / 10)); }
 # p90 FILE: the p90 of the numbers FILE holds, one a line: the value at rank `p90_rank` of them in
 # ascending order.
 p90() {
-  local -a sorted
-  local rank
-  mapfile -t sorted < <(sort -n "$1")
+  local -a sorted=()
+  local line rank
+  while IFS= read -r line; do
+    sorted+=("$line")
+  done < <(sort -n "$1")
   rank="$(p90_rank "${#sorted[@]}")"
   printf '%s' "${sorted[rank - 1]}"
 }
@@ -476,7 +243,8 @@ now() {
   printf '%s' "$seconds"
 }
 
-# fetch OUT URL [CURL-ARGS...]: one GET of URL, its body in OUT and curl's stderr in $work/curl.
+# fetch OUT URL [REQUEST-OPTIONS...]: one GET of URL through dispatch_request, with its
+# REQUEST-OPTIONS (the credential among them), its body in OUT and curl's stderr in $work/curl.
 # Sets `code`, 000 where no answer came, and `elapsed_us`, curl's time_total in microseconds, the
 # whole --max-time where curl wrote none.
 # shellcheck disable=SC2034 # $elapsed_us is this function's answer, read by its caller
@@ -484,8 +252,8 @@ now() {
 fetch() {
   local out="$1" url="$2" total=''
   shift 2
-  curl --compressed --max-time "$max_time_s" -sS -o "$out" -w '%{http_code} %{time_total}\n' \
-    "$@" "$url" >"$work/written" 2>"$work/curl" </dev/null || true
+  dispatch_request "$out" "$url" --compressed --max-time "$max_time_s" \
+    --write-out '%{http_code} %{time_total}\n' --stderr "$work/curl" "$@" >"$work/written" || true
   read -r code total <"$work/written" || true
   [[ "$code" =~ ^[0-9]{3}$ ]] || code=000
   if [[ "$total" =~ ^([0-9]+)\.([0-9]+)$ ]]; then
@@ -653,7 +421,7 @@ fleet_waits() {
 # `fleet_serves_merge` read. `send_probe` refuses a first answer of a form that is not 200, which
 # ends the look as one that cannot measure, and checks the rest of that answer through the look's
 # own `probe_first_answer FORM`, which nothing here defines. `probe_log_wait` calls the read and
-# the test of completeness it is given, as `hold_roles` calls the look's `send`.
+# the test of completeness it is given.
 
 # probe_numbers: sets the probe's numbers, which each look takes from here. Each look calls it
 # before `probe_inputs`, its first step of the probe, so no other script that sources this file
@@ -725,7 +493,7 @@ probe_replays() {
 # shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
 fleet_serves_merge() {
   local now_s
-  fetch "$work/healthz" "$base/healthz"
+  fetch "$work/healthz" "$base/healthz" --no-credential
   fleet_commit "$code"
   carries "$fleet"
   if [[ "$carried" != "$wanted" ]]; then
@@ -755,7 +523,7 @@ fleet_serves_merge() {
 # shellcheck disable=SC2034 # $priority and $open_issues are this function's answer
 largest_priority() {
   local largest
-  fetch "$work/priorities" "$base/api/v1/priorities" -H "@$work/auth"
+  fetch "$work/priorities" "$base/api/v1/priorities" --bearer-file "$work/auth"
   [[ "$code" == 200 ]] ||
     cannot_measure "GET /api/v1/priorities answered HTTP $code: $(head -c 300 "$work/priorities" 2>/dev/null)"
   largest="$(jq -r '[.priorities[]? | {id, open: ([.work.by_status[]?] | add // 0)}]
@@ -795,7 +563,8 @@ send_probe() {
     slow=0
     : >"$work/client-$form"
     for ((i = 1; i <= reads_per_form; i++)); do
-      fetch "$work/body" "$base${probe_path[$form]}" -H "@$work/auth" -A "$agent_prefix/$probe_id/$form"
+      fetch "$work/body" "$base${probe_path[$form]}" --bearer-file "$work/auth" \
+        --user-agent "$agent_prefix/$probe_id/$form"
       client_reads[$form]=$i
       if ((i == 1)); then
         [[ "$code" == 200 ]] ||
@@ -850,7 +619,6 @@ probe_sent() {
 # shellcheck disable=SC2154 # what this reads the look sets, as the probe's steps above say
 read_probe_log() {
   local line form status elapsed names agent_field
-  local -a lines
   printf -v names '%s|' "${forms[@]}"
   agent_field=" user_agent=$agent_prefix/$probe_id/(${names%|}) "
   access_log "$@"
@@ -858,8 +626,7 @@ read_probe_log() {
   for form in "${forms[@]}"; do
     held[$form]=0 over[$form]=0 failed_status[$form]=0 statuses[$form]='' values[$form]=''
   done
-  mapfile -t lines <"$work/log"
-  for line in "${lines[@]}"; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     line=" $line "
     [[ "$line" == *' msg="dispatch: request" '* && "$line" == *' method=GET '* &&
       "$line" == *" route=$probe_route "* && "$line" =~ $agent_field ]] || continue
@@ -872,7 +639,7 @@ read_probe_log() {
       failed_status[$form]=$((failed_status[$form] + 1))
       statuses[$form]="${statuses[$form]:+${statuses[$form]} }$status"
     fi
-  done
+  done <"$work/log"
 }
 
 # probe_complete: whether the log holds as many lines of each form as the probe sent.
@@ -1007,280 +774,4 @@ probe_waits() {
     printf 'the lines of probe %s the log lacks are lost: %s have passed since PROBE_AT\n' \
       "$probe_id" "$span"
   again_s=$((now_s + 3600)) again_with='no PROBE_ID'
-}
-
-# The check of the priority page in the lab, priority-page-lab.sh, judges its browser run's loads
-# with these, which read the caller's `most_rows`: the most rows a load's first-page read may ask
-# for.
-
-# navigation_line FILE: `navigation to the first row: p90 N ms over M loads`, the times FILE holds,
-# one a line, from each load's navigation to its first row; nothing where it holds none.
-navigation_line() {
-  [[ -s "$1" ]] || return 0
-  printf 'navigation to the first row: p90 %d ms over %d loads\n' "$(p90 "$1")" "$(wc -l <"$1")"
-}
-
-# first_page_read URL: whether URL is a first-page read: a read from offset 0 (or naming no
-# offset) whose limit is 1 to `most_rows`.
-# shellcheck disable=SC2154 # most_rows is set by the check that sources this file
-first_page_read() {
-  local limit offset=0
-  [[ "$1" =~ [?\&]limit=([0-9]+)(\&|$) ]] || return 1
-  limit="${BASH_REMATCH[1]}"
-  [[ "$1" =~ [?\&]offset=([0-9]+)(\&|$) ]] && offset="${BASH_REMATCH[1]}"
-  ((10#$limit >= 1 && 10#$limit <= most_rows && 10#$offset == 0))
-}
-
-# paged_line MISSING LOADS: the `paged:` verdict. It holds where each of the LOADS loads sent a
-# first-page read (`first_page_read`) that answered 200 (`load_reads`), and misses where MISSING of
-# them sent none that did.
-# shellcheck disable=SC2154 # most_rows is set by the check that sources this file
-paged_line() {
-  if (($1 == 0)); then
-    printf 'paged: every load sent a first-page read with a limit of at most %d that answered 200\n' "$most_rows"
-  else
-    printf 'paged: %d of %d loads sent no first-page read with a limit of at most %d that answered 200\n' \
-      "$1" "$2" "$most_rows"
-  fi
-}
-
-# load_reads LOAD: the reads load LOAD of the browser run sent (`$work/load.json`'s `sent`, in the
-# order it sent them), each with its access log line, found by its user agent
-# `<agent_prefix>/LOAD/<index>` in `$work/reads` (`<agent> <status> <elapsed_ms>`). Sets load_sent
-# (each read's path), load_lines (each read's `<status> <elapsed_ms>`), load_first (1 where a
-# first-page read, `first_page_read`, answered 200; else 0) and load_refused (each read answered
-# other than 200, as `read <index> <status> <path>`). A first-page read the server refused is no
-# first page: the whole read draws the rows then, and the load does not show the page reads in
-# pages. A read with no access log line cannot be measured (exit 2).
-# shellcheck disable=SC2034,SC2154 # load_lines and load_refused are its answer; agent_prefix is the caller's
-load_reads() {
-  local n="$1" index line status
-  mapfile -t load_sent < <(jq -r '.sent[]' "$work/load.json")
-  load_lines=() load_refused=() load_first=0
-  for ((index = 0; index < ${#load_sent[@]}; index++)); do
-    line="$(awk -v a="$agent_prefix/$n/$index" '$1 == a { print $2 " " $3 }' "$work/reads")"
-    [[ "$line" =~ ^[0-9]+\ [0-9]+$ ]] ||
-      cannot_measure "load $n sent read $index (${load_sent[index]}), and the access log holds ${line:-no} line of $agent_prefix/$n/$index"
-    load_lines+=("$line")
-    status="${line%% *}"
-    if [[ "$status" != 200 ]]; then
-      load_refused+=("read $index $status ${load_sent[index]}")
-    elif first_page_read "${load_sent[index]}"; then
-      load_first=1
-    fi
-  done
-}
-
-# read_issue_page_rows MODULE [FORM]: the lab check's page-size import (priority-page-lab.sh), into
-# page_rows. FORM=whole allows a checkout with no export, but refuses one that exports the count,
-# whose app draws a first page beside the whole read. Every failed paged import uses the same
-# failure report.
-read_issue_page_rows() {
-  local module="$1" form="${2:-paged}" valid=0
-  require_commands bun
-  page_rows="$(bun -e 'import(process.argv.at(-1)).then((m) => console.log(m.ISSUE_PAGE_ROWS))' \
-    "$module" 2>"$work/issue-pages")" || page_rows=''
-  [[ "$page_rows" =~ ^[1-9][0-9]*$ ]] && valid=1
-  if [[ "$form" == whole ]]; then
-    ((valid == 0)) ||
-      cannot_measure "READS_WHOLE=1, but $module exports ISSUE_PAGE_ROWS = $page_rows: this checkout's web app draws a first page of the in-flight fault list beside its whole read"
-    page_rows=''
-  elif ((valid == 0)); then
-    cannot_measure "$module exports no ISSUE_PAGE_ROWS count of rows (bun printed '${page_rows:0:200}'; $(head -c 600 "$work/issue-pages"))"
-  fi
-}
-
-# listall_check PATH: whether the issues table actions' `listAll` sent exactly one request, PATH,
-# in each run `listall_spans` timed it: the requests it recorded in `$work/listall-sent`
-# (`<run> <path>`, a line each). A `listAll` that reads in pages sends every page it needs then.
-# Prints the verdict line, naming the requests of the first run that sent others, and sets
-# listall_same to 1 or 0.
-listall_check() {
-  local path="$1" sent run=1
-  while :; do
-    sent="$(awk -v run="$run" '$1 == run { print $2 }' "$work/listall-sent")"
-    [[ -n "$sent" && "$sent" == "$path" ]] || break
-    run=$((run + 1))
-  done
-  # shellcheck disable=SC2034 # $listall_same is this function's answer, read by its caller
-  if [[ -z "$sent" ]] && ((run > 1)); then
-    listall_same=1
-    printf 'listAll: the table actions send only the whole read timed here\n'
-  else
-    listall_same=0
-    printf 'listAll: the table actions send other reads than the whole read timed here (%s)\n' \
-      "$(tr '\n' ' ' <<<"$sent" | head -c 600)"
-  fi
-}
-
-# listall_spans API FORM RUNS ADVANCES: times the issues table actions' `listAll` where the app
-# calls it, RUNS times, against the lab server at `base` with the bearer in `$work/auth`. API is
-# the checkout's web/src/api. Its own client (`api` of client.ts) sends every read as the page
-# sends it, through a fetch that passes each request on to the server, and a read's span runs from
-# its first request's start to the end of its last answer's body, on this one process's clock. In
-# each run the paged form first sends main's single read of the listing alone
-# (`api.listIssues({ advances: [ADVANCES] })`, as main's listAll sends it), then the checkout's
-# own listAll (`everyAdvancesIssue` of queries.ts) and its own first page of the listing
-# (`advancesIssuePage`) together, as the page sends its first page beside its whole read. The
-# whole form (READS_WHOLE=1, whose checkout holds no such listAll) sends main's single read alone,
-# and nothing else. Writes the spans in ms, one a line, to $work/listall-span (the checkout's
-# listAll, or the whole form's single read), $work/listall-single-span and
-# $work/listall-first-span; the requests the paged form's listAll sent to $work/listall-sent as
-# `<run> <path>`, which `listall_check` judges; and each answer other than 200 to
-# $work/listall-failed as `<read> <status>`. Each request goes under the user agent
-# `<agent_prefix>/listall/<run>`, `<agent_prefix>/listall-single/<run>` or
-# `<agent_prefix>/listall/<run>/first`, so the access log tells the server's time for it. The
-# client runs beside the stand-in `document` of no-document.ts. A checkout whose modules cannot be
-# read, or a read that ends in no answer, cannot be measured (exit 2).
-# shellcheck disable=SC2154 # base and agent_prefix are set by the check that sources this file
-listall_spans() {
-  local api="$1" form="$2" runs="$3" advances="$4" stand_in
-  stand_in="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/no-document.ts"
-  require_commands bun
-  : >"$work/listall-span" && : >"$work/listall-single-span" && : >"$work/listall-first-span"
-  : >"$work/listall-sent" && : >"$work/listall-failed"
-  # shellcheck disable=SC2016 # the script is JavaScript, its ${...} JavaScript's own
-  bun -e '
-    const [api, form, runs, advances, base, auth, prefix, out, standIn] = process.argv.slice(-9);
-    (async () => {
-      const fs = await import("node:fs");
-      const { AsyncLocalStorage } = await import("node:async_hooks");
-      const { withNoDocument } = await import(standIn);
-      const header = fs.readFileSync(auth, "utf8").trim();
-      const colon = header.indexOf(": ");
-      const reading = new AsyncLocalStorage();
-      const send = globalThis.fetch;
-      globalThis.fetch = async (input, init = {}) => {
-        const read = reading.getStore();
-        if (read === undefined) throw new Error("a request outside a timed read");
-        const url = new URL(String(input), "http://lab.invalid");
-        read.paths.push(url.pathname + url.search);
-        const headers = new Headers(init.headers);
-        headers.set(header.slice(0, colon), header.slice(colon + 2));
-        headers.set("User-Agent", read.agent);
-        read.start = Math.min(read.start, performance.now());
-        const answer = await send(base + url.pathname + url.search, {
-          method: init.method ?? "GET",
-          headers,
-          signal: init.signal,
-        });
-        const body = await answer.arrayBuffer();
-        read.end = Math.max(read.end, performance.now());
-        if (answer.status !== 200) read.failed.push(answer.status);
-        const kept = new Headers(answer.headers);
-        kept.delete("content-encoding");
-        kept.delete("content-length");
-        return new Response(body, { status: answer.status, statusText: answer.statusText, headers: kept });
-      };
-      const spans = { whole: [], single: [], first: [] };
-      const failed = [];
-      const sent = [];
-      const timed = async (spansOf, kind, agent, body) => {
-        const read = { agent, start: Number.POSITIVE_INFINITY, end: Number.NEGATIVE_INFINITY, failed: [], paths: [] };
-        await reading.run(read, async () => {
-          try {
-            await body();
-          } catch (error) {
-            if (read.failed.length === 0) throw error;
-          }
-        });
-        if (!(read.end >= read.start)) throw new Error(`${agent} sent no request`);
-        spans[spansOf].push(Math.ceil(read.end - read.start));
-        for (const status of read.failed) failed.push(`${kind} ${status}`);
-        return read.paths;
-      };
-      await withNoDocument(async () => {
-        const { api: client } = await import(`${api}/client.ts`);
-        if (typeof client?.listIssues !== "function") throw new Error(`${api}/client.ts exports no api.listIssues`);
-        const queries = form === "paged" ? await import(`${api}/queries.ts`) : undefined;
-        for (const name of form === "paged" ? ["everyAdvancesIssue", "advancesIssuePage"] : [])
-          if (typeof queries[name] !== "function") throw new Error(`${api}/queries.ts exports no ${name}`);
-        const single = () => client.listIssues({ advances: [advances] });
-        for (let run = 1; run <= Number(runs); run++) {
-          if (form !== "paged") {
-            await timed("whole", "listall", `${prefix}/listall/${run}`, single);
-            continue;
-          }
-          await timed("single", "listall-single", `${prefix}/listall-single/${run}`, single);
-          const [paths] = await Promise.all([
-            timed("whole", "listall", `${prefix}/listall/${run}`, () => queries.everyAdvancesIssue({ advances })),
-            timed("first", "listall", `${prefix}/listall/${run}/first`, () =>
-              queries.advancesIssuePage({ advances }, false)
-            ),
-          ]);
-          for (const path of paths) sent.push(`${run} ${path}`);
-        }
-      });
-      const lines = (values) => values.map((value) => `${value}\n`).join("");
-      fs.writeFileSync(`${out}/listall-span`, lines(spans.whole));
-      fs.writeFileSync(`${out}/listall-single-span`, lines(spans.single));
-      fs.writeFileSync(`${out}/listall-first-span`, lines(spans.first));
-      fs.writeFileSync(`${out}/listall-sent`, lines(sent));
-      fs.writeFileSync(`${out}/listall-failed`, lines(failed));
-    })().catch((error) => {
-      console.error(String(error));
-      process.exit(1);
-    });
-  ' "$api" "$form" "$runs" "$advances" "$base" "$work/auth" "$agent_prefix" "$work" "$stand_in" \
-    2>"$work/listall-timer" ||
-    cannot_measure "the table actions' listAll could not be timed ($(head -c 600 "$work/listall-timer"))"
-}
-
-# listall_line SPAN SINGLE FIRST SERVER SINGLE_SERVER NODE: the listAll timing, printed as
-# information and never a verdict: `listall_check` is the verdict on listAll. SPAN is the p90 of
-# the timed listAll and SERVER the p90 of the server's time for its reads, in whole ms; NODE names
-# the node the run is on. In the paged form SINGLE and SINGLE_SERVER are main's single read's in
-# the same run, the line gives SPAN's ratio to SINGLE, and FIRST is the first page's p90. With
-# SINGLE empty (the whole form, READS_WHOLE=1, which times main's single read alone) the line gives
-# SPAN and SERVER alone.
-listall_line() {
-  local span="$1" single="$2" first="$3" server="$4" single_server="$5" node="$6" runs
-  runs="$(wc -l <"$work/listall-span")"
-  if [[ -n "$single" ]]; then
-    printf "listAll timing (information): p90 %d ms over %d runs, %s times main's single read p90 of %d ms; server p90 %d ms against %d ms; first page p90 %d ms; node %s\n" \
-      "$span" "$runs" "$(awk -v a="$span" -v b="$single" 'BEGIN { printf "%.2f", a / b }')" \
-      "$single" "$server" "$single_server" "$first" "$node"
-  else
-    printf "listAll timing (information): p90 %d ms over %d runs of main's single read alone; server p90 %d ms; node %s\n" \
-      "$span" "$runs" "$server" "$node"
-  fi
-}
-
-# held_whole_read_line FILE WHOLE HIGHEST ASSIGNED FAILED: validate what the lab browser saw of the
-# table while it held each load's whole read, print its verdict, and update failed. Kept here so
-# the real driver step can be exercised in a bounded subprocess without starting its database or
-# server.
-held_whole_read_line() {
-  local file="$1" whole_form="$2" highest="$3" assigned="$4" held_ok whole_ok
-  failed="$5"
-  jq -e '.waiting.sorted.held and .waiting.filtered.held' "$file" >/dev/null ||
-    cannot_measure "the browser run recorded no load while the whole read was held"
-  printf 'held requests: the key sort %s; the assignee filter %s\n' \
-    "$(jq -r '.waiting.sorted.heldRequests // 0' "$file")" \
-    "$(jq -r '.waiting.filtered.heldRequests // 0' "$file")"
-  if ((!whole_form)) && ! jq -e '.waiting | [.sorted, .filtered]
-    | all((.heldRequests | type) == "number" and .heldRequests > 0)' "$file" >/dev/null; then
-    if ((failed)); then
-      printf 'while the whole read is held: not measured; held no whole read and an earlier check failed\n'
-      return 0
-    fi
-    cannot_measure "cannot measure: a paged load held no whole read"
-  fi
-  # shellcheck disable=SC2016 # jq variables, not shell variables
-  held_ok="$(jq -r --arg waits 'Filters and sorts apply once every issue is in.' '.waiting
-    | [.sorted, .filtered] | all((.held == [] and .says == $waits) or .held == .after)' "$file")"
-  # shellcheck disable=SC2016
-  whole_ok="$(jq -r --arg highest "$highest" --arg assigned "$assigned" '.waiting
-    | .sorted.after[0] == $highest and .filtered.after == [$assigned]' "$file")"
-  if [[ "$held_ok" != true ]]; then
-    printf 'while the whole read is held: a filter or a sort shows a partial result (%s)\n' \
-      "$(jq -r '.waiting | "the key sort drew \(.sorted.held | length) rows, first \(.sorted.held[0] // "none"), saying \(.sorted.says // "nothing"); the assignee filter with it drew \(.filtered.held | length), saying \(.filtered.says // "nothing")"' "$file")"
-    failed=1
-  elif [[ "$whole_ok" != true ]]; then
-    printf 'while the whole read is held: a filter or a sort does not show the whole result once the whole read is in (%s)\n' \
-      "$(jq -r --arg highest "$highest" '.waiting | "the key sort first \(.sorted.after[0] // "no row"), not \($highest); the assignee filter \(.filtered.after | if . == [] then "no row" else join(", ") end)"' "$file")"
-    failed=1
-  else
-    printf 'while the whole read is held: the filter and the sort show no partial result, then the whole result\n'
-  fi
 }

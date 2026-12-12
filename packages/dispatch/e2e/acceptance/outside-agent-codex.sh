@@ -34,8 +34,10 @@
 #   ENVOY_URL=<OUTSIDE_LISTENER_URL> ENVOY_INBOUND=listener DISPATCH_URL=<OUTSIDE_DISPATCH_URL>
 #   DISPATCH_TOKEN_BROKER=1 AGENT_SECRETS_URL=<OUTSIDE_BROKER_URL>
 #   AGENT_SECRETS_MACHINE_IDENTITY=device-login AGENT_SECRETS_PROJECTS=<OUTSIDE_PROJECT>
-# beside PATH, HOME, TERM, TMPDIR and CODEX_HOME. No model credential reaches any of them. Calls
-# that carry the agent's broker credential go through outside-agent-probe.ts beside this file.
+# beside PATH, HOME, TERM, TMPDIR and CODEX_HOME, and DISPATCH_E2E_BOUNDED_TOKENS, the one setting
+# of the test that bounds the run, passed on only when that test set it. No model credential
+# reaches any of them. Calls that carry the agent's broker credential go through
+# outside-agent-probe.ts beside this file.
 #
 # Inputs:
 #   OUTSIDE_DISPATCH_URL, OUTSIDE_BROKER_URL, OUTSIDE_LISTENER_URL
@@ -67,7 +69,8 @@
 # naming the control; OUTSIDE_CODEX_LIST_SECONDS (default 30, as P4 waits for its session), how
 # long Codex may take to record its session once its turn began, and the edge to list it;
 # OUTSIDE_CODEX_START_SECONDS (default 90), how long an interactive start, its screens answered,
-# may take before its turn begins; OUTSIDE_ALLOW_HTTP=1, which lets http://127.0.0.1 origins
+# may take before its turn begins; each is whole seconds from 1 to 999999, read in base 10, and any
+# other value reads as its default; OUTSIDE_ALLOW_HTTP=1, which lets http://127.0.0.1 origins
 # through for a local stack. C0 reads npm's own registry,
 # https://registry.npmjs.org, and the leg names no other registry to any npm call.
 #
@@ -89,10 +92,12 @@ export LC_ALL
 
 case $0 in */*) here=${0%/*} ;; *) here=. ;; esac
 here=$(cd "$here" && pwd)
-if [ ! -r "$here/outside-agent-lib.sh" ]; then
-  echo "UNKNOWN: outside-agent-lib.sh is not beside this file in $here"
-  exit 2
-fi
+for support in outside-agent-lib.sh lib.sh; do
+  if [ ! -r "$here/$support" ]; then
+    echo "UNKNOWN: $support is not beside this file in $here"
+    exit 2
+  fi
+done
 # shellcheck source=outside-agent-lib.sh
 . "$here/outside-agent-lib.sh"
 tab=$(printf '\t')
@@ -116,11 +121,14 @@ readonly wait_calls=60
 readonly wait_seconds=2
 readonly main_seconds=300
 readonly short_seconds=150
-list_seconds=${OUTSIDE_CODEX_LIST_SECONDS:-30}
-case $list_seconds in '' | *[!0-9]*) list_seconds=30 ;; esac
-# How long an interactive start may take, its screens answered, before its turn begins.
-start_seconds=${OUTSIDE_CODEX_START_SECONDS:-90}
-case $start_seconds in '' | *[!0-9]*) start_seconds=90 ;; esac
+# How long the leg waits for the SessionStart hook's record and for the listener's list to name the
+# session: a bound on a hook that never runs or a session that never registers, not a measurement.
+readonly list_default_s=30
+list_seconds=$(whole_seconds "${OUTSIDE_CODEX_LIST_SECONDS-}" "$list_default_s")
+# How long an interactive start, its screens answered, may take before its turn begins: a bound on
+# a start held by a screen this leg does not expect, not a measurement.
+readonly start_default_s=90
+start_seconds=$(whole_seconds "${OUTSIDE_CODEX_START_SECONDS-}" "$start_default_s")
 # C4: the message the probe sends is in a model request within this many seconds; C5: the
 # probe reads the session's message within this many seconds of the model's send.
 readonly inbound_bound=20
@@ -282,12 +290,14 @@ if [ -n "$(PATH=$tools_path tool_problem npm)" ]; then
   finish
 fi
 say "npm install @openai/codex@$codex_version"
-env -i "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" npm install \
+env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+  "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" npm install \
   --prefix "$work/codex" --no-save --no-audit --no-fund --ignore-scripts --loglevel=error \
   "@openai/codex@$codex_version" >"$work/npm.log" 2>&1 </dev/null
 installed=$?
 # What npm recorded of the two packages it checked the tarballs against (its hidden lockfile).
-recorded=$(env -i "PATH=$tools_path" "HOME=$work/npm-home" bun -e '
+recorded=$(env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+  "PATH=$tools_path" "HOME=$work/npm-home" bun -e '
   const lock = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")).packages ?? {};
   console.log((lock["node_modules/@openai/codex"]?.integrity ?? "none") + " " +
     (lock["node_modules/@openai/codex-linux-x64"]?.integrity ?? "none"));
@@ -308,7 +318,8 @@ if [ -z "$codex_bin" ]; then
   all_unknown "npm install @openai/codex@$codex_version left no native codex binary: $(text_of "$work/npm.log")"
   finish
 fi
-version=$(env -i "PATH=$tools_path" "HOME=$work/npm-home" "$codex_bin" --version 2>/dev/null </dev/null)
+version=$(env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+  "PATH=$tools_path" "HOME=$work/npm-home" "$codex_bin" --version 2>/dev/null </dev/null)
 if [ "$version" != "codex-cli $codex_version" ]; then
   all_unknown "the Codex binary printed '$(cell "${version:0:80}")' for --version, not codex-cli $codex_version"
   finish
@@ -335,7 +346,8 @@ if [ "$source" = checkout ]; then
     all_unknown "no plugin build at $build"
     finish
   fi
-  env -i "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
+  env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+    "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
     bun "$build" --codex-out "$market_dir/plugins/codex-envoy" >"$work/build.log" 2>&1 </dev/null
   built=$?
   if [ "$built" -ne 0 ]; then
@@ -349,6 +361,7 @@ fi
 printf '%s\n' "{\"name\":\"$market\",\"plugins\":[{\"category\":\"Productivity\",\"name\":\"codex-envoy\",\"policy\":{\"authentication\":\"ON_INSTALL\",\"installation\":\"AVAILABLE\"},\"source\":$plugin_source}]}" \
   >"$market_dir/.agents/plugins/marketplace.json"
 codex_env=(
+  ${bounded_marker[@]+"${bounded_marker[@]}"}
   "PATH=$tools_path"
   "HOME=$login_home"
   "TERM=${TERM:-xterm-256color}"
@@ -367,6 +380,7 @@ codex_env=(
 # by default), under the device login, its one JSON line.
 probe_session="outside-e2e-codex-probe-$nonce"
 probe_env=(
+  ${bounded_marker[@]+"${bounded_marker[@]}"}
   "PATH=$tools_path"
   "HOME=$login_home"
   "TMPDIR=${TMPDIR:-/tmp}"
@@ -412,7 +426,8 @@ printf '{"nonce":%s,"issue":%s,"comment":%s,"inbound":%s,"control":%s,"outbound"
   "$(json_string "$outbound_text")" "$(json_string "$receiver")" "$wait_calls" "$wait_seconds" \
   >"$work/plan.json"
 : >"$work/model.log"
-env -i "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
+env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+  "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
   bun "$here/outside-agent-codex-model.ts" "$work/plan.json" "$work/model.log" \
   >"$work/model.out" 2>&1 </dev/null &
 background="$background $!"
@@ -426,7 +441,10 @@ background="$background $!"
 model_port=''
 ready_port=''
 squatted=''
-deadline=$(($(now) + 30))
+# How long the stand-in model may take to print its port and answer this run's nonce: a bound on a
+# model that never binds or never answers, not a measurement.
+readonly model_ready_s=30
+deadline=$(($(now) + model_ready_s))
 while [ -z "$ready_port" ] && [ -z "$squatted" ] && [ "$(now)" -lt "$deadline" ]; do
   model_line=$(cat "$work/model.out")
   model_port=$(json_field port "$model_line")
@@ -447,7 +465,7 @@ if [ -n "$squatted" ]; then
   all_unknown "the stand-in model did not answer this run's nonce at the port it printed ($model_port): the server there answered $(cell "${squatted:0:100}"): $(text_of "$work/model.out")"
   finish
 elif [ -z "$ready_port" ]; then
-  all_unknown "the stand-in model did not answer this run's nonce at the port it printed (${model_port:-none}) within 30 s: $(text_of "$work/model.out")"
+  all_unknown "the stand-in model did not answer this run's nonce at the port it printed (${model_port:-none}) within $model_ready_s s: $(text_of "$work/model.out")"
   finish
 fi
 model_port=$ready_port
@@ -496,7 +514,8 @@ fi
 release=''
 integrity='not read'
 if [ "$source" = npm ]; then
-  release=$(env -i "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
+  release=$(env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+    "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
     bun "$here/outside-agent-codex-provenance.ts" attestation "$envoy_package" "$envoy_version" "$work/release.tgz" \
     2>>"$work/provenance.log" </dev/null)
   integrity=$(json_field integrity "$release") || integrity='not read'
@@ -594,7 +613,8 @@ if [ "$source" = npm ]; then
       [ -d "$work/tarball/package" ]; }; then
       c0_unread="${c0_unread:+$c0_unread; }the release's tarball did not extract to a package directory"
     else
-      tree=$(env -i "PATH=$tools_path" "HOME=$work/npm-home" bun \
+      tree=$(env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+        "PATH=$tools_path" "HOME=$work/npm-home" bun \
         "$here/outside-agent-codex-provenance.ts" tree "$work/tarball/package" "$plugin_root" 2>/dev/null </dev/null)
       if [ -n "$(json_field unknown "$tree")" ] || [ -z "$(json_field equal "$tree")" ]; then
         c0_unread="${c0_unread:+$c0_unread; }the installed tree was not compared with the tarball: ${tree:0:200}"
@@ -608,11 +628,13 @@ if [ "$source" = npm ]; then
   # npm's own verification of the release's registry signature and attestation.
   mkdir -p "$work/audit"
   printf '%s\n' '{"name":"outside-e2e-audit","version":"0.0.0","private":true}' >"$work/audit/package.json"
-  (cd "$work/audit" && env -i "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
+  (cd "$work/audit" && env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+    "PATH=$tools_path" "HOME=$work/npm-home" "TMPDIR=${TMPDIR:-/tmp}" \
     npm install --no-audit --no-fund --ignore-scripts --loglevel=error \
     "$envoy_package@$envoy_version" >"$work/audit.log" 2>&1 </dev/null)
   audit_installed=$?
-  audit=$(cd "$work/audit" && env -i "PATH=$tools_path" "HOME=$work/npm-home" \
+  audit=$(cd "$work/audit" && env -i ${bounded_marker[@]+"${bounded_marker[@]}"} \
+    "PATH=$tools_path" "HOME=$work/npm-home" \
     "TMPDIR=${TMPDIR:-/tmp}" npm audit signatures 2>&1 </dev/null)
   audited=$?
   if [ "$audit_installed" -ne 0 ]; then
@@ -858,7 +880,10 @@ probe_as=$receiver probe_exec receive "$main_seconds" "$outbound_text" >"$work/r
 receive_pid=$!
 background="$background $receive_pid"
 receiver_ready=''
-deadline=$(($(now) + 30))
+# How long the probe's receiver may take to register and print `"ready":true`: a bound on a
+# receiver that never starts, not a measurement.
+readonly receiver_ready_s=30
+deadline=$(($(now) + receiver_ready_s))
 while [ -z "$receiver_ready" ] && [ "$(now)" -lt "$deadline" ] && running_child "$receive_pid"; do
   case $(cat "$work/receive.out") in *'"ready":true'*) receiver_ready=yes ;; *) pause ;; esac
 done
@@ -884,6 +909,9 @@ list_answer=''
 list_read=''
 if [ -n "$session" ]; then
   # The list is read once before the bound is, as session_of reads the records.
+  # Each read of the list starts a probe and asks the listener, so reads come 2 s apart: a pace,
+  # not a measurement; list_seconds bounds them.
+  readonly list_every_s=2
   deadline=$(($(now) + list_seconds))
   while codex_alive main; do
     list_answer=$(probe sessions)
@@ -893,7 +921,7 @@ if [ -n "$session" ]; then
     fi
     [ -z "$listed" ] || break
     [ "$(now)" -lt "$deadline" ] || break
-    sleep 2
+    sleep "$list_every_s"
   done
 fi
 control_answer=''
@@ -920,15 +948,16 @@ else
   codex_stop main
   main_end=${main_problem:-Codex main ended}
 fi
-# C5 reads the receiver only once the model's envoy_send was answered (its `sent` line): then the
-# receiver has up to 15 s more for the message. With no such line, nothing the receiver reads is
-# read, so it is stopped at once. The line is read once, here, and C5 judges this same read: a
-# line written after it, by a Codex that outlived codex_stop's 10 s, came once the receiver was
-# stopped, and C5 reads no line.
+# C5 reads the receiver only once the model's envoy_send was answered (its `sent` line). The
+# receiver has up to 15 s more, past C5's outbound_bound (10 s), so a late message is still read
+# and judged rather than missed. Without a `sent` line the receiver is stopped at once and its
+# reads are ignored. C5 judges this one read of the line: a line from Codex after this read, past
+# codex_stop's 10 s, came once the receiver was stopped, and C5 reads no line.
+readonly receive_after_send_s=15
 main_sent=$(logged main sent)
 if [ -n "$receiver_ready" ]; then
   child_exit=''
-  [ -z "$main_sent" ] || await_child "$receive_pid" 15
+  [ -z "$main_sent" ] || await_child "$receive_pid" "$receive_after_send_s"
   [ -n "$child_exit" ] || stop_child "$receive_pid"
 fi
 

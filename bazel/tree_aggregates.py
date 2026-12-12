@@ -36,6 +36,13 @@ GO_SRCS_HEADER = (
     "# .github/scripts/ci-bazel-jobs.test.sh holds it to those packages' go_library targets.\n"
     "# keep\n"
 )
+GO_TEST_HEADER = (
+    "# The go_test_files (bazel/go/defs.bzl) of every package under this directory outside a Go module\n"
+    "# of its own below it, for tests whose host go commands read the test-file headers of packages\n"
+    "# they load: bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of\n"
+    "# .github/scripts/ci-bazel-jobs.test.sh holds it to those packages.\n"
+    "# keep\n"
+)
 GO_SRCS_LOAD = 'load("//bazel/go:srcs.bzl", "go_srcs")  # keep\n'
 
 
@@ -203,10 +210,13 @@ def main(argv):
                 in_module = module_packages(directory, packages)
                 srcs = go_srcs_labels(directory, in_module, go_targets)
                 files = [":go_tree_srcs"] + tree_labels(directory, in_module, "go_files")
+                tests = tree_labels(directory, in_module, "go_test_files")
                 blocks = [Block("go_srcs", "go_tree_srcs", srcs, go_srcs_block(srcs),
                                 f"the go_library targets of every Go package {outside}"),
                           Block("filegroup", kind, files, block(files, GO_HEADER, kind),
-                                f"go_tree_srcs and the go_files of every package {outside}")]
+                                f"go_tree_srcs and the go_files of every package {outside}"),
+                          Block("filegroup", "go_test_tree", tests, block(tests, GO_TEST_HEADER, "go_test_tree"),
+                                f"the go_test_files of every package {outside}")]
             wanted = text
             for each in blocks:
                 wanted = splice(wanted, each.written, each.rule, each.name)

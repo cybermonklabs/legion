@@ -7,8 +7,7 @@
 #
 # No browser runs here. Production's page signs in a person alone: /auth/whoami answers an agent
 # bearer 401 NO_IDENTITY. This script measures the page's request without changing sign-in or
-# using a person's session. The browser's first rows, paging, filters and sort over the whole
-# result are checked in the lab by priority-page-lab.sh.
+# using a person's session.
 #
 # The request is the one the page at this checkout sends first for its table's rows, its first page
 # (`useListingRead` in PriorityPage.tsx, `advancesIssuePage` in
@@ -53,6 +52,9 @@
 # that fails, an announcement of the fleet's commit whose entry holds no time as Logging writes one,
 # no line of the probe after 10 minutes, a probe id of another build); 3 a look that waits. Exit 1
 # comes before exit 3.
+#
+# `bun test ./priority-page-production.test.ts` runs it against stand-ins of `curl`, `gh`, `gcloud`
+# and `sleep` that reach nothing past the host.
 
 set -euo pipefail
 set +x
@@ -74,7 +76,6 @@ require_env DISPATCH_URL MERGE_SHA LOGGING_PROJECT
 read_bearer
 require_commands curl gcloud gh jq od sleep sort
 
-# shellcheck disable=SC2031 # the DISPATCH_URL `cli` exports is its own; this one is the caller's
 readonly base="${DISPATCH_URL%/}"
 readonly merge="$MERGE_SHA"
 [[ "$merge" =~ ^[0-9a-f]{40}$ ]] || cannot_measure "MERGE_SHA is $merge, not a commit's 40 hex digits"
@@ -96,10 +97,10 @@ readonly page_request
 
 # read_page_request: the page's first-page request from `page_request`: page_rows, its rows per
 # page; page_form, its path and query with `{priority}` and `{rows}` where the priority's id and
-# page_rows go; and page_headers, the headers sent with it, `-H` and `Name: value` each. A fixture
-# that holds no such request cannot measure (exit 2).
+# page_rows go; and $work/page-headers, the headers sent with it, one `Name: value` a line, the
+# file `fetch` takes as its --header-file. A fixture that holds no such request cannot measure
+# (exit 2).
 read_page_request() {
-  local header
   jq -e '(.rows | type == "number" and . >= 1 and . == floor)
     and (.path | type == "string" and startswith("/api/v1/issues?") and contains("{priority}"))
     and (.headers | type == "array" and all(type == "string" and test("^[A-Za-z0-9-]+: .")))' \
@@ -107,8 +108,7 @@ read_page_request() {
     cannot_measure "$page_request holds no first-page request: a count of rows (rows), a path of /api/v1/issues that names {priority} (path) and the headers sent with it (headers)"
   page_rows="$(jq -r '.rows' "$page_request")"
   page_form="$(jq -r '.path' "$page_request")"
-  page_headers=()
-  while IFS= read -r header; do page_headers+=(-H "$header"); done < <(jq -r '.headers[]' "$page_request")
+  jq -r '.headers[]' "$page_request" >"$work/page-headers"
 }
 
 work_dir
@@ -129,7 +129,7 @@ else
   # the page asks for cannot measure that request. BEFORE_DEPLOY=1 sends `main`'s path, which
   # names no rows, with the fixture's headers.
   read_page_request
-  readonly page_rows page_form page_headers
+  readonly page_rows page_form
 
   # First and second: the commit every live server process serves carries the merge, and the fleet
   # has served it for three hours, which BEFORE_DEPLOY=1 skips (`fleet_serves_merge`).
@@ -154,7 +154,8 @@ else
   stopped=none slow=0 client_reads=0
   : >"$work/client"
   for ((i = 1; i <= reads_per_form; i++)); do
-    fetch "$work/body" "$base$path" -H "@$work/auth" "${page_headers[@]}" -A "$agent_prefix/$probe_id"
+    fetch "$work/body" "$base$path" --bearer-file "$work/auth" --header-file "$work/page-headers" \
+      --user-agent "$agent_prefix/$probe_id"
     client_reads=$i
     if ((i == 1)); then
       [[ "$code" == 200 ]] ||

@@ -2417,16 +2417,22 @@ The first job's unit runs `//packages/envoy/cmd/dispatch-readme-guard:dispatch-r
 Its data declares its own fixtures and `//packages/envoy/cmd/dispatch:README.md`.
 The guard tests use `testcheckout` for Git access to the real checkout and run outside the sandbox, while their scratch repositories remain separate.
 
-## envoy-go-checks: envoy's script tests
+<a id="envoy-go-checks-envoys-script-tests"></a>
+
+## envoy-go-checks: envoy's script tests and Dispatch acceptance checks
 
 envoy's script tests: the bash harnesses of packages/envoy (scripts/, loadtest/, deploy/scripts/
-and infra/scripts/), over fakes. A pull request runs them when Bazel reaches their targets, and
-envoy-go-build's build and checks are held on pull requests.
-The job sets up what they read (Bun, the workspace install and Go), so no harness lacks a tool it
-reads; it restores no Go cache, since each harness that names go puts a stand-in on PATH
-(.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners). Each harness is a Bazel target of the job's one unit
-(`envoy-go-checks/envoy-go-checks`), and its step "Run the reached envoy script harnesses with
-Bazel" runs the reached ones beside each other and is their verdict. The minter check's harness
+and infra/scripts/), over fakes. The job also runs the Dispatch acceptance tests and typecheck
+declared in packages/envoy/scripts/BUILD.bazel. A pull request runs them when Bazel reaches their
+targets, and envoy-go-build's build and checks are held on pull requests.
+The job installs zsh and tmux and sets up what they read (Bun, the workspace install and Go), so
+no harness lacks a tool it reads; it restores no Go cache, since each harness that names go puts a
+stand-in on PATH
+(.github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners). Each harness and
+acceptance check is a Bazel target of the job's one unit (`envoy-go-checks/envoy-go-checks`), and
+its step "Run the reached envoy script harnesses and acceptance checks with Bazel" runs the reached
+ones beside each other and is their verdict.
+The minter check's harness
 (packages/envoy/infra/scripts/operator-token-minters.test.sh) is one target in eight shards, each
 of which runs its share of the row files the harness's own list names (`--parts`), one after
 another. Each part runs under OPERATOR_MINTERS_TEST_SLOTS=1, one row file and one item at a time,

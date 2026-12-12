@@ -1,5 +1,27 @@
 # Envoy diagnostic scripts
 
+## Dispatch acceptance checks
+
+`packages/envoy/scripts/BUILD.bazel` declares the `dispatch_acceptance_*` test targets and `dispatch_acceptance_typecheck`.
+The existing `envoy-go-checks/envoy-go-checks` Bazel unit runs them through its `//packages/envoy/scripts:all` selection.
+The tests and their TypeScript project are in `packages/dispatch/e2e/acceptance`; the web harness and repeat harness do not run them.
+
+Run a test or the typecheck from the repository root:
+
+```bash
+bazel test //packages/envoy/scripts:dispatch_acceptance_outside_agent_acceptance_test
+bazel test //packages/envoy/scripts:dispatch_acceptance_typecheck
+```
+
+Each test target runs one sibling-relative test file with pinned Bun, random order, a 60-second default row guard and Bun's native JUnit report.
+The inner process deadline is 360 seconds for the agent-acceptance file, 720 seconds for the edge-refusal and edge-refusal-signal files, and 240 seconds for the other six files.
+The tests keep the child bounds and row guards declared in `packages/dispatch/e2e/acceptance/bounds.ts`.
+The receiving workflow installs zsh for the shell-refusal row, and tmux for the agent-acceptance row "a leg that its bound stops", which skips without it.
+The typecheck generates the shared API types before running `bunx tsc --noEmit -p` on the declared program, including the standalone process sources.
+
+The targets stay in this Bazel package when the source directory moves.
+The source directory has no BUILD file or package manifest, and this package's `:files` excludes `dispatch-acceptance/**` so unrelated script harnesses gain no inputs from the move.
+
 ## e2e-local.sh
 
 Runs the local listener against a throwaway NATS server it builds and runs

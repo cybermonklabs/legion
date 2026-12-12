@@ -32,8 +32,7 @@ func Lines(logged string) []string {
 
 // timings is the run of an access-log line's fields from status on: status, elapsed_ms and bytes
 // next to each other, as a production look reads them
-// (packages/dispatch/e2e/acceptance/priorities-production.sh), then the four timings, then the
-// line's end or its next field.
+// (priorities-production.sh), then the four timings, then the line's end or its next field.
 var timings = regexp.MustCompile(` status=\d+ elapsed_ms=\d+ bytes=\d+ db_ms=(\d+) db_calls=(\d+) db_wait_ms=(\d+) roster_wait_ms=(\d+)(?: |$)`)
 
 // Timings is the four timings an access-log line carries where the line writes them, in their

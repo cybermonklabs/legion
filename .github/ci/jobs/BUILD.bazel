@@ -704,7 +704,6 @@ job_steps_test(
     data = [
         ":action_bazel_test",
         ":action_ci_ok_report",
-        ":action_install_zsh",
         ":action_setup_bazel",
         ":action_setup_bun",
         "//:.github/workflows/ci-job-dispatch-ui.yaml",
@@ -859,6 +858,7 @@ job_steps_test(
         ":action_go_cpu_report",
         ":action_go_cpu_start",
         ":action_install_helm",
+        ":action_install_tmux",
         ":action_setup_bazel",
         ":action_setup_bun",
         "//:.github/workflows/ci-job-envoy-go-checks.yaml",

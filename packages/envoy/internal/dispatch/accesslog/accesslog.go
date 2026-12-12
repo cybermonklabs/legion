@@ -779,8 +779,7 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	}
 	// The four timings come right after bytes and before every field a line may leave out, on
 	// every line: a production look reads user_agent, status, elapsed_ms and bytes as one run of
-	// adjacent fields (packages/dispatch/e2e/acceptance/priorities-production.sh), so nothing goes
-	// between them.
+	// adjacent fields (priorities-production.sh), so nothing goes between them.
 	attrs := []any{
 		"method", Clip(r.Method),
 		"route", rec.route,

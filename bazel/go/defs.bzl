@@ -20,6 +20,12 @@ the module's directory (written by bazel/tree-aggregates.sh), which lists the `g
 package under it outside a Go module of its own below it. A package whose rules are written by hand
 under such a directory calls all_files().
 
+Each also declares its package's `go_test_files`, once: every Go test file of the package. The
+listener's tests run the host go over the packages they import, and go reads the package clause,
+imports and build constraints of each test file of a package it loads, so their target holds the
+`go_test_tree` of the module's directory (written by bazel/tree-aggregates.sh), which lists the
+`go_test_files` of the same packages as `go_tree`.
+
 go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion and .bazelrc) in its
 data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
@@ -46,8 +52,6 @@ load("//bazel/sh:defs.bzl", "step_test", "test_tags")
 CONTEXT_EXCLUDED = ["**/*_test.go", "**/testdata/**"]
 
 def all_files():
-    """The package's `all_files`, `context_files` and `go_files`, each unless an earlier rule of the
-    package declared it."""
     if not native.existing_rule("all_files"):
         native.filegroup(
             name = "all_files",
@@ -65,6 +69,12 @@ def all_files():
         native.filegroup(
             name = "go_files",
             srcs = native.glob(["**/*.go"], exclude = ["**/*_test.go"], allow_empty = True),
+            visibility = ["//visibility:public"],
+        )
+    if not native.existing_rule("go_test_files"):
+        native.filegroup(
+            name = "go_test_files",
+            srcs = native.glob(["**/*_test.go"], allow_empty = True),
             visibility = ["//visibility:public"],
         )
 

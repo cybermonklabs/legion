@@ -164,7 +164,7 @@ jobs:
           - lane: harness
             reruns: 20
             slowest_seconds: 3882 # run 44963607247, round 3, stopped at 3,300 s and estimated (the notes)
-            other_steps_seconds: 229 # run 44709413418, round 1, whose zsh install is most of it
+            other_steps_seconds: 229 # run 44709413418, round 1, which still installed zsh: with that step, an upper bound for the job as it now runs
             deadline_seconds: 7800 # 2 x 3,882 = 7,764 s, up to the next whole minute
             step_minutes: 132 # 7,800 + 60 s kill-after + 60 s of slack = 7,920 s
             job_minutes: 140 # 132 + 2 x 229 s = 458 s, up to the next whole minute, 8
@@ -177,24 +177,13 @@ jobs:
       # The web lanes read the generated API types; the harness lane reads the assembled document.
       - name: Generate Dispatch API types
         run: bun packages/contracts/scripts/gen-api.ts
-      # As ci-job-dispatch-ui.yaml's step of this name, for its reason:
-      # e2e/__tests__/outside-path-reach-input.test.ts runs the path-reach driver under zsh, and
-      # outside-edge-refusals-input.test.ts the edge-refusal check, each of which must refuse to run
-      # and name bash; each skips that row where zsh is missing. The runner image has no zsh (dash,
-      # the other shell they run under, is Ubuntu's /bin/sh).
-      - name: Install zsh
-        if: matrix.lane == 'harness'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends zsh
       # The harness rows that ci-job-dispatch-ui.yaml skips for want of a database repeat here,
-      # as they run in a pod: e2e/__tests__/psql-session.test.ts, harness-stacks.test.ts's "psql
-      # reads its own stack's database", and the rows of replace-blocks-guard.test.ts that need a
-      # server. Each reads LEGION_TEST_PG_DSN and skips without it. They need a login role that
-      # may create databases: psql-session.test.ts and replace-blocks-guard.test.ts each make a
-      # database of their own and drop it with e2e/psql.ts's dropDatabase, which needs no
-      # superuser (dropDatabase's doc comment says why). They need a database the DSN names:
-      # harness-stacks.test.ts runs `select 1` on it, and replace-blocks-guard.test.ts takes it
-      # for the shared one its guard refuses. They need no extension, as psql-session.test.ts's
-      # head says. psql is on the runner already.
+      # as they run in a pod: e2e/__tests__/psql-session.test.ts and harness-stacks.test.ts's "psql
+      # reads its own stack's database". Each reads LEGION_TEST_PG_DSN and skips without it.
+      # psql-session.test.ts needs a login role that may create databases: it makes its own and
+      # drops it with e2e/psql.ts's dropDatabase, which needs no superuser. harness-stacks.test.ts
+      # runs `select 1` on the database the DSN names. Neither needs an extension. The runner
+      # already has psql.
       #
       # The runner's own PostgreSQL. GitHub's runner-images readme for Ubuntu 24.04
       # (actions/runner-images, images/ubuntu/Ubuntu2404-Readme.md, "#### PostgreSQL", read on

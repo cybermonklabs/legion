@@ -1,0 +1,50 @@
+
+                                                                                              ████████████    
+                                                                                                 ██  ██       ▄▀▀▄ █▀▄▀▄ █▀▀▄
+                                                                                                 ██  ██       ▀▄▄▀ █ █ █ █▄▄▀
+                                                                                                 ▒▒  ██                  █
+                                                                                                     ██       v18.18.6
+
+                                                                           Tip: Did you know? Each kitty/tmux/cmux/zellij/wezterm split keeps its
+                                                                                        own session — `omp -c` resumes the right one
+
+ Warning: No default model selected. Use /login, set an API key environment variable, or select a local model with /model or --model.                                                                                       
+
+ π > ⬢ no-model > 📁 <dir> > ◫ 2.5K/? ⟲ ▶─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+╰─                                                                                                                                                                                              ⇧⇥ to change thinking effort
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

@@ -23,8 +23,8 @@
 #                           `gh api repos/<repository>/actions/runs/<id>/jobs`, joined in order. Its
 #                           id, run_attempt and head_sha must be those of the live run.
 #   STAGING_EVIDENCE_DIR    the files of the artifact's zip
-# e2e/acceptance/README.md says how a control makes both copies and which field each control
-# changes, and lists what each section requires.
+# stores-moved-staging.md, beside this file, says how to run this check, how a control makes both
+# copies and which field each control changes, and lists what each section requires.
 #
 # Each section prints the values it reads; each clause that holds prints `PASS: <section> <what>`,
 # and the first that does not prints `FAIL: <section> <what>: <what it read>` and exits 1. No line
@@ -49,7 +49,7 @@ Usage: STAGING_REPOSITORY=<owner>/<repository> STAGING_TEST_NAME=stores-moved ST
          CANDIDATE_SHA=<this head> CANDIDATE_IMAGE_DIGEST=sha256:<digest> BASELINE_SHA=<commit> \
          bash e2e/acceptance/stores-moved-staging.sh
        (a negative control adds STAGING_RUN_FILE=<copy of the run with its jobs> and
-       STAGING_EVIDENCE_DIR=<copy of the artifact's files>; e2e/acceptance/README.md says how)
+       STAGING_EVIDENCE_DIR=<copy of the artifact's files>; stores-moved-staging.md says how)
 USAGE
 }
 

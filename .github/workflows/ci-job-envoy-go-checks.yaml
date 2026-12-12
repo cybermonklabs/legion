@@ -11,9 +11,10 @@ name: CI job envoy-go-checks
 # Merge groups request the full required eligible population; native fallbacks run whole.
 # (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 #
-# envoy's script tests are bash harnesses over fakes, admitted on pull requests by configured
-# graph reach. .github/ci/pull-request-held-back.json does not hold this caller; merge groups
-# request its full eligible population. Labels do not change that placement.
+# Envoy's script harnesses and the Dispatch acceptance drivers' tests run over fakes, admitted
+# on pull requests by configured graph reach. .github/ci/pull-request-held-back.json does not
+# hold this caller; merge groups request its full eligible population. Labels do not change
+# that placement.
 # The build, vet, format, generated-code and migration producers belong to envoy-go-build
 # and follow their own configured admission and measured placement.
 #
@@ -105,6 +106,28 @@ jobs:
       - name: Pull the Compose 2.12.2 image the deploy tests take
         run: . deploy/scripts/compose-2.12.2_test.sh && pull_compose_2_12
         working-directory: packages/envoy
+      # The zsh row of outside-edge-refusals-input.test.ts needs zsh, which this job's ubuntu-24.04
+      # (x86-64) runner does not have. .github/actions/install-zsh pins arm64 packages, so this job
+      # installs zsh with apt, as .github/actions/install-tmux installs tmux. The step took 18, 18,
+      # 18 and 14 s in this job's runs 47317057003, 47334100254, 47410547412 and 47572338669 (jobs
+      # 144997790564, 145055836244, 145334578050 and 145842733003). 2 minutes is more than six
+      # times the longest, so a stalled mirror ends this step there and not at the job's 33
+      # minutes.
+      - name: Install zsh for the zsh row of packages/dispatch/e2e/acceptance/outside-edge-refusals-input.test.ts
+        timeout-minutes: 2 # 120 s > 6 × 18 s = 108 s.
+        run: |
+          if ! zsh --version 2>/dev/null; then
+            sudo apt-get update &&
+              sudo apt-get install -y --no-install-recommends zsh &&
+              zsh --version
+          fi
+      # The row "a leg that its bound stops" of outside-agent-acceptance.test.ts drives a real tmux
+      # server, detached on a socket of its own, and skips without one. No other row of the job's
+      # acceptance files needs the host's tmux.
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
+      - name: Install tmux for the bound's-stop row of packages/dispatch/e2e/acceptance/outside-agent-acceptance.test.ts
+        timeout-minutes: 5
+        uses: ./.github/actions/install-tmux
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
@@ -114,8 +137,9 @@ jobs:
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
       # Runs the reached script harnesses of packages/envoy (loadtest, deploy/scripts,
-      # infra/scripts, scripts) and the approve-check scan Bun suite.
-      - name: Run the reached envoy script harnesses with Bazel
+      # infra/scripts, scripts), the approve-check scan Bun suite and the Dispatch acceptance
+      # tests and typecheck declared in packages/envoy/scripts/BUILD.bazel.
+      - name: Run the reached envoy script harnesses and acceptance checks with Bazel
         uses: ./.github/actions/bazel-test
         with:
           workflow: ${{ job.workflow_file_path }}

@@ -25,7 +25,8 @@ _LANE_LABELS = [
 ]
 
 # What every target of the package reads: its own files and _LANE_LABELS. Not what a local run
-# writes: the builds' dist and the typecheck's .tsbuild.
+# writes: the builds' dist and the typecheck's .tsbuild. Not the priority page probe's fixture
+# either, which the web lanes name by its label (_WEB_DATA).
 _LANE_DATA = glob(
     ["**"],
     exclude = [
@@ -33,6 +34,7 @@ _LANE_DATA = glob(
         "**/*.test.tsx",
         ".tsbuild/**",
         "blob-report/**",
+        "e2e/acceptance/priority-page-request.json",
         "e2e/playwright-report/**",
         "e2e/test-results/**",
         "web/dist/**",
@@ -42,9 +44,12 @@ _LANE_DATA = glob(
 # The web lanes' data, the same for both: what every target reads, every test file of web/ (the
 # files a lane does not run stay in its copy), what surface-lists.test.ts reads beside them
 # (this BUILD file's browser legs' targets and their data (:e2e_data), in _LANE_DATA's glob, and
-# the references lane's files out of the shard suite's arm, e2e/reference-lane.ts), and the base
+# the references lane's files out of the shard suite's arm, e2e/reference-lane.ts), the base
 # script with its fetch helper, which web/src/__tests__/clone-gate.test.ts copies into its
-# merge-group row's repository.
+# merge-group row's repository, and the priority page probe's fixture of the page's first-page
+# request, which web/src/api/issue-pages.test.ts reads by its path from the repository root. The
+# fixture is named by its label so that the move map of the acceptance directory carries it, and
+# //packages/envoy/scripts exports it to this package once the directory is there.
 _WEB_DATA = _LANE_DATA + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
@@ -54,6 +59,7 @@ _WEB_DATA = _LANE_DATA + glob([
     "//.github/scripts:reads_dispatch_harness",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
+    "//packages/dispatch:e2e/acceptance/priority-page-request.json",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
@@ -105,10 +111,9 @@ bun_test(
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the harness lane (`bun run test:harness
 # e2e/__tests__`), eight workers in random order. e2e/__tests__/row-configurations.test.ts spawns
 # Playwright, whose Node resolution reads contracts' built dist/, so the lane builds contracts in
-# its copy first (`bun run build:contracts`, the first command of the test script). Two files run
-# a row under zsh, which skips where zsh is missing from PATH; the database cases of
-# psql-session.test.ts, harness-stacks.test.ts and replace-blocks-guard.test.ts skip where
-# LEGION_TEST_PG_DSN names no server, as they do in that job. e2e/__tests__/reading-walk.test.ts
+# its copy first (`bun run build:contracts`, the first command of the test script). The database
+# cases of psql-session.test.ts and harness-stacks.test.ts skip where LEGION_TEST_PG_DSN names
+# no server, as they do in that job. e2e/__tests__/reading-walk.test.ts
 # reads the web lane's test files as text (each reading surface's proof is a test one declares).
 # e2e/__tests__/program-membership.test.ts asks git which files of the package it tracks and which
 # it ignores, so the copy is a repository whose index holds what the checkout's does, with the
@@ -120,10 +125,14 @@ bun_test(
 bun_test(
     name = "bun_test_harness",
     timeout = "long",
-    srcs = glob(["e2e/**/*.test.ts"]),
+    srcs = glob(["e2e/__tests__/**/*.test.ts"]),
     before = _SAME_TEST_SCRIPT + GEN_API + "\ncd packages/dispatch && bun run build:contracts\n",
     bun_args = ["e2e/__tests__"],
-    data = _LANE_DATA + glob([
+    data = [
+        source
+        for source in _LANE_DATA
+        if not ("packages/dispatch/" + source).startswith("packages/dispatch/e2e/acceptance/")
+    ] + glob([
         "web/**/*.test.ts",
         "web/**/*.test.tsx",
     ]) + [
@@ -602,6 +611,16 @@ exports_files(
         "web/src/features/refs/ReferencedBy.tsx",
     ],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+# Acceptance sources read by //packages/envoy/scripts:dispatch_acceptance_* until the pure move.
+# keep
+exports_files(
+    glob(
+        ["e2e/acceptance/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 # File the Dispatch census script's test imports (//scripts/dispatch):
