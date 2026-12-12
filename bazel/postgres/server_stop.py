@@ -27,8 +27,13 @@ row. It reports the observed stop mode and bound source; native processes report
 detail, without inferring a signal.
 
 CONTROL_TARGETS, comma-separated, narrows the check to labels in the selected mode.
+
+A result that a cache served is refused. CONTROL_EXECUTED_ROOTS, colon-separated evidence roots
+that each hold the bep.json of one earlier invocation, lets the refusal name the invocation that
+executed the inputs the served result repeats.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -118,6 +123,33 @@ def local(uri, subject):
 
 def action_outputs(result, subject):
     return {item["name"]: local(item["uri"], subject) for item in result.get("testActionOutput", [])}
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def executed_by(label, served):
+    """The invocation of CONTROL_EXECUTED_ROOTS whose executed result for label has a test.log with
+    the served result's test.log bytes. Bazel serves a cached test result by giving back the outputs
+    of the execution it cached, so that execution's test.log and the served one are the same bytes."""
+    log = action_outputs(served, label).get("test.log")
+    if log is None or not log.is_file():
+        return "the served result names no test.log to match"
+    digest = sha256(log)
+    for value in filter(None, os.environ.get("CONTROL_EXECUTED_ROOTS", "").split(":")):
+        events = jsonl((Path(value) / "bep.json").read_text())
+        invocation = next((event["started"].get("uuid", "") for event in events if "started" in event), "")
+        for event in events:
+            if label_of(event.get("id", {}).get("testResult", {}).get("label", "")) != label:
+                continue
+            result = event["testResult"]
+            if result.get("cachedLocally") or result.get("executionInfo", {}).get("cachedRemotely"):
+                continue
+            executed = action_outputs(result, label).get("test.log")
+            if executed is not None and executed.is_file() and sha256(executed) == digest:
+                return f"invocation {invocation} executed these inputs (its test.log has the served sha256 {digest}; evidence {value})"
+    return "no invocation of CONTROL_EXECUTED_ROOTS executed these inputs"
 
 
 def undeclared(outputs, log, subject):
@@ -259,7 +291,8 @@ def main():
         result = results[0]
         require(result.get("status") == "PASSED", label, f"status {result.get('status')}")
         info = result.get("executionInfo", {})
-        require(not result.get("cachedLocally") and not info.get("cachedRemotely"), label, "served from a cache: no execution of these inputs")
+        if result.get("cachedLocally") or info.get("cachedRemotely"):
+            raise Refusal(f"{label}: served from a cache: no execution of these inputs; {executed_by(label, result)}")
         require(info.get("strategy") == "linux-sandbox", label, f"ran under {info.get('strategy')!r}, want linux-sandbox")
         summaries = [e["testSummary"] for e in events if label_of(e.get("id", {}).get("testSummary", {}).get("label", "")) == label]
         require(len(summaries) == 1 and not int(summaries[0].get("totalNumCached", 0)), label, "missing summary or a cached result")
