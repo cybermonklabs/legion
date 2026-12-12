@@ -178,6 +178,10 @@ type workflowRuntime struct {
 	// dropConsumedEvent is overrides.dropConsumedEvent, taken at attach: the facts of the intake
 	// consumers the workflow's handlers skip (consumerHandlers). nil, in production, skips none.
 	dropConsumedEvent func(intake.Fact) bool
+	// afterFactHandlers is overrides.afterFactHandlers, taken at attach: run inside each consumed
+	// fact's transaction after the workflow's handlers (consumerHandlers). nil, in production,
+	// runs nothing.
+	afterFactHandlers func(ctx context.Context, fact intake.Fact)
 	// bootID disambiguates this boot's synthetic Dispatch consumer position facts from another
 	// boot's, or another project's daemon: processed_events is keyed only on (source, event_id),
 	// shared by every project's daemon in the database, and a stream recreated by a later boot
@@ -1818,6 +1822,9 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 		PrepareRepository: w.prepareRepository, PrepareArtifact: w.prepareArtifact,
 		WakeOutbox: w.wakeOutbox,
 		RankWatch:  w.admission.RankWatch,
+		// The minute line reads the daemon's clock (logFactMinutes), so each delivery is stamped
+		// on it.
+		MinuteNow: w.now,
 	}
 	// Every Dispatch fact is read back by the daemon's own Dispatch client before it applies
 	// (intake.ConsumerSpec.ReadDispatchEvent and ReadDispatchProjectEvent). A workflow with no
@@ -2936,7 +2943,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
 	w.outbox.issueLocks = w.issueLocks
-	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
+	w.dropConsumedEvent, w.afterFactHandlers = supervision.plan.dropConsumedEvent, supervision.plan.afterFactHandlers
 	w.outbox.readPullRequest, w.outbox.applyMergeability, w.outbox.mergeStateWait = w.readPullRequest, w.applyMergeability, w.mergeStateWait
 	w.outbox.followHead = w.followHead
 	w.outbox.readMergeabilityAnswer, w.outbox.applyMergeabilityAnswer = w.readMergeabilityAnswer, w.applyMergeabilityAnswer
@@ -3423,29 +3430,42 @@ func terminalEventID(c supervise.Claim, state supervise.ClaimState) string {
 }
 
 // consumerHandlers are the handlers the intake consumers apply each fact they deliver with: the
-// workflow's own, or, under a test's dropConsumedEvent, one handler that asks it once of each fact
-// and runs the workflow's own unless it drops the fact. A dropped fact is still applied as a fact —
-// acknowledged, and its processed_events row written in its transaction — with no handler acting
-// on it, which is how a test reads what the daemon does with an event it missed.
+// workflow's own, or, under a test's dropConsumedEvent or afterFactHandlers, one handler that asks
+// drop once of each fact and runs the workflow's own unless it drops the fact, then runs after. A
+// dropped fact is still applied as a fact — acknowledged, and its processed_events row written in
+// its transaction — with no handler acting on it, which is how a test reads what the daemon does
+// with an event it missed. With neither seam set, as in production, the handlers are the
+// workflow's own, unwrapped.
 func (w *workflowRuntime) consumerHandlers() []intake.Handler {
-	if w.dropConsumedEvent == nil {
+	if w.dropConsumedEvent == nil && w.afterFactHandlers == nil {
 		return w.handlers
 	}
-	return []intake.Handler{droppingHandlers{handlers: w.handlers, drop: w.dropConsumedEvent}}
+	return []intake.Handler{droppingHandlers{handlers: w.handlers, drop: w.dropConsumedEvent, after: w.afterFactHandlers}}
 }
 
 // droppingHandlers runs handlers on each fact drop does not drop, in order, and combines their
-// results as intake.ApplyFact combines those of the handlers it is given (intake.ApplyHandlers).
+// results as intake.ApplyFact combines those of the handlers it is given (intake.ApplyHandlers);
+// after runs then, inside the fact's transaction, on every fact whose handlers did not fail. Either
+// hook may be nil.
 type droppingHandlers struct {
 	handlers []intake.Handler
 	drop     func(intake.Fact) bool
+	after    func(ctx context.Context, fact intake.Fact)
 }
 
 func (h droppingHandlers) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
-	if h.drop(fact) {
-		return intake.Result{}, nil
+	var result intake.Result
+	if h.drop == nil || !h.drop(fact) {
+		applied, err := intake.ApplyHandlers(ctx, tx, fact, h.handlers)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		result = applied
 	}
-	return intake.ApplyHandlers(ctx, tx, fact, h.handlers)
+	if h.after != nil {
+		h.after(ctx, fact)
+	}
+	return result, nil
 }
 
 // OpenFact and SettleFact are intake.Settler's: they open and settle each settler among handlers, as

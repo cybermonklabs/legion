@@ -3,6 +3,7 @@ package admit
 import (
 	"context"
 	"fmt"
+	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -10,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // PassReport is one committed admission pass: the pass a fact's Apply or a listing ran.
@@ -115,34 +117,41 @@ func (a *Admission) liveIssues(ctx context.Context, tx pgx.Tx) ([]record.Issue, 
 }
 
 // beginPass begins the pass of the fact or listing being applied, once for that operation. It pays
-// the owed count standing when it begins.
-func (a *operation) beginPass() *passRun {
+// the owed count standing when it begins. A pass reads and judges the whole project and numbers
+// itself among the passes, so it runs only under the exclusive barrier: under a tree scope it
+// answers the read fence's refusal (treelock.ProjectRead) before it records anything, and the
+// fact runs again exclusive. Passes therefore run one at a time, in commit order.
+func (a *operation) beginPass(ctx context.Context) (*passRun, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	if a.fact.name == "" || a.fact.pass != nil {
-		return a.fact.pass
+		return a.fact.pass, nil
 	}
 	a.mu.Lock()
 	seen, paysWrite := a.owed, a.owedByWrite > a.paid
 	a.mu.Unlock()
 	a.fact.pass = &passRun{report: PassReport{Fact: a.fact.name, Owed: a.fact.owedPass, Began: a.fact.began, Paid: seen},
 		paysWrite: paysWrite}
-	return a.fact.pass
+	return a.fact.pass, nil
 }
 
 // applyOwedPass is the owed pass (intake.OwedPass): promote, with the block judged (Apply's block
 // rule), the owed todo wake and the free-slot wake of its end (endPass), the waits log and the
 // linger deadline's report, as a fact that wrote records ran its pass before the pass rule owed
 // it. It runs where a pass is owed, as the count stood when it began, and no pass committed after
-// the one the timer measured its rest from began (fact.Since): a pass that took the fact lock
-// between the timer's firing and this fact, a rank read's or a tick's, makes the rest the timer
-// waited a rest from a stale pass, so this runs no pass, pays nothing and judges nothing, and the
-// timer waits its rest from that pass instead. It reports the slots its pass released.
+// the one the timer measured its rest from began (fact.Since): a pass that took the exclusive
+// barrier between the timer's firing and this fact, a rank read's or a tick's, makes the rest the
+// timer waited a rest from a stale pass, so this runs no pass, pays nothing and judges nothing, and
+// the timer waits its rest from that pass instead. It reports the slots its pass released.
 //
 // A pass that began after Since and whose commit's outcome the store could not say (unsettled)
 // is such a pass too, though neither admission nor the timer has its report: it may have committed
-// at any moment until this fact took the fact lock, which its transaction held until it ended, so
-// the moment its ApplyFact returned is no bound on its end. This runs no pass for it either, pays
-// nothing, judges nothing and writes no line, and its commit reports that pass with this fact's
-// start as its end (bounded), from which the timer waits the rest.
+// at any moment until this fact took the barrier, which PostgreSQL grants, shared or exclusive,
+// only once that pass's transaction has ended on the server, since every pass holds it exclusive:
+// so the moment its ApplyFact returned is no bound on its end. This runs no pass for it either,
+// pays nothing, judges nothing and writes no line, and its commit reports that pass with this
+// fact's start as its end (bounded), from which the timer waits the rest.
 func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.OwedPass) ([]string, error) {
 	a.mu.Lock()
 	unsettled := a.unsettled
@@ -162,13 +171,19 @@ func (a *operation) applyOwedPass(ctx context.Context, tx pgx.Tx, fact intake.Ow
 
 // holdTodoWake records the first unlabelled todo event's wake in the event's transaction, with no due
 // moment until a pass judges it (wakeForOwedTodo). A held or publishable todo already pending for
-// the project covers this event too. Facts hold the project barrier exclusive, so two events cannot both
-// find none. CreatedAt is the event's clock, not the database's insertion clock: the paying pass
-// makes the row due todoWakeDelay after this event even across a stop.
+// the project covers this event too. Its one caller is a Dispatch issue fact of an issue with no
+// record, whose scope (intake.ScopeOf) raises LGT03 at its take, so it runs under the exclusive
+// barrier, and two events cannot both find none; the check is also a fenced project read, and the
+// held row's issue has no tree the write fence would let a shared fact write. CreatedAt is the
+// event's clock, not the database's insertion clock: the paying pass makes the row due
+// todoWakeDelay after this event even across a stop.
 func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, now time.Time) error {
 	pending, err := a.store.ControllerNoticePending(ctx, tx, a.project, record.TodoNotice, "", "", "")
 	if err != nil || pending {
 		return err
+	}
+	if hook := a.todoCheckHook.Load(); hook != nil {
+		(*hook)(issue)
 	}
 	row, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.TodoNotice}, record.TodoHeldAt)
 	if err != nil {
@@ -176,6 +191,16 @@ func (a *Admission) holdTodoWake(ctx context.Context, tx pgx.Tx, issue string, n
 	}
 	row.CreatedAt = now
 	return a.store.Enqueue(ctx, tx, row)
+}
+
+// UseTodoCheckHook makes holdTodoWake call hook with the event's issue after its check finds no
+// todo pending and before it enqueues the held row, so a test can hold two events between their
+// checks and their writes. It panics outside a test binary, so production never sets it.
+func (a *Admission) UseTodoCheckHook(hook func(issue string)) {
+	if !testing.Testing() {
+		panic("admit: UseTodoCheckHook outside a test binary")
+	}
+	a.todoCheckHook.Store(&hook)
 }
 
 // wakeForOwedTodo pays the held todo wake in the pass's transaction. Only a pass that actually
