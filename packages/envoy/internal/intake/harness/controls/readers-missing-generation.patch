@@ -1,0 +1,20 @@
+diff --git a/packages/envoy/internal/cistore/loop.go b/packages/envoy/internal/cistore/loop.go
+--- a/packages/envoy/internal/cistore/loop.go
++++ b/packages/envoy/internal/cistore/loop.go
+@@ -863,7 +863,16 @@ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error)
+ func settlementEnvelope(state State, issuedAt int64) (contracts.Envelope, error) {
+ 	sum := SummaryOf(state)
+ 	payload, err := json.Marshal(sum)
++	if err != nil {
++		return contracts.Envelope{}, err
++	}
++	var fields map[string]json.RawMessage
++	if err := json.Unmarshal(payload, &fields); err != nil {
++		return contracts.Envelope{}, err
++	}
++	delete(fields, "generation")
++	payload, err = json.Marshal(fields)
+ 	if err != nil {
+ 		return contracts.Envelope{}, err
+ 	}
+ 	return contracts.Envelope{
