@@ -57,6 +57,7 @@ import {
   type BrowserWritings,
   CONTROLS_MAIN_BROWSER_PATH,
   CONTROLS_PATH,
+  enterProbe,
   firstLineRest,
   followersOf,
   type GridRow,
@@ -108,27 +109,6 @@ function withoutBlockIds(node: DocumentJSON): DocumentJSON {
     ...(node.attrs === undefined ? {} : { attrs }),
     ...(node.content === undefined ? {} : { content: node.content.map(withoutBlockIds) }),
   };
-}
-
-/** The tree after Enter with the probe's text in the place of `</kbd>`, the one node of the
- *  paragraph its second item opens with, as Go's test builds it (`htmlFirstLineEnterProbe`). */
-function enterProbe(tree: DocumentJSON): DocumentJSON {
-  const [list, ...blocks] = tree.content ?? [];
-  const [first, item, ...items] = list?.content ?? [];
-  const [paragraph, ...rest] = item?.content ?? [];
-  const node = paragraph?.content?.length === 1 ? paragraph.content[0] : undefined;
-  if (
-    list === undefined ||
-    first === undefined ||
-    item === undefined ||
-    paragraph === undefined ||
-    node?.type !== "html" ||
-    node.attrs?.value !== "</kbd>"
-  ) {
-    throw new Error("after Enter, no second item's paragraph is the html node </kbd> alone");
-  }
-  const probed = { ...item, content: [{ ...paragraph, content: [grid.probe] }, ...rest] };
-  return { ...tree, content: [{ ...list, content: [first, probed, ...items] }, ...blocks] };
 }
 
 /** The engine's reading of a writing: its tree, and that tree as JSON with its block ids left
@@ -697,7 +677,7 @@ describe("the grid", () => {
     const name = "the tree after Enter";
     const tree = grid.enter.tree;
     const want = treeJSON(engine, tree);
-    const probe = enterProbe(tree);
+    const probe = enterProbe(grid, tree);
     const written = {
       live: write(name, live, tree, mismatches),
       headless: write(name, headless, tree, mismatches),

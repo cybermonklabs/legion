@@ -19,6 +19,7 @@ _LANE_LABELS = [
     "//packages/contracts:srcs",
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
+    "//packages/proof-editor:reads_dispatch",
     "//packages/proof-editor:srcs",
     "//packages/test-fixtures:srcs",
     "//scripts:third-party-notices.ts",

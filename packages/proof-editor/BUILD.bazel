@@ -88,6 +88,13 @@ exports_files(
     visibility = ["//:__pkg__"],
 )
 
+# The HTML first-line browser rows share the grid's tree builders without loading bun:test.
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["tests/html-first-line-grid.ts"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
 # The file: tarball the manifest installs, which //:bun_install_inputs holds.
 filegroup(
     name = "sdk_tarballs",

@@ -21,6 +21,7 @@
 
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import type { DocumentJSON } from "../src/document-json";
 
 /** pmdoc's test data, where both goldens and the lists they rest on stand. */
@@ -46,6 +47,18 @@ export const CONTROLS_MAIN_BROWSER_PATH = new URL(
   "html-first-line-controls-main-browser.json",
   PMDOC_TESTDATA
 );
+
+/** The fixture table and the span escape table, which a comparison of writers reads first. */
+export const FIXTURES_PATH = new URL("fixtures.json", PMDOC_TESTDATA);
+export const SPAN_ESCAPE_PATH = new URL("span-escape.json", PMDOC_TESTDATA);
+
+/** The files a comparison of writers (`gen/compare-writers.ts`) writes whole and block by block,
+ *  in its order, before the grid's inputs. */
+export const COMPARISON_FIXTURE_PATHS: readonly URL[] = [
+  FIXTURES_PATH,
+  SPAN_ESCAPE_PATH,
+  CONTROLS_PATH,
+];
 
 /** The text that stands alone at the start of each container's textblock. */
 export const PLACEHOLDER = "PHX";
@@ -173,6 +186,18 @@ export function readBrowserGrid(): BrowserGrid | undefined {
     : undefined;
 }
 
+/** The browser golden, refused by name where it does not exist: a writer held to it has nothing
+ *  to be held to without it. */
+export function requireBrowserGrid(): BrowserGrid {
+  const browser = readBrowserGrid();
+  if (browser === undefined) {
+    throw new Error(
+      `${fileURLToPath(BROWSER_GRID_PATH)} does not exist: write it with HTML_FIRST_LINE_UPDATE=1 bun test tests/html-first-line.test.ts in packages/proof-editor`
+    );
+  }
+  return browser;
+}
+
 /** Each follower `entry`, a probe or a row, stands before: every follower, in order, where it names
  *  none. */
 export function followersOf(
@@ -298,6 +323,146 @@ export function wantTree(
     editor ? before.editorRead : before.read,
     before.tail
   );
+}
+
+/** The tree after Enter with the probe's text in the place of `</kbd>`, the one node of the
+ *  paragraph its second item opens with, as Go's test builds it (`htmlFirstLineEnterProbe`). */
+export function enterProbe(grid: GoGrid, tree: DocumentJSON): DocumentJSON {
+  const [list, ...blocks] = tree.content ?? [];
+  const [first, item, ...items] = list?.content ?? [];
+  const [paragraph, ...rest] = item?.content ?? [];
+  const node = paragraph?.content?.length === 1 ? paragraph.content[0] : undefined;
+  if (
+    list === undefined ||
+    first === undefined ||
+    item === undefined ||
+    paragraph === undefined ||
+    node?.type !== "html" ||
+    node.attrs?.value !== "</kbd>"
+  ) {
+    throw new Error("after Enter, no second item's paragraph is the html node </kbd> alone");
+  }
+  const probed = { ...item, content: [{ ...paragraph, content: [grid.probe] }, ...rest] };
+  return { ...tree, content: [{ ...list, content: [first, probed, ...items] }, ...blocks] };
+}
+
+/** One input of both goldens as the live editor writes it: its tree and the bytes the browser
+ *  golden pins for it. The engine's reading of those bytes is held to `want` where the browser
+ *  writers' line is in R1, which the golden records as an empty engine record, and to the golden's
+ *  record of that reading (`record`) outside it. A probe and the tree after Enter's probe are
+ *  held to their bytes alone, as tests/html-first-line.test.ts holds them. */
+export interface GridInput {
+  readonly name: string;
+  readonly tree: DocumentJSON;
+  readonly live: string;
+  readonly want?: DocumentJSON;
+  readonly record?: string;
+}
+
+/** The live editor's writings of `entry`'s followers in the browser golden, refused where the
+ *  golden holds a writing or an engine record for another number of followers. */
+function pinnedWritings(
+  what: string,
+  writings: BrowserWritings | undefined,
+  followers: readonly number[]
+): BrowserWritings {
+  const lengths = [writings?.live.length, writings?.engine?.live.length ?? followers.length];
+  if (writings === undefined || lengths.some((length) => length !== followers.length)) {
+    throw new Error(
+      `${what}: the browser golden holds ${lengths.join(" and ")} writings for ${followers.length} followers`
+    );
+  }
+  return writings;
+}
+
+/** Every input of both goldens, in their order: each probe before each of its followers, each row
+ *  before each of its followers, the tree after Enter, its probe, and the tree after a second
+ *  Enter, which the browser golden alone holds. Throws where the two goldens disagree on their
+ *  inputs, rather than leave one out. */
+export function gridInputs(grid: GoGrid, browser: BrowserGrid): GridInput[] {
+  if (
+    browser.inputs !== grid.inputs ||
+    browser.probes.length !== grid.probes.length ||
+    browser.rows.length !== grid.rows.length
+  ) {
+    throw new Error("the browser golden was not written from the Go golden's inputs");
+  }
+  const second = browser.enter.second;
+  if (second === undefined)
+    throw new Error("the browser golden holds no tree after a second Enter");
+  const inputs: GridInput[] = [];
+  for (const [index, probe] of grid.probes.entries()) {
+    const followers = followersOf(grid, probe);
+    const { live } = pinnedWritings(`probe ${index + 1}`, browser.probes[index], followers);
+    for (const [at, follower] of followers.entries()) {
+      inputs.push({
+        name: `probe ${index + 1}, ${rowName(grid, undefined, probe.container, follower)}`,
+        tree: probeTree(grid, probe.container, follower),
+        live: live[at],
+      });
+    }
+  }
+  for (const [index, row] of grid.rows.entries()) {
+    const followers = followersOf(grid, row);
+    const { live, engine } = pinnedWritings(`row ${index + 1}`, browser.rows[index], followers);
+    for (const [at, follower] of followers.entries()) {
+      const record = engine?.live[at] ?? "";
+      inputs.push({
+        name: `row ${index + 1}, ${rowName(grid, row.value, row.container, follower)}`,
+        tree: rowTree(grid, row, follower),
+        live: live[at],
+        ...(record === "" ? { want: wantTree(grid, row, follower, true) } : { record }),
+      });
+    }
+  }
+  inputs.push(
+    {
+      name: "the tree after Enter",
+      tree: grid.enter.tree,
+      live: browser.enter.live,
+      want: grid.enter.tree,
+    },
+    {
+      name: "the tree after Enter's probe",
+      tree: enterProbe(grid, grid.enter.tree),
+      live: browser.enter.probeLive,
+    },
+    {
+      name: "the tree after a second Enter",
+      tree: second.tree,
+      live: second.live,
+      want: second.tree,
+    }
+  );
+  return inputs;
+}
+
+/** A document a comparison of writers writes whole and then block by block. */
+export interface ComparisonEntry {
+  readonly name: string;
+  readonly pm_json: DocumentJSON;
+}
+
+/** The entries of a fixture file: a list of them, or an object whose `comparisonFixtures` is
+ *  one, as `gen/compare-writers.ts` reads it. */
+export function readComparisonFixtures(path: URL): ComparisonEntry[] {
+  const file: unknown = JSON.parse(readFileSync(path, "utf8"));
+  const entries = Array.isArray(file)
+    ? file
+    : file !== null && typeof file === "object" && "comparisonFixtures" in file
+      ? file.comparisonFixtures
+      : undefined;
+  if (!Array.isArray(entries)) {
+    throw new Error(
+      `${fileURLToPath(path)} is neither a list of fixtures nor an object whose comparisonFixtures is one`
+    );
+  }
+  return entries.map(({ name, pm_json }: ComparisonEntry) => ({ name, pm_json }));
+}
+
+/** A grid input as a comparison entry, named apart from every fixture file's entries. */
+export function gridEntry({ name, tree }: GridInput): ComparisonEntry {
+  return { name: `html-first-line-grid: ${name}`, pm_json: tree };
 }
 
 /** What `writing`, a writer's writing of a probe, holds after the probe's text on that text's

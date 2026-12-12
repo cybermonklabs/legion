@@ -440,7 +440,11 @@ filegroup(
         "schema/**",
         "testdata/corpus-display/**",
     ]) + [
+        "testdata/corpus/inline-html-split-in-a-list-item.md",
         "testdata/fixtures.json",
+        "testdata/html-first-line-grid-browser.json",
+        "testdata/html-first-line-grid.json",
+        "testdata/html-first-line.json",
         "testdata/span-escape.json",
     ],
     visibility = ["//packages/dispatch:__pkg__"],
