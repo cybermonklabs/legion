@@ -153,8 +153,11 @@ const CodeIdentityUnchecked = "identity_unchecked"
 // session's unread messages was not recorded: the rule that holds a handover to one principal
 // could not be read, or the handover record did not store. The claimant holds the role; a caller
 // claims again (Retry-After: 1), and the claim it makes again judges and writes the handover.
-// Every other 503 of that route is a claim that wrote nothing.
+// A 503 with no code does not establish whether the claim landed.
 const CodeHandoverUnrecorded = "handover_unrecorded"
+
+// CodeRoleClaimNotWritten marks a role claim refused before its claim write landed.
+const CodeRoleClaimNotWritten = "role_claim_not_written"
 
 // CodeRoleNotKept is the code of POST /v1/messages/send's 404 for a send marked with a role
 // (SendRequest.Role) that names no source session, whose role no session holds live and no Legion
@@ -428,6 +431,15 @@ type NoLiveSessionRefusal struct {
 	Error    string       `json:"error"`
 	State    SessionState `json:"state"`
 	LastSeen int64        `json:"last_seen,omitempty"`
+	// Handoff is true on the 404 of a registry lookup (GET /v1/registry/<session_id>) when a send
+	// to this session would now go to its Legion daemon rather than be refused, by the test the
+	// send itself applies (the listener's answeringAgent): the Legion agent registry names the
+	// session, its project last said that its daemon answers, and the session has no record
+	// within the gone horizon. The send route's own 404 leaves it out, since that send was offered
+	// to the daemon before it was refused, and so does view=registration's, which reads the session
+	// bucket alone. An edge listener, which hands nothing off, never sets
+	// it, and a listener that predates the field leaves it out, which reads as false.
+	Handoff bool `json:"handoff,omitempty"`
 }
 
 // PublishResponse is the publish route's accepted answer. Holder and HolderState name the role
@@ -627,6 +639,8 @@ type SessionSuccessors struct {
 	SessionID  string   `json:"session_id"`
 	Principal  string   `json:"principal"`
 	Successors []string `json:"successors"`
+	// ReadPending is reported to Dispatch when the known-session store cannot yet answer.
+	ReadPending bool `json:"read_pending,omitempty"`
 }
 
 // Interest is one session's persisted Envoy topic subscriptions, as the listener's interest bucket
@@ -789,7 +803,7 @@ type UnsubscribeResponse struct {
 	Removed []string `json:"removed"`
 }
 
-// RoleSetRequest is the body of POST /v1/roles/set: SessionID's claim of Role.
+// RoleSetRequest is the body of POST /v1/roles/set and /v1/roles/set-if-holder.
 type RoleSetRequest struct {
 	SessionID string `json:"session_id"`
 	Role      string `json:"role"`
@@ -830,6 +844,8 @@ type RoleSetRequest struct {
 	// the revision of the record the route decided on, which it reads again
 	// and decides again once where that record moved in between.
 	IfClaimRevision *uint64 `json:"if_claim_revision"`
+	// Raw JSON distinguishes an omitted condition from an explicit null, which the route refuses.
+	IfHolderSessionID json.RawMessage `json:"if_holder_session_id,omitempty"`
 	// The client instance of the process making this claim: the id its plugin
 	// minted at its own start, the same one its registration carries
 	// (SubscribeRequest's client_instance_id). The claim records it as the
@@ -930,6 +946,13 @@ type RoleRefusal struct {
 	// listener can no longer name one.
 	LastSeen      *int64 `json:"last_seen,omitempty"`
 	ClaimReleased *bool  `json:"claim_released,omitempty"`
+	// Answering is true on GET /v1/roles/<role>'s 404 when the role is a Legion role token whose
+	// project last said that its daemon answers for its stopped agents (the listener's
+	// legionProjectAnswers), the flag a role send's hand-off to that daemon reads first, whether
+	// or not the registry holds a session of the role. The publish and send routes' 404s leave it
+	// out. An edge listener, which hands nothing off, never sets it, and a listener that predates
+	// the field leaves it out, which reads as false.
+	Answering bool `json:"answering,omitempty"`
 }
 
 // RoleSendFailure is the 504 of a role send through POST /v1/messages/publish whose delivery

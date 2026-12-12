@@ -70,7 +70,7 @@ export function relatedCheckLines(
         `Likely duplicate: ${likely.key} [${likely.status}] ${likely.title} → ${linkFor(likely.href, context.linkBase)}`
       );
       lines.push(
-        "Read it. If it is the same work, fold this issue into it by the duplicate rule of skill://dispatch-first."
+        "Read it. If it is the same work, fold this issue into it by the duplicate rule of skill://using-dispatch."
       );
     }
     if (suggestions.near_copy_check !== undefined && suggestions.near_copy_check !== "") {

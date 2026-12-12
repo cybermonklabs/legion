@@ -21,4 +21,5 @@ go_test(
         "signals_test.go",
     ],
     embed = [":signals"],
+    tags = ["x86_64"],
 )

@@ -59,8 +59,11 @@ type Rows[V any] struct {
 	Stored func(key string, value V)
 	// Removed, when not nil, is handed every entry the copy removes for the bucket's sake: by a
 	// record or an Evict that passed the fence, and by a completed read that found no evidence of
-	// it. Remove, the cache's own removal, does not call it.
+	// it when Swept is nil. Remove and Forget, the cache's own removals, call neither hook.
 	Removed func(key string, value V)
+	// Swept, when not nil, is handed in place of Removed each entry a completed read removes for
+	// lack of evidence.
+	Swept func(key string, value V)
 }
 
 // Outcome is what became of a KV call's result handed to a copy (Put, Apply, Evict).
@@ -188,18 +191,19 @@ func (c *Copy[V]) Delivered(entry Entry) error {
 }
 
 // CompleteRead completes read (Cache.CompleteRead). A whole read removes every entry and fence
-// entry it found no evidence of, handing each removed entry to Rows.Removed, and ends its marks:
-// the bucket no longer holds those keys. Each key it leaves a fence entry for and no entry, a key a
-// marker or a local delete removed during the read, waits to be forgotten (CleanupFences) until
-// the revision the copy is complete through reaches its fence: once the read completes, the read's
-// prefix, the highest revision its own consumer delivered, or its LastSeq once certified
-// (Watcher.completeRead), and each later revision ordered delivery reaches. A resumed read marked
-// nothing and removes nothing.
+// entry it found no evidence of, handing each removed entry to Rows.Swept when set, or Rows.Removed
+// otherwise: the bucket no longer holds those keys. Each key it leaves a fence entry for and no
+// entry waits to be forgotten (CleanupFences) until the revision the copy is complete through
+// reaches its fence. A resumed read marked nothing and removes nothing.
 func (c *Copy[V]) CompleteRead(read Read) {
 	if read.Resumed {
 		return
 	}
-	sweep(&c.marks, c.entries, c.rows.Removed)
+	removed := c.rows.Swept
+	if removed == nil {
+		removed = c.rows.Removed
+	}
+	sweep(&c.marks, c.entries, removed)
 	sweep(&c.marks, c.revisions, nil)
 	c.marks.end()
 	for key, revision := range c.revisions {

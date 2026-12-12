@@ -165,10 +165,9 @@ test("a question back's label reads the question's plain-text projection", async
   try {
     await user.click(card.getByLabelText("Your answer"));
     await user.paste("Which build?");
-    // Ask back is the card's menu's; the split button's action then sends the question back.
+    // The menu's Ask back sends the question back in one press.
     await user.click(card.getByRole("button", { name: "More actions" }));
     await user.click(await within(document.body).findByRole("menuitem", { name: "Ask back" }));
-    await user.click(card.getByRole("button", { name: "Ask back" }));
     expect(await labelOut(client)).toBe(`Question back on “${PROJECTED}”`);
   } finally {
     view.unmount();
