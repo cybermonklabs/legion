@@ -451,6 +451,15 @@ for row in 'cc-host see mycompany.de for details|mycompany.de' 'cc-www see https
   judge "$([ "$(cat "$WORK/$name.exit")" = 1 ] && [ ! -s "$WORK/$name.out" ] && grep '^scrub-github-fixture: refused: \.body: ' "$WORK/$name.err" | grep -qF "$host" && echo 0 || echo 1)" \
     "4: a host under any public suffix outside a URL, an email or a git address is refused, naming its field and host ($host in: $text)" "$(seen "$name")"
 done
+# A dot that UTS #46 maps to a full stop, one dot leader (U+2024) and small full stop (U+FE52)
+# among them, parts a host's labels as `.` does, so the name is refused as written.
+for row in 'uts46-one-dot-leader see evil․de now|evil․de' 'uts46-small-full-stop see evil﹒de now|evil﹒de'; do
+  name=${row%% *} rest=${row#* } text=${rest%|*} host=${rest##*|}
+  printf '{"body":"%s"}\n' "$text" >"$WORK/$name.in"
+  scrub "$name"
+  judge "$([ "$(cat "$WORK/$name.exit")" = 1 ] && [ ! -s "$WORK/$name.out" ] && grep '^scrub-github-fixture: refused: \.body: ' "$WORK/$name.err" | grep -qF "$host" && echo 0 || echo 1)" \
+    "4: a host whose dot is a character UTS #46 maps to a full stop is refused, naming its field and host ($host in: $text)" "$(seen "$name")"
+done
 # A host written in Unicode is refused too: a label may hold letters of any script, the scan
 # judges the name by its IDNA form, and an ideographic or a fullwidth full stop parts labels as
 # `.` does. The refusal names the host as the text writes it.
