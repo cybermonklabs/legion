@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 type workloadTestRig struct {
@@ -473,14 +474,14 @@ func TestLoadWorkloadRunsEndToEndWithInProcessStubs(t *testing.T) {
 			var builds, fetches atomic.Int64
 			builder := func(_ context.Context, _ BuildSpec, out string) error {
 				builds.Add(1)
-				return os.WriteFile(out, []byte("#!/bin/sh\nprintf 'instance=%s\\n' \"$ENVOY_INSTANCE_ID\"\nprintf 'stderr complete\\n' >&2\nexec sleep 60\n"), 0o755)
+				return testexec.WriteFile(out, []byte("#!/bin/sh\nprintf 'instance=%s\\n' \"$ENVOY_INSTANCE_ID\"\nprintf 'stderr complete\\n' >&2\nexec sleep 60\n"), 0o755)
 			}
 			fetcher := func(_ context.Context, _, _, out string) error {
 				fetches.Add(1)
 				if failBuild {
 					return errors.New("injected image fetch failure")
 				}
-				return os.WriteFile(out, []byte("unused built Dispatch"), 0o755)
+				return testexec.WriteFile(out, []byte("unused built Dispatch"), 0o755)
 			}
 			ports := workloadTestPorts(t)
 			fixtureRead := capturedStepReader(t)
@@ -765,10 +766,10 @@ func newWorkloadTestRun(ctx context.Context, t *testing.T, events []ScheduledEve
 	r.options = WorkloadRuntimeOptions{
 		Servers: []WorkloadServer{{Name: "nats-0", ClientPort: ports[0], MonitorPort: ports[1], ProfPort: ports[2], ClusterPort: ports[3]}},
 		Fetch: func(_ context.Context, _, _, out string) error {
-			return os.WriteFile(out, []byte("unused built Dispatch"), 0o755)
+			return testexec.WriteFile(out, []byte("unused built Dispatch"), 0o755)
 		},
 		Build: func(_ context.Context, _ BuildSpec, out string) error {
-			return os.WriteFile(out, []byte("#!/bin/sh\nprintf 'instance=%s\\n' \"$ENVOY_INSTANCE_ID\"\nexec sleep 60\n"), 0o755)
+			return testexec.WriteFile(out, []byte("#!/bin/sh\nprintf 'instance=%s\\n' \"$ENVOY_INSTANCE_ID\"\nexec sleep 60\n"), 0o755)
 		},
 		ReadyTimeout: 5 * time.Second, SampleInterval: 100 * time.Millisecond, NATSController: nodes,
 		ReadStep: func(ctx context.Context, node StepServer, path string) ([]byte, error) {
@@ -1150,7 +1151,7 @@ func TestLoadWorkloadReplaysTheStagedCorpus(t *testing.T) {
 	run.rig.mu.Unlock()
 	run.options.Build = func(_ context.Context, _ BuildSpec, out string) error {
 		script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' \"$ENVOY_GITHUB_WEBHOOK_SECRET\" > '%[1]s.'\"$ENVOY_INSTANCE_ID\"\nmv '%[1]s.'\"$ENVOY_INSTANCE_ID\" '%[1]s'\nexec sleep 60\n", secretFile)
-		return os.WriteFile(out, []byte(script), 0o755)
+		return testexec.WriteFile(out, []byte(script), 0o755)
 	}
 	schedule := run.options.Schedule
 	run.options.Schedule = func(resolved ResolvedProfile, seed int64, duration time.Duration) (Schedule, error) {

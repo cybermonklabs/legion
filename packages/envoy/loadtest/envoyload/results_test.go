@@ -18,6 +18,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6"
 
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const testHarnessCommit = "0123456789abcdef0123456789abcdef01234567"
@@ -349,7 +350,7 @@ func TestExternalTestExecutionRetainsItsRealExitAndArtifacts(t *testing.T) {
 	ctx := context.Background()
 	binDir := t.TempDir()
 	binary := filepath.Join(binDir, "tool")
-	if err := os.WriteFile(binary, []byte("binary bytes"), 0o755); err != nil {
+	if err := testexec.WriteFile(binary, []byte("binary bytes"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	spec := func(mode, script string) ExternalTestSpec {

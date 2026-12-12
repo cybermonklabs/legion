@@ -59,6 +59,7 @@ go_library(
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/programfile",
         "@com_github_google_pprof//profile",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",

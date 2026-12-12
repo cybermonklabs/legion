@@ -22,6 +22,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/programfile"
 )
 
 const (
@@ -235,15 +237,8 @@ func extractImageFile(image, name, out string) error {
 		if h.Typeflag != tar.TypeReg {
 			return fmt.Errorf("the image's %s is not a regular file", name)
 		}
-		dst, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o755)
-		if err != nil {
-			return err
-		}
-		if _, err := io.Copy(dst, tr); err != nil {
-			dst.Close()
-			return err
-		}
-		return dst.Close()
+		// The image is a local file, so the member streams into place under the fork lock.
+		return programfile.Write(out, os.O_TRUNC, 0o755, tr)
 	}
 }
 

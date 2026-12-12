@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"gopkg.in/yaml.v3"
+
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const runTestDigest = "registry.example/envoy@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
@@ -452,7 +454,7 @@ func TestARunFileNamesItsBuildsPhasesEventsAndFault(t *testing.T) {
 					workDir: t.TempDir(),
 					bound:   20 * time.Second,
 					fetch: func(_ context.Context, program, _, out string) error {
-						return os.WriteFile(out, []byte("the binary of "+program), 0o755)
+						return testexec.WriteFile(out, []byte("the binary of "+program), 0o755)
 					},
 					workload: func(context.Context, *ObserverContext) (LoadWorkload, error) {
 						return shutdownWorkload{open: row.open}, nil
@@ -1126,7 +1128,7 @@ func newPreparationRun(t *testing.T, run string, deadline time.Time, hold string
 			if err := step(ctx, "build "+program); err != nil {
 				return err
 			}
-			return os.WriteFile(out, []byte("the binary of "+program), 0o755)
+			return testexec.WriteFile(out, []byte("the binary of "+program), 0o755)
 		},
 		external: func(ctx context.Context, _ []BuildResult) (ExternalTestConfig, error) {
 			if err := step(ctx, "setup"); err != nil {
@@ -1207,7 +1209,7 @@ func TestALoadAttemptPastItsWorkDeadlineStartsNoWork(t *testing.T) {
 		workDir: t.TempDir(),
 		fetch: func(_ context.Context, program, _, out string) error {
 			started = append(started, "build "+program)
-			return os.WriteFile(out, []byte("the binary of "+program), 0o755)
+			return testexec.WriteFile(out, []byte("the binary of "+program), 0o755)
 		},
 		workload: func(context.Context, *ObserverContext) (LoadWorkload, error) {
 			started = append(started, "workload")
