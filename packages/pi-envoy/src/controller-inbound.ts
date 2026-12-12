@@ -1,4 +1,12 @@
-import { LEGION_NOTICE_TOPIC_PREFIX, ROLE_TOPIC_PREFIX, topicForms } from "@legion/contracts";
+import {
+  CommentEventPayloadSchema,
+  canonicalRole,
+  LEGION_NOTICE_TOPIC_PREFIX,
+  MessageEventPayloadSchema,
+  ROLE_TOPIC_PREFIX,
+  readDispatchPayload,
+  topicForms,
+} from "@legion/contracts";
 import type { RenderInboundResult } from "@legion/envoy-client/delivery";
 
 /**
@@ -57,11 +65,6 @@ const DAEMON_NOTICE_KEY = /^legion-outbox:[1-9][0-9]*$/;
 /** A project's controller role (`controllerToken` of `@legion/contracts`). */
 const CONTROLLER_ROLE = /^legion-[a-z0-9]+-controller$/;
 
-/** A role's name without the project the new form puts before it. */
-function roleName(role: string): string {
-  return role.split(".").at(-1) ?? "";
-}
-
 /**
  * Whether `topic` is a lane a daemon publishes controller notices on: a controller's role topic,
  * `notifications.role.legion-<project>-controller` in either of its forms (`roleTopic` and
@@ -70,7 +73,7 @@ function roleName(role: string): string {
  */
 function controllerNoticeLane(topic: string): boolean {
   if (topic.startsWith(ROLE_TOPIC_PREFIX)) {
-    return CONTROLLER_ROLE.test(roleName(topic.slice(ROLE_TOPIC_PREFIX.length)));
+    return CONTROLLER_ROLE.test(canonicalRole(topic.slice(ROLE_TOPIC_PREFIX.length)).name);
   }
   const rest = topic.startsWith(LEGION_NOTICE_TOPIC_PREFIX)
     ? topic.slice(LEGION_NOTICE_TOPIC_PREFIX.length).split(".")
@@ -83,7 +86,8 @@ function addressedTopic(topic: string, address: ControllerAddress): boolean {
   const forms = topicForms(topic);
   if (forms.includes(`notifications.agent.${address.session}`)) return true;
   return (
-    address.role !== undefined && forms.includes(`${ROLE_TOPIC_PREFIX}${roleName(address.role)}`)
+    address.role !== undefined &&
+    forms.includes(`${ROLE_TOPIC_PREFIX}${canonicalRole(address.role).name}`)
   );
 }
 
@@ -93,32 +97,41 @@ function addressedTarget(target: string, address: ControllerAddress): boolean {
   return (
     address.role !== undefined &&
     target.startsWith("role:") &&
-    roleName(target.slice("role:".length)) === roleName(address.role)
+    canonicalRole(target.slice("role:".length)).name === canonicalRole(address.role).name
   );
 }
 
 /**
- * Whether a Dispatch frame (`{event, delivery}` or an outbox event) targets or mentions the
- * controller: a targeted delivery to its session, a message aimed at it or a reply in a thread
- * aimed at it, or a comment that mentions its role or its session.
+ * Whether a Dispatch frame, `payload` being the envelope's payload text, targets or mentions the
+ * controller: a targeted delivery, a message aimed at it or a reply in a thread aimed at it, or a
+ * comment that mentions its role or its session. Dispatch relays a targeted frame only to the
+ * session it targets or its role's holder, so a targeted delivery is addressed to the controller,
+ * and so is one the renderer could not read (`rejectedDelivery`), which the Envoy entry then
+ * refuses by name as every session does.
  */
 function mentionsController(
   rendered: RenderInboundResult,
-  frame: Record<string, unknown> | undefined,
+  payload: string | undefined,
   address: ControllerAddress
 ): boolean {
-  // Dispatch relays a targeted delivery only to the session it targets or its role's holder.
-  if (rendered.delivery !== undefined) return true;
-  const event = record(frame?.event) ?? frame;
-  const payload = record(event?.payload);
-  const targets = [text(record(frame?.delivery)?.target), text(payload?.target)];
-  targets.push(text(payload?.thread_target));
-  for (const mention of Array.isArray(payload?.mentions) ? payload.mentions : []) {
-    const named = record(mention);
-    targets.push(text(named?.target));
-    if (text(named?.session_id) === address.session) return true;
+  if (rendered.delivery !== undefined || rendered.rejectedDelivery !== undefined) return true;
+  const frame = parsed(payload);
+  if (frame === undefined) return false;
+  const reading = readDispatchPayload(frame);
+  if (reading.kind !== "event") return false;
+  const { event } = reading;
+  const targets: (string | null | undefined)[] = [];
+  if (event.type.startsWith("message.")) {
+    const message = MessageEventPayloadSchema.safeParse(event.payload);
+    if (message.success) targets.push(message.data.target, message.data.thread_target);
+  } else if (event.type.startsWith("comment.")) {
+    const comment = CommentEventPayloadSchema.safeParse(event.payload);
+    for (const mention of comment.success ? (comment.data.mentions ?? []) : []) {
+      if (mention.session_id === address.session) return true;
+      targets.push(mention.target);
+    }
   }
-  return targets.some((target) => addressedTarget(target, address));
+  return targets.some((target) => target != null && addressedTarget(target, address));
 }
 
 /** The Envoy sources only a person writes through. */
@@ -136,16 +149,13 @@ const PERSON_SLACK_SUBTYPES: Readonly<Record<string, true>> = {
   file_share: true,
 };
 
-function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 function parsed(text: string | undefined): Record<string, unknown> | undefined {
   if (text === undefined) return undefined;
   try {
-    return record(JSON.parse(text));
+    const value: unknown = JSON.parse(text);
+    return typeof value === "object" && value !== null && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : undefined;
   } catch {
     return undefined;
   }
@@ -169,7 +179,7 @@ export function controllerInbound(
     case "dispatch": {
       const actor = rendered.dispatchActor;
       if (actor?.kind === "user" && actor.act === undefined) return { kind: "person" };
-      if (mentionsController(rendered, parsed(envelope.payload), address)) {
+      if (mentionsController(rendered, envelope.payload, address)) {
         return { kind: "agent" };
       }
       return {

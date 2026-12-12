@@ -10832,13 +10832,14 @@ console.log(JSON.stringify(args));
 
   // A Legion controller receives daemon wakes, escalations, requests from people and the requests
   // other agents address to it. A peer's message sent to the controller's session, pushed first,
-  // is its first card; a GitHub event and a hint the daemon answers no notice for, pushed after
-  // it, are dropped before any card, and the daemon's wake pushed last is the next card the session
-  // is shown, as the daemon read it back. An agent's message on a topic not addressed to the
-  // controller is dropped, and one on its role topic pushed after it is the next card. An agent's
-  // comment that mentions the controller is shown and refused to nobody, and a person's Dispatch
-  // message is shown too. The control is the same frames to a session whose process is no
-  // controller: the peer's message is its first card.
+  // is its first card; a GitHub event, a hint the daemon answers no notice for and an agent's
+  // message on a topic not addressed to the controller, pushed after it, are dropped before any
+  // card, and the daemon's wake among them is the next card the session is shown, as the daemon
+  // read it back. An agent's message on its role topic is the next card. An agent's comment that
+  // mentions the controller is shown and refused to nobody, and a person's Dispatch message is
+  // shown too. A targeted frame the session cannot read is refused by name, as every session
+  // refuses it. The control is the same frames to a session whose process is no controller: it
+  // is shown the GitHub event and the message addressed elsewhere, and reads no notice back.
   const controllerFrames = {
     peer: JSON.stringify({
       event_id: "evt-peer",
@@ -10964,13 +10965,36 @@ console.log(JSON.stringify(args));
       payload: "ACME-7 tests pass",
       trace_id: "trace-elsewhere",
     }),
+    // An agent's targeted Dispatch message to the controller that the renderer cannot read
+    // (`rejectedDelivery`): it names its attempt, which the session refuses by name.
+    unreadable: JSON.stringify({
+      event_id: "dispatch-controller-unreadable",
+      source: "dispatch",
+      source_event_id: "1",
+      topic: "notifications.agent.ses_controller",
+      dedupe_key: "dispatch-controller-unreadable",
+      issued_at: 1,
+      payload_summary: "Can this ship?",
+      payload: JSON.stringify({
+        event: {
+          actor: { id: "ses_peer", kind: "session" },
+          issue_key: "CORE-1",
+          payload: { body: "Can this ship?", id: "44444444-4444-4444-8444-444444444444" },
+          type: "message.created",
+        },
+        delivery: { attempt: 1, mode: "aside" },
+      }),
+      trace_id: "dispatch-controller-unreadable",
+    }),
   };
   for (const controller of [true, false]) {
     test(
       controller
-        ? "a controller process shows its session a peer's message, a daemon wake it read back, a message on its role topic, an agent's mention and a person's request, and drops a GitHub event and a message addressed elsewhere"
-        : "control: a process that is no controller shows its session a peer's message first",
+        ? "a controller process shows its session a peer's message, a daemon wake it read back, a message on its role topic, an agent's mention and a person's request, drops a GitHub event and a message addressed elsewhere, and refuses an unreadable targeted frame by name"
+        : "control: a process that is no controller shows its session the GitHub event and the message addressed elsewhere, and reads nothing back",
       async () => {
+        process.env.DISPATCH_URL = "http://dispatch.test";
+        process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
         const role = "legion-acme-controller";
         // Every reply the session posts on a Dispatch delivery, a refusal among them.
         const replies: unknown[] = [];
@@ -10993,20 +11017,11 @@ console.log(JSON.stringify(args));
           `./envoy.ts?controller-inbound-${controller}`
         );
         const fixture = createPi();
-        let shown = Promise.withResolvers<void>();
-        await envoyExtension({
-          ...fixture.pi,
-          sendMessage: (message, options) => {
-            fixture.pi.sendMessage(message, options);
-            shown.resolve();
-          },
-        });
-        const shownCards = async (count: number): Promise<void> => {
-          while (fixture.messages.length < count) {
-            shown = Promise.withResolvers<void>();
-            await shown.promise;
-          }
-        };
+        await envoyExtension(fixture.pi);
+        const shownIds = (): (string | undefined)[] =>
+          fixture.messages.map(
+            (message) => (decode(message) as { envoy?: { id?: string } }).envoy?.id
+          );
         envoyPluginInterface().roleClaim.controllerProcess = controller;
         // The daemon's read-back with the controller's grant (pi-legion's controller session sets
         // it): it answers the one notice it published, under legion-outbox:1, whose reason is the
@@ -11037,27 +11052,41 @@ console.log(JSON.stringify(args));
         agent.push(controllerFrames.github);
         agent.push(controllerFrames.forged);
         agent.push(controllerFrames.wake);
-        await shownCards(1);
-        const first = decode(fixture.messages[0] ?? "") as { envoy?: { id?: string } };
-        expect(first.envoy?.id).toBe("evt-peer");
-        if (!controller) return;
-        await shownCards(2);
+        agent.push(controllerFrames.elsewhere);
+        await until("the first card", () => fixture.messages.length >= 1);
+        expect(shownIds()[0]).toBe("evt-peer");
+        if (!controller) {
+          await until(
+            "the cards of the GitHub event and of the message addressed elsewhere",
+            () => shownIds().includes("evt-github") && shownIds().includes("evt-elsewhere")
+          );
+          expect(read).toEqual([]);
+          return;
+        }
+        await until("the second card", () => fixture.messages.length >= 2);
         expect(read).toEqual(["legion-outbox:999", "legion-outbox:1"]);
         expect(fixture.messages[1]).toContain("read back from the daemon");
         expect(fixture.messages[1]).toContain("legion-outbox:1");
-        agent.push(controllerFrames.elsewhere);
         agent.push(controllerFrames.rolePeer);
-        await shownCards(3);
-        const third = decode(fixture.messages[2] ?? "") as { envoy?: { id?: string } };
-        expect(third.envoy?.id).toBe("evt-role-peer");
+        await until("the third card", () => fixture.messages.length >= 3);
+        expect(shownIds()[2]).toBe("evt-role-peer");
         agent.push(controllerFrames.mention);
-        await shownCards(4);
+        await until("the fourth card", () => fixture.messages.length >= 4);
         expect(fixture.messages[3]).toContain("Comment controller-agent-mention");
         agent.push(controllerFrames.person);
-        await shownCards(5);
-        expect(fixture.messages).toHaveLength(5);
+        await until("the fifth card", () => fixture.messages.length >= 5);
         expect(fixture.messages[4]).toContain("Raise ACME-7 to P1.");
         expect(replies).toEqual([]);
+        agent.push(controllerFrames.unreadable);
+        await until("the refusal of the unreadable targeted frame", () => replies.length >= 1);
+        expect(replies).toEqual([
+          {
+            actor: { id: "ses_controller", kind: "session" },
+            attempt: 1,
+            error: "Invalid Dispatch targeted delivery frame",
+          },
+        ]);
+        expect(fixture.messages).toHaveLength(5);
       }
     );
   }

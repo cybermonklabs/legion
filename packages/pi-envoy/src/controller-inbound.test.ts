@@ -204,6 +204,7 @@ describe("what reaches a Legion controller", () => {
       "notifications.role.legion-acme-acme-7-architect",
       "notifications.role.legion-bet-controller",
       "notifications.legion.acme.ACME-7",
+      "notifications.legion.acme.controller",
       "notifications.dispatch.issue.ACME-7.message",
     ]) {
       expect(classify(sessionMessage(topic)).kind).toBe("drop");
@@ -305,6 +306,34 @@ describe("what reaches a Legion controller", () => {
     expect(classify(targetedAgentComment())).toEqual({ kind: "agent" });
   });
 
+  // A targeted frame the renderer cannot read (`rejectedDelivery`) still names its attempt, and
+  // Dispatch relays it only to its target: it reaches the Envoy entry, which refuses it by name as
+  // every session does, rather than being dropped with its attempt unanswered.
+  test("a targeted Dispatch frame the renderer cannot read is addressed to the controller", () => {
+    const unreadable = envelope({
+      event_id: "dispatch-unreadable-1",
+      source: "dispatch",
+      source_event_id: "1",
+      dedupe_key: "dispatch.unreadable.1",
+      payload_summary: "Dispatch comment",
+      payload: JSON.stringify({
+        event: {
+          type: "comment.created",
+          issue_key: "ACME-7",
+          payload: { id: "22222222-2222-4222-8222-222222222222", body: "Can this ship?" },
+        },
+        delivery: {
+          attempt: 1,
+          mode: "aside",
+          comment_id: "33333333-3333-4333-8333-333333333333",
+          target: `session:${SESSION}`,
+        },
+      }),
+    });
+    expect(renderInbound(JSON.stringify(unreadable), SESSION).rejectedDelivery).toBeDefined();
+    expect(classify(unreadable)).toEqual({ kind: "agent" });
+  });
+
   test("a person's credential used by an agent counts as an agent: its mention of the controller reaches it, and nothing else of it", () => {
     const acting = {
       kind: "user",
@@ -315,7 +344,11 @@ describe("what reaches a Legion controller", () => {
       classify(
         dispatchEvent(
           "comment.created",
-          { id: "c-2", body: "hi", mentions: [{ target: `role:${ROLE}`, delivery: "aside" }] },
+          {
+            id: "c-2",
+            body: "hi",
+            mentions: [{ target: `role:${ROLE}`, delivery: "aside", session_id: null }],
+          },
           acting
         )
       )
@@ -339,6 +372,13 @@ describe("what reaches a Legion controller", () => {
         { target: "role:legion-bet-controller", delivery: "aside", session_id: "ses_bet" },
       ]),
       agentComment([{ target: "session:ses_other", delivery: "aside", session_id: "ses_other" }]),
+      // A role that is neither form of a role (`canonicalRole`) names no controller.
+      agentComment([{ target: `role:X.Y.${ROLE}`, delivery: "aside", session_id: null }]),
+      dispatchEvent(
+        "message.created",
+        { id: "m-9", body: "hi", target: `role:X.Y.${ROLE}` },
+        agent
+      ),
       dispatchEvent(
         "issue.updated",
         { status: "done" },
