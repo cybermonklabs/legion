@@ -666,19 +666,23 @@ func TestADecisionWithoutRevisionsComparesSequences(t *testing.T) {
 }
 
 // An issue of the decision's priority chain changes: an observation of it with a later revision
-// makes the decision stale with a reason that names it. A later sequence of the subject with the
-// same revision, its title alone changed, leaves the decision current.
+// makes the decision stale with a reason that names it, whether it is the grandparent the
+// subject's priority comes from or the parent between them that gets a priority of its own. A
+// later sequence of the subject with the same revision, its title alone changed, leaves the
+// decision current.
 func TestALaterRevisionOfAReadIssueMakesTheDecisionStale(t *testing.T) {
 	t.Parallel()
-	const grandparent = "OTHER-3"
+	const parent, grandparent = "OTHER-2", "OTHER-3"
 	for _, tc := range []struct {
 		name   string
 		fact   intake.Fact
 		starts bool
+		names  string
 	}{
-		{"grandparent priority", intake.ForeignIssue{Key: grandparent, Seq: 6, RankRevision: new(int64(1)), Status: "todo"}, false},
+		{"grandparent priority", intake.ForeignIssue{Key: grandparent, Seq: 6, RankRevision: new(int64(1)), Status: "todo"}, false, grandparent},
+		{"parent priority", intake.ForeignIssue{Key: parent, Seq: 5, RankRevision: new(int64(1)), Status: "todo"}, false, parent},
 		{"subject title", intake.DispatchIssue{Key: rankFirst, Seq: 9, RankRevision: new(int64), Type: "issue.updated",
-			Status: "todo", Title: "renamed", Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true}, true},
+			Status: "todo", Title: "renamed", Rank: "A", ResolvedRepo: "acme/widgets", HandedOver: true}, true, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, a := migratedPool(t), quiet(t, 1)
@@ -686,7 +690,7 @@ func TestALaterRevisionOfAReadIssueMakesTheDecisionStale(t *testing.T) {
 			rankBoot(t, pool, a)
 			ask := rankAsk(t, a)
 			answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
-			answer.ReadSet.Issues[grandparent] = 5
+			answer.ReadSet.Issues[parent], answer.ReadSet.Issues[grandparent] = 4, 5
 			sameRevisions(&answer)
 			applyUnsettled(t, pool, "rank-test", "observation", tc.fact, a)
 			applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
@@ -694,11 +698,52 @@ func TestALaterRevisionOfAReadIssueMakesTheDecisionStale(t *testing.T) {
 				t.Fatalf("issue started = %t, want %t, rank %+v", got, tc.starts, readTestRank(t, pool, a))
 			}
 			if !tc.starts {
-				if unread := readTestRank(t, pool, a).Unread; unread == nil || !strings.Contains(unread.Reason, grandparent) {
-					t.Fatalf("stale reason = %+v, want one naming %s", unread, grandparent)
+				if unread := readTestRank(t, pool, a).Unread; unread == nil || !strings.Contains(unread.Reason, tc.names) {
+					t.Fatalf("stale reason = %+v, want one naming %s", unread, tc.names)
 				}
 			}
 		})
+	}
+}
+
+// A decision already taken and stored is compared with each later observation through its stored
+// revisions (record.RankDecision.Revisions), not through the answer in memory: a holder's
+// title-only event at the decision's revision leaves it current, and the holder's later revision
+// makes it stale, naming the holder. The holder keeps the one slot, so the decision stays stored
+// rather than spent on a grant.
+func TestAStoredDecisionStaysCurrentUntilALaterRevision(t *testing.T) {
+	t.Parallel()
+	const holder = "LEGION-9"
+	pool, a := migratedPool(t), quiet(t, 1)
+	seedQuietRoot(t, pool, holder, "C", phase.Implementing)
+	seedWaiting(t, pool, rankFirst, "A")
+	rankBoot(t, pool, a)
+	ask := rankAsk(t, a)
+	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
+	sameRevisions(&answer)
+	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
+	if got := readTestRank(t, pool, a); got.Decision == nil || got.Unread != nil {
+		t.Fatalf("rank state after the answer = %+v, want a current decision", got)
+	}
+	seq := answer.ReadSet.Issues[holder]
+	observe := func(id string, seq, revision int64, title string) {
+		t.Helper()
+		row := issue(t, pool, holder)
+		rankFact(t, pool, a, id, intake.DispatchIssue{Key: holder, Seq: seq, RankRevision: &revision, Type: "issue.updated",
+			Status: row.DispatchStatus, Title: title, Rank: row.Rank, ResolvedRepo: row.Repo, HandedOver: handed}, a.engine)
+	}
+	observe("title", seq+1, 0, "renamed")
+	if got := readTestRank(t, pool, a); got.Decision == nil || got.Unread != nil {
+		t.Fatalf("after a title-only event of %s at the decision's revision, rank state = %+v unread %+v; want the decision current",
+			holder, got, got.Unread)
+	}
+	observe("rank-input", seq+2, 1, "renamed")
+	if got := readTestRank(t, pool, a); got.Unread == nil || !strings.Contains(got.Unread.Reason, holder) {
+		t.Fatalf("after a later revision of %s, rank state = %+v unread %+v; want the decision stale, naming %s",
+			holder, got, got.Unread, holder)
+	}
+	if holdsSlot(t, pool, rankFirst) || !holdsSlot(t, pool, holder) {
+		t.Fatalf("slots = %v, want %s alone", slots(t, pool), holder)
 	}
 }
 
