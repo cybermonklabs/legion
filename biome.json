@@ -93,7 +93,11 @@
       "!packages/envoy/internal/intake/receiver/testdata/slack/url_verification.json",
       "!packages/envoy/internal/intake/reconcile/testdata/covered-repositories-*.json",
       "!packages/envoy/infra/aws/testdata/oracle/**",
-      "!packages/envoy/internal/explaintest/testdata/**"
+      "!packages/envoy/internal/explaintest/testdata/**",
+      "!packages/envoy/loadtest/envoyload/testdata/captured/**",
+      "!packages/envoy/loadtest/envoyload/testdata/generator-corpus/**",
+      "!packages/envoy/loadtest/envoyload/testdata/introspection-*.json",
+      "!packages/envoy/loadtest/envoyload/testdata/api-audit-control-record*.json"
     ]
   },
   "linter": {

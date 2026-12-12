@@ -139,13 +139,21 @@ func TestHostPermissionsOnRealServers(t *testing.T) {
 				output := process.Output.String()
 				// The durable-refused alarm pages on this line (cmd/listener's durableRefusedLine).
 				require.Contains(t, output, "subscribe refused, shutting down")
-				// The removed subject is what the server refused, and all it refused: the listener
-				// stopped short of healthy for the grant's reason.
-				logged := violationsOnceLogged(t, server, removed)
-				for _, v := range logged {
-					require.Equal(t, []string{"Publish", removed}, v[1:], "the server refused something else too: %s", v[0])
+				// The removed subject is what the server refused, beside the session consumers'
+				// calls this set does not hold (its consumer list, which the listener probes
+				// before it binds the durable): the listener stopped short of healthy for the
+				// grant's reason.
+				var refused []string
+				for _, v := range violationsOnceLogged(t, server, removed) {
+					if v[1] == "Publish" && v[2] == removed {
+						refused = append(refused, v[0])
+						continue
+					}
+					require.True(t, v[1] == "Publish" && sessionConsumerCall(v[2]),
+						"the server refused something else too: %s", v[0])
 				}
-				t.Logf("server violation (%d alike): %s", len(logged), logged[0][0])
+				require.NotEmpty(t, refused, "the server refused no publish to %s", removed)
+				t.Logf("server violation (%d alike): %s", len(refused), refused[0])
 				// The refusal names the subject.
 				require.Contains(t, output, `bus: NATS denied the publish to \"`+removed)
 			})

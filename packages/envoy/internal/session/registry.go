@@ -1523,12 +1523,13 @@ func (r *SessionRegistry) Get(sessionID string) (SessionEntry, error) {
 // of the very entry it judged: cmd/listener's relay loop holds a session's answered gap mark to the
 // entry a pass rejected by it.
 func (r *SessionRegistry) GetRevision(sessionID string) (SessionEntry, uint64, error) {
+	now := r.now()
+	r.mu.RLock()
+	// The watcher is read under mu too, the lock its replacement takes.
 	var epoch uint64
 	if r.watcher != nil {
 		epoch = r.watcher.Epoch()
 	}
-	now := r.now()
-	r.mu.RLock()
 	cs, ok := r.cache.Get(sessionID)
 	revision := r.cache.FenceFor(epoch, sessionID)
 	r.mu.RUnlock()
