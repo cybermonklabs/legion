@@ -4,41 +4,59 @@
 # (.github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
 #
 # Usage: model-outcomes.sh <model id> '<caller id> / <job id>' [--leg <leg>] [--suffix <suffix>]
+#        model-outcomes.sh require <result.json>...
 #
-# STEPS is the job's steps context as JSON, `${{ toJSON(steps) }}`, which reaches the script in the
-# environment alone, never in the text of a `run:`. The steps taken are those whose id begins
-# `check-`, and with --leg only those whose id is `check-<leg>` or begins `check-<leg>-`. Each
-# one's check id is its id without `check-`, with <suffix> appended as given: the caller writes its
-# own leading `-`, as `--suffix -approved-3`.
+# `require` runs `model-results.py aggregate` on the supplied result files, without collecting
+# step outcomes or building spec-check. It requires at least one file, all with verdict=pass
+# and MODEL_RUN, MODEL_COMMIT and MODEL_ROW equal to the environment (unset values are "").
+# It emits verdict=pass/result_kind=aggregate and exits 0 when all pass. No files, a missing or
+# unreadable file, invalid JSON, an identity mismatch or a non-pass verdict produces a diagnostic,
+# verdict=none/result_kind=baseline and exit 1. Results are printed as JSON with a
+# `model-results: ` prefix, written to MODEL_RESULT when set, and their verdict, result_kind
+# and observation appended to GITHUB_OUTPUT when set.
 #
-# The declarations are the checks that `spec-check checks --job` lists for the second argument
-# from .dispatch/spec under the repository root this script is in, with the runner models and the
-# selector `<model id> <check id>` of the first argument. Those of the leg are the ones whose check
-# id ends with <suffix> exactly and, without it, is <leg> or begins `<leg>-` (each condition only
-# where its flag is given). A declaration's id is its check id, since the results step names a
-# check by its id.
+# In ordinary mode, STEPS is the job's steps context as JSON, `${{ toJSON(steps) }}`, passed in the
+# environment alone, never in the text of a `run:`. A nonempty STEPS_FILE naming a regular file
+# takes precedence: its contents replace STEPS. Otherwise the script uses STEPS. A read failure
+# for an existing regular file is refused, not a fallback.
 #
-# Each taken step, in the order the job ran them, is one of these:
-#   - the step of a declaration of the leg: the line `<check id>=<outcome>`, its outcome as GitHub
-#     gives it; the results step gives success a pass, failure a fail, and any other outcome,
-#     `skipped` and `cancelled` among them, `could_not_run`;
+# The steps taken are those whose id begins `check-`, and with --leg only those whose id is
+# `check-<leg>` or begins `check-<leg>-`. Each one's check id is its id without `check-`, with
+# <suffix> appended as given: the caller writes its own leading `-`, as `--suffix -approved-3`.
+#
+# MODEL_CHECKS_JSON, when nonempty, names a file of check declarations and bypasses the Go build.
+# Otherwise the declarations are the checks that `spec-check checks --job` lists for the second
+# argument from .dispatch/spec under the repository root this script is in. The script selects
+# declarations with runner models and selector `<model id> <check id>` for the first argument.
+# Those of the leg are the ones whose check id ends with <suffix> exactly and, without it, is
+# <leg> or begins `<leg>-` (each condition only where its flag is given). A declaration's id is its
+# check id, since the results step names a check by its id.
+#
+# Each taken step uses its GitHub outcome unless outputs.verdict is `none`, which makes the
+# outcome `could_not_run`. In the order the job ran them, each taken step is one of these:
+#   - the step of a declaration of the leg: the line `<check id>=<outcome>`; the results step
+#     gives success a pass, failure a fail, and any other outcome, `skipped` and `cancelled`
+#     among them, `could_not_run`;
 #   - a step of no declaration of the leg whose outcome is `skipped`: no check of the leg, such as
 #     the step of another leg, so it gets no line, and the script prints that it passed it over;
 #   - a step of no declaration of the leg that ran: no line, and a failure that names it.
-# And each declaration of the leg that no taken step is the step of is a failure that names it.
+# Each declaration of the leg with no taken step adds `<check id>=could_not_run` after the
+# observed steps and is a failure that names the missing step.
 #
 # The script writes the lines to GITHUB_OUTPUT as the multi-line output `outcomes`, and prints
 # each, before it fails on any of those, so the results step that reads the output still reports
 # what the job ran.
 #
-# Exit status: 0 when each taken step and each declaration of the leg is one above; 1 when one
-# fails, after the output is written; 2 for arguments it does not take, a STEPS that is not exactly
-# one JSON object of steps with an outcome string each, a GITHUB_OUTPUT that is not set, or a
-# spec-check that does not build or does not list the job's checks, each before it writes anything.
+# Exit status in ordinary mode: 0 when the selected steps and declarations match, after passing
+# over skipped undeclared steps, even if a declared step did not pass; 1 for a mismatch, after
+# the output is written; 2 for arguments it does not take, a STEPS that is not exactly one JSON
+# object of steps with an outcome string each, a GITHUB_OUTPUT that is not set, an unreadable
+# STEPS_FILE or MODEL_CHECKS_JSON file, or a spec-check that does not build or does not list valid
+# check declarations for the job, each before it writes anything.
 #
-# Run from anywhere, with Go on PATH: it builds packages/envoy/cmd/spec-check of the tree it is in.
-# CI runs it in each job of .github/workflows/ci-job-models.yaml, and its tests in ci.yaml's test
-# job.
+# Run from anywhere. Ordinary mode builds packages/envoy/cmd/spec-check of this tree with Go on
+# PATH unless MODEL_CHECKS_JSON is nonempty; require mode uses Python 3.
+# CI runs ordinary mode in .github/workflows/ci-job-models.yaml, and its tests in ci.yaml's test job.
 set -euo pipefail
 
 if [[ ${1-} == require ]]; then
