@@ -366,6 +366,35 @@ index 9c93eb83f76e7948172bb84eb49acfc3595b84ad..fe8814e4010fd6c046d84c1e94754c54
  }
  
  /**
+diff --git a/dev/lib/hard-break-escape.js b/dev/lib/hard-break-escape.js
+index ac7df7d79141514367f4b124db8f3076cebcd43d..c9f3f04f0447cdec6e48f93b3daf2ffda6def073 100644
+--- a/dev/lib/hard-break-escape.js
++++ b/dev/lib/hard-break-escape.js
+@@ -23,6 +23,7 @@ export const hardBreakEscape = {
+  * @type {Tokenizer}
+  */
+ function tokenizeHardBreakEscape(effects, ok, nok) {
++  const self = this
+   return start
+ 
+   /**
+@@ -56,7 +57,15 @@ function tokenizeHardBreakEscape(effects, ok, nok) {
+    */
+   function after(code) {
+     if (markdownLineEnding(code)) {
+-      effects.exit(types.hardBreakEscape)
++      const token = effects.exit(types.hardBreakEscape)
++      // A parser that counts the elements it makes while it reads (the hook `elementCount`,
++      // which only the document service's strict read sets) counts each hard break.
++      const counters = self.parser.constructs.elementCount
++      if (counters && counters.null) {
++        for (const count of counters.null) {
++          count(token.type, token.start.offset, 0)
++        }
++      }
+       return ok(code)
+     }
+ 
 diff --git a/dev/lib/label-end.js b/dev/lib/label-end.js
 index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..831d0aa9f0b2e134dcf51e943f77f7e54ae653a0 100644
 --- a/dev/lib/label-end.js
@@ -659,7 +688,7 @@ index 492756f04eb7e5f0b77d0c4283692ef7457e6d7c..831d0aa9f0b2e134dcf51e943f77f7e5
    }
  }
 diff --git a/dev/lib/list.js b/dev/lib/list.js
-index 55671e12ec43194115cecf4e58c23bc4b2e5fcb5..0de401bc8b59d4015292292e490a6f162fc2e761 100644
+index 55671e12ec43194115cecf4e58c23bc4b2e5fcb5..d3461fc656e862ab288b6d78665676e8562cd511 100644
 --- a/dev/lib/list.js
 +++ b/dev/lib/list.js
 @@ -11,7 +11,7 @@
@@ -700,6 +729,38 @@ index 55671e12ec43194115cecf4e58c23bc4b2e5fcb5..0de401bc8b59d4015292292e490a6f16
  
    /** @type {State} */
    function onBlank(code) {
+@@ -220,13 +240,30 @@ function tokenizeListContinuation(effects, ok, nok) {
+     )
+     return factorySpace(
+       effects,
+-      effects.attempt(list, ok, nok),
++      effects.attempt(list, nextItem, nok),
+       types.linePrefix,
+       self.parser.constructs.disable.null.includes('codeIndented')
+         ? undefined
+         : constants.tabSize
+     )(code)
+   }
++
++  /** @type {State} */
++  function nextItem(code) {
++    // A parser that counts the elements it makes while it reads (the hook `elementCount`, which
++    // only the document service's strict read sets) counts the list's next item, which opens in
++    // this continuation rather than as a container of its own. The document tokenizer runs a
++    // continuation as an attempt it keeps, never inside `effects.check`.
++    const counters = self.parser.constructs.elementCount
++
++    if (counters && counters.null) {
++      for (const count of counters.null) {
++        count('list', self.now().offset, 0)
++      }
++    }
++
++    return ok(code)
++  }
+ }
+ 
+ /**
 diff --git a/lib/attention.js b/lib/attention.js
 index 1040eb0498e88cae2a24997296689f56add69a0c..bbea6f65899ba8c0eaf021d77efc3b02a229873f 100644
 --- a/lib/attention.js
@@ -974,6 +1035,35 @@ index 1040eb0498e88cae2a24997296689f56add69a0c..bbea6f65899ba8c0eaf021d77efc3b02
  }
  
  /**
+diff --git a/lib/hard-break-escape.js b/lib/hard-break-escape.js
+index 530ade444940b25445aa831a8161a7d5ae6cb079..e7d0aa62ca9fef45e2c0210b5d90aa731d17e2e5 100644
+--- a/lib/hard-break-escape.js
++++ b/lib/hard-break-escape.js
+@@ -20,6 +20,7 @@ export const hardBreakEscape = {
+  * @type {Tokenizer}
+  */
+ function tokenizeHardBreakEscape(effects, ok, nok) {
++  const self = this;
+   return start;
+ 
+   /**
+@@ -52,7 +53,15 @@ function tokenizeHardBreakEscape(effects, ok, nok) {
+    */
+   function after(code) {
+     if (markdownLineEnding(code)) {
+-      effects.exit("hardBreakEscape");
++      const token = effects.exit("hardBreakEscape");
++      // A parser that counts the elements it makes while it reads (the hook `elementCount`,
++      // which only the document service's strict read sets) counts each hard break.
++      const counters = self.parser.constructs.elementCount;
++      if (counters && counters.null) {
++        for (const count of counters.null) {
++          count(token.type, token.start.offset, 0);
++        }
++      }
+       return ok(code);
+     }
+     return nok(code);
 diff --git a/lib/label-end.js b/lib/label-end.js
 index 927808f648bac3803c8149d3b24c97e6def7e103..bd5853224c64aada1a6024b2c4c9d9fa73e32309 100644
 --- a/lib/label-end.js
@@ -1214,7 +1304,7 @@ index 927808f648bac3803c8149d3b24c97e6def7e103..bd5853224c64aada1a6024b2c4c9d9fa
    }
  }
 diff --git a/lib/list.js b/lib/list.js
-index dd3368ecbc8a1995cfdaab38b08738f01b4c02b1..d7081cf036b7977506f6867d08636481ac3a30cc 100644
+index dd3368ecbc8a1995cfdaab38b08738f01b4c02b1..b994a2c81df5ab4ac0b717b8f6788cbbe0e7d34d 100644
 --- a/lib/list.js
 +++ b/lib/list.js
 @@ -10,7 +10,7 @@
@@ -1252,3 +1342,27 @@ index dd3368ecbc8a1995cfdaab38b08738f01b4c02b1..d7081cf036b7977506f6867d08636481
  
    /** @type {State} */
    function onBlank(code) {
+@@ -164,7 +181,22 @@ function tokenizeListContinuation(effects, ok, nok) {
+     self.interrupt = undefined;
+     // Always populated by defaults.
+ 
+-    return factorySpace(effects, effects.attempt(list, ok, nok), "linePrefix", self.parser.constructs.disable.null.includes('codeIndented') ? undefined : 4)(code);
++    return factorySpace(effects, effects.attempt(list, nextItem, nok), "linePrefix", self.parser.constructs.disable.null.includes('codeIndented') ? undefined : 4)(code);
++  }
++
++  /** @type {State} */
++  function nextItem(code) {
++    // A parser that counts the elements it makes while it reads (the hook `elementCount`, which
++    // only the document service's strict read sets) counts the list's next item, which opens in
++    // this continuation rather than as a container of its own. The document tokenizer runs a
++    // continuation as an attempt it keeps, never inside `effects.check`.
++    const counters = self.parser.constructs.elementCount;
++    if (counters && counters.null) {
++      for (const count of counters.null) {
++        count('list', self.now().offset, 0);
++      }
++    }
++    return ok(code);
+   }
+ }
+ 

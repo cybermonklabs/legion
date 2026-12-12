@@ -117,7 +117,12 @@ type ReadPolicy struct {
 	// Elements is the read's share of its write's element budget: the read weighs the syntax tree
 	// against it before it builds the document, refuses markdown past it (a Refusal of the kind
 	// "elements" whose Message is {"at": the byte offset that passed it}), and answers the weight
-	// (ReadResult.Elements). pmdoc's write budget reads with it.
+	// (ReadResult.Elements). A strict read also counts the blocks, table rows and hard breaks its
+	// parse makes as it goes, and stops the parse where that count passes the budget; it then reads
+	// the lines up to the end of that line again without the count and answers that read's refusal
+	// of a block or typed block nested past its bound or of its weight, or else a Refusal whose
+	// Message is {"at": the byte offset where the parse stopped, "stopped": true}. pmdoc's write
+	// budget reads with it.
 	Elements *ElementBudget `json:"elements,omitempty"`
 }
 

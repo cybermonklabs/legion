@@ -1,5 +1,5 @@
 diff --git a/dev/lib/initialize/document.js b/dev/lib/initialize/document.js
-index bca159ead63c2ccb5910d09076ef63b94c307e90..06a4596f4bb8ae907418adb4a4585ed87ec3ac2f 100644
+index bca159ead63c2ccb5910d09076ef63b94c307e90..1ec51e3cf27bec0e4abe00e3ee23d5a56de18ccc 100644
 --- a/dev/lib/initialize/document.js
 +++ b/dev/lib/initialize/document.js
 @@ -46,6 +46,19 @@ function initializeDocument(effects) {
@@ -22,7 +22,25 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..06a4596f4bb8ae907418adb4a4585ed8
  
    return start
  
-@@ -236,7 +249,12 @@ function initializeDocument(effects) {
+@@ -223,6 +236,17 @@ function initializeDocument(effects) {
+     )
+     continued++
+     stack.push([self.currentConstruct, self.containerState])
++    // A parser that counts the blocks it makes while it reads (the hook `elementCount`, which
++    // only the document service's strict read sets) counts each container where it opens: a
++    // start tried inside `effects.check`, whose events are thrown away, never reaches here.
++    const counters = self.parser.constructs.elementCount
++
++    if (counters && counters.null) {
++      for (const count of counters.null) {
++        count(self.currentConstruct.name, self.now().offset, 0)
++      }
++    }
++
+     // Try another.
+     return documentContinued(code)
+   }
+@@ -236,7 +260,12 @@ function initializeDocument(effects) {
        return
      }
  
@@ -36,7 +54,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..06a4596f4bb8ae907418adb4a4585ed8
      effects.enter(types.chunkFlow, {
        _tokenizer: childFlow,
        contentType: constants.contentTypeFlow,
-@@ -286,6 +304,12 @@ function initializeDocument(effects) {
+@@ -286,6 +315,12 @@ function initializeDocument(effects) {
      childFlow.defineSkip(token.start)
      childFlow.write(stream)
  
@@ -49,7 +67,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..06a4596f4bb8ae907418adb4a4585ed8
      // Alright, so we just added a lazy line:
      //
      // ```markdown
-@@ -320,21 +344,43 @@ function initializeDocument(effects) {
+@@ -320,21 +355,43 @@ function initializeDocument(effects) {
      // whether the lazy line started a new flow block.
      // If it did, we exit the current containers between the two flow blocks.
      if (self.parser.lazy[token.start.line]) {
@@ -105,7 +123,7 @@ index bca159ead63c2ccb5910d09076ef63b94c307e90..06a4596f4bb8ae907418adb4a4585ed8
  
        // Note: this algorithm for moving events around is similar to the
 diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
-index 7192e70a0972e808d779999e57153bf3ed7bfc3a..010b1f46ecdfc5471aa1a18b78df33e758f77eaf 100644
+index 7192e70a0972e808d779999e57153bf3ed7bfc3a..57e075aad25ae4d446533c26c34349481b9486d6 100644
 --- a/dev/lib/initialize/text.js
 +++ b/dev/lib/initialize/text.js
 @@ -5,7 +5,8 @@
@@ -162,7 +180,7 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..010b1f46ecdfc5471aa1a18b78df33e7
      return extraResolver ? extraResolver(events, context) : events
    }
  }
-@@ -154,6 +168,14 @@ function createResolver(extraResolver) {
+@@ -154,6 +168,17 @@ function createResolver(extraResolver) {
   */
  function resolveAllLineSuffixes(events, context) {
    let eventIndex = 0 // Skip first.
@@ -174,10 +192,26 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..010b1f46ecdfc5471aa1a18b78df33e7
 +  const places = []
 +  /** @type {Array<Token>} */
 +  const suffixes = []
++  // A parser that counts the elements it makes while it reads (the hook `elementCount`) counts
++  // each hard break this makes of trailing spaces.
++  const counters = context.parser.constructs.elementCount
  
    while (++eventIndex <= events.length) {
      if (
-@@ -226,13 +248,8 @@ function resolveAllLineSuffixes(events, context) {
+@@ -223,16 +248,21 @@ function resolveAllLineSuffixes(events, context) {
+ 
+         data.end = {...token.start}
+ 
++        if (
++          token.type === types.hardBreakTrailing &&
++          counters &&
++          counters.null
++        ) {
++          for (const count of counters.null) {
++            count(token.type, token.start.offset, 0)
++          }
++        }
++
          if (data.start.offset === data.end.offset) {
            Object.assign(data, token)
          } else {
@@ -193,7 +227,7 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..010b1f46ecdfc5471aa1a18b78df33e7
          }
        }
  
-@@ -240,5 +257,18 @@ function resolveAllLineSuffixes(events, context) {
+@@ -240,5 +270,18 @@ function resolveAllLineSuffixes(events, context) {
      }
    }
  
@@ -213,7 +247,7 @@ index 7192e70a0972e808d779999e57153bf3ed7bfc3a..010b1f46ecdfc5471aa1a18b78df33e7
    return events
  }
 diff --git a/lib/initialize/document.js b/lib/initialize/document.js
-index 75e47495681f63306f98a1146f15b9ff4682a063..f953f4412592b9403fc649e07ec69b9fef35454b 100644
+index 75e47495681f63306f98a1146f15b9ff4682a063..ec1d0e6f629425bec726555c55f447bdf5e37159 100644
 --- a/lib/initialize/document.js
 +++ b/lib/initialize/document.js
 @@ -47,6 +47,19 @@ function initializeDocument(effects) {
@@ -236,7 +270,23 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..f953f4412592b9403fc649e07ec69b9f
    return start;
  
    /** @type {State} */
-@@ -191,7 +204,11 @@ function initializeDocument(effects) {
+@@ -179,6 +192,15 @@ function initializeDocument(effects) {
+   function containerContinue(code) {
+     continued++;
+     stack.push([self.currentConstruct, self.containerState]);
++    // A parser that counts the blocks it makes while it reads (the hook `elementCount`, which
++    // only the document service's strict read sets) counts each container where it opens: a
++    // start tried inside `effects.check`, whose events are thrown away, never reaches here.
++    const counters = self.parser.constructs.elementCount;
++    if (counters && counters.null) {
++      for (const count of counters.null) {
++        count(self.currentConstruct.name, self.now().offset, 0);
++      }
++    }
+     // Try another.
+     return documentContinued(code);
+   }
+@@ -191,7 +213,11 @@ function initializeDocument(effects) {
        effects.consume(code);
        return;
      }
@@ -249,7 +299,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..f953f4412592b9403fc649e07ec69b9f
      effects.enter("chunkFlow", {
        _tokenizer: childFlow,
        contentType: "flow",
-@@ -236,6 +253,11 @@ function initializeDocument(effects) {
+@@ -236,6 +262,11 @@ function initializeDocument(effects) {
      childToken = token;
      childFlow.defineSkip(token.start);
      childFlow.write(stream);
@@ -261,7 +311,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..f953f4412592b9403fc649e07ec69b9f
  
      // Alright, so we just added a lazy line:
      //
-@@ -271,19 +293,36 @@ function initializeDocument(effects) {
+@@ -271,19 +302,36 @@ function initializeDocument(effects) {
      // whether the lazy line started a new flow block.
      // If it did, we exit the current containers between the two flow blocks.
      if (self.parser.lazy[token.start.line]) {
@@ -308,7 +358,7 @@ index 75e47495681f63306f98a1146f15b9ff4682a063..f953f4412592b9403fc649e07ec69b9f
  
        // Note: this algorithm for moving events around is similar to the
 diff --git a/lib/initialize/text.js b/lib/initialize/text.js
-index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..b75f4e38f103ed681fcbdc668d939583d221c73d 100644
+index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..5cf6396aa42af7a66689e1d60d30671a2a808863 100644
 --- a/lib/initialize/text.js
 +++ b/lib/initialize/text.js
 @@ -5,7 +5,8 @@
@@ -362,7 +412,7 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..b75f4e38f103ed681fcbdc668d939583
      return extraResolver ? extraResolver(events, context) : events;
    }
  }
-@@ -143,7 +156,14 @@ function createResolver(extraResolver) {
+@@ -143,7 +156,17 @@ function createResolver(extraResolver) {
   */
  function resolveAllLineSuffixes(events, context) {
    let eventIndex = 0; // Skip first.
@@ -375,10 +425,21 @@ index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..b75f4e38f103ed681fcbdc668d939583
 +  const places = [];
 +  /** @type {Array<Token>} */
 +  const suffixes = [];
++  // A parser that counts the elements it makes while it reads (the hook `elementCount`) counts
++  // each hard break this makes of trailing spaces.
++  const counters = context.parser.constructs.elementCount;
    while (++eventIndex <= events.length) {
      if ((eventIndex === events.length || events[eventIndex][1].type === "lineEnding") && events[eventIndex - 1][1].type === "data") {
        const data = events[eventIndex - 1][1];
-@@ -201,12 +221,23 @@ function resolveAllLineSuffixes(events, context) {
+@@ -198,15 +221,31 @@ function resolveAllLineSuffixes(events, context) {
+         data.end = {
+           ...token.start
+         };
++        if (token.type === "hardBreakTrailing" && counters && counters.null) {
++          for (const count of counters.null) {
++            count(token.type, token.start.offset, 0);
++          }
++        }
          if (data.start.offset === data.end.offset) {
            Object.assign(data, token);
          } else {
