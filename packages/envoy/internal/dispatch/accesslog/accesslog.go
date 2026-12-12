@@ -902,7 +902,8 @@ const (
 	// "meaning-scoped" searches selected projects after the project fill, and "meaning-joined"
 	// uses joins for filters or before the fill.
 	// "keyword" also covers a present-time search restricted to comments or documents on an
-	// embedder-enabled server, since those kinds have no meaning arm of their own.
+	// embedder-enabled server while every meaning slot is held; with a slot free, such a search
+	// runs the meaning statement and names one of the "meaning-*" shapes.
 	fieldSearchShape = "search_shape"
 
 	// fieldSearchFallback names a keyword read beside or after the meaning statement without

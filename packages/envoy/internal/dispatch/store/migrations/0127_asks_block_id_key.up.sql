@@ -22,10 +22,10 @@
 -- `concurrently`, which cannot run inside this unmarked migration's transaction
 -- (`internal/pgmigrate`, `pgmigrate.Exec`). The preceding release could keep reading through the
 -- leading columns and writing through the indexes. The rebuild rewrites no row and, absent a
--- replaces: 0127_asks_block_id_key.up.sql sha256:4369095ea030df9722daa3b84d49723e9109e8f58b1bb534a8c237657e7042d8
 -- SHA-256 collision within a document, refuses none. How long the lock
 -- lasts on production-scale data is unmeasured: a run on a throwaway Postgres gives a number from
 -- other disks, another cache and no live workload, which a deployer must not plan a lock window by.
+-- replaces: 0127_asks_block_id_key.up.sql sha256:4369095ea030df9722daa3b84d49723e9109e8f58b1bb534a8c237657e7042d8
 create function block_id_key(id text) returns bytea
   language sql immutable strict parallel safe
   as $$ select sha256(decode(replace(id, E'\\', E'\\\\'), 'escape')) $$;

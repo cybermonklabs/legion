@@ -27,9 +27,9 @@
 --
 -- Building the index takes SHARE on asks, so ask writes wait for the build; it rewrites no row and
 -- refuses none. The release before this one never reads the index, so
--- replaces: 0148_asks_anchor_artifact_id.up.sql sha256:8f3984acfdb27d5417087c38aa5d14df009261eafc0f8b71adec1ec030891a2c
 -- that release serves beside it unchanged. This unmarked migration runs in one transaction,
 -- so the build is a plain create index, not concurrently.
+-- replaces: 0148_asks_anchor_artifact_id.up.sql sha256:8f3984acfdb27d5417087c38aa5d14df009261eafc0f8b71adec1ec030891a2c
 --
 -- `asks_anchor_artifact_id` uses the cast from `comments_anchor_artifact` (`0032`) guarded as `case
 -- when anchor->>'artifact_id' ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'

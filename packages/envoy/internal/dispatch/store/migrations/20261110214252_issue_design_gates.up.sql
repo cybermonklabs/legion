@@ -29,12 +29,12 @@
 --
 -- A new table no earlier release names: nothing existing is read or rewritten, and the release
 -- before this one neither reads nor writes it, so it rolls
--- replaces: 20261110214252_issue_design_gates.up.sql sha256:a82a83d31476a605225d743456731ba9eb69785fc53b2af437814891006a4f5e
 -- (`internal/dispatch/store/README.md`). The
 -- foreign key holds issues in SHARE ROW EXCLUSIVE for the migration's short transaction, so an
 -- issue write waits behind it while a read does not. The identifier is the UTC moment this was
 -- written, as `migrationid` requires of every migration past the numbered series, which closed at
 -- 0161 (`internal/dispatch/store/README.md`).
+-- replaces: 20261110214252_issue_design_gates.up.sql sha256:a82a83d31476a605225d743456731ba9eb69785fc53b2af437814891006a4f5e
 create table design_gates (
   issue text not null references issues(key) on delete cascade,
   step text not null check (step in ('decisions', 'criteria', 'spec')),

@@ -83,7 +83,7 @@
 -- its rows carry a writer of their own, so a reader of the store can tell them from the seed's
 -- and from the earlier type migrations'.
 --
--- The creation gate this migration recorded as 13 is now 14, from `20261201075933`.
+-- The creation gate this migration recorded as 13 is now 15, from `20261201081635`.
 
 -- The two supertag nodes become block types: what the seed builds for a type of the file, its
 -- content rule, who draws it, the schema's version and its place among the types (callout, ask,

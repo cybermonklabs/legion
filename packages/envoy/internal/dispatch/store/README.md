@@ -69,7 +69,7 @@ A finding fails CI.
 The root [`.squawk.toml`](../../../../../.squawk.toml) owns the rules and disabled-rule reasons.
 A reviewed statement-local exception uses Squawk's `-- squawk-ignore <rule>` comment beside that statement.
 
-See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override, and preservation of a non-transactional session's existing `statement_timeout`.
+See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override, and a non-transactional session's `statement_timeout`, which `PinSession` and a concurrent drop leave as they find it, and which a concurrent build sets to 0 with `transaction_timeout` and gives back on return.
 That section also owns the shared retry budget and selective lock-watch semantics, including why the budget is not a whole-boot deadline.
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
 

@@ -30,8 +30,8 @@
 -- (`internal/dispatch/store/README.md`), keeping its per-process copy
 -- while this release reads the shared row, so while both serve only processes of this release
 -- agree on a route and on the agents list. Rolling back past it is an
--- replaces: 0159_route_roster.up.sql sha256:fe220ed46c2d5627651c7498e32f39b81c976de7d9650190a5bc448f242c455f
 -- image rollback alone.
+-- replaces: 0159_route_roster.up.sql sha256:fe220ed46c2d5627651c7498e32f39b81c976de7d9650190a5bc448f242c455f
 create table route_roster (
     id boolean primary key default true check (id),
     answered boolean not null,

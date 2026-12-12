@@ -43,7 +43,7 @@ const sideQuestionKillSweepInterval = 100 * time.Millisecond
 func TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 1)
-	// sideQuestionWait is api.sideQuestionWait, documented in the Rewrite and Define guide,
+	// sideQuestionWait is api.sideQuestionWait, declared in internal/dispatch/api/rewrite_define.go,
 	// independent of when the delivery sweep considers a question ready to send.
 	const sideQuestionWait = time.Minute
 	const writer = "s-define-writer"

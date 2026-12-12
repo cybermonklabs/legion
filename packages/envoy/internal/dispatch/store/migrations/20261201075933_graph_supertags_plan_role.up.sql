@@ -82,7 +82,7 @@ values ('supertag', 'plan_role', 'supertag', 'project', 'live',
 -- the seed builds for an attribute of the file: the attribute's own JSON, `{"kind": "string",
 -- "default": ""}`, with its name, its store name and its position beside it. Neither `type` nor
 -- `model` is the name of a base attribute, so each store name is its own name
--- (pmdoc/schemanodes.StoreName). Their positions are their places among the
+-- (pmdoc/schemanodes/schemanodestest.StoreName). Their positions are their places among the
 -- type's attributes, counted from 0: type holds 0 and model 1.
 insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 values ('attribute', 'plan_role/type', 'attribute', 'project', 'live',

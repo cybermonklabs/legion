@@ -91,15 +91,19 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 
 - [Converting a pre-mortem](../../../../docs/site/src/content/docs/dispatch/server/converting-a-pre-mortem.md)
 
-## Input errors
+## Sections that moved
+
+Each heading below keeps the anchor of a section this README held, so an old link to that section still lands here, and its link points at the section's new home.
+
+### Input errors
 
 [Input errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
 
-## Document errors
+### Document errors
 
 [Document errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
 
-## Comment errors
+### Comment errors
 
 [Comment errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md)
 
@@ -171,11 +175,11 @@ In a change that adds a setting, a route, a mounted path or a migration, `dispat
 
 [The test models](../../../../docs/site/src/content/docs/dispatch/server/rewrite-and-define.md#the-test-models)
 
-## Reads at a past time
+### Reads at a past time
 
 [Reads at a past time](../../../../docs/site/src/content/docs/dispatch/server/reads-at-a-past-time.md)
 
-## Handler error lines
+### Handler error lines
 
 [Handler error lines](../../../../docs/site/src/content/docs/dispatch/server/access-log.md#handler-error-lines)
 

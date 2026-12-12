@@ -32,12 +32,12 @@
 --
 -- Adding a column with a constant default writes the catalog alone and rewrites no row, and the
 -- new table holds no row before the fill, which only reads issue_role_holders and issues: nothing
--- replaces: 20261120204136_spec_writer_guard.up.sql sha256:35ca6e6be199f55859515c8bc980872c604c5c4df5ba9d96d7dab14a07f9ae80
 -- existing is refused or rewritten. The column holds projects' ACCESS
 -- EXCLUSIVE lock and the foreign key its SHARE ROW EXCLUSIVE lock until the migration commits, the
 -- fill included, which reads one row of issue_role_holders for each role a daemon published. The
 -- identifier is the UTC moment this file was created, as every migration past the numbered series
 -- is named.
+-- replaces: 20261120204136_spec_writer_guard.up.sql sha256:35ca6e6be199f55859515c8bc980872c604c5c4df5ba9d96d7dab14a07f9ae80
 --
 -- `projects.proven_sessions` is `boolean not null default false`. The guard refuses a document
 -- write with `403 DOCUMENT_WRITER_NOT_ARCHITECT`. `PATCH /api/v2/projects/{key}` can also write

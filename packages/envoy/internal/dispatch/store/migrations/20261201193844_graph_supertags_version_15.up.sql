@@ -67,8 +67,8 @@
 -- and leaves `ci_repo` out, and a build of version 14 reads both. Each reads a document this build
 -- writes with a decision, a reading or an ask's `shaped`, and creates none of them, since their
 -- `creatable_since`, 15, is above its version. None of them creates `plan_role` or `ci_repo`, whose
--- `creatable_since` is 16, and neither does this build, so a document holds one only where a build
--- of a version above 16 wrote it. The way back is the image alone, and the store stays at version
+-- `creatable_since` is 17, and neither does this build, so a document holds one only where a build
+-- of version 17 or above wrote it. The way back is the image alone, and the store stays at version
 -- 15: a build of version 12, 13 or 14 leaves a version schema_migrations records and it has no file
 -- of as it is (pgmigrate.Reconcile) and installs the store's schema at its own version, as above. A
 -- later return to this release finds the migration recorded and runs nothing.

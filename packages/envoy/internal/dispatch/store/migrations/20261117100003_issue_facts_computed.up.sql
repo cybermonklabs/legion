@@ -55,8 +55,8 @@
 --
 -- One new table: nothing existing is read, locked or rewritten, and the release before this one
 -- neither reads nor writes it, so the two builds roll together
--- replaces: 20261117100003_issue_facts_computed.up.sql sha256:0623ff5067c02fd06b9f490192e0ff56980d90ec3900010c631be1b8d7a3261e
 -- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
+-- replaces: 20261117100003_issue_facts_computed.up.sql sha256:0623ff5067c02fd06b9f490192e0ff56980d90ec3900010c631be1b8d7a3261e
 -- While a later release rolls, the old
 -- build and the new one take the consumer's lease in turn and computed_build holds one build, so
 -- each pass reads the projects whole again under its own build until the older process stops

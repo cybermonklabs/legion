@@ -15,9 +15,9 @@
 --
 -- An attempt a person's Retry opens records no urgency and sends none. The column writes the
 -- catalog alone and refuses and rewrites no row; the sweep reads its
--- replaces: 0158_message_delivery_urgency.up.sql sha256:576b3b82d65e04930aa16e190d7f8ad38631942041a3a377caf6b7b885d67dec
 -- candidates through 0138's partial indexes, and this migration builds none of its own. It is
 -- additive, so rolling back past it is an image rollback alone.
+-- replaces: 0158_message_delivery_urgency.up.sql sha256:576b3b82d65e04930aa16e190d7f8ad38631942041a3a377caf6b7b885d67dec
 alter table message_deliveries add column urgency text;
 alter table message_deliveries add constraint message_deliveries_urgency_check
   check (urgency in ('low', 'med', 'high', 'blocking')) not valid;

@@ -239,8 +239,10 @@
 //
 // [Pin] sets transaction-local statement_timeout to [MigrationStatementTimeout],
 // bounding each statement, not the whole migration or boot. A migration can override
-// it with SET LOCAL statement_timeout. [PinSession] and [ExecNonTransactional] leave
-// the non-transactional session's existing statement_timeout unchanged.
+// it with SET LOCAL statement_timeout. [PinSession] leaves the session's statement_timeout
+// unchanged, and so does [ExecNonTransactional] for a concurrent drop. For a concurrent build,
+// [ExecNonTransactional] sets the session's statement_timeout and transaction_timeout to 0
+// (indexBuildSettings in lock.go) and gives the session its earlier values back on return.
 // Registered operating limits are at
 // https://cybermonklabs.github.io/legion/dispatch/reference/limits/;
 // lock.go owns the other bounds, including [MigrationStatementTimeout].
