@@ -30,9 +30,10 @@ const taskHeldRelease = "the release that holds a task where it stands"
 var taskHeldAddedFields = []string{"PlanTask"}
 
 // claimReadVersions are the migrations above 20261207052831_step_runs whose columns the store's
-// read of a claim (claims.go) names: the claim's process lifetime, a delivery's step-run wait, and
-// the completed phase assignment and work revision of a claim and its delivery.
-var claimReadVersions = []int{claimProcessLifetimeVersion, stepRunWaitsVersion, 20261211074433, 20261211130303}
+// read of a claim (claims.go) names: the claim's process lifetime, a delivery's step-run wait, the
+// incarnation its pod session registered in, and the completed phase assignment and work revision
+// of a claim and its delivery.
+var claimReadVersions = []int{claimProcessLifetimeVersion, stepRunWaitsVersion, 20261210175931, 20261211074433, 20261211130303}
 
 // decodeWithout decodes payload strictly (record.DecodeOutboxPayload's DisallowUnknownFields) into
 // shape's type without the fields added: the type as a release before the one that added them
@@ -99,7 +100,7 @@ func keptAllBut(t *testing.T, what, queued string, payload []byte, keys ...strin
 // The way back runs again with no error, as each project's session of a rollback runs it: where
 // the columns are gone, and where plan_tasks is gone, which the way back of 20261117034837 drops.
 // Each migrate stops before 20261207052831_step_runs, which drops the columns of a task's held
-// start: there they stand. The store's read of a claim names columns that four migrations above it
+// start: there they stand. The store's read of a claim names columns that five migrations above it
 // add (claimReadVersions), which no column this test reads depends on, so the test applies those
 // alone after its first migrate, before it reads a claim.
 //
