@@ -34,10 +34,9 @@ import (
 // intake.ObservedIssue of an issue already recorded whose event was prepared in place of none: its
 // view of the issue reaches no mirror write, and nothing depends on that observation — the issue's
 // next event, the periodic turn or the next boot's reconcile writes the row, and until then the row
-// holds the last thing Dispatch said. And an issue fact of an issue the workflow records nothing
-// of, older than an issue fact of it the daemon applied (record.Outdated against the row's applied
-// sequence): that newer fact wrote each of the row's five values at its own sequence or a later
-// one, so the older fact would change none of them.
+// holds the last thing Dispatch said. And a view of an unrecorded issue that settleObserved holds
+// back as outdated, for the reason it gives there. An outdated event of an unrecorded issue does
+// reach it, and its own fences, by sequence, leave every value as the newer fact wrote it.
 type Mirror struct {
 	store   record.Store
 	project string

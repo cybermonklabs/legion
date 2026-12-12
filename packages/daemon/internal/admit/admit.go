@@ -713,6 +713,14 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		}
 		return a.issuePass(ctx, tx, reparents)
 	}
+	// An unrecorded issue's event at or below the newest issue fact of it the daemon applied
+	// (intake.OutdatedIssueEvent) shows the issue as Dispatch held it before that fact, so nothing
+	// below runs for it, as nothing of a recorded issue's record moves for its older event
+	// (applyObservation): it records no root, queues no handover, wakes nobody and refreshes no held
+	// summary. Its pass follows the pass rule as any observation's does.
+	if _, outdated := intake.OutdatedIssueEvent(ctx, observation.Key); outdated {
+		return a.issuePass(ctx, tx, reparents)
+	}
 	handed := observation.HandedOver
 	// A root in triage handed to Legion is queued by the daemon when a person set the label
 	// (observation.LabelSetter, read from the issue's event log when the fact was prepared): a

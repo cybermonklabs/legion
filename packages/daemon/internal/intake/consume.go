@@ -1017,12 +1017,13 @@ const NoRecordedPullRequestLine = "workflow: a checks settlement was dropped: no
 const DispatchEventNotStoredLine = "intake: a Dispatch event that Dispatch does not store was dropped"
 
 // OutdatedIssueFactLine is the line, at info, that names a Dispatch issue fact of an issue the
-// workflow records nothing of that applied nothing because the daemon had already applied a newer
-// issue fact of that issue (settleObserved, Result.OutdatedBy): a nak's redelivery of an older
-// event after a newer one applied, or a replay of one. It names the fact's event id, its issue,
-// its sequence and the newer fact's (applied), so the count of these lines is the count of such
-// facts the consumer acknowledged and applied nothing of.
-const OutdatedIssueFactLine = "intake: an issue fact older than one the daemon applied of the same unrecorded issue applied nothing"
+// workflow records nothing of at or below that issue's applied sequence (settleObserved,
+// Result.OutdatedBy): an event the handlers took only cues from and changed no state for, or a view
+// that reached no handler. The commonest are the echo of the daemon's own status write, whose view
+// applied at that same sequence first, and a nak's redelivery or a replay of an older event after a
+// newer one applied. It names the fact's event id, its issue, its sequence and the applied one, so
+// the count of these lines is the count of such facts the consumer acknowledged.
+const OutdatedIssueFactLine = "intake: an issue fact at or below its unrecorded issue's applied sequence left the issue as it was"
 
 // unreadFieldLine is the warning that names a field of a decoded event the decoder could not read
 // and took as absent, one line for each such field: the consumer writes it for the delivered
@@ -1478,12 +1479,12 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 	if result.Duplicate {
 		return duplicateOutcome()
 	}
-	// An outdated issue fact ran no handler either, so it carries no refusal; it is acknowledged
-	// as an applied fact is, since its transaction committed its mark and its position.
-	if issue, ok := decoded.Fact.(DispatchIssue); ok && result.OutdatedBy != 0 {
+	// An outdated issue fact is acknowledged as an applied fact is, since its transaction committed
+	// its mark and its position.
+	if result.OutdatedBy != 0 {
+		issue, _ := decoded.Fact.(DispatchIssue)
 		log(slog.LevelInfo, OutdatedIssueFactLine,
 			"event_id", decoded.EventID, "issue", issue.Key, "seq", issue.Seq, "applied", result.OutdatedBy)
-		return appliedOutcome()
 	}
 	if result.Refusal != nil {
 		log(slog.LevelWarn, "committed refusal",

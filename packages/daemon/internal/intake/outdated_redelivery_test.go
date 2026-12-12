@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -18,10 +19,13 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
@@ -33,9 +37,10 @@ import (
 
 // The rows below run the daemon's Dispatch consumer on a stream of its own, with the handlers the
 // daemon runs in its order (the copy of Dispatch's issues, the workflow, admission) and one more
-// last that keeps every fact it is handed, reading each event back from a feed as Dispatch serves
-// it. An event a row holds behind another fails its read-back until that other event is applied,
-// so the consumer naks it and JetStream delivers it again once the other has applied: the order
+// last that keeps every fact it is handed and whether intake marked it outdated
+// (intake.OutdatedIssueEvent), reading each event back from a feed as Dispatch serves it. An event
+// a row holds behind another fails its read-back until that other event is applied, so the
+// consumer naks it and JetStream delivers it again once the other has applied: the order
 // dispatch://INFRA-9098 names, an older event of an issue redelivered after a newer one applied.
 
 const (
@@ -59,6 +64,12 @@ type outdatedEvent struct {
 
 // mark is the processed_events id the event is applied under, and the envelope's event_id.
 func (e outdatedEvent) mark() string { return intake.DispatchEventID(e.id) }
+
+// behind is e with its read-back held until the event of id has applied.
+func (e outdatedEvent) behind(id int64) outdatedEvent {
+	e.heldBehind = id
+	return e
+}
 
 // issueEvent is an issue.created or issue.updated of outdatedIssue showing it at status, with the
 // legion label, on acme/widgets. It carries no claim, as an event of an older Dispatch does, so it
@@ -90,34 +101,72 @@ func answerEvent(id, seq int64) outdatedEvent {
 	}}
 }
 
+// sessionLabelled stands in for the daemon's preparation of an event of an unrecorded issue
+// (workflowRuntime.prepareIssue) on the one path these rows reach: a labelled triage root is
+// applied as delivered, with the actor its Dispatch log names as having set the label, here a
+// session, whose label wakes the controller with a triage notice (admission's applyFact).
+func sessionLabelled(_ context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+	if issue.LabelledTriageRoot() {
+		issue.LabelSetter = "session"
+	}
+	return issue, nil
+}
+
 // outdatedRig is one row's consumer and what it read and handed.
 type outdatedRig struct {
-	t    *testing.T
-	pool *pgxpool.Pool
-	logs *testlog.Buffer
+	t       *testing.T
+	pool    *pgxpool.Pool
+	records record.Store
+	logs    *testlog.Buffer
 
 	mu     sync.Mutex
-	handed []intake.Fact
+	handed []string
 	held   map[int64]int // failed read-backs of each held event
 }
 
-// Apply keeps fact: the rig's last handler.
-func (r *outdatedRig) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+// Apply keeps fact, as handedAt names it: the rig's last handler.
+func (r *outdatedRig) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	var name string
+	switch fact := fact.(type) {
+	case intake.DispatchIssue:
+		if fact.Key != outdatedIssue {
+			return intake.Result{}, nil
+		}
+		name = fmt.Sprintf("issue@%d", fact.Seq)
+		if applied, outdated := intake.OutdatedIssueEvent(ctx, fact.Key); outdated {
+			name += fmt.Sprintf(" outdated by %d", applied)
+		}
+	case intake.DispatchClaim:
+		name = fmt.Sprintf("claim@%d", fact.Seq)
+	case intake.DispatchAskClosed:
+		name = fmt.Sprintf("answer@%d", fact.Mark.Seq)
+	default:
+		return intake.Result{}, nil
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.handed = append(r.handed, fact)
+	r.handed = append(r.handed, name)
 	return intake.Result{}, nil
 }
 
-// runOutdated stores every event of batches in the feed, starts the consumer, and publishes each
-// batch in order, waiting before the next until every event published so far is applied and
-// acknowledged.
+// runOutdated stores every event of batches in the feed, starts the consumer with no preparation of
+// issue events, and publishes each batch in order, waiting before the next until every event
+// published so far is applied and acknowledged.
 func runOutdated(t *testing.T, batches ...[]outdatedEvent) *outdatedRig {
+	t.Helper()
+	return runOutdatedPrepared(t, nil, batches...)
+}
+
+// runOutdatedPrepared is runOutdated with prepare as the consumer's preparation of issue events
+// (intake.ConsumerSpec.PrepareRepository).
+func runOutdatedPrepared(t *testing.T, prepare func(context.Context, intake.DispatchIssue) (intake.DispatchIssue, error),
+	batches ...[]outdatedEvent) *outdatedRig {
 	t.Helper()
 	pool := testpg.ClonePool(t, "legion_intake_outdated_test")
 	js := testnats.JetStream(t)
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
-	r := &outdatedRig{t: t, pool: pool, logs: &testlog.Buffer{}, held: map[int64]int{}}
+	records := record.NewStore()
+	r := &outdatedRig{t: t, pool: pool, records: records, logs: &testlog.Buffer{}, held: map[int64]int{}}
 	log := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	feed := &dispatchtest.Feed{}
 	heldBehind := map[int64]string{}
@@ -148,12 +197,11 @@ func runOutdated(t *testing.T, batches ...[]outdatedEvent) *outdatedRig {
 		}
 		return feed.Read(ctx, key, id)
 	}
-	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: outdatedProject, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log)
 	admission := admit.New(records, engine, 10, outdatedProject, log)
 	consumers, err := intake.OpenConsumers(t.Context(), js, store.NewPool(pool), intake.ConsumerSpec{
 		Project: outdatedProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(drainRepo)},
-		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: read,
+		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: read, PrepareRepository: prepare,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the outdated rows' consumers"),
 	})
 	if err != nil {
@@ -214,25 +262,12 @@ func (r *outdatedRig) failedReads(id int64) int {
 	return r.held[id]
 }
 
-// handedAt is each fact of outdatedIssue the last handler was handed, as its type and the sequence
-// it carries.
+// handedAt is each fact of outdatedIssue the last handler was handed: its type, the sequence it
+// carries and, for an issue event intake marked outdated, the applied sequence that outdates it.
 func (r *outdatedRig) handedAt() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var got []string
-	for _, fact := range r.handed {
-		switch fact := fact.(type) {
-		case intake.DispatchIssue:
-			if fact.Key == outdatedIssue {
-				got = append(got, fmt.Sprintf("issue@%d", fact.Seq))
-			}
-		case intake.DispatchClaim:
-			got = append(got, fmt.Sprintf("claim@%d", fact.Seq))
-		case intake.DispatchAskClosed:
-			got = append(got, fmt.Sprintf("answer@%d", fact.Mark.Seq))
-		}
-	}
-	return got
+	return slices.Clone(r.handed)
 }
 
 // outdatedLines is each line OutdatedIssueFactLine the consumer wrote, as its event id, sequence
@@ -251,16 +286,21 @@ func (r *outdatedRig) outdatedLines() []string {
 	return got
 }
 
+// in runs read in a transaction of the rig's database.
+func (r *outdatedRig) in(what string, read func(ctx context.Context, tx pgx.Tx) error) {
+	r.t.Helper()
+	if err := pgx.BeginFunc(context.Background(), r.pool, func(tx pgx.Tx) error { return read(context.Background(), tx) }); err != nil {
+		r.t.Fatalf("read %s: %v", what, err)
+	}
+}
+
 // recordOf is the record of outdatedIssue, nil for none.
 func (r *outdatedRig) recordOf() *record.Issue {
 	var issue *record.Issue
-	if err := pgx.BeginFunc(context.Background(), r.pool, func(tx pgx.Tx) error {
-		var err error
-		issue, err = record.NewStore().Issue(context.Background(), tx, outdatedIssue)
+	r.in("the record of "+outdatedIssue, func(ctx context.Context, tx pgx.Tx) (err error) {
+		issue, err = r.records.Issue(ctx, tx, outdatedIssue)
 		return err
-	}); err != nil {
-		r.t.Fatalf("read the record of %s: %v", outdatedIssue, err)
-	}
+	})
 	return issue
 }
 
@@ -269,28 +309,48 @@ func (r *outdatedRig) recordOf() *record.Issue {
 func (r *outdatedRig) copied() string {
 	var status, claim string
 	var applied int64
-	if err := r.pool.QueryRow(context.Background(), `select status, applied_seq from dispatch_issues where key = $1`, outdatedIssue).Scan(&status, &applied); err != nil {
-		r.t.Fatalf("read the copy's row of %s: %v", outdatedIssue, err)
-	}
-	if err := r.pool.QueryRow(context.Background(), `select coalesce((select claimed_by from dispatch_claims where key = $1), '')`, outdatedIssue).Scan(&claim); err != nil {
-		r.t.Fatalf("read the claim of %s: %v", outdatedIssue, err)
-	}
+	r.in("the copy of "+outdatedIssue, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := r.records.DispatchIssuesOf(ctx, tx, []string{outdatedIssue})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if row.Key == outdatedIssue {
+				status = row.Status
+			}
+		}
+		if applied, err = r.records.DispatchIssueApplied(ctx, tx, outdatedIssue); err != nil {
+			return err
+		}
+		claim, err = r.records.DispatchClaim(ctx, tx, outdatedIssue)
+		return err
+	})
 	return fmt.Sprintf("%s applied %d claim %q", status, applied, claim)
+}
+
+// controllerNoticeQueued is whether the outbox holds a controller notice of outdatedIssue: the
+// triage notice a session's label on an unrecorded triage root queues (admission's applyFact).
+func (r *outdatedRig) controllerNoticeQueued() bool {
+	var queued bool
+	r.in("the controller notices of "+outdatedIssue, func(ctx context.Context, tx pgx.Tx) (err error) {
+		queued, err = r.records.OutboxQueued(ctx, tx, outdatedIssue, record.OutboxKindControllerNotice)
+		return err
+	})
+	return queued
 }
 
 // An issue the daemon records nothing of is handed to Legion in todo at sequence 1, and a person
 // parks it in backlog at 2. The event at 1 fails its read-back and is naked, the event at 2
 // applies, recording nothing (an unrecorded backlog root), and JetStream then delivers the event
-// at 1 again. That event applies nothing: the issue stays unrecorded, as the event at 2 left it,
-// the copy holds it in backlog at applied sequence 2, no handler is handed the event at 1, and the
-// consumer counts it with one OutdatedIssueFactLine. Before the fix, admission recorded the issue
-// as a new todo root at sequence 1 from the redelivered event, over the person's park.
-// dispatch://INFRA-9098 R1, the first check.
+// at 1 again. That event changes nothing: it reaches the handlers marked outdated by 2, so the
+// cues they take from it run, and the issue stays unrecorded, as the event at 2 left it; the copy
+// holds it in backlog at applied sequence 2; and the consumer counts it with one
+// OutdatedIssueFactLine. Before the fix, admission recorded the issue as a new todo root at
+// sequence 1 from the redelivered event, over the person's park. dispatch://INFRA-9098 R1, the
+// first check.
 func TestAnOlderEventOfAnUnrecordedIssueRedeliveredAfterANewerOneAppliedAppliesNothing(t *testing.T) {
 	t.Parallel()
-	handed := issueEvent(11, 1, "issue.created", "todo")
-	handed.heldBehind = 12
-	r := runOutdated(t, []outdatedEvent{handed, issueEvent(12, 2, "issue.updated", "backlog")})
+	r := runOutdated(t, []outdatedEvent{issueEvent(11, 1, "issue.created", "todo").behind(12), issueEvent(12, 2, "issue.updated", "backlog")})
 
 	if got := r.recordOf(); got != nil {
 		t.Errorf("%s is recorded at sequence %d in %s (phase %s), want it unrecorded as the event at 2 left it: the redelivered event at 1 reached admission",
@@ -299,48 +359,68 @@ func TestAnOlderEventOfAnUnrecordedIssueRedeliveredAfterANewerOneAppliedAppliesN
 	if got, want := r.copied(), `backlog applied 2 claim ""`; got != want {
 		t.Errorf("the copy of %s = %s, want %s", outdatedIssue, got, want)
 	}
-	if got, want := r.handedAt(), []string{"issue@2"}; !equalStrings(got, want) {
-		t.Errorf("the handlers were handed %v, want %v: the event at 1 is outdated and applies nothing", got, want)
+	if got, want := r.handedAt(), []string{"issue@2", "issue@1 outdated by 2"}; !slices.Equal(got, want) {
+		t.Errorf("the handlers were handed %v, want %v: the event at 1 is outdated", got, want)
 	}
-	if got, want := r.outdatedLines(), []string{"dispatch-11 seq 1 applied 2"}; !equalStrings(got, want) {
+	if got, want := r.outdatedLines(), []string{"dispatch-11 seq 1 applied 2"}; !slices.Equal(got, want) {
+		t.Errorf("the consumer counted %v as outdated, want %v; it logged:\n%s", got, want, r.logs.String())
+	}
+}
+
+// Check 1 in production's shape: the daemon's preparation turns an admission-bound event of an
+// unrecorded issue into Dispatch's current view, so the older event production applies as
+// delivered is one that is not admission-bound, such as a labelled triage root's. A session labels
+// the unrecorded root in triage at 1 and a person parks it in backlog at 2; the event at 1 is
+// naked and delivered again after the event at 2 applied. It queues no triage notice for the
+// controller over the park. Before the fix, admission queued one from the redelivered event.
+func TestAnOlderTriageEventRedeliveredAfterANewerOneAppliedQueuesNoTriageNotice(t *testing.T) {
+	t.Parallel()
+	r := runOutdatedPrepared(t, sessionLabelled,
+		[]outdatedEvent{issueEvent(61, 1, "issue.created", "triage").behind(62), issueEvent(62, 2, "issue.updated", "backlog")})
+
+	if r.controllerNoticeQueued() {
+		t.Errorf("the outbox holds a controller notice of %s, want none: the redelivered triage event at 1 reached admission after the park at 2", outdatedIssue)
+	}
+	if got := r.recordOf(); got != nil {
+		t.Errorf("%s is recorded at sequence %d, want it unrecorded", outdatedIssue, got.LastDispatchSeq)
+	}
+	if got, want := r.outdatedLines(), []string{"dispatch-61 seq 1 applied 2"}; !slices.Equal(got, want) {
 		t.Errorf("the consumer counted %v as outdated, want %v; it logged:\n%s", got, want, r.logs.String())
 	}
 }
 
 // An event of an unrecorded issue past the newest one the daemon applied still applies: in order,
 // a todo at 2 after a backlog at 1 records the issue at 2, and once an older event was counted
-// outdated (the row above), the next event, a todo at 3 published after it, records it at 3.
+// outdated (the first check), the next event, a todo at 3 published after it, records it at 3.
 // dispatch://INFRA-9098 R1, the second check.
 func TestANewerEventOfAnUnrecordedIssueStillApplies(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name     string
-		batches  func() [][]outdatedEvent
+		batches  [][]outdatedEvent
 		seq      int64
 		handed   []string
 		outdated []string
 	}{
 		{name: "the next event, in order", seq: 2, handed: []string{"issue@1", "issue@2"},
-			batches: func() [][]outdatedEvent {
-				return [][]outdatedEvent{{issueEvent(21, 1, "issue.created", "backlog"), issueEvent(22, 2, "issue.updated", "todo")}}
-			}},
-		{name: "an event past one counted outdated", seq: 3, handed: []string{"issue@2", "issue@3"}, outdated: []string{"dispatch-31 seq 1 applied 2"},
-			batches: func() [][]outdatedEvent {
-				held := issueEvent(31, 1, "issue.created", "todo")
-				held.heldBehind = 32
-				return [][]outdatedEvent{{held, issueEvent(32, 2, "issue.updated", "backlog")}, {issueEvent(33, 3, "issue.updated", "todo")}}
+			batches: [][]outdatedEvent{{issueEvent(21, 1, "issue.created", "backlog"), issueEvent(22, 2, "issue.updated", "todo")}}},
+		{name: "an event past one counted outdated", seq: 3, handed: []string{"issue@2", "issue@1 outdated by 2", "issue@3"},
+			outdated: []string{"dispatch-31 seq 1 applied 2"},
+			batches: [][]outdatedEvent{
+				{issueEvent(31, 1, "issue.created", "todo").behind(32), issueEvent(32, 2, "issue.updated", "backlog")},
+				{issueEvent(33, 3, "issue.updated", "todo")},
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			r := runOutdated(t, row.batches()...)
+			r := runOutdated(t, row.batches...)
 			if got := r.recordOf(); got == nil || got.LastDispatchSeq != row.seq || got.DispatchStatus != "todo" {
 				t.Errorf("the record of %s = %+v, want it recorded in todo at sequence %d", outdatedIssue, got, row.seq)
 			}
-			if got := r.handedAt(); !equalStrings(got, row.handed) {
+			if got := r.handedAt(); !slices.Equal(got, row.handed) {
 				t.Errorf("the handlers were handed %v, want %v", got, row.handed)
 			}
-			if got := r.outdatedLines(); !equalStrings(got, row.outdated) {
+			if got := r.outdatedLines(); !slices.Equal(got, row.outdated) {
 				t.Errorf("the consumer counted %v as outdated, want %v", got, row.outdated)
 			}
 		})
@@ -368,10 +448,8 @@ func TestAnOlderFactOfAnUnrecordedIssueThatIsNoIssueEventStillApplies(t *testing
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			older := row.older
-			older.heldBehind = older.id - 1
-			r := runOutdated(t, []outdatedEvent{older, issueEvent(older.id-1, 3, "issue.updated", "backlog")})
-			if got := r.handedAt(); !equalStrings(got, row.handed) {
+			r := runOutdated(t, []outdatedEvent{row.older.behind(row.older.id - 1), issueEvent(row.older.id-1, 3, "issue.updated", "backlog")})
+			if got := r.handedAt(); !slices.Equal(got, row.handed) {
 				t.Errorf("the handlers were handed %v, want %v: the older %s is no issue event and applies", got, row.handed, row.name)
 			}
 			if got := r.outdatedLines(); len(got) != 0 {
@@ -384,15 +462,106 @@ func TestAnOlderFactOfAnUnrecordedIssueThatIsNoIssueEventStillApplies(t *testing
 	}
 }
 
-// equalStrings is whether a and b hold the same strings in the same order, nil and empty alike.
-func equalStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
+// A view no read gave a sequence cannot be ordered against an issue fact applied since, so once one
+// applied it applies nothing: a backlog view of an unrecorded issue at 4 applies, then a todo view
+// at sequence 0 records no root, and a later event at 3, at or below 4, still finds the issue
+// unrecorded and changes nothing. With the shared rule alone for views (a sequence of 0 is never
+// older), the view at 0 records a todo root at sequence 0, and the event at 3 reaches the record,
+// past its sequence, and parks it: the setback INFRA-9098 R1 forbids. Each fact goes through
+// intake.ApplyFact with the daemon's handlers in its order.
+func TestAViewNoReadGaveASequenceAppliesNothingOnceAnIssueFactOfItsIssueApplied(t *testing.T) {
+	t.Parallel()
+	const key = "ACME-41"
+	pool := testpg.ClonePool(t, "legion_intake_outdated_test")
+	view := func(status string, seq int64) intake.DispatchIssue {
+		return intake.ObservedIssue(dispatch.Issue{Key: key, Status: status, Title: key, Rank: "M", Labels: []string{dispatch.LegionLabel},
+			HandedOver: true, ResolvedRepo: drainRepo, LastSeq: seq})
 	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
+	parked := intake.DispatchIssue{Key: key, Seq: 3, Type: "issue.updated", Status: "backlog", Title: key, Rank: "M",
+		Labels: []string{dispatch.LegionLabel}, HandedOver: true, ResolvedRepo: drainRepo}
+	answers := applyThroughTheDaemonsHandlers(t, pool, outdatedProject, view("backlog", 4), view("todo", 0), parked)
+	if issue := issueOf(t, pool, key); issue != nil {
+		t.Errorf("%s is recorded in %s at sequence %d (phase %s), want it unrecorded: the view at 0 applied after the view at 4",
+			key, issue.DispatchStatus, issue.LastDispatchSeq, issue.Phase)
+	}
+	if want := []int64{0, 4, 4}; !slices.Equal(answers, want) {
+		t.Errorf("ApplyFact answered OutdatedBy %v for the view at 4, the view at 0 and the event at 3, want %v", answers, want)
+	}
+}
+
+// The workflow records an unrecorded todo child under a live tree from its event, before
+// admission (workflow.Engine.recordChildUnderLiveTree), so it holds back on an outdated event too: a
+// person parks a child of a running root in backlog at 2, and its todo at 1, delivered after, records
+// no child, and the issue stays as the park left it. Without the workflow's own check of
+// intake.OutdatedIssueEvent, the todo at 1 records the child into the running tree.
+func TestAnOlderTodoOfAnUnrecordedChildUnderALiveTreeRecordsNoChild(t *testing.T) {
+	t.Parallel()
+	const project, root, child = "LEGION", "LEGION-7", "LEGION-8"
+	ctx := context.Background()
+	pool := testpg.ClonePool(t, "legion_intake_outdated_test")
+	records := record.NewStore()
+	token, err := claim.ProjectToken(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The root's tree runs: its record, the slot its work holds and its open lifecycle, as
+	// promotion writes them, so a todo child under it is recorded into it.
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		if err := records.PutIssue(ctx, tx, record.Issue{Key: root, Tree: root, Project: project, Title: "the root", Phase: phase.Implementing,
+			Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "M", HandedOver: true, LastDispatchSeq: 1,
+			Repo: drainRepo, DefaultBranch: "main", GitHubRepo: drainRepo}); err != nil {
+			return err
 		}
+		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now()}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `insert into tree_lifecycles (project, tree, epoch, authority) values ($1, $2, 1, 'workflow')`, token, root)
+		return err
+	}); err != nil {
+		t.Fatalf("seed the running tree of %s: %v", root, err)
 	}
-	return true
+	event := func(seq int64, status string) intake.DispatchIssue {
+		return intake.DispatchIssue{Key: child, Seq: seq, Type: "issue.updated", Status: status, Title: child, Rank: "A", Parent: root,
+			ResolvedRepo: drainRepo}
+	}
+	answers := applyThroughTheDaemonsHandlers(t, pool, project, event(2, "backlog"), event(1, "todo"))
+	if issue := issueOf(t, pool, child); issue != nil {
+		t.Errorf("%s is recorded in tree %s at sequence %d (phase %s), want it unrecorded: its todo at 1 applied after its park at 2",
+			child, issue.Tree, issue.LastDispatchSeq, issue.Phase)
+	}
+	if want := []int64{0, 2}; !slices.Equal(answers, want) {
+		t.Errorf("ApplyFact answered OutdatedBy %v for the park at 2 and the todo at 1, want %v", answers, want)
+	}
+}
+
+// applyThroughTheDaemonsHandlers applies each fact through intake.ApplyFact with the daemon's
+// handlers in its order for project, and answers each one's Result.OutdatedBy.
+func applyThroughTheDaemonsHandlers(t *testing.T, pool *pgxpool.Pool, project string, facts ...intake.Fact) []int64 {
+	t.Helper()
+	records := record.NewStore()
+	log := slog.New(slog.NewTextHandler(&testlog.Buffer{}, nil))
+	engine := workflow.New(records, workflow.Config{Project: project, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log)
+	handlers := []intake.Handler{blockers.NewMirror(records, project), engine, admit.New(records, engine, 10, project, log)}
+	var answers []int64
+	for i, fact := range facts {
+		result, err := intake.ApplyFact(context.Background(), pool, "dispatch", fmt.Sprintf("fact-%d", i), fact, handlers...)
+		if err != nil {
+			t.Fatalf("apply fact %d: %v", i, err)
+		}
+		answers = append(answers, result.OutdatedBy)
+	}
+	return answers
+}
+
+// issueOf is the record of key, nil for none.
+func issueOf(t *testing.T, pool *pgxpool.Pool, key string) *record.Issue {
+	t.Helper()
+	var issue *record.Issue
+	if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) (err error) {
+		issue, err = record.NewStore().Issue(context.Background(), tx, key)
+		return err
+	}); err != nil {
+		t.Fatalf("read %s: %v", key, err)
+	}
+	return issue
 }

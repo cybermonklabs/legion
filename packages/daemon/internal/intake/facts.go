@@ -2975,9 +2975,9 @@ type Handler interface {
 // It is empty for any other start, including a child's architect revival, and while that step
 // waits for its agent rather than queuing a start.
 //
-// OutdatedBy is, for an issue fact ApplyFact applied no handler to because it is older than an
-// issue fact of its issue the daemon has already applied while the workflow records nothing of the
-// issue (settleObserved), the sequence of that newer fact; 0 for every other fact.
+// OutdatedBy is, for an issue fact of an issue the workflow records nothing of at or below that
+// issue's applied sequence (settleObserved), that sequence; 0 for every other fact. Such an event
+// reached the handlers marked (OutdatedIssueEvent); such a view reached none.
 type Result struct {
 	Refusal    *Refusal
 	Duplicate  bool
@@ -3641,11 +3641,11 @@ func LookIDLine(id string) string {
 // handler runs, remembers the first refusal while completing every handler, and rolls all writes
 // back when any handler returns an error. An issue fact is settled first, under the lock
 // (settleObserved): the handlers see an Observed fact's view only while the workflow records no
-// such issue, and no issue fact of an unrecorded issue older than one the daemon applied of it,
-// which the answer counts instead (Result.OutdatedBy). A fact a durable consumer delivered
-// (withStreamPosition) records that consumer's stream position in the same transaction
-// (recordStreamPosition), so a consumer found missing is created at the last message it applied
-// (openConsumer). A fact a replay applies (withReplayClose) closes the
+// such issue and no newer issue fact of it applied, and see an older event of an unrecorded issue
+// marked outdated (OutdatedIssueEvent), which the answer counts (Result.OutdatedBy). A fact a
+// durable consumer delivered (withStreamPosition) records that consumer's stream position in the
+// same transaction (recordStreamPosition), so a consumer found missing is created at the last
+// message it applied (openConsumer). A fact a replay applies (withReplayClose) closes the
 // give-up it was stored in, in the same transaction too, as applied or, for a duplicate, as
 // already applied (closeReplayed). A fact the boot's catch-up applies with a Dispatch mark
 // (WithDispatchMark) marks that event's Dispatch id in the same transaction, after its own. The
@@ -3749,6 +3749,8 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 		if !apply {
 			handlers = nil
+		} else if issue, ok := fact.(DispatchIssue); ok && outdatedBy != 0 {
+			ctx = context.WithValue(ctx, outdatedKey{}, outdatedEvent{key: issue.Key, applied: outdatedBy})
 		}
 		ctx, settle := OpenSettlers(ctx, handlers...)
 		applied, err := ApplyHandlers(ctx, tx, fact, handlers)
@@ -3975,18 +3977,22 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 // event applies nothing. Every other fact applies as it is, so no handler sees Observed or
 // Delivered.
 //
-// An issue fact, an event or a view, older than an issue fact of the issue the daemon has already
-// applied applies nothing while the issue is unrecorded, and the third answer is that newer fact's
-// sequence (Result.OutdatedBy): the copy's applied sequence (record.Store.DispatchIssueApplied,
-// which blockers.Mirror raises for every applied issue fact), held to the rule a record holds its
-// own sequence to (record.Outdated): an event at it or below, a view only below it. A fact applies
-// its event's own payload (the consumer's read-back), so such an event, a nak's redelivery or a
-// replay of a give-up, would otherwise set the issue back to what Dispatch said before, and a view
-// would miss what Dispatch has said since, a person's withdrawal after the release's write, say:
-// each later fact, applied, recorded no issue. No handler runs, the copy's own included: the newer
-// fact wrote each of the five values the copy keeps of the issue at its sequence or a later one, so
-// the older fact would change none of them. A recorded issue's events apply as they are: its
-// record's sequence fences them in each handler (record.Issue.Outdates).
+// An issue fact of an issue the workflow records nothing of is outdated at or below the issue's
+// applied sequence (record.Store.DispatchIssueApplied, which blockers.Mirror raises for every
+// applied issue fact), and the third answer is that sequence (Result.OutdatedBy). It is read here,
+// before the copy raises it for this very fact, so an event's own sequence compares with the facts
+// applied before it, by the rule a record holds its own sequence to (record.Outdated): an event at
+// it or below is outdated, as the echo of the daemon's own status write is, whose view applied at
+// that sequence first. A fact applies its event's own payload (the consumer's read-back), so such
+// an event, the echo, a nak's redelivery or a replay of a give-up, would otherwise set the issue
+// back to what Dispatch said before. It still reaches every handler, marked (OutdatedIssueEvent):
+// the copy's own fences already refuse an older reading, the workflow takes its cue for the steps
+// that wait on the issue (the pending-basis seed) as it does from a recorded issue's older event,
+// and the handlers that change the issue's state hold back, as a recorded issue's record fences
+// them inside each handler (record.Issue.Outdates). A view is outdated only below the sequence,
+// since a read at it says only that the log ran no further, or with no sequence at all once any
+// issue fact applied, since nothing orders it against that fact; it applies nothing. Either way it
+// would miss what Dispatch has said since, a person's withdrawal after the release's write, say.
 //
 // Only issue facts count, on either side: the applied sequence rises for an issue event or a view
 // alone, and any other fact of the issue, an answer, a comment, an ask, a claim or a review,
@@ -3999,36 +4005,29 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int6
 		return fact, true, 0, nil
 	}
 	store := record.NewStore()
-	if !issue.Observed {
-		applied, err := store.DispatchIssueApplied(ctx, tx, issue.Key)
-		if err != nil {
-			return nil, false, 0, err
-		}
-		if !record.Outdated(record.EventSeq, applied, issue.Seq) {
-			return fact, true, 0, nil
-		}
-		recorded, err := store.Issue(ctx, tx, issue.Key)
-		if err != nil {
-			return nil, false, 0, fmt.Errorf("read the record of %s before applying its event at %d: %w", issue.Key, issue.Seq, err)
-		}
-		if recorded != nil {
-			return fact, true, 0, nil
-		}
-		return nil, false, applied, nil
+	applied, err := store.DispatchIssueApplied(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, false, 0, err
+	}
+	outdated := record.Outdated(record.EventSeq, applied, issue.Seq)
+	if issue.Observed {
+		outdated = record.Outdated(record.ReadSeq, applied, issue.Seq) || (issue.Seq == 0 && applied > 0)
+	}
+	if !issue.Observed && !outdated {
+		return fact, true, 0, nil
 	}
 	recorded, err := store.Issue(ctx, tx, issue.Key)
 	if err != nil {
-		return nil, false, 0, fmt.Errorf("read the record of %s before applying Dispatch's view of it: %w", issue.Key, err)
+		return nil, false, 0, fmt.Errorf("read the record of %s before applying its issue fact at %d: %w", issue.Key, issue.Seq, err)
 	}
 	switch {
+	case !issue.Observed && recorded == nil:
+		return fact, true, applied, nil
+	case !issue.Observed:
+		return fact, true, 0, nil
+	case recorded == nil && outdated:
+		return nil, false, applied, nil
 	case recorded == nil:
-		applied, err := store.DispatchIssueApplied(ctx, tx, issue.Key)
-		if err != nil {
-			return nil, false, 0, err
-		}
-		if record.Outdated(record.ReadSeq, applied, issue.Seq) {
-			return nil, false, applied, nil
-		}
 		issue.Observed, issue.Delivered = false, nil
 		return issue, true, 0, nil
 	case issue.Delivered == nil:
@@ -4042,6 +4041,31 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int6
 		}
 		return delivered, true, 0, nil
 	}
+}
+
+// outdatedKey is the context key of the outdated issue event a fact applies (outdatedEvent).
+type outdatedKey struct{}
+
+// outdatedEvent is an issue event of key, an issue the workflow records nothing of, that ApplyFact
+// found at or below applied, the issue's applied sequence before the fact (settleObserved).
+type outdatedEvent struct {
+	key     string
+	applied int64
+}
+
+// OutdatedIssueEvent is, for the issue event of key that ctx's fact applies, the applied sequence
+// that outdates it, and whether one does: settleObserved found the event at or below the sequence
+// of the newest issue fact of the issue applied before it while the workflow records nothing of the
+// issue. A handler that would change the issue's state from such an event changes nothing (the
+// workflow's record of a child under a live tree, admission's record of a root and its triage and
+// todo wakes); one that takes only a cue from it, or whose own fence refuses an older reading,
+// runs as for any event.
+func OutdatedIssueEvent(ctx context.Context, key string) (int64, bool) {
+	event, ok := ctx.Value(outdatedKey{}).(outdatedEvent)
+	if !ok || event.key != key {
+		return 0, false
+	}
+	return event.applied, true
 }
 
 // SerializeFacts takes, for tx's life, the lock every fact applies under (ApplyFact): until tx
