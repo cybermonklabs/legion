@@ -82,7 +82,7 @@ func (l *Lane) pull(ctx, work context.Context) error {
 		}
 		l.mu.Unlock()
 		waiting, cancel := context.WithTimeout(ctx, fetchWait)
-		msgs, err := sub.Fetch(batch, nats.Context(waiting), nats.PullMaxBytes(DrainBytes))
+		msgs, err := sub.Fetch(batch, nats.Context(waiting))
 		cancel()
 		if err := l.takeBatch(work, msgs, ackWait); err != nil {
 			return err
