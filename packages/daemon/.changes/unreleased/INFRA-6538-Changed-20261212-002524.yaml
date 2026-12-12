@@ -3,7 +3,9 @@ body: |-
   A plan read takes a typed block attribute whose value Dispatch gives as a JSON number, as it
   gives a plan task's `size` in whole minutes, and holds it as the number's decimal text; before,
   such a value failed the whole plan read. The architect and planner prompts no longer ask for a
-  task's `size`, which no Dispatch build creates before block schema version 18.
+  task's `size`, which no Dispatch build creates before block schema version 18, and the four
+  rules against giving a person an estimated duration name a plan task's estimate in whole
+  minutes, no longer as its `size` in minutes or hours.
 time: 2026-12-12T00:25:24Z
 custom:
   Issue: INFRA-6538
