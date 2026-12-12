@@ -4,6 +4,8 @@ package catchuptest
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -256,7 +258,21 @@ func (w *Writer) mailboxes() *jetstream.StreamInfo {
 // restore.
 func (w *Writer) SetMailboxIdentity(identity string) {
 	w.t.Helper()
-	config := w.mailboxes().Config
+	w.setIdentity(w.mailboxes().Config, identity)
+}
+
+// SetNotificationsIdentity gives ENVOY_NOTIFICATIONS the identity identity in its stream metadata,
+// as the restore of the stream does, and keeps every message it holds: a record stored before it
+// landed under the identity before.
+func (w *Writer) SetNotificationsIdentity(identity string) {
+	w.t.Helper()
+	w.setIdentity(w.notifications().Config, identity)
+}
+
+// setIdentity gives the stream that config declares the identity identity under the metadata key
+// consumernames.StreamIdentityMetadataKey, keeping the rest of its metadata and settings.
+func (w *Writer) setIdentity(config jetstream.StreamConfig, identity string) {
+	w.t.Helper()
 	metadata := map[string]string{}
 	for key, value := range config.Metadata {
 		metadata[key] = value
@@ -264,14 +280,15 @@ func (w *Writer) SetMailboxIdentity(identity string) {
 	metadata[consumernames.StreamIdentityMetadataKey] = identity
 	config.Metadata = metadata
 	if _, err := w.js.UpdateStream(testnats.Context(w.t), config); err != nil {
-		w.t.Fatalf("give %s the identity %s: %v", native.MailboxStream, identity, err)
+		w.t.Fatalf("give %s the identity %s: %v", config.Name, identity, err)
 	}
 }
 
 // Position puts the context's native position p in envoy_session_positions, as the library's
 // position write does, and returns the key's revision. A p that names a handled source's sequence
 // and no source stream names the stream "source-stream"; one that names no sequence names no
-// source, as a context that has handled no copy yet does.
+// source, as a context that has handled no copy yet does. A p that names no registration_stream
+// names RegistrationStream, the stream the rig's registration records land in.
 func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 	w.t.Helper()
 	key, err := native.NativePositionKey(sid, ctx)
@@ -285,6 +302,9 @@ func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 	}
 	if p.SourceStreamID == "" && p.SourceSeq != 0 {
 		p.SourceStreamID = "source-stream"
+	}
+	if p.RegistrationStream == "" {
+		p.RegistrationStream = w.RegistrationStream()
 	}
 	if p.Outcome == "" {
 		p.Outcome = native.OutcomeHandled
@@ -306,12 +326,17 @@ func (w *Writer) Position(sid, ctx string, p native.NativePosition) uint64 {
 
 // ContextRecord stores r on its context's subject of ENVOY_NOTIFICATIONS
 // (native.ContextSubject), as the catch-up service or fan-out stores a context record, and returns
-// the sequence the stream stored it at, which is a registration's cut.
+// the sequence the stream stored it at, which is a registration's cut. An r that names no
+// registration_stream names RegistrationStream, that of a registration whose record lands in the
+// stream as it stands now.
 func (w *Writer) ContextRecord(r listenerwire.CatchupContextRecord) uint64 {
 	w.t.Helper()
 	subject, err := native.ContextSubject(r.SessionID, r.ContextID)
 	if err != nil {
 		w.t.Fatalf("the subject of a context record: %v", err)
+	}
+	if r.RegistrationStream == "" {
+		r.RegistrationStream = w.RegistrationStream()
 	}
 	data, err := listenerwire.EncodeCatchup(r)
 	if err != nil {
@@ -355,6 +380,15 @@ func (w *Writer) NotificationUnderID(subject, msgID string, data []byte) uint64 
 // source stream a transfer key's source_stream_id names.
 func (w *Writer) NotificationsIdentity() string {
 	w.t.Helper()
+	identity := w.notifications().Config.Metadata[bus.StreamIDMetadataKey]
+	if identity == "" {
+		w.t.Fatalf("%s names no identity", bus.Stream)
+	}
+	return identity
+}
+
+func (w *Writer) notifications() *jetstream.StreamInfo {
+	w.t.Helper()
 	stream, err := w.js.Stream(testnats.Context(w.t), bus.Stream)
 	if err != nil {
 		w.t.Fatalf("read %s: %v", bus.Stream, err)
@@ -363,11 +397,16 @@ func (w *Writer) NotificationsIdentity() string {
 	if err != nil {
 		w.t.Fatalf("read %s's information: %v", bus.Stream, err)
 	}
-	identity := info.Config.Metadata[bus.StreamIDMetadataKey]
-	if identity == "" {
-		w.t.Fatalf("%s names no identity", bus.Stream)
-	}
-	return identity
+	return info
+}
+
+// RegistrationStream is the registration_stream of a registration whose commit record landed in
+// ENVOY_NOTIFICATIONS under its identity now (NotificationsIdentity): the SHA-256 of that identity,
+// as 64 lowercase hexadecimal characters, which a native position names with registration_seq.
+func (w *Writer) RegistrationStream() string {
+	w.t.Helper()
+	sum := sha256.Sum256([]byte(w.NotificationsIdentity()))
+	return hex.EncodeToString(sum[:])
 }
 
 // Transfer puts transfer in envoy_transfers under its session's key (native.TransferKey), as the

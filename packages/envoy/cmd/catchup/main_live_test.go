@@ -642,7 +642,7 @@ func (row *drainRow) storedReadInFlight() inFlightRead {
 		SessionID:       drainSession,
 		ContextID:       ctx,
 		Kind:            listenerwire.CatchupContextRegistration,
-		RequestID:       id.New(),
+		Change:          id.New(),
 		Scope:           "person",
 		Projects:        []string{catchuptest.CopyProject},
 		Topics:          []string{},

@@ -2,7 +2,7 @@ import { utf8Bytes } from "./dispatch-text-rules";
 import {
   ENVOY_CATCHUP_PREFIX,
   isContextId,
-  isLegacySessionId,
+  isNativeSessionId,
   isSubjectToken,
 } from "./envoy-native-subjects";
 import { isDigestHex, isWellFormedText, textBytes } from "./envoy-native-text";
@@ -211,8 +211,8 @@ export const CATCHUP_CONTEXT_VALUE_VERSION = 1;
  *   abandoned creation, with `collect`.
  * - A sync record: `{"v":1,"nonce":…}` with a 32-character nonce.
  * - An owner's retirement request: a session id of 3,931 bytes, each written as JSON's longest
- *   escape of 6 bytes, which the session ids of the native path, of an alphabet JSON writes as it
- *   is, never reach.
+ *   escape of 6 bytes, which the session ids of the native path, at most
+ *   ENVOY_NATIVE_SESSION_ID_MAX_BYTES of an alphabet JSON writes as it is, never reach.
  */
 export const CATCHUP_CONTEXT_HEAD_MAX_BYTES = 82589;
 export const CATCHUP_CONTEXT_CREATION_MAX_BYTES = 61;
@@ -303,21 +303,21 @@ export const CATCHUP_BUDGET_KEY_DIGEST_TAG = "envoy-budget-key-v1" as const;
  * (dispatch://INFRA-8632/comment/3a4973de-a2ae-48bb-af32-1dd162f80cfa) is open, and no final
  * request or record maximum is stated. This is the encoding of a registration whose topics are at
  * their pending bounds, CATCHUP_LIMITS.topics topics of CATCHUP_LIMITS.topic_bytes each, every byte
- * one JSON writes as two, with its token answer's fields (scope, read_only, projects) at the size
- * its committed vector uses, since no bound of their own is stated. Measured by
- * `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` in
+ * one JSON writes as two, with its request id and change id and its token answer's fields (scope,
+ * read_only, projects) at the size its committed vector uses, since no bound of their own is
+ * stated. Measured by `TestTheLargestCatchupRequestEncodesWithinItsStatedBytes` in
  * packages/envoy/listenerwire/catchup_live_test.go, which fails when the encoding grows. It is
  * past NATS's 1 MiB max payload.
  */
-export const CATCHUP_REQUEST_MAX_BYTES = 2061720;
+export const CATCHUP_REQUEST_MAX_BYTES = 2061764;
 
 /**
  * The largest encoded queued request, the record of ENVOY_CATCHUP_REQUESTS, measured by the same
- * test: a merged-view catch-up request of a session id at its bound, whose alphabet JSON writes as
- * it is, a reply subject of SUBJECT_MAX_BYTES, every byte of it one JSON writes as two, and a
- * receipt time with nine fractional digits.
+ * test: a merged-view catch-up request of a session id at ENVOY_NATIVE_SESSION_ID_MAX_BYTES, whose
+ * alphabet JSON writes as it is, a reply subject of SUBJECT_MAX_BYTES, every byte of it one JSON
+ * writes as two, and a receipt time with nine fractional digits.
  */
-export const CATCHUP_QUEUED_REQUEST_MAX_BYTES = 8668;
+export const CATCHUP_QUEUED_REQUEST_MAX_BYTES = 12341;
 
 /** The response threshold of the session export: the program's setting R, never a fixed number. */
 export const CATCHUP_RESPONSE_THRESHOLD_SETTING = "ENVOY_CATCHUP_RESPONSE_THRESHOLD" as const;
@@ -371,7 +371,7 @@ export function catchupReplaySubject(identity: string): string {
  *  publication digest>`: one notice for each refused publication of each context, however many
  *  times its intake runs. */
 export function catchupDeadLetterDedupeKey(sid: string, ctx: string, digest: string): string {
-  if (!isLegacySessionId(sid)) refuse("not a session id of the native path", sid);
+  if (!isNativeSessionId(sid)) refuse("not a session id of the native path", sid);
   if (!isContextId(ctx)) refuse("not a context id", ctx);
   if (!isDigestHex(digest)) refuse("not a publication digest", digest);
   return `${CATCHUP_DEAD_LETTER_DEDUPE_PREFIX}${sid}.${ctx}.${digest}`;
@@ -386,7 +386,7 @@ export function catchupDeadLetterDedupeKey(sid: string, ctx: string, digest: str
  * one of the native path and an empty publication id.
  */
 export function catchupBudgetKeyDigest(sid: string, publicationId: string): string {
-  if (!isLegacySessionId(sid)) refuse("not a session id of the native path", sid);
+  if (!isNativeSessionId(sid)) refuse("not a session id of the native path", sid);
   if (publicationId === "" || !isWellFormedText(publicationId)) {
     refuse("not a publication id", publicationId);
   }

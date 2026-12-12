@@ -74,7 +74,7 @@ func TestARetirementAnswersOnceItsRecordIsStored(t *testing.T) {
 	next := r.streamInfo(bus.Stream).State.LastSeq + 1
 	held := a.proxy.WithholdPublishAck(bus.Stream, next)
 	t.Cleanup(held.Release)
-	request := listenerwire.CatchupRetireRequest{RequestID: newRequestID()}
+	request := listenerwire.CatchupRetireRequest{RequestID: newRequestID(), Change: newChangeID()}
 	answers := askAsync[listenerwire.CatchupRetireAnswer](c, listenerwire.CatchupVerbRetire, encode(t, request))
 	select {
 	case got := <-answers:
@@ -84,7 +84,7 @@ func TestARetirementAnswersOnceItsRecordIsStored(t *testing.T) {
 		t.Fatalf("the retirement's record was not stored before the test's deadline")
 	}
 	records := c.records()
-	if last := records[len(records)-1]; last.seq != next || last.record.Kind != listenerwire.CatchupContextRetirement || last.record.RequestID != request.RequestID {
+	if last := records[len(records)-1]; last.seq != next || last.record.Kind != listenerwire.CatchupContextRetirement || last.record.Change != request.Change {
 		t.Fatalf("the context subject's newest record is a %s at %d, want the retirement at %d", last.record.Kind, last.seq, next)
 	}
 	held.Release()

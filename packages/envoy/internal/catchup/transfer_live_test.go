@@ -182,7 +182,7 @@ func (g *gate) register(index int, start *uint64) (*contextClient, listenerwire.
 func (g *gate) ordinary(c *contextClient, answer listenerwire.CatchupRegisterAnswer) {
 	g.t.Helper()
 	result := admitted(g.t, "the registration", answer)
-	record := c.recordAt(result.RegistrationSeq).record
+	record := c.recordAt(result.Commit.Seq).record
 	if result.Transfer != nil || record.Transfer != nil || record.Kind != listenerwire.CatchupContextRegistration || !slices.Equal(record.Topics, []string{betaTopic}) {
 		g.t.Errorf("the registration answered the transfer %+v and stored a %s with the transfer %+v and the topics %v, want an ordinary registration of %s",
 			result.Transfer, record.Kind, record.Transfer, record.Topics, betaTopic)
@@ -199,7 +199,7 @@ func (g *gate) activation(c *contextClient, answer listenerwire.CatchupRegisterA
 	if err != nil {
 		g.t.Fatalf("the key's registration: %v", err)
 	}
-	record := c.recordAt(result.RegistrationSeq).record
+	record := c.recordAt(result.Commit.Seq).record
 	if !reflect.DeepEqual(result.Transfer, &want) || !reflect.DeepEqual(record.Transfer, &want) {
 		g.t.Errorf("the activation answered the transfer %+v and stored %+v, want the key's %+v", result.Transfer, record.Transfer, want)
 	}
@@ -307,7 +307,7 @@ var gateRows = []gateRow{
 		if result.AccountedSeq != 0 || !result.AccountedAt.IsZero() {
 			g.t.Fatalf("the activation under floor_unknown took the first watermark %d at %s, want none", result.AccountedSeq, result.AccountedAt)
 		}
-		g.r.writer.Position(g.sid, c.ctx, native.NativePosition{MailboxStreamID: result.MailboxStreamID, RegistrationSeq: result.RegistrationSeq})
+		g.r.writer.Position(g.sid, c.ctx, native.NativePosition{MailboxStreamID: result.MailboxStreamID, RegistrationSeq: result.Commit.RegistrationSeq, RegistrationStream: result.Commit.RegistrationStream})
 		first := g.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: g.sid, ContextID: c.ctx})
 		reader := g.r.clientOf(2, g.sid, c.ctx)
 		read := func(cursor uint64) listenerwire.CatchupFramesResult {
@@ -321,7 +321,7 @@ var gateRows = []gateRow{
 		if firstRead.Gap == nil || firstRead.Gap.Kind != native.GapKindRetention || firstRead.Gap.FirstSeq != first || firstRead.LastFrameSeq != first {
 			g.t.Errorf("the first read under floor_unknown answered %+v, want one retention gap before its first copy %d", firstRead, first)
 		}
-		g.r.writer.Position(g.sid, c.ctx, native.NativePosition{MailboxStreamID: firstRead.MailboxStreamID, MailboxSeq: first, RegistrationSeq: result.RegistrationSeq, AccountedSeq: firstRead.TailSeq, AccountedAt: firstRead.TailAt})
+		g.r.writer.Position(g.sid, c.ctx, native.NativePosition{MailboxStreamID: firstRead.MailboxStreamID, MailboxSeq: first, RegistrationSeq: result.Commit.RegistrationSeq, RegistrationStream: result.Commit.RegistrationStream, AccountedSeq: firstRead.TailSeq, AccountedAt: firstRead.TailAt})
 		later := g.r.writer.SessionCopy(catchuptest.SessionCopy{SessionID: g.sid, ContextID: c.ctx})
 		if next := read(first); next.Gap != nil || next.LastFrameSeq != later {
 			g.t.Errorf("the next read answered %+v, want the later copy %d and no second gap", next, later)
@@ -371,7 +371,7 @@ var gateRows = []gateRow{
 			SessionID:       g.sid,
 			ContextID:       activated.ctx,
 			Kind:            listenerwire.CatchupContextRegistration,
-			RequestID:       newRequestID(),
+			Change:          newChangeID(),
 			Scope:           activated.scope,
 			Projects:        activated.projects,
 			Topics:          []string{alphaTopic, gammaTopic},
