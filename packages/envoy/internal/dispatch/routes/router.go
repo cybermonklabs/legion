@@ -1536,10 +1536,6 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	})
 }
 
-// sameBrowserOrigin reports whether req carries the Origin of its own Host
-// (hostOrigins.publicOrigin), or carries no Origin while the browser marks it
-// same-origin via Sec-Fetch-Site. Both enforceCookieOrigin and passkeyHere use it
-// behind their own deployment and former-address gates.
 func (r *router) sameBrowserOrigin(req *http.Request) bool {
 	if origin := req.Header.Get("Origin"); origin != "" {
 		return origin == r.ctx.hosts.publicOrigin(req)
