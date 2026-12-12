@@ -242,10 +242,12 @@ func TestARelayReceiptIsNotStored(t *testing.T) {
 // comes again on the ack wait while the test runs, so a row that holds a delivery unacked while it
 // waits for a later one, or reads a delivery count, holds it out of reach on every machine. A row
 // that needs another ack wait sets its own before its consumer is made.
+// The provisioning leaves the selection bucket out (testnats.WithoutSessionConsumersBucket): these
+// rows run the fixed mode, which reads no selection bucket, and a row that tests one makes it.
 func sessionConsumersOnStream(t *testing.T) (*Client, *SessionConsumers) {
 	t.Helper()
 	uri := testnats.URL(t)
-	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap), testnats.WithoutSessionConsumersBucket())
 	owner, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)

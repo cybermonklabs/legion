@@ -27,11 +27,12 @@ func stoppedNATS(t *testing.T) (*testnats.Server, string) {
 
 // provisionedStoppedNATS is stoppedNATS whose server the provisioning step applied the table to
 // before it stopped (testnats.Provisioned), so a client finds the notification stream once the
-// server comes back.
+// server comes back. Each byte limit is under testnats.FixtureMaxBytesCap, since the server has no
+// file store limit of its own to reserve the table's limits against.
 func provisionedStoppedNATS(t *testing.T) (*testnats.Server, string) {
 	t.Helper()
 	srv, uri := testnats.Start(t)
-	testnats.Provisioned(t, uri)
+	testnats.Provisioned(t, uri, testnats.WithMaxBytesCap(testnats.FixtureMaxBytesCap))
 	srv.Stop(t)
 	return srv, uri
 }
