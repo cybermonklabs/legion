@@ -1,0 +1,14 @@
+load("//bazel/bun:defs.bzl", "bun_test")
+bun_test(
+    name = "smoke",
+    srcs = ["smoke.test.ts"],
+    install = False,
+    script = None,
+    bun_args = ["smoke.test.ts"],
+    services = ["postgres"],
+    service_aliases = {"DISPATCH_TEST_DATABASE_URL": "postgres"},
+    tools = ["go_workspace"],
+    env = {"PROBE_DECLARED_GO": "$(rlocationpath //bazel/tools:go)"},
+    output_files = ["artifacts/ten-stack-smoke.json"],
+    tags = ["no-sandbox"],
+)

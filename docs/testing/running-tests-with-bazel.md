@@ -83,8 +83,16 @@ A part naming tools keeps the base data.
 Explicit `data` replaces inherited data, with the package's `all_files`, `//:bazel_pins` and the part's own tool data added.
 Tool activation is never inherited; each part activates only the tools it names.
 Service-wrapped Go bases keep the same part-data rules and service wrapper; inherited attributes come from the inner Go test, except tags from the public target.
-Declaring `tools` supplies runfiles and environment metadata; the suite must still pass `--run_under=//bazel/tools:with_tools` to activate them, or a checkout harness passes `--with-declared-tools` immediately after its script.
+Declaring `tools` supplies runfiles and environment metadata; a suite normally passes `--run_under=//bazel/tools:with_tools` to activate them, or a checkout harness passes `--with-declared-tools` immediately after its script.
 That `bazel/sh/checkout.sh` option runs the declared `//bazel/tools:with-tools.sh` runfile around the unchanged native command; the database-skips, callout-check and Stage 1 targets use it so the job's outer Go CPU recorder remains in place.
+For a service-wrapped Bun target with tools, the macro declares that same helper and passes `--with-declared-tools` as the first runner option, after the Bun, install and directory arguments.
+The runner consumes the option and executes the helper around itself with the option removed, after `svcinit` has supplied tool metadata and before the copy, `before` script or Bun command starts.
+An outer `--run_under` alone cannot activate those tools because it runs before `svcinit` supplies the inner environment.
+
+`//bazel/bun:service_tools_test` exercises this boundary with core-only NATS and real Go builds from both its `before` script and its Bun command.
+Both consumers compile against the declared offline proxy, publish and receive a message through the owned server, and check a refusing ambient-host-Go control.
+The test retains their compiler, proxy, module-cache and service results in `service-tools-receipts.json`.
+
 The tool names are `bun`, `bun_checkout`, `checkout_state`, `go`, `go_workspace`, `omp_release` and `postgresql`:
 
 - `bun` declares the binary pinned by `.bun-version` and `.github/ci-tools.yaml`.
@@ -223,6 +231,12 @@ With no `--nats-claim-dir`, native developer runs keep the shared `/tmp/legion-l
 The option does not relocate the stack's `WORK_DIR`, whose Unix sockets still use its existing short-path temporary directory.
 Stage 1 receives its password-authenticated TCP URL through `{"LEGION_E2E_PG_DSN": "postgres"}` and still builds and checks the actual checkout.
 
+The ten Dispatch-stack targets in `packages/envoy-client/BUILD.bazel` (`bun_test_ci_results`, `bun_test_ci_report` and the eight `bun_test_<lane>` rows) each own PostgreSQL and export only `DISPATCH_TEST_DATABASE_URL`.
+Their native helpers still create and drop their own databases, stop their Dispatch and broker processes, and build the real Go commands from each target's source inputs.
+Each target declares `go_workspace`; its service-wrapped Bun runner activates `//bazel/tools:with-tools.sh` after receiving tool metadata, so the `before` script and every native Go build inherit the declared SDK and offline workspace proxy.
+The job retains its eight-command Go cache prebuild and the prebuilt natsd/listener route because the native guards use real clocks.
+Its remaining targets need no PostgreSQL, so the job supplies no ambient PostgreSQL service or URL.
+
 Owned PostgreSQL defaults to `pg_textsearch.compress_segments=off`.
 PostgreSQL readiness reads `server_encoding`, the database's collation and ctype, `max_connections`, `shared_preload_libraries`, `pg_textsearch.compress_segments`, ICU collation availability, and the available `vector` and `pg_textsearch` extension versions.
 A mismatch fails readiness on every check, even after the first healthy result.
@@ -293,7 +307,7 @@ Without services, `sh_test` expands Make variables, so the Bun macro doubles scr
 
 Service ownership and tool activation are separate.
 For example, `services = ["postgres"]` starts a server, while `tools = ["postgresql"]` declares the client programs a test may run.
-A suite using those tools activates the shared helper through `checkout.sh --with-declared-tools` or passes:
+A service-wrapped Bun target with tools activates the helper in its inner runner; a checkout harness uses `checkout.sh --with-declared-tools`, and other suites pass:
 
 ```sh
 bazel test --run_under=//bazel/tools:with_tools //path/to/package:test_target

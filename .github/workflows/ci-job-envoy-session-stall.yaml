@@ -46,28 +46,10 @@ jobs:
     name: envoy-session-stall-share
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
-    services:
-      postgres:
-        # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:64a2ade09b1bf637379a33e12fac971605d4ff6e0e3a7eba02ef3006c855b215
-        env:
-          POSTGRES_PASSWORD: ci
-        ports: ["5432:5432"]
-        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
-        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
-        options: >-
-          --shm-size=1g
-          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
-          --health-start-period 60s
-          --health-start-interval 1s
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
       JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       LEGION_E2E_ENVOY_STACK: "1"
       LEGION_E2E_DISPATCH_STACK: "1"
-      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       CONFIGURED_GROUP: envoy-session-stall/envoy-session-stall
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,16 +74,6 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-{0}-{1}-', runner.os, runner.arch) }}
-      # The settings the service's command: line asks for, read back from the server; why each one
-      # is .github/scripts/postgres-service-settings.sh's header.
-      - name: Read the service's settings back
-        timeout-minutes: 2
-        env:
-          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
-          WORKFLOW_SHA: ${{ job.workflow_sha }}
-        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
-      - name: Check the service allows this lane's Dispatch processes
-        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       # why: .github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack
       # The Go commands of packages/envoy the suites below build that the go-envoy entry does not
       # hold: the Dispatch server (the Dispatch suites), the NATS auth service (the broker
@@ -131,8 +103,11 @@ jobs:
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
           export-go-env: 'true'
-      # Runs the reached session-stall Bun suites and role takeover smoke through Bazel (each
-      # no-sandbox target reads the warmed Go build cache and this job's Postgres service).
+      # Runs the reached session-stall Bun suites and role takeover smoke through Bazel.
+      # The ten Dispatch-stack targets own PostgreSQL and activate go_workspace inside their Bun
+      # runner, after the service wrapper supplies tool metadata. Their native Go builds use the
+      # declared SDK and offline module proxy while retaining the warmed build cache. The other
+      # targets keep their existing tools and need no PostgreSQL service.
       # LEGION_ENVOY_STACK_BIN (--test_env) names the directory the step "Build natsd and the
       # listener the Envoy stacks start" linked the two into, so the four stall suites, the
       # newer-subject delivery suite, the role topics suite and the smoke start them and build

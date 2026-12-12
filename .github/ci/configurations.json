@@ -1512,6 +1512,7 @@
       "execution": "bazel",
       "command": "test",
       "flags": [
+        "--run_under=//bazel/tools:with_tools",
         "--test_timeout=900",
         "--test_env=LEGION_E2E_ENVOY_STACK",
         "--test_env=LEGION_E2E_DISPATCH_STACK",
@@ -2109,6 +2110,7 @@
             "//scripts/sessions:lint",
             "//scripts/sessions:typecheck",
             "//scripts/e2e/lib:typecheck",
+            "//bazel/bun:service_tools_test",
             "//bazel/tools:go_workspace_proxy_test",
             "//bazel/tools:omp_release_test",
             "//bazel/sh:checkout_test",

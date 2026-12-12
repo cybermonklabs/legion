@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The ten Bazel Dispatch-stack suites each own their PostgreSQL server and receive only DISPATCH_TEST_DATABASE_URL.
+  Their real Go builds use the declared SDK and offline workspace proxy, while CI keeps its prebuilt Envoy binaries and warmed Go build cache.
+  Service-wrapped Bun runners activate declared tools after receiving the service environment, before preparation scripts or tests run.
+time: 2026-12-12T13:36:26Z
+custom:
+  Issue: pr8923
