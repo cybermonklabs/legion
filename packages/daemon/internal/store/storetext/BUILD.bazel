@@ -24,6 +24,7 @@ go_test(
         anchored(_SOURCE_WALK),
     ],  # keep
     embed = [":storetext"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/redact",
         "//packages/envoy/testcheckout",
@@ -48,5 +49,6 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
