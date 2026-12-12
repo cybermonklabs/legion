@@ -145,10 +145,12 @@ func (s *server) queueEditedReferences(ctx context.Context, tx pgx.Tx, ledger *d
 // mention, so its blocks hold none either: its blocks alone are indexed, and it moves nothing.
 // insertedAt is nil for ordinary writes; only a fixture supplies its source creation time for
 // newly inserted reference rows. Every read below runs under the ledger the write queues on,
-// whatever context the route passed (docs.Ledger.ReadContext).
-func (s *server) queueItemReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, kind refs.ItemKind, itemID, body string, source refs.PendingSource, at time.Time, insertedAt *time.Time, cites bool) (model.ReferenceChanges, error) {
+// whatever context the route passed (docs.Ledger.ReadContext). read is the item's index and held
+// references where its caller read them in a batch of its own (readNewComment), and nil to read
+// them here.
+func (s *server) queueItemReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, kind refs.ItemKind, itemID, body string, source refs.PendingSource, at time.Time, insertedAt *time.Time, cites bool, read *itemReads) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
-	changes, write, err := s.planItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, insertedAt, cites, nil, nil)
+	changes, write, err := s.planItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, insertedAt, cites, nil, nil, read)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -163,12 +165,12 @@ func (s *server) queueItemReferences(ctx context.Context, tx pgx.Tx, ledger *doc
 //
 // Ordinary message creation and the two delivery replies plan through this call. A comment whose
 // insert is queued on a ledger uses queueItemReferences, which also accepts a fixture's explicit
-// reference insertion time.
+// reference insertion time. read is what planItemWrite takes.
 func (s *server) planPendingItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, body string,
-	source refs.PendingSource, at time.Time, cites bool,
+	source refs.PendingSource, at time.Time, cites bool, read *itemReads,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
-	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, nil, cites, nil, nil)
+	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, nil, cites, nil, nil, read)
 }
 
 // queueEditedItemReferences is queueItemReferences for an edit of a comment from previous to
@@ -200,7 +202,7 @@ func (s *server) planEditedItem(
 ) (model.ReferenceChanges, docs.WriteStep, error) {
 	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, nil, at, nil, true, carried, func(found []text.Ref) []refs.Target {
 		return refs.EditedTargets(previous, body, s.deps.Origins, found)
-	})
+	}, nil)
 }
 
 // planItemWrite plans the item's index and, when the item cites its mentions, the reconciliation
@@ -225,6 +227,9 @@ func (s *server) planEditedItem(
 // (refs.NewReaderInScope, planPendingItem). It is nil for a write of an item already stored,
 // which ScopeOf answers for itself. writer is the author the item's row records, or will record
 // for a row only queued, whom its short ids resolve for (refs.NewReader).
+//
+// read is the item's index and the targets of its own references, where its caller read both
+// already (itemReads); nil reads each here, where the plan needs it.
 func (s *server) planItemWrite(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -237,8 +242,9 @@ func (s *server) planItemWrite(
 	cites bool,
 	carried *refs.CarriedEdit,
 	edited func(found []text.Ref) []refs.Target,
+	read *itemReads,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
-	indexing, replacement, moved, err := s.planItemIndexAndReferences(ctx, tx, writer, kind, itemID, body, document, at, insertedAt, cites, carried, edited)
+	indexing, replacement, moved, err := s.planItemIndexAndReferences(ctx, tx, writer, kind, itemID, body, document, at, insertedAt, cites, carried, edited, read)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -263,6 +269,7 @@ func (s *server) planItemWrite(
 // planItemWrite. insertedAt is nil for the ordinary transaction clock; fixture imports explicitly
 // supply their source creation time for reference rows, independently of the block index's at.
 // The returned moved targets are the index's and the edit's; the replacement reports its own.
+// read is what planItemWrite takes.
 func (s *server) planItemIndexAndReferences(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -275,8 +282,9 @@ func (s *server) planItemIndexAndReferences(
 	cites bool,
 	carried *refs.CarriedEdit,
 	edited func(found []text.Ref) []refs.Target,
+	read *itemReads,
 ) (refs.ItemIndexing, refs.Replacement, []refs.Target, error) {
-	index, err := refs.ReadItemIndex(ctx, tx, kind, itemID)
+	index, err := read.itemIndex(ctx, tx, kind, itemID)
 	if err != nil {
 		return refs.ItemIndexing{}, refs.Replacement{}, nil, err
 	}
@@ -300,13 +308,40 @@ func (s *server) planItemIndexAndReferences(
 		if edited != nil {
 			moved = slices.Concat(moved, edited(found))
 		}
-		replacement, err = refs.PlanReplace(ctx, tx, string(kind), itemID, found, insertedAt)
+		held, err := read.heldTargets(ctx, tx, string(kind), itemID)
 		if err != nil {
 			return refs.ItemIndexing{}, refs.Replacement{}, nil, err
 		}
+		replacement = refs.PlanReplaceFrom(held, string(kind), itemID, found, insertedAt)
 		replacement = replacement.SettlingForms()
 	}
 	return indexing, replacement, moved, nil
+}
+
+// itemReads is what planItemWrite reads of the item before it plans: its block index
+// (refs.ReadItemIndex) and the targets of its own references (refs.HeldTargets). A caller that
+// read both with its other reads, in one round trip, hands them over (readNewComment); a nil
+// *itemReads reads each in place.
+type itemReads struct {
+	index refs.ItemIndex
+	held  []refs.Target
+}
+
+// itemIndex is the item's block index: the one read handed over, or else read now.
+func (r *itemReads) itemIndex(ctx context.Context, tx pgx.Tx, kind refs.ItemKind, itemID string) (refs.ItemIndex, error) {
+	if r != nil {
+		return r.index, nil
+	}
+	return refs.ReadItemIndex(ctx, tx, kind, itemID)
+}
+
+// heldTargets is the targets of the item's own references: the ones handed over, or else read
+// now.
+func (r *itemReads) heldTargets(ctx context.Context, tx pgx.Tx, fromKind, fromID string) ([]refs.Target, error) {
+	if r != nil {
+		return r.held, nil
+	}
+	return refs.HeldTargets(ctx, tx, fromKind, fromID)
 }
 
 // queueReplacement queues replacement's delete and insert in the transaction's write phase.
@@ -323,10 +358,17 @@ func queueReplacement(ledger *docs.Ledger, replacement refs.Replacement) error {
 // No document operation reconciles a comment's, an ask's or a message's references, so the
 // source's held edges are the stored ones.
 func planFoundReferences(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, moved []refs.Target, insertedAt *time.Time) (refs.Replacement, model.ReferenceChanges, error) {
-	replacement, err := refs.PlanReplace(ctx, tx, fromKind, fromID, found, insertedAt)
+	held, err := refs.HeldTargets(ctx, tx, fromKind, fromID)
 	if err != nil {
 		return refs.Replacement{}, model.ReferenceChanges{}, err
 	}
+	return planHeldReferences(ctx, tx, held, fromKind, fromID, found, moved, insertedAt)
+}
+
+// planHeldReferences is planFoundReferences against held, the targets of the edges the source
+// holds, which its caller has read (refs.HeldTargets). insertedAt is planFoundReferences'.
+func planHeldReferences(ctx context.Context, tx pgx.Tx, held []refs.Target, fromKind, fromID string, found []text.Ref, moved []refs.Target, insertedAt *time.Time) (refs.Replacement, model.ReferenceChanges, error) {
+	replacement := refs.PlanReplaceFrom(held, fromKind, fromID, found, insertedAt)
 	changes, err := refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), moved))
 	if err != nil {
 		return refs.Replacement{}, model.ReferenceChanges{}, err

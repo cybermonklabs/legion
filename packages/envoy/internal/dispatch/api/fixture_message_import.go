@@ -223,7 +223,7 @@ func (s *server) writeFixtureMessage(ctx context.Context, fixture fixtureMessage
 	indexing, replacement, _, err := s.planItemIndexAndReferences(
 		ctx, tx, fixture.Author, refs.ItemMessage, fixture.ID, fixture.Body,
 		refs.NewPendingDocument(string(refs.ItemMessage), refs.PendingSource{IssueKey: issueKey}),
-		fixture.CreatedAt, &fixture.CreatedAt, true, nil, nil,
+		fixture.CreatedAt, &fixture.CreatedAt, true, nil, nil, nil,
 	)
 	if err != nil {
 		return model.Message{}, err

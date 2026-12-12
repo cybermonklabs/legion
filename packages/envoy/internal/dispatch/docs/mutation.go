@@ -945,10 +945,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 // validated before its server-owned ask attributes were derived. It goes through the same live
 // write, checks and anchor handling without parsing those attributes away as caller input.
 func (s *Service) replaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition, prepared *renderedTree) (string, error) {
-	if _, joined := txFromContext(ctx); !joined {
+	tx, joined := txFromContext(ctx)
+	if !joined {
 		return "", errUnjoined
 	}
-	anchors, err := s.openAnchoredMarks(ctx, s.queryFrom(ctx), artifactID)
+	anchors, err := s.openAnchoredMarks(ctx, tx, artifactID)
 	if err != nil {
 		return "", err
 	}
@@ -1175,7 +1176,6 @@ func (s *Service) replaceText(ctx context.Context, artifactID, markdown string, 
 	// that person: it is held as that person's removal before the version is written, as the
 	// settlement this version stands in for holds it (holdRoomRemovals).
 	if roomRead != nil {
-		tx, _ := txFromContext(ctx)
 		authors, err := pendingRoomAuthors(ctx, tx, artifactID, joinedLiveWrite(ctx, artifactID))
 		if err == nil {
 			err = holdRoomRemovals(ctx, tx, artifactID, roomRead, authors)
