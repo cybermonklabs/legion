@@ -1,41 +1,15 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useMemo, useRef } from "react";
-import { Link } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { architectureSourcesQuery } from "../../api/queries";
-import type {
-  ArchitectureTree,
-  ArchitectureTreeComponent,
-  ArchitectureTreeSource,
-} from "../../api/types";
-import { Chip } from "../../components/Chip";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { QueryError } from "../../components/QueryError";
-import { TruncatedText } from "../../components/TruncatedText";
-import {
-  addressPath,
-  choiceParam,
-  copyAddress,
-  textParam,
-  useAddressFields,
-  useAddressNavigate,
-  useAddressParams,
-  usePageAddress,
-  withAddressFields,
-} from "../../lib/page-address";
+import { Chip } from "@legion/design/components/Chip";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
+import { closestMatching, roveFocus } from "@legion/design/shell/roving";
 import {
   badgeHigh,
   badgeLow,
   cardHoverBorder,
   inlineWarningText,
-  progressFill,
-  progressFillDone,
-  progressTrack,
   textMutedOnCanvas,
   textPrimaryOnSurface,
-  trustWarningBorder,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   borderDefault,
   borderStrong,
@@ -49,12 +23,39 @@ import {
   textMutedOnSurface,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useMemo, useRef } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../../api/client";
+import { architectureSourcesQuery } from "../../api/queries";
+import type {
+  ArchitectureTree,
+  ArchitectureTreeComponent,
+  ArchitectureTreeSource,
+} from "../../api/types";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { QueryError } from "../../components/QueryError";
+import {
+  addressPath,
+  choiceParam,
+  copyAddress,
+  textParam,
+  useAddressFields,
+  useAddressNavigate,
+  useAddressParams,
+  usePageAddress,
+  withAddressFields,
+} from "../../lib/page-address";
+import {
+  progressFill,
+  progressFillDone,
+  progressTrack,
+  trustWarningBorder,
+} from "../../theme/classes";
 import { isPlainClick } from "../refs/picture-lightbox";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
-import { closestMatching, roveFocus } from "../shell/roving";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { AttachmentLists, type AttachmentView } from "./AttachmentLists";
 import { ComponentDetails, type ComponentLinkProps } from "./ComponentDetails";

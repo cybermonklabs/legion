@@ -1,3 +1,4 @@
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import {
   type InfiniteData,
   type UseInfiniteQueryResult,
@@ -14,11 +15,10 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { isNotOfferedYet } from "../../../api/client";
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
-import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
+import { pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
 import { useAgentText } from "../../refs/AgentName";

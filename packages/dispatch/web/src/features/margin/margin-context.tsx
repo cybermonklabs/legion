@@ -1,3 +1,5 @@
+import { causedByReader, firstFocusableIn, focusLost } from "@legion/design/components/focus-place";
+import { useFocusGrant } from "@legion/design/components/reader-acts";
 import { type MutationKey, partialMatchKey, useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
@@ -10,8 +12,6 @@ import {
   useState,
 } from "react";
 import { isAnchorMissing } from "../../api/client";
-import { causedByReader, firstFocusableIn, focusLost } from "../../components/focus-place";
-import { useFocusGrant } from "../../components/reader-acts";
 import type { AnchorRefusal, ComposerAnchor, ComposerKind } from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
 import type { HeldSend, HeldSends } from "../conversation/held-sends";
@@ -443,7 +443,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       let source = document.activeElement;
       focusGrant.grant((into) => {
         // Accept only the opening dialog and its initial stop, not later moves within it.
-        // See the module doc of components/focus-place.ts.
+        // See the module doc of packages/design/src/components/focus-place.ts.
         if (source !== null && !source.isConnected && !causedByReader(source)) return false;
         if (!(into instanceof HTMLElement)) return false;
         if (detailsDialogOpeningFocus(into)) {
@@ -461,7 +461,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
         artifact,
         take: () => {
           // A loss can send no focus event. The reader's own removal still belongs to this open.
-          // See the module doc of components/focus-place.ts.
+          // See the module doc of packages/design/src/components/focus-place.ts.
           const lost =
             source !== null && source !== document.body && focusLost() && !causedByReader(source);
           return focusGrant.take() && !lost;

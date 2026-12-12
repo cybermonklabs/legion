@@ -1,15 +1,14 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { Ask } from "../../api/types";
 import { renderCard } from "../inbox/ask-card-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/write-store";
 import { Body, bodyOf, openAsk } from "./ask-body-fixture";

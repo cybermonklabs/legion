@@ -9,6 +9,12 @@ import {
   test,
 } from "bun:test";
 import { ID_AMBIGUOUS } from "@legion/contracts";
+import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { useKeymapScope } from "@legion/design/shell/keymap";
+import { jump, realClock } from "@legion/design/testing/fake-clock";
+import { COMPOSING, KEY_CODE_229 } from "@legion/design/testing/input-method-keys";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { bindRemoteMarks } from "@legion/proof-editor/roots";
 import {
   EditorState,
@@ -30,15 +36,11 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { codeHighlightsSettled } from "../../__tests__/code-highlights";
 import { correction } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, realClock } from "../../__tests__/fake-clock";
-import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerIssueComments } from "../../__tests__/send-answers";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
 import { primarySpec } from "../../api/issue-cache";
@@ -59,7 +61,6 @@ import type {
   MessageRead,
 } from "../../api/types";
 import { SCROLLER_LABELS } from "../../components/scroller-labels";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageFocusedRow } from "../../theme/classes";
 import { createEditor, type EditorHandle } from "../doc/editor";
 import { compiledBlockSchema } from "../doc/schema";
@@ -73,8 +74,6 @@ import {
   usePublishReferenceNames,
 } from "../refs/reference-names";
 import { buildDispatchReference } from "../refs/routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
 import { writesOf } from "../writes/write-store";
 import { decisionsRead, issueDetails } from "./decisions-filter/decisions-fixtures";
 import {
@@ -8851,7 +8850,7 @@ test("a write that lands under a folded branch unfolds it and gives the reader's
 });
 
 // Keeps the send's watch through the read drawing its row; the module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("a write's landing leaves the focus where the reader moved before its new row was drawn", async () => {
   setViewport(1440);
   const comment = (id: string) =>
@@ -9803,7 +9802,7 @@ test("the outline mounted again past 30 s reads none of the reads it waits on ag
 // as the outline mounts. A key the reader pressed while the issue was still loading, with the
 // focus on the page itself, is an act of that following: the outline drawn after it opens on no
 // row, where one drawn before any act opens on its first. See the module doc of
-// `components/focus-place.ts`.
+// `packages/design/src/components/focus-place.ts`.
 test("an outline drawn after the reader acted since following its address opens on no row", async () => {
   setViewport(1440);
   const issue: IssueDetails = { ...issueDetails(), artifacts: [] };

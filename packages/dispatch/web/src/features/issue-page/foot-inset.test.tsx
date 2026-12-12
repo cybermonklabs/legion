@@ -1,15 +1,14 @@
 import { expect, test } from "bun:test";
-import { render, screen } from "@testing-library/react";
-import { type CSSProperties, type ReactNode, useRef } from "react";
-
-import { nextFrame } from "../../__tests__/frames";
 import {
   CLEARANCE_PROPERTY,
   DOCUMENT_SCROLL_ATTRIBUTE,
   FOOT_LAYERS,
   MARK_ATTRIBUTE,
   useFootInset,
-} from "../../hooks/useFootInset";
+} from "@legion/design/hooks/useFootInset";
+import { nextFrame } from "@legion/design/testing/frames";
+import { render, screen } from "@testing-library/react";
+import { type CSSProperties, type ReactNode, useRef } from "react";
 
 /** The property the page layer publishes for the floats above it, which the update banner reads
  *  (`FOOT_LAYERS`). */
@@ -151,7 +150,7 @@ function FrameColumn({ box, order }: { box: boolean; order: number }): ReactNode
 // the padding the column took before the box came, 1rem above the float on its floor at 16-56 px,
 // goes for it. A box at `order: 0`, which the spacer would land under, holds the room off as
 // before. happy-dom has no hit test, so every point of the float hits it and then the last row,
-// as `hooks/useFootInset.test.tsx` has it, and lays out no spacer, so this case reads the room
+// as `packages/design/tests/hooks/useFootInset.test.tsx` has it, and lays out no spacer, so this case reads the room
 // the column takes, and the page at its end is read in a browser (`e2e/foot-sweep.e2e.ts`).
 test("the frame's column takes the room above a box sticky to its foot that its spacer lands above, and none above one it would land under", async () => {
   Object.defineProperty(document, "elementsFromPoint", {

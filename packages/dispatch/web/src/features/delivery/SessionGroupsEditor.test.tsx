@@ -1,22 +1,21 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { jump, realClock } from "@legion/design/testing/fake-clock";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
-import { jump, realClock } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { seedDeliveryReads } from "../../__tests__/live-socket-harness";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import { deliveryTimelineQuery } from "../../api/queries";
 import type { Agent, DeliverySessionGroup, DeliveryTimelineWithMeasures } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SEND_DEADLINE_MS, stoppedWriteNote } from "../writes/keyed-write";
 import { SessionGroupsEditor } from "./SessionGroupsEditor";
 
@@ -787,7 +786,7 @@ test("group members link to their live conversations, an untitled one by its sho
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 3: a group's sessions are a list as long as its
+// The Layout rule (`packages/design/AGENTS.md`), point 3: a group's sessions are a list as long as its
 // data, so the group shows ten chips, each with its ✕, and one "+N" that shows the rest in place.
 test("a group shows ten of its sessions and a +N that shows the rest", async () => {
   const user = userEvent.setup();
@@ -806,7 +805,7 @@ test("a group shows ten of its sessions and a +N that shows the rest", async () 
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: a group the reader opened past its "+N" stays
+// The Layout rule (`packages/design/AGENTS.md`), point 6: a group the reader opened past its "+N" stays
 // open when the group changes: a write moves its `updated_at`, and the card, kept by its group's
 // id, keeps its `CappedGroup` and the reader's choice in it.
 test("a group's opened sessions stay open after a member past the tenth is removed", async () => {
@@ -827,7 +826,7 @@ test("a group's opened sessions stay open after a member past the tenth is remov
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: a change to the group from elsewhere - a
+// The Layout rule (`packages/design/AGENTS.md`), point 6: a change to the group from elsewhere - a
 // member removed, another tab's rename - redraws its card in place and keeps the reader's rename
 // draft. With no draft, the field shows the group's name as it now stands.
 test("a group's rename draft survives a change to the group, and with no draft the field follows a rename", async () => {

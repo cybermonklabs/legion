@@ -1,9 +1,8 @@
+import { focusForFollowing, useDelayedFocus } from "@legion/design/components/reader-acts";
+import { focusIsLoose, focusOnDocument, isPageMainFocus } from "@legion/design/shell/roving";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-
 import { primarySpec } from "../../../api/issue-cache";
-import { focusForFollowing, useDelayedFocus } from "../../../components/reader-acts";
-import { focusIsLoose, focusOnDocument, isPageMainFocus } from "../../shell/roving";
 import { DocumentStages } from "../document-stage";
 import { bringOnScreen } from "../identity-block";
 import { issueAddress } from "../issue-address";
@@ -76,7 +75,8 @@ export function StageSlot({
   // is the outline's to land on wherever the view draws none of it.
   const beside = address.target !== undefined && address.document === undefined;
   // The first answer in each following chooses the slot for the rest of that following.
-  // Both slots keep its reader-act watch, per the module doc of `components/focus-place.ts`.
+  // Both slots keep its reader-act watch, per the module doc of
+  // `packages/design/src/components/focus-place.ts`.
   const told = useRef<string | undefined>(undefined);
   const [undrawn, setUndrawn] = useState<string>();
   const onAddressDrawn = useCallback(
@@ -89,7 +89,7 @@ export function StageSlot({
     [beside, following]
   );
   // The body and each view read the same following's acts, including after a slot replacement;
-  // see the module doc of `components/focus-place.ts`.
+  // see the module doc of `packages/design/src/components/focus-place.ts`.
   const acts = useFollowingReaderActs();
   const swapped = undrawn === following;
   const outline = beside && (!filled[preset] || swapped);
@@ -113,7 +113,7 @@ export function StageSlot({
  *  how the view tells the stage whether its tree draws the node the address names. */
 export interface ViewSlotProps extends SlotProps {
   /** The following's shared watch (`FollowingReaderActsProvider`); see the module doc of
-   *  `components/focus-place.ts`. */
+   *  `packages/design/src/components/focus-place.ts`. */
   readonly acts?: RefObject<AbortController | undefined>;
   /**
    * Tells the stage whether the view's tree draws the node the address names (`drawn`). The
@@ -198,7 +198,8 @@ export function ViewStage({
   children,
 }: {
   /** The original following's permission for the opening take; see the module doc of
-   *  `components/focus-place.ts`. A later tree-focus take is its own request. */
+   *  `packages/design/src/components/focus-place.ts`. A later tree-focus take is its own
+   *  request. */
   acts?: RefObject<AbortController | undefined>;
   /** The box's element, for a caller that reads it too (`StageSlot`); else the stage's own. */
   box?: RefObject<HTMLDivElement | null>;
@@ -224,7 +225,7 @@ export function ViewStage({
     // gone would focus what the take placed the focus on, off the page.
     const ending = new Set<number>();
     // Each take ends at the reader's next act, including its deferred placement and scroll;
-    // see the module doc of `components/focus-place.ts`.
+    // see the module doc of `packages/design/src/components/focus-place.ts`.
     let acts: AbortController;
     let following: AbortSignal | undefined;
     const place = (to: HTMLElement): void => {

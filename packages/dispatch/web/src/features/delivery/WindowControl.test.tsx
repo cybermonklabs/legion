@@ -1,9 +1,8 @@
 import { expect, mock, test } from "bun:test";
+import { panelOf, rows, textBoxes } from "@legion/design/testing/list-picks";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { pickIn } from "../../__tests__/issue-picks";
-import { panelOf, rows, textBoxes } from "../../__tests__/list-picks";
 import { WindowControl } from "./WindowControl";
 
 test("a preset calls back with that preset", async () => {

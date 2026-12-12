@@ -1,17 +1,10 @@
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { type MouseEvent, type ReactNode, useState } from "react";
-import { Link } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { nextOffsetPage } from "../../api/queries";
-import type { MyAnswerRow } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
-import { EmptyState } from "../../components/EmptyState";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { LabelPill, Pill } from "../../components/Pill";
-import { ShowMore } from "../../components/ShowMore";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { CappedGroup } from "@legion/design/components/CappedGroup";
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { LabelPill, Pill } from "@legion/design/components/Pill";
+import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
+import { useKeymapScope } from "@legion/design/shell/keymap";
+import { focusIsLoose } from "@legion/design/shell/roving";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
   card,
@@ -19,7 +12,15 @@ import {
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { type MouseEvent, type ReactNode, useState } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../../api/client";
+import { nextOffsetPage } from "../../api/queries";
+import type { MyAnswerRow } from "../../api/types";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { ShowMore } from "../../components/ShowMore";
 import { AskCard } from "../inbox/AskCard";
 import { AskOwnerLink } from "../inbox/AskOwnerLink";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -29,8 +30,6 @@ import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { useKeymapScope } from "../shell/keymap";
-import { focusIsLoose } from "../shell/roving";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 

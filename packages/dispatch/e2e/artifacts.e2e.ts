@@ -950,7 +950,7 @@ test.describe("with touch on, as on a phone", () => {
 // moves Upload into More, and the focus Upload held goes to More, where Upload now is. At 1600 px
 // with the sidebar and a 384 px margin shown the bar stands at 640 px or more, and at 1280 px,
 // still a desktop width with both columns shown, below it; the module doc of
-// `web/src/components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 // SLOW(>=2s): an issue page loads, then the window is resized and the bar is drawn at its width.
 test("a window the reader narrows moves a focused Upload into More and hands the focus to More", async ({
   page,

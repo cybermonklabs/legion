@@ -1,18 +1,18 @@
-import type { ReactNode } from "react";
-
-import type { Ask, AskRead } from "../../api/types";
-import { CopyButton } from "../../components/CopyButton";
-import { ChevronIcon } from "../../components/DisclosureToggle";
-import { PanelTrigger } from "../../components/PanelTrigger";
-import { useTooltips } from "../../components/tooltips";
-import { menuRule, pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { CopyButton } from "@legion/design/components/CopyButton";
+import { ChevronIcon } from "@legion/design/components/DisclosureToggle";
+import { PanelTrigger } from "@legion/design/components/PanelTrigger";
+import { useTooltips } from "@legion/design/components/surface";
+import { menuRule } from "@legion/design/theme/classes";
 import {
   borderDefault,
   card,
-  pageQuietText,
   textMutedHoverToSecondary,
   textMutedOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
+import type { Ask, AskRead } from "../../api/types";
+import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import { AskRecipients } from "../inbox/AskRecipients";
 import { useAgentText } from "../refs/AgentName";
 import { ASK_CARD_WORDS, ASK_LINE_WORDS } from "./ask-body-words";

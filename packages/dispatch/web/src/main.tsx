@@ -2,13 +2,14 @@
 // when their modules evaluate, so Zod must be jitless before any of them runs (zod-jitless.ts).
 import "./zod-jitless";
 
+import { configureDesign } from "@legion/design/config";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
-
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
+import { DISPATCH_DESIGN_CONFIG } from "./design-config";
 import { KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import {
   DeploymentResilience,
@@ -18,6 +19,8 @@ import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { observeBrowserTimings } from "./lib/browser-timings";
 import { loadRum, readRumConfig } from "./lib/rum";
 import "./styles.css";
+
+configureDesign(DISPATCH_DESIGN_CONFIG);
 
 // Never two requests in flight for one read: an invalidation during a fetch fetches again once it
 // settles; and a search that ran past the server's bound is sent again only when the reader asks,

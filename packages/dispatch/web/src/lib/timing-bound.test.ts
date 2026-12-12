@@ -5,12 +5,11 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import { settle } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
 import { act, render, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode, use } from "react";
-
 import { appQueryClient } from "../__tests__/app-query-client";
-import { settle } from "../__tests__/fake-clock";
 import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
 import { api, createApiClient } from "../api/client";
 import {

@@ -1,10 +1,9 @@
 import { afterEach, expect, jest, test } from "bun:test";
+import { jump } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
-
-import { jump } from "../../__tests__/fake-clock";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";

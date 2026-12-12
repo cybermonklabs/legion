@@ -1,10 +1,11 @@
 import { afterEach, beforeAll, expect, type Mock, spyOn } from "bun:test";
+import * as readersPlace from "@legion/design/shell/readers-place";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
@@ -19,7 +20,6 @@ import type {
   SearchResponse,
   SearchResult,
 } from "../../api/types";
-import * as readersPlace from "../doc/readers-place";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import fixtures from "./__fixtures__/display-trees.json";
 import { warmMarkdownRenderer } from "./markdown-engine";

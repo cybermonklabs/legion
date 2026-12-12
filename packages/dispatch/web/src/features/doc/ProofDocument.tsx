@@ -1,5 +1,19 @@
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
+import { useTooltips } from "@legion/design/components/surface";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { copyText } from "@legion/design/lib/clipboard";
+import { keyTokens, useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
+import { badgeMed } from "@legion/design/theme/classes";
+import {
+  dangerText,
+  linkHoverText,
+  linkText,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { bindRemoteMarks, FRAGMENT_NAME } from "@legion/proof-editor/roots";
@@ -33,22 +47,8 @@ import type {
   RequirementCoverage,
   Version,
 } from "../../api/types";
-import { TruncatedText } from "../../components/TruncatedText";
-import { useTooltips } from "../../components/tooltips";
-import { copyText } from "../../lib/clipboard";
-import { badgeMed, pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { pageFailedText, pageLabelChip, pagePaperBg } from "../../theme/classes";
+import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,
@@ -66,8 +66,7 @@ import { watchPicturePath } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { textSourceOf, uniquePrefixMatch } from "../refs/text-references";
 import { importWhenOnline } from "../shell/DeploymentResilience";
-import { keyTokens, useKeymap, useKeymapScope } from "../shell/keymap";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";

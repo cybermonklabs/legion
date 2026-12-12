@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef } from "react";
 /** The modal margin's cleanup-time veto, leaving the saved-opener algorithm in `useDialog`.
  *  Explicit closes and reader navigation are the caller's facts. A viewport that actually
  *  crosses the modal breakpoint is the window's act, not a box resizing or a stored preference;
- *  see the module doc of `components/focus-place.ts`. */
+ *  see the module doc of `packages/design/src/components/focus-place.ts`. */
 export function useMarginDialogReturn(
   open: boolean,
   query: string,

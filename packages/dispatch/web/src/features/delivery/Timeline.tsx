@@ -1,15 +1,15 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import { useColorTokens } from "@legion/design/theme/color-tokens";
+import { borderDefault, surfaceBg } from "@legion/design/theme/shell-classes";
 import type { EChartsType } from "echarts/core";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-
 import type {
   DeliveryComponent,
   DeliveryPR,
   DeliveryRun,
   DeliverySessionGroup,
 } from "../../api/types";
-import { brushBand, textMutedOnCanvas } from "../../theme/classes";
-import { useColorTokens } from "../../theme/color-tokens";
-import { borderDefault, surfaceBg } from "../../theme/shell-classes";
+import { brushBand } from "../../theme/classes";
 import {
   COLOR_PALETTE,
   type ColorFacet,

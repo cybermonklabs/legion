@@ -76,6 +76,7 @@
       "!packages/daemon/internal/githubtest/testdata/captured/**",
       "!scripts/e2e/testdata/github-compare/**",
       "!packages/envoy-client/test/kind-at-cut/captured/**",
+      "!packages/design/tests/fixtures/built-font-face.css",
       "!.github/scripts/testdata/dispatch-worker-image/**",
       "!packages/contracts/fixtures/capability-redaction-plugin-report.json",
       "!packages/daemon/internal/runtime/tmux/testdata/golden/launch-baseline-no-experiment.json",
@@ -117,6 +118,79 @@
   },
   "overrides": [
     {
+      "includes": ["packages/design/**"],
+      "linter": {
+        "rules": {
+          "style": {
+            "noRestrictedImports": {
+              "level": "error",
+              "options": {
+                "paths": {
+                  "@testing-library/dom": {
+                    "importNames": ["fireEvent"],
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from @legion/design/testing/user under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                  },
+                  "@testing-library/react": {
+                    "importNames": ["fireEvent"],
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from @legion/design/testing/user under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                  }
+                },
+                "patterns": [
+                  {
+                    "group": [
+                      "@legion/contracts",
+                      "@legion/contracts/**",
+                      "@legion/proof-editor",
+                      "@legion/proof-editor/**",
+                      "@legion/dispatch-e2e",
+                      "@legion/dispatch-e2e/**",
+                      "@legion/cipher-client",
+                      "@legion/cipher-client/**",
+                      "@legion/envoy-client",
+                      "@legion/envoy-client/**"
+                    ],
+                    "message": "The design package imports no product code. Keep Dispatch, Envoy and Cipher imports in the consuming app."
+                  },
+                  {
+                    "group": [
+                      "**/dispatch",
+                      "**/dispatch/**",
+                      "**/envoy",
+                      "**/envoy/**",
+                      "**/cipher",
+                      "**/cipher/**",
+                      "**/../**/cipher-client",
+                      "**/../**/cipher-client/**",
+                      "**/../**/envoy-client",
+                      "**/../**/envoy-client/**"
+                    ],
+                    "message": "The design package imports no product code. Keep Dispatch, Envoy and Cipher imports in the consuming app."
+                  },
+                  {
+                    "group": [
+                      "prosemirror-*",
+                      "prosemirror-*/**",
+                      "yjs",
+                      "yjs/**",
+                      "y-prosemirror",
+                      "y-prosemirror/**",
+                      "y-protocols",
+                      "y-protocols/**",
+                      "@milkdown/*",
+                      "@milkdown/**",
+                      "@hocuspocus/*",
+                      "@hocuspocus/**"
+                    ],
+                    "message": "The design package imports no editor stack (ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown, Hocuspocus). Keep editor integration in the consuming app."
+                  }
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    {
       "includes": ["packages/dispatch/web/src/**"],
       "linter": {
         "rules": {
@@ -147,11 +221,11 @@
                   },
                   "@testing-library/dom": {
                     "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from @legion/design/testing/user under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
                   },
                   "@testing-library/react": {
                     "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from @legion/design/testing/user under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
                   }
                 },
                 "patterns": [
@@ -220,11 +294,11 @@
                   },
                   "@testing-library/dom": {
                     "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from @legion/design/testing/user under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
                   },
                   "@testing-library/react": {
                     "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from @legion/design/testing/user under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
                   }
                 },
                 "patterns": [
@@ -316,11 +390,11 @@
                   "@tanstack/react-query": "A ui module (features/*/ui/) holds no data: it takes values and callbacks as props, or reads a context the app provides.",
                   "@testing-library/dom": {
                     "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from @legion/design/testing/user under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
                   },
                   "@testing-library/react": {
                     "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from @legion/design/testing/user under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
                   }
                 },
                 "patterns": [
@@ -396,11 +470,11 @@
                 "paths": {
                   "@testing-library/dom": {
                     "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from @legion/design/testing/user under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
                   },
                   "@testing-library/react": {
                     "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from @legion/design/testing/user under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
                   }
                 },
                 "patterns": [
@@ -459,11 +533,11 @@
                   },
                   "@testing-library/dom": {
                     "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from @legion/design/testing/user under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
                   },
                   "@testing-library/react": {
                     "importNames": ["fireEvent"],
-                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from __tests__/user.ts under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
+                    "message": "An interaction is performed with user-event (userEvent.setup(), or userOnFakeClock() from @legion/design/testing/user under a held clock): fireEvent dispatches one DOM event, so it neither focuses what it clicks nor refuses a disabled control. Where user-event has no form for it, keep fireEvent behind a biome-ignore comment on the line above, stating why."
                   }
                 },
                 "patterns": [

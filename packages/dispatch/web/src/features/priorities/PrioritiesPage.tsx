@@ -1,12 +1,14 @@
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { focusLost, landWhole } from "@legion/design/components/focus-place";
+import { armBarFor } from "@legion/design/components/narrow-bar";
+import { Tabs, tabButtonId } from "@legion/design/components/Tabs";
+import { useKeymapScope } from "@legion/design/shell/keymap";
+import { textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 import { prioritiesQuery } from "../../api/queries";
-import { EmptyState } from "../../components/EmptyState";
-import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { armBarFor } from "../../components/narrow-bar";
 import { QueryError } from "../../components/QueryError";
-import { Tabs, tabButtonId } from "../../components/Tabs";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import {
   addressWithParam,
@@ -15,11 +17,9 @@ import {
   useAddressUpdate,
   usePageAddress,
 } from "../../lib/page-address";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { IssuesTable } from "../project/IssuesTable";
 import type { IssueListing } from "../project/issues-table-data";
 import { runningIssueStatuses } from "../project/issues-table-model";
-import { useKeymapScope } from "../shell/keymap";
 import { NewPriority, newPriorityActionIn } from "./NewPriority";
 import { PrioritiesTable } from "./PrioritiesTable";
 import { BACKLOG_STATUSES, usePriorityTitles } from "./priorities-model";
@@ -184,7 +184,7 @@ export function PrioritiesPage(): ReactNode {
   }, [unknownTab, update]);
   // The keys this page's tables are walked with (`j`, `k`, `o`, Enter, and `x` in a table that
   // selects rows), which each of them registers in the `project` scope. The registry holds one
-  // table's per page (`components/table-keys.ts`), and each tab draws exactly one table, so the
+  // table's per page (`@legion/design/components/table-keys`), and each tab draws exactly one table, so the
   // keys are that table's: the priorities, or a fault list. The work under a priority is on its
   // own page, which turns the scope on for that table alone.
   useKeymapScope("project");
@@ -236,7 +236,8 @@ export function PrioritiesPage(): ReactNode {
   // of the commit, so the going reads the render React commits.
   const writtenNow = useRef(written);
   writtenNow.current = written;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `written` is the trigger, not a read; a change to false finds no share owed, since the change to true ended them all and the table's New priority adds none
+  // `written` is the trigger, not a read; a change to false finds no share owed, since the change
+  // to true ended them all and the table's New priority adds none.
   useEffect(() => {
     if (owedLandings.current === 0) return;
     owedLandings.current = 0;

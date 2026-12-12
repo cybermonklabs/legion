@@ -1,11 +1,15 @@
+// The host loads the view's own module lazily; loading it with this file keeps that module graph
+// out of the live view row's `findBy` wait (`MountedLiveViews.test.tsx` says the same).
+import "../agent-view/AgentConversationPage";
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { useKeymapScope } from "@legion/design/shell/keymap";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
@@ -13,12 +17,7 @@ import { liveSocketFor } from "../../api/live-socket";
 import type { Agent } from "../../api/types";
 import { useAgentWorkspace } from "../agent-view/agent-workspace";
 import { MountedLiveViews } from "../agent-view/MountedLiveViews";
-// The host loads the view's own module lazily; loading it with this file keeps that module graph
-// out of the live view row's `findBy` wait (`MountedLiveViews.test.tsx` says the same).
-import "../agent-view/AgentConversationPage";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
 import {
   type QuoteTarget,
   quotableSelection,

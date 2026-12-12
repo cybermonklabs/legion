@@ -1,18 +1,17 @@
-// The rows `act-warnings.test.ts` runs in a child `bun test` of its own to prove that the last
+// The rows `act-warnings.final-hook.test.ts` runs in a child `bun test` of its own to prove that the last
 // `afterEach` of `setup.ts` runs the network report and the act check together, after every reset
 // and restore above it: a row that both checks fail fails with one report naming both, and the row
 // after it starts with nothing that row left. The file's name matches no test pattern, so the
-// suite never runs it. Two rows fail on purpose, with the error `act-warnings.test.ts` expects; a
+// suite never runs it. Two rows fail on purpose, with the error `act-warnings.final-hook.test.ts` expects; a
 // hook of this file fails only when a row starts with something an earlier row left, in any row
 // order, with an error that says which row and what it found.
 import { afterAll, describe, jest, test } from "bun:test";
+import { quietConsoleError } from "@legion/design/testing/act-rule";
+import { type HeldCount, heldCount, useHeldCount } from "@legion/design/testing/held-count";
 import { act, render } from "@testing-library/react";
 import type { ComponentType } from "react";
-
 import { relativeTimeLabel } from "../features/refs/relative-time";
 import { resetTimestampTick, TICK_INTERVAL_MS, Timestamp } from "../features/refs/Timestamp";
-import { quietConsoleError } from "./act-warnings";
-import { type HeldCount, heldCount, useHeldCount } from "./held-count";
 
 /** What each row found at its start that an earlier row left, by the row's name. */
 const startedWith = new Map<string, string[]>();

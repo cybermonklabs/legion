@@ -1,6 +1,9 @@
 import { expect, jest, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { pendingPictureAddress } from "@legion/contracts/dispatch-text-rules";
+import { quietConsoleError } from "@legion/design/testing/act-rule";
+import { onRealTurns, realClock, tick } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import type { FileInsertion, PendingPicture, RetryPlace } from "@legion/proof-editor";
 import { TextSelection, Y } from "@legion/proof-editor/testing";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -8,12 +11,9 @@ import { act, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { StrictMode } from "react";
-import { quietConsoleError } from "../../__tests__/act-warnings";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { onRealTurns, realClock, tick } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import type { ArtifactOwner } from "../../api/client";
 import { renderWith, UPLOADED } from "../artifacts/artifact-upload-fixture";
 import {

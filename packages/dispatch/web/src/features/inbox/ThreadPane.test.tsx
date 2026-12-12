@@ -1,10 +1,9 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
 import { api } from "../../api/client";
 import type { IssueDetails, MyReplyThreadRow } from "../../api/types";
 import { DocumentRuntime } from "../doc/runtime";

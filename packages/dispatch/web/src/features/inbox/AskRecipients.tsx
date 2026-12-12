@@ -1,6 +1,9 @@
+import { pressOfWrite, type WritePress } from "@legion/design/components/focus-place";
+import { heldPress, useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { useTooltips } from "@legion/design/components/surface";
+import { textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useState } from "react";
-
 import {
   api,
   isFollowerNotFound,
@@ -11,12 +14,8 @@ import {
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
-import { pressOfWrite, type WritePress } from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { AgentName, useAgentText } from "../refs/AgentName";

@@ -1,18 +1,12 @@
-import type { Row } from "@tanstack/react-table";
-import { type ReactNode, useContext, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import type { IssueSummary } from "../../api/types";
-import { DataTableCells, DataTableGroupRow } from "../../components/DataTable";
-import { heldPress } from "../../components/held-press";
-import { MultiSelect } from "../../components/MultiSelect";
-import { PanelTrigger } from "../../components/PanelTrigger";
-import { useNestedPanels } from "../../components/useNestedPanels";
+import { DataTableCells, DataTableGroupRow } from "@legion/design/components/DataTable";
+import { heldPress } from "@legion/design/components/held-press";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import { PanelTrigger } from "@legion/design/components/PanelTrigger";
 import {
-  issueStatusScale,
   selectedCardBg,
   surfaceMutedHoverBg,
   textMutedOnCanvas,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   borderDefault,
   focusVisibleRing,
@@ -22,7 +16,13 @@ import {
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { Row } from "@tanstack/react-table";
+import { type ReactNode, useContext, useRef, useState } from "react";
+import { Link } from "react-router-dom";
+import type { IssueSummary } from "../../api/types";
+import { useNestedPanels } from "../../components/useNestedPanels";
+import { issueStatusScale } from "../../theme/classes";
 import { buildIssuePath } from "../refs/page-routes";
 import { issueStatuses, statusLabel } from "./board-model";
 import { AllInContext } from "./issues-table-columns";

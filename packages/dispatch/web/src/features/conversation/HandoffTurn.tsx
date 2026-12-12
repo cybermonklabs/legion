@@ -1,10 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
-
-import { api } from "../../api/client";
-import { ScrollingText } from "../../components/ScrollingText";
-import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
-import { textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   dangerText,
   linkText,
@@ -12,7 +6,12 @@ import {
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
+import { api } from "../../api/client";
+import { ScrollingText } from "../../components/ScrollingText";
+import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";

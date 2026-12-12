@@ -1,4 +1,6 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { controlBar } from "@legion/design/testing/chips-line";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -12,15 +14,12 @@ import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
-import { controlBar } from "../../__tests__/chips-line";
 import { answerRequests } from "../../__tests__/network";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type { ArchitectureSource, InboxRow, IssueSummary } from "../../api/types";
 import { withWaitingOnPerson } from "../inbox/inbox-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { ProjectPage } from "./ProjectPage";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -282,7 +281,7 @@ test("any other failure of the source lookup is shown, never silently turned int
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: on Issues, the Architecture tab exists only
+// The Layout rule (`packages/design/AGENTS.md`), point 6: on Issues, the Architecture tab exists only
 // once the source read says there is a source, so Navigation says the read is still out, or that
 // it failed and can be retried, rather than gaining a tab from a read the reader never saw.
 test("on Issues, Navigation says the source read is pending, or failed with a Retry that brings the Architecture tab", async () => {

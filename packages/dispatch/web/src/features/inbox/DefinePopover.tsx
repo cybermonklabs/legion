@@ -1,27 +1,28 @@
-import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
-
-import { api } from "../../api/client";
-import type { Definition } from "../../api/types";
-import { boxInSight } from "../../components/focus-place";
-import { useTooltips } from "../../components/tooltips";
-import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { boxInSight } from "@legion/design/components/focus-place";
+import { useTooltips } from "@legion/design/components/surface";
 import {
   borderDefault,
   card,
   linkHoverText,
   linkText,
+  skeletonBg,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
+import { rangeBoxOutsideFolds } from "@legion/proof-editor/fold-anchor";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Link } from "react-router-dom";
+import { api } from "../../api/client";
+import type { Definition } from "../../api/types";
+import { pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import {
   liveDotBg,
   pageInkText,
   pageMutedText,
   pageQuietText,
   pageSegmentDoneBg,
-  skeletonBg,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import {

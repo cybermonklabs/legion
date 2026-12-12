@@ -1,16 +1,22 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { realClock } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  inputClasses,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
-import { realClock } from "../../__tests__/fake-clock";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type {
   Artifact,
@@ -21,22 +27,8 @@ import type {
   DecisionKeep,
   IssueDecisions,
 } from "../../api/types";
-import {
-  pageFailedText,
-  pageHairBorder,
-  pagePaperBg,
-  pageWordsText,
-  textMutedOnCanvas,
-} from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  inputClasses,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+import { pageFailedText, pageHairBorder, pagePaperBg, pageWordsText } from "../../theme/classes";
+import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { DecisionCard } from "../margin/DecisionCard";
 import type { DecisionMarginItem } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

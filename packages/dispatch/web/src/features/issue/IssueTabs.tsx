@@ -1,7 +1,6 @@
+import { Tabs } from "@legion/design/components/Tabs";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-
-import { Tabs } from "../../components/Tabs";
 import { buildIssuePath, type IssueTab } from "../refs/page-routes";
 import { issueTabs } from "./issue-tab-list";
 

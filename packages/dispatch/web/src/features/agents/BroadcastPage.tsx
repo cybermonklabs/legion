@@ -1,21 +1,7 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { Link, useParams } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { broadcastQuery } from "../../api/queries";
-import type {
-  Agent,
-  BroadcastExclusion,
-  BroadcastRecipient,
-  MessageDeliveryMode,
-} from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
-import { heldPress } from "../../components/held-press";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { LabelPill } from "../../components/Pill";
-import { useNavigationState } from "../../lib/page-address";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { heldPress } from "@legion/design/components/held-press";
+import { LabelPill } from "@legion/design/components/Pill";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
   card,
@@ -26,7 +12,20 @@ import {
   secondaryButtonText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { Link, useParams } from "react-router-dom";
+import { api } from "../../api/client";
+import { broadcastQuery } from "../../api/queries";
+import type {
+  Agent,
+  BroadcastExclusion,
+  BroadcastRecipient,
+  MessageDeliveryMode,
+} from "../../api/types";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { useNavigationState } from "../../lib/page-address";
 import {
   capabilityLabel,
   deliveryMode,

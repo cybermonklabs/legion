@@ -1,11 +1,11 @@
 import { beforeAll, beforeEach, expect, jest, spyOn, test } from "bun:test";
+import { realClock } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { deletePendingEdits, openPendingEdits } from "@legion/proof-editor/transport";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import manifest from "../../../../../envoy/internal/dispatch/pmdoc/schema/blocks.json";
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -17,7 +17,6 @@ import {
   renderProofDocument,
 } from "../../__tests__/proof-document";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
 import type { ArtifactText } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

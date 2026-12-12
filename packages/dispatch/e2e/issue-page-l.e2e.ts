@@ -850,7 +850,7 @@ test("what the reader sends from the box as a reply to an agent's comment in the
 });
 
 // Records focus moves while the landing's own wait runs; the module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 async function watchLandingFocus(page: Page): Promise<() => Promise<string[]>> {
   const moves = await page.evaluateHandle(() => {
     const seen: string[] = [];
@@ -875,7 +875,7 @@ async function seedSendLanding(): Promise<{ key: string; parent: string }> {
 }
 
 // @webkit: the configuration's focused-control removal with no focusout, here the parent's
-// link; the module doc of `components/focus-place.ts` states the rule.
+// link; the module doc of `packages/design/src/components/focus-place.ts` states the rule.
 // SLOW(>=2s): a held send across a live update, then 12 s covering the landing's 10 s fallback.
 test("a comment from the line at the foot that lands after a live update took away the control the reader moved to leaves the focus on the body and scrolls nothing @webkit", async ({
   browser,
@@ -917,7 +917,7 @@ test("a comment from the line at the foot that lands after a live update took aw
 });
 
 // @webkit: the configuration's focused-control removal with no focusout, here the parent's
-// link; the module doc of `components/focus-place.ts` states the rule.
+// link; the module doc of `packages/design/src/components/focus-place.ts` states the rule.
 // SLOW(>=2s): a held reply across a live update, then 12 s covering the history landing's wait.
 test("a reply to a turn of the history that lands after a live update took away the control the reader moved to leaves the focus on the body and scrolls nothing @webkit", async ({
   browser,
@@ -1028,7 +1028,7 @@ async function sendUnderView(page: Page, seeded: { ask: string; key: string }) {
 }
 
 // @webkit: the configuration's focused-control removal with no focusout, here the parent's
-// link; the module doc of `components/focus-place.ts` states the rule.
+// link; the module doc of `packages/design/src/components/focus-place.ts` states the rule.
 // SLOW(>=2s): a held reply across a live update, then a 3 s watch after the box hides.
 test("under a view a reply that lands after a live update took away the control the reader moved to leaves the focus on the body and scrolls nothing @webkit", async ({
   browser,
@@ -1055,7 +1055,7 @@ test("under a view a reply that lands after a live update took away the control 
 });
 
 // Reads the give-back after a focus move during the send; the module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 // SLOW(>=2s): a held reply across a focus move, then a 3 s watch after the box hides.
 test("under a view a reply that lands after the reader moved the focus elsewhere leaves the focus where the reader put it", async ({
   browser,

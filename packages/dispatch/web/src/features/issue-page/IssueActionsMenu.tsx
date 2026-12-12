@@ -1,15 +1,16 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { secondaryButtonDisabledText } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   pageHairBorder,
   pageHeaderControl,
   pagePaperBg,
   pageRowHoverBg,
 } from "../../theme/classes";
-import { pageInkText, secondaryButtonDisabledText } from "../../theme/shell-classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
+import { closeOnPressOutside } from "./press-outside";
 
 /**
  * The header's one overflow menu: the pin, close, reopen, and the control that gives the issue a
@@ -55,11 +56,7 @@ export function IssueActionsMenu({ actions }: { actions: readonly IssueAction[] 
   // would otherwise cover the page's own first row until the reader pressed the control again.
   useEffect(() => {
     if (!open) return;
-    const closeOutside = (event: PointerEvent) => {
-      if (!(event.target instanceof Node) || wrapper.current?.contains(event.target) !== true) {
-        setOpen(false);
-      }
-    };
+    const closeOutside = closeOnPressOutside(wrapper, () => setOpen(false));
     // The press is the open group's alone, as a menu's is: the page's own Escape - which closes
     // a document opened in place of the outline (`OpenedDocument.tsx`) - waits for the next one.
     // An input method's Escape (`inputMethodKey`) is the input method's, and the group stays

@@ -1,4 +1,63 @@
 import { awaitsDecision, INBOX_DISMISSED_PAGE } from "@legion/contracts/dispatch-api-constants";
+import type { BarActionProps } from "@legion/design/components/BarAction";
+import { textGlyph } from "@legion/design/components/bar-look";
+import { ControlRow } from "@legion/design/components/ControlRow";
+import { type ControlSize, controlPadding } from "@legion/design/components/control-names";
+import type { DisplayMenuProps, DisplayMenuSection } from "@legion/design/components/DisplayMenu";
+import { EmptyState } from "@legion/design/components/EmptyState";
+import type { FilterChip } from "@legion/design/components/filter-chips";
+import {
+  armAtRowMarks,
+  armHandOff,
+  firstFocusableIn,
+  focusLost,
+  focusOwnStop,
+  pressMadeIn,
+} from "@legion/design/components/focus-place";
+import { heldPress, useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { type ListMarks, MultiSelect } from "@legion/design/components/MultiSelect";
+import { pillClassName } from "@legion/design/components/Pill";
+import { SearchBox } from "@legion/design/components/SearchBox";
+import type { SegmentedControlProps } from "@legion/design/components/SegmentedControl";
+import {
+  focusListStop,
+  landMarkedControl,
+  SelectionBar,
+  type SelectionOverflow,
+  useLastMarkedPlace,
+} from "@legion/design/components/SelectionBar";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import {
+  DIALOG_SCOPE,
+  type KeyBinding,
+  type KeymapScope,
+  type ShortcutEffect,
+  takesText,
+  useKeymap,
+  useKeymapScope,
+} from "@legion/design/shell/keymap";
+import {
+  closestMatching,
+  focusedMatching,
+  roveFocus,
+  roveIndex,
+} from "@legion/design/shell/roving";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
+import { textMutedOnCanvas, textPrimaryOnSurface } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  focusVisibleRing,
+  linkHoverText,
+  linkText,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textMutedOnSurfaceMuted,
+} from "@legion/design/theme/shell-classes";
 import { hashKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type FocusEvent,
@@ -15,40 +74,11 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { Link } from "react-router-dom";
-
 import { askThreadQuery, inboxQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import type { AskRead, InboxRow, MyReplyRow } from "../../api/types";
 import { ANSWERS_PATH } from "../../app-route-paths";
-import type { BarActionProps } from "../../components/BarAction";
-import { textGlyph } from "../../components/bar-look";
-import { ControlRow } from "../../components/ControlRow";
-import { type ControlSize, controlPadding } from "../../components/control-names";
-import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
-import { EmptyState } from "../../components/EmptyState";
-import type { FilterChip } from "../../components/filter-chips";
-import {
-  armAtRowMarks,
-  armHandOff,
-  firstFocusableIn,
-  focusLost,
-  focusOwnStop,
-  pressMadeIn,
-} from "../../components/focus-place";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
-import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
-import { SearchBox } from "../../components/SearchBox";
-import type { SegmentedControlProps } from "../../components/SegmentedControl";
-import {
-  focusListStop,
-  landMarkedControl,
-  SelectionBar,
-  type SelectionOverflow,
-  useLastMarkedPlace,
-} from "../../components/SelectionBar";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useNestedPanels } from "../../components/useNestedPanels";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
 import {
@@ -57,20 +87,6 @@ import {
   useAddressNavigate,
   useNavigationState,
 } from "../../lib/page-address";
-import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  focusVisibleRing,
-  linkHoverText,
-  linkText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import type { AskAnswered } from "../ask-body/ask-writes";
@@ -97,18 +113,7 @@ import {
 } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import {
-  DIALOG_SCOPE,
-  type KeyBinding,
-  type KeymapScope,
-  type ShortcutEffect,
-  takesText,
-  useKeymap,
-  useKeymapScope,
-} from "../shell/keymap";
-import { closestMatching, focusedMatching, roveFocus, roveIndex } from "../shell/roving";
-import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY, useMediaQuery } from "../shell/useDialog";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
+import { PHONE_VIEWPORT_QUERY, READING_PANE_QUERY } from "../shell/viewport-queries";
 import {
   defineSelectionKey,
   quotableSelection,
@@ -2057,7 +2062,7 @@ function InboxBody({
    *  (`followFocus`, `forgetPaneReturn`, `move`). The column's own hand-off (below `paneScroller`)
    *  is the one writer of `ownLeave`, its decision at the commit that takes the element away, and
    *  makes the note anew without it once the column shows another question with the element still
-   *  in the page (`components/focus-place.ts`'s doc has the rule). */
+   *  in the page (`packages/design/src/components/focus-place.ts`'s doc has the rule). */
   const paneFocus = useRef<{
     element: Element;
     pane: Element;
@@ -2350,8 +2355,8 @@ function InboxBody({
   // focus to the column's stop for that Send, or for a press or a key of the reader's armed in the
   // column once it shows another question (`pressMadeIn`), and with no column stop drawn to the
   // list's own stop as `focusEmptyList` says. A note still in the page once the column shows
-  // another question is made anew for that question (`components/focus-place.ts`'s doc has the
-  // rule).
+  // another question is made anew for that question
+  // (`packages/design/src/components/focus-place.ts`'s doc has the rule).
   useLayoutEffect(() => {
     const noted = paneFocus.current;
     if (noted === null) return;
@@ -2381,8 +2386,8 @@ function InboxBody({
   // scroll to the column's stop, from which the column's own hand-off above decides again as the
   // column goes, or below 1280 px to where the row stood among the rows (`landWhereRowStood`).
   // Where the commit draws no column or view stop, it moves a loss of the reader's to the list's
-  // own stop where the list holds no row (`focusEmptyList`; `components/focus-place.ts`'s doc has
-  // the rule).
+  // own stop where the list holds no row (`focusEmptyList`;
+  // `packages/design/src/components/focus-place.ts`'s doc has the rule).
   /** The row the hand-off below found gone at a commit that drew no column yet, its own Send
    *  letting it leave: the decision that hand-off keeps for the commit that draws the column's
    *  focus stop. Null at every other commit. */
@@ -2446,8 +2451,8 @@ function InboxBody({
   // than taking the bar away. A coming or going the reader did not cause - a refetch, or another
   // session's change, that takes the marked rows out of the list, with nothing of theirs armed -
   // leaves the focus where the loss left it, on the body, and nothing scrolls, as
-  // `components/focus-place.ts` answers every such loss. The note is dropped once the page is no
-  // longer the phone's, or the reading view shows another row.
+  // `packages/design/src/components/focus-place.ts` answers every such loss. The note is dropped
+  // once the page is no longer the phone's, or the reading view shows another row.
   useLayoutEffect(() => {
     const held = phoneBarFocus.current;
     if (held === null) return;
@@ -4364,7 +4369,7 @@ function InboxBody({
     // for the selection bar's hand-off, so it is named.
     //
     // The box the column scrolls in has the browser's own scroll anchoring off, as the project
-    // List's box has (`components/DataTable.tsx`): the anchor keeps the reader's row in it, and
+    // List's box has (`@legion/design/components/DataTable`): the anchor keeps the reader's row in it, and
     // the anchor gives the box this value back when its hold after a press ends
     // (`AnchoringHold.release`). With it on, WebKit at 1440 px scrolled the
     // box 134 px after the bar's Snooze of two rows above the view, once the hold had ended and

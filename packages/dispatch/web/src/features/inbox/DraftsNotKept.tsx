@@ -1,10 +1,9 @@
-import type { ReactNode } from "react";
-
 import {
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
 import {
   DRAFT_KEPT_UNITS,
   type NotKeptReason,

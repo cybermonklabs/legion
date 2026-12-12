@@ -1,3 +1,20 @@
+import { Chip } from "@legion/design/components/Chip";
+import { ControlRow } from "@legion/design/components/ControlRow";
+import {
+  columnFilterChip,
+  columnFilterPicks,
+  type FilterChip,
+} from "@legion/design/components/filter-chips";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import { SelectionBar } from "@legion/design/components/SelectionBar";
+import { StepButton } from "@legion/design/components/StepButton";
+import {
+  borderDefault,
+  surfaceBg,
+  surfaceMutedBg,
+  textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import type { SortingState, Table } from "@tanstack/react-table";
 import {
   type ReactNode,
@@ -9,25 +26,8 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import type { IssueSummary } from "../../api/types";
-import { Chip } from "../../components/Chip";
-import { ControlRow } from "../../components/ControlRow";
-import {
-  columnFilterChip,
-  columnFilterPicks,
-  type FilterChip,
-} from "../../components/filter-chips";
-import { MultiSelect } from "../../components/MultiSelect";
-import { SelectionBar } from "../../components/SelectionBar";
-import { StepButton } from "../../components/StepButton";
 import { useAddressUpdate } from "../../lib/page-address";
 import { issueStatusScale } from "../../theme/classes";
-import {
-  borderDefault,
-  surfaceBg,
-  surfaceMutedBg,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
 import { issueStatuses, statusLabel } from "./board-model";
 import { IssueFlagChips, UnclaimedUnchecked } from "./IssueFlags";
 import { useIssueFilters } from "./issue-filters";

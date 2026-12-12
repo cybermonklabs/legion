@@ -3,11 +3,10 @@ import {
   SEARCH_OPERATOR_OR,
   SEARCH_OPERATOR_PHRASE,
 } from "@legion/contracts/dispatch-api-constants";
+import { badgeLow } from "@legion/design/theme/classes";
+import { surfaceMutedBg, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-
 import type { SearchOperator } from "../../api/types";
-import { badgeLow } from "../../theme/classes";
-import { surfaceMutedBg, textMutedOnSurface } from "../../theme/shell-classes";
 
 /** The three operator forms the search reads, each as a person writes it and what it does to
  *  the list. They are offered while the query is typed, so nobody has to know them already. */

@@ -2,6 +2,7 @@
 
 The React app for Dispatch (`web/`) and its Playwright suite (`e2e/`).
 The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
+`packages/design/AGENTS.md` has the design rules every app of `@legion/design` follows: keys, truncation, the shared controls and their one-definition check, the focus hand-off and the hold, type, spacing and colour, help text, `quietConsoleError()` and the layout rule.
 `README.md` has the commands, the local instance, and the accessibility and visual review.
 `e2e/README.md` has the end-to-end suite, its projects and its Playwright configuration.
 `e2e/acceptance/README.md` has the acceptance drivers.
@@ -11,22 +12,11 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 
 ## Code (paths under `web/src/`)
 
-- Truncate inside a flex control with `components/TruncatedText.tsx`.
-
-- `components/one-definition.test.ts` holds each page to the shared components of `components/` (`ARCHITECTURE.md`).
-  It refuses a page's own search box, `<table>`, panel, hand-written control mark and value import of the table library, but not a `<select>`.
-  It also refuses a page's own list filter: an `<input>` with `role="combobox"` or `aria-autocomplete`, or a text-taking `<input>` with `aria-controls`.
-  It also refuses a page's own chip, a `<button>` whose opening tag holds `rounded-full` and `aria-pressed`: a page draws `components/Chip.tsx`.
+- `components/one-definition.test.ts` runs the package's one-definition check over `features/` (`ARCHITECTURE.md`), with the exceptions of `packages/dispatch/web/scripts/design-app.ts`.
   The chip mark's one exception is the contents panel's Focus branch switch in `features/issue-page/IssueContents.tsx`, a switch with a knob and not a chip, excepted as that one element (`CHIP_EXCEPTIONS`).
-  It also refuses, with no exception, a page's own menu of radio or check items and its own radio group, the role `menuitemradio`, `menuitemcheckbox` or `radiogroup` wherever the page names it: a page draws `components/DisplayMenu.tsx` or `components/MultiSelect.tsx`.
-  It reads an `<input>`'s or a `<button>`'s opening tag as text up to its first `<` or `>` outside a quoted string or a template literal, other than the `>` of an arrow (`=>`), so an attribute written after such a `<` or `>` inside a JSX expression is not seen.
-  In the seven features it names in `ADDRESS_FEATURES`, it also refuses every read or write of the address that goes round `lib/page-address.ts`.
-
-- One primary per screen, chrome after it; type 22px, 15px, `text-sm`, `text-xs`; spacing in 4px steps; colour means state.
-
-- A control carries no help text: no sentence under a box, in a placeholder or in a tooltip that explains how the app works.
-  A control has no visible text at all where its icon or its place says what it does; it keeps its accessible name (`aria-label`).
-  How to use the app is explained on a help page, not on the controls.
+  The test also holds Dispatch's own address rule, which the package's check does not carry.
+  In every feature, its `HAND_JOINED_QUERY` refuses a query parameter written by hand into an address, except the API requests that `API_QUERY_EXCEPTIONS` names.
+  In the eight features that its `ADDRESS_FEATURES` names, its address marks (`ADDRESS_MARKS`) also refuse every read or write of the address that goes round `lib/page-address.ts`.
 
 - Lint misses a namespace import (`import * as`) that shows an agent outside `features/refs/AgentName.tsx` (`ARCHITECTURE.md`), so review for it.
 
@@ -34,5 +24,3 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
   It refuses them under `web/src` except in `features/doc/editor.ts` (`biome.json` and `web/scripts/check-editor-imports.ts`).
 
 - Bumping a package that a file in the root `patches/` patches means redoing its patch: Bun skips a stale patch silently.
-
-- In a unit test, silence `console.error` only with `quietConsoleError()` (`__tests__/act-warnings.ts` says why): a row's own spy or replacement turns the act rule off.

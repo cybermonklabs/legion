@@ -1,8 +1,15 @@
 import type { LegionStepRole } from "@legion/contracts";
 import { isLegionRole, isStepRole, LEGION_ROLES } from "@legion/contracts/legion-roles";
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { textMutedOnCanvas, textPrimaryOnSurface } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  card,
+  textMutedOnSurface,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-
 import { issueCollaboratorsQuery } from "../../api/queries";
 import type {
   IssueCollaboratorAgent,
@@ -10,15 +17,7 @@ import type {
   IssueCollaboratorPerson,
   IssueCollaborators,
 } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
-import { textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
-import {
-  borderDefault,
-  card,
-  textMutedOnSurface,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { Timestamp } from "../refs/Timestamp";
 

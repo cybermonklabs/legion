@@ -3,11 +3,10 @@ import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
+import { realClock } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
-import { realClock } from "../__tests__/fake-clock";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,

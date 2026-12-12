@@ -8,15 +8,19 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { abortOnReaderAct } from "@legion/design/components/reader-acts";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { useKeymapScope } from "@legion/design/shell/keymap";
+import { focusPageMain } from "@legion/design/shell/roving";
+import { dialogOpen } from "@legion/design/shell/useDialog";
+import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
+import { nextFrame } from "@legion/design/testing/frames";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
-import { nextFrame } from "../../__tests__/frames";
 import { installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import {
@@ -52,7 +56,6 @@ import type {
   Subscriber,
   UserState,
 } from "../../api/types";
-import { abortOnReaderAct } from "../../components/reader-acts";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { answeredWithErrorGuidance, keptForRoleWait, queuedWait } from "../conversation/delivery";
 import { conversationItemId, pinnedItemMarker } from "../issue/pins";
@@ -64,10 +67,6 @@ import {
 } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
-import { focusPageMain } from "../shell/roving";
-import { dialogOpen } from "../shell/useDialog";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { stepRecord } from "../steps/step-record-fixture";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";

@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-
 import { railNeedsYouBadgeBg, railNeedsYouBadgeText } from "../../theme/shell-classes";
 
 /** The Inbox's one number as a badge beside the word Inbox: the navigation's and the phone Inbox

@@ -1,30 +1,8 @@
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
-import { useQuery } from "@tanstack/react-query";
-import {
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
-
-import { api, type WriteMethod } from "../../api/client";
-import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
-import type {
-  Agent,
-  BroadcastCreated,
-  Comment,
-  CommentDelivery,
-  Message,
-  MessageDelivery,
-} from "../../api/types";
-import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
-import { useHeldThroughAnswer } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
-import { useSending } from "../../hooks/useSending";
-import { newSendKey } from "../../lib/send-key";
-import { primaryButton, textPrimaryOnSurface } from "../../theme/classes";
+import { ARM_ON_PRESS, causedByReader, focusLost } from "@legion/design/components/focus-place";
+import { useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { useDialog } from "@legion/design/shell/useDialog";
+import { primaryButton, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   backdrop50,
   borderDefault,
@@ -35,7 +13,29 @@ import {
   secondaryButtonText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { api, type WriteMethod } from "../../api/client";
+import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
+import type {
+  Agent,
+  BroadcastCreated,
+  Comment,
+  CommentDelivery,
+  Message,
+  MessageDelivery,
+} from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { useSending } from "../../hooks/useSending";
+import { newSendKey } from "../../lib/send-key";
 import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { BroadcastComposer } from "../agents/BroadcastComposer";
@@ -79,7 +79,6 @@ import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from ".
 import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
 import { commentQuery } from "../refs/reference-target";
-import { useDialog } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";
 import { type Shape, shape } from "../writes/tab-storage";

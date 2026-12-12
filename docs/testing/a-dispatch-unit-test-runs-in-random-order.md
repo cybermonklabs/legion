@@ -1,13 +1,20 @@
 # A Dispatch unit test runs in random order
 
 `packages/dispatch/bunfig.toml` sets `[test] randomize = true`.
-Bun reads that file only from the directory it starts in, and `bun run <script>` starts in the package's directory, so the file reaches `bun run test`, `test:web`, `test:web:cold`, `test:harness` and `test:repeat` from any directory, and with them CI's "Test dispatch dashboard" and "Test dispatch harness" steps and the weekly repeated run.
+Bun reads that file only from the directory it starts in, and `bun run <script>` starts in the package's directory, so the file reaches `bun run test`, `test:web`, `test:web:cold`, `test:harness` and `test:repeat` from any directory, and with them the weekly repeated run.
+In `.github/workflows/ci-job-dispatch-ui.yaml`, unit `dispatch-ui/dispatch-ui` runs `//packages/dispatch:bun_test` and `//packages/dispatch:bun_test_web_sign_out` in "Run the reached dispatch-ui targets with Bazel".
+Unit `dispatch-ui/dispatch-ui-harness` runs `//packages/dispatch:bun_test_harness` in "Run the reached dispatch-ui-harness targets with Bazel".
 It also reaches a `bun test <file>` started in `packages/dispatch`, but not one started from the repository root or from a subdirectory.
+`packages/design/bunfig.toml` sets it for the design package, and `packages/design/consumer/bunfig.toml` for its consumer, whose `test` script also passes `--randomize`.
+The design package's configuration also sets `root = "./tests"`, so it discovers only package rows, not the consumer's.
+The package's `bun run test` and the consumer's `bun run test` run in random order too and print their seeds.
+CI runs them as `//packages/design:bun_test` and `//packages/design:bun_test_consumer` in unit `dispatch-ui/dispatch-ui`, through "Run the reached dispatch-ui targets with Bazel".
 Each `web/src/` and `e2e/` path below is under `packages/dispatch`, and each command runs there.
 
 - To reproduce a failing row, run its file alone with the seed its lane printed in its summary (` --seed=<n>`):
   `bun run test:web web/src/<file> --seed=<n>`, `bun run test:web:cold web/src/<file> --seed=<n>` for a row of the web-cold lane, or `bun run test:harness e2e/__tests__/<file> --seed=<n>`.
   Add `--rerun-each=<k>` for a row that first failed on run k, which the report of `bun run test:repeat` names.
+  A row of the design package is run again the same way from `packages/design`: `bun run test tests/<file> --seed=<n>`.
   The order of the tests in a file depends only on the seed and on that file, so this repeats the order the row failed in.
   A row that failed from the lane's load, such as one that times a real process, or from another file that ran beside it, can pass alone:
   run it with the files that ran beside it, or under the same load.

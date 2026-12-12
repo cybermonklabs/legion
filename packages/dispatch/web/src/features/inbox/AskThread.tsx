@@ -1,27 +1,28 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import type { MutationKey, UseQueryResult } from "@tanstack/react-query";
-import { hashKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useContext, useRef, useState } from "react";
-
-import type { ArtifactOwner, WriteMethod } from "../../api/client";
-import { holdReadThrough } from "../../api/read-bound";
-import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
-import { ARM_ON_PRESS } from "../../components/focus-place";
-import { useHeldThroughAnswer } from "../../components/held-press";
-import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
-import { useTooltips } from "../../components/tooltips";
-import { useSending } from "../../hooks/useSending";
-import { textPrimaryOnSurfaceMuted } from "../../theme/classes";
+import { ARM_ON_PRESS } from "@legion/design/components/focus-place";
+import { useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { useTooltips } from "@legion/design/components/surface";
+import { textPrimaryOnSurfaceMuted } from "@legion/design/theme/classes";
 import {
   borderDefault,
-  pageInkText,
-  pageLineBorder,
-  pageQuietText,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import {
+  hashKey,
+  type MutationKey,
+  type UseQueryResult,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { type ReactNode, useContext, useRef, useState } from "react";
+import type { ArtifactOwner, WriteMethod } from "../../api/client";
+import { holdReadThrough } from "../../api/read-bound";
+import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { useSending } from "../../hooks/useSending";
+import { pageInkText, pageLineBorder, pageQuietText } from "../../theme/shell-classes";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";

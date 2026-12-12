@@ -1,4 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { precedes } from "@legion/design/testing/document-order";
+import { settle } from "@legion/design/testing/fake-clock";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
+import { selectedCardBg } from "@legion/design/theme/classes";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
@@ -6,15 +10,11 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { renderToString } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
-
 import { displayTree } from "../../__tests__/display-trees";
-import { precedes } from "../../__tests__/document-order";
-import { settle } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { answerQuestionOf, NAMED_QUESTION } from "../../__tests__/question-answers";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -28,7 +28,6 @@ import type {
   ReferenceTarget,
   ReferenceTargets,
 } from "../../api/types";
-import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
 import { editorAttributes } from "../doc/editor-attributes";
 import { issueDecisionsQuery } from "../doc/spec-marks";

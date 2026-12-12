@@ -1,13 +1,12 @@
+import { useKeymap } from "@legion/design/shell/keymap";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useCallback, useState } from "react";
 import { createPortal } from "react-dom";
-
 import { primarySpec } from "../../../api/issue-cache";
 import { userStateQuery } from "../../../api/queries";
 import { labelsControlName } from "../../issue/IssueLabels";
 import { stateForIssue } from "../../issue/pins";
 import { useMargin } from "../../margin/margin-context";
-import { useKeymap } from "../../shell/keymap";
 import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "../details-rows";
 import type { IssueField } from "../IssueFieldForms";
 import { IssueMarginCards, IssueMarginPanel } from "../IssueMargin";

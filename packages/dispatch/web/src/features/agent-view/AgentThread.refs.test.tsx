@@ -5,14 +5,17 @@ import {
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
 import type { AgentStreamCommand } from "@legion/contracts";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressInputMethodKey,
+} from "@legion/design/testing/input-method-keys";
 // biome-ignore lint/style/noRestrictedImports: the plain Enter goes the way the input method's Enters went (`pressInputMethodKey`), so only the composition mark differs
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode } from "../../__tests__/graph-fixture";
-import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { api } from "../../api/client";

@@ -1,39 +1,32 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { type MutationKey, useQuery } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-
-import type { WriteBounds } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
-import type { AskRewriteAnswer } from "../../api/types";
-import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
-import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
-import { Dot, KindBullet } from "../../components/RowMarks";
-import { useTooltips } from "../../components/tooltips";
-import { TIMING_ACTION } from "../../lib/timing-contract";
-import { usePressCapture } from "../../lib/usePressCapture";
+import { ARM_ON_PRESS, firstFocusableIn } from "@legion/design/components/focus-place";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { useTooltips } from "@legion/design/components/surface";
 import {
-  askQuestionProse,
   growingField,
   inlineWarningText,
-  pageKindBullet,
-  pageKindTag,
-  pageStateText,
   primaryButtonDisabled,
   textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   linkHoverText,
   linkText,
-  pageInkFill,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   secondaryButton,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type MutationKey, useQuery } from "@tanstack/react-query";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import type { WriteBounds } from "../../api/client";
+import { whoAmIQuery } from "../../api/queries";
+import type { AskRewriteAnswer } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { Dot, KindBullet } from "../../components/RowMarks";
+import { TIMING_ACTION } from "../../lib/timing-contract";
+import { usePressCapture } from "../../lib/usePressCapture";
+import { askQuestionProse, pageKindBullet, pageKindTag, pageStateText } from "../../theme/classes";
+import { pageInkFill, pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { type AskAnswerActions, AskAnswerArea } from "../inbox/AskAnswerArea";
@@ -352,7 +345,8 @@ export function AskBody({
   // Where the focus goes as the form changes under it: off a vanishing form or a control that
   // disables itself under the reader's focus, and back to the pressed control after a refusal of
   // the form (`useAnswerFormFocus`). A close of the reader's own keeps its landing
-  // (`closedByReader`); the module doc of `components/focus-place.ts` states the rule.
+  // (`closedByReader`); the module doc of `packages/design/src/components/focus-place.ts` states
+  // the rule.
   const [formRef, trackForm] = useAnswerFormFocus({
     closedByReader,
     formRefusal,
@@ -379,7 +373,7 @@ export function AskBody({
   // refusing after the clarification lands; a focus the button still holds then goes where the
   // form's own hand-off puts it (`handOffFocus`), with the landing of the reader's own act where
   // their question back took the button away (`askedBack`); the module doc of
-  // `components/focus-place.ts` states the rule.
+  // `packages/design/src/components/focus-place.ts` states the rule.
   const focusedChoice = useRef<HTMLButtonElement | null>(null);
   const focusAskBackInstead = useCallback(
     (button: HTMLButtonElement | null) => {

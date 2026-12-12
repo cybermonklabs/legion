@@ -1,10 +1,11 @@
 import { spyOn } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { useKeymapScope } from "@legion/design/shell/keymap";
 import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
 import {
@@ -16,8 +17,6 @@ import {
 import { api } from "../../api/client";
 import type { Actor, CommentWithTrees, IssueAskRow } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymapScope } from "../shell/keymap";
 import { KEY_HOURS } from "../writes/write-words";
 import { useCurrentPoint } from "./current-point";
 import { IssueComposer } from "./IssueComposer";

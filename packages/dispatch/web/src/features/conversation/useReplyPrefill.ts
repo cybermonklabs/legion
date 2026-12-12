@@ -55,7 +55,7 @@ export function useReplyPrefill({
     // A standing box never takes the focus for its own target: nobody asked for it, and the
     // Inbox column mounts one for every row the reader steps onto. Nor does a reply its host drew
     // again from a held send (`replyKept`): the Reply that asked for the focus has ended, and the
-    // module doc of `components/focus-place.ts` states the rule.
+    // module doc of `packages/design/src/components/focus-place.ts` states the rule.
     const takeFocus = () => {
       if (!standing && !replyKept) field.current?.textarea()?.focus();
     };

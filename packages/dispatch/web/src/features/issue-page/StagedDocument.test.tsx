@@ -1,10 +1,10 @@
 import { beforeEach, expect, test } from "bun:test";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import type { NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { answerRequests } from "../../__tests__/network";
 import {
@@ -14,7 +14,6 @@ import {
   documentSurfaceHandlers,
 } from "../../__tests__/proof-document";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { KEPT_SCROLLER } from "../../components/scroll-box-names";
 import { STAGED_DOCUMENT_LABEL } from "../../components/scroller-labels";
 import type { EditorHandle } from "../doc/editor";

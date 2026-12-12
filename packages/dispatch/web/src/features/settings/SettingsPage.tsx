@@ -1,13 +1,12 @@
+import { placeInView, whereTheReaderIs } from "@legion/design/shell/readers-place";
+import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef } from "react";
 import { useLocation } from "react-router-dom";
-
-import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { GrantsSection } from "../credentials/GrantsSection";
 import { credentialPendingQuery } from "../credentials/pending";
 import { SignInsSection } from "../credentials/SignInsSection";
 import { DeliverySettingsForm } from "../delivery/DeliverySettingsForm";
-import { placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { IssuePagePreference } from "../issue-page/IssuePagePreference";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { AgentTokensSection } from "./AgentTokensSection";
@@ -29,7 +28,7 @@ function fragmentId(hash: string): string | undefined {
 
 /**
  * Settings. Its groups, in this order, one under another in a single column at every width
- * (the layout rule of `packages/dispatch/web/src/AGENTS.md`, dispatch://INFRA-5200):
+ * (the layout rule of `packages/design/AGENTS.md`, "Layout", point 1):
  *
  * 1. Heading: the page's title and the one line that says what it holds.
  * 2. Projects (`ProjectsSection`).
@@ -56,7 +55,7 @@ export function SettingsPage(): ReactNode {
   // has scrolled since, by wheel, touch or keys or by the scroll position moving from where the
   // first scroll left it: where the reader has gone is theirs. Each scroll is the page placing
   // what it draws, so it goes through the one call that records it (`placeInView`,
-  // `features/doc/readers-place.ts`), and where it left the reader is read there too: Settings
+  // `@legion/design/shell/readers-place`), and where it left the reader is read there too: Settings
   // scrolls as one document, so the box is the page (`whereTheReaderIs(null)`).
   const { hash } = useLocation();
   const brokerSettled = !credentialsAvailable.isPending;

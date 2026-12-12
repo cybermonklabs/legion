@@ -8,17 +8,17 @@
  * placement problem, and the same pane.
  */
 
+import { ARM_ON_PRESS } from "@legion/design/components/focus-place";
+import { moveTheBox, putTheBoxAt } from "@legion/design/shell/readers-place";
+import { quoteAccentBorder } from "@legion/design/theme/classes";
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from "react";
-
 import { api } from "../../api/client";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, AuthenticatedUser } from "../../api/types";
-import { ARM_ON_PRESS } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { quoteAccentBorder } from "../../theme/classes";
-import { focusVisibleRing } from "../../theme/shell-classes";
 import type { AskAnswered } from "../ask-body/ask-writes";
 import { BLOCK_ID_ATTRIBUTE, BLOCK_ID_SELECTOR } from "../doc/block-id";
 import {
@@ -27,7 +27,6 @@ import {
   ProofDocument,
   type ProofDocumentProps,
 } from "../doc/ProofDocument";
-import { moveTheBox, putTheBoxAt } from "../doc/readers-place";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "../doc/scroll-block";
 import { holdSection, type SectionHold } from "./pane-placement";
 
@@ -104,7 +103,7 @@ function sameBar(left: SectionBar | undefined, right: SectionBar | undefined): b
  * spans, and the box measured is the box of all of them. Only the column is moved, so the focus
  * stays where it was, and it is moved through `moveTheBox`, so the document's landing correction,
  * which watches this same column, reads the move as the page's own rather than as the reader
- * taking the column over (`features/doc/readers-place.ts`).
+ * taking the column over (`@legion/design/shell/readers-place`).
  */
 function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLElement): void {
   const spans = content.querySelectorAll(`[data-id="${CSS.escape(markId)}"]`);
@@ -401,7 +400,8 @@ function useDocumentAtBlock({
   // reading effect: the old hold goes before the new one is armed. A change of `showsDocument`
   // or `blockId` alone runs neither half of this effect, so a read of the document that fails
   // and recovers arms no second placement for the item the reader is still on.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `item` is what this effect is of - it holds the placement for as long as that item is the open one - and the release below reads only refs.
+  // `item` is what this effect is of - it holds the placement for as long as that item is the
+  // open one - and the release below reads only refs.
   useEffect(() => {
     return () => {
       placement.current?.hold.release();

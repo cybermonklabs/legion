@@ -2,12 +2,7 @@ import {
   DASHBOARD_ENTRY_CHUNK_PATTERN,
   DISPATCH_WEB_BUILD_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import { type ReactNode, useEffect, useRef, useState } from "react";
-
-import { runningBuild } from "../../api/build";
-import { REQUEST_DEADLINE_MS } from "../../api/client";
-import { subscribeReload } from "../../api/event-compatibility";
-import { useFootInset } from "../../hooks/useFootInset";
+import { useFootInset } from "@legion/design/hooks/useFootInset";
 import {
   borderStrong,
   dismissButtonText,
@@ -16,7 +11,11 @@ import {
   primaryButtonHoverBg,
   surfaceBg,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { runningBuild } from "../../api/build";
+import { REQUEST_DEADLINE_MS } from "../../api/client";
+import { subscribeReload } from "../../api/event-compatibility";
 import * as markdownEngine from "../refs/markdown-engine";
 import { writeStorage } from "../writes/write-storage";
 
@@ -332,7 +331,7 @@ export function DeploymentResilience(): ReactNode {
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const dismissed = useRef(false);
   const lastVersionCheckAt = useRef(0);
-  // The banner is the one float of the foot's banner layer (`hooks/useFootInset.ts` lists the
+  // The banner is the one float of the foot's banner layer (`@legion/design/hooks/useFootInset` lists the
   // foot's layers and the elements in each). It stands 1rem above the page layer's property, which
   // the hook chooses so the banner lies over no page element and stays on the screen. It has no
   // floor. The hook holds its height, so the status corner keeps clear of it.

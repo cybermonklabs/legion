@@ -1,5 +1,5 @@
+import { useKeymap } from "@legion/design/shell/keymap";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
-import { useKeymap } from "../shell/keymap";
 
 /**
  * The issue actions that are reachable from the command palette alone (`$mod+k`): closing and

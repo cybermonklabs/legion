@@ -588,7 +588,7 @@ test("an agent row stands at the height recorded for its width @phone", async ({
 });
 
 // The broadcast composer and Pending changes, two layers of the foot of the screen
-// (`web/src/hooks/useFootInset.ts`), "so no float lies over a foot element". Scrolled to its
+// (`@legion/design/hooks/useFootInset`), "so no float lies over a foot element". Scrolled to its
 // end, the page leaves the composer resting above the section of ended sessions, in the upper
 // half of a short window, with room under it. At each of four such windows the foot is read
 // through the shared probe (`expectFootClear`, e2e/foot-probe.ts) at the real end of every

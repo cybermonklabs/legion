@@ -1,16 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useRef } from "react";
-import { Link } from "react-router-dom";
-
-import { deliveryRunQuery } from "../../api/queries";
-import type {
-  DeliveryComponent,
-  DeliveryPR,
-  DeliveryRun,
-  DeliveryRunJobDetail,
-  DeliverySessionGroup,
-} from "../../api/types";
-import { inlineWarningText, textPrimaryOnSurface } from "../../theme/classes";
+import { useDialog } from "@legion/design/shell/useDialog";
+import { inlineWarningText, textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   borderStrong,
   dangerText,
@@ -19,10 +8,20 @@ import {
   surfaceBg,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useRef } from "react";
+import { Link } from "react-router-dom";
+import { deliveryRunQuery } from "../../api/queries";
+import type {
+  DeliveryComponent,
+  DeliveryPR,
+  DeliveryRun,
+  DeliveryRunJobDetail,
+  DeliverySessionGroup,
+} from "../../api/types";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
-import { useDialog } from "../shell/useDialog";
 import { NO_COMPONENT, NO_ISSUE, NO_SESSION, PLACEHOLDER_LABELS } from "./lib/facets";
 import { formatMinutes } from "./lib/format";
 import { parentAgentLabel } from "./lib/parentAgent";

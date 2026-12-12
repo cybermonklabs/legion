@@ -25,16 +25,14 @@ The Dispatch server serves the app's build, `web/dist` (`packages/envoy/ARCHITEC
 
 - `lib/page-address.ts`: the module that reads and writes a page's narrowing in the address, for the eight features in `ADDRESS_FEATURES`, `architecture` among them.
 
-- `components/focus-place.ts`: a component's own hand-off of a control a press takes out of it (`useFocusPlace`), armed by the reader's press at the component's root (`armOnPress`); `components/row-marker.ts` says what it treats as a row.
+- `@legion/design/components/focus-place` and `@legion/design/components/held-press` (`packages/design/src/components/focus-place.ts`, `packages/design/src/components/held-press.ts`): the focus hand-off of a press and the hold on a control that cannot be pressed now; `packages/design/AGENTS.md` says how they work.
+  Dispatch's controls held with nothing to do include Rename with no new name (`features/delivery/SessionGroupsEditor.tsx`) and Move with no epic staged (`features/project/issues-table-page.tsx`).
 
-- `components/held-press.ts`: the hold on a control that cannot be pressed now: one whose press started a write or a read that is still out, a step with no page to go to (`components/StepButton.tsx`, `components/Pager.tsx`), or a control with nothing to do, such as Rename with no new name (`features/delivery/SessionGroupsEditor.tsx`) and Move with no epic staged (`features/project/issues-table-page.tsx`).
-  A hold through a write's answer (`useHeldThroughAnswer`) keeps the armed hand-off of the press that started the write live (`holdHandOff`); a control held with nothing to do, before its press or once what answers its press has ended, keeps no press live (`components/focus-place.ts`).
-
-- A page draws its search, sort and filter controls, its chips, its menus of radio or check items and its radio groups with the shared components of `components/`, never its own; `components/one-definition.test.ts` refuses a page's own, but not a `<select>`.
+- A page draws its search, sort and filter controls, its chips, its menus of radio or check items and its radio groups with the shared components of `@legion/design` (`packages/design/src/components/`), never its own; `components/one-definition.test.ts` refuses a page's own, but not a `<select>`.
 
 - Server timestamps are ordered only by `compareTimestamps` (`lib/timestamps.ts`), never as text or by `Date.parse`.
 
-- Keys go only through `useKeymap` (`features/shell/keymap.ts`).
+- Keys go only through `useKeymap` (`@legion/design/shell/keymap`).
 
 - An agent is shown only through `features/refs/AgentName.tsx`, or through `useAgentText()` for a string.
 

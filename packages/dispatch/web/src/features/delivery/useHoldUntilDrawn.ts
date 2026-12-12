@@ -1,7 +1,6 @@
+import { holdHandOff, type WritePress } from "@legion/design/components/focus-place";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-
 import { unsettledReason } from "../../api/read-bound";
-import { holdHandOff, type WritePress } from "../../components/focus-place";
 import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 
 /**

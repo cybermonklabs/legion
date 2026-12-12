@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-
 import { approvalPill } from "../../theme/classes";
 
 /** The met / missed / no-data pill a delivery card wears against its target: the measures panel's

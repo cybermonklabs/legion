@@ -28,6 +28,10 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
+import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "@legion/design/shell/useDialog";
+import { jump, onFakeClock, tick } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -44,8 +48,6 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useParams } from "react-router-dom";
-
-import { jump, onFakeClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import {
   errorFrame,
@@ -55,7 +57,6 @@ import {
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentMessages, answerAgentStates, answerRoute } from "../../__tests__/send-answers";
-import { userOnFakeClock } from "../../__tests__/user";
 import {
   AGENT_LIST_REFILLING,
   ApiError,
@@ -73,10 +74,8 @@ import { TIMING_MARK } from "../../lib/timing-contract";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { heldSends } from "../conversation/held-sends";
 import { agentSend } from "../conversation/held-sends-fixture";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
-import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
 import { Sidebar } from "../sidebar/Sidebar";
 import {
   KEYED_SEND_ATTEMPT_MS,
@@ -5417,7 +5416,7 @@ for (const capabilities of [[], ["future-capability"]]) {
 
 /** The slash list's own box and the rows in it: happy-dom lays nothing out, computes no
  *  overflow and scrolls nothing, so what `whatScrolls` reads to find the box and the
- *  rectangles the placement measures are stated here (`features/doc/readers-place.ts`). */
+ *  rectangles the placement measures are stated here (`@legion/design/shell/readers-place`). */
 const COMMAND_LIST_TOP = 100;
 const COMMAND_LIST_HEIGHT = 120;
 const COMMAND_ROW_HEIGHT = 40;
@@ -5463,7 +5462,7 @@ test("the list keeping its highlighted command in view is the page's own move", 
 
   // The arrows move the highlight through a list taller than the popover, so each highlighted
   // row is kept in view. That is the page moving what it draws, written through the one call
-  // that records it (`placeInView`, `features/doc/readers-place.ts`), which measures what the
+  // that records it (`placeInView`, `@legion/design/shell/readers-place`), which measures what the
   // browser's own `scrollIntoView({ block: "nearest" })` would do: the fourth row is below the
   // fold, so its bottom edge comes to the list's bottom edge and no further.
   await user.keyboard("{ArrowDown}".repeat(3));
@@ -5650,7 +5649,7 @@ test("one row under the message box holds the delivery picker, the machine, the 
   ).toEqual(["agent-composer", "agent-composer-footer"]);
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 2: the row's facts give way one whole group at a
+// The Layout rule (`packages/design/AGENTS.md`), point 2: the row's facts give way one whole group at a
 // time. The model and thinking pickers are one group, Session: they sit in one flex item of the
 // facts, so a row too narrow for both moves them to the next line together, never the thinking
 // picker alone.
@@ -5740,10 +5739,10 @@ test("a rebuild from a replay that cleared the window after its reading draws no
   ).toBeTruthy();
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: a panel the reader opened is the reader's. A
+// The Layout rule (`packages/design/AGENTS.md`), point 6: a panel the reader opened is the reader's. A
 // clearing frame leaves the ring's open panel open, saying the window is not reported, and the
 // next reading fills it. Closed by the reader, the ring goes with the reading, and a later
-// reading draws it closed: a panel never opens by itself (INFRA-812's R1).
+// reading draws it closed: a panel never opens by itself.
 test("a clearing frame leaves the ring's open panel open and saying so, the next reading fills it, and a closed ring stays closed", async () => {
   const user = userEvent.setup();
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);

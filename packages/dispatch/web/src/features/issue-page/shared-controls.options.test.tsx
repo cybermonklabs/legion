@@ -1,5 +1,17 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, mock, spyOn, test } from "bun:test";
 import type { ArtifactRebuildReport } from "@legion/contracts";
+import { CopyButton } from "@legion/design/components/CopyButton";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { useDialog } from "@legion/design/shell/useDialog";
+import { COMPOSING, pressInputMethodKey } from "@legion/design/testing/input-method-keys";
+import { panelOf, pickNamed, valuedRows } from "@legion/design/testing/list-picks";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  focusVisibleRing,
+  inputClasses,
+  textMutedOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import {
   act,
@@ -11,14 +23,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
 import { graphNode } from "../../__tests__/graph-fixture";
 import { heldNotDisabled } from "../../__tests__/held-press";
-import { COMPOSING, pressInputMethodKey } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { panelOf, pickNamed, valuedRows } from "../../__tests__/list-picks";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import {
   answerArtifactReviews,
@@ -43,24 +53,18 @@ import type {
   IssueDetails,
   UserIssueState,
 } from "../../api/types";
-import { CopyButton } from "../../components/CopyButton";
 import { withoutEllipsis } from "../../components/tooltips";
 import {
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
   pagePaperBg,
-  textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
-  borderDefault,
-  focusVisibleRing,
-  inputClasses,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  textMutedOnSurface,
 } from "../../theme/shell-classes";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
@@ -83,8 +87,6 @@ import { AgentName, useAgentText } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { mentionOptions } from "../refs/party-options";
 import { Timestamp } from "../refs/Timestamp";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useDialog } from "../shell/useDialog";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { FormActions, type IssueField, IssueFieldForms } from "./IssueFieldForms";
 import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
@@ -1209,9 +1211,9 @@ function textNode(words: string): string {
  *  became a sentence (`claimShape`): `main`'s pill outside `NoTooltips`, with `inRow` or without,
  *  and the header's pill inside it. Inside, each of the page's words is built from its list
  *  (`PROPERTY_LABELS`, `CONTROL_LABELS`); outside, each is `main`'s string, the holder's name
- *  sits in `TruncatedText` (dispatch://INFRA-5200), whose `title` is the whole name, and the pill
+ *  sits in `TruncatedText`, whose `title` is the whole name, and the pill
  *  holds two groups, Holder and Since, in the shape that wraps (the Layout rule of
- *  `web/src/AGENTS.md`). */
+ *  `packages/design/AGENTS.md`). */
 const RECORDED_CLAIMS: Readonly<Record<Surface, Readonly<Record<ClaimState, readonly string[]>>>> =
   {
     inside: {
@@ -3171,7 +3173,7 @@ test("inside NoTooltips Approve leaves a focus the reader moved elsewhere where 
 // the dialog closes and gives the focus back to the header's Request changes, which opened it and
 // is `aria-disabled` too while the write is out. Outside `NoTooltips` the dialog's Request
 // changes, a `RefusableButton`, is held by its `busy` while the write is out
-// (`components/held-press.ts`): `aria-disabled`, never `disabled`, it keeps the focus, and a
+// (`@legion/design/components/held-press`): `aria-disabled`, never `disabled`, it keeps the focus, and a
 // press of it sends no second request. The text box, Cancel and the header's Request changes
 // are held then too, never `disabled`, and Escape closes the dialog, as on `main`.
 test("inside NoTooltips the Request changes dialog keeps its focus until the change request is read", async () => {
@@ -3513,7 +3515,7 @@ test("inside NoTooltips the Request changes dialog's Close closes it while its c
 // and the reason the reader wrote. On both sides of `NoTooltips` nothing in it was `disabled`:
 // inside the dialog refuses with `aria-disabled`, and outside its Request changes, a
 // `RefusableButton`, is held by its `busy` while the write is out, as
-// `main` holds a press (`components/held-press.ts`). So the focus stays on its Request changes,
+// `main` holds a press (`@legion/design/components/held-press`). So the focus stays on its Request changes,
 // and the next press there sends the change request again. Once nothing is out Escape closes the
 // dialog and gives the focus back to the header's Request changes.
 test("inside NoTooltips a refused change request keeps its dialog, its error and its focus", async () => {
@@ -4620,7 +4622,7 @@ interface AskCardControl {
    *  keeps the focus the press gave it, on both sides of `NoTooltips`. */
   readonly keepsFocusOnLanding?: boolean;
   /** Outside `NoTooltips`, the send its `busy` holds while the write is out, given the pressed
-   *  control: a `RefusableButton`, held as `main` holds a press (`components/held-press.ts`),
+   *  control: a `RefusableButton`, held as `main` holds a press (`@legion/design/components/held-press`),
    *  `aria-disabled` and never `disabled`, a press of it sending nothing. Absent where the pressed
    *  control is no such send: the form's refusal holds that one, on both sides of `NoTooltips`,
    *  and it keeps the focus the press gave it. */
@@ -4880,7 +4882,7 @@ function AskRow({
 // refusing with its reason, in the tab order, so it keeps the focus (`keepsFocusOnLanding`); once
 // the write fails, the pressed control is still drawn and kept the focus all along. A send that
 // is a `RefusableButton` - Answer, Save answer, Ask back, Answer with it anyway - is held by its
-// `busy` as well while the write is out (`components/held-press.ts`), which the case reads
+// `busy` as well while the write is out (`@legion/design/components/held-press`), which the case reads
 // outside `NoTooltips` too (`heldOutside`): `aria-disabled`, never `disabled`.
 for (const control of ASK_CARD_CONTROLS) {
   test(`AskCard's ${control.name} keeps the focus while its write is out, then the card hands it to the row unless the control stays drawn`, async () => {
@@ -5037,7 +5039,7 @@ function expectAnswerBoxReadOnly(scope: CardScope): void {
 // card has no record to draw, so it reads the ask again, and until that read is drawn the form
 // stays on the page with its option still picked. While the write is out Answer keeps the focus
 // and is `aria-disabled`, and a press of it sends no second answer, on both sides of
-// `NoTooltips`: by the card's refusal and by Answer's `busy` (`components/held-press.ts`).
+// `NoTooltips`: by the card's refusal and by Answer's `busy` (`@legion/design/components/held-press`).
 // Inside `NoTooltips` the card stays refused until the read is drawn: Answer keeps the focus and
 // is `aria-disabled`, the box is read-only, and a press of Answer sends no second answer, which
 // Dispatch would refuse, the ask being closed. Outside the card stops refusing as the write
@@ -5110,7 +5112,7 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
 
 // A clarification empties the box as it lands and reads the ask again. While the write is out Ask
 // back keeps the focus and is `aria-disabled`, and a press of it sends nothing, on both sides of
-// `NoTooltips`: by the card's refusal and by its `busy` (`components/held-press.ts`). Inside,
+// `NoTooltips`: by the card's refusal and by its `busy` (`@legion/design/components/held-press`). Inside,
 // until the read is drawn, Ask back is drawn as it stood at the press: refused with
 // `aria-disabled`, and not refused for the text the landing took; it keeps the focus, and a press
 // of it sends nothing; the box stays read-only. Outside the landing ends the refusal. Once the

@@ -1,31 +1,26 @@
-import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
-
-import type { Artifact, Ask, DispatchEvent } from "../../api/types";
-import { QueryError } from "../../components/QueryError";
-import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
+import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "@legion/design/hooks/useFootInset";
+import { useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
 import {
   activeTabIndicatorBorder,
   activeTabIndicatorText,
   dragHandleBg,
   textPrimaryOnSurface,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   backdrop50,
   borderDefault,
   card,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, type RefObject, useLayoutEffect, useRef } from "react";
+import type { Artifact, Ask, DispatchEvent } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
 import type { ComposerKind } from "../conversation/composer-model";
 import type { SaveCommentEdit } from "../conversation/send-request";
 import type { AwayDraft } from "../conversation/unsent-drafts";
 import { useMarginDrawer, useMarginSlotFill } from "../issue-page/margin-slot";
-import {
-  COMPACT_VIEWPORT_QUERY,
-  PHONE_VIEWPORT_QUERY,
-  useDialog,
-  useMediaQuery,
-} from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import {
   CommentsTab,
   type MarginComposer,
@@ -125,7 +120,7 @@ export interface MarginSheetModel {
      *  the new issue page's Details, a closed drawer opens for it (`Margin.tsx`). */
     landedCard: string | undefined;
     /** The item marked by the address, distinguished from a reader's pick by `Margin.tsx`;
-     *  see the module doc of `components/focus-place.ts`. */
+     *  see the module doc of `packages/design/src/components/focus-place.ts`. */
     routeMarkedItemId: string | undefined;
     selectedItemId: string | undefined;
     showResolved: boolean;
@@ -174,7 +169,7 @@ interface MarginSheetProps {
 
 /**
  * The document's review margin. Its groups, in this order (the layout rule of
- * `packages/dispatch/web/src/AGENTS.md`, dispatch://INFRA-5200):
+ * `packages/design/AGENTS.md`, "Layout", point 1):
  *
  * 1. Compact toggle: below `xl`, the sheet's handle and its Open / Close review panel button,
  *    one row at the foot of the screen while the sheet is collapsed.
@@ -286,7 +281,7 @@ export function MarginSheet({
   // What the margin's own tabs give way to: the rail it collapses to, or a phone margin thread.
   const covered = collapsed || (isPhoneViewport && phoneThread !== undefined);
   // Collapsed below `xl`, the sheet is a bar fixed at the foot of the screen, in the foot's page
-  // layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each), so the hook
+  // layer (`@legion/design/hooks/useFootInset` lists the foot's layers and the elements in each), so the hook
   // holds its band, its box on the screen, and the floats keep clear of it. Expanded, it is a
   // modal sheet over the page, and adds nothing. The dialog's container is this same `<aside>`.
   useFootInset(dialog.containerRef, compactSheet && owner !== undefined && !sheet.expanded, "page");

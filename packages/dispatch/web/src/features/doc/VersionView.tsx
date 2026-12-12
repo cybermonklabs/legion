@@ -1,7 +1,7 @@
+import { useKeymap } from "@legion/design/shell/keymap";
 import type { DocumentJSON, YDoc } from "@legion/proof-editor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useMemo, useRef, useState } from "react";
-
 import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -12,7 +12,6 @@ import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { useKeymap } from "../shell/keymap";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
 import { CHANGED_TEXT_SENTENCE } from "./changed-text";
@@ -20,8 +19,7 @@ import { colorForLogin } from "./connection";
 import { defineKey, useDocumentDefine } from "./document-define";
 import { DocumentReferences, useReferenceClick } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
-import type { Highlight } from "./highlight";
-import { embedHighlight } from "./highlight";
+import { embedHighlight, type Highlight } from "./highlight";
 import { refocusWhenSettled } from "./refocus-when-settled";
 import { DocumentRuntime } from "./runtime";
 import { compiledBlockSchema } from "./schema";

@@ -1,8 +1,7 @@
+import { useFootInset } from "@legion/design/hooks/useFootInset";
 import { type ReactNode, useRef } from "react";
 import { useLocation } from "react-router-dom";
-
 import { primarySpec } from "../../../api/issue-cache";
-import { useFootInset } from "../../../hooks/useFootInset";
 import { type BoxPlace, IssueComposer, useComposerShown } from "../IssueComposer";
 import { IssueReadMark } from "../IssueReadMark";
 import { issueAddress } from "../issue-address";

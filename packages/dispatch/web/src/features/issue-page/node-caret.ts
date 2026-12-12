@@ -190,7 +190,8 @@ export function confineKey(
       // the browser's focus move. ProseMirror's listener on the editable, including the table
       // keymap, and the box's bubble-phase Tab listener do not get the key. Window and document
       // capture listeners run before the box. The page keymap's window listener runs in the
-      // bubble phase and binds neither key in an editable (`shell/keymap.ts`'s `isEditableTarget`).
+      // bubble phase and binds neither key in an editable (`packages/design/src/shell/keymap.ts`'s
+      // `isEditableTarget`).
       event.stopPropagation();
     } else if (couldEdit(event)) {
       event.preventDefault();

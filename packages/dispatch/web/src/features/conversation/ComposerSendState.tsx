@@ -1,7 +1,6 @@
+import { dangerText } from "@legion/design/theme/shell-classes";
 import type { MouseEvent, ReactElement, ReactNode } from "react";
-
 import { pageComposerControl, pageFailedText } from "../../theme/classes";
-import { dangerText } from "../../theme/shell-classes";
 import { awayKey } from "./ComposerKeptDrafts";
 import { type KeptReplyWords, keptAwayLine } from "./KeptReply";
 import type { AwayDraft } from "./unsent-drafts";

@@ -10,7 +10,7 @@ const FOCUS_AT_CLICK = "data-safari-press-focus";
  * the pressed one up, that takes a mouse focus. On macOS and iOS a button takes none unless it has
  * a `tabindex` of its own; an element with a `tabindex` takes one, and so does the root of an
  * editable area. Where none does, the press takes the focus to the body. `focusIsLoose`
- * (`web/src/features/shell/roving.ts`) states the same walk for the app's code. In the rows of a
+ * (`packages/design/src/shell/roving.ts`) states the same walk for the app's code. In the rows of a
  * form that closes under the press, the element it focuses is outside
  * the form. Playwright's WebKit on Linux focuses the button pressed, as Chromium does, so no engine
  * this suite runs makes that press by itself. The press here is therefore a real click whose

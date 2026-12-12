@@ -2,10 +2,15 @@ import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:
 import type { CommentThreadPage } from "@legion/contracts";
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
+import { jump, settle } from "@legion/design/testing/fake-clock";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { type MutationKey, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the two clicks of one same-tick double press, which user-event cannot fire inside a single task
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
@@ -18,7 +23,6 @@ import {
   stubLists,
   tab,
 } from "../../__tests__/draft-matrix-fixture";
-import { jump, settle } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import {
   dwellOn,
@@ -29,12 +33,10 @@ import {
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssueStates, answerThreadReads } from "../../__tests__/send-answers";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { wholeText } from "../../__tests__/whole-text";
-import type { WriteBounds } from "../../api/client";
-import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { ApiError, api, commentBodyRequest, type WriteBounds } from "../../api/client";
 import { askThreadQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -56,12 +58,10 @@ import type {
   UserState,
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { CONTROL_LABELS } from "../issue-page/page-words";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { seedUnread } from "../threads/replies-fixture";
 import { writesOf } from "../writes/write-store";
@@ -1790,7 +1790,7 @@ test("at a desktop width, another comment's Reply redirects onto the one whose r
 // issue page choice draws today's page anew - shows it again, with its draft and its refusal
 // (`useHeldReplyTo`). The Reply that put the focus in the field ended long before, so the reply
 // drawn again takes none and the focus stays on the body; the reader's next Reply takes it. The
-// module doc of `components/focus-place.ts` states the rule.
+// module doc of `packages/design/src/components/focus-place.ts` states the rule.
 test("a refused reply the Conversation draws again as it mounts takes no focus, and the reader's next Reply does", async () => {
   const user = userEvent.setup();
   const restoreViewport = stubViewport(DESKTOP_WIDTH);
@@ -3331,7 +3331,7 @@ test("a Conversation turn links the `#q2` the question map of its message names"
 
 /** Where the card a link names is drawn in the page, how tall it is, and how tall the window
  *  is: happy-dom lays nothing out and scrolls nothing, so the rectangle the landing measures
- *  and the page's own scroll are stated here (`features/doc/readers-place.ts`). The page's
+ *  and the page's own scroll are stated here (`@legion/design/shell/readers-place`). The page's
  *  placing port is `documentElement.clientHeight` - the window less a horizontal scrollbar,
  *  and there is none here - which happy-dom lays out as 0 and the row states with the window's
  *  height. */
@@ -3385,7 +3385,7 @@ test("landing on the card a link names is the page's own move, and the reader's 
 
     // The card a comment link names is brought to the middle of the window. That is the page
     // moving what it draws, written through the one call that records it (`placeInView`,
-    // `features/doc/readers-place.ts`), which measures what the browser's own
+    // `@legion/design/shell/readers-place`), which measures what the browser's own
     // `scrollIntoView({ block: "center" })` would do, so a landing correction watching the page
     // goes on watching rather than reading the landing as the reader taking the page over
     // (`refocus-when-settled.ts`).

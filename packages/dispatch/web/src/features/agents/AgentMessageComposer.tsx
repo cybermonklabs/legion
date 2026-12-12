@@ -1,3 +1,13 @@
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
+import { focusIsLoose, focusOnDocument } from "@legion/design/shell/roving";
+import {
+  borderDefault,
+  secondaryButtonBorder,
+  secondaryButtonDisabledText,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+} from "@legion/design/theme/shell-classes";
 import { hashKey, type MutationKey, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -8,27 +18,16 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { api } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
 import type { Agent } from "../../api/types";
-import { MultiSelect } from "../../components/MultiSelect";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import type { Sending } from "../../hooks/useSending";
-import {
-  borderDefault,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
 import type { ListedReplies, ReplyParent, ReplyTarget } from "../conversation/composer-model";
 import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
-import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { StopTrying } from "../writes/StopTrying";
 import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
 import {

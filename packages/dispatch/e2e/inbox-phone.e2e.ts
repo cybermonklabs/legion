@@ -5,7 +5,7 @@
  * phone's whole screen in `iphone` and `webkit-iphone`, not at desktop width (`@phone-only`); the
  * last is a `@firefox` row that sets a short phone's screen itself.
  */
-import { CONTROL } from "../web/src/components/control-names";
+import { CONTROL } from "@legion/design/components/control-names";
 import {
   createAsk,
   createIssue,
@@ -82,8 +82,8 @@ async function bodyTop(card: Locator): Promise<number> {
  *   `scroller` the page itself scrolls, and only fixed and sticky elements hold still.
  *
  * Neither counts what a reader cannot see: a transparent or hidden element, or a box Tailwind's
- * `sr-only` cuts to nothing with `clip` or `clip-path` (as `layout-measure.ts` reads it), such as
- * the shell's Skip to content, a 44 px touch target until it is focused.
+ * `sr-only` cuts to nothing with `clip` or `clip-path` (`@legion/design/layout/measure`), such
+ * as the shell's Skip to content, a 44 px touch target until it is focused.
  */
 function screenNumbers(
   locator: Locator,
@@ -814,8 +814,8 @@ test("the phone Inbox More menu taller than its box makes no unnamed Tab stop @f
 // no press or key of the reader's live: the selection empties, and the bar goes with the item's
 // More that held the focus, as the strip comes back with its own. That going is no act of the
 // reader's, so the focus stays on the page's body and nothing scrolls, as
-// `components/focus-place.ts` answers every such loss. The question marked is not the one opened,
-// whose going would close the view.
+// `packages/design/src/components/focus-place.ts` answers every such loss. The question marked is
+// not the one opened, whose going would close the view.
 // SLOW(>=2s): two questions and a thread seeded, one marked and another opened, then a withdrawal.
 test("on a phone a marked question another session withdraws takes the selection bar from the focus on its More, and the focus stays on the body with nothing scrolled @phone @phone-only", async ({
   browser,
@@ -853,8 +853,8 @@ test("on a phone a marked question another session withdraws takes the selection
 
 // The page's own call puts the focus on the open question's More, and another session withdraws
 // that question: the list comes back saying the item left, with the focus on the body and the list
-// and the window where they stood before the question was opened (`components/focus-place.ts`'s
-// doc has the rule).
+// and the window where they stood before the question was opened
+// (`packages/design/src/components/focus-place.ts`'s doc has the rule).
 // SLOW(>=2s): two questions and a thread seeded, one opened, then its withdrawal.
 test("on a phone an open question another session withdraws brings the list back with the focus on the body and nothing scrolled @phone @phone-only", async ({
   browser,

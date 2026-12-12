@@ -17,6 +17,7 @@ _SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
 _LANE_LABELS = [
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
+    "//packages/design:srcs",
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:reads_dispatch",
     "//packages/proof-editor:srcs",
@@ -42,9 +43,10 @@ _LANE_DATA = glob(
 # The web lanes' data, the same for both: what every target reads, every test file of web/ (the
 # files a lane does not run stay in its copy), what surface-lists.test.ts reads beside them
 # (this BUILD file's browser legs' targets and their data (:e2e_data), in _LANE_DATA's glob, and
-# the references lane's files out of the shard suite's arm, e2e/reference-lane.ts), and the base
+# the references lane's files out of the shard suite's arm, e2e/reference-lane.ts), the base
 # script with its fetch helper, which web/src/__tests__/clone-gate.test.ts copies into its
-# merge-group row's repository.
+# merge-group row's repository, and the design package's act-rule fixture, which
+# web/src/__tests__/act-rule-preload.test.ts runs under the lane's preloads.
 _WEB_DATA = _LANE_DATA + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
@@ -54,6 +56,7 @@ _WEB_DATA = _LANE_DATA + glob([
     "//.github/scripts:reads_dispatch_harness",
     "//packages/contracts:api_documents",
     "//packages/contracts:reads_dispatch_web",
+    "//packages/design:reads_dispatch",
     "//packages/envoy/internal/dispatch/api:reads_dispatch",
     "//packages/envoy/internal/dispatch/text:reads_dispatch",
 ]
@@ -131,6 +134,7 @@ bun_test(
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",
         "//packages/contracts:reads_dispatch_harness",
+        "//packages/design:all_files",
         "//packages/envoy/internal/dispatch/api:reads_dispatch",
         "//packages/envoy/internal/dispatch/githubapi:reads_dispatch",
         "//packages/envoy/internal/dispatch/pmdoc/heavybodies:reads_dispatch",
@@ -169,17 +173,19 @@ bun_script_test(
 
 # Job dispatch-ui (unit dispatch-ui/dispatch-ui-harness): the census of the programs CI
 # typechecks (`bun run check:programs`, scripts/check-programs.ts): every tracked TypeScript file
-# of this package and of packages/proof-editor is a root file of exactly one of the four programs
-# or the proof editor's, no two tracked files differ only in their extension, and the programs
-# the typecheck targets of the two BUILD files compile (this file's :typecheck and
-# //packages/proof-editor:typecheck) are exactly those programs. It asks git which files the two
-# packages track, so the copy is a repository whose index holds what the checkout's does.
+# of Dispatch, the proof editor, the design package and its consumer is a root file of exactly
+# one checked program. The Bun targets read by web/scripts/census/bazel-steps.ts must compile
+# exactly those programs. The copy holds every file of the packages whose tracked roots it
+# counts, and a git index matching the checkout's.
 bun_script_test(
     name = "check_programs",
     data = _LANE_DATA + glob([
         "**/*.test.ts",
         "**/*.test.tsx",
-    ]) + ["//packages/proof-editor:all_files"],
+    ]) + [
+        "//packages/design:all_files",
+        "//packages/proof-editor:all_files",
+    ],
     git_index = True,
     script = "check:programs",
 )
@@ -188,14 +194,14 @@ bun_script_test(
 # scans the build's root (web/, web/vite.config.ts), test files among its files, for the classes
 # and the `--color-*` tokens it writes: a `@theme` token of web/src/styles.css that a test file
 # alone names (web/src/theme/page-colours.test.ts) is in the built sheet, and the CSS class check
-# (web/src/theme/classes-in-build-css.ts) holds the sheet to every token styles.css declares.
+# (web/scripts/check-classes.ts) holds the sheet to every token styles.css declares.
 _BUILD_DATA = _LANE_DATA + glob([
     "web/**/*.test.ts",
     "web/**/*.test.tsx",
 ])
 
-# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the dashboard's build, its chunk-rule check, its
-# CSS class check and its asset-size check, in that order (scripts/build-checks.sh).
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): the dashboard's build, its font-hash check,
+# chunk-rule check, CSS class check and asset-size check, in that order (scripts/build-checks.sh).
 bun_script_test(
     name = "build",
     command = [
@@ -203,6 +209,18 @@ bun_script_test(
         "scripts/build-checks.sh",
     ],
     data = _BUILD_DATA,
+)
+
+# Job dispatch-ui (unit dispatch-ui/dispatch-ui): `bun run copy-search` over Dispatch's source,
+# e2e tests, stylesheet and public assets, using the package-owned copy search and Dispatch's
+# design-app.ts exceptions. No build is needed.
+bun_script_test(
+    name = "copy_search",
+    data = _LANE_DATA + glob([
+        "**/*.test.ts",
+        "**/*.test.tsx",
+    ]),
+    script = "copy-search",
 )
 
 # What the web app's build (:build) reads from the sources, without the Bun toolchain and the
@@ -516,6 +534,7 @@ filegroup(
         # The harness quotes each value it prints with the scripts' shellQuote.
         "scripts/shell-quote.ts",
         "tsconfig.json",
+        "//packages/design:srcs",
         "//packages/proof-editor:srcs",
         # The harness takes its port keepers' socket root from @legion/test-fixtures/socket-root.
         "//packages/test-fixtures:srcs",
@@ -539,14 +558,6 @@ filegroup(
     name = "all_files",
     srcs = glob(["**"]),
     visibility = ["//visibility:public"],
-)
-
-# The typeface the Dispatch web app ships, whose package.json and license
-# scripts/third-party-notices.test.ts of //scripts reads.
-filegroup(
-    name = "reads_scripts",
-    srcs = glob(["web/src/fonts/inter/**"]),
-    visibility = ["//scripts:__pkg__"],
 )
 
 # The web app's TypeScript, every fireEvent call of which the fireEvent reason check's harness

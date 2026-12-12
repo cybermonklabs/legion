@@ -1,23 +1,23 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import { jump, realClock } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste of a file into the box, which user-event's paste cannot carry
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
-
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
 import {
   endAsAReload,
   newQueryClient,
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
-import { jump, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { stopTheLateWrite, untilAttempted } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
@@ -1154,7 +1154,7 @@ test("a box mounted again over a refused reply retried keeps the reader's own li
 // tab's page choice drawing the page anew - shows it aimed at its row with its draft and its
 // refusal, and takes no focus for it (`OutlineWriter.replyKept`): the Reply that put the caret in
 // the box has ended. The reader's next Reply puts the caret back. The module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("a box mounted again over a refused reply takes no focus, and the reader's next Reply does", async () => {
   const user = userEvent.setup();
   stub(
@@ -1669,7 +1669,7 @@ test("under a view a sent write leaves no landing and gives the focus back where
 });
 
 // Holds the view's send across a focus move; the module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("under a view a send leaves the focus where the reader moved during the send", async () => {
   const user = userEvent.setup();
   const sent = Promise.withResolvers<CommentWithTrees>();
@@ -2329,8 +2329,9 @@ test("the target line names an agent's state mark in the page's words, in each s
 /** What `element` and everything inside it draw in a colour of the dashboard's palette, which
  *  nothing inside the issue page is drawn in, since the page has a palette of its own: each raw
  *  colour utility and each colour `colourOf` reads that `PAGE_COLORS` does not name, the
- *  dashboard's `THEME_COLORS` roles and `THEME_TINTS` tints among them (`offPageColours`), the
- *  application's one focus indicator skipped. */
+ *  dashboard's `THEME_COLORS` and `FEATURE_COLORS` roles and its `THEME_TINTS` and
+ *  `FEATURE_TINTS` tints among them (`offPageColours`), the application's one focus indicator
+ *  skipped. */
 function dashboardColours(element: Element): string[] {
   return offPageColours("the composer", [element, ...element.querySelectorAll("*")]).offenders;
 }

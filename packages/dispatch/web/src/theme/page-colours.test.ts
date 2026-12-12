@@ -1,11 +1,17 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { type ColorPair, PAGE_COLORS } from "./classes";
-import { oklchToSrgb8 } from "./contrast";
-import { type CssBlock, ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
-import type { Swatch } from "./palette";
+import {
+  type CssBlock,
+  ruleDeclarations,
+  topLevelBlocks,
+  withoutComments,
+} from "@legion/design/checks/css-source";
+import { stylesheetSources } from "@legion/design/checks/stylesheet-sources";
+import type { ColorPair } from "@legion/design/theme/classes";
+import { oklchToSrgb8 } from "@legion/design/theme/contrast";
+import type { Swatch } from "@legion/design/theme/palette";
+import { PAGE_COLORS } from "./classes";
 
 /**
  * The new issue page's colour tokens, held to the approved design's table ("The colours" in the
@@ -193,4 +199,37 @@ test("every colour token of the new page has the value of the approved design", 
     ...paletteDifferences(),
   ];
   expect(problems).toEqual([]);
+});
+
+test("the issue page's palette is declared in Dispatch's own stylesheet, not in a package sheet", () => {
+  const sources = stylesheetSources(STYLES_CSS_PATH);
+  const declarations = sources.flatMap(({ path, text }) => {
+    const blocks = topLevelBlocks(withoutComments(text));
+    const light = blocks.filter((block) => /^@theme(?:\s|$)/.test(block.prelude));
+    const dark = blocks
+      .filter((block) => /^@media\s*\(\s*prefers-color-scheme\s*:\s*dark\s*\)$/.test(block.prelude))
+      .flatMap((block) => topLevelBlocks(block.body))
+      .filter((block) => block.prelude === ":root");
+    return [
+      ...light.flatMap((block) =>
+        tokenDeclarations(block).map(([token, value]) => ({ path, scheme: "light", token, value }))
+      ),
+      ...dark.flatMap((block) =>
+        tokenDeclarations(block).map(([token, value]) => ({ path, scheme: "dark", token, value }))
+      ),
+    ];
+  });
+  expect(declarations.filter(({ path }) => path !== STYLES_CSS_PATH)).toEqual([]);
+  expect(
+    declarations
+      .filter(({ scheme }) => scheme === "light")
+      .map(({ token, value }) => [token, value])
+      .sort()
+  ).toEqual([...LIGHT].sort());
+  expect(
+    declarations
+      .filter(({ scheme }) => scheme === "dark")
+      .map(({ token, value }) => [token, value])
+      .sort()
+  ).toEqual([...DARK].sort());
 });

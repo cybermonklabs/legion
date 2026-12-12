@@ -1,3 +1,4 @@
+import { abortOnReaderAct, useDelayedFocus } from "@legion/design/components/reader-acts";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import {
   createContext,
@@ -12,7 +13,6 @@ import {
 
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Comment, IssueDetails, MessageDelivery, MessageRead } from "../../api/types";
-import { abortOnReaderAct, useDelayedFocus } from "../../components/reader-acts";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { ReplyTarget } from "../conversation/composer-model";
 import { deliveryMode } from "../conversation/delivery";
@@ -29,7 +29,7 @@ import { sessionOfAddress } from "../refs/party-mention";
 import { EVENT_FRESH } from "../refs/reference-target";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
-import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { historyHoldsReply, historyIds, issueAsks } from "./agents-only";
 import { FOOT_BOX } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
@@ -133,7 +133,7 @@ export interface OutlineWriter {
 export type WriterKind = "ask" | "comment";
 
 /** A line's target for the outline or history, with a send's focus watch where given;
- *  the module doc of `components/focus-place.ts` states the rule. */
+ *  the module doc of `packages/design/src/components/focus-place.ts` states the rule. */
 export interface Landing {
   readonly mayFocus?: () => boolean;
   /** `newest`: the reader's newest node under `under` - the reply, the comment or the question
@@ -323,7 +323,7 @@ export function OutlineWriterProvider({
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
   const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
   // Routes the landing by the reads both trees share and opens the phone's sheet where needed;
-  // the module doc of `components/focus-place.ts` states the rule.
+  // the module doc of `packages/design/src/components/focus-place.ts` states the rule.
   const land = useCallback(
     (asked: Landing) => {
       detailsAct.current?.abort();
@@ -343,7 +343,8 @@ export function OutlineWriterProvider({
       const opensDetails =
         history && drawer?.open === false && window.matchMedia(PHONE_VIEWPORT_QUERY).matches;
       // The sheet takes focus itself as it opens; its next reader act ends the landing's
-      // hold instead of that automatic focus, per the module doc of `components/focus-place.ts`.
+      // hold instead of that automatic focus, per the module doc of
+      // `packages/design/src/components/focus-place.ts`.
       const act = opensDetails ? abortOnReaderAct() : undefined;
       detailsAct.current = act;
       setLanding({

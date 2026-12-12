@@ -1,10 +1,12 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { realClock } from "@legion/design/testing/fake-clock";
+import { nextFrame } from "@legion/design/testing/frames";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useState } from "react";
 import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   marginClient,
@@ -15,8 +17,6 @@ import {
   RegisterRouteDocument,
   STOPPED_NOTES,
 } from "../../__tests__/draft-matrix-fixture";
-import { realClock } from "../../__tests__/fake-clock";
-import { nextFrame } from "../../__tests__/frames";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerAskAnswers } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
@@ -32,7 +32,7 @@ import { DetailsDrawerShell, detailsDrawerClient } from "../issue-page/details-d
 import { type MarginFill, useFillMarginSlot } from "../issue-page/margin-slot";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
-import { COMPACT_VIEWPORT_QUERY } from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { Margin } from "./Margin";
 import {
   type DocumentBridge,
@@ -2772,7 +2772,7 @@ async function holdRefusedCompose(queryClient: QueryClient): Promise<() => void>
 // viewport opens the review panel on it while the address's reader-act watch is live. Threads that
 // come in after the reader acted elsewhere bring it back where it is, with its draft and its
 // refusal, and open no panel: the reader's focus stays where they put it. The module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("a held compose whose threads come in after the reader acted elsewhere opens no review panel and moves no focus", async () => {
   const user = userEvent.setup();
   const queryClient = marginClient([]);
@@ -2828,7 +2828,7 @@ test("a held compose whose threads come in after the reader acted elsewhere open
 // At the column's width a held compose's composer is on screen as it mounts. One that mounts
 // after the reader acted - its issue read answering late - comes back with its draft and its
 // refusal and takes no focus: no opening granted it a landing (`composeFocus`). The
-// module doc of `components/focus-place.ts` states the rule.
+// module doc of `packages/design/src/components/focus-place.ts` states the rule.
 test("a held compose whose composer appears at the column's width after the reader acted takes no focus", async () => {
   const user = userEvent.setup();
   const queryClient = marginClient([]);
@@ -3019,7 +3019,7 @@ test.each(["compact panel", "column rail", "compact Comments tab", "column Comme
 
 // show() can precede the issue read, which keeps the composer unmounted. No reader event follows
 // the request below. Uncaused source losses and moves cancel the grant; its own compact dialog
-// opening does not. See the module doc of components/focus-place.ts.
+// opening does not. See the module doc of packages/design/src/components/focus-place.ts.
 test.each(["removed", "disabled", "hidden", "focus moved", "own compact dialog"] as const)(
   "a delayed compose handles %s before its first focus placement",
   async (loss) => {

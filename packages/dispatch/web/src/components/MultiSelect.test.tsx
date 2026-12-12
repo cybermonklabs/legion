@@ -1,16 +1,19 @@
 import { expect, spyOn, test } from "bun:test";
+import { type ListMarks, MultiSelect } from "@legion/design/components/MultiSelect";
+import {
+  COMPOSING,
+  KEY_CODE_229,
+  pressInputMethodKey,
+} from "@legion/design/testing/input-method-keys";
+import { panelOf, pickNamed } from "@legion/design/testing/list-picks";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 // fireEvent also gives one row's press below a click with no pointer press before it, and a turn
 // of the wheel over a list below, which user-event has no form for either.
 // biome-ignore lint/style/noRestrictedImports: the outside-press sites below are a pointerdown with no release, which user-event has no form for.
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-
-import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
-import { panelOf, pickNamed } from "../__tests__/list-picks";
-import { installResizeObserver } from "../__tests__/scroll-box";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
-import { type ListMarks, MultiSelect } from "./MultiSelect";
 
 /** A multi-select as a host draws one, closed until its trigger opens it. With `pickedFirst` it
  *  lists the picked values first, in the order they were picked, and then the other options in

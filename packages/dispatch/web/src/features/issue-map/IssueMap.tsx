@@ -1,4 +1,19 @@
 import type { IssueMapCard, IssueMapHead, IssueMapLane } from "@legion/contracts";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
+import {
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+  textSecondaryOnSurfaceMuted,
+} from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  borderStrong,
+  surfaceBg,
+  surfaceMutedBg,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnCanvas,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import {
   Component,
@@ -13,30 +28,14 @@ import {
   useState,
 } from "react";
 import { Link } from "react-router-dom";
-
 import { isMapTooLarge } from "../../api/client";
 import { issueMapQuery } from "../../api/issue-map";
 import { QueryError } from "../../components/QueryError";
 import { MOVING_STATUSES } from "../../components/status-glyph";
-import {
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-  textSecondaryOnSurfaceMuted,
-} from "../../theme/classes";
-import {
-  borderDefault,
-  borderStrong,
-  surfaceBg,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textSecondaryOnCanvas,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
 import { statusText } from "../project/board-model";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
 import { Timestamp, useRelativeTimeTick } from "../refs/Timestamp";
-import { useMediaQuery } from "../shell/useDialog";
 import { type Box, type MapArrow, routeArrows } from "./issue-map-arrows";
 import {
   type CardWords,
@@ -62,7 +61,7 @@ import {
  */
 
 /** Tailwind's `lg`, in `rem` as the stylesheet declares it, so the map and the classes switch at
- *  one width whatever the reader's default font size (`features/shell/useDialog.ts`). */
+ *  one width whatever the reader's default font size (`packages/design/src/shell/useDialog.ts`). */
 const ARROWS_QUERY = "(min-width: 64rem)";
 
 type CardState = "bright" | "dim" | "done";

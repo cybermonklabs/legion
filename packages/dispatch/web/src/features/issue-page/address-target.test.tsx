@@ -1,12 +1,12 @@
 import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
 import type { MessageThreadPage } from "@legion/contracts";
+import { nextFrame } from "@legion/design/testing/frames";
 import { QueryClient } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { nextFrame } from "../../__tests__/frames";
 import { answerRequests } from "../../__tests__/network";
 import { api } from "../../api/client";
 import type { MessageRead } from "../../api/types";

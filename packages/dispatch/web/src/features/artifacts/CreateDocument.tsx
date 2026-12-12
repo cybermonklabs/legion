@@ -1,12 +1,11 @@
+import type { BarActionProps, BarActionRefusal } from "@legion/design/components/BarAction";
+import { PLUS_GLYPH } from "@legion/design/components/bar-look";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
 import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { api, apiErrorMessage } from "../../api/client";
 import type { Artifact } from "../../api/types";
-import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
-import { PLUS_GLYPH } from "../../components/bar-look";
-import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";

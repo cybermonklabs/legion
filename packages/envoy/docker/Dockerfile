@@ -35,6 +35,8 @@ COPY packages/pi-envoy/package.json packages/pi-envoy/package.json
 COPY packages/pi-legion/package.json packages/pi-legion/package.json
 COPY packages/pi-shared/package.json packages/pi-shared/package.json
 COPY packages/claude-envoy/package.json packages/claude-envoy/package.json
+COPY packages/design/package.json packages/design/package.json
+COPY packages/design/consumer/package.json packages/design/consumer/package.json
 COPY packages/dispatch/package.json packages/dispatch/package.json
 COPY packages/dispatch/e2e/package.json packages/dispatch/e2e/package.json
 COPY packages/proof-editor/package.json packages/proof-editor/package.json
@@ -45,13 +47,13 @@ COPY packages/test-fixtures/package.json packages/test-fixtures/package.json
 COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/internal/dispatch/pmdoc/gen/package.json
 COPY docs/site/package.json docs/site/package.json
 # What this stage installs, because the SPA build and the contract codegen that follow read no
-# more: packages/dispatch, packages/contracts, packages/proof-editor, and the root workspace,
-# which supplies what scripts/third-party-notices.ts imports (that script is imported by
-# packages/dispatch/web/vite.config.ts). Every manifest is still copied above: the lockfile
-# resolves against all of them. Each pattern begins with ./ because Bun reads a pattern
-# without one as a package name, and the three packages are named @sjawhar/dispatch,
-# @legion/contracts and @legion/proof-editor. Remove `--filter './'` and `bun run build:web`
-# below fails with `Cannot find package 'spdx-expression-parse'`.
+# more: packages/dispatch, packages/contracts, packages/proof-editor, packages/design, and the
+# root workspace, which supplies what scripts/third-party-notices.ts imports (that script is
+# imported by packages/dispatch/web/vite.config.ts). Every manifest is still copied above: the
+# lockfile resolves against all of them. Each pattern begins with ./ because Bun reads a pattern
+# without one as a package name, and the four packages are named @sjawhar/dispatch,
+# @legion/contracts, @legion/proof-editor and @legion/design. Remove `--filter './'` and
+# `bun run build:web` below fails with `Cannot find package 'spdx-expression-parse'`.
 # --frozen-lockfile stays immediately after install:
 # .github/scripts/check-bun-workspace-manifests.sh matches `bun install --frozen-lockfile`, and a
 # flag written between the two takes this install out of that check's sight, silently.
@@ -64,11 +66,13 @@ RUN bun install --frozen-lockfile --ignore-scripts \
     --filter './' \
     --filter './packages/dispatch' \
     --filter './packages/contracts' \
-    --filter './packages/proof-editor'
+    --filter './packages/proof-editor' \
+    --filter './packages/design'
 
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
 COPY packages/proof-editor packages/proof-editor
+COPY packages/design packages/design
 # The SPA compiles in the document schema manifest the server embeds (web/src/features/doc/schema.ts).
 COPY packages/envoy/internal/dispatch/pmdoc/schema/blocks.json packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 # The SPA build writes dist/THIRD_PARTY_NOTICES.txt with this (packages/dispatch/web/vite.config.ts).

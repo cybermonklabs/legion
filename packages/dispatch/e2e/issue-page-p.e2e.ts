@@ -1,10 +1,10 @@
 /** @stack real each row writes the header's issue, its questions and its approval requests through
  *  the server and reads back what the header's controls write: the title, the status, the priority,
  *  the pin and an approval */
+import { COPY_FALLBACK_ATTRIBUTE } from "@legion/design/lib/clipboard";
 import { statusGlyph } from "../web/src/components/status-glyph";
 import { ACTION_WORDS } from "../web/src/features/issue-page/approval-chip-box";
 import { CONTROL_LABELS, STATE_LINES } from "../web/src/features/issue-page/page-words";
-import { COPY_FALLBACK_ATTRIBUTE } from "../web/src/lib/clipboard";
 import {
   createAsk,
   createIssue,

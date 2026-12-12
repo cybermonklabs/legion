@@ -1,9 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
+import { nextFrame } from "@legion/design/testing/frames";
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
-
-import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDetails } from "../decisions-filter/decisions-fixtures";

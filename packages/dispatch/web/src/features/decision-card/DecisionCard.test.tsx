@@ -1,9 +1,8 @@
 import { expect, mock, test } from "bun:test";
+import { precedes } from "@legion/design/testing/document-order";
 import { within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
-import { precedes } from "../../__tests__/document-order";
 import { renderWithQueries as render } from "../../__tests__/query-provider";
 import type { DecisionEntry } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

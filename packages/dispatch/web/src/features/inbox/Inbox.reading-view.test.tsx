@@ -6,20 +6,22 @@
  * moves the window (`movableReadingPaneWidth`). The column beside the list is `Inbox.test.tsx`'s.
  */
 import { afterEach, beforeAll, describe, expect, type Mock, spyOn, test } from "bun:test";
+import { appKeymap } from "@legion/design/shell/keymap";
+import { disarm } from "@legion/design/testing/armed-press";
+import { jump, onFakeClock } from "@legion/design/testing/fake-clock";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
+import { type FocusMove, watchMoves } from "@legion/design/testing/laid-out-rows";
+import { type WatchedScroll, watchScrolls } from "@legion/design/testing/scroll-box";
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import type { QueryClient } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the motion hold's bare pointermove over the hidden list and its pointerleave, which user-event has no form for: its hover sends a fixed mouse sequence to a row, which the list's hand would hold.
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
-
-import { disarm } from "../../__tests__/armed-press";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import { jump, onFakeClock } from "../../__tests__/fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "../../__tests__/first-screen-timing";
-import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { type FocusMove, watchMoves } from "../../__tests__/laid-out-rows";
-import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerAskAnswers,
   answerAskSnoozes,
@@ -35,9 +37,7 @@ import * as browserTimings from "../../lib/browser-timings";
 import { FIRST_SCREEN_TARGETS } from "../../lib/browser-timings";
 import type { rumMark } from "../../lib/rum";
 import { PRESS_LIMIT_MS, TIMING_MARK } from "../../lib/timing-contract";
-import { focusVisibleRing } from "../../theme/shell-classes";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { appKeymap } from "../shell/keymap";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import {
   installInboxApiMocks,
@@ -730,7 +730,8 @@ test("at 390 px a click on a row's mark that leaves the focus on Inbox options h
 // and no press or key of the reader's live. A refetch the reader did not cause takes the marked row
 // off the list, so the selection empties and the bar goes with the Next item that held the focus,
 // and the strip comes back with its own. That going is no act of the reader's, so the focus stays
-// on the page's body and nothing scrolls, as `components/focus-place.ts` answers every such loss.
+// on the page's body and nothing scrolls, as `packages/design/src/components/focus-place.ts`
+// answers every such loss.
 test("at 390 px a refetch that takes the marked row off the list takes the bar from the focus on its Next item with no press of the reader's: the focus stays on the body and nothing scrolls", async () => {
   const user = userEvent.setup();
   const restoreViewport = phoneViewport();
@@ -1024,7 +1025,7 @@ test.each(["no act", "a wheel", "a key"] as const)(
 // row: no press of the reader's here names it, so the bar's hand-off never names it leaving and
 // owes nothing. The view gives way to the list at the row's place, saying the row left, as for any
 // row that leaves on its own, and nothing takes the focus: it stays on the body, no row or mark
-// takes it (`components/focus-place.ts`'s doc has the rule).
+// takes it (`packages/design/src/components/focus-place.ts`'s doc has the rule).
 test("at 390 px the open row another device dismissed is named leaving by nothing: the view gives way to the list at its place, and the bar's hand-off lands nothing", async () => {
   const user = userEvent.setup();
   const width = movableReadingPaneWidth(390);
@@ -1066,9 +1067,12 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
   const width = movableReadingPaneWidth(390);
   const threads = serveHeldDismiss();
   const { unmount } = renderInbox("/?group=none");
+  let moving: number | undefined;
   try {
     const mark = await markTwoThreads(user);
     travel();
+    // Keep moving through the waits too, so a slow frame cannot end the hold before `rest`.
+    moving = window.setInterval(travel, 100);
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     travel();
     await waitFor(() => expect(placeOf(document.activeElement)).toBe(placeOf(mark)));
@@ -1083,6 +1087,7 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
     expect(viewRow()).toBe("reply:c2");
     expect(placeOf(document.activeElement)).toBe(placeOf(mark));
     // The pointer rests, and the read the list adopts holds every row again.
+    window.clearInterval(moving);
     rest();
     await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c2", "reply:c3"]));
     expect(viewRow()).toBe("reply:c2");
@@ -1096,6 +1101,7 @@ test("at 390 px a refused Dismiss of the open row ends its name at the refusal: 
     expect(placeOf(document.activeElement)).toBe("the body");
     expect(viewRow()).toBe("reply:c2");
   } finally {
+    window.clearInterval(moving);
     unmount();
     width.restore();
     threads.restore();
@@ -1846,7 +1852,7 @@ test("below 1280 px Escape on the view head's Snooze goes back to the list, at t
 
 // The server takes the open question away with nothing of the reader's on it: the list comes back
 // at its place and says the row left, and the page moves no focus and scrolls nothing
-// (`components/focus-place.ts`'s doc has the rule).
+// (`packages/design/src/components/focus-place.ts`'s doc has the rule).
 test("below 1280 px an open row that leaves on its own brings the list back at its place and says so, with the focus on the body and nothing scrolled", async () => {
   const user = userEvent.setup();
   const rows = [

@@ -1,9 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import { onFakeClock, settle, tick } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { createElement } from "react";
 
-import { onFakeClock, settle, tick } from "../../__tests__/fake-clock";
 import { ApiError, api, NetworkError, RequestTimeoutError } from "../../api/client";
 import type { Definition } from "../../api/types";
 import { WriteBoundError } from "../writes/keyed-write";

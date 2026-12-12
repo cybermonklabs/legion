@@ -1,3 +1,14 @@
+import { armHandOff } from "@legion/design/components/focus-place";
+import { armBarFor } from "@legion/design/components/narrow-bar";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import {
+  appKeymap,
+  type KeyBindingDescription,
+  MOD_KEY_LABEL,
+  useKeymap,
+} from "@legion/design/shell/keymap";
+import { focusPageMain } from "@legion/design/shell/roving";
+import { useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -21,7 +32,6 @@ import {
   useNavigationType,
   useRoutes,
 } from "react-router-dom";
-
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
 import { useLiveSocketPill } from "./api/live-socket";
@@ -29,8 +39,6 @@ import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
-import { armHandOff } from "./components/focus-place";
-import { armBarFor } from "./components/narrow-bar";
 import {
   type AgentWorkspace,
   hasPaneFocus,
@@ -82,15 +90,7 @@ import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
-import { KeymapProvider } from "./features/shell/KeymapProvider";
-import {
-  appKeymap,
-  type KeyBindingDescription,
-  MOD_KEY_LABEL,
-  useKeymap,
-} from "./features/shell/keymap";
 import { RailButton } from "./features/shell/RailButton";
-import { focusPageMain } from "./features/shell/roving";
 import { ShortcutHelp } from "./features/shell/ShortcutHelp";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
@@ -98,29 +98,17 @@ import {
   SignInChannel,
   type UnsentChange,
 } from "./features/shell/sign-in-channel";
+import { useKeyboardFit } from "./features/shell/useKeyboardFit";
+import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
 import {
   COMPACT_VIEWPORT_QUERY,
   MD_VIEWPORT_QUERY,
   PHONE_VIEWPORT_QUERY,
-  useDialog,
-  useMediaQuery,
-} from "./features/shell/useDialog";
-import { useKeyboardFit } from "./features/shell/useKeyboardFit";
-import { legacyPinnedAgentsKey, useUserPreference } from "./features/shell/userPreference";
+} from "./features/shell/viewport-queries";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import "./features/writes/kinds";
-import { KeptWrites } from "./features/writes/KeptWrites";
-import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
-import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
-import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
-import { type Write, writesOf } from "./features/writes/write-store";
-import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
-import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
-import { rumTracking } from "./lib/rum";
-import { ROUTES } from "./route-data";
-import { ROUTE_COMPONENTS } from "./route-table";
-import { pagePaperBg } from "./theme/classes";
+import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "@legion/design/hooks/useFootInset";
 import {
   backdrop50,
   badgeBlocking,
@@ -146,17 +134,29 @@ import {
   railFocusOverlayText,
   railHoverBg,
   railMutedText,
-  railNeedsYouBadgeBg,
-  railNeedsYouBadgeText,
   railText,
-  shellLeftRailInset,
-  shellMainInset,
-  shellRightRailInset,
   skeletonBg,
-  statusConnecting,
   textMutedOnSurface,
   textSecondaryOnSurface,
   textTransparent,
+} from "@legion/design/theme/shell-classes";
+import { KeptWrites } from "./features/writes/KeptWrites";
+import { SendStoppedError, stoppedWriteNote } from "./features/writes/keyed-write";
+import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
+import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
+import { type Write, writesOf } from "./features/writes/write-store";
+import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
+import { rumTracking } from "./lib/rum";
+import { ROUTES } from "./route-data";
+import { ROUTE_COMPONENTS } from "./route-table";
+import { pagePaperBg } from "./theme/classes";
+import {
+  railNeedsYouBadgeBg,
+  railNeedsYouBadgeText,
+  shellLeftRailInset,
+  shellMainInset,
+  shellRightRailInset,
+  statusConnecting,
 } from "./theme/shell-classes";
 
 type ScreenHandle = { screen: BrowserScreen };
@@ -721,7 +721,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   const mainRef = useRef<HTMLElement | null>(null);
   useKeyboardFit(mainRef, fillsViewport);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
-  // The status corner is the one float of the foot's status layer (`hooks/useFootInset.ts` lists
+  // The status corner is the one float of the foot's status layer (`@legion/design/hooks/useFootInset` lists
   // the foot's layers and the elements in each). The hook holds its height and its floor, so the
   // top layer's floats keep clear of the whole corner rather than sit over the pending-writes
   // indicator or the connection pill. An empty corner has no box, so it counts nothing.
@@ -755,7 +755,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // today's page, as on `main` (`unknownToShell`): it names no project and no issue here.
   const unknownRoute = unknownToShell(location.pathname, issuePageChoice === "outline");
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
-  // Each binding says what it does to the reader (`effect`, `features/shell/keymap.ts`): every
+  // Each binding says what it does to the reader (`effect`, `@legion/design/shell/keymap`): every
   // one that opens a dialog, the bar or the drawer, or goes to another page, moves them, and so
   // does `Shift+M` in the new issue page's frame, which opens Details with the focus on its Close
   // and closes it giving the focus back (`Margin.tsx`); the sidebar's toggle and the margin's only
@@ -864,7 +864,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           armHandOff(focused, region);
         }
         // A bar action this narrows into More keeps the focus there, as the reader's own act
-        // (`armBarFor`); the module doc of `components/focus-place.ts` states the rule.
+        // (`armBarFor`); the module doc of `packages/design/src/components/focus-place.ts` states
+        // the rule.
         armBarFor(focused);
         setSidebarHidden(!sidebarHidden);
       },
@@ -955,8 +956,8 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // Whether the page is asking the other tabs what a sign-out would discard there.
   const [askingTabs, setAskingTabs] = useState(false);
   // Track each page identity with its router entry, so another tab's stored preference cannot
-  // trigger a landing at an unchanged location. The module doc of `components/focus-place.ts`
-  // gives the focus rule.
+  // trigger a landing at an unchanged location. The module doc of
+  // `packages/design/src/components/focus-place.ts` gives the focus rule.
   const pageIdentity =
     (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
     parseProjectPath(location.pathname)?.project ??
@@ -1041,7 +1042,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
         </a>
         {/* The shell's status corner: the pending-writes indicator and the word on drafts the tab
             cannot keep for a reload above the connection pill. It is a float of the foot's status
-            layer (`hooks/useFootInset.ts` lists the foot's layers and the elements in each): it
+            layer (`@legion/design/hooks/useFootInset` lists the foot's layers and the elements in each): it
             stands 1rem above the banner layer's property, which the hook chooses so the corner
             lies over nothing else fixed or stuck at the foot of the screen, and never lower than
             its floor (`--foot-floor`, which its classes set per breakpoint). Only what it shows
@@ -1220,7 +1221,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
             hover (R6). Outside the frame, on a page that does not fill the screen, `main`
             carries `data-document-scroll`, so the foot's end room goes here; in the frame the
             column beside the Contents pane carries it (`IssueOutlinePage.tsx`; `FOOT_LAYERS` in
-            `hooks/useFootInset.ts` says why). */}
+            `@legion/design/hooks/useFootInset` says why). */}
         <main
           className={
             issueFrame

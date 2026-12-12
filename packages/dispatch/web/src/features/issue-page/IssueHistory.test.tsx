@@ -8,6 +8,12 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
+import * as readersPlace from "@legion/design/shell/readers-place";
+import { onFakeClock, tick } from "@legion/design/testing/fake-clock";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
+import { userOnFakeClock } from "@legion/design/testing/user";
+import { linkText } from "@legion/design/theme/shell-classes";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -21,18 +27,14 @@ import {
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, type ReactNode, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { displayTree } from "../../__tests__/display-trees";
-import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import {
   type IntersectionControl,
   installIntersectionObserver,
 } from "../../__tests__/intersection-observer";
 import { installFakeLiveSockets } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { installResizeObserver } from "../../__tests__/scroll-box";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type { EventPages } from "../../api/event-feed";
 import { eventRefreshTargets } from "../../api/event-refresh";
@@ -53,10 +55,8 @@ import type {
   MessageRead,
   StepRecord,
 } from "../../api/types";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
-import { linkText, pageInkText } from "../../theme/shell-classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
-import * as readersPlace from "../doc/readers-place";
 import { pinnedItemMarker } from "../issue/pins";
 import { DESKTOP_WIDTH, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -201,9 +201,9 @@ function setScrollY(value: number): void {
   Object.defineProperty(window, "scrollY", { configurable: true, value, writable: true });
 }
 
-/** The geometry `ViewportAnchor` reads, faked as `ViewportAnchor.test.tsx` fakes it: every entry
- *  is `ROW_HEIGHT` tall, stacked from `LIST_TOP` in DOM order, and the page scrolls through them
- *  with `window.scrollY`. Anything that is not an entry measures as the list's own box. */
+/** The geometry `ViewportAnchor` reads, faked as `packages/design/tests/shell/ViewportAnchor.test.tsx`
+ *  fakes it: every entry is `ROW_HEIGHT` tall, stacked from `LIST_TOP` in DOM order, and the page
+ *  scrolls through them with `window.scrollY`. Anything that is not an entry measures as the list's box. */
 function installRowLayout(): { restore: () => void } {
   const rows = () => [...document.querySelectorAll<HTMLElement>("[data-event-seq]")];
   const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
@@ -3257,7 +3257,7 @@ test("a reply sent to a turn of the history takes the focus to the reader's new 
 });
 
 // Keeps the send's watch through the read drawing its turn; the module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("a reply's landing leaves the focus where the reader moved before its new turn was drawn", async () => {
   const { box, field, queryClient, restore, writer } = await drawLandingHistory();
   const { result, unmount } = renderHook(() => useLeavingWatch());

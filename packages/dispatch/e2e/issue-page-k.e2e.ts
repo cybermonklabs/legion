@@ -1366,7 +1366,8 @@ test("the Plan view names a needed task by its words, with no mark of their sour
 });
 
 // WebKit: the "A focused control taken away" clause reads both the stage's take and the chart's
-// deferred landing after parent removal; see `web/src/components/focus-place.ts`'s module doc.
+// deferred landing after parent removal; see `packages/design/src/components/focus-place.ts`'s
+// module doc.
 // SLOW(>=2s): seeds two tasks, holds the plan's blocks, and waits for a live parent removal.
 test("a late Plan chart address after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
   browser,

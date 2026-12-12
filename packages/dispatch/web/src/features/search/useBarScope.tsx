@@ -1,11 +1,10 @@
-import { type KeyboardEvent, type ReactNode, useState } from "react";
-
-import { usePageAddress } from "../../lib/page-address";
 import {
   borderDefault,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type KeyboardEvent, type ReactNode, useState } from "react";
+import { usePageAddress } from "../../lib/page-address";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { documentRouteOf, routeProjectOf, unknownToShell } from "../refs/page-routes";

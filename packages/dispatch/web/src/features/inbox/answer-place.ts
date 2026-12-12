@@ -1,5 +1,5 @@
-import { moveTheBox, scrollportHeight, scrollportTop } from "../doc/readers-place";
-import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
+import { moveTheBox, scrollportHeight, scrollportTop } from "@legion/design/shell/readers-place";
+import { theReaderIsScrolling, watchTheReadersScroll } from "@legion/design/shell/readers-scroll";
 import { PANE_CONTENT_SELECTOR, PANE_SCROLLER_SELECTOR } from "./ReadingView";
 
 /** The question's header (`AskHeader`). A change of the question is one the reader sees happen,

@@ -224,7 +224,7 @@ test("on today's page an ask item that takes the focus sets no focused node", ()
 // leaves the list, and its answer form with it. The form's nearest focusable ancestor is the
 // shell's main content (`<main tabIndex={-1}>`, as `app.tsx` draws it), which holds more than the
 // ask's own item, so the focus stays on the page's body (`handOffPlace`); the module doc of
-// `components/focus-place.ts` states the rule.
+// `packages/design/src/components/focus-place.ts` states the rule.
 test("on today's page an ask withdrawn elsewhere while its answer box holds the focus leaves the focus on the body, not on main", () => {
   const ask = {
     ...(asksOpenBody[0] as unknown as IssueAskRow),

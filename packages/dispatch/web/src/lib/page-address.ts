@@ -690,7 +690,7 @@ export interface TableAddress<V extends TableAddressView = TableAddressView> {
  * `on…Change` handlers expect, and every change but the page itself returns to the first page:
  * a filter that leaves fewer rows than the page the reader was on would otherwise show nothing.
  *
- * The table core (`components/DataTable.tsx`) reads no address at all: this hook is the page's,
+ * The table core (`@legion/design/components/DataTable`) reads no address at all: this hook is the page's,
  * and what it returns is handed to `useDataTable` as plain state and setters.
  */
 export function useTableAddress<V extends TableAddressView>(

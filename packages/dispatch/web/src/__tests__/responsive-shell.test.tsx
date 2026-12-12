@@ -1,19 +1,18 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
+import { CONTROL } from "@legion/design/components/control-names";
+import { controlBar } from "@legion/design/testing/chips-line";
+import { jump, onFakeClock } from "@legion/design/testing/fake-clock";
+import { nextFrame } from "@legion/design/testing/frames";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
 import type { Agent, InboxRow, IssueDetails, UserAgentState } from "../api/types";
 import { AuthGate } from "../app";
-import { CONTROL } from "../components/control-names";
-import { controlBar } from "./chips-line";
-import { jump, onFakeClock } from "./fake-clock";
-import { nextFrame } from "./frames";
-import { installResizeObserver } from "./scroll-box";
 import { answerAgentStates } from "./send-answers";
-import { userOnFakeClock } from "./user";
 // The issue page is a lazy route of the app, and the live view's page and the margin lazy parts
 // of the shell (`MountedLiveViews.tsx`, `MarginColumn.tsx`, which mounts the margin on every
 // route). A module's first compile is not what a wait is for, and a load a row starts and ends
@@ -25,7 +24,7 @@ import "../features/issue-page/IssueOutlinePage";
 import "../features/margin/Margin";
 import { stubReads } from "../features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { COMPACT_VIEWPORT_QUERY } from "../features/shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY } from "../features/shell/viewport-queries";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

@@ -1,14 +1,13 @@
 import { expect, test } from "bun:test";
+import { AnchoredPanel } from "@legion/design/components/AnchoredPanel";
+import { EnclosingPanel } from "@legion/design/components/panel-nesting";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { MOD_KEY_LABEL, useKeymap } from "@legion/design/shell/keymap";
+import { useDialog } from "@legion/design/shell/useDialog";
+import { pressAsInputMethod } from "@legion/design/testing/input-method-keys";
 import { render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useCallback, useRef, useState } from "react";
-
-import { pressAsInputMethod } from "../__tests__/input-method-keys";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
-import { MOD_KEY_LABEL, useKeymap } from "../features/shell/keymap";
-import { useDialog } from "../features/shell/useDialog";
-import { AnchoredPanel } from "./AnchoredPanel";
-import { EnclosingPanel } from "./panel-nesting";
 import { usePanelDismiss } from "./usePanelDismiss";
 
 // The Escape that ends an IME composition is the composition's, marked `isComposing`, or sent

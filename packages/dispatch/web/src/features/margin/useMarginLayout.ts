@@ -1,8 +1,8 @@
+import { useMediaQuery } from "@legion/design/shell/useDialog";
 import { useLocation } from "react-router-dom";
-
 import { type MarginDrawer, useMarginDrawer } from "../issue-page/margin-slot";
 import { routeHasMargin } from "../refs/page-routes";
-import { COMPACT_VIEWPORT_QUERY, useMediaQuery } from "../shell/useDialog";
+import { COMPACT_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { clampMarginWidth, DEFAULT_MARGIN_WIDTH } from "./margin-width";
 
 /** The desktop column's class: its place in the shell's row, after the page, at its own width. */

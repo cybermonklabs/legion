@@ -1,7 +1,6 @@
 import { firstGrapheme } from "@legion/contracts/text-cut";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
 import type { ReactNode } from "react";
-
-import { TruncatedText } from "./TruncatedText";
 
 /** A wrapping line that clips every item that does not fit on its first line. It wraps upward
  *  (`flex-wrap-reverse`, packed at its foot), so a hidden line's box stands above the first line,

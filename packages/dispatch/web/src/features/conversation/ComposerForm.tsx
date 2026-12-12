@@ -1,7 +1,7 @@
+import { ARM_ON_PRESS } from "@legion/design/components/focus-place";
+import { FOOT_COMPOSER_FRAME_BOUND } from "@legion/design/hooks/useFootInset";
 import type { ComponentProps, ReactNode, Ref, RefObject, SubmitEvent } from "react";
 
-import { ARM_ON_PRESS } from "../../components/focus-place";
-import { FOOT_COMPOSER_FRAME_BOUND } from "../../hooks/useFootInset";
 import type { usePressCapture } from "../../lib/usePressCapture";
 import { ComposerLateStatus } from "./ComposerLateStatus";
 

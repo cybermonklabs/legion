@@ -2,13 +2,13 @@
  *  `assignee-repo-picks.test.tsx`): the issue picked and its detail, the page's query client
  *  signed in, what each save Dispatch received carried, and what the shared list's single picks
  *  show, suggest and pick. */
+
+import { panelOf } from "@legion/design/testing/list-picks";
 import type { QueryKey } from "@tanstack/react-query";
 import { within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
-
 import { DispatchQueryClient } from "../api/query-client";
 import type { Issue, IssueDetails } from "../api/types";
-import { panelOf } from "./list-picks";
 
 /** CORE-1, the issue every row picks a field of, as Dispatch answers a save of it. */
 export const issue: Issue = {

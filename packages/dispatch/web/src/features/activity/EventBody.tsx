@@ -1,10 +1,9 @@
 import { actorActText } from "@legion/contracts/actor-label";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
+import { linkText, textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import { Fragment, type ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import type { DispatchEvent, DisplayTree } from "../../api/types";
-import { textPrimaryOnSurface } from "../../theme/classes";
-import { linkText, textMutedOnSurface } from "../../theme/shell-classes";
 import { AskOptionList } from "../ask-body/AskOptionList";
 import { eventDescription } from "../issue/event-description";
 import { AskResolutionLine } from "../refs/AgentName";

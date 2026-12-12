@@ -16,6 +16,8 @@ on:
       - "packages/claude-envoy/**"
       - "packages/proof-editor/package.json"
       - "packages/proof-editor/proof-sdk-*.tgz"
+      - "packages/design/package.json"
+      - "packages/design/consumer/package.json"
       - "packages/dispatch/package.json"
       - "packages/dispatch/e2e/package.json"
       - "packages/test-fixtures/package.json"
@@ -24,8 +26,7 @@ on:
       - "packages/daemon/**"
       - "go.work"
       - "go.work.sum"
-      # tools, the one module go.work uses outside the other paths here (packages/envoy/** holds
-      # packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with.
+      # why: .github/ci-notes/release.md#release-trigger-inputs
       - "tools/go.mod"
       - "tools/go.sum"
       # why: .github/ci-notes/ci-job-worker-image.md#why-the-worker-image-reads-the-tools-module

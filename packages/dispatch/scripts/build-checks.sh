@@ -15,6 +15,7 @@ set -euo pipefail
 
 bun run build:web -- --manifest
 ls -l web/dist/THIRD_PARTY_NOTICES.txt
+bun run check:font-hash
 bun web/scripts/today-chunks.ts dist
 bun run check:classes
 bun run check:asset-sizes

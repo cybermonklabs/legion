@@ -1,19 +1,10 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router-dom";
-
-import { ApiError, api, type WriteBounds } from "../../api/client";
-import { projectsQuery } from "../../api/queries";
-import type { CreateIssueInput, Issue } from "../../api/types";
-import { heldField } from "../../components/held-press";
-import { MultiSelect } from "../../components/MultiSelect";
-import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
-import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { textPrimaryOnSurface } from "../../theme/classes";
+import { heldField } from "@legion/design/components/held-press";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { useDialog } from "@legion/design/shell/useDialog";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   backdrop50,
   borderDefault,
@@ -24,10 +15,18 @@ import {
   secondaryButtonText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
+import { useLocation, useNavigate } from "react-router-dom";
+import { ApiError, api, type WriteBounds } from "../../api/client";
+import { projectsQuery } from "../../api/queries";
+import type { CreateIssueInput, Issue } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
+import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { MentionField } from "../conversation/MentionField";
 import { buildIssuePath, routeProjectOf, unknownToShell } from "../refs/page-routes";
-import { useDialog } from "../shell/useDialog";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { RelatedItems } from "./RelatedItems";

@@ -8,10 +8,9 @@ import {
   type DispatchReadingSurfaceRow,
   type DispatchWritingBoxRow,
 } from "@legion/contracts";
+import { stripComments } from "@legion/design/checks/strip-comments";
 import * as ts from "typescript";
-
 import { referencesLaneFiles } from "../../__tests__/reference-lane";
-import { stripComments } from "../../__tests__/strip-comments";
 import { pairField, pairSchema, TREE_HOLDERS, TREE_PAIRS } from "../../__tests__/tree-pairs";
 
 /**
@@ -106,7 +105,11 @@ import { pairField, pairSchema, TREE_HOLDERS, TREE_PAIRS } from "../../__tests__
 const REPO_ROOT = join(import.meta.dir, "..", "..", "..", "..", "..", "..");
 
 /** What the walk reads. The editor package is here for the reason the header gives. */
-const SCANNED_ROOTS = ["packages/dispatch/web/src", "packages/proof-editor/src"];
+const SCANNED_ROOTS = [
+  "packages/dispatch/web/src",
+  "packages/proof-editor/src",
+  "packages/design/src",
+];
 
 /** The shared field's own file. Its one `<textarea>` is the field itself - the thing every
  *  covered box mounts - rather than a box of its own, so the walk reads no box out of it. */
@@ -403,7 +406,19 @@ const SCANNED_FILES = SCANNED_ROOTS.flatMap(collectSourceFiles).sort();
 /** Each scanned file's own text, read once: the row checks below read a word anywhere in it, the
  *  pick reader parses it (`picksOf`), and so does every other walk (`TREE_BY_FILE`). */
 const TEXT_BY_FILE = new Map(
-  SCANNED_FILES.map((file) => [file, readFileSync(join(REPO_ROOT, file), "utf8")] as const)
+  SCANNED_FILES.map(
+    (file) =>
+      [
+        // Keep the inventory's control names and test titles while reading their moved sources.
+        file
+          .replace(
+            /^packages\/design\/src\/(components|hooks|lib)\//,
+            "packages/dispatch/web/src/$1/"
+          )
+          .replace("packages/design/src/shell/", "packages/dispatch/web/src/features/shell/"),
+        readFileSync(join(REPO_ROOT, file), "utf8"),
+      ] as const
+  )
 );
 
 /** `source` parsed as what its name says it is, so the parser ends a string, a comment and a tag
@@ -416,7 +431,7 @@ function parseSource(file: string, source: string): ts.SourceFile {
 
 /** Each scanned file's syntax tree, parsed once for every walk below. */
 const TREE_BY_FILE = new Map(
-  SCANNED_FILES.map((file) => [file, parseSource(file, TEXT_BY_FILE.get(file) ?? "")] as const)
+  [...TEXT_BY_FILE].map(([file, text]) => [file, parseSource(file, text)] as const)
 );
 
 /** Each scanned file's lines with every comment blanked (`stripComments`), read once for the

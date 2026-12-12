@@ -8,6 +8,11 @@ inside a `run:` body stays beside its command, in the workflow file, or in the s
 runs.
 In the text moved here, "this workflow" refers to `.github/workflows/release.yaml`.
 
+## Release trigger inputs
+
+`tools` is the one module `go.work` uses outside the other trigger paths (`packages/envoy/**` holds `packages/envoy/infra`): its `go.mod` and `go.sum` take part in the versions `legion` builds with.
+Both `packages/design/package.json` and `packages/design/consumer/package.json` are workspace manifests copied by the worker image's frozen Bun install, so both are release trigger inputs.
+
 ## Why the workflow level permissions block is empty, and the stages a release waits for
 
 Every job declares its own permissions (ref, legion_build, legion_names, pi_envoy_build,

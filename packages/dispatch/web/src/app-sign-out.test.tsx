@@ -1,4 +1,6 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { onRealTurns, realClock, tick } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import {
   act,
@@ -10,12 +12,9 @@ import {
   within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
-import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { answerAgentStates } from "./__tests__/send-answers";
-import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";

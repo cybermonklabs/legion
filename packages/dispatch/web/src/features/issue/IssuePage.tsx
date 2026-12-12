@@ -1,3 +1,15 @@
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { tabButtonId } from "@legion/design/components/Tabs";
+import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
+import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "@legion/design/shell/readers-place";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import {
+  dangerText,
+  linkHoverText,
+  linkText,
+  textPrimaryOnCanvas,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import * as React from "react";
 import {
@@ -10,27 +22,15 @@ import {
   useState,
 } from "react";
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
-
 import { ApiError } from "../../api/client";
 import { issueCoverageQuery } from "../../api/queries";
 import type { Artifact, IssuePriority } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
-import { tabButtonId } from "../../components/Tabs";
-import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  dangerText,
-  linkHoverText,
-  linkText,
-  textPrimaryOnCanvas,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
 import { ActivityTab } from "../activity/ActivityTab";
 import { ArtifactDocument } from "../artifacts/ArtifactDocument";
 import { ArtifactRoutePanel } from "../artifacts/ArtifactRoutePanel";
 import { ConversationTab } from "../conversation/ConversationTab";
 import type { DocumentToolbar } from "../doc/ProofDocument";
-import { putTheBoxAt, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { outsideAskCard } from "../inbox/ask-card";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import { PlanTab } from "../plan/PlanTab";
@@ -41,7 +41,6 @@ import {
   unknownToShell,
 } from "../refs/page-routes";
 import { buildReferencePath, documentRoute } from "../refs/routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { StepsTab } from "../steps/StepsTab";
@@ -299,7 +298,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   const page = useRef<HTMLElement>(null);
   /** The box that scrolls this page: the column of a reading pane, or the page itself (`null`)
    *  where the page scrolls it. A tab's place is recorded down that box and put back down the
-   *  same one (`whereTheReaderIs`, `features/doc/readers-place.ts`); recorded from the window
+   *  same one (`whereTheReaderIs`, `@legion/design/shell/readers-place`); recorded from the window
    *  in a column it would be a number the reader never moves, and every tab would come back at
    *  the same place. */
   const theBoxThatScrollsIt = useCallback(

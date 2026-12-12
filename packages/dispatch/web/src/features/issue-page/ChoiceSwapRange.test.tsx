@@ -1,4 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
+import { DOCUMENT_SCROLL_ATTRIBUTE } from "@legion/design/hooks/useFootInset";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -12,9 +14,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, Suspense, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { whoAmIQuery } from "../../api/queries";
-import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { ChoiceSwapRange } from "./ChoiceSwapRange";
 import { useIssuePageChoice } from "./choice";

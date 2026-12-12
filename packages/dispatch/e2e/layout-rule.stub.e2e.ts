@@ -11,6 +11,7 @@
  *  not, and on a page that drew too little. Each reading prints one `LAYOUT …` line to stdout.
  *  Re-record after a change to the stress layer or to what a page reads:
  *  `bun run e2e:stub:record -- layout-rule.stub`. */
+import { LAYOUT_WIDTHS } from "@legion/design/layout/measure";
 import { expectTimeout } from "./expect-timeout";
 import { checkLayout, layoutRowTimeoutMs } from "./layout-check";
 import { layoutRoutes } from "./layout-routes";
@@ -30,7 +31,7 @@ test.use({ locale: "en-US", timezoneId: "UTC" });
 for (const route of layoutRoutes) {
   // SLOW(>=2s): a load of a drawn page at each of five widths, and again for each of its states,
   // each settled and measured.
-  test(`${route.name} breaks no layout rule from 360 to 1920 px @pr`, async ({
+  test(`${route.name} breaks no layout rule from ${LAYOUT_WIDTHS[0]} to ${LAYOUT_WIDTHS.at(-1)} px @pr`, async ({
     page,
     scene,
   }, testInfo) => {

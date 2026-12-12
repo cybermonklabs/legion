@@ -1,8 +1,7 @@
 import { expect, mock, test } from "bun:test";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { waitFor } from "@testing-library/react";
-
-import { installResizeObserver } from "../../__tests__/scroll-box";
 import { cancelBlockScroll, scrollBlockToTop, scrollElementToTop } from "./scroll-block";
 
 const CONTAINER_TOP = 100;

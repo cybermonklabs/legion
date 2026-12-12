@@ -1,7 +1,6 @@
+import { RefusableButton } from "@legion/design/components/RefusableButton";
 import type { ComponentProps, ComponentPropsWithoutRef, ReactNode } from "react";
-
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { DISCARD_LABEL } from "./write-words";
 
 /** A kept write a surface draws from the store (`KeyedWriteResult.kept`), as every surface draws

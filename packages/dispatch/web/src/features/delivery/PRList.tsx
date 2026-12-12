@@ -1,3 +1,23 @@
+import {
+  DataTable,
+  type DataTableNames,
+  flexRender,
+  type RowNoun,
+  useDataTable,
+} from "@legion/design/components/DataTable";
+import { type LayoutColumns, useTableLayout } from "@legion/design/components/table-layout";
+import { useKeymapScope } from "@legion/design/shell/keymap";
+import { watchFocusLeaving } from "@legion/design/shell/roving";
+import { inlineWarningText, successText, surfaceMutedHoverBg } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  linkText,
+  surfaceBg,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import type {
   ColumnDef,
   ColumnFiltersState,
@@ -9,28 +29,7 @@ import type {
   SortingState,
 } from "@tanstack/react-table";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
-
 import type { DeliveryPR, DeliverySessionGroup } from "../../api/types";
-import {
-  DataTable,
-  type DataTableNames,
-  flexRender,
-  type RowNoun,
-  useDataTable,
-} from "../../components/DataTable";
-import { type LayoutColumns, useTableLayout } from "../../components/table-layout";
-import { inlineWarningText, successText, surfaceMutedHoverBg } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  linkText,
-  surfaceBg,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
-import { useKeymapScope } from "../shell/keymap";
-import { watchFocusLeaving } from "../shell/roving";
 import {
   type ColorFacet,
   colorKeyFor,
@@ -461,7 +460,7 @@ function usePRColumns(inputs: PRCellInputs): ColumnDef<PRListRow>[] {
 }
 
 /**
- * The filtered pull requests as the application's one table (`components/DataTable.tsx`),
+ * The filtered pull requests as the application's one table (`@legion/design/components/DataTable`),
  * coloured by the same facet as the timeline; only the rows the box holds are drawn. A row
  * opens the DrillDown, and a deployed row's "deployed" opens its deploy run's. No row is a Tab
  * stop (each is `tabIndex={-1}`): a row takes the focus from a press on it, and Tab reaches the
@@ -562,7 +561,7 @@ export function PRList({
     state,
     viewKey,
   });
-  /** Home and End keep their row and its focus watch until the draw; see the module doc of `components/focus-place.ts`. */
+  /** Home and End keep their row and its focus watch until the draw; see the module doc of `packages/design/src/components/focus-place.ts`. */
   const jumpTo = useRef<{ id: string; cancel: () => void } | null>(null);
   useLayoutEffect(() => () => jumpTo.current?.cancel(), []);
   const rowElement = (id: string) =>

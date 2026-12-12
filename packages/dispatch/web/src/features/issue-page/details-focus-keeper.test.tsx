@@ -1,12 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
+import { onFakeClock } from "@legion/design/testing/fake-clock";
+import { type WatchedScroll, watchScrolls } from "@legion/design/testing/scroll-box";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
-import { onFakeClock } from "../../__tests__/fake-clock";
-import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { useDetailsFocusKeeper } from "../margin/details-focus-keeper";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";

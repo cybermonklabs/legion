@@ -1,17 +1,16 @@
-import { type ReactNode, useRef } from "react";
-
 import {
   inlineWarningText,
-  progressTrack,
   surfaceMutedHoverBg,
   textPrimaryOnSurface,
-} from "../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   card,
   textMutedOnSurface,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useRef } from "react";
+import { progressTrack } from "../theme/classes";
 import { usePanelDismiss } from "./usePanelDismiss";
 
 /** The two figures a session's `context` frame carries (INFRA-812). */

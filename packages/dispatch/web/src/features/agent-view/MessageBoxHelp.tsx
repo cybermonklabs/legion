@@ -1,7 +1,4 @@
-import { type ReactNode, useRef } from "react";
-
-import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "@legion/design/theme/classes";
 import {
   card,
   linkText,
@@ -9,7 +6,9 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useRef } from "react";
+import { usePanelDismiss } from "../../components/usePanelDismiss";
 
 /** A prefix a person types at the start of a message, as the panel shows it. */
 function Prefix({ children }: { children: string }): ReactNode {

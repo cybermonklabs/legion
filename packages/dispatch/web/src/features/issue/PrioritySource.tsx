@@ -1,7 +1,7 @@
+import { textMutedOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-
 import { usePageWords } from "../../components/tooltips";
-import { pageInkText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
+import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { ReferenceLink } from "../refs/ReferenceLink";
 import { buildDispatchReference } from "../refs/routes";
 

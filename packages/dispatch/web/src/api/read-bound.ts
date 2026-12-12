@@ -1,3 +1,4 @@
+import { holdHandOff, type WritePress } from "@legion/design/components/focus-place";
 import {
   hashKey,
   onlineManager,
@@ -6,8 +7,6 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useCallback, useSyncExternalStore } from "react";
-
-import { holdHandOff, type WritePress } from "../components/focus-place";
 import { NETWORK_ERROR_MESSAGE, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "./client";
 
 /**

@@ -1,13 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
-
-import { api } from "../../api/client";
-import type { Artifact } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { TruncatedText } from "../../components/TruncatedText";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   borderDefault,
   borderStrong,
@@ -19,7 +12,13 @@ import {
   surfaceMutedBg,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../../api/client";
+import type { Artifact } from "../../api/types";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { formatArtifactBytes, versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import {
   ArtifactDropZone,

@@ -1,6 +1,5 @@
+import { hearPresses } from "@legion/design/shell/hear-presses";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-
-import { hearPresses } from "../issue-page/focus-keeper";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 
 /**

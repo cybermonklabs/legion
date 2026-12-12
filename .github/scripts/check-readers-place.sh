@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Every reading of where a reader is, and every write that moves them, goes through
-# packages/dispatch/web/src/features/doc/readers-place.ts.
+# packages/design/src/shell/readers-place.ts.
 #
 # That module takes the box that scrolls the document - `whatScrolls`, the page itself being its
 # `null` case - and it records where the page's own place-keeping left that box (`moveTheScroll`,
@@ -21,11 +21,11 @@
 # Closing a class of defect in the tree does not keep it closed, so this check holds the tree to
 # the one module.
 #
-# Its reach is the product code of the two packages: every .ts and .tsx file under
-# packages/dispatch/web/src and packages/proof-editor/src, less the module itself. A root or the
-# module that is not there fails the check by name, and so does a scan that reads no file at all:
-# a root that moved holds no file to refuse, and would read as a clean scan of nothing. It reads
-# each line of those files on its own, and on it refuses
+# Its reach is the product code of the three packages: every .ts and .tsx file under
+# packages/dispatch/web/src, packages/proof-editor/src and packages/design/src, less the module
+# itself. A root or the module that is not there fails the check by name, and so does a scan that
+# reads no file at all: a root that moved holds no file to refuse, and would read as a clean scan
+# of nothing. It reads each line of those files on its own, and on it refuses
 #   * a read of `scrollY` or `pageYOffset` by any spelling - `window.scrollY`, or the bare name
 #     a destructuring leaves behind (`const { scrollY } = window`) - a read of
 #     `documentElement.scrollTop` or `documentElement?.scrollTop`, or a mention of
@@ -66,10 +66,12 @@
 # A spelling outside what it reads is the reviewer's to catch, not this check's: it is widened
 # to one only where the tree holds a live site of it.
 #
-# Test files are not among the files it reads - `*.test.ts`, `*.test.tsx`, and anything under a
-# `__tests__` directory. A unit test of this behaviour is the browser: its harness defines
-# `window.scrollY`, writes `scrollTop` to stand for the reader's own hand on the scrollbar, and
-# asserts on both to say where the page left the reader. Those sites - 520 of them in the change
+# Test files are not among the files it reads - `*.test.ts`, `*.test.tsx`, anything under a
+# `__tests__` directory, and the design package's test helpers under packages/design/src/testing/,
+# which only tests import (its `@legion/design/testing/*` entries). A unit test of this behaviour
+# is the browser: its harness defines `window.scrollY`, writes `scrollTop` to stand for the
+# reader's own hand on the scrollbar, and asserts on both to say where the page left the reader.
+# Those sites - 520 of them in the change
 # that adds this check - are the measurement rather than the thing measured, and 424 of them
 # carry no reason above them, so a check that refused them would be answered by 424 reason lines
 # that each said "this is a test", which buys a reader nothing. A test cannot introduce the
@@ -84,7 +86,7 @@
 # packages/proof-editor/src/lib.ts); and a scroll of a box no place-keeping of the page watches -
 # a popover's, a drawer's or an open panel's own scroll box (features/agent-view/
 # ReferenceTriggers.tsx, features/issue-page/identity-block.ts,
-# `packages/dispatch/web/src/components/AnchoredPanel.tsx#scrollToShow`). Why each is not the
+# `packages/design/src/components/AnchoredPanel.tsx#scrollToShow`). Why each is not the
 # page's place-keeping is written above each site, and only there, since that line is what this
 # check reads.
 # The window is one line rather than the five the fireEvent gate allows, because each of these
@@ -124,9 +126,11 @@ import re
 import sys
 from pathlib import Path
 
-ROOTS = (Path("packages/dispatch/web/src"), Path("packages/proof-editor/src"))
+ROOTS = (Path("packages/dispatch/web/src"), Path("packages/proof-editor/src"), Path("packages/design/src"))
 # The one module a reader's place is read and written through.
-PLACE = Path("packages/dispatch/web/src/features/doc/readers-place.ts")
+PLACE = Path("packages/design/src/shell/readers-place.ts")
+# The design package's test helpers, which only tests import: test code, as a __tests__ file is.
+TESTING = Path("packages/design/src/testing")
 
 READ = re.compile(
     r"\bscrollY\b|\bpageYOffset\b|\bdocumentElement\??\.scrollTop\b|\bscrollingElement\b"
@@ -161,7 +165,7 @@ TEXT = re.compile(r"\w")
 
 
 def is_test(path: Path) -> bool:
-    return ".test." in path.name or "__tests__" in path.parts
+    return ".test." in path.name or "__tests__" in path.parts or path.is_relative_to(TESTING)
 
 
 def code_of(line: str) -> str:

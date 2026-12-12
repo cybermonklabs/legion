@@ -1,4 +1,7 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { RenderResult } from "@testing-library/react";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, a press on a control the send holds disabled, and a key that must not press the button it reaches
@@ -6,7 +9,6 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
 import type {
   AnswerAskInput,
@@ -28,9 +30,7 @@ import { Inbox } from "../features/inbox/Inbox";
 import { emulateChromiumFocusFixup } from "../features/issue-page/chromium-focus-fixup";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../features/refs/markdown-engine";
-import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { commentDeliveryFields } from "./comment-fixture";
-import { realClock, tick } from "./fake-clock";
 import { graphNode } from "./graph-fixture";
 import { pressHeld } from "./held-press";
 import { keyedAttempt } from "./keyed-attempt";
@@ -42,7 +42,6 @@ import {
   answerIssueComments,
 } from "./send-answers";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
-import { userOnFakeClock } from "./user";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

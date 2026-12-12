@@ -1,7 +1,6 @@
+import { checkboxAccent } from "@legion/design/theme/classes";
 import { type ReactNode, useId } from "react";
-
 import type { MyReplyRow } from "../../api/types";
-import { checkboxAccent } from "../../theme/classes";
 import { type InboxListRow, rowId } from "./list-row";
 import { ThreadLine } from "./ThreadTitle";
 

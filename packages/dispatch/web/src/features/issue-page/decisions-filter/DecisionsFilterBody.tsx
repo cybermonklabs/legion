@@ -1,3 +1,7 @@
+import { abortOnReaderAct, focusForFollowing } from "@legion/design/components/reader-acts";
+import { focusIsLoose, focusOnDocument } from "@legion/design/shell/roving";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import {
   type FocusEvent,
   type KeyboardEvent,
@@ -12,17 +16,9 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
 import type { Artifact, IssueDetails } from "../../../api/types";
-import { abortOnReaderAct, focusForFollowing } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
-import { textMutedOnCanvas } from "../../../theme/classes";
-import {
-  focusVisibleRing,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
-} from "../../../theme/shell-classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { useAgentText } from "../../refs/AgentName";
 import {
   PublishedReferenceNames,
@@ -30,7 +26,6 @@ import {
   useKnownReferences,
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
-import { focusIsLoose, focusOnDocument } from "../../shell/roving";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, type OutlineRequest, useReleaseFocus } from "../IssueTree";
@@ -154,7 +149,7 @@ export function DecisionsFilterBody({
   root,
   view,
 }: {
-  /** The following's reader-act watch for its landing; see `components/focus-place.ts`'s module doc. */
+  /** The following's reader-act watch for its landing; see `packages/design/src/components/focus-place.ts`'s module doc. */
   addressActs?: RefObject<AbortController | undefined>;
   /** Each artifact of the issue by its slug, which is how a decision names the document a Keep
    *  is written against (`issue-artifacts.ts`). */
@@ -394,7 +389,8 @@ export function DecisionsFilterBody({
     return () => acts.abort();
   }, [addressActs]);
   // The address lands on its entry, or on the question a write-up answers, before the
-  // following's first reader act; see the module doc of `components/focus-place.ts`.
+  // following's first reader act; see the module doc of
+  // `packages/design/src/components/focus-place.ts`.
   const taken = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (reveal === undefined || taken.current === reveal) return;
@@ -476,7 +472,7 @@ export function DecisionsFilterBody({
     [placeFoot]
   );
   // The opening tries the foot once its reads hold, and ends at the first act or commit where
-  // it cannot land; see the module doc of `components/focus-place.ts`.
+  // it cannot land; see the module doc of `packages/design/src/components/focus-place.ts`.
   const footReached = useRef(false);
   // That frame, which goes with the body: the body cancels it as it leaves the page.
   const footAgain = useRef<number | undefined>(undefined);

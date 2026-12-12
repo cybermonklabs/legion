@@ -1,3 +1,8 @@
+import { abortOnReaderAct } from "@legion/design/components/reader-acts";
+import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
+import { nearestScroll } from "@legion/design/shell/readers-place";
+import { focusIsLoose, focusOnDocument } from "@legion/design/shell/roving";
+import { overlaps, ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
 import {
   replaceEqualDeep,
   useInfiniteQuery,
@@ -5,23 +10,17 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-
 import { api } from "../../api/client";
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
 import type { IssueDetails, UserState } from "../../api/types";
-import { abortOnReaderAct } from "../../components/reader-acts";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
-import { nearestScroll } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
-import { focusIsLoose, focusOnDocument } from "../shell/roving";
-import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { useCatchUp } from "../steps/StepsTab";
 import { issueAsks } from "./agents-only";
 import { DetailsErrorLine, retryRead } from "./details-error";
@@ -715,7 +714,7 @@ export function IssueHistory({
     anchor.current?.keepRow(null);
   });
   // The write's watch gates both the turn's scroll and its first control's focus;
-  // the module doc of `components/focus-place.ts` states the rule.
+  // the module doc of `packages/design/src/components/focus-place.ts` states the rule.
   useHistoryLanding({
     bringIntoBox: (element) => {
       if (landing?.mayFocus?.() !== false) bringIntoBox(element);
@@ -941,10 +940,10 @@ interface HeldParts {
  * `focusout` that names no next element, read once the change that sent it is done. An element
  * that left the page went with a change the reader did not make - a live update that drew its
  * entry anew or took it away, or painted again the words it stood in (`useRenderedMarkdown`) -
- * and the focus stays on the page's body, as `components/focus-place.ts` states. A focus that
- * moved to another element, or off an element that is still a control, is the reader's or the
- * page's, and stays there too. Where a browser sends a removed element no `focusout`, the next
- * change of size, the reader's next act or the next hand-on ends the keeping.
+ * and the focus stays on the page's body, as `packages/design/src/components/focus-place.ts`
+ * states. A focus that moved to another element, or off an element that is still a control, is the
+ * reader's or the page's, and stays there too. Where a browser sends a removed element no
+ * `focusout`, the next change of size, the reader's next act or the next hand-on ends the keeping.
  * Returns the keeping, which aborting ends sooner, as the next hand-on does.
  */
 function keepFocusedInView(

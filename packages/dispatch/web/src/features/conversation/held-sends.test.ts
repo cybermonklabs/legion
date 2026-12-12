@@ -9,6 +9,7 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
+import { onFakeClock, settle } from "@legion/design/testing/fake-clock";
 import {
   type MutationKey,
   onlineManager,
@@ -17,8 +18,6 @@ import {
 } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
-
-import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { mockFirstScreen } from "../../__tests__/first-screen-timing";
 import {
   type KeptTab,

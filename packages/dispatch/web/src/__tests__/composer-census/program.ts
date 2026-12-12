@@ -1,9 +1,14 @@
 /**
  * The composer census (INFRA-1503), its first part: the program it reads. Every module under the
- * root it is given, tests left out, parsed into syntax trees (no type checker), its imports
- * resolved by path, and its components and their uses indexed, so that the census sees exactly
- * the files under that root. `trees.ts`, with its walk up (`walk.ts`), `forms.ts` and
- * `lifetime.ts` read the census's items out of it, and `census.ts` names them.
+ * root it is given and every source module of the design package (`packages/design/src`), tests
+ * left out, parsed into syntax trees (no type checker), its imports resolved by path, and its
+ * components and their uses indexed, so that the census sees exactly those files. It reads the
+ * package because the root's modules import it by its entries (`@legion/design/<entry>`, each
+ * resolved through the package's `exports`): the components and hooks Dispatch draws or calls
+ * from it, above its composer mounts too, are code the census reads, as they were when they lived
+ * under `web/src`. Every other bare specifier is a library's. `trees.ts`, with its walk up
+ * (`walk.ts`), `forms.ts` and `lifetime.ts` read the census's items out of it, and `census.ts`
+ * names them.
  *
  * The census lives here. It began as a scratch script outside the repository (version 2 at
  * dispatch://INFRA-1503/artifact/composer-census-ts), which this module replaces as its source,
@@ -35,6 +40,47 @@ function listFiles(root: string, dir: string, out: string[]): string[] {
   return out;
 }
 
+/** The design package. It is found from this file, not from the root, so a scratch copy of
+ *  `web/src` is censused with the real package, as it is held to this tree's coverage lists. Each
+ *  of its modules is read under the key `@legion/design/<path under packages/design>`, which no
+ *  path under the root is, which says where it is in a failure, and under which its own relative
+ *  imports resolve as a root module's do. */
+const DESIGN_NAME = "@legion/design";
+const DESIGN_DIR = join(import.meta.dir, "..", "..", "..", "..", "..", "design");
+const DESIGN_SRC = join(DESIGN_DIR, "src");
+
+/** The key of each module the design package exports, by the specifier an importer names it
+ *  with (`@legion/design/shell/useDialog` to `@legion/design/src/shell/useDialog.ts`). An entry
+ *  names its file as a string or as its conditions' common `default`; a stylesheet's entry names
+ *  no module the census reads, so its specifier stays a library's. An entry written otherwise
+ *  stops the census, since a module it names could hold a mount or an item. */
+function readDesignExports(): ReadonlyMap<string, string> {
+  const manifest: unknown = JSON.parse(readFileSync(join(DESIGN_DIR, "package.json"), "utf8"));
+  const entries =
+    typeof manifest === "object" && manifest !== null && "exports" in manifest
+      ? manifest.exports
+      : undefined;
+  if (typeof entries !== "object" || entries === null) {
+    throw new Error(`the census cannot read the exports of ${DESIGN_DIR}/package.json`);
+  }
+  const keys = new Map<string, string>();
+  for (const [entry, target] of Object.entries(entries)) {
+    const file =
+      typeof target === "string"
+        ? target
+        : typeof target === "object" && target !== null && "default" in target
+          ? target.default
+          : undefined;
+    if (typeof file !== "string") {
+      throw new Error(`the census cannot read the design package's export "${entry}"`);
+    }
+    keys.set(join(DESIGN_NAME, entry), join(DESIGN_NAME, file));
+  }
+  return keys;
+}
+
+const DESIGN_EXPORTS = readDesignExports();
+
 interface Binding {
   readonly from: string | undefined;
   readonly name: string;
@@ -42,7 +88,8 @@ interface Binding {
   readonly spec?: string;
 }
 
-/** A module, by its path under the root, which is also its syntax tree's file name. */
+/** A module, by its key, which is also its syntax tree's file name: its path under the root, or
+ *  `@legion/design/<path under packages/design>` for a module of the design package. */
 export interface Mod {
   readonly rel: string;
   readonly sf: ts.SourceFile;
@@ -82,7 +129,10 @@ function resolveSpec(
   from: string,
   spec: string
 ): string | undefined {
-  if (!spec.startsWith(".")) return undefined;
+  if (!spec.startsWith(".")) {
+    const exported = DESIGN_EXPORTS.get(spec);
+    return exported !== undefined && mods.has(exported) ? exported : undefined;
+  }
   const base = join(dirname(from), spec);
   for (const candidate of [
     base,
@@ -167,11 +217,19 @@ function classRender(node: ts.Node): ts.MethodDeclaration | undefined {
   );
 }
 
-/** Reads every module under `root`, tests left out, with its components and their uses. */
+/** Reads every module under `root` and every source module of the design package, tests left
+ *  out, with its components and their uses. */
 export function readProgram(root: string): Program {
   const mods = new Map<string, Mod>();
-  for (const path of listFiles(root, root, [])) {
-    const rel = relative(root, path);
+  // The root's modules first, then the package's, each in sorted order (`listFiles`).
+  const files = [
+    ...listFiles(root, root, []).map((path) => ({ path, rel: relative(root, path) })),
+    ...listFiles(DESIGN_SRC, DESIGN_SRC, []).map((path) => ({
+      path,
+      rel: join(DESIGN_NAME, relative(DESIGN_DIR, path)),
+    })),
+  ];
+  for (const { path, rel } of files) {
     const sf = ts.createSourceFile(
       rel,
       readFileSync(path, "utf8"),
@@ -483,7 +541,7 @@ export function modOf(program: Program, node: ts.Node): Mod {
   return mod;
 }
 
-/** Where a node is, as `<path under the root>:<line>`: for a reader of a failure, never a key. */
+/** Where a node is, as `<module key>:<line>` (`Mod`): for a reader of a failure, never a key. */
 export function where(node: ts.Node): string {
   const sf = node.getSourceFile();
   const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;

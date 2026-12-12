@@ -1,4 +1,4 @@
-import { type KeyBinding, type KeymapScope, useKeymap } from "../shell/keymap";
+import { type KeyBinding, type KeymapScope, useKeymap } from "@legion/design/shell/keymap";
 import { quoteReplyKey, quoteSelection } from "../threads/quote-reply";
 
 /**

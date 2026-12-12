@@ -1,7 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
+import { settle } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
-
-import { settle } from "../../__tests__/fake-clock";
 import { api, NetworkError } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";

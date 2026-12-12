@@ -1090,7 +1090,7 @@ test("closing an agent keeps focus in the open agents list or panes", async ({ p
 
 // @webkit: the focused-control removal clause of "The Playwright configuration": the reader's
 // Shift+S narrows the pane area, which disables the focused Open to the side; see the module doc
-// of `components/focus-place.ts`.
+// of `packages/design/src/components/focus-place.ts`.
 // SLOW(>=2s): read back in a streamed transcript, then disable a row action by resize and Shift+S.
 test("Jump to latest and disabled row actions return focus to the pane @webkit", async ({
   page,
@@ -1320,7 +1320,8 @@ test("a sidebar shown in another tab that takes away the focused right conversat
 });
 
 // @webkit: the focused-control removal clause of "The Playwright configuration": another tab's
-// sidebar takes the focused right composer away; see the module doc of `components/focus-place.ts`.
+// sidebar takes the focused right composer away; see the module doc of
+// `packages/design/src/components/focus-place.ts`.
 // SLOW(>=2s): seed a populated follower, remove the other pane through a sidebar preference, then resize a multiline draft.
 test("an empty composer keeps a populated transcript still when another tab removes the focused pane @webkit", async ({
   context,

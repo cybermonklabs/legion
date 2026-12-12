@@ -1,8 +1,5 @@
-import { useQuery } from "@tanstack/react-query";
-import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
-import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { userStateQuery } from "../../api/queries";
-import { useOpenedGroups } from "../../components/CappedGroup";
+import { useOpenedGroups } from "@legion/design/components/CappedGroup";
+import { ConfirmDialog } from "@legion/design/components/ConfirmDialog";
 import {
   DataTable,
   type DataTableNames,
@@ -10,31 +7,34 @@ import {
   HAND_OFF_CONTAINER_ATTRIBUTE,
   type RowNoun,
   useDataTable,
-} from "../../components/DataTable";
-import type { FilterChip } from "../../components/filter-chips";
-import { ARM_ON_PRESS, armHandOff, useFocusPlace } from "../../components/focus-place";
+} from "@legion/design/components/DataTable";
+import type { FilterChip } from "@legion/design/components/filter-chips";
+import { ARM_ON_PRESS, armHandOff, useFocusPlace } from "@legion/design/components/focus-place";
+import type { PagerOptions } from "@legion/design/components/Pager";
+import { useLastMarkedPlace } from "@legion/design/components/SelectionBar";
+import { TABLE_FRAME_MARK } from "@legion/design/components/table-keys";
+import { useTableLayout } from "@legion/design/components/table-layout";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  focusVisibleRing,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import type { FilterFn, RowSelectionState } from "@tanstack/react-table";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { userStateQuery } from "../../api/queries";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import type { PagerOptions } from "../../components/Pager";
-import { useLastMarkedPlace } from "../../components/SelectionBar";
-import { TABLE_FRAME_MARK } from "../../components/table-keys";
-import { useTableLayout } from "../../components/table-layout";
 import {
   addressPath,
   copyAddress,
   useAddressNavigate,
   usePageAddress,
 } from "../../lib/page-address";
-import { textMutedOnCanvas } from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  focusVisibleRing,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { setSelectedIssues } from "../search/bar-scope";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
-import { ConfirmDialog } from "./ConfirmDialog";
 import { EpicNameDialog } from "./EpicNameDialog";
 import { useIssueFilters } from "./issue-filters";
 import { tableStorageKey } from "./issues-table-action-storage";
@@ -143,7 +143,7 @@ const ISSUE_TABLE_PAGER: PagerOptions = {
  * interrupted action's Finish and Dismiss; the warning that an epic's creation got no answer,
  * with Dismiss; and the warning that an epic of that title exists, with Create anyway and Cancel
  * new epic), Table (the rows, in their own box that scrolls sideways with its key columns pinned
- * at the left, the data-table exception of the Layout rule in `web/src/AGENTS.md`, then the
+ * at the left, the data-table exception of the Layout rule in `packages/design/AGENTS.md`, then the
  * pager) and, while rows are ticked, Selection (`IssueTableSelection`, over the page rather than
  * in it). The action dialogs open over it. Each group lays out its own entries; which rows'
  * labels the reader opened is the table's (`OpenedLabelsContext`), since a row the window stops
@@ -644,7 +644,7 @@ export function IssuesTable({
   // last rows scroll clear of it however many lines the bar wraps onto. The Inbox's bar writes a
   // property of its own, so the drawer's bar over the List gives the List no room. Below `sm` the
   // bar stands under the header, and the section keeps no room at its end. The box takes the
-  // window less that padding (`components/table-layout.ts`).
+  // window less that padding (`packages/design/src/components/table-layout.ts`).
   return (
     <section
       aria-label={name}

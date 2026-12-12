@@ -1,8 +1,7 @@
+import { useDelayedFocus } from "@legion/design/components/reader-acts";
+import { placeInView } from "@legion/design/shell/readers-place";
 import { useCallback } from "react";
-
-import { useDelayedFocus } from "../../components/reader-acts";
-import { placeInView } from "../doc/readers-place";
-import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { freeze } from "./page-structure";
 import { detailsDialogOpeningFocus } from "./reader-acts";
@@ -71,9 +70,9 @@ export interface DetailsAddressRequest {
  * control that takes a press pressed. The focus is placed two frames on, after the drawer has
  * given it to its own Close as it opens (`Margin.tsx`) and after the row's editor, where one
  * opens, has mounted. Outside a shell that draws Details the panel is in the page's own column,
- * and the row is reached there. The module doc of `components/focus-place.ts` states the focus
- * rule. An address supplies its separate focus permission and reveal lifetime; a current command
- * keeps both its placement and focus only while its own watch remains live.
+ * and the row is reached there. The module doc of `packages/design/src/components/focus-place.ts`
+ * states the focus rule. An address supplies its separate focus permission and reveal lifetime; a
+ * current command keeps both its placement and focus only while its own watch remains live.
  */
 export function useOpenDetailsAt(): (
   row: DetailsRow,

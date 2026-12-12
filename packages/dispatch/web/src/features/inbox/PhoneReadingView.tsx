@@ -1,3 +1,5 @@
+import { placeInView, putTheBoxAt } from "@legion/design/shell/readers-place";
+import { canvasText, card } from "@legion/design/theme/shell-classes";
 import {
   type ReactNode,
   type RefCallback,
@@ -12,10 +14,7 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-
 import { usePanelDismiss } from "../../components/usePanelDismiss";
-import { canvasText, card } from "../../theme/shell-classes";
-import { placeInView, putTheBoxAt } from "../doc/readers-place";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { theAnswerKeeperMovedIt } from "./answer-place";

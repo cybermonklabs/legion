@@ -1,9 +1,8 @@
+import { useDelayedFocus } from "@legion/design/components/reader-acts";
+import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
+import { placeInView } from "@legion/design/shell/readers-place";
 import { useLocation, useNavigate } from "react-router-dom";
-
-import { useDelayedFocus } from "../../components/reader-acts";
-import { placeInView } from "../doc/readers-place";
 import { type IssueTab, parseIssuePath } from "../refs/page-routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";

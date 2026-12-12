@@ -698,7 +698,7 @@
         ["dispatch/web/src/features/issue-page/IssuePropertiesRow.tsx", "approval"],
         ["dispatch/web/src/features/doc/form-refusals.ts", "ArtifactApproval"],
         ["dispatch/web/src/features/inbox/ApprovalRequestReview.tsx", "approval"],
-        ["dispatch/web/src/components/Pill.tsx", "ArtifactApproval"]
+        ["dispatch/web/src/components/approval-pill.ts", "ArtifactApproval"]
       ],
       "mode": "ts json",
       "held": [],

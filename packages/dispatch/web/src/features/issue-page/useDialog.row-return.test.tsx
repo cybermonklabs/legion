@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "@legion/design/shell/useDialog";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
-
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { DIALOG_RETURN_ATTRIBUTE, useDialog } from "../shell/useDialog";
 
 /** The search palette's stand-in: a dialog drawn beside the page, outside every row. */
 function Palette({ onClose }: { onClose: () => void }) {

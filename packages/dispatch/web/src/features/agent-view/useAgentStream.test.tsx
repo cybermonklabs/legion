@@ -8,12 +8,11 @@ import {
   type AgentStreamReplayNeededFrame,
 } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
+import { nextFrame } from "@legion/design/testing/frames";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { mockFirstScreen } from "../../__tests__/first-screen-timing";
-import { nextFrame } from "../../__tests__/frames";
 import {
   errorFrame,
   type FakeLiveSocket,

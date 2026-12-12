@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
+import { successText } from "@legion/design/theme/classes";
+import { dangerText } from "@legion/design/theme/shell-classes";
 import { render, screen } from "@testing-library/react";
-
-import { successText } from "../theme/classes";
-import { dangerText } from "../theme/shell-classes";
 import { TargetCell } from "./TargetCell";
 
 const percent = (value: number) => `${(value * 100).toFixed(0)}%`;

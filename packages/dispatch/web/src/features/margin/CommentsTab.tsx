@@ -1,11 +1,10 @@
+import { EmptyState } from "@legion/design/components/EmptyState";
+import { highlightRing, textPrimaryOnSurface } from "@legion/design/theme/classes";
+import { borderDefault, textMutedOnSurfaceMuted } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useCallback, useMemo } from "react";
-
 import type { Ask } from "../../api/types";
-import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import { useSending } from "../../hooks/useSending";
-import { highlightRing, textPrimaryOnSurface } from "../../theme/classes";
-import { borderDefault, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
 import type { ComposerAnchor, ComposerKind, ComposerOwner } from "../conversation/composer-model";
 import { useHeldSend, useHeldSends } from "../conversation/held-sends";
 import { DraftOffer, KIND_WORDS } from "../conversation/KeptDraftOffers";
@@ -90,7 +89,8 @@ interface CommentsTabProps {
  *  action waits on its send, it says so. A compose request, its live arrival, or an explicit reader
  *  opening grants its first autofocus (`composeFocus`). It waits until the composer is on screen:
  *  a compose can mount before the compact sheet, rail or Comments tab opens. Later openings keep
- *  the composer's autofocus-once state. See the module doc of `components/focus-place.ts`. */
+ *  the composer's autofocus-once state. See the module doc of
+ *  `packages/design/src/components/focus-place.ts`. */
 export function MarginComposerSlot({
   composer,
   hidden,

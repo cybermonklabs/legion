@@ -2033,6 +2033,7 @@ packages/daemon/internal/dispatch/testdata/links/README.md	no
 packages/daemon/internal/githubtest/testdata/captured/README.md	no
 packages/daemon/internal/notify/testdata/publish/README.md	no
 packages/daemon/internal/repocache/fakegcs/testdata/README.md	no
+packages/design/README.md	no
 packages/dispatch/README.md	no
 packages/envoy-client/README.md	no
 packages/envoy/README.md	no

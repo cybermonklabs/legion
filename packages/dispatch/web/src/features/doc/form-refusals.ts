@@ -1,10 +1,10 @@
+import { focusIsLoose, watchFocusLeaving } from "@legion/design/shell/roving";
 import type { QueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 
 import type { ApiError } from "../../api/client";
 import type { Artifact, ArtifactApproval, AskApproval, AskApprovalDocument } from "../../api/types";
 import { keyedListeners } from "../../lib/keyed-listeners";
-import { focusIsLoose, watchFocusLeaving } from "../shell/roving";
 
 /**
  * Dispatch's refusal of a person's Approve for the form of The Spec (`SPEC_FORM`), kept by the

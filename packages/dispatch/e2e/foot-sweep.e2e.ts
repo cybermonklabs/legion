@@ -1,5 +1,5 @@
 /** The sweep of the foot of the screen (dispatch://INFRA-4731): Pending changes and the update
- *  banner float at the foot (`web/src/hooks/useFootInset.ts`), and wherever they show, every
+ *  banner float at the foot (`@legion/design/hooks/useFootInset`), and wherever they show, every
  *  reading here is that the foot is clear, as the check `c-foot-clear` says it and the probe reads
  *  it, clause by clause (`e2e/foot-probe.ts`):
  *
@@ -1030,7 +1030,7 @@ const PENDING_CHANGES = '[aria-label="Pending changes"]';
 
 /** The two ways a half-typed chord goes without completing, each the name of its cell and what
  *  the row does for it: a key that continues no chord and is bound to nothing ends it (`F2`), or
- *  it is left to time out (`CHORD_TIMEOUT_MS` in `web/src/features/shell/keymap.ts`). */
+ *  it is left to time out (`@legion/design/shell/keymap#CHORD_TIMEOUT_MS`). */
 const CHORD_ENDS = [
   { name: "chord-ended", end: (page: Page) => page.keyboard.press("F2") },
   { name: "chord-timed-out", end: () => Promise.resolve() },

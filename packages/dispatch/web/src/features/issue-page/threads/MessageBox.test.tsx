@@ -1,11 +1,10 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import type { MessageThreadPage } from "@legion/contracts";
+import { pressAsInputMethod } from "@legion/design/testing/input-method-keys";
 import type { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { newQueryClient, signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
-import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import { plannerAgent } from "../../../__tests__/search-fixture";
 import { api } from "../../../api/client";
 import type { Message } from "../../../api/types";

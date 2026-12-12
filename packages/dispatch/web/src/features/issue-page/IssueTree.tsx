@@ -1,3 +1,7 @@
+import { abortOnReaderAct, focusForFollowing } from "@legion/design/components/reader-acts";
+import { focusIsLoose, focusOnDocument } from "@legion/design/shell/roving";
+import { useMediaQuery } from "@legion/design/shell/useDialog";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { useQuery } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -9,18 +13,13 @@ import {
   useState,
 } from "react";
 import { useNavigate } from "react-router-dom";
-
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
-import { abortOnReaderAct, focusForFollowing } from "../../components/reader-acts";
-import { textMutedOnCanvas } from "../../theme/classes";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { focusIsLoose, focusOnDocument } from "../shell/roving";
-import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, useSetFocusedNode } from "./focused-node";
@@ -141,7 +140,7 @@ export function IssueTree({
   /** The following's shared watch, started above the issue read (`FollowingReaderActsProvider`).
    *  Both the addressed-row landing and the ordinary opening read it. Without one, their own
    *  watches start when the row draws and the tree mounts, respectively. See the module doc of
-   *  `components/focus-place.ts`. */
+   *  `packages/design/src/components/focus-place.ts`. */
   addressActs?: RefObject<AbortController | undefined>;
   /** Which following of the address `reveal` comes from (`useFollowing`, the location's key with
    *  its address), a new one at each link followed - one followed again to the address
@@ -254,7 +253,7 @@ export function IssueTree({
   // back, keeps it.
   const [foldedInEverything, setFoldedInEverything] = useState<ReadonlySet<string>>(NO_FOLDS);
   // A row requested by a key or a send, with the send's watch through its drawing commit;
-  // the module doc of `components/focus-place.ts` states the rule.
+  // the module doc of `packages/design/src/components/focus-place.ts` states the rule.
   const [wanted, setWanted] = useState<{ id: string; mayFocus?: () => boolean }>();
   // The last zoom the reader made, which the effect that places a zoom places once its rows and
   // the focus are on the page (`zoomTo`): whether it draws the crumb line (`lined`). Each zoom is
@@ -924,7 +923,7 @@ export function IssueTree({
     if (!readsSettled) return;
     // The shared watch starts before this tree mounts and survives an owner-issue replacement.
     // Read it once, before the opening chooses its first landing (`failed`); see the module doc
-    // of `components/focus-place.ts`.
+    // of `packages/design/src/components/focus-place.ts`.
     if (held.failed === undefined && addressActs?.current?.signal.aborted === true) {
       held.done = true;
       return;
@@ -1196,7 +1195,7 @@ export function IssueTree({
   }, [editingRow, following, leave, root, rows, setFocusedNode, stopEditing]);
 
   // Finds the new own node from the reads after a send, then carries its watch through `reach`;
-  // the module doc of `components/focus-place.ts` states the rule.
+  // the module doc of `packages/design/src/components/focus-place.ts` states the rule.
   const landing = writer?.landing?.in === "outline" ? writer.landing : undefined;
   const heldAtMount = useRef(landing);
   const landedFrom = useRef<LandingSight | undefined>(undefined);
@@ -1496,7 +1495,7 @@ export function holdOnScreen(row: HTMLElement): AbortController {
  * outline does, and for the Spec view's tree, which does the same.
  *
  * `acts` carries the followed address's earlier acts into the landing and its frame;
- * see the module doc of `components/focus-place.ts`.
+ * see the module doc of `packages/design/src/components/focus-place.ts`.
  */
 export function landOnRow(
   row: HTMLElement,

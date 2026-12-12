@@ -1,10 +1,4 @@
-import type { UseMutationResult } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-
-import { apiErrorMessage } from "../../api/client";
-import type { StateResponse } from "../../api/types";
-import type { SubmitGuard } from "../../hooks/useSubmitGuard";
-import { primaryButtonDisabled } from "../../theme/classes";
+import { primaryButtonDisabled } from "@legion/design/theme/classes";
 import {
   dangerText,
   primaryButtonBg,
@@ -12,7 +6,12 @@ import {
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { UseMutationResult } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { apiErrorMessage } from "../../api/client";
+import type { StateResponse } from "../../api/types";
+import type { SubmitGuard } from "../../hooks/useSubmitGuard";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
 /** What the buttons read of an approval, and the press that makes one: `MachineLoginPage` builds

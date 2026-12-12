@@ -1,7 +1,15 @@
+import { COLOR_FAMILIES, isRawColorUtility } from "@legion/design/checks/raw-color-pattern";
+import {
+  focusBorder,
+  focusRing,
+  hasFocusVisibleRing,
+  THEME_COLORS,
+  THEME_TINTS,
+} from "@legion/design/theme/classes";
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import { act, type RenderResult } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { artifact as specDocument } from "../../__tests__/proof-document";
 import { renderWithQueries } from "../../__tests__/query-provider";
@@ -18,17 +26,12 @@ import type {
 } from "../../api/types";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import {
-  focusBorder,
-  focusRing,
+  FEATURE_COLORS,
+  FEATURE_TINTS,
   groupFocusVisibleRing,
-  hasFocusVisibleRing,
   PAGE_COLORS,
   pageField,
-  THEME_COLORS,
-  THEME_TINTS,
 } from "../../theme/classes";
-import { COLOR_FAMILIES, isRawColorUtility } from "../../theme/raw-color-pattern";
-import { focusVisibleRing } from "../../theme/shell-classes";
 import { ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { DefinePopover } from "../inbox/DefinePopover";
@@ -190,10 +193,15 @@ const COLOUR_PROPERTY =
   /^-?(?:text-shadow|text|bg|border(?:-[xytrblse])?|outline|ring(?:-offset)?|inset-ring|shadow|inset-shadow|drop-shadow|fill|stroke|decoration|divide|placeholder|caret|accent|from|via|to)-(.+)$/;
 const SHADE = new RegExp(`^(?:${COLOR_FAMILIES.join("|")})-\\d{2,3}$`);
 
-/** Whether `name` is a token of the dashboard's palette (a `THEME_COLORS` role or a
- *  `THEME_TINTS` tint). */
+/** Whether `name` is a dashboard token: a shared `THEME_COLORS` role, a Dispatch
+ *  `FEATURE_COLORS` role, a shared `THEME_TINTS` tint or a Dispatch `FEATURE_TINTS` tint. */
 export function isDashboardColour(name: string): boolean {
-  return Object.hasOwn(THEME_COLORS, name) || THEME_TINTS.some((tint) => tint === name);
+  return (
+    Object.hasOwn(THEME_COLORS, name) ||
+    Object.hasOwn(FEATURE_COLORS, name) ||
+    THEME_TINTS.some((tint) => tint === name) ||
+    FEATURE_TINTS.some((tint) => tint === name)
+  );
 }
 
 /**
@@ -204,15 +212,15 @@ export function isDashboardColour(name: string): boolean {
  * by what follows its property, an opacity (`/40`) dropped: a shade of a palette family
  * (`sky-700`), one of the keyword colours `white`, `black` and `transparent`, an arbitrary colour
  * (`[#fff]`, `[rgb(…)]`, `[color:…]`, `[var(--color-…)]`), a token of the dashboard's palette by
- * its own name (a `THEME_COLORS` role such as `ink-muted`, `surface` or `danger`, or a
- * `THEME_TINTS` tint such as `details-scrim`), which `PAGE_COLORS` never holds, so the issue page
- * drawing one fails, or a token of the page's palette by its own name (`page-ink`, `icon-rail`),
- * which `PAGE_COLORS` must then hold, so a misspelt page token is a colour and fails. Anything
- * else after the same prefixes names no colour: a size (`text-xs`, `border-2`, `ring-2`,
- * `border-l-4`), a style (`border-dashed`, `outline-none`, `text-left`, `shadow-lg`), an
- * arbitrary value that is no colour (`text-[10px]`), and `current` and `inherit`, which paint the
- * element's own text colour rather than name one; that text colour is a token of its own, read
- * here too.
+ * its own name (a shared `THEME_COLORS` role, a Dispatch `FEATURE_COLORS` role, or a shared
+ * `THEME_TINTS` or Dispatch `FEATURE_TINTS` tint such as `details-scrim`), which `PAGE_COLORS`
+ * never holds, so the issue page drawing one fails, or a token of the page's palette by its own
+ * name (`page-ink`, `icon-rail`), which `PAGE_COLORS` must then hold, so a misspelt page token is
+ * a colour and fails. Anything else after the same prefixes names no colour: a size (`text-xs`,
+ * `border-2`, `ring-2`, `border-l-4`), a style (`border-dashed`, `outline-none`, `text-left`,
+ * `shadow-lg`), an arbitrary value that is no colour (`text-[10px]`), and `current` and
+ * `inherit`, which paint the element's own text colour rather than name one; that text colour is
+ * a token of its own, read here too.
  */
 export function colourOf(utility: string): string | undefined {
   const named = COLOUR_PROPERTY.exec(utility)?.[1];

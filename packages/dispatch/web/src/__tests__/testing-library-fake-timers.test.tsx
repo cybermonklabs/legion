@@ -1,7 +1,7 @@
 import { afterEach, expect, jest, test } from "bun:test";
+import { realClock } from "@legion/design/testing/fake-clock";
 import { render, screen } from "@testing-library/react";
 import { type ReactNode, useEffect, useState } from "react";
-import { realClock } from "./fake-clock";
 
 afterEach(realClock);
 

@@ -1,11 +1,11 @@
 import { beforeAll, expect, mock, spyOn, test } from "bun:test";
+import { SurfaceProvider } from "@legion/design/components/surface";
+import { precedes } from "@legion/design/testing/document-order";
+import { pickNamed } from "@legion/design/testing/list-picks";
 import { QueryClient } from "@tanstack/react-query";
 import { act, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
-
-import { precedes } from "../../__tests__/document-order";
-import { pickNamed } from "../../__tests__/list-picks";
 import { answerAskHandOns, answerIssueComments } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
@@ -14,22 +14,22 @@ import { type PageWords, PageWordsProvider } from "../../components/tooltips";
 import { DashboardAskBody } from "../dashboard/DashboardAskBody";
 import { AskCard } from "../inbox/AskCard";
 import { answeredAsk, renderCard, thread } from "../inbox/ask-card-fixture";
+import { PAGE_SURFACE_LOOKS } from "../issue-page/page-looks";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AskHandOn } from "./AskHandOn";
 import { ASKER, Body, bodyOf, openAsk, refuse } from "./ask-body-fixture";
 import type { AskTextRenderer } from "./ask-text";
 
-// The ask body (dispatch://INFRA-5702/spec#b-r-ask-body, #b-r-ask-reads) drawn on its own, as a
-// caller with no card around it draws it: with the form `useAskAnswerForm` answers, which reads no
-// thread here (`readThread: false`). A write of the form goes out through the client, so a case
-// that sends one it does not answer itself fails by the network report (`__tests__/network.ts`).
+// The ask body drawn on its own, as a caller with no card around it draws it: with the form
+// `useAskAnswerForm` answers, which reads no thread here (`readThread: false`). A write of the form
+// goes out through the client, so a case that sends one it does not answer itself fails by the
+// network report (`__tests__/network.ts`).
 
 // Every row mounts the form's label of the question (`useQuestionLabel`), which reads the question
 // through the Markdown engine, a module loaded on first use (`markdown-engine.ts`), and the rows
 // run in random order. A row that mounts before the engine has loaded gets the label when the load
-// ends. Where that is between two of the row's waits, React reports the update outside `act`, as
-// "the ask body sends no request" did in its last tick. So the engine is loaded before the rows
-// begin, and each row draws the label in the commit that mounts it.
+// ends. An update between two of the row's waits is outside `act`. The engine loads before the
+// rows begin, so each row draws the label in the commit that mounts it.
 beforeAll(warmMarkdownRenderer);
 
 /** An open approval request for version 12 of `spec.md`, after an approval of version 11. */
@@ -366,7 +366,7 @@ test("the menu offers Ask back only where the main half reads Answer", async () 
 // an ask closed and reopened elsewhere draws it again. Ask back instead takes the focus for the
 // reader's own submit, once: drawn again after the close took away the reader's control or Ask
 // back instead itself, the focus on the body, it takes none, whether or not the reader acted
-// meanwhile. The module doc of `components/focus-place.ts` states the rule.
+// meanwhile. The module doc of `packages/design/src/components/focus-place.ts` states the rule.
 test.each(["after the reader acted elsewhere", "with no act of the reader's since"] as const)(
   "Ask back instead drawn again for the kept choice, %s, takes no focus",
   async (since) => {
@@ -549,10 +549,7 @@ test("an open question names whose turn it is only where it is not the reader's,
   }
 });
 
-// R6 of INFRA-3135, a reader keeps what they can do on main (the red team's check (a) of
-// 2026-11-27 19:0xZ): main's hand-on was a native select, whose open list headed the people with
-// `<option disabled value="">Nobody</option>`, the option it held where the server names nobody.
-// The shared list keeps that row: first, held, marked picked where the ask names nobody, and taken
+// The hand-on list starts with Nobody: held, marked picked where the ask names nobody, and taken
 // by no press. The card's own hand-on is its menu's Hand this question to… (`useAskCardMenu`);
 // this list is `AskHandOn`'s, which a host draws beside the card: an issue's focused node, and an
 // Inbox row whose hand-on is out or refused.
@@ -709,9 +706,11 @@ test("inside NoTooltips no time carries a title", async () => {
     outside.unmount();
   }
   const inside = draw(
-    <PageWordsProvider words={NO_TOOLTIPS}>
-      <Body ask={approvalAsk()} />
-    </PageWordsProvider>
+    <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
+      <PageWordsProvider words={NO_TOOLTIPS}>
+        <Body ask={approvalAsk()} />
+      </PageWordsProvider>
+    </SurfaceProvider>
   );
   try {
     const body = bodyOf(inside.container);
@@ -841,17 +840,21 @@ const HOSTS: readonly { readonly name: string; readonly draw: (ask: Ask) => Reac
   },
   {
     draw: (ask) => (
-      <PageWordsProvider words={NO_TOOLTIPS}>
-        <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
-      </PageWordsProvider>
+      <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
+        <PageWordsProvider words={NO_TOOLTIPS}>
+          <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
+        </PageWordsProvider>
+      </SurfaceProvider>
     ),
     name: "a Dashboard thread item",
   },
   {
     draw: (ask) => (
-      <PageWordsProvider words={NO_TOOLTIPS}>
-        <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
-      </PageWordsProvider>
+      <SurfaceProvider looks={PAGE_SURFACE_LOOKS}>
+        <PageWordsProvider words={NO_TOOLTIPS}>
+          <DashboardAskBody ask={ask as AskWithTrees} palette="page" />
+        </PageWordsProvider>
+      </SurfaceProvider>
     ),
     name: "the outline page's thread record",
   },

@@ -105,7 +105,7 @@ test("Ctrl+Alt+M comments on a project document", async ({ browser }) => {
 });
 
 // Playwright's Linux keyboard cannot produce Mac Option's µ character. The Mac keymap is the user
-// agent's, not the viewport's (`web/src/features/shell/keymap.ts` reads `navigator.userAgent`), so
+// agent's, not the viewport's (`@legion/design/shell/keymap` reads `navigator.userAgent`), so
 // this row runs in chromium under the iPhone user agent, where this raw event is the real browser
 // path for Cmd+Option+M's key shape.
 test.describe("under a Mac user agent", () => {

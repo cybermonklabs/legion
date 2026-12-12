@@ -54,7 +54,7 @@ const BUSY: MutationObserverInit = {
 export const HISTORY_ENTRY_ATTRIBUTE = "data-history-entry";
 
 /** A redrawn control's key combines its item's identity with its current id, tag, role and name.
- *  The item is kept from focus-in, before removal can detach it; see the module doc of `components/focus-place.ts`. */
+ *  The item is kept from focus-in, before removal can detach it; see the module doc of `packages/design/src/components/focus-place.ts`. */
 type ControlIdentity = string;
 
 const ITEM_ATTRIBUTES = [
@@ -272,7 +272,7 @@ function busy(control: Element): boolean {
 
 /** Keeps the focus inside `root` (`useDetailsFocusKeeper`) until the returned function is called. */
 function keepFocusIn(root: HTMLElement): () => void {
-  // Keep the focused control's item before removal detaches it; see the module doc of `components/focus-place.ts`.
+  // Keep the focused control's item before removal detaches it; see the module doc of `packages/design/src/components/focus-place.ts`.
   let held: { readonly item: string | null; readonly press: PressWatch<HTMLElement> } | null = null;
   // The move the keeper makes a task after the held control was lost: every record heard since,
   // and the timer that makes it.
@@ -456,7 +456,7 @@ function removalOf(control: Node, records: readonly MutationRecord[]): MutationR
   return removal;
 }
 
-/** Combines the held item's key with the control's current name and shape; see the module doc of `components/focus-place.ts`. */
+/** Combines the held item's key with the control's current name and shape; see the module doc of `packages/design/src/components/focus-place.ts`. */
 function identityOf(control: HTMLElement, item: string | null): ControlIdentity {
   return JSON.stringify([
     item,
@@ -467,7 +467,7 @@ function identityOf(control: HTMLElement, item: string | null): ControlIdentity 
   ]);
 }
 
-/** Reads the nearest history entry, property, card or pin's key; see the module doc of `components/focus-place.ts`. */
+/** Reads the nearest history entry, property, card or pin's key; see the module doc of `packages/design/src/components/focus-place.ts`. */
 function itemOf(control: Element): string | null {
   const item = control.closest(ITEM_SELECTOR);
   return item === null

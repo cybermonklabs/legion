@@ -7,7 +7,7 @@ import { type Location, useLocation } from "react-router-dom";
  * own, but every entry the browser makes - a load, a fragment typed in the address bar - the one
  * key "default", so the key alone does not tell two such followings apart. At an address the page
  * put in place of the one followed it is that following (`ContinuedFollowing`), and so is the
- * landing's act watch; see the module doc of `components/focus-place.ts`.
+ * landing's act watch; see the module doc of `packages/design/src/components/focus-place.ts`.
  *
  * It is a module of its own so the outline's slot can read it too: the stage imports that slot
  * (`./body`), which could not import the stage back.
@@ -25,7 +25,7 @@ export function useFollowing(): string {
  * same following (`useFollowing`): the message fallback's record in Threads
  * (`address-target.ts`), and the issue that owns an item the address named under another issue's
  * key, on either issue page (`reader-acts.ts`'s `ContinuedRedirect`). See the module doc of
- * `components/focus-place.ts`.
+ * `packages/design/src/components/focus-place.ts`.
  */
 export interface ContinuedFollowing {
   readonly continuedFrom: {

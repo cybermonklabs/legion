@@ -1,6 +1,5 @@
+import { linkHoverText, linkText } from "@legion/design/theme/shell-classes";
 import { type ReactNode, useId } from "react";
-
-import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { earlierRepliesLabel } from "./thread-layout";
 
 /**

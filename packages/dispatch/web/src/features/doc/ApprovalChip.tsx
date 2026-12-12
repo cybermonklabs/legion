@@ -1,7 +1,32 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { heldPress } from "@legion/design/components/held-press";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { useTooltips } from "@legion/design/components/surface";
+import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
+import { focusIsLoose } from "@legion/design/shell/roving";
+import { useDialog } from "@legion/design/shell/useDialog";
+import {
+  backdrop40,
+  focusBorder,
+  growingField,
+  primaryButtonDisabled,
+  textPrimaryOnSurface,
+} from "@legion/design/theme/classes";
+import {
+  card,
+  dangerText,
+  focusVisibleRing,
+  primaryButtonBg,
+  primaryButtonEnabledHoverBg,
+  secondaryButton,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
-
 import {
   api,
   apiErrorMessage,
@@ -11,51 +36,30 @@ import {
   isSpecFormRefusal,
 } from "../../api/client";
 import type { Artifact, ArtifactApproval } from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { approvalPillClassName } from "../../components/Pill";
+import { approvalPillClassName } from "../../components/approval-pill";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { usePageWords } from "../../components/tooltips";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
-  backdrop40,
-  focusBorder,
-  growingField,
   pageFailedText,
   pageHairBorder,
   pageHeaderControl,
   pageInkBorder,
   pagePaperBg,
-  primaryButtonDisabled,
-  textPrimaryOnSurface,
 } from "../../theme/classes";
 import {
-  card,
-  dangerText,
-  focusVisibleRing,
   pageInkFill,
   pageInkText,
   pageLineBorder,
   pageMutedText,
   pageQuietText,
-  primaryButtonBg,
-  primaryButtonEnabledHoverBg,
-  secondaryButton,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
-import { focusIsLoose } from "../shell/roving";
-import { useDialog } from "../shell/useDialog";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LateStatus } from "../writes/LateStatus";

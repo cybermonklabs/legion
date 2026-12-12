@@ -1,4 +1,7 @@
 import { beforeAll, expect, test } from "bun:test";
+import { TableBody, TableCell, TableRow, TableShell } from "@legion/design/components/TableShell";
+import { installResizeObserver } from "@legion/design/testing/scroll-box";
+import { TABLE_SHELL } from "@legion/design/testing/table-shell";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
@@ -6,7 +9,6 @@ import { MemoryRouter } from "react-router-dom";
 
 import { codeHighlightsSettled } from "../__tests__/code-highlights";
 import { displayTree } from "../__tests__/display-trees";
-import { installResizeObserver } from "../__tests__/scroll-box";
 import type { DisplayTree } from "../api/types";
 import { RowText, useOutOfTabOrder } from "../features/issue-page/RowText";
 import { overflowing, wordsScrollSheet } from "../features/issue-page/words-scroll-fixtures";
@@ -522,5 +524,69 @@ test("a parked scroller loses the mark where it stops scrolling", async () => {
   } finally {
     view.unmount();
     restore();
+  }
+});
+
+/** A table whose second cell holds a Delete control only while `removable`. */
+function Keys({ removable }: { removable: boolean }): ReactNode {
+  return (
+    <TableShell holdsControls={removable} label="Keys">
+      <TableBody>
+        <TableRow>
+          <TableCell>CORE</TableCell>
+          <TableCell>{removable ? <button type="button">Delete CORE</button> : null}</TableCell>
+        </TableRow>
+      </TableBody>
+    </TableShell>
+  );
+}
+
+// A table box that holds no control keeps the browser's default Tab stop and takes region +
+// SCROLLER_LABELS.table while it overflows; it drops both when it fits or when holdsControls turns
+// on (taking tabindex -1 instead). The package's TableShell names its box by the app's own rule,
+// `DesignConfig.useNamedScrollers`, which `__tests__/setup.ts` installs with Dispatch's.
+test("a box whose rows hold no control takes region and table label while overflowing, and drops them when it fits or holds controls", async () => {
+  const sheet = document.createElement("style");
+  sheet.textContent = ".overflow-x-auto{overflow-x:auto}";
+  document.head.appendChild(sheet);
+  const shell = (): HTMLElement => {
+    const found = document.querySelector<HTMLElement>(TABLE_SHELL);
+    if (found === null) throw new Error("no table shell is drawn");
+    return found;
+  };
+  const sizes = installResizeObserver();
+  let restore = overflowing(TABLE_SHELL);
+  try {
+    const view = render(<Keys removable={false} />);
+    try {
+      // The box is named in the microtask after the commit that draws it.
+      await act(async () => {});
+      expect(shell().hasAttribute("tabindex")).toBe(false);
+      expect(shell().getAttribute("role")).toBe("region");
+      expect(shell().getAttribute("aria-label")).toBe(SCROLLER_LABELS.table);
+
+      // Content fits after a resize: label and role go back.
+      restore();
+      restore = () => {};
+      sizes.resize(shell());
+      expect(shell().getAttribute("role")).toBeNull();
+      expect(shell().getAttribute("aria-label")).toBeNull();
+
+      // Overflows again, then rows with controls arrive: tabindex -1 and unnamed.
+      restore = overflowing(TABLE_SHELL);
+      sizes.resize(shell());
+      expect(shell().getAttribute("aria-label")).toBe(SCROLLER_LABELS.table);
+      view.rerender(<Keys removable />);
+      expect(shell().getAttribute("tabindex")).toBe("-1");
+      expect(shell().getAttribute("role")).toBeNull();
+      expect(shell().getAttribute("aria-label")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+    expect(sizes.live()).toBe(0);
+  } finally {
+    restore();
+    sizes.restore();
+    sheet.remove();
   }
 });

@@ -50,8 +50,9 @@ function standsInRange(box: HTMLElement): boolean {
  * Holds the measured document height on the persistent `<main>`, which can start higher in the
  * destination shell, across a same-entry layout swap, writing it before React replaces the DOM so
  * no child's layout clamps the scroll (point 6 of "Layout", `web/src/AGENTS.md`, under the
- * no-scroll rule of `components/focus-place.ts`). `standsInRange` is its safe-release predicate:
- * the floor goes once the reader's place no longer needs it, and a navigation releases it too.
+ * no-scroll rule of `packages/design/src/components/focus-place.ts`). `standsInRange` is its
+ * safe-release predicate: the floor goes once the reader's place no longer needs it, and a
+ * navigation releases it too.
  */
 export class ChoiceSwapRange extends Component<ChoiceSwapRangeProps> {
   private readonly floor = new HeldFloor({

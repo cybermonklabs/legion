@@ -1,8 +1,6 @@
-import { type ReactNode, useState } from "react";
-
-import { heldPress } from "../../components/held-press";
-import { MultiSelect } from "../../components/MultiSelect";
-import { successText } from "../../theme/classes";
+import { heldPress } from "@legion/design/components/held-press";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
+import { successText } from "@legion/design/theme/classes";
 import {
   dangerText,
   inputClasses,
@@ -10,7 +8,8 @@ import {
   secondaryButtonDisabledText,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useState } from "react";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { CopyRefButton } from "../refs/CopyRefButton";

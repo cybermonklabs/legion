@@ -878,6 +878,11 @@
             "//packages/dispatch:bun_test",
             "//packages/dispatch:bun_test_web_sign_out",
             "//packages/dispatch:build",
+            "//packages/dispatch:copy_search",
+            "//packages/design:bun_test",
+            "//packages/design:bun_test_consumer",
+            "//packages/design:consumer_build",
+            "//packages/design:consumer_copy_search",
             "//.github/ci/jobs:dispatch-ui_steps"
           ]
         }
@@ -902,7 +907,9 @@
           "patterns": [
             "//packages/dispatch:bun_test_harness",
             "//packages/dispatch:typecheck",
-            "//packages/dispatch:check_programs"
+            "//packages/dispatch:check_programs",
+            "//packages/design:typecheck",
+            "//packages/design:consumer_typecheck"
           ]
         }
       ]

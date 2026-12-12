@@ -1,33 +1,32 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
 import type { AgentStreamFrame } from "@legion/contracts";
+import { armHandOff } from "@legion/design/components/focus-place";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { disarm } from "@legion/design/testing/armed-press";
+import { afterFrameAndTasks, frameAndTasks } from "@legion/design/testing/frames";
+import {
+  installResizeObserver,
+  type ResizeControl,
+  type WatchedScroll,
+  watchScrolls,
+} from "@legion/design/testing/scroll-box";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
-
-import { disarm } from "../../__tests__/armed-press";
-import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import {
   type FakeLiveSocket,
   type FakeLiveSockets,
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import {
-  installResizeObserver,
-  type ResizeControl,
-  type WatchedScroll,
-  watchScrolls,
-} from "../../__tests__/scroll-box";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
 import { userAgentStateQuery } from "../../api/queries";
 import type { Agent, MessageRead, UserAgentStates } from "../../api/types";
-import { armHandOff } from "../../components/focus-place";
 import { AgentWorkspaceNavigation, WorkspaceLink } from "../refs/WorkspaceLink";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { useAgentWorkspace } from "./agent-workspace";
 import * as conversation from "./conversation";
 import { liveViewsOf } from "./live-views";

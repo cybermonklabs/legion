@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
-
-import { themeTokenDeclarations } from "../../../theme/built-css-tokens";
+import { themeTokenDeclarations } from "@legion/design/checks/built-css-tokens";
+import { stylesheetSources } from "@legion/design/checks/stylesheet-sources";
 import { buildColorScale, COLOR_PALETTE, OTHER_COLOR, PLACEHOLDER_COLOR } from "./colorScale";
 import { NO_SESSION } from "./facets";
 
@@ -54,7 +53,9 @@ test("a chosen value the window does not hold takes no colour from the ones it d
 test("every scale constant names a declared --color-series-* token matching its base hex", () => {
   const declared = new Map(
     themeTokenDeclarations(
-      readFileSync(join(import.meta.dir, "..", "..", "..", "styles.css"), "utf8")
+      stylesheetSources(join(import.meta.dir, "..", "..", "..", "styles.css"))
+        .map(({ text }) => text)
+        .join("\n")
     )
       .filter(({ block }) => block === "@theme static")
       .map(({ property, value }) => [property, value] as const)

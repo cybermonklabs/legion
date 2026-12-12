@@ -1,26 +1,17 @@
-import { type ReactNode, useContext, useState } from "react";
-
-import type { Ask, AskResolution, AskUrgency } from "../../api/types";
-import { Dot } from "../../components/RowMarks";
-import { TruncatedText } from "../../components/TruncatedText";
-import { useTooltips } from "../../components/tooltips";
-import {
-  askBlockPill,
-  badgeHigh,
-  badgeLow,
-  badgeMed,
-  pageFailedText,
-  pageLabelChip,
-  pagePaperBg,
-  pageStateText,
-} from "../../theme/classes";
+import { useTooltips } from "@legion/design/components/surface";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { badgeHigh, badgeLow, badgeMed, chipTone } from "@legion/design/theme/classes";
 import {
   badgeBlocking,
-  pageQuietText,
   surfaceBg,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useContext, useState } from "react";
+import type { Ask, AskResolution, AskUrgency } from "../../api/types";
+import { Dot } from "../../components/RowMarks";
+import { pageFailedText, pageLabelChip, pagePaperBg, pageStateText } from "../../theme/classes";
+import { pageQuietText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askUrgency } from "../inbox/ask-urgency";
 import { RewriteBadgeSizes } from "../inbox/RewriteBadge";
@@ -325,7 +316,7 @@ function askHeaderFacts(
       </span>
     ) : (
       <span
-        className={`${PILL_CLASS} ${askBlockPill[block.urgency].bg} ${askBlockPill[block.urgency].text}`}
+        className={`${PILL_CLASS} ${chipTone[block.urgency].bg} ${chipTone[block.urgency].text}`}
         data-dispatch-ask-pill={block.urgency}
       >
         {ASK_SHARED_WORDS.urgency[block.urgency]}

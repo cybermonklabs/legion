@@ -1,15 +1,14 @@
-import type { ReactNode } from "react";
-
-import { apiErrorMessage } from "../../api/client";
-import { RefusableButton } from "../../components/RefusableButton";
-import { ROW_MARKER } from "../../components/row-marker";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { ROW_MARKER } from "@legion/design/components/row-marker";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   dangerText,
   surfaceMutedBg,
   textMutedOnSurfaceMuted,
   textPrimaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
+import { apiErrorMessage } from "../../api/client";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { SendStoppedError } from "../writes/keyed-write";
 import { StopTrying } from "../writes/StopTrying";

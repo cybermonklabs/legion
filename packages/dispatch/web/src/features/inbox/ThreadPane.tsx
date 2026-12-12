@@ -11,11 +11,10 @@
  */
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { inlineWarningText } from "@legion/design/theme/classes";
+import { textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
-import { inlineWarningText } from "../../theme/classes";
-import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { PostPreview } from "../refs/PostBody";

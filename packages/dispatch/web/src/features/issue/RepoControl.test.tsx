@@ -1,5 +1,14 @@
 import { expect, spyOn, test } from "bun:test";
 import { GITHUB_REPOSITORY_NAMES } from "@legion/contracts/github-repository-names";
+import { pressAsInputMethod } from "@legion/design/testing/input-method-keys";
+import {
+  listOf,
+  openList,
+  pick,
+  pickNamed,
+  rows,
+  textBoxes,
+} from "@legion/design/testing/list-picks";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the focus that arms the lazy read of the project list, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -11,9 +20,7 @@ import {
   holdNotifications,
   recordCommits,
 } from "../../__tests__/commits";
-import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { listOf, openList, pick, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { rowsAsTyped, serverTakes } from "../../__tests__/repository-rows";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -969,8 +976,9 @@ test("the issue header's Repository list says the repositories could not be load
 // INFRA-3135, round 13, the architect's ruling of 2026-11-18T10:54Z: a trigger that replaces a
 // visible control shows the shared chevron, the sign a sighted reader reads that it opens a list.
 // At the merge base (main's #3730) the Repository is a visible text box, so its trigger ends in
-// the chevron every other single pick draws (`ChevronIcon`, `components/DisclosureToggle.tsx`),
-// whether the issue holds a repository of its own or inherits one.
+// the chevron every other single pick draws (`ChevronIcon`,
+// `packages/design/src/components/DisclosureToggle.tsx`), whether the issue holds a repository of
+// its own or inherits one.
 test("the issue header's Repository trigger ends in the shared chevron, as every list replacing a visible control does", async () => {
   for (const own of [
     { repo: "acme/gadgets", resolvedRepo: "acme/gadgets" },

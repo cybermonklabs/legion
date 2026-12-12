@@ -1,3 +1,4 @@
+import { CopyButton } from "@legion/design/components/CopyButton";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -8,11 +9,9 @@ import {
   useState,
 } from "react";
 import { flushSync } from "react-dom";
-
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
-import { CopyButton } from "../../components/CopyButton";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
 import {
   pageInkText,

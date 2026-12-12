@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Tests for `check-readers-place.sh`: a read of the window's scroll with no comment above it
-# fails and is named with a GitHub annotation; a direct write of a scroll in the other package
-# fails too, so both roots are really scanned; a reason on the line directly above passes, and
-# one two lines up does not, which is the whole of the one-line window, and a reason written as
-# a JSX comment passes on one line or over two; the shapes a reader could satisfy the check
+# fails and is named with a GitHub annotation; a direct write of a scroll in the Proof editor and
+# one in a design package control fail too, so every root is really scanned, while the design
+# package's test helpers under packages/design/src/testing/ are outside the reach; a reason on
+# the line directly above passes, and one two lines up does not, which is the whole of the
+# one-line window, and a reason written as a JSX comment passes on one line or over two; the
+# shapes a reader could satisfy the check
 # with without writing a reason - an arithmetic `*` line, a `//` inside a string, a generator
 # method's `*rows() {`, and a comment with no word in it (an empty `//` or `/**/`, the ` */`,
 # ` **/` or JSX `*/}` that closes a comment about something else) - all fail;
@@ -44,7 +46,7 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck source=.github/scripts/test-lib.sh
 source "$script_dir/test-lib.sh"
 
-# fixture <name>: a tree the script can scan, holding both of the roots it reads, the module it
+# fixture <name>: a tree the script can scan, holding the three roots it reads, the module it
 # leaves out, and a file with no site in it, since the script refuses a tree that lacks a root or
 # the module or gives it no file to read. Echoes its root.
 fixture() {
@@ -54,11 +56,17 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/packages/dispatch/web/src/features/doc" \
-    "$root/packages/proof-editor/src"
-  : > "$root/packages/dispatch/web/src/features/doc/readers-place.ts"
+    "$root/packages/proof-editor/src" "$root/packages/design/src/shell"
+  : > "$root/packages/design/src/shell/readers-place.ts"
   : > "$root/packages/dispatch/web/src/main.tsx"
   ln -s "$check_script" "$root/.github/scripts/check-readers-place.sh"
   echo "$root"
+}
+
+# design <root> <path>: a file of the design package's src at <path>, written from stdin.
+design() {
+  mkdir -p "$(dirname "$1/packages/design/src/$2")"
+  cat > "$1/packages/design/src/$2"
 }
 
 # a surface of the Dispatch web app, written from this harness's stdin.
@@ -103,6 +111,32 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the file and line" "$(contains "$out" 'packages/proof-editor/src/editor.ts:2')"
 check "says what the site does" "$(contains "$out" 'writes a scroll')"
+
+echo "case: a direct write of a scroll in a design package control is refused too"
+root=$(fixture design_write)
+design "$root" components/Panel.tsx <<'EOF'
+export function toTop(element: HTMLElement): void {
+  element.scrollTop = 0;
+}
+EOF
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the file and line" "$(contains "$out" 'packages/design/src/components/Panel.tsx:2')"
+check "says what the site does" "$(contains "$out" 'writes a scroll')"
+
+# The package's testing entries are imported by tests alone, so they are test code as a
+# __tests__ file is; a file of that name elsewhere in the package is not.
+echo "case: a design package test helper under src/testing/ is outside the reach"
+root=$(fixture design_testing)
+design "$root" testing/scroll-harness.ts <<'EOF'
+export function scrolled(element: HTMLElement): number {
+  element.scrollTop = 240;
+  return window.scrollY;
+}
+EOF
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "counts no site at all" "$(contains "$out" 'every one of the 0 scroll sites')"
 
 echo "case: a reason on the line directly above passes"
 root=$(fixture reasoned)
@@ -171,7 +205,7 @@ check "counts no site at all" "$(contains "$out" 'every one of the 0 scroll site
 
 echo "case: the module the rule exists for is outside the reach"
 root=$(fixture the_module)
-cat > "$root/packages/dispatch/web/src/features/doc/readers-place.ts" <<'EOF'
+cat > "$root/packages/design/src/shell/readers-place.ts" <<'EOF'
 export function whereTheReaderIs(scroller: HTMLElement | null): number {
   return scroller === null ? window.scrollY : scroller.scrollTop;
 }
@@ -545,20 +579,22 @@ check "names the site after a */" "$(contains "$out" 'Surface.tsx:4')"
 check "names the site under code after a /* … */" "$(contains "$out" 'Surface.tsx:6')"
 
 echo "case: a root that is not there is refused by name, rather than read as a clean scan"
-root=$(fixture missing_root)
-rm -r "$root/packages/proof-editor/src"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "annotates the missing root" "$(contains "$out" '::error::packages/proof-editor/src: no such directory')"
-check "says why" "$(contains "$out" 'reads as one with no site in it')"
-check "reports no clean scan" "$(is "$(contains "$out" 'carries a reason')" false)"
+for gone in packages/proof-editor/src packages/design/src; do
+  root=$(fixture "missing_root_${gone//\//_}")
+  rm -r "${root:?}/$gone"
+  run_check "$root"
+  check "$gone: fails" "$(is "$status" 1)"
+  check "$gone: annotates the missing root" "$(contains "$out" "::error::$gone: no such directory")"
+  check "$gone: says why" "$(contains "$out" 'reads as one with no site in it')"
+  check "$gone: reports no clean scan" "$(is "$(contains "$out" 'carries a reason')" false)"
+done
 
 echo "case: the module the rule exists for is required too, and refused by name where it is not there"
 root=$(fixture missing_module)
-rm "$root/packages/dispatch/web/src/features/doc/readers-place.ts"
+rm "$root/packages/design/src/shell/readers-place.ts"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "annotates the missing module" "$(contains "$out" '::error::packages/dispatch/web/src/features/doc/readers-place.ts: no such file')"
+check "annotates the missing module" "$(contains "$out" '::error::packages/design/src/shell/readers-place.ts: no such file')"
 check "reports no clean scan" "$(is "$(contains "$out" 'carries a reason')" false)"
 
 echo "case: a tree the script reads no file of is refused, rather than read as a clean scan"
@@ -566,7 +602,7 @@ root=$(fixture no_files)
 rm "$root/packages/dispatch/web/src/main.tsx"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "annotates the empty read" "$(contains "$out" '::error::read no .ts or .tsx file under packages/dispatch/web/src, packages/proof-editor/src')"
+check "annotates the empty read" "$(contains "$out" '::error::read no .ts or .tsx file under packages/dispatch/web/src, packages/proof-editor/src, packages/design/src')"
 check "reports no clean scan" "$(is "$(contains "$out" 'carries a reason')" false)"
 
 # The count matters as much as the exit status here: a script that resolved the wrong root would
@@ -579,6 +615,6 @@ set -e
 check "exits 0" "$(is "$status" 0)"
 check "reports the clean scan" "$(contains "$out" 'carries a reason')"
 check "scanned a non-zero count of sites" "$(contains "$out" 'every one of the [1-9][0-9]* scroll sites')"
-check "says how much it read" "$(contains "$out" '[1-9][0-9]* files under packages/dispatch/web/src, packages/proof-editor/src')"
+check "says how much it read" "$(contains "$out" '[1-9][0-9]* files under packages/dispatch/web/src, packages/proof-editor/src, packages/design/src')"
 
 summary "check-readers-place.sh"

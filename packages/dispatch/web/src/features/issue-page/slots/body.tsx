@@ -1,17 +1,16 @@
-import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
-import { Link, Navigate, useLocation } from "react-router-dom";
-
-import { primarySpec } from "../../../api/issue-cache";
-import { useLeavingWatch } from "../../../hooks/useFocusHandOff";
+import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
+import { focusIsLoose } from "@legion/design/shell/roving";
 import {
   primaryButtonBg,
   primaryButtonHoverBg,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, useCallback, useEffect, useMemo, useRef } from "react";
+import { Link, Navigate, useLocation } from "react-router-dom";
+import { primarySpec } from "../../../api/issue-cache";
 import { ItemMatchList } from "../../issue/ItemMatchList";
 import type { ItemLanding, ItemRoute } from "../../issue/useItemLanding";
-import { focusIsLoose } from "../../shell/roving";
 import {
   type AddressFallback,
   landingPath,
@@ -124,8 +123,9 @@ export function BodySlot({ issue, route }: SlotProps): ReactNode {
   // after an act only where the reader's own Retry took the focus off the page with the failure
   // the line replaces, and nothing holds the focus as the line is drawn. A loss the reader did not
   // cause - a row of the outline they moved to, taken out by a read, or the outline replaced as
-  // the item's read answered - leaves the focus on the page's body, as `components/focus-place.ts`
-  // states, and so does a focus the reader left there.
+  // the item's read answered - leaves the focus on the page's body, as
+  // `packages/design/src/components/focus-place.ts` states, and so does a focus the reader left
+  // there.
   const takesFocus = useCallback(
     (drawn: HTMLElement) => {
       if (acts.current?.signal.aborted !== true) return true;

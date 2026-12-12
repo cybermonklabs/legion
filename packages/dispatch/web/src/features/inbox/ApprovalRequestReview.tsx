@@ -1,19 +1,22 @@
-import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useRef, useState } from "react";
-
-import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
-import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
-import { heldPress } from "../../components/held-press";
-import { approvalPillClassName } from "../../components/Pill";
-import { QueryError } from "../../components/QueryError";
-import { useSubmitGuard } from "../../hooks/useSubmitGuard";
-import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
+import { heldPress } from "@legion/design/components/held-press";
+import {
+  primaryButtonDisabled,
+  successText,
+  textMutedOnCanvas,
+} from "@legion/design/theme/classes";
 import {
   dangerText,
   primaryButtonBg,
   primaryButtonEnabledHoverBg,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { hashKey, type QueryClient, useQueries, useQueryClient } from "@tanstack/react-query";
+import { type ReactNode, useRef, useState } from "react";
+import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
+import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import { approvalPillClassName } from "../../components/approval-pill";
+import { QueryError } from "../../components/QueryError";
+import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   approvalDocuments,
   approvalRefusalRead,

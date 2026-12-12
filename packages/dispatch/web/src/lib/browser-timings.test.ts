@@ -6,9 +6,8 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-
+import { nextFrame } from "@legion/design/testing/frames";
 import { elementPaint, mockFirstScreen } from "../__tests__/first-screen-timing";
-import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
 import { buildIssuePath } from "../features/refs/page-routes";
 import type * as BrowserTimings from "./browser-timings";

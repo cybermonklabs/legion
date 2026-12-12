@@ -1,5 +1,27 @@
 import { afterEach, beforeAll, describe, expect, jest, setSystemTime, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
+import { focusableIn, focusLost, pressMadeIn } from "@legion/design/components/focus-place";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { appKeymap, DIALOG_SCOPE, takesText } from "@legion/design/shell/keymap";
+import { ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
+import { disarm } from "@legion/design/testing/armed-press";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
+import { type FocusMove, layRowsOut, watchMoves } from "@legion/design/testing/laid-out-rows";
+import {
+  rows as listRows,
+  optionNames,
+  panelOf,
+  pickNamed,
+  textBoxes,
+} from "@legion/design/testing/list-picks";
+import { expectSameElements } from "@legion/design/testing/same-elements";
+import {
+  endWindowScroll,
+  type WatchedScroll,
+  watchScrolls,
+} from "@legion/design/testing/scroll-box";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { type ProseMirrorNode, Schema } from "@legion/proof-editor/display";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps the row hold's bare pointerover/pointerout with a relatedTarget, the motion hold's bare pointermove and its pointerleave, a blur naming no target, the Enter presses whose survival only fireEvent reports, and the reader's wheel in the reading column, which user-event has no form for.
@@ -8,7 +30,6 @@ import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { useRef } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { disarm } from "../../__tests__/armed-press";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   drawnPick,
@@ -17,23 +38,11 @@ import {
   recordCommits,
 } from "../../__tests__/commits";
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
-import {
-  rows as listRows,
-  optionNames,
-  panelOf,
-  pickNamed,
-  textBoxes,
-} from "../../__tests__/list-picks";
 import { permutations } from "../../__tests__/permutations";
 import { keptBeforeReload, reloadWith } from "../../__tests__/reloaded-write";
-import { expectSameElements } from "../../__tests__/same-elements";
-import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
   answerArtifactReviews,
   answerAskAnswers,
@@ -47,7 +56,6 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
-import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import {
   ApiError,
@@ -77,7 +85,6 @@ import type {
   MyReplyRow,
   Project,
 } from "../../api/types";
-import { focusableIn, focusLost, pressMadeIn } from "../../components/focus-place";
 import { credentialPendingQuery } from "../credentials/pending";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
@@ -85,10 +92,7 @@ import { idlePriorityWrite } from "../issue-page/shared-controls-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, DIALOG_SCOPE, takesText } from "../shell/keymap";
 import { userPreferenceStorageKey } from "../shell/userPreference";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { replyRow } from "../threads/replies-fixture";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -2739,7 +2743,7 @@ async function pressOverList(queryClient: QueryClient): Promise<() => Promise<vo
  *  record stays armed from the press until the first read after its write is adopted or the write
  *  is refused, so every loss is theirs but one at a live read once the write has answered with the
  *  server dropping nothing (`land`), at the refusal, and at another session's withdrawal of Y
- *  (`components/focus-place.ts`'s doc has the rule). */
+ *  (`packages/design/src/components/focus-place.ts`'s doc has the rule). */
 function readerLoss(order: readonly (OwnSendStep | OwnSendRowStep)[], at: number): boolean {
   const step = order[at];
   if (step === "refuse" || step === "Y withdrawn") return false;
@@ -2757,8 +2761,8 @@ function readerLoss(order: readonly (OwnSendStep | OwnSendRowStep)[], at: number
  *  has the focus on the list's own stop, or, beside Y, the step that last took the row the column
  *  or view showed away from the focus in it (`paneLostAt`); where the rules allow either outcome
  *  (`"either"`), X stays listed with the focus on its row, or X leaves at that step with no column
- *  or view stop left, a loss none of the reader's (`components/focus-place.ts`'s doc has the
- *  rule). */
+ *  or view stop left, a loss none of the reader's
+ *  (`packages/design/src/components/focus-place.ts`'s doc has the rule). */
 async function ownSendThrough(
   layout: "column" | "view",
   size: OwnSendSize,
@@ -3003,8 +3007,8 @@ test.each(viewOwnSendOrders)(
 // An own Answer, or an own Reply on an ask's thread, from X's column, X the only row or beside Y:
 // the reader back on X's row, a live read takes that row while the write is out and the column's
 // stop takes the focus, then the write is refused and X's column goes, a loss none of the
-// reader's, so the focus stays on the body and nothing scrolls (`components/focus-place.ts`'s doc
-// has the rule).
+// reader's, so the focus stays on the body and nothing scrolls
+// (`packages/design/src/components/focus-place.ts`'s doc has the rule).
 test.each(
   (["Answer", "Reply"] as const).flatMap((send) =>
     OWN_SEND_SIZES.map((size) => [send, size] as const)
@@ -3030,8 +3034,8 @@ test.each(
 // An own Answer beside Y, its row taken from the reader's focus by a live read while the write is
 // out, then its answer, whose read-back is held, `j` from the column's stop, which steps the column
 // on to Y, and another session's withdrawal of Y, which takes the column away: a loss none of the
-// reader's, so the focus stays on the body and nothing scrolls (`components/focus-place.ts`'s doc
-// has the rule).
+// reader's, so the focus stays on the body and nothing scrolls
+// (`packages/design/src/components/focus-place.ts`'s doc has the rule).
 test("an own Answer from the reading column, its row taken from the reader's focus, then j to the other row, which another session withdraws, leaves the focus on the body", async () => {
   await ownSendThrough(
     "column",
@@ -5734,7 +5738,7 @@ test("a bulk Dismiss lets the row it is taking away go though the hand-off parke
 
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     // The bar goes while the rows are still listed, so the focus is parked on the mark of the row
-    // marked last, which the press is taking away (`components/SelectionBar.tsx`).
+    // marked last, which the press is taking away (`@legion/design/components/SelectionBar`).
     await waitFor(() => expect(moves.focused.map((move) => move.target)).toContain(parked));
     // The write is still out, and the rows go all the same.
     await waitFor(() => expect(rowIds()).toEqual(order.filter((id) => !marked.includes(id))));
@@ -5782,7 +5786,7 @@ test("a bulk Snooze lets the row it is taking away go though the hand-off parked
     await pickIn(user, () => picker, "Tomorrow");
     await waitFor(() => expect(snoozeAsk).toHaveBeenCalledTimes(1));
     // The row is still in its band while the write is out, so the focus is parked on its own mark
-    // (`components/SelectionBar.tsx`).
+    // (`@legion/design/components/SelectionBar`).
     const parked = markOf(marked);
     await waitFor(() => expect(moves.focused.map((move) => move.target)).toContain(parked));
 
@@ -6077,7 +6081,7 @@ test("after a refused bulk Dismiss, Clear selection lands on a row that came bac
     await user.click(markOf(back));
     await screen.findByText("1 selected");
     await user.click(screen.getByRole("button", { name: "Clear selection" }));
-    // The landing waits for the foot's own pass alone (`hooks/useFootInset.ts`), not for a name.
+    // The landing waits for the foot's own pass alone (`@legion/design/hooks/useFootInset`), not for a name.
     await afterFrameAndTasks();
     expect(screen.queryByText("1 selected")).toBeNull();
     expect(markOf(back)).toHaveFocus();
@@ -6306,7 +6310,7 @@ test("a bulk Dismiss of the last unread threads, whose going takes Mark all read
     await user.click(screen.getByRole("button", { name: "Dismiss selected threads" }));
     await waitFor(() => expect(rowIds()).toEqual(order.filter((id) => !marked.includes(id))));
     expect(screen.queryByRole("button", { name: "More" })).not.toBeInTheDocument();
-    // The landing waits for the foot's own pass (`hooks/useFootInset.ts`).
+    // The landing waits for the foot's own pass (`@legion/design/hooks/useFootInset`).
     await afterFrameAndTasks();
     const landing = shortRow(order[8] as string);
     await waitFor(() => expect(landing).toHaveFocus());
@@ -9594,7 +9598,8 @@ test("in the reading column, a j taken before the Inbox's read drops a withdrawn
 // shell draws it, and no press or key of the reader's live when it lands. The column goes in the
 // commit that drops the row, and the column drawn next shows another question: that loss is no
 // act of the reader's, so the focus stays on the page's body and nothing scrolls, as
-// `components/focus-place.ts` answers every such loss, and the Inbox's `j` answers from there.
+// `packages/design/src/components/focus-place.ts` answers every such loss, and the Inbox's `j`
+// answers from there.
 test("in the reading column, a question taken off the list under the focus in its answer box with no press of the reader's leaves the focus on the body, scrolls nothing, and j then selects the next row", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -13887,7 +13892,7 @@ async function snoozeMarkedCardsOnAPhone(
 // while its write is out over that ask (`SnoozeControl`). A double click on a marked card's held
 // Snooze, or a click on it and then Enter, presses a control the bar's running action holds in a
 // marked row: it takes nothing but the hold, and the bar's pick stays the cause
-// (`components/focus-place.ts`'s `holds`, which reads the list the bar stands over for that case
+// (`@legion/design/components/focus-place`'s `holds`, which reads the list the bar stands over for that case
 // alone). So once the write lands and the bar goes with the two cards, the focus goes where the
 // pick alone puts it: on the card after the two. Were the second press the reader's next act,
 // it would end the pick's press, the

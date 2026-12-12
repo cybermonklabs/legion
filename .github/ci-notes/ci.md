@@ -29,6 +29,16 @@ are read only from the catalog, never from workflow environment declarations.
 A job's workflow-step files are declared as `//.github/ci/jobs:<job>_steps`, and a unit may also name a unit-level
 `//.github/ci/jobs:<name>_steps` target among its patterns.
 
+The shared design package follows this graph too.
+`//packages/design:srcs` holds its exported sources, CSS, fonts, licences and package configuration.
+Dispatch's `_LANE_LABELS`, which `_LANE_DATA` reads, names it, so every dashboard lane and the `build_inputs` and `e2e_data` filegroups reach it.
+The browser lanes, the two-build browser targets, `//.github/ci/jobs:dispatch-two-builds-same_steps` and the docs build read those filegroups.
+The catalog's `dispatch-ui/dispatch-ui` group runs the package and independent-consumer tests, the consumer build with its class and font checks, and both apps' copy searches.
+Its `dispatch-ui/dispatch-ui-harness` group runs the package's and its consumer's typechecks (`//packages/design:typecheck`, `//packages/design:consumer_typecheck`) and the program census (`//packages/dispatch:check_programs`).
+Both workspace manifests join `//:bun_install_inputs`, which the worker and smoke images read; the smoke image also reads the package's files.
+The notices test reads the font's manifest and licence through `//packages/design:reads_scripts`.
+The lint job's test inventory and its `every-test-target-in-a-unit` case hold package tests to CI execution, and the program census reads the literal Bun target commands from `BUILD.bazel`.
+
 The `changes` job runs `bazel run --config=ci //tools/bazelci/cmd/bazel-shards -- plan`:
 
 - `event`: records the actual event payload identity (`event-fields.json`) and writes `pull_request=true`

@@ -1,7 +1,6 @@
-import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
-
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { backdrop40, primaryButtonDisabled } from "../../theme/classes";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { useDialog } from "@legion/design/shell/useDialog";
+import { backdrop40, primaryButtonDisabled } from "@legion/design/theme/classes";
 import {
   card,
   dangerText,
@@ -12,8 +11,8 @@ import {
   secondaryButtonHoverBorder,
   secondaryButtonText,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
-import { useDialog } from "../shell/useDialog";
+} from "@legion/design/theme/shell-classes";
+import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 
 export interface NameVersionDialogProps {

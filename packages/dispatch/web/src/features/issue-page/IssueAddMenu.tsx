@@ -1,3 +1,6 @@
+import { CONTROL_NAME_ATTRIBUTE } from "@legion/design/components/MultiSelect";
+import { placeInView } from "@legion/design/shell/readers-place";
+import { roveFocus } from "@legion/design/shell/roving";
 import {
   type ReactNode,
   type RefObject,
@@ -7,23 +10,20 @@ import {
   useRef,
   useState,
 } from "react";
-
 import type { IssueDetails } from "../../api/types";
-import { CONTROL_NAME_ATTRIBUTE } from "../../components/MultiSelect";
 import { pageHeaderControl, pageMenu, pageMenuItem } from "../../theme/classes";
-import { placeInView } from "../doc/readers-place";
 import { assigneeControlName } from "../issue/AssigneeControl";
 import { dueDateControlName, dueDateTextControlName } from "../issue/DueDateControl";
 import { componentsControlName } from "../issue/IssueComponentsLine";
 import { labelsControlName } from "../issue/IssueLabels";
 import { repoControlName, repoTextControlName } from "../issue/RepoControl";
 import { addPriorityControlName } from "../priorities/IssuePriorityLine";
-import { roveFocus } from "../shell/roving";
 import { blockedByControlName } from "./details-names";
 import type { IssueField } from "./IssueFieldForms";
 import { useMarginDrawer } from "./margin-slot";
 import { PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
+import { closeOnPressOutside } from "./press-outside";
 import { USABLE_CONTROL_ATTRIBUTES, usableControl } from "./usable-control";
 
 /**
@@ -94,13 +94,9 @@ export function IssueAddMenu({
     if (!open) return;
     // The menu opens with the focus on its first entry, so a reader on the keyboard is in it.
     menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-    const closeOutside = (event: PointerEvent) => {
-      if (!(event.target instanceof Node) || wrapper.current?.contains(event.target) !== true) {
-        setOpen(false);
-      }
-    };
+    const closeOutside = closeOnPressOutside(wrapper, () => setOpen(false));
     // Escape belongs to whatever the reader is in, as an anchored panel takes it
-    // (`components/AnchoredPanel.tsx`): the menu takes a press from inside it or from Add,
+    // (`@legion/design/components/AnchoredPanel`): the menu takes a press from inside it or from Add,
     // closes and gives the focus back to Add. It reads the press in the capture phase and marks
     // it taken, so neither the phone's Details sheet, which holds the menu, nor Details' own
     // Escape at every other width closes Details on it.
@@ -248,7 +244,8 @@ export function IssueAddMenu({
           aria-label={CONTROL_LABELS.add}
           className={`${pageMenu} left-0`}
           // The arrow keys walk the entries, as they walk the page's other lists
-          // (`shell/roving.ts`); the press is the menu's, and no key of the page's sees it.
+          // (`packages/design/src/shell/roving.ts`); the press is the menu's, and no key of the
+          // page's sees it.
           onKeyDown={(event) => {
             if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
             event.preventDefault();

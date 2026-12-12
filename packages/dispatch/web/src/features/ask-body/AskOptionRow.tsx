@@ -1,17 +1,14 @@
-import type { ReactNode } from "react";
-
-import type { AskOptionWithTrees } from "../../api/types";
 import {
   cardHoverBorder,
-  pageHairBorder,
-  pageInkBorder,
-  pageMarkBg,
-  pageRowHoverBg,
   selectedCardBg,
   textOptionDescription,
   textPrimaryOnSurface,
-} from "../../theme/classes";
-import { borderDefault, linkText, pageInkText, pageMutedText } from "../../theme/shell-classes";
+} from "@legion/design/theme/classes";
+import { borderDefault, linkText } from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
+import type { AskOptionWithTrees } from "../../api/types";
+import { pageHairBorder, pageInkBorder, pageMarkBg, pageRowHoverBg } from "../../theme/classes";
+import { pageInkText, pageMutedText } from "../../theme/shell-classes";
 import type { TextSource } from "../refs/text-references";
 import { ASK_RECORD_WORDS } from "./ask-body-words";
 import type { AskPalette, AskTextRenderer } from "./ask-text";

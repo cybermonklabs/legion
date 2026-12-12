@@ -1,8 +1,7 @@
+import { closeUnderDialogs, type HoldPanel } from "@legion/design/components/panel-nesting";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { dialogOpenWithin } from "@legion/design/shell/useDialog";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-
-import { dialogOpenWithin } from "../features/shell/useDialog";
-import { inputMethodKey } from "../hooks/inputMethodKey";
-import { closeUnderDialogs, type HoldPanel } from "./panel-nesting";
 
 export interface PanelDismissOptions {
   /** Closing the panel, which is the host's state: the hook never holds `open` of its own. */

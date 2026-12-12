@@ -1,6 +1,5 @@
+import { borderDefault, card, skeletonBg } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-
-import { borderDefault, card, skeletonBg } from "../theme/shell-classes";
 
 export function LoadingSkeleton({ label }: { label: string }): ReactNode {
   return (

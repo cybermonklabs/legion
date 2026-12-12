@@ -1,24 +1,22 @@
-import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
-import { useLocation } from "react-router-dom";
-
-import { armOnPress } from "../../components/focus-place";
-import { abortOnReaderAct } from "../../components/reader-acts";
-import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { armOnPress } from "@legion/design/components/focus-place";
+import { abortOnReaderAct } from "@legion/design/components/reader-acts";
+import { DIALOG_SCOPE, useKeymap } from "@legion/design/shell/keymap";
+import { dialogOpen, useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
 import {
   borderDefault,
   focusVisibleRing,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
   railBg,
   railBorder,
   railHoverBg,
   railText,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { type ReactNode, type RefObject, useEffect, useLayoutEffect, useRef } from "react";
+import { useLocation } from "react-router-dom";
+import { detailsBackdrop25, pageHairBorder, pagePaperBg } from "../../theme/classes";
+import { pageInkText, pageLineBorder, pageMutedText } from "../../theme/shell-classes";
 import { DETAILS_ATTRIBUTE, type MarginDrawer } from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
-import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
-import { dialogOpen, PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
+import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { useDetailsFocusKeeper } from "./details-focus-keeper";
 import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { useMargin } from "./margin-context";
@@ -92,9 +90,10 @@ export function Margin({
   // a move: the drawer opens once per navigation, the first time the margin holds that card, and
   // a reader who closes it keeps it closed (`MarginDrawer.closedByReader`). Opening Details puts
   // the focus on its Close, so that card opens it only while the address's watch is live
-  // (`addressActs`); see the module doc of `components/focus-place.ts`. An address that names a
-  // node of the issue's outline marks that item and is no pick: it lands on the node, and Details
-  // stays as it was (R20). Every other page has no drawer, and nothing here runs there.
+  // (`addressActs`); see the module doc of `packages/design/src/components/focus-place.ts`. An
+  // address that names a node of the issue's outline marks that item and is no pick: it lands on
+  // the node, and Details stays as it was (R20). Every other page has no drawer, and nothing here
+  // runs there.
   const pickedCard = model.selection.selectedItemId;
   const routeMarked = model.selection.routeMarkedItemId;
   const handledCard = useRef(pickedCard);

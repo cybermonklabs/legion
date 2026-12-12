@@ -1,8 +1,7 @@
+import { useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { SplitButton, type SplitButtonItem } from "@legion/design/components/SplitButton";
 import { type ReactNode, type RefObject, useRef, useState } from "react";
-
-import { useHeldThroughAnswer } from "../../components/held-press";
 import { PeoplePicker } from "../../components/PeoplePicker";
-import { SplitButton, type SplitButtonItem } from "../../components/SplitButton";
 import { TIMING_ACTION } from "../../lib/timing-contract";
 import type { AskCardActions } from "../inbox/ask-card-keys";
 import { DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";

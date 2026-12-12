@@ -974,6 +974,7 @@ step_test(
         # workspace manifest the web stage copies.
         "//:bun_install_inputs",
         "//packages/contracts:all_files",
+        "//packages/design:all_files",
         "//packages/dispatch:all_files",
         "//packages/proof-editor:tree",
         "//scripts:assemble-third-party-notices.sh",

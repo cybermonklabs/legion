@@ -17,9 +17,24 @@
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import { placeInView } from "@legion/design/shell/readers-place";
+import {
+  badgePrimary,
+  quoteAccentBorder,
+  quoteBodyText,
+  textMutedOnCanvas,
+  textPrimaryOnSurfaceMuted,
+} from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  dangerText,
+  linkHoverText,
+  linkText,
+  surfaceMutedBg,
+  textMutedOnSurfaceMuted,
+} from "@legion/design/theme/shell-classes";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-
 import { api } from "../../api/client";
 import { agentMessagesQuery, issueQuery } from "../../api/queries";
 import type {
@@ -36,21 +51,6 @@ import type {
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
-import {
-  badgePrimary,
-  quoteAccentBorder,
-  quoteBodyText,
-  textMutedOnCanvas,
-  textPrimaryOnSurfaceMuted,
-} from "../../theme/classes";
-import {
-  borderDefault,
-  dangerText,
-  linkHoverText,
-  linkText,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-} from "../../theme/shell-classes";
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { withdrawnFromSession } from "../agents/attempts";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
@@ -60,7 +60,6 @@ import { rootOf } from "../conversation/conversation-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
-import { placeInView } from "../doc/readers-place";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { AgentName } from "../refs/AgentName";
 import { agentsQuery } from "../refs/agent-registry";

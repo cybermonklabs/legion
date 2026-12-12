@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-
 import type { Agent, DeliveryPR } from "../../api/types";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { DrillDown } from "./DrillDown";
 
 const pr: DeliveryPR = {

@@ -1,35 +1,23 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
-import { Link } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { projectArchitectureSourcesQuery } from "../../api/queries";
-import type { IssueComponents, IssueDetails } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
-import { QueryError } from "../../components/QueryError";
-import {
-  type PageWords,
-  usePageWords,
-  useTooltips,
-  withoutEllipsis,
-} from "../../components/tooltips";
-import {
-  badgeHigh,
-  badgePrimary,
-  pageFailedText,
-  pageLabelChip,
-  pageWaitingChip,
-} from "../../theme/classes";
+import { CappedGroup } from "@legion/design/components/CappedGroup";
+import { useTooltips } from "@legion/design/components/surface";
+import { badgeHigh, badgePrimary } from "@legion/design/theme/classes";
 import {
   dangerText,
   linkHoverText,
   linkText,
-  pageInkText,
-  pageMutedText,
-  pageQuietText,
   textMutedOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useState } from "react";
+import { Link } from "react-router-dom";
+import { api } from "../../api/client";
+import { projectArchitectureSourcesQuery } from "../../api/queries";
+import type { IssueComponents, IssueDetails } from "../../api/types";
+import { QueryError } from "../../components/QueryError";
+import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
+import { pageFailedText, pageLabelChip, pageWaitingChip } from "../../theme/classes";
+import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";

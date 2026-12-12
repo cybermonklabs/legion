@@ -1,3 +1,6 @@
+import { WINDOW_OVERSCAN } from "@legion/design/components/DataTable";
+import { focusLost, focusOwnStop } from "@legion/design/components/focus-place";
+import { whereTheReaderIs } from "@legion/design/shell/readers-place";
 import { useVirtualizer, useWindowVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import {
   createContext,
@@ -10,10 +13,6 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { WINDOW_OVERSCAN } from "../../components/DataTable";
-import { focusLost, focusOwnStop } from "../../components/focus-place";
-import { whereTheReaderIs } from "../doc/readers-place";
 import { ROW_ATTRIBUTE } from "./inbox-row";
 import { type InboxListRow, rowId } from "./list-row";
 

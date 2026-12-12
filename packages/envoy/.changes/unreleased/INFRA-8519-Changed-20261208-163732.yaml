@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Build Dispatch's shared theme, font, controls and design checks from `@legion/design`.
+  Include the design workspace and its source in the image build, while Dispatch keeps its issue-page styles.
+time: 2026-12-08T16:37:32Z
+custom:
+  Issue: INFRA-8519

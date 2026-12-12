@@ -1,6 +1,10 @@
+import {
+  putTheBoxAt,
+  scrollportTop,
+  whatScrolls,
+  whereTheReaderIs,
+} from "@legion/design/shell/readers-place";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-
-import { putTheBoxAt, scrollportTop, whatScrolls, whereTheReaderIs } from "../doc/readers-place";
 import { onMarkdownLatePaint } from "../refs/useRenderedMarkdown";
 
 const FOLLOW_POSITION_TOLERANCE_PX = 1;
@@ -23,7 +27,7 @@ function whatTheyAreIn(): HTMLElement | null {
  *  (`null`) where the page scrolls it. Every reading of where the reader is below is taken
  *  against it rather than against the window, which in a column is a number the reader never
  *  moves - so the reader always read as following the latest turn, and every placement was
- *  written to a page the column does not move (`features/doc/readers-place.ts`). */
+ *  written to a page the column does not move (`@legion/design/shell/readers-place`). */
 function theBoxThatCarriesThem(): HTMLElement | null {
   const inIt = whatTheyAreIn();
   return inIt === null ? null : whatScrolls(inIt);

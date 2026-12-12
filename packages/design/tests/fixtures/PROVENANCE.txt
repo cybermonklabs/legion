@@ -1,0 +1,4 @@
+Source commit: 7cbf71f720ccb30ca6eb6f7dd2c9f447fe746c53
+Capture command: cd packages/dispatch && bun run build:web
+Original CSS asset: /assets/index-BHv44JZn.css
+The font-face body is copied without changes from the real minified CSS.

@@ -1,18 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-
-import { Link, useNavigate } from "react-router-dom";
-
-import { api } from "../../api/client";
-import { projectArchitectureSourcesQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
-import { QueryError } from "../../components/QueryError";
-import { type TabDefinition, Tabs } from "../../components/Tabs";
-import { AddressRedirect, usePageAddress } from "../../lib/page-address";
+import { type TabDefinition, Tabs } from "@legion/design/components/Tabs";
+import { useKeymap, useKeymapScope } from "@legion/design/shell/keymap";
 import {
   surfaceMutedStrongBg,
   textMutedOnCanvas,
   textSecondaryHoverToPrimary,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   borderDefault,
   dangerText,
@@ -20,11 +12,17 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { Link, useNavigate } from "react-router-dom";
+import { api } from "../../api/client";
+import { projectArchitectureSourcesQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
+import { QueryError } from "../../components/QueryError";
+import { AddressRedirect, usePageAddress } from "../../lib/page-address";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
-import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { useUserPreference } from "../shell/userPreference";

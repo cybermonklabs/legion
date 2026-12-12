@@ -1,16 +1,15 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
+import { useKeymapScope } from "@legion/design/shell/keymap";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { countEngineParses, displayTree, type EngineParses } from "../../__tests__/display-trees";
 import { stepPageTasks } from "../../__tests__/page-tasks";
 import { api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { NOTHING_PUBLISHED, ReferenceNamesProvider } from "../refs/reference-names";
-import { useKeymapScope } from "../shell/keymap";
 import { issueTree, node } from "./decisions-filter/decisions-fixtures";
 import { IssueTree } from "./IssueTree";
 import { RowText } from "./RowText";

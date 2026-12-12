@@ -1,8 +1,7 @@
+import { placeInView } from "@legion/design/shell/readers-place";
 import { hashKey, type MutationKey } from "@tanstack/react-query";
 import { type RefObject, useMemo } from "react";
-
 import type { MentionFieldHandle } from "../conversation/MentionField";
-import { placeInView } from "../doc/readers-place";
 import type { AskAnswerForm } from "../inbox/useAskAnswerForm";
 import {
   useFieldTextarea,

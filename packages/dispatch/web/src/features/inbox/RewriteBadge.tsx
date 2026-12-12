@@ -1,12 +1,12 @@
+import { useTooltips } from "@legion/design/components/surface";
+import { badgeLow, badgePrimary } from "@legion/design/theme/classes";
+import { badgeBlocking, borderTransparent } from "@legion/design/theme/shell-classes";
 import { type ReactNode, type Ref, useId } from "react";
-
 import type { TextRewrite } from "../../api/types";
 import { StripMeasure } from "../../components/strip-text";
-import { useTooltips, withoutEllipsis } from "../../components/tooltips";
+import { withoutEllipsis } from "../../components/tooltips";
 import {
   badgeBlockingHoverBg,
-  badgeLow,
-  badgePrimary,
   badgePrimaryEdge,
   badgePrimaryHoverBg,
   badgePrimaryOutline,
@@ -16,7 +16,6 @@ import {
   pageLabelChip,
   pagePaperBg,
 } from "../../theme/classes";
-import { badgeBlocking, borderTransparent } from "../../theme/shell-classes";
 
 /** Every state is the same box: a 1 px border, clear unless the state draws it (Original). */
 const PILL =

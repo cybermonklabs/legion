@@ -1,4 +1,8 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { type KeyBindingDescription, useKeymap } from "@legion/design/shell/keymap";
+import { quietConsoleError } from "@legion/design/testing/act-rule";
+import { nextFrame as oneFrame } from "@legion/design/testing/frames";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -21,9 +25,6 @@ import {
   useLocation,
   useNavigate,
 } from "react-router-dom";
-
-import { quietConsoleError } from "../../__tests__/act-warnings";
-import { nextFrame as oneFrame } from "../../__tests__/frames";
 import { ApiError, api } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, Ask, Comment } from "../../api/types";
@@ -44,8 +45,6 @@ import {
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { type KeyBindingDescription, useKeymap } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { Margin } from "./Margin";
 import { MarginProvider, marginReplySendKey, useMargin } from "./margin-context";
@@ -173,7 +172,7 @@ function renderCommentLinkLanding(comments: Comment[] = [comment], asks: Ask[] =
   );
 }
 
-/** One rendering frame (`__tests__/frames.ts`), inside `act`, so whatever the reply composer
+/** One rendering frame (`@legion/design/testing/frames`), inside `act`, so whatever the reply composer
  *  draws in the frame - its field taking focus, a timer of its own landing - draws inside it. A
  *  frame is the unit the hold's relayout window counts. */
 async function nextFrame(): Promise<void> {
@@ -413,10 +412,10 @@ function OpenDetails(): ReactNode {
 }
 
 // Holds each address's comments until after the optional reader act, then reads the resulting
-// disclosure and focus; see the module doc of `components/focus-place.ts`. The card's hold moves
-// no focus, so the reader's act elsewhere leaves it running: Details the reader opens holds the
-// card in view. Their Close of the phone's review panel is a press in the margin, which ends the
-// hold there as every press of theirs in it does (`useCardHold`).
+// disclosure and focus; see the module doc of `packages/design/src/components/focus-place.ts`. The
+// card's hold moves no focus, so the reader's act elsewhere leaves it running: Details the reader
+// opens holds the card in view. Their Close of the phone's review panel is a press in the margin,
+// which ends the hold there as every press of theirs in it does (`useCardHold`).
 for (const site of ["Details", "phone review sheet"] as const) {
   for (const acted of [false, true]) {
     test(`a late card ${acted ? "after the reader's first act leaves" : "before any reader act opens"} ${site}${acted ? " closed and preserves the focus" : ""}`, async () => {
@@ -591,7 +590,7 @@ const lateLandings = [
 // a card whose comments come in after that act, and on a phone the reader's own opening of the
 // review panel holds the card. What the act ends is what of the landing would take the focus,
 // here the thread's expansion, whose reply takes it; see the module doc of
-// `components/focus-place.ts`.
+// `packages/design/src/components/focus-place.ts`.
 for (const { linked, site, title } of lateLandings) {
   test(title, async () => {
     const phone = site === "phone";
@@ -2110,7 +2109,7 @@ for (const { title, transition } of [
           "the replacement Thread names a different item"
         ).toBe(comment.id);
         // This is the same selected item's visible modal, not a return to the removed opener.
-        // See the module doc of components/focus-place.ts.
+        // See the module doc of packages/design/src/components/focus-place.ts.
         expect(
           current.contains(document.activeElement),
           "the replacement took the focus out of the same Thread"

@@ -1,12 +1,11 @@
+import { readColorToken } from "@legion/design/theme/color-tokens";
 import type {
   ConnectionCallbacks,
   ConnectionStatus,
   DocumentConnection,
   PendingState,
 } from "@legion/proof-editor/transport";
-
 import { reconnectDelayMs } from "../../api/live-socket";
-import { readColorToken } from "../../theme/color-tokens";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 
 const PRESENCE_COLOR_TOKENS = [

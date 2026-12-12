@@ -1,6 +1,5 @@
+import { MultiSelect } from "@legion/design/components/MultiSelect";
 import { type ReactNode, useRef, useState } from "react";
-
-import { MultiSelect } from "../../components/MultiSelect";
 import { useAgents } from "../conversation/useAgents";
 import { useAgentText } from "../refs/AgentName";
 import { registeredAgent } from "../refs/agent-registry";

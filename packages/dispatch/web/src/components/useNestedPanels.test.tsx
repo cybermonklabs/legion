@@ -1,9 +1,8 @@
 import { expect, test } from "bun:test";
+import { PanelTrigger } from "@legion/design/components/PanelTrigger";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-
-import { PanelTrigger } from "./PanelTrigger";
 import { useNestedPanels } from "./useNestedPanels";
 
 /** A filter panel holding two lists of its own and one more control, as the search bar's holds

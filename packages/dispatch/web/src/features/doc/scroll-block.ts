@@ -1,7 +1,6 @@
+import { moveTheBox } from "@legion/design/shell/readers-place";
 import { foldAnchor } from "@legion/proof-editor/fold-anchor";
-
 import { BLOCK_ID_ATTRIBUTE } from "./block-id";
-import { moveTheBox } from "./readers-place";
 import { refocusWhenSettled } from "./refocus-when-settled";
 
 /**

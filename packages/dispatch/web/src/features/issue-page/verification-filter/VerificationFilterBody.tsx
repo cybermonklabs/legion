@@ -1,3 +1,6 @@
+import { Chip } from "@legion/design/components/Chip";
+import { appKeymap } from "@legion/design/shell/keymap";
+import { focusVisibleRing } from "@legion/design/theme/shell-classes";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -8,9 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
-
 import type { Actor, CheckBlock } from "../../../api/types";
-import { Chip } from "../../../components/Chip";
 import { shortCommit } from "../../../lib/commits";
 import {
   pageFailedText,
@@ -24,7 +25,6 @@ import {
   pageWordsText,
 } from "../../../theme/classes";
 import {
-  focusVisibleRing,
   pageInkText,
   pageLineBorder,
   pageMutedText,
@@ -39,7 +39,6 @@ import {
   useKnownReferences,
 } from "../../refs/reference-names";
 import { parseNodeReference } from "../../refs/routes";
-import { appKeymap } from "../../shell/keymap";
 import { agentRoleWord } from "../agent-role";
 import { CutWords } from "../CutWords";
 import { chipName } from "../first-line";
@@ -190,8 +189,9 @@ export function VerificationFilterBody({
 }: {
   /** The original following's shared watch, started above the issue read by
    *  `FollowingReaderActsProvider` and passed through the stage. Its keyed watcher lays out
-   *  before the page and views; see the module doc of `components/focus-place.ts`.
-   *  Absent when this body is mounted without the page host. */
+   *  before the page and views; see the module doc of
+   *  `packages/design/src/components/focus-place.ts`. Absent when this body is mounted without the
+   *  page host. */
   addressActs?: RefObject<AbortController | undefined>;
   /** The node the address names (`named`, its id) and the call told whether the body draws a row
    *  of it with the reader's chip applied (`tell`), before the browser paints and again as what
@@ -339,9 +339,10 @@ export function VerificationFilterBody({
   const [rovingId, setRovingId] = useState(view.id);
   if (rovingId !== view.id && !rows.includes(rovingId)) setRovingId(view.id);
   // Before the landing's frame, the addressed row gets the stop once per following and row
-  // (`stopGiven`) if the reader has not acted; see `components/focus-place.ts`'s module doc.
-  // Capturing that act once keeps later renders from moving the stop, while `keyMovedIn` keeps
-  // the stop the reader's key chose even when this body is drawn without the stage.
+  // (`stopGiven`) if the reader has not acted; see
+  // `packages/design/src/components/focus-place.ts`'s module doc. Capturing that act once keeps
+  // later renders from moving the stop, while `keyMovedIn` keeps the stop the reader's key chose
+  // even when this body is drawn without the stage.
   const { acted, following } = useAddressActed(addressActs);
   const addressRow =
     readsSettled && reveal !== undefined && rows.includes(reveal) ? reveal : undefined;

@@ -1,3 +1,6 @@
+import { Chip } from "@legion/design/components/Chip";
+import { useKeymap } from "@legion/design/shell/keymap";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -14,10 +17,8 @@ import {
   useState,
 } from "react";
 import { Link, useNavigate } from "react-router-dom";
-
 import { artifactBlocksQuery } from "../../../api/queries";
-import { Chip } from "../../../components/Chip";
-import { pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../../theme/classes";
+import { pageHairBorder, pagePaperBg } from "../../../theme/classes";
 import {
   pageInkText,
   pageLineBorder,
@@ -32,7 +33,6 @@ import {
   useKnownReferences,
 } from "../../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../../refs/routes";
-import { useKeymap } from "../../shell/keymap";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
@@ -641,7 +641,7 @@ function PlanChart({
   const leave = useCallback(() => setFocused(undefined), []);
   const releaseFocus = useReleaseFocus({ editing: false, onLeave: leave });
   // The chart passes the following's acts to its landing, including the frame before focus;
-  // see the module doc of `components/focus-place.ts`.
+  // see the module doc of `packages/design/src/components/focus-place.ts`.
   const landingHold = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => landingHold.current?.abort(), []);
   useEffect(() => {
@@ -1005,7 +1005,7 @@ const Units = memo(function Units({ end }: { end: number }): ReactNode {
       {Array.from({ length: end + 1 }, (_unused, tick) => (
         <i
           className="absolute inset-y-0 w-px bg-page-line"
-          // biome-ignore lint/suspicious/noArrayIndexKey: a line is its unit and nothing else.
+          // A line is its unit and nothing else, so the unit is its key.
           key={tick}
           style={tick === end ? { right: 0 } : { left: `${tick * unit}%` }}
         />

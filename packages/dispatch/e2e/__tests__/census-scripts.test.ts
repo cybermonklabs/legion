@@ -110,6 +110,8 @@ test.skipIf(withoutGit)(
     const repo = await fixtureRepository(
       {
         "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/design/package.json": JSON.stringify({ scripts: {} }),
+        "packages/design/consumer/package.json": JSON.stringify({ scripts: {} }),
         "packages/dispatch/package.json": JSON.stringify({
           scripts: { "root-called": "bun scripts/target.ts" },
         }),
@@ -145,6 +147,8 @@ test.skipIf(withoutGit)(
     const repo = await fixtureRepository(
       {
         "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/design/package.json": JSON.stringify({ scripts: {} }),
+        "packages/design/consumer/package.json": JSON.stringify({ scripts: {} }),
         "packages/dispatch/package.json": JSON.stringify({ scripts }),
         "packages/dispatch/scripts/odd-blanks.sh": `\ufeff${Object.values(scripts).join("\n")}\n`,
       },
@@ -165,6 +169,8 @@ test.skipIf(withoutGit)(
     const repo = await fixtureRepository(
       {
         "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/design/package.json": JSON.stringify({ scripts: {} }),
+        "packages/design/consumer/package.json": JSON.stringify({ scripts: {} }),
         "packages/dispatch/package.json": JSON.stringify({ scripts: {} }),
         "packages/dispatch/e2e/__tests__/entry.test.ts":
           'import { fixture } from "./support-entry";\n',
@@ -239,6 +245,8 @@ test.skipIf(withoutGit)(
       {
         "docs/testing.md": "",
         "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/design/package.json": JSON.stringify({ scripts: {} }),
+        "packages/design/consumer/package.json": JSON.stringify({ scripts: {} }),
         "packages/dispatch/package.json": JSON.stringify({
           scripts: { typecheck: "bunx tsc -b", "check:sizes": "bun scripts/sizes.ts" },
         }),
@@ -280,6 +288,8 @@ test.skipIf(withoutGit)(
       {
         "docs/testing.md": "",
         "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/design/package.json": JSON.stringify({ scripts: {} }),
+        "packages/design/consumer/package.json": JSON.stringify({ scripts: {} }),
         "packages/dispatch/package.json": JSON.stringify({ scripts: {} }),
         "packages/dispatch/BUILD.bazel":
           'bun_script_test(\n    name = "build",\n    command = _BUILD + ["--manifest"],\n)\n',

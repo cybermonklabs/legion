@@ -1,8 +1,8 @@
+import { useFocusHandOff } from "@legion/design/hooks/useFocusHandOff";
 import { useQueryClient } from "@tanstack/react-query";
 import { type RefCallback, type RefObject, useRef } from "react";
 
 import type { Issue, IssueDetails, UpdateIssueInput } from "../../api/types";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { priorityTriggerName } from "../priorities/IssuePriorityLine";
 import type { KeyedPress } from "../writes/useKeyedWrite";
 import { firstUsable } from "./usable-control";

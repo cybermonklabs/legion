@@ -1,10 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
-
-import { comparedTexts } from "../../api/artifact-version";
-import { api } from "../../api/client";
-import type { Artifact, Version } from "../../api/types";
-import { MultiSelect } from "../../components/MultiSelect";
+import { MultiSelect } from "@legion/design/components/MultiSelect";
 import {
   borderDefault,
   dangerText,
@@ -14,7 +8,12 @@ import {
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
   textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useState } from "react";
+import { comparedTexts } from "../../api/artifact-version";
+import { api } from "../../api/client";
+import type { Artifact, Version } from "../../api/types";
 import { ChangeView } from "../doc/ChangeView";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";

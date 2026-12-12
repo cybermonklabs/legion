@@ -499,25 +499,27 @@ harness_test(
 )
 
 # Job test: the fireEvent reason check. Its last case runs the check over the Dispatch web
-# app's own TypeScript.
+# app's and the design package's own TypeScript.
 harness_test(
     name = "check_fireevent_reasons_test",
     src = "check-fireevent-reasons.test.sh",
     data = [
         "check-fireevent-reasons.sh",
         "test-lib.sh",
+        "//packages/design:all_files",
         "//packages/dispatch:reads_github_scripts",
     ],
 )
 
 # Job test: the reader's-place check. Each case runs the check over a scratch tree of its
-# own, and its last over the TypeScript of the Dispatch web app and the proof editor.
+# own, and its last over the TypeScript of Dispatch, the proof editor and the design package.
 harness_test(
     name = "check_readers_place_test",
     src = "check-readers-place.test.sh",
     data = [
         "check-readers-place.sh",
         "test-lib.sh",
+        "//packages/design:all_files",
         "//packages/dispatch:reads_github_scripts",
         "//packages/proof-editor:reads_github_scripts",
     ],

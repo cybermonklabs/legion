@@ -43,7 +43,8 @@ export function useAddressLanding({
 }: {
   /** The original following's watch, started before the issue read by
    *  `FollowingReaderActsProvider` and passed through the stage; see the module doc of
-   *  `components/focus-place.ts`. Absent when the view is mounted without its page host. */
+   *  `packages/design/src/components/focus-place.ts`. Absent when the view is mounted without its
+   *  page host. */
   acts: RefObject<AbortController | undefined> | undefined;
   /** The ids of the rows the view draws, joined by spaces, and empty while it draws none: a
    *  string, which compares by value, so the landing looks again only when the rows change. */

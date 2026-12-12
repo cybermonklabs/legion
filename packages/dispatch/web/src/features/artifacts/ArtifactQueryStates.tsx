@@ -1,10 +1,9 @@
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
+import { linkHoverText, linkText, textPrimaryOnCanvas } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-
 import { ApiError } from "../../api/client";
 import { QueryError } from "../../components/QueryError";
-import { textMutedOnCanvas } from "../../theme/classes";
-import { linkHoverText, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 
 /** The part of an artifact query its page's loading and failure states read. */
 interface ArtifactQueryState {

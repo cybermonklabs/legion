@@ -1,21 +1,20 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { takesText } from "@legion/design/shell/keymap";
+import { placeInView } from "@legion/design/shell/readers-place";
 import { type MutationKey, useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { whoAmIQuery } from "../../../api/queries";
 import type { CommentWithTrees, IssueDetails, MessageWithTrees } from "../../../api/types";
-import { inputMethodKey } from "../../../hooks/inputMethodKey";
 import { useSending } from "../../../hooks/useSending";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../../theme/shell-classes";
 import { newestAttempt } from "../../agents/exchange-delivery";
 import { deliveryMode } from "../../conversation/delivery";
 import { DashboardAskBody } from "../../dashboard/DashboardAskBody";
-import { placeInView } from "../../doc/readers-place";
 import { isViewer } from "../../refs/actor";
 import { postDeletion } from "../../refs/post-marks";
 import { EVENT_FRESH } from "../../refs/reference-target";
-import { takesText } from "../../shell/keymap";
 import { quoteInto, useQuoteTargetRef } from "../../threads/quote-reply";
 import { useMarkThreadRead } from "../../threads/useMarkThreadRead";
 import { authorText, pageChrome } from "../page-structure";
@@ -142,7 +141,7 @@ export function OpenedRecord({
   const article = useRef<HTMLElement>(null);
   const focused = useRef<HTMLLIElement>(null);
   // The record reads the following's acts after its layout watch has started, before focusing
-  // or scrolling on mount; see the module doc of `components/focus-place.ts`.
+  // or scrolling on mount; see the module doc of `packages/design/src/components/focus-place.ts`.
   useEffect(() => {
     if (addressActs?.current?.signal.aborted === true) return;
     if (article.current !== null) placeInView(article.current, { block: "nearest" });

@@ -1,38 +1,53 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
+import { HAND_OFF_CONTAINER_ATTRIBUTE } from "@legion/design/components/DataTable";
+import {
+  causedByReader,
+  holdHandOff,
+  pressArmed,
+  pressMadeIn,
+} from "@legion/design/components/focus-place";
+import { SELECTION_BAR_TOP_PROPERTY } from "@legion/design/components/SelectionBar";
+import { useTableLayout } from "@legion/design/components/table-layout";
+import { readLayout } from "@legion/design/components/table-storage";
+import {
+  DOCUMENT_SCROLL_ATTRIBUTE,
+  footPassNow,
+  MARK_ATTRIBUTE,
+} from "@legion/design/hooks/useFootInset";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { appKeymap, useKeymapScope } from "@legion/design/shell/keymap";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
+import { controlBar, withCss } from "@legion/design/testing/chips-line";
+import { drawnSize } from "@legion/design/testing/control-size";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { FootFloat } from "@legion/design/testing/foot-float";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
+import {
+  drawOver,
+  type FocusMove,
+  layRowsOut,
+  watchMoves,
+} from "@legion/design/testing/laid-out-rows";
+import { optionNames, pick, pickNamed } from "@legion/design/testing/list-picks";
+import { endWindowScroll, installResizeObserver } from "@legion/design/testing/scroll-box";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
-import { controlBar, withCss } from "../../__tests__/chips-line";
-import { drawnSize } from "../../__tests__/control-size";
-import { realClock, tick } from "../../__tests__/fake-clock";
-import { FootFloat } from "../../__tests__/foot-float";
-import { afterFrameAndTasks } from "../../__tests__/frames";
-import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
-import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
-import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, issuePatchRequest, REQUEST_DEADLINE_MS } from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
-import { HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/DataTable";
-import { causedByReader, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
-import { SELECTION_BAR_TOP_PROPERTY } from "../../components/SelectionBar";
-import { useTableLayout } from "../../components/table-layout";
-import { readLayout } from "../../components/table-storage";
-import { DOCUMENT_SCROLL_ATTRIBUTE, footPassNow, MARK_ATTRIBUTE } from "../../hooks/useFootInset";
 import { newSendKey } from "../../lib/send-key";
-import { thePageLeftItThere } from "../doc/readers-place";
 import { answerStatusChanges, fixtureRefusal } from "../issue/parent-status/status-change-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { SendExpiredError, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { plainWrite, writesOf } from "../writes/write-store";
 import { IssuesTable } from "./IssuesTable";
@@ -331,7 +346,7 @@ test("opening a Labels facet does not pass its values through another column's f
   expect(screen.getByRole("option", { name: "frontend, 1 issue" })).toBeDefined();
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 2: a label with no break in it shortens inside its
+// The Layout rule (`packages/design/AGENTS.md`), point 2: a label with no break in it shortens inside its
 // own pill, with the whole label as its title, rather than running past the Labels cell.
 test("a long label shortens to an ellipsis inside its pill, with the whole label as its title", async () => {
   const long = "dispatchlayoutruleaverylonglabelnobreak1";
@@ -342,7 +357,7 @@ test("a long label shortens to an ellipsis inside its pill, with the whole label
   expect(words.className).toContain("truncate");
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 3: a row's labels are a list as long as the
+// The Layout rule (`packages/design/AGENTS.md`), point 3: a row's labels are a list as long as the
 // issue's data, so the cell shows ten and one "+N" that shows the rest in place. A row the search
 // hides and shows again is drawn from nothing, and the labels the reader opened are still open.
 test("a row shows ten of its labels and a +N, and its opened labels stay open when the row is drawn again", async () => {
@@ -1628,7 +1643,8 @@ test("a live update that takes away, above the row in hand, a row an earlier act
 });
 
 // The List's own case of the selection bar's row under a list's sticky head
-// (`SelectionBar.test.tsx`). The reader marks a row by its checkbox. Then the table's box scrolls
+// (`packages/design/tests/components/SelectionBar.test.tsx`). The reader marks a row by its checkbox.
+// Then the table's box scrolls
 // until that row stands at the box's top, where the table's sticky head covers the top 60 px of
 // the checkbox. Clear selection empties the selection, and the bar goes while it holds the focus.
 // The issue marked last is still listed, so its checkbox takes the focus (`useLastMarkedPlace`)
@@ -2146,12 +2162,12 @@ test("Take out of epic whose issues stay listed keeps the bar held until the lis
   expect(focusedName()).toBe("Select CORE-2");
 });
 
-// The List's twin of `focus-place.test.ts`'s (dr): a Move with only closed issues marked writes
-// nothing - the List answers "Only open issues can change epic." - and Move's own press leaves it
-// held with no epic staged (`issues-table-page.tsx`). A hold that only says there is nothing to do
-// keeps no press live, so a frame and a task on, a live update that takes the marked issues off the
-// list and empties the bar is no doing of the reader's: the bar hands the focus nowhere, and it
-// stays on the page's body, as after a Move whose writes were refused.
+// The List's twin of `packages/design/tests/components/focus-place.test.ts`'s (dr): a Move with
+// only closed issues marked writes nothing - the List answers "Only open issues can change epic."
+// - and Move's own press leaves it held with no epic staged (`issues-table-page.tsx`). A hold
+// that only says there is nothing to do keeps no press live, so a frame and a task on, a live
+// update that takes the marked issues off the list and empties the bar is no doing of the reader's:
+// the bar hands the focus nowhere, and it stays on the page's body, as after a refused Move.
 test("a Move with only closed issues marked keeps no press live, and a live update that then empties the bar leaves the focus on the body", async () => {
   const user = userEvent.setup();
   const send = spyOn(api, "send").mockRejectedValue(new Error("A refused Move writes nothing"));
@@ -3777,7 +3793,7 @@ test("Clear filters restores the default view rather than loading every closed i
 // the keyboard focus in it, and the skeleton stands in for the table alone. **Clear filters**
 // sets every narrowing back, and goes with them, since nothing it sets back differs any more; it
 // hands its focus to the bar's filter trigger beside it, which is the rule for it on every page
-// (`components/ControlRow.tsx`); what must not happen is the focus dropping to the page's body.
+// (`@legion/design/components/ControlRow`); what must not happen is the focus dropping to the page's body.
 test("a press in the toolbar that sends the List off to read its issues keeps the toolbar, and the focus in it", async () => {
   const user = userEvent.setup();
   // Opened on the closed issues, whose listing answers. The open issues' listing is still out
@@ -4428,7 +4444,7 @@ test("after a partly refused Take out of epic, Clear selection lands on the issu
   );
 
   await user.click(clear());
-  // The landing waits for the foot's own pass alone (`hooks/useFootInset.ts`), not for a name.
+  // The landing waits for the foot's own pass alone (`@legion/design/hooks/useFootInset`), not for a name.
   await afterFrameAndTasks();
   expect(screen.queryByRole("toolbar", { name: "Selected issues" })).toBeNull();
   expect(focusedName()).toBe("Select CORE-2");
@@ -5647,7 +5663,7 @@ test("the list put back at its own start when the controls change is the page's 
 
   // Clearing the filters lists different issues, so the list starts again at its own top. That
   // is the page moving what it draws, written through the one call that records it
-  // (`putTheBoxAt`, `features/doc/readers-place.ts`), so a landing correction watching the same
+  // (`putTheBoxAt`, `@legion/design/shell/readers-place`), so a landing correction watching the same
   // box goes on watching rather than reading the list's own scroll as the reader taking it over
   // (`refocus-when-settled.ts`).
   await user.click(screen.getByRole("button", { name: "Clear filters" }));

@@ -1,14 +1,13 @@
 import { expect } from "bun:test";
+import { onFakeClock, onRealTurns, tick } from "@legion/design/testing/fake-clock";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act } from "@testing-library/react";
-
 import { ApiError } from "../api/client";
 import type { ReplyTarget } from "../features/conversation/composer-model";
 import { heldSends } from "../features/conversation/held-sends";
 import type { SentRequest } from "../features/conversation/send-request";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { writesOf } from "../features/writes/write-store";
-import { onFakeClock, onRealTurns, tick } from "./fake-clock";
 
 /** Waits out the send deadline of the press now in flight and stops the write it left, as the
  *  reader does at the shell's indicator, then waits out the minute the stopped write takes to

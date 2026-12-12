@@ -1,9 +1,9 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { realClock } from "@legion/design/testing/fake-clock";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { BrowserRouter, type NavigateFunction, useNavigate } from "react-router-dom";
-
 import { ApiError, api } from "../api/client";
 import { liveSocketFor } from "../api/live-socket";
 import type { Agent, Comment, IssueDetails, MessageRead, MyReplyThreadRow } from "../api/types";
@@ -21,7 +21,6 @@ import type * as rum from "../lib/rum";
 import { TIMING_MARK } from "../lib/timing-contract";
 import { commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
-import { realClock } from "./fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "./first-screen-timing";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerIssuePageReads } from "./issue-page-reads";
@@ -518,7 +517,7 @@ test("a load of an item's link under another issue's key times the owner issue's
 // that owns the item once it answers, as the same following of the link (`ContinuedRedirect`).
 // A reader who acted since - a key on the skip link - keeps the focus there; one who did not
 // finds it on the page's main element, where the shell's page change puts it. See the module doc
-// of `components/focus-place.ts`.
+// of `packages/design/src/components/focus-place.ts`.
 test("on today's page an item's link under another issue's key, its read answering after the reader's key, leaves the focus on their control", async () => {
   const read = Promise.withResolvers<void>();
   await onTimedShell(

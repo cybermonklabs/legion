@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { realClock, settle, tick } from "@legion/design/testing/fake-clock";
 import { act, cleanup, waitFor, within } from "@testing-library/react";
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import {
   answerTextReadsWithTheSeededText,

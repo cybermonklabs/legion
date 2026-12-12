@@ -1,3 +1,20 @@
+import { useDelayedFocus } from "@legion/design/components/reader-acts";
+import { useLeavingWatch } from "@legion/design/hooks/useFocusHandOff";
+import { useKeymap } from "@legion/design/shell/keymap";
+import {
+  moveTheBox,
+  nearestScroll,
+  placeInView,
+  whereTheReaderIs,
+} from "@legion/design/shell/readers-place";
+import { focusIsLoose, isPageMainFocus } from "@legion/design/shell/roving";
+import {
+  claimBox,
+  overlaps,
+  ownScrollMark,
+  rewatch,
+  watchedIn,
+} from "@legion/design/shell/ViewportAnchor";
 import {
   type FocusEvent,
   type ReactNode,
@@ -10,21 +27,14 @@ import {
   useState,
 } from "react";
 import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
-
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
-import { useDelayedFocus } from "../../components/reader-acts";
-import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { pageRowBorder } from "../../theme/classes";
 import { pageInkText } from "../../theme/shell-classes";
-import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
 import { stateForIssue } from "../issue/pins";
 import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { useKeymap } from "../shell/keymap";
-import { focusIsLoose, isPageMainFocus } from "../shell/roving";
-import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
-import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../shell/ViewportAnchor";
+import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
 import { DetailsErrorLine, useRetryHandOff, useSaidFailure } from "./details-error";
 import { useListPages } from "./details-leaves";
@@ -406,8 +416,9 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
       openDetails(true, "automatic");
     }
     // An expired desktop address still reveals People without focus; a phone keeps its modal
-    // closed. See the module doc of `components/focus-place.ts`. A reader-close choice also keeps
-    // the drawer closed, without cancelling the live following's row reveal and placement.
+    // closed. See the module doc of `packages/design/src/components/focus-place.ts`. A reader-close
+    // choice also keeps the drawer closed, without cancelling the live following's row reveal and
+    // placement.
     if (opensCollaborators) {
       const waiting = new AbortController();
       addressWait.current = waiting;

@@ -1,7 +1,6 @@
+import { EnclosingPanel, type HoldPanel } from "@legion/design/components/panel-nesting";
 import { createContext, type ReactNode, useContext } from "react";
 import { createPortal } from "react-dom";
-
-import { EnclosingPanel, type HoldPanel } from "../../components/panel-nesting";
 
 /** Where a phone's reading view draws parts of the open item (`PhoneReadingView`): the item's
  *  marks in its strip, and the More panel that holds the head's controls. Each element is null

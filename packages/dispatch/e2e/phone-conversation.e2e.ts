@@ -802,7 +802,7 @@ test("on a phone, the shell's status corner covers none of Jump to latest @phone
 // Both foot controls at once, which is the reader's ordinary case while the live socket is down:
 // the shell's status corner shows and the docked composer sits under it. The composer is in the
 // foot's page layer, the corner is a float of its status layer, and `Jump to latest` is a float
-// of its top layer (`web/src/hooks/useFootInset.ts` lists the foot's layers). An earlier rule
+// of its top layer (`@legion/design/hooks/useFootInset` lists the foot's layers). An earlier rule
 // measured where the corner stood, and only when the corner's own box or the screen changed
 // size, never when the composer's layer moved the corner. So a corner shown before the composer
 // counted (the socket refused while the page loads, below), and one the composer's growth moved

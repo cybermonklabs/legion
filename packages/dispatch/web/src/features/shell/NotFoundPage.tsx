@@ -1,11 +1,10 @@
-import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
-
 import {
   primaryButtonBg,
   primaryButtonHoverBg,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import type { ReactNode } from "react";
+import { Link } from "react-router-dom";
 import { useDocumentTitle } from "./useDocumentTitle";
 
 /** Shared not-found view: an unrecognized top-level route, an unrecognized issue sub-route, and

@@ -1,3 +1,4 @@
+import { holdHandOff } from "@legion/design/components/focus-place";
 import {
   type RefObject,
   useCallback,
@@ -9,7 +10,6 @@ import {
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
-import { holdHandOff } from "../../components/focus-place";
 import { buildAgentLivePath, parseAgentLivePath } from "../refs/page-routes";
 import type { AgentWorkspaceLinkState } from "../refs/WorkspaceLink";
 import { useLiveViews } from "./live-views";
@@ -139,7 +139,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       }
       // Keeps a live narrowing press through React's deferred width commit, covering both panes
       // and their shared controls. An unchanged-width measurement needs no hold (see
-      // `components/focus-place.ts`).
+      // `packages/design/src/components/focus-place.ts`).
       if (narrow && changed && box.parentElement?.contains(focused)) {
         narrowingHold.current();
         narrowingHold.current = holdHandOff();

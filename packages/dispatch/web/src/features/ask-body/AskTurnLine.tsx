@@ -1,13 +1,8 @@
+import { useTooltips } from "@legion/design/components/surface";
+import { textMutedOnSurface, textSecondaryOnSurface } from "@legion/design/theme/shell-classes";
 import type { ReactNode } from "react";
-
 import type { Actor, Ask } from "../../api/types";
-import { useTooltips } from "../../components/tooltips";
-import {
-  pageMutedText,
-  pageQuietText,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { askWaitingOnPerson } from "../inbox/list-row";
 import type { AskHandOnWrite } from "../inbox/useAskHandOn";

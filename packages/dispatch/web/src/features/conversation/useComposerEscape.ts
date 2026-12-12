@@ -1,6 +1,5 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
 import { type RefObject, useEffect } from "react";
-
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import type { ReplyTarget } from "./composer-model";
 
 interface ComposerEscapeInput {

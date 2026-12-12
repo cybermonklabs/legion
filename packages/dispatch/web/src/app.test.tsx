@@ -1,16 +1,15 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { realClock, tick } from "@legion/design/testing/fake-clock";
+import { nextFrame } from "@legion/design/testing/frames";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
-import { realClock, tick } from "./__tests__/fake-clock";
-import { nextFrame } from "./__tests__/frames";
 import { graphNode } from "./__tests__/graph-fixture";
 import { keptWrites } from "./__tests__/kept-sends-harness";
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
-import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
@@ -31,8 +30,8 @@ import { readComment } from "./features/issue-page/outline-fixtures";
 import { stubReads } from "./features/issue-page/slots/stage-fixtures";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
-import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
 import { userPreferenceStorageKey } from "./features/shell/userPreference";
+import { MD_VIEWPORT_QUERY } from "./features/shell/viewport-queries";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { plainWrite, writesOf } from "./features/writes/write-store";
 import * as browserTimings from "./lib/browser-timings";
@@ -985,7 +984,7 @@ test("a whoami 401 drops every other read the page holds", async () => {
 });
 
 // A stored choice removes the rail at the same Threads address, then a link changes the page;
-// see the module doc of `components/focus-place.ts`.
+// see the module doc of `packages/design/src/components/focus-place.ts`.
 test("a page identity change at an unchanged location leaves the focus on the body, while navigation focuses main", async () => {
   const user = userEvent.setup();
   const storageKey = userPreferenceStorageKey("alice", "issue.page");
@@ -1188,7 +1187,7 @@ function loadOwnedCommentUnderAnotherKey() {
 
 // The owner issue read stays out while the shell's landing is checked, then answers for the
 // addressed-row check. Back, Forward and following the same address again each renew permission;
-// see the module doc of `components/focus-place.ts`.
+// see the module doc of `packages/design/src/components/focus-place.ts`.
 test("an item's address under another issue's key, sent to the owner issue after the reader's key, keeps their focus until a new navigation", async () => {
   const page = loadOwnedCommentUnderAnotherKey();
   try {

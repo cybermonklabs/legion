@@ -1,18 +1,18 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { KeymapProvider } from "@legion/design/shell/KeymapProvider";
+import { precedes } from "@legion/design/testing/document-order";
+import { textBoxes } from "@legion/design/testing/list-picks";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
-import { precedes } from "../../__tests__/document-order";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { textBoxes } from "../../__tests__/list-picks";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import {
   answerAskAnswers,
@@ -34,7 +34,6 @@ import type {
   CreateCommentInput,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { quotableSelection } from "../threads/quote-reply";
@@ -2123,8 +2122,8 @@ test("an answer to an ask block outside an Inbox hands the focus to the form's n
 // Ask back instead, pressed by the reader outside an Inbox, sends their question back, and the
 // choice leaves with the button once it lands: that going is the reader's own act, so the focus
 // the button held lands on the form's nearest focusable ancestor, here the shell's main content,
-// as an answer of theirs does (`askedBack`; the module doc of `components/focus-place.ts` states
-// the rule).
+// as an answer of theirs does (`askedBack`; the module doc of
+// `packages/design/src/components/focus-place.ts` states the rule).
 test("Ask back instead outside an Inbox, pressed by the reader, hands the focus to the form's nearest focusable ancestor once their question back lands", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, options: [], state: "open" });
@@ -2186,7 +2185,7 @@ test("b on Ask back instead keeps focus until the question lands, then hands it 
 // refreshes every read as it lands, so the read can draw the record before the write is done.
 // The answer is spent once its record is drawn. Reopened elsewhere, the ask draws the form again,
 // and somebody else's answer that closes it is no act of the reader's: the focus stays on the
-// body. The module doc of `components/focus-place.ts` states the rule.
+// body. The module doc of `packages/design/src/components/focus-place.ts` states the rule.
 test("an answer outside an Inbox that lands with no answer to give lands the focus as the ask is read again, and a later close of the form drawn again leaves it on the body", async () => {
   const user = userEvent.setup();
   const open = answeredAsk({ answer: null, state: "open" });

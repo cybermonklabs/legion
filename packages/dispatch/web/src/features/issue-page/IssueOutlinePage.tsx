@@ -1,18 +1,17 @@
-import { useQuery } from "@tanstack/react-query";
-import type { ReactNode } from "react";
-import { Link, useLocation } from "react-router-dom";
-
-import { ApiError } from "../../api/client";
-import { issueQuery } from "../../api/queries";
-import { QueryError } from "../../components/QueryError";
-import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { DOCUMENT_SCROLL_ATTRIBUTE } from "@legion/design/hooks/useFootInset";
+import { textMutedOnCanvas } from "@legion/design/theme/classes";
 import {
   linkHoverText,
   linkText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import type { ReactNode } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { ApiError } from "../../api/client";
+import { issueQuery } from "../../api/queries";
+import { QueryError } from "../../components/QueryError";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -108,7 +107,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   // (R14). At 1440 px, beside the rail of 56 px, the page is 1384 px wide:
   // under a view the stage has 1328 px inside its insets, and beside the 260 px pane 1068 px.
   // The column carries `data-document-scroll`, so the foot's end room for the floats goes here
-  // (`FOOT_LAYERS` in `hooks/useFootInset.ts` says why).
+  // (`FOOT_LAYERS` in `@legion/design/hooks/useFootInset` says why).
   const props: SlotProps = { issue: issue.data, route };
   return (
     <ProvidersSlot {...props}>

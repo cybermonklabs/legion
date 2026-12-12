@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { stripComments } from "../__tests__/strip-comments";
+import { stripComments } from "@legion/design/checks/strip-comments";
 
 /** The surfaces named by R8, kept separate from the source file inventory below. */
 const PAGES = [

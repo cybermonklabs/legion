@@ -1,4 +1,12 @@
 import {
+  borderDefault,
+  dangerText,
+  secondaryButtonBorder,
+  secondaryButtonHoverBorder,
+  secondaryButtonText,
+  textMutedOnSurface,
+} from "@legion/design/theme/shell-classes";
+import {
   createContext,
   type ReactNode,
   useContext,
@@ -7,15 +15,6 @@ import {
   useRef,
   useState,
 } from "react";
-
-import {
-  borderDefault,
-  dangerText,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
 import { useUserPreference } from "../shell/userPreference";
 
 /** One property of the issue in Details: its name and its value. */

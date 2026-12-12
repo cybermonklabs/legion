@@ -616,7 +616,7 @@ function removedLandingPRs(frames: readonly string[], ids: readonly string[]): s
 
 for (const key of ["End", "ArrowDown"] as const) {
   const press = key === "End" ? "End" : "arrow down";
-  // SLOW(>=2s): Holds a live removal through the key's frame, then waits for the restoring live update; see the module doc of `components/focus-place.ts`.
+  // SLOW(>=2s): Holds a live removal through the key's frame, then waits for the restoring live update; see the module doc of `packages/design/src/components/focus-place.ts`.
   test(`a pull request a live update takes away between ${press} and its draw, put back later, takes no focus from the body`, async ({
     browser,
   }) => {

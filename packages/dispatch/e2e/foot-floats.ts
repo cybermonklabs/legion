@@ -1,4 +1,4 @@
-/** How a row shows both floats of the foot of the screen (`web/src/hooks/useFootInset.ts`):
+/** How a row shows both floats of the foot of the screen (`@legion/design/hooks/useFootInset`):
  *  Pending changes, which a refused change leaves open, and the update banner, which shows once
  *  every live process serves a build the page does not run. The rows of
  *  `e2e/issues-table.e2e.ts` and `e2e/foot-sweep.e2e.ts` that read the foot show them this way. */

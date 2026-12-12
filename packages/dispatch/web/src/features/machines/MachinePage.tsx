@@ -1,17 +1,10 @@
-import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useMemo } from "react";
-import { Link, useLocation } from "react-router-dom";
-
-import { inboxQuery, userAgentStateQuery, whoAmIQuery } from "../../api/queries";
-import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { TruncatedText } from "../../components/TruncatedText";
-import { useCappedAddressParam } from "../../lib/page-address";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
 import {
   inlineWarningText,
   selectedCardBg,
   selectedCardBorder,
   textMutedOnCanvas,
-} from "../../theme/classes";
+} from "@legion/design/theme/classes";
 import {
   borderDefault,
   dangerText,
@@ -19,7 +12,13 @@ import {
   linkText,
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
+} from "@legion/design/theme/shell-classes";
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useMemo } from "react";
+import { Link, useLocation } from "react-router-dom";
+import { inboxQuery, userAgentStateQuery, whoAmIQuery } from "../../api/queries";
+import { LoadingSkeleton } from "../../components/LoadingSkeleton";
+import { useCappedAddressParam } from "../../lib/page-address";
 import { agentsAddress } from "../agents/agent-search";
 import { tallyBySession } from "../agents/ask-tally";
 import { useAgents } from "../conversation/useAgents";

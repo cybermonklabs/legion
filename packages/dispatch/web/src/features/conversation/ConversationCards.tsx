@@ -1,8 +1,15 @@
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import { heldPress } from "@legion/design/components/held-press";
+import { surfaceMutedHoverBg } from "@legion/design/theme/classes";
+import {
+  linkText,
+  surfaceMutedBg,
+  textMutedOnSurface,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import type {
@@ -13,18 +20,10 @@ import type {
   MessageDeliveryMode,
   MessageWithTrees,
 } from "../../api/types";
-import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
-import { surfaceMutedHoverBg } from "../../theme/classes";
-import {
-  linkText,
-  surfaceMutedBg,
-  textMutedOnSurface,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
 import { deliveryAttempts, replyRetry } from "../agents/attempts";
 import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";

@@ -1,9 +1,12 @@
 import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
 import type { CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import { jump, realClock } from "@legion/design/testing/fake-clock";
+import { pressAsInputMethod } from "@legion/design/testing/input-method-keys";
+import { calloutSuccessBg } from "@legion/design/theme/classes";
+import { borderDefault, inputClasses } from "@legion/design/theme/shell-classes";
 import { QueryObserver } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { correction, EDITED_AT, expectReadKept } from "../../../__tests__/correction-feed";
 import {
   BODY,
@@ -11,8 +14,6 @@ import {
   REFUSAL,
   signedInAsReader,
 } from "../../../__tests__/draft-matrix-fixture";
-import { jump, realClock } from "../../../__tests__/fake-clock";
-import { pressAsInputMethod } from "../../../__tests__/input-method-keys";
 import {
   dwellOn,
   type IntersectionControl,
@@ -24,14 +25,8 @@ import { api } from "../../../api/client";
 import { DispatchQueryClient } from "../../../api/query-client";
 import type { CommentWithTrees, Message } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { calloutSuccessBg, pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
-import {
-  borderDefault,
-  inputClasses,
-  pageInkText,
-  pageLineBorder,
-  pageMutedText,
-} from "../../../theme/shell-classes";
+import { pageHairBorder, pagePaneBg, pagePaperBg } from "../../../theme/classes";
+import { pageInkText, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { ASK_DECLINE_WORDS } from "../../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { ANSWER_LINES, CONTROL_LABELS, THREADS_WORDS } from "../page-words";

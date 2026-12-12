@@ -65,7 +65,7 @@ export async function scrollHistoryBy(page: Page, delta: number): Promise<void> 
 
 /** The box the history is clipped to: the scrollport's own, or the window's where the page
  *  itself scrolls it. It is what the page measures the reader's place against
- *  (`features/shell/ViewportAnchor.tsx`'s `rowAtCenter`), so a test that reads where the
+ *  (`@legion/design/shell/ViewportAnchor#rowAtCenter`), so a test that reads where the
  *  reader is reads the same box. */
 export function historyViewport(page: Page): Promise<{ bottom: number; top: number }> {
   return page.evaluate(`(() => {

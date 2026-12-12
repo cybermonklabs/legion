@@ -1,4 +1,5 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import { realClock, settle, tick } from "@legion/design/testing/fake-clock";
 import {
   onlineManager,
   type QueryClient,
@@ -7,9 +8,7 @@ import {
 } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-
 import { type HeldNotifications, holdNotifications } from "../../__tests__/commits";
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { keptTab } from "../../__tests__/kept-sends-harness";
 import { renderOnQueue } from "../../__tests__/query-provider";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";

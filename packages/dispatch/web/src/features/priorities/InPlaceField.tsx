@@ -1,3 +1,21 @@
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import {
+  bgTransparent,
+  borderStrongHover,
+  focusBorder,
+  surfaceMutedStrongBg,
+  textPrimaryOnSurface,
+  textSecondaryHoverToPrimary,
+} from "@legion/design/theme/classes";
+import {
+  borderTransparent,
+  calloutWarningBg,
+  calloutWarningBorder,
+  calloutWarningText,
+  focusVisibleRing,
+  inputClasses,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import {
   type ChangeEvent,
   type KeyboardEvent,
@@ -9,24 +27,6 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import {
-  bgTransparent,
-  borderStrongHover,
-  focusBorder,
-  surfaceMutedStrongBg,
-  textPrimaryOnSurface,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
-import {
-  borderTransparent,
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
-  focusVisibleRing,
-  inputClasses,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
 import {
   answered,
   arrival,

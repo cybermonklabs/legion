@@ -251,7 +251,7 @@ pictures taken elsewhere. The pictures are drawn in Inter, as the demo's were,
 and the app asks for the family `Inter`. On a machine that lacks it, point
 Chromium's fontconfig (`FONTCONFIG_FILE`) at a file that adds Inter 4.1's
 `InterVariable.ttf` (from `Inter-4.1.zip`, the release
-`web/src/fonts/inter/subset.sh` pins) and maps the family `Inter` onto
+`packages/design/fonts/inter/subset.sh` pins) and maps the family `Inter` onto
 `Inter Variable`, the name that file gives itself; without that mapping
 Chromium draws every screen in a fallback, and each picture differs from the
 demo's in every line of text.
@@ -1083,7 +1083,7 @@ the reader stays in the form.
 `issue-page-l`'s three rows of a send landing after a live update removed the parent's link
 the reader moved to cover the same removal: a comment from the line at the foot, a reply to a
 turn of the history, and a reply under a view; the module doc of
-`web/src/components/focus-place.ts` states the hand-off rule.
+`packages/design/src/components/focus-place.ts` states the hand-off rule.
 Its four held-frame Reply rows first prime the same reply target, then hold the writer's repeated caret placement after prefill has finished.
 The counterpart places the caret in the line when frames resume.
 The focus-only case preserves focus and scroll after a live update removes the parent link that took focus.
@@ -1095,25 +1095,25 @@ addressed decision, and the stage's take without an address), `issue-page-k` (th
 take and chart landing), and `issue-page-j` (the Spec view's absent line), and `inbox`'s row
 that a chip clicked with nothing taken off hands no focus on when another tab's sidebar
 narrowing removes it after a live focus loss; see the module doc of
-`web/src/components/focus-place.ts`.
+`packages/design/src/components/focus-place.ts`.
 `issue-page-h`'s 21-pin row removes the focused Unpin and draws the held-back pin's Unpin in
 one commit, checking the item identity used by the keeper; see the module doc of
-`web/src/components/focus-place.ts`.
+`packages/design/src/components/focus-place.ts`.
 `issue-page-threads`'s stored-page-choice row removes New thread at the same Threads address
 when a second tab turns the new issue page off, then reads the body focus and scroll offsets;
-see the module doc of `web/src/components/focus-place.ts`.
+see the module doc of `packages/design/src/components/focus-place.ts`.
 `agent-workspace`'s Jump to latest row presses Shift+S on the open column's focused Open to the
 side: the sidebar it shows narrows the pane area, whose commit disables that control, and the
 row reads the focus on the pane; a native `disabled` takes the focus with no `focusout`. See the
-module doc of `web/src/components/focus-place.ts`.
+module doc of `packages/design/src/components/focus-place.ts`.
 `agent-workspace`'s empty-composer row takes the focused right composer away through another tab's sidebar.
 It checks body focus and every scroll offset beside the populated left transcript as its pane widens.
 The empty composer must keep its height.
-See the module doc of `web/src/components/focus-place.ts`.
+See the module doc of `packages/design/src/components/focus-place.ts`.
 Delayed margin disclosures, whose focus and scroll frames the engine schedules: `issue-page-h`'s
 marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
 the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;
-see the module doc of `web/src/components/focus-place.ts`.
+see the module doc of `packages/design/src/components/focus-place.ts`.
 `ask-card-quote`'s cached-read recovery rows hold a successful Retry after a background error while Quote reply waits for its field.
 The quote must enter the draft without taking outside focus or body focus after another session removes the reader's control.
 The rows use default browser scroll anchoring and require unchanged scroll offsets.
@@ -1301,7 +1301,7 @@ to the marked row's checkbox, and its scrolling-table row, whose focused row a s
 away. Each of those rows carries `@firefox` as well as `@webkit`, and its own comment names
 this clause.
 `issue-page-h`'s 21-pin row exercises the same focused-control removal while the held-back
-pin is drawn in that commit; see the module doc of `web/src/components/focus-place.ts`.
+pin is drawn in that commit; see the module doc of `packages/design/src/components/focus-place.ts`.
 The order in which the engine fires a text box's blur and lets React commit the save the blur
 made, which takes the box away: `issue`'s row that Enter in the title's editor, and a click
 outside it, close it and leave the next key to the page, as in the paragraph of `webkit`.

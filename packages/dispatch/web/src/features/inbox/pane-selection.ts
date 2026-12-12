@@ -1,11 +1,10 @@
+import { focusLost, scrollToNearest } from "@legion/design/components/focus-place";
+import type { LandingTarget } from "@legion/design/components/SelectionBar";
+import { takesText } from "@legion/design/shell/keymap";
+import { placeInView } from "@legion/design/shell/readers-place";
+import { focusOnDocument } from "@legion/design/shell/roving";
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-
-import { focusLost, scrollToNearest } from "../../components/focus-place";
-import type { LandingTarget } from "../../components/SelectionBar";
 import { useAddressNavigate, useHistoryEntry } from "../../lib/page-address";
-import { placeInView } from "../doc/readers-place";
-import { takesText } from "../shell/keymap";
-import { focusOnDocument } from "../shell/roving";
 import { answerDraft } from "./answer-drafts";
 import { type InboxEntryState, inboxEntryState } from "./entry-state";
 import { buildInboxPath, type InboxRoute } from "./inbox-route";
@@ -912,7 +911,7 @@ export function usePaneSelection({
   // the bar took out of the view is that press's to hand on (`landHandOff`): the list comes
   // back with the focus where the bar's landing sends it, not on the row that is leaving. A row
   // that left the list on its own has no element to take the focus, so nothing moves it or
-  // scrolls (`components/focus-place.ts`'s doc has the rule).
+  // scrolls (`packages/design/src/components/focus-place.ts`'s doc has the rule).
   // Otherwise `placeInView` records the centering scroll as the page's own.
   const lastSelected = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {

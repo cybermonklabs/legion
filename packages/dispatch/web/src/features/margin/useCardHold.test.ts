@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import { thePageLeftItThere } from "../doc/readers-place";
+import { thePageLeftItThere } from "@legion/design/shell/readers-place";
 import { isInMarginView, scrollMarginTo } from "./useCardHold";
 
 /** The margin's scrollport: a box `MARGIN_HEIGHT` tall standing `MARGIN_TOP` down the page.
@@ -43,7 +43,7 @@ test("the margin's own placement of a card says the page made it, and a reader's
   const container = marginColumn();
 
   // The margin placing the card a comment link names is the page moving what it draws, and it
-  // goes through the one call that records it (`putTheBoxAt`, `features/doc/readers-place.ts`):
+  // goes through the one call that records it (`putTheBoxAt`, `@legion/design/shell/readers-place`):
   // a landing correction watching the same box reads the placement as the page's own and goes
   // on watching, rather than as the reader taking the margin over (`refocus-when-settled.ts`).
   scrollMarginTo(container, cardAt(900, 120), container.getBoundingClientRect());

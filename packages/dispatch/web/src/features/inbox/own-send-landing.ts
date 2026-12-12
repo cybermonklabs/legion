@@ -1,5 +1,14 @@
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
 import {
+  causedByReader,
+  focusableIn,
+  focusLost,
+  focusOwnStop,
+  landFirstInSight,
+  type WritePress,
+} from "@legion/design/components/focus-place";
+import { takesText } from "@legion/design/shell/keymap";
+import {
   type Context,
   createContext,
   type RefObject,
@@ -9,18 +18,8 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { useReadBound } from "../../api/read-bound";
-import {
-  causedByReader,
-  focusableIn,
-  focusLost,
-  focusOwnStop,
-  landFirstInSight,
-  type WritePress,
-} from "../../components/focus-place";
 import { useHeldSendOutcomes, useHeldSendsUnder } from "../conversation/held-sends";
-import { takesText } from "../shell/keymap";
 import { type AskPress, useInboxWrites } from "./ask-writes";
 import {
   INBOX_PANE_SELECTOR,

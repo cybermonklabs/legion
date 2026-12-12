@@ -1,13 +1,12 @@
-import { createContext, type ReactNode, useContext } from "react";
-
-import type { IssueSummary } from "../../api/types";
 import {
   CappedGroup,
   type CappedGroupOpenState,
   type OpenedGroups,
-} from "../../components/CappedGroup";
-import { LabelPill } from "../../components/Pill";
-import { TruncatedText } from "../../components/TruncatedText";
+} from "@legion/design/components/CappedGroup";
+import { LabelPill } from "@legion/design/components/Pill";
+import { TruncatedText } from "@legion/design/components/TruncatedText";
+import { createContext, type ReactNode, useContext } from "react";
+import type { IssueSummary } from "../../api/types";
 
 /** Which issues' labels the reader opened past their "+N", by issue key (`useOpenedGroups`). The
  *  table or the board holds it, not the labels: the table draws only the rows in its window, so a

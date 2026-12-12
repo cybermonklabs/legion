@@ -1,7 +1,7 @@
+import { putTheBoxAt } from "@legion/design/shell/readers-place";
 import type { RefObject } from "react";
-import { putTheBoxAt } from "../doc/readers-place";
-import { PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import { type KeyboardWrites, useKeyboardFrame } from "../shell/useKeyboardFit";
+import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { atLiveEnd, restoreKeyboardLiveEnd } from "./use-live-follow";
 
 /** How much shorter than the screen the visual viewport must be before the view reads it as an

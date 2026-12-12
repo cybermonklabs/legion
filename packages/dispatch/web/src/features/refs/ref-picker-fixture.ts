@@ -1,7 +1,6 @@
 import { test } from "bun:test";
+import { jump } from "@legion/design/testing/fake-clock";
 import { act } from "@testing-library/react";
-
-import { jump } from "../../__tests__/fake-clock";
 import { MEANING_PAUSE_MS } from "../search/useTieredSearch";
 import { REF_PICKER_KIND_NAMES, type RefPickerKind } from "./ref-picker";
 

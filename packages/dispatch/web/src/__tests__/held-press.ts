@@ -1,6 +1,6 @@
 /**
  * A press that starts a write, and the checks that a control the write holds
- * (`components/held-press.ts`) is held as it should be: by `aria-disabled`, never `disabled`. A
+ * (`@legion/design/components/held-press`) is held as it should be: by `aria-disabled`, never `disabled`. A
  * disabled control drops the focus to the page's body in a browser, and does here under
  * `emulateChromiumFocusFixup`, which is on for the press.
  */

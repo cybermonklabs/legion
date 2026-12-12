@@ -1,4 +1,7 @@
 import { expect, jest, mock, spyOn, test } from "bun:test";
+import { jump, realClock, tick } from "@legion/design/testing/fake-clock";
+import { panelOf, pickNamed, rows } from "@legion/design/testing/list-picks";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import {
   focusManager,
   type InfiniteData,
@@ -14,11 +17,10 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
-import userEvent, { type UserEvent } from "@testing-library/user-event";
+import type { UserEvent } from "@testing-library/user-event";
+import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
 import { type Commits, drawnPick, recordCommits } from "../../__tests__/commits";
-import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import {
   bodies,
   details,
@@ -30,9 +32,7 @@ import {
   signedInHolding,
 } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
 import { answerIssuePatches } from "../../__tests__/send-answers";
-import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, issuePatchRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import { issueQuery, projectIssuesQuery } from "../../api/queries";

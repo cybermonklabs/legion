@@ -1,6 +1,5 @@
+import { RefusableButton } from "@legion/design/components/RefusableButton";
 import type { ReactNode } from "react";
-
-import { RefusableButton } from "../../components/RefusableButton";
 import { STOP_TRYING_LABEL, STOPPING_LABEL, STOPPING_REASON } from "./write-words";
 
 /** Stop trying, for a late write - a composer's send, a broadcast, or any other write. Once the

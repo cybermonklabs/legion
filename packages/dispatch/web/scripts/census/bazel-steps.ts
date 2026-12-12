@@ -1,5 +1,5 @@
-/** The test targets of `packages/dispatch` and `packages/proof-editor` that run a command of the
- *  two packages, read out of their `BUILD.bazel` files: each call of the Bun macros
+/** The test targets of Dispatch, the proof editor and the design package that run a command of
+ *  those packages, read out of their `BUILD.bazel` files: each call of the Bun macros
  *  `bun_script_test` and `bun_test` (`bazel/bun/defs.bzl`) but one tagged `manual`.
  *
  *  CI runs each of them: every test target of the graph is held by a unit of some job, which the
@@ -24,8 +24,12 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** The two packages whose `BUILD.bazel` files the reader reads, repository-relative. */
-export const BAZEL_PACKAGES = ["packages/dispatch", "packages/proof-editor"] as const;
+/** The packages whose `BUILD.bazel` files the reader reads, repository-relative. */
+export const BAZEL_PACKAGES = [
+  "packages/dispatch",
+  "packages/proof-editor",
+  "packages/design",
+] as const;
 
 /** The Bun macros whose calls are targets the reader reads (`bazel/bun/defs.bzl`). */
 const MACROS = ["bun_script_test", "bun_test"] as const;
@@ -196,7 +200,7 @@ function readCall(
   };
 }
 
-/** The targets of the two packages' `BUILD.bazel` files in the repository at `repoRoot`. A
+/** The targets of the packages' `BUILD.bazel` files in the repository at `repoRoot`. A
  *  package with no `BUILD.bazel` is in `missing`; a target the reader cannot read throws, naming
  *  its file and what it refused. */
 export function bazelSteps(repoRoot: string): BazelSteps {

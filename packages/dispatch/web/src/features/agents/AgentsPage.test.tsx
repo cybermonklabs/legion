@@ -1,3 +1,13 @@
+// The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
+// its shell (`MarginColumn.tsx`). No row here reads the margin or a broadcast page, and a load
+// that a row starts and ends before lands in a later row, where React's report of it is outside
+// `act`. So each module is loaded here, with the test file, and no row starts or waits for it.
+import "../agent-view/AgentConversationPage";
+import "../margin/Margin";
+import "./BroadcastPage";
+
+// The page itself is a lazy route of the app too, loaded here for the same reason.
+import "./AgentsPage";
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type { AgentConversationRead } from "@legion/contracts";
 import { RECEIPT_TIMEOUT_CAUSE } from "@legion/contracts/dispatch-api-constants";
@@ -5,6 +15,12 @@ import {
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   NO_LIVE_SESSION,
 } from "@legion/contracts/dispatch-api-limits";
+import { appKeymap } from "@legion/design/shell/keymap";
+import { controlBar } from "@legion/design/testing/chips-line";
+import { jump, realClock, tick } from "@legion/design/testing/fake-clock";
+import { afterFrameAndTasks } from "@legion/design/testing/frames";
+import { listOf, panelOf, pickNamed, rows, textBoxes } from "@legion/design/testing/list-picks";
+import { userOnFakeClock } from "@legion/design/testing/user";
 import {
   focusManager,
   onlineManager,
@@ -16,18 +32,13 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
-import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
-import { jump, realClock, tick } from "../../__tests__/fake-clock";
-import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { pickIn } from "../../__tests__/issue-picks";
-import { listOf, panelOf, pickNamed, rows, textBoxes } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ownReplies } from "../../__tests__/own-replies";
 import { architectureTree, issueCollaborators } from "../../__tests__/search-fixture";
 import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-answers";
-import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import {
   AGENT_LIST_REFILLING,
@@ -52,32 +63,22 @@ import type {
   UserAgentStates,
 } from "../../api/types";
 import { AuthGate } from "../../app";
-import type { BroadcastRequest } from "./broadcast-plan";
-import { messageDeliveryFields } from "./delivery-fixture";
-// The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
-// its shell (`MarginColumn.tsx`). No row here reads the margin or a broadcast page, and a load
-// that a row starts and ends before lands in a later row, where React's report of it is outside
-// `act`. So each module is loaded here, with the test file, and no row starts or waits for it.
-import "../agent-view/AgentConversationPage";
-import "../margin/Margin";
-import "./BroadcastPage";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { appKeymap } from "../shell/keymap";
 import { KEYED_SEND_ATTEMPT_MS, SendStoppedError } from "../writes/keyed-write";
 import { resetWriteStorage } from "../writes/write-storage";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
-// The page itself is a lazy route of the app too, loaded here for the same reason.
-import "./AgentsPage";
 import type { AgentGroup } from "./agent-groups";
 import { type AgentFilters, filterOptions, matchesFilters, searchWords } from "./agent-search";
 import {
+  type BroadcastRequest,
   type BroadcastRoster,
   broadcastPlan,
   broadcastSendState,
   composedBroadcast,
 } from "./broadcast-plan";
+import { messageDeliveryFields } from "./delivery-fixture";
 
 // A message, a reply and a held send's words are Markdown (`MarkdownBody`), drawn by the lazy
 // Markdown engine, and several rows read them as soon as their row shows. So the file loads the
@@ -1046,7 +1047,7 @@ test("Agents draws four counted groups, the empty ones among them", async () => 
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 3: a group whose length comes from data shows ten
+// The Layout rule (`packages/design/AGENTS.md`), point 3: a group whose length comes from data shows ten
 // entries, then one "+N" that shows the rest in place, and folds them back. A session's roles and
 // the composer's recipients are two such groups; each keeps every entry one press away.
 test("an Agents row shows ten roles and a +N for the rest, and the composer ten recipients", async () => {
@@ -1086,7 +1087,7 @@ test("an Agents row shows ten roles and a +N for the rest, and the composer ten 
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: the recipients the reader opened past their
+// The Layout rule (`packages/design/AGENTS.md`), point 6: the recipients the reader opened past their
 // "+N" stay open when an agent list that comes back empty takes the composer away while the
 // selection stands, and the composer comes back with the list.
 test("the composer's opened recipients are still open after an empty agent list takes it away and it comes back", async () => {
@@ -6619,7 +6620,7 @@ test("a row the reader opened keeps its draft when the window scrolls past it", 
   }
 });
 
-// The Layout rule (`web/src/AGENTS.md`), point 6: a row's roles the reader opened past their
+// The Layout rule (`packages/design/AGENTS.md`), point 6: a row's roles the reader opened past their
 // "+N" stay open when the window stops drawing the row and draws it again. The row is not opened,
 // so the window unmounts it with the scroll; the page, not the row, holds the roles' state.
 test("a row's opened roles are still open when the window scrolls past the row and back", async () => {

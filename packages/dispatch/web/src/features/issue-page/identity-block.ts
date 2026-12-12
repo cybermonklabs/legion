@@ -1,5 +1,5 @@
+import { moveTheBox, whereTheReaderIs } from "@legion/design/shell/readers-place";
 import { type RefObject, useEffect, useLayoutEffect, useState } from "react";
-import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
 import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
 /**

@@ -695,7 +695,7 @@ job_steps_test(
 # dispatch-ui: .github/workflows/ci-job-dispatch-ui.yaml. Beside its actions, what the two steps
 # that run in the checkout read outside the files its targets hold: the census of the web
 # package's guides and scripts, the workflows, guides and citing files of //:reads_dispatch_census
-# and the citing files of other packages; the clone gate reads the two packages' sources and its
+# and the citing files of other packages; the clone gate reads the three packages' sources and its
 # baseline, which the targets hold, and on a merge group runs edited-migrations-base.sh, which
 # fetches through fetch-depth-if-shallow.sh, for main's commit under the group, whose baseline its
 # ratchet reads (packages/dispatch/web/scripts/clone-gate.ts).
@@ -713,6 +713,7 @@ job_steps_test(
         "//.github/scripts:fetch-depth-if-shallow.sh",
         "//:reads_dispatch_census",
         "//docs/site:src/content/docs/dispatch/running-dispatch.md",
+        "//packages/design:all_files",
         "//packages/envoy:deploy/compose/dispatch.acceptance.compose.yml",
         "//packages/envoy/cmd/dispatch:README.md",
     ],

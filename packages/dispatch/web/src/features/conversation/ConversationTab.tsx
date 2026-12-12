@@ -1,3 +1,23 @@
+import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "@legion/design/hooks/useFootInset";
+import { placeInView, whatScrolls } from "@legion/design/shell/readers-place";
+import { useDialog, useMediaQuery } from "@legion/design/shell/useDialog";
+import { ViewportAnchor } from "@legion/design/shell/ViewportAnchor";
+import {
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+  textPrimaryOnSurfaceMuted,
+} from "@legion/design/theme/classes";
+import {
+  borderDefault,
+  card,
+  dangerText,
+  primaryButtonBg,
+  primaryButtonHoverBg,
+  secondaryButtonBorder,
+  surfaceMutedBg,
+  textMutedOnSurfaceMuted,
+  textSecondaryOnCanvas,
+} from "@legion/design/theme/shell-classes";
 import {
   type MutationKey,
   useInfiniteQuery,
@@ -14,37 +34,17 @@ import {
   useRef,
   useState,
 } from "react";
-
 import { api, issueStateRequest } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type { Artifact, UserState } from "../../api/types";
-import { FOOT_COMPOSER_FRAME_BOUND, useFootInset } from "../../hooks/useFootInset";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
-import {
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-  textPrimaryOnSurfaceMuted,
-} from "../../theme/classes";
-import {
-  borderDefault,
-  card,
-  dangerText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  secondaryButtonBorder,
-  surfaceMutedBg,
-  textMutedOnSurfaceMuted,
-  textSecondaryOnCanvas,
-} from "../../theme/shell-classes";
-import { placeInView, whatScrolls } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { isPinnedConversation, stateForIssue } from "../issue/pins";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
-import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
-import { ViewportAnchor } from "../shell/ViewportAnchor";
+import { PHONE_VIEWPORT_QUERY } from "../shell/viewport-queries";
 import { quoteInto } from "../threads/quote-reply";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
 import { CommentTurn, type QuoteReply } from "./ConversationCards";
@@ -109,7 +109,7 @@ const FILTERS: readonly { readonly label: string; readonly value: ConversationFi
  *
  * 1. Composer: the docked `MentionComposer`. From `sm` up it sticks to the top of the column;
  *    below `sm` it is fixed at the foot of the screen, in the foot's page layer
- *    (`hooks/useFootInset.ts`), and grows upward with a refusal's row rather than sideways.
+ *    (`@legion/design/hooks/useFootInset`), and grows upward with a refusal's row rather than sideways.
  * 2. Filter: All / Open / Closed, one segmented control at the right of its own row. Its three
  *    buttons stay together at every width; they never split across lines.
  * 3. Floating jump action: `Jump to latest`, one fixed button, a float of the foot's top layer.
@@ -454,7 +454,7 @@ export function ConversationTab({
   // and draws neither the tab nor any card (`tab-values.ts`).
   const tabValues = useTabValuesStore(unreadFrom);
   const scrolledToFocus = useRef<string | undefined>(undefined);
-  // `Jump to latest` is a float of the foot's top layer (`hooks/useFootInset.ts` lists the foot's
+  // `Jump to latest` is a float of the foot's top layer (`@legion/design/hooks/useFootInset` lists the foot's
   // layers and the elements in each) while it shows, which is only once the reads have loaded and
   // while no part of the newest card is in the visible band: a reader who sees the card the pill
   // carries them to has nothing to jump to, and the pill would cover that card.
@@ -729,21 +729,22 @@ export function ConversationTab({
           {/* The pill floats at an edge the docked composer leaves free, so it covers none of the
             composer's controls; below `sm` that edge is the right edge of the content column
             itself rather than a margin outside it, which is why a card under the pill is covered
-            at all. The pill is a float of the foot's top layer (`web/src/hooks/useFootInset.ts`
-            lists the foot's layers and the elements in each): it stands 1rem above the status
-            layer's property, which the hook chooses so the pill lies over no foot element and
-            stays on the screen, however a refusal's row grows a composer, and never lower than its
-            floor (`--foot-floor`, which its classes set per breakpoint). The list scrolls behind the
-            pill as it scrolls behind any floating control, so a card crossing that foot band passes
-            under it: while the card is there the pill covers its Reply and Pin. That cover lasts no
-            longer than the passage - scrolling the card on clears it, and so does the pill's own
-            tap, which jumps to the latest and takes the pill off the screen. The newest card is
-            never one of them: the pill is gone while any part of that card is in the visible band
-            (`newestCardOnScreen`), because a reader who can see the card the pill carries them to
-            has nothing to jump to, and a pill over it would cover the one card whose Accept and
-            Reject, or whose Reply and Pin, the reader is looking at - however tall the card is.
-            A thread opened full-screen covers the Conversation the pill acts on, and its own
-            composer sits at the foot, so the pill waits for Back. */}
+            at all. The pill is a float of the foot's top layer
+            (`packages/design/src/hooks/useFootInset.ts` lists the foot's layers and the elements in
+            each): it stands 1rem above the status layer's property, which the hook chooses so the
+            pill lies over no foot element and stays on the screen, however a refusal's row grows a
+            composer, and never lower than its floor (`--foot-floor`, which its classes set per
+            breakpoint). The list scrolls behind the pill as it scrolls behind any floating control,
+            so a card crossing that foot band passes under it: while the card is there the pill
+            covers its Reply and Pin. That cover lasts no longer than the passage - scrolling the
+            card on clears it, and so does the pill's own tap, which jumps to the latest and takes
+            the pill off the screen. The newest card is never one of them: the pill is gone while
+            any part of that card is in the visible band (`newestCardOnScreen`), because a reader
+            who can see the card the pill carries them to has nothing to jump to, and a pill over it
+            would cover the one card whose Accept and Reject, or whose Reply and Pin, the reader is
+            looking at - however tall the card is. A thread opened full-screen covers the
+            Conversation the pill acts on, and its own composer sits at the foot, so the pill waits
+            for Back. */}
           {jumpShown ? (
             <button
               className={`fixed right-6 bottom-[max(var(--foot-floor),calc(var(--foot-status-inset,0px)_+_1rem))] z-20 min-h-11 rounded-full px-4 text-sm font-semibold whitespace-nowrap shadow-lg [--foot-floor:5rem] sm:[--foot-floor:9rem] xl:[--foot-floor:6rem] ${primaryButtonBg} ${primaryButtonHoverBg}`}

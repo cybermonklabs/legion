@@ -47,7 +47,8 @@ export interface CensusItem {
   readonly mount: string;
   readonly kind: ItemKind;
   readonly expression: string;
-  /** Where the item is, `<path under web/src>:<line>`, for a reader of a failure. */
+  /** Where the item is, `<path under web/src>:<line>`, or `@legion/design/src/<path>:<line>` in
+   *  the design package, for a reader of a failure. */
   readonly at: readonly string[];
   /** The mounts it stands above, each by its host and its send name. */
   readonly above: readonly string[];

@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
+import { pressAsInputMethod } from "@legion/design/testing/input-method-keys";
 import { render } from "@testing-library/react";
-
-import { pressAsInputMethod } from "../__tests__/input-method-keys";
 import { submitOnModifiedEnter } from "./submitOnModifiedEnter";
 
 // A reader typing Chinese, Japanese or Korean confirms a word with Enter: that Enter is the input

@@ -3,6 +3,26 @@ import {
   type DispatchWritingBox,
   dispatchWritingBox,
 } from "@legion/contracts/dispatch-writing-boxes";
+import { heldPress, useHeldThroughAnswer } from "@legion/design/components/held-press";
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { inputMethodKey } from "@legion/design/hooks/inputMethodKey";
+import { useFootInset } from "@legion/design/hooks/useFootInset";
+import {
+  dangerHoverBorder,
+  hoverToDangerText,
+  quoteAccentBorder,
+  quoteBodyText,
+} from "@legion/design/theme/classes";
+import {
+  borderStrong,
+  calloutWarningBg,
+  calloutWarningBorder,
+  calloutWarningText,
+  dangerText,
+  primaryButtonBg,
+  secondaryButtonText,
+  textSecondaryOnSurface,
+} from "@legion/design/theme/shell-classes";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -21,7 +41,6 @@ import {
   useRef,
   useState,
 } from "react";
-
 import {
   ApiError,
   apiErrorMessage,
@@ -30,34 +49,12 @@ import {
   isDecisionBlockInBody,
 } from "../../api/client";
 import type { Agent, AskUrgency } from "../../api/types";
-import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
-import { useFootInset } from "../../hooks/useFootInset";
 import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
-import {
-  dangerHoverBorder,
-  hoverToDangerText,
-  pageComposer,
-  pageComposerControl,
-  pageFailedText,
-  quoteAccentBorder,
-  quoteBodyText,
-} from "../../theme/classes";
-import {
-  borderStrong,
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
-  dangerText,
-  primaryButtonBg,
-  secondaryButtonText,
-  textSecondaryOnSurface,
-} from "../../theme/shell-classes";
+import { pageComposer, pageComposerControl, pageFailedText, pageSend } from "../../theme/classes";
 import {
   type DraftUpload,
   DraftUploadStatus,
@@ -795,8 +792,8 @@ interface MentionComposerProps {
   /** The host drew `replyTo` again as it mounted, from the send the tab holds for it, with no set
    *  of its own since - the reader's Reply, their end of it (`useHeldReplyTo`): the composer shows
    *  that reply with its draft and its refusal and takes no focus for it, since the Reply that
-   *  asked for the focus has ended; the module doc of `components/focus-place.ts` states the
-   *  rule. */
+   *  asked for the focus has ended; the module doc of
+   *  `packages/design/src/components/focus-place.ts` states the rule. */
   readonly replyKept?: boolean;
   readonly replyTo?: ReplyTarget | null;
   /** The post `replyTo` quotes, as the host's read of it stands now (`ReplyParent`), whose
@@ -827,7 +824,7 @@ interface MentionComposerProps {
   /** The one focus landing that put this composer on screen (`useFocusGrant`'s `take`): a compose
    *  request, a live arrival, or the reader's explicit opening. Asked as `autoFocus` comes true,
    *  and again each time the host hands a new function, until it answers true. Later openings
-   *  keep autofocus-once; see the module doc of `components/focus-place.ts`. */
+   *  keep autofocus-once; see the module doc of `packages/design/src/components/focus-place.ts`. */
   readonly takeAutoFocus?: () => boolean;
   /** Shows the Comment / Suggest / Ask switch and hands each pick to the host, which answers
    *  through `kind` - a selected document mark is the only surface where the kind can change, and
@@ -1319,7 +1316,7 @@ export function MentionComposer({
     closeOrAskNow,
   });
   // A composer fixed at the foot of the screen - the docked one below `sm`, or one a host's frame
-  // places there - is in the foot's page layer (`hooks/useFootInset.ts` lists the foot's layers
+  // places there - is in the foot's page layer (`@legion/design/hooks/useFootInset` lists the foot's layers
   // and the elements in each), and the hook holds its band, its box on the screen, so the floats
   // keep clear of its controls; a refusal's row grows it upward. One with neither lays out in the
   // page.
@@ -2100,7 +2097,7 @@ function OutlineControls({
           />
           <RefusableButton
             busy={controls.sendBusy}
-            look="page-send"
+            lookClassName={pageSend}
             onRefusedPress={refusedPress}
             refusal={submitReason ?? null}
             refusalShownBy={

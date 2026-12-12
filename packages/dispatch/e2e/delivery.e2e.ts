@@ -1,6 +1,6 @@
 /** @stack real facet counts come from the server; a reconcile error must arrive from the server
  *  mid-gesture; the title says it: the server narrows */
-import { CONTROL } from "../web/src/components/control-names";
+import { CONTROL } from "@legion/design/components/control-names";
 import { mintAgentToken } from "./api";
 import {
   FIXTURE_WINDOW as MEASURES_WINDOW,

@@ -76,10 +76,10 @@ export function usableControl(control: Element | null, within?: Element | null):
   }
   if (!canHoldFocus(control) || ariaHiddenBelow(control, details)) return false;
   // `checkVisibility()` needs Safari 17.4, Chrome 105 or Firefox 106, and Dispatch still runs on
-  // browsers without it (`shell/roving.ts`): there the attributes above are the whole rule. With
-  // no options it does not read `visibility: hidden`, so the options ask for that too, by both of
-  // its names: a browser that shipped `checkVisibility()` before `visibilityProperty` knows it
-  // only as `checkVisibilityCSS`.
+  // browsers without it (`packages/design/src/shell/roving.ts`): there the attributes above are the
+  // whole rule. With no options it does not read `visibility: hidden`, so the options ask for that
+  // too, by both of its names: a browser that shipped `checkVisibility()` before
+  // `visibilityProperty` knows it only as `checkVisibilityCSS`.
   return (
     typeof control.checkVisibility !== "function" ||
     control.checkVisibility({ checkVisibilityCSS: true, visibilityProperty: true })

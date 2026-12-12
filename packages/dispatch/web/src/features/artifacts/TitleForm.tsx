@@ -1,3 +1,11 @@
+import { RefusableButton } from "@legion/design/components/RefusableButton";
+import { useFormFocusHandOff } from "@legion/design/hooks/useFocusHandOff";
+import {
+  dangerText,
+  inputClasses,
+  linkHoverText,
+  linkText,
+} from "@legion/design/theme/shell-classes";
 import {
   type FormEvent,
   type ReactNode,
@@ -7,10 +15,6 @@ import {
   useRef,
   useState,
 } from "react";
-
-import { RefusableButton } from "../../components/RefusableButton";
-import { useFormFocusHandOff } from "../../hooks/useFocusHandOff";
-import { dangerText, inputClasses, linkHoverText, linkText } from "../../theme/shell-classes";
 
 interface TitleFieldsProps {
   /** The label the submit carries while a press is in flight. */

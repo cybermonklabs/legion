@@ -1,3 +1,4 @@
+import { useFocusHandOff } from "@legion/design/hooks/useFocusHandOff";
 import { hashKey, type QueryKey } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -10,7 +11,6 @@ import {
 } from "react";
 
 import { AGENT_LIST_REFILLING, isAgentListRefilling, type WriteMethod } from "../../api/client";
-import { useFocusHandOff } from "../../hooks/useFocusHandOff";
 import { pageFailedText, pageHeaderControl } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { pageChrome } from "./page-structure";
@@ -71,7 +71,7 @@ export function DetailsErrorLine({
   // A line drawn holds no press yet, and a failure said again answers the press that was out: the
   // line stayed, so the press took nothing away, and the line's going later is no press of the
   // reader's.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `failure` is the trigger, not a read
+  // `failure` is the trigger, not a read.
   useEffect(() => {
     if (retried !== undefined) retried.current = false;
   }, [failure, retried]);
