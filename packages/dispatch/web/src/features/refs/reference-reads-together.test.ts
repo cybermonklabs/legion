@@ -1,5 +1,6 @@
 import { expect, jest, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
+import { QueryClient } from "@tanstack/react-query";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import {
@@ -14,6 +15,7 @@ import {
   type ReadSeveralAnswer,
   ReadsTogether,
 } from "./reference-reads-together";
+import { readTogetherOptions } from "./reference-target";
 
 /**
  * One turn of the loader's own flush: a zero-delay timer made after the loader scheduled its
@@ -56,6 +58,126 @@ function answeringEach(): {
     sent,
   };
 }
+
+// Two keys can name one single read, as an ask's thread and the ask a `#id` names both read
+// `GET /api/v1/asks/{id}`. A key's first read takes the answer of a query that says its answer
+// may stand for its siblings' (the thread, which every event that refreshes the ask refreshes
+// too), so the page reads the record once; a refresh still reads, and so does a first read beside
+// a query an event marked stale, a query whose last read failed, a query that names another read,
+// or a query that makes no such promise.
+function gatheredAskReads() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const reads = answeringEach();
+  const together = new ReadsTogether(reads.readSeveral);
+  const path = "/api/v1/asks/shared";
+  together.open();
+  return {
+    client,
+    path,
+    reads,
+    target: readTogetherOptions(
+      { meta: { referenceRead: path }, queryKey: ["ask", "shared"] },
+      together
+    ),
+    thread: readTogetherOptions(
+      {
+        meta: { referenceRead: path, referenceReadAnswersSiblings: true },
+        queryKey: ["ask-thread", "shared"],
+      },
+      together
+    ),
+    together,
+  };
+}
+
+test("a first read reuses a successful sibling's answer without another request", async () => {
+  const { client, path, reads, target, thread } = gatheredAskReads();
+  try {
+    const first = await client.fetchQuery(thread);
+    expect(first).toEqual({ read: "/api/v1/asks/shared" });
+    expect(await client.fetchQuery(target)).toBe(first);
+    await afterTheLoadersTurn();
+    expect(reads.sent).toEqual([[path]]);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a first read does not reuse an invalidated sibling's answer", async () => {
+  const { client, path, reads, target, thread } = gatheredAskReads();
+  try {
+    await client.fetchQuery(thread);
+    await client.invalidateQueries({ exact: true, queryKey: thread.queryKey });
+    expect(await client.fetchQuery(target)).toEqual({ read: "/api/v1/asks/shared" });
+    expect(reads.sent).toEqual([[path], [path]]);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a refresh reads again even while a successful sibling holds the same answer", async () => {
+  const { client, path, reads, target, thread } = gatheredAskReads();
+  try {
+    await client.fetchQuery(thread);
+    await client.fetchQuery(target);
+    expect(reads.sent).toEqual([[path]]);
+    expect(await client.fetchQuery({ ...target, staleTime: 0 })).toEqual({
+      read: "/api/v1/asks/shared",
+    });
+    expect(reads.sent).toEqual([[path], [path]]);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a first read does not reuse a sibling whose refresh failed", async () => {
+  const { client, path, reads, target, thread } = gatheredAskReads();
+  const failure = new Error("the thread's refresh failed");
+  try {
+    await client.fetchQuery(thread);
+    await expect(
+      client.fetchQuery({
+        ...thread,
+        queryFn: () => Promise.reject(failure),
+        staleTime: 0,
+      })
+    ).rejects.toBe(failure);
+    expect(client.getQueryData(thread.queryKey)).toEqual({ read: "/api/v1/asks/shared" });
+    expect(await client.fetchQuery(target)).toEqual({ read: "/api/v1/asks/shared" });
+    expect(reads.sent).toEqual([[path], [path]]);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a thread's first read does not take the answer of the ask's own key", async () => {
+  const { client, path, reads, target, thread } = gatheredAskReads();
+  try {
+    await client.fetchQuery(target);
+    expect(await client.fetchQuery(thread)).toEqual({ read: "/api/v1/asks/shared" });
+    expect(reads.sent).toEqual([[path], [path]]);
+  } finally {
+    client.clear();
+  }
+});
+
+test("a first read does not reuse a sibling that names another read path", async () => {
+  const { client, path, reads, target, thread, together } = gatheredAskReads();
+  const other = readTogetherOptions(
+    {
+      ...thread,
+      meta: { referenceRead: "/api/v1/asks/other", referenceReadAnswersSiblings: true },
+    },
+    together
+  );
+  try {
+    await client.fetchQuery(other);
+    expect(await client.fetchQuery(target)).toEqual({ read: "/api/v1/asks/shared" });
+    expect(reads.sent).toEqual([["/api/v1/asks/other"], [path]]);
+  } finally {
+    client.clear();
+  }
+});
 
 // Every request but the last is full: one more of the reads would pass the count or the
 // characters of query string the names read keeps (`referenceTargetBatches`), and every read is in
