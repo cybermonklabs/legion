@@ -5,14 +5,14 @@ import {
   createTurnOutcomeReporter,
   type TurnOutcomeLog,
   type TurnOutcomeReporter,
-} from "./turn-outcome";
+} from "../src/turn-outcome";
 
 export const SESSION = "ses_implementer_208";
 
 /** The contract this build states on every request (`Legion-Plugin-Contract`). */
-export const CONTRACT = 60;
+const CONTRACT = 60;
 
-export const implementer: ClaimCapability = {
+const implementer: ClaimCapability = {
   sessionID: SESSION,
   tree: "LEGION-208",
   issue: "LEGION-208",

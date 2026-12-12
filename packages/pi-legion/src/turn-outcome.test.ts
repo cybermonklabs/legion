@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { AgentEndEvent } from "@legion/pi-shared/pi-types";
-import { clean, rig, SESSION } from "./turn-outcome-test-rig";
+import { clean, rig, SESSION } from "../test/turn-outcome-test-rig";
 
 const toolCall = () => ({ type: "toolCall", id: "call_1", name: "bash", arguments: {} });
 
@@ -288,13 +288,13 @@ test("a run stopped before appending a message posts its own outcome", async () 
   ]);
 });
 
-// A job's result starts a run after the end the host published while it waited on that job, and
-// the host drops its saved end when the run starts (`agent-session.ts:7110-7116`). The cost cap can
-// stop that run before its model call: its end carries the last
-// message of the end before it, and it is still the run's own end, not a republication.
-test("a run a job's result starts that appends no reply posts its own outcome", async () => {
+// The host drops its saved end when a new run starts after a background-job wait
+// (`agent-session.ts:7110-7116`). An expired deadline can stop that run before it executes an
+// unanswered tool call, leaving the previous reply last. Its end is the new run's, not a
+// republication.
+test("a run after a job wait that appends no reply posts its own outcome", async () => {
   const { report, runStarted, stopPassed, posted } = rig();
-  const reply = { role: "assistant", stopReason: "toolUse" };
+  const reply = { role: "assistant", stopReason: "toolUse", content: [toolCall()] };
   const messages = [reply];
 
   runStarted(SESSION);
