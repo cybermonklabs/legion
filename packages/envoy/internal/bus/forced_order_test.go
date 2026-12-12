@@ -157,15 +157,39 @@ func (r *forcedRig) awaitNewerWrites(t *testing.T, mark int, stores []forcedorde
 }
 
 // restart restarts the rig's servers (forcedorder's Restart) and waits until the build's two
-// clients, the stream's owner and the session consumers, are connected again: the restart drops
-// their connections, and a row's next call on either would otherwise race their reconnect.
+// clients, the stream's owner and the session consumers, have each come back from it (cameBack).
+// The restart drops their connections, and the bus refuses a publish while its connection
+// reconnects (ReconnectBufSize -1, connect.go), so a row's next call on either would race the
+// reconnect. Each client's connection and its reconnect count are read before the servers stop:
+// the client's own flag (Client.Connected) follows the connection's events through callbacks that
+// nats.go runs later, so it can still read connected while the connection reconnects.
 func (r *forcedRig) restart(t *testing.T) {
 	t.Helper()
+	owner, consumers := r.owner.watchConnection(), r.consumers.client.watchConnection()
 	r.conn = r.Restart(t, Stream)
-	testwait.Until(t, "the stream's owner and the session consumers to be connected again after the restart", func() (string, bool) {
-		owner, consumers := r.owner.Connected(), r.consumers.client.Connected()
-		return fmt.Sprintf("the owner connected %t, the session consumers connected %t", owner, consumers), owner && consumers
+	testwait.Until(t, "the stream's owner and the session consumers to come back from the restart", func() (string, bool) {
+		ownerRead, ownerBack := cameBack(owner)
+		consumersRead, consumersBack := cameBack(consumers)
+		return "the owner: " + ownerRead + "; the session consumers: " + consumersRead, ownerBack && consumersBack
 	})
+}
+
+// cameBack reports whether the client w watches has come back from a restart that began after w
+// was taken, read from the connection itself: the client's connection is connected, and it is
+// either another connection than w's, which the client dialled in its place, or w's own after a
+// reconnect in place, which moves its reconnect count (as connWatch.lostRequest tells the two
+// apart). It also says what it read.
+func cameBack(w connWatch) (string, bool) {
+	now := w.client.Connection()
+	switch {
+	case now == nil:
+		return "no connection", false
+	case now != w.conn:
+		return fmt.Sprintf("a connection in place of the one before the restart, %s", now.Status()), now.IsConnected()
+	}
+	reconnects := now.Stats().Reconnects
+	return fmt.Sprintf("the connection it had, %s, reconnected %d times, %d before the restart", now.Status(), reconnects, w.reconnects),
+		reconnects > w.reconnects && now.IsConnected()
 }
 
 // publish stores n messages on subject and answers their stream sequences. A publish no server
@@ -255,8 +279,9 @@ func requireDelivered(t *testing.T, got, want []uint64, what string) {
 // held on every host, a delete and a create of the same name at the same start, the held writes
 // released after the new consumer's own, and a restart. The new consumer must lose the messages the
 // old one had acked (the measured M4): otherwise this topology does not reproduce the collision,
-// and no row's pass means anything. Its read after the restart ends once the server holds nothing
-// more for the consumer to deliver (drained), or when forcedWindow passes.
+// and no row's pass means anything. Its read after the restart ends once the consumer's leader
+// reports that it has delivered and had acked every message published (drained), or when
+// forcedWindow passes.
 func (r *forcedRig) sameNameControl(t *testing.T) {
 	t.Helper()
 	const session = "ses_forced_control"
@@ -321,7 +346,7 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 			}
 			_ = msg.Ack()
 		}
-		if drained(js, name, deadline) {
+		if drained(js, name, seqs[len(seqs)-1], r.Cluster != nil, deadline) {
 			break
 		}
 	}
@@ -333,19 +358,27 @@ func (r *forcedRig) sameNameControl(t *testing.T) {
 	t.Logf("control: the same-name re-creation delivered %v after the restart, losing %d..%d as measured", got, seqs[0], seqs[forcedAcked])
 }
 
-// drained reports whether the server holds nothing more for consumer name of Stream to deliver: no
-// stored message past the last one it delivered (NumPending) and none it delivered and still awaits
-// an ack of (NumAckPending), whose ack wait running out is the one way it delivers a message again.
-// With nothing published after it, no later read of the consumer gets a message, so a read that has
-// acked every one it got has read all the consumer will deliver. The consumer's leader answers the
-// info; an info not answered by deadline reports nothing.
-func drained(js natsgo.JetStreamContext, name string, deadline time.Time) bool {
+// drained reports whether consumer name of Stream has delivered every message up to last, the last
+// one published on its subject, and holds none of them for another delivery, as its own state
+// reports: its delivered and ack-floor stream sequences have reached last, nothing past what it
+// delivered is pending (NumPending), and nothing it delivered awaits an ack (NumAckPending). The
+// server redelivers only a message the consumer holds as pending, and delivers a new one only past
+// its delivered sequence, so with nothing published after last such a consumer delivers nothing
+// more, and a read that has acked every message it got has read all it will deliver. On a cluster
+// the info must name the consumer's leader: a member that has not created the consumer's Raft group
+// yet answers the info from its assignment alone, with no cluster information and every count and
+// sequence 0 (nats-server v2.15.1 jetstream_api.go:5685-5701), which is no state of the consumer's.
+// An info not answered by deadline reports nothing.
+func drained(js natsgo.JetStreamContext, name string, last uint64, clustered bool, deadline time.Time) bool {
 	left := time.Until(deadline)
 	if left <= 0 {
 		return false
 	}
 	info, err := js.ConsumerInfo(Stream, name, natsgo.MaxWait(left))
-	return err == nil && info.NumPending == 0 && info.NumAckPending == 0
+	if err != nil || clustered && (info.Cluster == nil || info.Cluster.Leader == "") {
+		return false
+	}
+	return info.Delivered.Stream >= last && info.AckFloor.Stream >= last && info.NumPending == 0 && info.NumAckPending == 0
 }
 
 // heldSession is a session's consumer, made by the build under test, that has delivered every one of

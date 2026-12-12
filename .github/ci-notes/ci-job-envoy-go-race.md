@@ -35,9 +35,10 @@ Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster 
 Two waits made most of that time, and both now end on the server's own fact.
 
 - Each row's control read the re-created consumer for a whole 8-second window.
-  It now stops once the consumer's info shows nothing pending and nothing awaiting an ack (`drained` in `internal/bus/forced_order_test.go`).
-  The consumer redelivers only from its pending set and delivers new messages only past its delivered sequence, so it delivers nothing more.
-  The row then waits until the build's two clients are connected again (`forcedRig.restart`), which the window used to cover.
+  It now stops once the consumer's own state, as its leader reports it, shows every message published delivered and acked, nothing pending and nothing awaiting an ack (`drained` in `internal/bus/forced_order_test.go`).
+  The consumer redelivers only from its pending set and delivers new messages only past its delivered sequence, so it then delivers nothing more.
+  An info a member answers from the consumer's assignment alone, before it has made the consumer's Raft group, has every count and sequence at 0 and names no leader, and does not stop the read.
+  The row then waits until the build's two clients have reconnected or been replaced, read from each NATS connection and its reconnect count taken before the restart (`forcedRig.restart`), which the window used to cover.
 
 - A Raft group a server recovers at its start votes first when its 4 to 9 s election timeout runs out, and every row restarts each cluster twice.
   `forcedorder.Servers.Restart` now has each recovered group that knows no leader campaign from its least-ID peer, once a second until the stream's consumers are led (`MeasureCampaign` in `internal/testnats/testdata/hooked/zz_measure.go`), as nats-server has a new group campaign.
