@@ -1089,17 +1089,23 @@ func (tree searchPlanTree) physicalScanOf(t *testing.T, at int, relation string,
 }
 
 // kindsArms is the arms of a meaning statement's kinds CTE: the children of the first Append
-// under the plan named `CTE kinds`, each the subtree of one select of its union, a keyword arm or
-// a meaning arm, and false where the plan holds no such plan or Append. A weighted meaning
-// statement reads kinds twice (ranked and totals), so Postgres plans it once as a CTE of its own,
-// which is how a plan without VERBOSE, naming no output, still tells the union's arms from the
-// rest of it. A meaning statement of the present reads kinds once, through ranked, so Postgres
-// plans it inline, and the union is the first Append under `CTE legs`, which the fused score and
-// legs_unique both read (searchBM25MeaningPage).
+// under the plan named for the CTE that holds the kinds union, each the subtree of one select of
+// its union, a keyword arm or a meaning arm, and false where the plan holds no such plan or
+// Append. A weighted meaning statement reads kinds twice (ranked and totals), so Postgres plans it
+// once as a CTE of its own, `CTE kinds`, which is how a plan without VERBOSE, naming no output,
+// still tells the union's arms from the rest of it. A meaning statement of the present reads kinds
+// once, through ranked, so Postgres plans both inline into the first CTE it reads more than once.
+// That is `CTE ranked_legs` where the statement reads the own windows of the documents or
+// comments its keyword arms keep, since legs and each kind's walk read ranked_legs; there `CTE
+// legs` is the union of ranked_legs and the own-window reads, whose first Append holds no kinds
+// arm. Elsewhere it is `CTE legs`, which the fused score and legs_unique both read
+// (searchBM25MeaningPage, searchOwnWindowLegs).
 func (tree searchPlanTree) kindsArms() ([]int, bool) {
-	cte := slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE kinds" })
-	if cte < 0 {
-		cte = slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE legs" })
+	cte := -1
+	for _, name := range []string{"CTE kinds", "CTE ranked_legs", "CTE legs"} {
+		if cte = slices.IndexFunc(tree.nodes, func(node explaintest.Node) bool { return node.SubplanName == name }); cte >= 0 {
+			break
+		}
 	}
 	if cte < 0 {
 		return nil, false
@@ -1300,7 +1306,9 @@ var searchIndexScanTypes = []string{"Index Scan", "Index Only Scan", "Bitmap Ind
 // windows of the documents and comments the keyword arms keep (searchOwnWindowLegs) are read
 // outside the kinds CTE, and are held to an index condition as every other read is. Each set's
 // statements are prepared under names of their own, and each failure names the set
-// (`set 5 meaningScoped`).
+// (`set 5 meaningScoped`). The control is set 0's meaningEvery, which reads own windows, with its
+// issue arm taken out of the union: the check must find the issue arm missing, so it reads the
+// union the statement ranks by and not the own-window reads beside it.
 func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 	t.Parallel()
 	fixture := newDocumentSearchFixture(t)
@@ -1345,6 +1353,36 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		}
 		return tree
 	}
+	// missingArms is the arms of ranked the plan's kinds union does not hold, beside the arms it
+	// does hold.
+	missingArms := func(t *testing.T, tree searchPlanTree, ranked []string) ([]string, map[string][]int) {
+		t.Helper()
+		arms, _ := tree.meaningArms(t, catalog)
+		return slices.DeleteFunc(slices.Clone(ranked), func(kind string) bool {
+			_, planned := arms[kind]
+			return planned
+		}), arms
+	}
+	{
+		const issueArm = "\n  union all select * from meaning_issue"
+		text := searchKinds(0).statements().meaningEvery
+		control := strings.Replace(text, issueArm, "", 1)
+		if control == text {
+			t.Fatalf("set 0's meaningEvery holds no %q for the control to take out", issueArm)
+		}
+		parameters := searchParameters{text: documentSearchWord, limit: searchDefaultLimit, viewer: everyProjectViewer}
+		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
+			searchMeaningQueryArguments(parameters, queryVector(), fixture.embedder.Identity()))
+		for _, plan := range searchStatementPlans(t, connection, "growing_reads_control", control, arguments) {
+			tree := newSearchPlanTree(t, plan.plan)
+			explaintest.RequireControlFails(t, "set 0 meaningEvery without its issue arm, "+plan.mode+" plan", "the control",
+				"a kinds union that holds each arm the set ranks from one that lacks one", plan.plan, func(tb testing.TB) {
+					if missing, arms := missingArms(t, tree, []string{"issue", "ask_part", "message_block"}); len(missing) > 0 {
+						tb.Errorf("found the meaning arms %v and none of %v", slices.Sorted(maps.Keys(arms)), missing)
+					}
+				})
+		}
+	}
 	for set := range searchKinds(len(searchStatementsByKinds)) {
 		// The kinds whose meaning arm the set's statements hold: each the set ranks but the ones
 		// the present leaves out.
@@ -1372,11 +1410,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 					if !meaning {
 						continue
 					}
-					arms, _ := tree.meaningArms(t, catalog)
-					missing := slices.DeleteFunc(slices.Clone(ranked), func(kind string) bool {
-						_, planned := arms[kind]
-						return planned
-					})
+					missing, arms := missingArms(t, tree, ranked)
 					if len(missing) > 0 {
 						t.Fatalf("%s, %s plan: found the meaning arms %v in the kinds CTE and none of %v, which the set ranks:\n%s",
 							name, plan.mode, slices.Sorted(maps.Keys(arms)), missing, tree.describe(explaintest.Subtree(tree.nodes, 0)))

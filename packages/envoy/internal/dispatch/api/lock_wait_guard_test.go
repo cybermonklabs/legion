@@ -38,6 +38,7 @@ const (
 // (TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers says how and how far).
 var lockWaitHelperSites = map[string][]string{
 	"cmd/dispatch-seed/term_statistics.go":                 {"lockSearchTermTotalsBeforeSnapshots", "searchTermTotalsLockBeforeSnapshots"},
+	"cmd/dispatch-seed/write_legion.go":                    {"lockLegionObservations"},
 	"internal/dispatch/access/store.go":                    {"LockGroupName", "lockSlackChannels", "roomForAGroup"},
 	"internal/dispatch/api/agent_artifacts.go":             {"lockAgentArtifacts"},
 	"internal/dispatch/api/inbox_dismiss.go":               {"inboxDismissLockAgentRoots", "inboxDismissLockAgentThreads", "lockInboxAgentRoots", "lockInboxAgentThreads"},

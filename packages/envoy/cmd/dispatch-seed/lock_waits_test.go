@@ -31,3 +31,14 @@ func TestTheTermStatisticsRowLockWaitsPastTheRolesDefault(t *testing.T) {
 		{Name: "a project's term totals (lockSearchTermTotalsBeforeSnapshots)", Hold: totals, Wait: totals},
 	})
 }
+
+// The seed's copy of the Legion observations waits for the observations' advisory lock past the
+// role's default statement_timeout and gives its transaction back the bound in force before
+// (store.ExecLockWait): a write of the observations ahead holds the lock through its whole
+// transaction (storetest.RequireLockWaitsPastTheRolesDefault).
+func TestTheLegionObservationsLockWaitsPastTheRolesDefault(t *testing.T) {
+	// Not parallel: RequireLockWaitsPastTheRolesDefault runs every statement under 200 ms.
+	storetest.RequireLockWaitsPastTheRolesDefault(t, storetest.Open(t), []storetest.LockWait{
+		{Name: "the Legion observations' lock (lockLegionObservations)", Hold: lockLegionObservations, Wait: lockLegionObservations},
+	})
+}
