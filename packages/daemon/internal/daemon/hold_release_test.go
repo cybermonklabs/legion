@@ -383,7 +383,10 @@ func (r *movingPositionReader) DispatchPosition(context.Context) (intake.Dispatc
 }
 
 // positionCounter records the ack floor of every DispatchConsumerPosition fact a transaction
-// applied it in, and nothing of any other fact.
+// applied it in that is a reading of the consumer, and nothing of any other fact. Once the hold
+// clears, the poll's next tick runs one closing pass (promoteAfterHoldClears), whose fact is the
+// zero DispatchConsumerPosition: no reader answered it, and a tick between the release and the
+// test's cancel runs it, so it is not counted.
 type positionCounter struct {
 	mu     sync.Mutex
 	floors []int64
@@ -391,7 +394,7 @@ type positionCounter struct {
 
 func (c *positionCounter) Apply(ctx context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	position, ok := fact.(intake.DispatchConsumerPosition)
-	if !ok {
+	if !ok || position == (intake.DispatchConsumerPosition{}) {
 		return intake.Result{}, nil
 	}
 	store.OnCommit(ctx, func() {
