@@ -1282,6 +1282,83 @@ check "fails" "$(is "$status" 1)"
 check "names the fill, its job and step, and the path" \
   "$(contains "$out" "file=.github/workflows/ci-caches.yaml::job bazel-repository step 'actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9' uses actions/cache/save on the Bazel disk cache (path /tmp/legion-bazel/disk-cache)")"
 
+# A key or path that a step takes from an input names the Bazel disk cache as well: the action's
+# defaults give it one, or a call does, here through a called workflow's own input.
+echo "case: a composite action's input defaults name the Bazel disk cache"
+root=$(fixture cache-action-disk-input-default)
+action_cache_fixture "$root"
+replace "$root/.github/actions/setup-bazel/action.yml" $'runs:\n' \
+  $'inputs:\n  disk-key:\n    default: bazel-disk-Linux-X64-example\n  disk-path:\n    default: /tmp/legion-bazel/disk-cache\nruns:\n'
+cat >> "$root/.github/actions/setup-bazel/action.yml" <<'YAML'
+    - name: Cache the disk
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ inputs.disk-key }}
+        path: ${{ inputs.disk-path }}
+YAML
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the action, the step, and the key and path its defaults give it" \
+  "$(contains "$out" "file=.github/actions/setup-bazel/action.yml::step 'Cache the disk' uses actions/cache on the Bazel disk cache (key \`bazel-disk-Linux-X64-example\`, path /tmp/legion-bazel/disk-cache), which no workflow or local action may save, restore or look up")"
+
+echo "case: a called workflow's input names the Bazel disk cache through its call of a composite action"
+root=$(fixture cache-action-disk-input-call)
+action_cache_fixture "$root"
+calls_workflow "$root"
+replace "$root/.github/actions/setup-bazel/action.yml" $'runs:\n' \
+  $'inputs:\n  disk-key:\n    required: false\n  disk-path:\n    required: false\nruns:\n'
+cat >> "$root/.github/actions/setup-bazel/action.yml" <<'YAML'
+    - name: Cache the disk
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ inputs.disk-key }}
+        path: ${{ inputs.disk-path }}
+YAML
+replace "$root/.github/workflows/suite.yaml" "      ci-ok-changes:" \
+  $'      cache-key:\n        type: string\n        required: true\n      ci-ok-changes:'
+replace "$root/.github/workflows/ci.yaml" '      ci-ok-changes: ${{ toJSON(needs.changes) }}' \
+  $'      cache-key: bazel-disk-suite\n      ci-ok-changes: ${{ toJSON(needs.changes) }}'
+replace "$root/.github/workflows/suite.yaml" "      - name: Build the app" \
+  $'      - uses: ./.github/actions/setup-bazel\n        with:\n          disk-key: ${{ inputs.cache-key }}\n          disk-path: /tmp/legion-bazel/disk-cache\n      - name: Build the app'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the called workflow's job, the action, the step, and the key and path the call gives it" \
+  "$(contains "$out" "file=.github/workflows/suite.yaml::job rows, through action .github/actions/setup-bazel, step 'Cache the disk' uses actions/cache on the Bazel disk cache (key \`bazel-disk-suite\`, path /tmp/legion-bazel/disk-cache)")"
+check "and holds the restore that call makes to a save of its family" \
+  "$(contains "$out" 'file=.github/workflows/suite.yaml::job rows, through action .github/actions/setup-bazel/action.yml, restores cache family bazel-disk-suite, which no actions/cache/save this check can read writes')"
+check "names no call that gives the action no disk input" "$(is "$(contains "$out" 'job app, through action .github/actions/setup-bazel, step')" false)"
+
+echo "case: a composite call's restore key reads an input: its default is filled, and another call's value is refused"
+root=$(fixture cache-action-input-key)
+action_cache_fixture "$root"
+replace "$root/.github/actions/setup-bazel/action.yml" $'runs:\n' $'inputs:\n  flavor:\n    default: shared\nruns:\n'
+replace "$root/.github/actions/setup-bazel/action.yml" \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ inputs.FLAVOR }}-${{ github.sha }}'
+replace "$root/.github/workflows/ci-caches.yaml" \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-shared-${{ github.sha }}'
+run_check "$root"
+check "a call that leaves the input out is filled under its default" "$(is "$status" 0)"
+replace "$root/.github/workflows/ci.yaml" $'      - uses: ./.github/actions/setup-bazel\n' \
+  $'      - uses: ./.github/actions/setup-bazel\n        with:\n          flavor: other\n'
+run_check "$root"
+check "a call that gives it another value fails" "$(is "$status" 1)"
+check "names that call's own key" \
+  "$(contains "$out" 'job app restores cache family bazel-repository through action .github/actions/setup-bazel/action.yml under `bazel-repository-.*-other-${{ github.sha }}`, but no save of a fill workflow is under that key')"
+
+echo "case: a composite call's restore key reads an input that has no value in the call"
+root=$(fixture cache-action-input-unresolved)
+action_cache_fixture "$root"
+replace "$root/.github/actions/setup-bazel/action.yml" $'runs:\n' $'inputs:\n  flavor:\n    required: true\nruns:\n'
+replace "$root/.github/actions/setup-bazel/action.yml" \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ inputs.flavor }}-${{ github.sha }}'
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check "names the call and the input its key still reads" \
+  "$(contains "$out" 'job app restores cache family bazel-repository through action .github/actions/setup-bazel/action.yml under key `bazel-repository-.*-${{ inputs.flavor }}-.*` into /tmp/legion-bazel/repository-cache, a key or a path that still reads an input of the action')"
+
 # suite_bazel_cache <root>: the called workflow's rows job sets Bazel up too, so it restores the
 # shared repository cache the fill saves.
 suite_bazel_cache() {
