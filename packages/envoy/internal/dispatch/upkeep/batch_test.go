@@ -442,3 +442,51 @@ func TestAStoppedWorkerResumesWithoutLossOrDouble(t *testing.T) {
 	requireQueue(t, f, issue.Key, "After batch commit")
 	requireNoMarkLeft(t, f)
 }
+
+// TestRunStopsWithinItsBoundsWhenTheDatabaseStopsAtARollback ends search upkeep's context at the
+// entry of its read-only batch's rollback, before pgx sends it (storetest.StatementGate), with
+// each connection of its lease pool crossing a link frozen there, as a database that stops
+// answering while the process stops. Run must return within the rollback's bound and its hold
+// release's bound. A rollback on a context nothing ends waits at the freeze until the test ends,
+// so a worker that rolls back so fails at the wait for Run.
+func TestRunStopsWithinItsBoundsWhenTheDatabaseStopsAtARollback(t *testing.T) {
+	t.Parallel()
+	f := openFixture(t, true)
+	f.api(t)
+	w, hold := f.worker(t)
+	must(t, w.Activate(t.Context()))
+	drain(t, w, f)
+	must(t, hold.Release(t.Context()))
+
+	gate := storetest.NewStatementGate()
+	through, link := storetest.LinkedStore(t, f.Store, gate)
+	cfg := upkeep.Config{Leases: storetest.RawLeases(t, through.Pool), ReleaseTimeout: 100 * time.Millisecond}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// Written on the worker's goroutine at its rollback, and read once reached is closed.
+	var endedAt time.Time
+	reached := make(chan struct{})
+	gate.Arm(storetest.IsRollback, func(context.Context, *pgx.Conn) {
+		link.Freeze()
+		endedAt = time.Now()
+		cancel()
+		close(reached)
+	})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		upkeep.Run(ctx, cfg)
+	}()
+	// Before the pools close (cleanups run last registered first): the restore lets a rollback
+	// still waiting at the freeze reach the database, so a Run that never returned returns.
+	t.Cleanup(func() {
+		link.Restore()
+		testwait.Receive(t, "search upkeep to stop once the link was restored", done)
+	})
+	testwait.Receive(t, "search upkeep's read-only batch to reach its rollback", reached)
+	testwait.Receive(t, "search upkeep to stop once its context ended at a rollback the database does not answer", done)
+	bound := upkeep.RollbackTimeout + upkeep.ReleaseBound(cfg) + 3*time.Second
+	if took := time.Since(endedAt); took > bound {
+		t.Fatalf("search upkeep stopped %v after its context ended at the rollback; want within %v", took, bound)
+	}
+}

@@ -54,7 +54,7 @@ func ReadGate(ctx context.Context, db gateDB) (Gate, error) {
 	if err != nil {
 		return Gate{}, fmt.Errorf("begin the search upkeep gate read: %w", err)
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer rollback(ctx, tx)
 	g, err := ReadGateInTx(ctx, tx)
 	if err != nil {
 		return Gate{}, err

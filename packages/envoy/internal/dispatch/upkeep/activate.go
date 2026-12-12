@@ -455,7 +455,7 @@ func (r *runner) fillCounts(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer rollback(ctx, tx)
 	if _, err := tx.Exec(ctx, lockUpkeepInputs); err != nil {
 		return err
 	}

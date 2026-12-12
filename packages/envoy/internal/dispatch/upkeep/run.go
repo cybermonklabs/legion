@@ -25,7 +25,21 @@ const (
 	// maxReleaseTimeout bounds the worker's release of its hold as Run stops, the bound a
 	// deployment's release runs within; Config.ReleaseTimeout can only shorten it (releaseBound).
 	maxReleaseTimeout = 2 * time.Second
+	// rollbackTimeout bounds each deferred rollback of a search upkeep transaction (rollback).
+	// It is no statement's bound: it ends a rollback the database will not take, as when the
+	// worker's context ends while the database stops answering, so Run and each caller of
+	// ReadGate return as a process stops. It is embedqueue's coverageRollbackTimeout.
+	rollbackTimeout = 2 * time.Second
 )
+
+// rollback rolls tx back on a context of its own, bounded by rollbackTimeout: the caller's
+// may have ended, and pgx answers a rollback on an ended context by closing the connection
+// rather than ending the transaction on it.
+func rollback(ctx context.Context, tx pgx.Tx) {
+	bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), rollbackTimeout)
+	defer cancel()
+	_ = tx.Rollback(bounded)
+}
 
 // ReserveLeases reserves the worker's connection and its hold renewal's connection.
 func ReserveLeases(callers *store.LeaseCallers) (*pgxpool.Pool, error) {
@@ -194,7 +208,7 @@ func (r *runner) write(ctx context.Context, work func(pgx.Tx) error) error {
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(context.WithoutCancel(ctx))
+	defer rollback(ctx, tx)
 	if err := r.checkHold(ctx, tx, false); err != nil {
 		return err
 	}
