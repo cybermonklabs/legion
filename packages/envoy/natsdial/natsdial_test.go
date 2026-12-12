@@ -1,3 +1,5 @@
+//go:build natslive
+
 package natsdial_test
 
 import (
