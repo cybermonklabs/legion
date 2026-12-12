@@ -212,6 +212,7 @@ import { relaxTableContentCheck, tableRepairPlugin } from "./table-repair";
 import { trailingNewlineInputPlugin } from "./trailing-newline-input";
 import { createTypedBlockCommands, type TypedBlockCommands } from "./typed-block-commands";
 import { keepTheEditableInItsBox } from "./view-container";
+import { wholeTextInputPlugin } from "./whole-text-input";
 
 export { TextSelection } from "@milkdown/kit/prose/state";
 export type {
@@ -917,6 +918,9 @@ async function theConstruction(
     .use(marksPlugins)
     // Allow Backspace to delete empty table rows
     .use(tableKeyboardPlugin)
+    // Keep line breaks of text inserted whole, put one-line input over selections across blocks
+    // or the whole document, and start a composition over the whole document at a caret
+    .use(wholeTextInputPlugin)
     // Firefox puts text typed over a code block's last line before its newline
     .use(trailingNewlineInputPlugin)
     // A character the reader typed leaves their caret after it, whatever the browser left

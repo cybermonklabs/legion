@@ -1,8 +1,8 @@
 /** @stack real a block's Markdown marker typed in the live spec editor, the document the server
  *  stores, and the page loaded again from it */
 import { createIssue, createProject, getArtifactText } from "./api";
-import { connectedDot, documentEditor, openSpec, placeCaret } from "./editor";
-import { expect, type Locator, test } from "./test";
+import { authorship, connectedDot, documentEditor, openSpec, placeCaret } from "./editor";
+import { expect, test } from "./test";
 import { asUser } from "./users";
 
 // A person types a block's Markdown marker on an empty line and the editor's input rule takes it:
@@ -35,25 +35,6 @@ const MARKERS = [
     stored: (words: string) => `\`\`\`\n${words}\n\`\`\``,
   },
 ];
-
-/** The block's text a caret can enter, in runs, each with the person its authorship mark names
- *  (`data-by`), or null where no authorship mark covers it. */
-function authorship(block: Locator): Promise<[string, string | null][]> {
-  return block.evaluate((root) => {
-    const runs: [string, string | null][] = [];
-    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
-      const text = node.textContent ?? "";
-      if (node.parentElement?.isContentEditable !== true || text === "") continue;
-      const by =
-        node.parentElement.closest('[data-proof="authored"]')?.getAttribute("data-by") ?? null;
-      const last = runs.at(-1);
-      if (last !== undefined && last[1] === by) last[0] += text;
-      else runs.push([text, by]);
-    }
-    return runs;
-  });
-}
 
 for (const { name, marker, tag, stored } of MARKERS) {
   // SLOW(>=2s): Bob types a paragraph in an editor of his own, Alice types two blocks in hers,
