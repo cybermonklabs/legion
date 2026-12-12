@@ -323,12 +323,11 @@ const SessionAccessChannel = "dispatch_session_access_changed"
 // commit.
 const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', '')`
 
-// eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey, and an event naming none
-// of them is one of exactly three kinds, each told by its payload: a session-addressed message or
-// viewer state (agentEventSessionID), keyed "agent:<session>"; a priority's write
-// (model.PriorityEventPayload, `priority.updated`), keyed "priority:<id>"; and a group's write
-// (model.AccessGroupEventPayload, `access_group.changed`), keyed "access_group:<name>", since a
-// group belongs to no project. Any other ownerless event is refused, so there is still no
+// eventOwnerKey requires at most one of IssueKey/ArtifactID/ProjectKey. An event naming none
+// is a session-addressed message or viewer state (agentEventSessionID), keyed "agent:<session>";
+// a priority's write, keyed "priority:<id>"; a group's write, keyed "access_group:<name>"; or a
+// late document index's publication, keyed "references:<artifact>". Their typed payloads supply
+// their keys. Any other ownerless event is refused, so there is still no
 // ownerless event for a plain configuration change: a cross-project singleton settings table (no
 // project, issue, or artifact of its own) has nothing valid to pass here. See
 // api/settings_delivery.go's putDeliverySettings doc comment for a worked example of a route that
@@ -364,6 +363,11 @@ func eventOwnerKey(e model.Event) (string, error) {
 				return "", fmt.Errorf("ownerless group event requires type access_group.changed and a group name")
 			}
 			return "access_group:" + payload.Name, nil
+		case model.ReferencesPublishedEventPayload:
+			if e.Type != "references.published" || payload.ArtifactID == "" {
+				return "", fmt.Errorf("ownerless references event requires type references.published and an artifact id")
+			}
+			return "references:" + payload.ArtifactID, nil
 		}
 		sessionID, err := agentEventSessionID(e)
 		if err != nil {
@@ -478,10 +482,8 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // It is the half of Notify that does not depend on who acted, and it is what the outbox puts on
 // the wire (`quiet`), because the two answer different questions. Notify answers whether to wake
 // the route, the claimant and the authors, so an agent's own comment is not a wake. Quiet answers
-// whether the event is worth showing at all, so an agent's comment, document or ask is not quiet:
-// a session that subscribed to `notifications.dispatch.issue.<KEY>.>` asked for exactly that
-// activity (skills/dispatch/SKILL.md), and a reader that skipped every non-notifying frame saw
-// none of it.
+// whether the event is worth showing at all. An issue subscriber needs agents' activity even
+// when that activity does not wake the issue's route.
 func Quiet(e model.Event) bool {
 	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
 		return true
@@ -492,6 +494,9 @@ func Quiet(e model.Event) bool {
 		}
 	}
 	switch e.Type {
+	case "references.published":
+		// A late index publishes positions for cursor readers, not an owner's activity.
+		return true
 	case "issue.updated":
 		// A write to one issue that moves what it passes down to the issues under it that take
 		// their priority from it - a change or a clear of its own priority, a move, a detach -

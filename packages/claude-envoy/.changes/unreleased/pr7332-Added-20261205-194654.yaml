@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Ship one Legion plugin for each role under `legion/roles/<role>/`, beside one plugin for each
+  pinned community package. Each session loads only its role's pinned skills and agent
+  definitions.
+time: 2026-12-05T19:46:54Z
+custom:
+  Issue: pr7332

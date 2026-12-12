@@ -10,6 +10,7 @@ go_library(
         "codecs.go",
         "commit.go",
         "controller.go",
+        "controller_notices.go",
         "design_news_told.go",
         "fleet_alerts.go",
         "idle.go",
@@ -53,6 +54,7 @@ go_library(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store/migrations",
+        "//packages/daemon/internal/store/noticelog",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/tlsalert",
@@ -74,6 +76,9 @@ go_test(
     srcs = glob(["*_test.go"]),  # keep
     data = glob(["testdata/**"]),
     embed = [":store"],
+    # Its tests use the Postgres server LEGION_TEST_PG_DSN names, which the job runs: no input of
+    # the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",

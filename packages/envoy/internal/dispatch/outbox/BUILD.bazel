@@ -33,6 +33,7 @@ go_library(
         "role_expiry_notices.go",
         "role_undelivered_notes.go",
         "send_answer.go",
+        "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/outbox",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -137,6 +138,7 @@ go_test(
         "unpinned_role_settled_mention_test.go",
         "unpinned_role_unresolved_test.go",
         "window_test.go",
+        "write_recipients_test.go",
     ],
     args = [
         "-test.skip",
@@ -149,6 +151,9 @@ go_test(
         "//packages/envoy/internal/dispatch:tree",  # keep
     ],
     embed = [":outbox"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused.
+    tags = ["external"],  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -200,5 +205,11 @@ go_test_part(
         anchored(ALONE),
         "-test.parallel=1",
     ],
-    tags = ["exclusive"],
+    # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no
+    # input of the test's action holds that server's state, so no pass of it is reused. These
+    # tags replace the ones it would take from outbox_test, so they name external again.
+    tags = [
+        "exclusive",
+        "external",
+    ],
 )

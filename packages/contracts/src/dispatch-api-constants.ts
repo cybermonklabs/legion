@@ -318,6 +318,20 @@ export const INBOX_DISMISSED_PAGE = 200;
  *  that it answered. */
 export const INBOX_THREAD_KINDS = ["reply", "agent"] as const;
 
+/** The types the Inbox draws a thread row as, which `POST /api/v1/me/inbox/read-by-type` and
+ *  `POST /api/v1/me/inbox/dismiss-by-type` narrow by in `type`: the thread of an ask is its ask's
+ *  type (`MyReplyRow.ask_type`: a question, a decision block's ask or an approval request), a
+ *  comment thread and an issue message thread are their kinds, and an Agent row is `agent`. Every
+ *  type but `agent` is a Reply row's. */
+export const INBOX_THREAD_TYPES = [
+  "question",
+  "decision",
+  "approval",
+  "comment",
+  "message",
+  "agent",
+] as const;
+
 /** A row id `POST /api/v1/me/inbox/dismiss` names a thread by, as the Inbox draws its rows: a Reply
  *  row is `reply:<thread id>` and an Agent row `agent:<root message id>`, each id a uuid. An Ask
  *  row, the third kind the Inbox draws, has no Dismiss at all, and naming `ask:<id>` is
@@ -416,8 +430,10 @@ export const HANDOFF_BODIES_MAX_IDS = 20;
  * `IDEMPOTENCY_LEASE_MS`) is `409 IDEMPOTENCY_KEY_IN_FLIGHT` with `Retry-After: 1`, which a client
  * asks again after. A 5xx, 401, 408 or 429 is not stored, so the next attempt runs the request
  * again - unless the first attempt's write committed before its answer was lost, which a repeat
- * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for. Keys belong to the signed-in login that sent
- * them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
+ * is answered `409 IDEMPOTENCY_KEY_COMMITTED` for, or the first attempt was a `POST
+ * /api/v1/definitions` that had called its model, whose 5xx is stored, so a repeat is answered it,
+ * or the definition it committed, and the model is not called again. Keys belong to the signed-in
+ * login that sent them and are kept `IDEMPOTENCY_KEY_TTL_MS`.
  * Five routes answer a repeat from the record they made rather than the stored body: `POST
  * /api/v1/agents/{session_id}/messages`, `POST /api/v1/broadcasts`, `POST
  * /api/v1/issues/{key}/messages`, `POST /api/v1/issues/{key}/comments` and `POST
@@ -483,11 +499,12 @@ export const DISPATCH_LOGIN_CHANGED = "LOGIN_CHANGED";
 /**
  * Whether an attempt Dispatch answered with `status` (and `code`, its error body's) ended without
  * Dispatch's verdict on the key, so a client asks again under the same key: an outage (`outage`: a
- * 5xx, a 408 or a 429, none of which Dispatch stores, `IDEMPOTENCY_KEY_HEADER`), or
+ * 5xx, a 408 or a 429, which Dispatch does not store, `IDEMPOTENCY_KEY_HEADER`), or
  * `409 IDEMPOTENCY_KEY_IN_FLIGHT` (the first request under the key is still running), which is
  * Dispatch's keyed-write layer rather than an outage. Any other answer is Dispatch's verdict, and
  * the same key would be answered with it again. The page and the `dispatch` command both retry by
- * this one rule.
+ * this one rule, but for the one 5xx Dispatch stores, a Define's after its model call, which the
+ * page reads as Dispatch's refusal before it asks this rule.
  */
 export function retriesUnderKey(status: number, code: string | undefined): boolean {
   return outage(status) || (status === 409 && code === IDEMPOTENCY_KEY_IN_FLIGHT);
@@ -645,7 +662,14 @@ export const POSSIBLY_DELIVERED_CAUSES: readonly string[] = [
  *  as a plain string, and this is the closed list it means. */
 export const SEARCH_RESULT_KINDS = ["issue", "document", "comment", "ask", "message"] as const;
 
-/** `SearchResponse.degraded` when search could not obtain a query embedding. */
+/** `SearchResponse.degraded` when the meaning half did not run for this request, because no
+ *  query embedding came back or because every meaning-search slot stayed held through the
+ *  search's short wait for one, and the search answered by keywords alone. A busy search shares
+ *  this value rather than having one of its own because every released client already reads it
+ *  as keyword-only and drops a value it does not know, which then warns of nothing (envoy-client's
+ *  search-answer.test.ts, "a busy search's answer prints the keyword-only warning that released
+ *  clients print"). Where a busy search's keywords found nothing, Dispatch answers
+ *  `503 SEARCH_BUSY` instead, since an empty page would not show that nothing matches. */
 export const SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE = "embedder_unavailable";
 
 /** `SearchResponse.degraded` when the meaning statement timed out and keyword search found hits. */

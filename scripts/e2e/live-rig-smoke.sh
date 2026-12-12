@@ -70,6 +70,10 @@
 #                         names the grants file, which cannot be read, and LEGION_E2E_RIG_GRANTS.
 # Any other argument is refused with exit 2.
 set -euo pipefail
+# The run's shell is a child subreaper, so every process the run starts stays below it
+# (lib/subreaper.sh).
+# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
+. "$(dirname "$0")/lib/subreaper.sh"
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # The scratch Dispatch the driver starts is built from the checkout this names: the driver runs
