@@ -457,7 +457,7 @@ Anything missing, failed or inconclusive leaves the mirror row ahead and holds t
 Only `StartNextChange` queues the marked row, atomically writing its generation, NextChange and status todo.
 Its marked event never moves the record: `ownNextChangeWrite` consumes it before re-entry.
 Current done with NextChange zero therefore follows either the change's end in `endChange`/`changeMerged`, or a fresh-generation writer that superseded it with an admitted todo before the current generation closed.
-`enterChild` is that fresh-generation writer for ReenterChild and adoption's todo branch.
+`writeEntered` is that fresh-generation writer: ReenterChild reaches it through `reenteredChild`, adoption's todo branch through `enterChild`.
 Adoption's non-todo branch copies NextChange, and a person's or owner's done during an open change leaves it set.
 `readmit` clears it but makes an own root with HandedOverFrom, which this predicate excludes.
 

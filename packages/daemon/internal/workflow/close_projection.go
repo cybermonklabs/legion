@@ -413,23 +413,33 @@ func (p *closeProjection) project(ctx context.Context, tx pgx.Tx, fact intake.Fa
 	if refusal, err := p.engine.requestRefusal(ctx, tx, fact); err != nil || refusal != nil {
 		return err
 	}
-	return projector(p, ctx, tx)
+	return projector(p, ctx, tx, fact)
 }
+
+// closeProjector projects one fact onto p's maps (project).
+type closeProjector func(p *closeProjection, ctx context.Context, tx pgx.Tx, fact intake.Fact) error
 
 // closeProjectorOf is the projection of fact's kind (project), nil for a kind that cannot reach a
 // member's close: a check's wake or bound and a defect's report among them, which cannot clear the
 // last hold. It is the one inventory of the facts a close's preparation reads for
 // (prepareCloses).
-func closeProjectorOf(fact intake.Fact) func(*closeProjection, context.Context, pgx.Tx) error {
-	switch fact := fact.(type) {
+func closeProjectorOf(fact intake.Fact) closeProjector {
+	switch fact.(type) {
 	case intake.CloseChecksRead:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.checkRead(ctx, tx, fact) }
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			return p.checkRead(ctx, tx, f.(intake.CloseChecksRead))
+		}
 	case intake.DefectWithdrawal:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.withdraw(ctx, tx, fact) }
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			return p.withdraw(ctx, tx, f.(intake.DefectWithdrawal))
+		}
 	case intake.CheckReport:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.checkReport(ctx, tx, fact) }
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			return p.checkReport(ctx, tx, f.(intake.CheckReport))
+		}
 	case intake.CheckLookEnded:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error {
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			fact := f.(intake.CheckLookEnded)
 			check, err := p.engine.endedLookOf(ctx, tx, fact)
 			if err != nil || check == nil {
 				return err
@@ -438,28 +448,47 @@ func closeProjectorOf(fact intake.Fact) func(*closeProjection, context.Context, 
 			return p.endLook(ctx, tx, *check)
 		}
 	case intake.ClaimFailed:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.failed(ctx, tx, fact) }
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			return p.failed(ctx, tx, f.(intake.ClaimFailed))
+		}
 	case intake.HandoffComplete:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.handoff(ctx, tx, fact) }
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			return p.handoff(ctx, tx, f.(intake.HandoffComplete))
+		}
 	case intake.DispatchIssue:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error {
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			fact := f.(intake.DispatchIssue)
 			p.observed[fact.Key] = intake.IssueStatus{Key: fact.Key, Status: fact.Status, Seq: fact.Seq}
 			return p.dispatch(ctx, tx, fact)
 		}
 	case intake.PullRequestOpened:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.opened(ctx, tx, fact) }
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			return p.opened(ctx, tx, f.(intake.PullRequestOpened))
+		}
 	case intake.PullRequestMerged:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.merged(ctx, tx, fact) }
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			return p.merged(ctx, tx, f.(intake.PullRequestMerged))
+		}
 	case intake.PullRequestClosed:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.closedPR(ctx, tx, fact) }
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			return p.closedPR(ctx, tx, f.(intake.PullRequestClosed))
+		}
 	case intake.PullRequestLinkReadDone:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.linkRead(ctx, tx, fact) }
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			return p.linkRead(ctx, tx, f.(intake.PullRequestLinkReadDone))
+		}
 	case intake.PullRequestBranchReadDone:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.branchRead(ctx, tx, fact) }
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			return p.branchRead(ctx, tx, f.(intake.PullRequestBranchReadDone))
+		}
 	case intake.ControllerTick:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.tick(ctx, tx, fact) }
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			return p.tick(ctx, tx, f.(intake.ControllerTick))
+		}
 	case intake.DaemonBooted:
-		return func(p *closeProjection, ctx context.Context, tx pgx.Tx) error { return p.booted(ctx, tx, fact) }
+		return func(p *closeProjection, ctx context.Context, tx pgx.Tx, f intake.Fact) error {
+			return p.booted(ctx, tx, f.(intake.DaemonBooted))
+		}
 	}
 	return nil
 }
@@ -750,7 +779,7 @@ func (p *closeProjection) takeLinks(ctx context.Context, tx pgx.Tx, issue record
 		if err != nil {
 			return err
 		}
-		if addedLinkOwner(issue.Key, pr) != "" {
+		if _, refused := addedLinkOwner(issue.Key, pr); refused {
 			if err := p.refuse(ctx, tx, link, record.LinkRefusedOtherIssue, false); err != nil {
 				return err
 			}
@@ -796,10 +825,14 @@ func (p *closeProjection) judgeMerge(ctx context.Context, tx pgx.Tx, issue recor
 }
 
 // verifyingSet projects judgeVerifyingSet: where nothing of the set holds the close, the newest
-// merge of the run (verifyingSetOf) is kept as the snapshot (keepMerge), and a changed snapshot
+// merge of the run (verifyingSetMerge) is kept as the snapshot (keepMerge), and a changed snapshot
 // enters the issue into verifying again; otherwise the close is judged.
 func (p *closeProjection) verifyingSet(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest) error {
-	_, merge, err := p.engine.verifyingSetOf(ctx, tx, issue, applied)
+	holds, err := setHolds(ctx, p, p.engine.cfg.RepositoryRenames, tx, issue.Key)
+	if err != nil {
+		return err
+	}
+	merge, err := p.engine.verifyingSetMerge(ctx, tx, issue, applied, holds)
 	if err != nil {
 		return err
 	}
@@ -882,6 +915,7 @@ func (p *closeProjection) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScop
 	}
 	now := p.engine.now()
 	var ended *record.WaitChangeEnd
+	var view *closeView
 	var row Row
 	var ok bool
 	if leaves {
@@ -897,11 +931,13 @@ func (p *closeProjection) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScop
 		if ended, err = p.mergeEntry(ctx, tx, &s, pr, now); err != nil {
 			return err
 		}
-		if row, ok, _, err = p.engine.lingeringMergeRow(ctx, tx, s, now); err != nil || !ok {
+		var lingering closeView
+		if row, ok, lingering, err = p.engine.lingeringMergeRow(ctx, tx, s, now); err != nil || !ok {
 			return err
 		}
+		view = &lingering
 	}
-	return p.mergeMove(ctx, tx, s, row, ended, now)
+	return p.mergeMove(ctx, tx, s, row, view, ended, now)
 }
 
 // mergeEntry projects the change the merge ends (mergeEndOf) and the merger's owed completion
@@ -929,19 +965,23 @@ func (p *closeProjection) mergeEntry(ctx context.Context, tx pgx.Tx, s *TaskScop
 
 // mergeMove projects the move row makes of s's task at its merge onto s's copy, as the handler
 // writes that copy: into done, a close the tree's linger keeps in place (depart), or into verifying
-// at now, where no read made before counts (enterWait), with the change the merge ended.
-func (p *closeProjection) mergeMove(ctx context.Context, tx pgx.Tx, s TaskScope, row Row, ended *record.WaitChangeEnd, now time.Time) error {
+// at now, where no read made before counts (enterWait), with the change the merge ended. A lingering
+// merge reuses view from lingeringMergeRow; a running tree reads its entry's view here.
+func (p *closeProjection) mergeMove(ctx context.Context, tx pgx.Tx, s TaskScope, row Row, view *closeView, ended *record.WaitChangeEnd, now time.Time) error {
 	switch row.To {
 	case phase.Done:
 		return p.depart(ctx, tx, s.issue, record.DoneStatus, true)
 	case phase.Verifying:
-		entering := s.issue
-		entering.Phase, entering.Hold = phase.Verifying, nil
-		view, err := p.engine.closeWaitFrom(ctx, tx, entering, now)
-		if err != nil {
-			return err
+		if view == nil {
+			entering := s.issue
+			entering.Phase, entering.Hold = phase.Verifying, nil
+			read, err := p.engine.closeWaitFrom(ctx, tx, entering, now)
+			if err != nil {
+				return err
+			}
+			view = &read
 		}
-		if err := p.engine.enterWait(&s.issue, view, ended, now); err != nil {
+		if err := p.engine.enterWait(&s.issue, *view, ended, now); err != nil {
 			return err
 		}
 		s.issue.Phase, s.issue.Hold, s.issue.Status = phase.Verifying, nil, PhaseStatus(phase.Verifying)

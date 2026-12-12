@@ -374,11 +374,12 @@ func consumedReading(issue record.Issue, source intake.ReadingSource) bool {
 // its todo. The record now stands at done with no change open, so a later transaction wrote that
 // done, and between the start and that done either the change ended (endChange, or changeMerged at
 // the merge), which stands the issue in verifying, where the close then commits, or a later
-// generation replaced it through a write that clears the field and the status (enterChild, by
-// ReenterChild or by adoption's todo), so the done is that later generation's. Re-admission clears
-// the field too, but it makes the issue the root of a tree of its own with HandedOverFrom set, which
-// record.ClosedMemberReading refuses. Adoption of a member whose status is not todo, and a person's or
-// the owning architect's done during an open change, leave the field set, and that reading holds.
+// generation replaced it through a write that clears the field and the status (writeEntered, by
+// ReenterChild or, through enterChild, by adoption's todo), so the done is that later generation's.
+// Re-admission clears the field too, but it makes the issue the root of a tree of its own with
+// HandedOverFrom set, which record.ClosedMemberReading refuses. Adoption of a member whose status
+// is not todo, and a person's or the owning architect's done during an open change, leave the
+// field set, and that reading holds.
 func (e *Engine) markedTodoWitness(ctx context.Context, tx pgx.Tx, issue record.Issue, change intake.StatusChange) (*record.StatusWriteID, error) {
 	if change.WriteID == "" || issue.Phase != phase.Done || issue.Status != record.DoneStatus || issue.NextChange != 0 {
 		return nil, nil

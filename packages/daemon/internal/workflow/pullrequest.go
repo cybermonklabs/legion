@@ -353,7 +353,8 @@ type pullRequestOpen struct {
 // names the pull request; the row the record holds of it (replacedPullRequest), which keeps it for
 // the issue that recorded it first; the row the open writes, a reopen's carrying what the record
 // kept of the pull request (classify.Reopen), and the task whose branch it is on; and the fences
-// of a late or redelivered open and of a cleared pull request's clock. It writes and logs nothing.
+// of a late or redelivered open and of a cleared pull request's clock. It writes nothing;
+// issueForBranch registers a log where no task holds the branch.
 func (e *Engine) openOf(ctx context.Context, tx pgx.Tx, fact intake.PullRequestOpened) (pullRequestOpen, error) {
 	issue, err := e.issueForBranch(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
@@ -573,7 +574,7 @@ func readHeadMoved(pr record.PullRequest, fact intake.PullRequestSynchronized) b
 	return fact.ReadHeadSHA != "" && (pr.HeadSHA != fact.ReadHeadSHA || !pr.HeadUpdatedAt.Equal(fact.ReadHeadUpdatedAt))
 }
 
-// synchronizedRow is pr, the record's open row, as the synchronize fact leaves it before anything
+// synchronizedRow is pr, the record's row, as the synchronize fact leaves it before anything
 // is written (pullRequestSynchronized), and whether the synchronize writes it. A synchronize older
 // than the newest applied (late) only names the move its arrival took (classify.NameMove), and
 // writes only where that changed the head run. Any other writes the base it names, the head it

@@ -123,7 +123,7 @@ func WorkBeneath(issue Issue, members []Issue) []string {
 // AcceptedAncestorOf is the issue above key, in key's own tree, that the daemon has already
 // accepted (AcceptedAncestor), and "" when none has been or key is not recorded. It reads the
 // tree's records in one query, and it is what the workflow asks when a child of such an ancestor
-// enters the tree (engine's enterChild), which is the one caller that holds no read of the tree
+// enters the tree (engine's writeEntered), which is the one caller that holds no read of the tree
 // already. The two doors into the workflow — release_children and rerun_child, which refuse
 // CHILD_UNDER_ACCEPTED_PARENT — read the tree once for the whole request and ask
 // AcceptedAncestorIn of it instead.

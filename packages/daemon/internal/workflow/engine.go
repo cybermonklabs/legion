@@ -1345,7 +1345,7 @@ func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, 
 	if resolution.Refusal != "" {
 		return e.refuseChild(ctx, tx, root, fact.Key, fact.Parent, fact.ResolvedRepo, resolution)
 	}
-	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), false, resolution); err != nil {
+	if err := e.enterChild(ctx, tx, root, fact, root.TreeRun(), resolution); err != nil {
 		return err
 	}
 	runs, err := factRunsOf(ctx)
@@ -1435,7 +1435,7 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	if err := e.ClearGeneration(ctx, tx, child, e.now()); err != nil {
 		return err
 	}
-	if err := e.writeEntered(ctx, tx, *root, reenteredChild(*root, child, fact)); err != nil {
+	if err := e.writeEntered(ctx, tx, reenteredChild(*root, child, fact)); err != nil {
 		return err
 	}
 	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
@@ -1467,22 +1467,17 @@ func reenteredChild(root, child record.Issue, fact intake.DispatchIssue) record.
 	return childEntry(root, fact, child.Generation+1, fact.Requester != claim.RoleArchitect, recordedResolution(child))
 }
 
-// enterChild records a todo child under root's live tree, admitted at generation on the
-// repository at names, at its default branch and with GitHub's spelling of it. A re-entered child
-// keeps the repository it was first recorded with, but not the mark of a run it had before
-// (record.Issue.TakenBack): the run this opens is a new one, which has stood in no phase yet, and
-// a blocker it now waits on holds it like any other child's. readmitted says the run is a person's
-// re-admission of the child (ReenterChild), which the record keeps as the generation it opened and
-// the sequence of fact, the move (record.Issue.ReadmittedGeneration, ReadmittedSeq); a child
-// entered for the first time or adopted is none.
+// enterChild records a newly seen or adopted todo child under root's live tree, admitted at
+// generation on the repository at names, at its default branch and with GitHub's spelling of it.
+// An adopted child keeps the repository it was first recorded with, but not the mark of a run it
+// had before (record.Issue.TakenBack): this run is new, so a blocker holds it like any other child.
+// A recorded child re-enters through ReenterChild, reenteredChild and writeEntered instead.
 //
-// It is the one door every child enters its tree through — the architect's release_children, a
-// person's move of a child to todo, and a rerun or reopen through ReenterChild — and it starts
-// nothing. A child is an issue the admission cap counts now, so what starts its first phase is
-// its slot: it waits at phase.Admitted in the waiting line (record.Waiting), behind its tree's
-// design gate and behind whatever unfinished Dispatch issue it names, and admission's promotion
-// starts it (gateOpened) when the line reaches it. The gate and the blockers are therefore read
-// where the line is read, once for the whole project, rather than here once per child.
+// It starts nothing. A child is an issue the admission cap counts now, so what starts its first
+// phase is its slot: it waits at phase.Admitted in the waiting line (record.Waiting), behind its
+// tree's design gate and unfinished Dispatch issues. Admission's promotion starts it (gateOpened)
+// when the line reaches it. The gate and blockers are read where the line is read, once for the
+// whole project, rather than here once per child.
 //
 // A child entering beneath an ancestor the daemon has already accepted waits while that ancestor
 // stands in retro or merging before anything starts it (record.AcceptedAncestor, which the
@@ -1495,9 +1490,8 @@ func reenteredChild(root, child record.Issue, fact intake.DispatchIssue) record.
 // It draws nothing: the one entry the daemon holds no record of the child before is
 // recordChild's, which draws that child's issue-unit experiments in this same transaction once
 // this has recorded it.
-func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, generation uint64,
-	readmitted bool, at Resolution) error {
-	return e.writeEntered(ctx, tx, root, childEntry(root, fact, generation, readmitted, at))
+func (e *Engine) enterChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue, generation uint64, at Resolution) error {
+	return e.writeEntered(ctx, tx, childEntry(root, fact, generation, false, at))
 }
 
 // childEntry is the record of a todo child fact shows entering root's live tree at generation on
@@ -1514,13 +1508,13 @@ func childEntry(root record.Issue, fact intake.DispatchIssue, generation uint64,
 	return child
 }
 
-// writeEntered writes child, a todo child entering root's tree (childEntry), and tells the
+// writeEntered writes child, a todo child entering its tree (childEntry), and tells the
 // architect above it of an ancestor the daemon has already accepted that it waits under.
-func (e *Engine) writeEntered(ctx context.Context, tx pgx.Tx, root, child record.Issue) error {
+func (e *Engine) writeEntered(ctx context.Context, tx pgx.Tx, child record.Issue) error {
 	if err := e.WriteIssue(ctx, tx, child); err != nil {
 		return err
 	}
-	ancestor, err := record.AcceptedAncestorOf(ctx, e.store, tx, root.Tree, child.Key, *child.Parent)
+	ancestor, err := record.AcceptedAncestorOf(ctx, e.store, tx, child.Tree, child.Key, *child.Parent)
 	if err != nil || ancestor == "" {
 		return err
 	}
@@ -1914,7 +1908,7 @@ func (e *Engine) admitHandoff(ctx context.Context, tx pgx.Tx, fact intake.Handof
 		return handoffTaken{}, refusedLingering(*issue, fmt.Sprintf("the %s's completion of phase %s", fact.Role, reported)), false, nil
 	}
 	if late != nil {
-		return handoffTaken{s: s, row: row, pr: pr, reported: reported, late: late}, intake.Result{}, true, nil
+		return handoffTaken{row: row, late: late}, intake.Result{}, true, nil
 	}
 	returnTo, refusal := e.returnToOf(s, fact, reported, current)
 	if refusal != nil {

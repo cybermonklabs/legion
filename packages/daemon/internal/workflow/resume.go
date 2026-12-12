@@ -511,9 +511,9 @@ func (e *Engine) sweptMerge(ctx context.Context, tx pgx.Tx, listed record.Issue)
 	return issue, pr, nil
 }
 
-// snapshotToComplete is the merged row the boot's sweep completes issue's merge snapshot from
-// (sweepMerged, completeSnapshotFromRow): the row of its task that merges, read only for an issue
-// in verifying whose snapshot is not complete (completes). It writes nothing.
+// snapshotToComplete reads the row of issue's task that merges for the boot's sweep (sweepMerged),
+// only for an issue in verifying whose snapshot is not complete (completes). The row need not be
+// merged; snapshotCompletion checks that. It writes nothing.
 func (e *Engine) snapshotToComplete(ctx context.Context, tx pgx.Tx, issue record.Issue) (*record.PullRequest, bool, error) {
 	if issue.Phase != phase.Verifying || issue.Merge.Complete() {
 		return nil, false, nil

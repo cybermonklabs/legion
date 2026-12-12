@@ -35,7 +35,7 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		return false, err
 	}
 	before, given, removed, added, moved := change.before, change.given, change.removed, change.added, change.moved
-	if len(removed) > 0 || len(added) > 0 {
+	if change.changes() {
 		if err := e.store.ReplacePullRequestLinks(ctx, tx, issue.Key, given); err != nil {
 			return false, err
 		}
@@ -43,7 +43,7 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 	if e.cfg.LinksTaken != nil {
 		e.cfg.LinksTaken(ctx, issue.Key, given)
 	}
-	if len(removed) == 0 && len(added) == 0 {
+	if !change.changes() {
 		return false, nil
 	}
 	for _, link := range removed {
@@ -245,13 +245,13 @@ func (e *Engine) removedLinkRow(ctx context.Context, tx pgx.Tx, issue record.Iss
 }
 
 // addedLinkOwner is the issue that holds pr, the row of the pull request a link issue has just
-// taken names (linkAdded), where that is another issue, which refuses the link; "" where the
-// record holds no row of it, whose read is owed, or holds it for issue.
-func addedLinkOwner(issue string, pr *record.PullRequest) string {
-	if pr == nil || pr.Issue == issue {
-		return ""
+// taken names (linkAdded), and whether that owner differs from issue, which refuses the link.
+// A missing row refuses nothing; its read is owed.
+func addedLinkOwner(issue string, pr *record.PullRequest) (string, bool) {
+	if pr == nil {
+		return "", false
 	}
-	return pr.Issue
+	return pr.Issue, pr.Issue != issue
 }
 
 // linkAdded is link, a link of issue to a pull request that the record did not hold for issue
@@ -272,8 +272,8 @@ func (e *Engine) linkAdded(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		}
 		return nil
 	}
-	owner := addedLinkOwner(issue.Key, pr)
-	if owner == "" {
+	owner, refused := addedLinkOwner(issue.Key, pr)
+	if !refused {
 		return nil
 	}
 	return e.refuseLink(ctx, tx, issue, link, record.LinkRefusedOtherIssue, owner)
@@ -520,7 +520,8 @@ type linkReading struct {
 // pull request holds the link unserved (with the App that is missing) or unreadable; a head in a
 // fork, or in a fork GitHub no longer has, holds it a fork's; and a pull request the record holds
 // for another issue, or holds no row of and that stands on a branch a task of another issue holds,
-// holds it that issue's. It writes and logs nothing.
+// holds it that issue's. It writes nothing; issueForBranch registers a log where no task holds the
+// branch.
 func (e *Engine) judgeLinkRead(ctx context.Context, tx pgx.Tx, fact intake.PullRequestLinkReadDone) (linkReading, error) {
 	link, err := e.linkOf(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {

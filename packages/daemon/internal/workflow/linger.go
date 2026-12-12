@@ -863,11 +863,15 @@ func mergeWaitOf(issue record.Issue) mergeWait {
 
 // judgeVerifyingSet judges again the set of issue, which waits in verifying, at a fact of that set.
 func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
-	holds, merge, err := e.verifyingSetOf(ctx, tx, issue, applied)
+	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 	if err != nil {
 		return judgedMerge{}, err
 	}
 	held, err := storedWaitOf(issue)
+	if err != nil {
+		return judgedMerge{}, err
+	}
+	merge, err := e.verifyingSetMerge(ctx, tx, issue, applied, holds)
 	if err != nil {
 		return judgedMerge{}, err
 	}
@@ -934,19 +938,16 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 	return e.waitEntered(ctx, tx, issue, view, nil)
 }
 
-// verifyingSetOf is what a judge of the set of issue, which waits in verifying, reads before it
-// writes anything (judgeVerifyingSet): the links of its set that hold its close (setHolds), and,
-// where none does, the newest merge of its run (newestMergeOfRun), nil for none, which that judge
-// writes as the merge snapshot (keepMergeOfRun) and enters the issue into verifying again at where
-// the snapshot changes (reenterVerifying). It writes nothing; its one side effect is the line
-// newestMergeOfRun registers where a held snapshot merge counts.
-func (e *Engine) verifyingSetOf(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest) ([]heldLink, *record.PullRequest, error) {
-	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
-	if err != nil || len(holds) > 0 {
-		return holds, nil, err
+// verifyingSetMerge is the newest merge of issue's run (newestMergeOfRun), nil where holds keeps
+// its close waiting or no merge counts. judgeVerifyingSet writes it as the merge snapshot
+// (keepMergeOfRun) and enters the issue into verifying again where the snapshot changes
+// (reenterVerifying). It writes nothing; its one side effect is the line newestMergeOfRun
+// registers where a held snapshot merge counts.
+func (e *Engine) verifyingSetMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, applied *record.PullRequest, holds []heldLink) (*record.PullRequest, error) {
+	if len(holds) > 0 {
+		return nil, nil
 	}
-	merge, err := e.newestMergeOfRun(ctx, tx, issue, applied)
-	return holds, merge, err
+	return e.newestMergeOfRun(ctx, tx, issue, applied)
 }
 
 // closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set.

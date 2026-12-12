@@ -174,7 +174,7 @@ type Issue struct {
 	// lasts through that phase's end and its root's leave into a linger, and re-admission keeps it
 	// when the root's own tree comes back, the work that earned it. Every other path that opens a run
 	// starts the run clean: a child's re-entry into its tree records its new generation without it
-	// (workflow.Engine.enterChild), and re-admission clears it when another tree's work reaches a root
+	// (workflow.Engine.ReenterChild), and re-admission clears it when another tree's work reaches a root
 	// of its own without its run (admit.Admission.readmit), what that child ran being its old tree's.
 	// An orphan that carries its run keeps the mark with it, the run being its new tree's from then
 	// on. So no issue is exempt from the blocker check unless the run it is exempt for is the run it

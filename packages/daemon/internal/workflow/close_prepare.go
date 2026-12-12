@@ -343,6 +343,9 @@ func (e *Engine) closeSourceScope(ctx context.Context, tx pgx.Tx, issue record.I
 				continue
 			}
 			visited[key], more = true, true
+			if prepared, ok := closePreparedFor(ctx, key); !ok || prepared.source == nil {
+				return false, nil
+			}
 			current, err := e.store.Issue(ctx, tx, key)
 			if err != nil || current == nil {
 				return false, err

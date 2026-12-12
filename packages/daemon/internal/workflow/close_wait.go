@@ -686,9 +686,10 @@ func readCounted(read *record.CheckRead, entered time.Time) bool {
 // record.CloseFacts.AfterMergeBasis. Nothing beneath it may remain in the workflow, no pull request
 // of its set may hold its close (checkHeldBack), no reason of a next change may wait, no check may
 // compute as failed, and no change may remain open. It opens the check of each merge of the run
-// that no check stands for (openChecksInVerifying). So the bound never counts from a read whose
-// basis does not count for the recorded merge, and a fail's next change opens the check of its own
-// merge. A read that counts at a later merge opens the checks of the recorded merges all the same.
+// that no check stands for (unopenedVerifyingMerges, openVerifyingMerges). So the bound never counts
+// from a read whose basis does not count for the recorded merge, and a fail's next change opens the
+// check of its own merge. A read that counts at a later merge opens the checks of the recorded merges
+// all the same.
 // A merged root whose children still run opens its checks at the read its last child's leave
 // queues, so their bound counts from that open. An issue whose set held its close opens its checks
 // at the read the end of that hold queues (judgeVerifyingSet). A project that runs no production
@@ -733,8 +734,8 @@ func (e *Engine) checksOpenAtRead(ctx context.Context, tx pgx.Tx, issue record.I
 // included, has a check of its own and none replaces another. A merge
 // into another issue's branch (record.PullRequest.MergedIntoIssueBase) opens none here: its change
 // reaches the default branch only through a later merge, which the leave follows
-// (checkPathsAtClose). The read in verifying (openCheckAtRead) and the end of a next change with no
-// pull request (endChange) open the checks of an issue in verifying here. No check opens here while
+// (checkPathsAtClose). The end of a next change with no pull request (endChange) opens the checks of
+// an issue in verifying here. No check opens here while
 // this process's boot has still to take the links of the running issues (awaitsBoot): until then
 // the store lacks each link Dispatch gained while no daemon of this release ran, so the hold of the
 // set (checkHeldBack) cannot name an open pull request of such a link, and a check opened then
@@ -804,7 +805,7 @@ func (e *Engine) unopenedVerifyingMerges(ctx context.Context, tx pgx.Tx, issue r
 // of that hold for each place that opens the checks of an issue in verifying: the read there
 // (openCheckAtRead) and the end of a next change with no pull request (endChange). The hold while
 // this process's boot has still to take the links of the running issues is another, read from the
-// store (awaitsBoot) where both places open the checks (openChecksInVerifying).
+// store (awaitsBoot) where both places open the checks (openVerifyingMerges).
 func checkHeldBack(wait record.CloseWait) bool {
 	return len(wait.Beneath) > 0 || len(wait.PullRequests) > 0
 }

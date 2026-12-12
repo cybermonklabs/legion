@@ -124,7 +124,7 @@ func TestAnIssueExperimentIsDrawnForEachIssueOfATree(t *testing.T) {
 // (enterChild) and then draws its issue-unit experiments (drawExperiments), none for that engine.
 // The experiment is declared afterwards, in the engine named declared, and the person moves the
 // recorded child back to todo: that fact finds the record, so it goes through Engine.ReenterChild
-// instead, which enters the child through the same enterChild and draws nothing. The test
+// instead, which enters the child through reenteredChild and writeEntered and draws nothing. The test
 // depends on that difference, and holds the re-entry to it under a source that fails the test
 // when it is read (refusingSource); the fresh child at the end, LEGION-210, recorded through
 // recordChild by a third engine, drawing, which declares the same experiment, is drawn.
