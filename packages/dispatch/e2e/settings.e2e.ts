@@ -7,7 +7,9 @@ import {
   baseUrl,
   createIssue,
   createProject,
+  getEventLog,
   getIssue,
+  getIssueEvents,
   listProjectDefaultAssignees,
   putProjectDefaultAssignee,
   putProjectDefaultRepository,
@@ -110,7 +112,11 @@ test("a person sets a project's default repository in Settings, a new issue of t
     const setAnswer = await runClockUntil(page, set);
     expect(await firstAnswer).toBe(200);
     expect(setAnswer.request().postDataJSON()).toEqual({ repo: "acme/widgets" });
-    expect(await setAnswer.json()).toEqual({ project: "CORE", repo: "acme/widgets" });
+    expect(await setAnswer.json()).toEqual({
+      project: "CORE",
+      repo: "acme/widgets",
+      write_recipients: { event_ids: [], items: [], known: true },
+    });
     await expect(box).toHaveValue("acme/widgets");
     await expect(clear).toBeVisible();
     const shot = testInfo.outputPath(`repository-default-${testInfo.project.name}.png`);
@@ -152,11 +158,30 @@ test("a person sets a project's default repository in Settings, a new issue of t
     // and reads None again, and the issue that took the default resolves to no repository.
     await page.goto("/settings");
     await expect(box).toHaveValue("acme/widgets");
+    // The Clear's write appends one event, CORE's `project.updated`, after the last event of the
+    // issue created above, and its answer names that event in its write recipients.
+    const before = Math.max(0, ...(await getIssueEvents(inheriting.key)).map((event) => event.id));
     const cleared = answerTo(page, "PUT", coreDefaultRepository);
     await clear.click();
     const clearAnswer = await cleared;
     expect(clearAnswer.request().postDataJSON()).toEqual({ repo: null });
-    expect(await clearAnswer.json()).toEqual({ project: "CORE", repo: null });
+    let clearEvents: number[] = [];
+    await expect
+      .poll(
+        async () => {
+          clearEvents = (await getEventLog({ after: before })).flatMap((event) =>
+            event.type === "project.updated" && event.payload.key === "CORE" ? [event.id] : []
+          );
+          return clearEvents.length;
+        },
+        { message: "the event log holds the Clear's project.updated event of CORE" }
+      )
+      .toBe(1);
+    expect(await clearAnswer.json()).toEqual({
+      project: "CORE",
+      repo: null,
+      write_recipients: { event_ids: clearEvents, items: [], known: true },
+    });
     await expect(box).toHaveValue("");
     await expect(box).toHaveAttribute("placeholder", "None");
     await expect(clear).toHaveCount(0);
