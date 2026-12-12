@@ -181,7 +181,7 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **k
         part_data = merge_data(data, [":all_files", "//:bazel_pins"])
     _go_test(data = _with_tool_data(name, part_data, declared), **common)
 
-def go_vet_darwin(name, data = [], tags = [], tools = [], cacheable = False):
+def go_vet_darwin(name, data = [], tags = [], tools = [], cacheable = False, job_go_build_cache = False):
     """The darwin vet of the Go module whose root is this package.
 
     One GOOS=darwin GOARCH=arm64 go vet for each tag set .github/scripts/go_build_tags.py reads
@@ -196,6 +196,8 @@ def go_vet_darwin(name, data = [], tags = [], tools = [], cacheable = False):
       tags: tags beside no-sandbox and requires-network (exclusive, where a unit runs it alone).
       tools: the names of bazel/tools/defs.bzl's TOOLS the vet runs, passed to step_test.
       cacheable: opt out of automatic external tagging for this target only, passed to step_test.
+      job_go_build_cache: read the Go build cache the job restored (LEGION_GO_BUILD_CACHE=job,
+        bazel/tools/with-tools.sh) rather than one of the test's own.
     """
     directory = native.package_name()
     root = "../" * (directory.count("/") + 1)
@@ -223,4 +225,5 @@ def go_vet_darwin(name, data = [], tags = [], tools = [], cacheable = False):
         ],
         tools = tools,
         cacheable = cacheable,
+        env = {"LEGION_GO_BUILD_CACHE": "job"} if job_go_build_cache else {},
     )

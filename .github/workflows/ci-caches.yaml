@@ -128,7 +128,8 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # Cold under the wrapper in text-checks (run 48892836948), the claims walk took 476.6 s and the
     # go list target 390.9 s; 30 is nearly four times the longer.
-    timeout-minutes: 30
+    # Scratch only (INFRA-8855 row F1): room for the reader after the fill.
+    timeout-minutes: 60
     outputs:
       go-textcheck-trimpath-arm64: ${{ steps.saved.outputs.go-textcheck-trimpath-arm64 }}
     steps:
@@ -186,6 +187,34 @@ jobs:
         env:
           KEY: ${{ steps.go-textcheck-trimpath.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-textcheck-trimpath-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
+
+      # Scratch only (INFRA-8855 row F1): the positive leg. Delete the build cache the fill left,
+      # restore the entry just saved from GitHub's store (a miss fails the job), and run the two
+      # targets on it as text-checks runs them.
+      - name: F1 delete the fill's build cache before reading the entry back
+        run: |
+          rm -rf -- ~/.cache/go-build
+          test ! -e ~/.cache/go-build
+          echo "F1 deleted $HOME/.cache/go-build"
+      - id: f1-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/go-build
+          key: go-textcheck-trimpath-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+          fail-on-cache-miss: true
+      - name: F1 run the two textcheck targets under the wrapper on the restored entry
+        env:
+          KEY: ${{ steps.f1-restore.outputs.cache-matched-key }}
+        run: |
+          GOCACHE=$(go env GOCACHE) .github/scripts/f1-run.sh textcheck-positive "$KEY" text-checks \
+            //packages/daemon/internal/textcheck:textcheck_claims_walk_test \
+            //packages/daemon/internal/textcheck:textcheck_go_list_test
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: f1-textcheck-positive
+          path: ${{ runner.temp }}/f1-out
+          if-no-files-found: ignore
 
   # go-notices: lint's notices step, on lint's runner, its key naming the architecture first.
   # why: .github/ci-notes/ci-caches.md#what-the-go-notices-fill-builds
@@ -561,7 +590,8 @@ jobs:
           - { family: go-envoy-darwin-vet, cache: go-build-darwin, goflags: '' }
           - { family: go-envoy-darwin-vet-trimpath, cache: go-build-darwin-trimpath, goflags: -trimpath }
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # Scratch only (INFRA-8855 row F1): room for each leg's reader after its fill.
+    timeout-minutes: 60
     env:
       FAMILY: ${{ matrix.family }}
     outputs:
@@ -635,6 +665,133 @@ jobs:
         env:
           KEY: ${{ steps.vet-cache.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "$FAMILY-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
+
+      # Scratch only (INFRA-8855 row F1): read the entry this leg just saved back from GitHub's
+      # store, seconds after the save, and run envoy-go-build's darwin vet on it the way the pull
+      # request that declares that vet runs it (.github/scripts/f1-run.sh). The leg's own files are
+      # deleted first, and the restore fails the leg on a miss, so the reader never reads them.
+      - name: F1 delete this leg's cache directory before reading the entry back
+        run: |
+          rm -rf -- "$RUNNER_TEMP/${{ matrix.cache }}"
+          test ! -e "$RUNNER_TEMP/${{ matrix.cache }}"
+          echo "F1 deleted $RUNNER_TEMP/${{ matrix.cache }}"
+      - id: f1-restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/${{ matrix.cache }}
+          key: ${{ matrix.family }}-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-${{ github.sha }}
+          fail-on-cache-miss: true
+      # envoy-go-build's setup-bazel, without the cache secrets: the remote cache stays off.
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-go-build
+          export-go-env: 'true'
+      - name: F1 vet envoy for darwin under the wrapper on the restored entry
+        env:
+          GOCACHE: ${{ runner.temp }}/${{ matrix.cache }}
+          KEY: ${{ steps.f1-restore.outputs.cache-matched-key }}
+          LEG: ${{ matrix.family == 'go-envoy-darwin-vet-trimpath' && 'positive' || 'negative' }}
+        run: .github/scripts/f1-run.sh "darwin-$LEG" "$KEY" envoy-go-build-vet-darwin //packages/envoy:go_vet_darwin
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: f1-vet-${{ matrix.family }}
+          path: ${{ runner.temp }}/f1-out
+          if-no-files-found: ignore
+
+  # Scratch only (INFRA-8855 row F1): the cold leg, the same vet and reader on an empty GOCACHE,
+  # with no needs since it restores no darwin family.
+  f1-vet-cold:
+    if: (inputs.only || 'all') == 'all'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-envoy-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
+      - name: Set up Bazel
+        uses: ./.github/actions/setup-bazel
+        with:
+          job: envoy-go-build
+          export-go-env: 'true'
+      - name: F1 vet envoy for darwin under the wrapper on an empty GOCACHE
+        env:
+          GOCACHE: ${{ runner.temp }}/go-build-cold
+        run: .github/scripts/f1-run.sh darwin-cold '' envoy-go-build-vet-darwin //packages/envoy:go_vet_darwin
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: f1-vet-cold
+          path: ${{ runner.temp }}/f1-out
+          if-no-files-found: ignore
+
+  # Scratch only (INFRA-8855 row F1): the go-textcheck-trimpath family's cold and negative legs, on
+  # text-checks' runner. Cold: an empty build cache. Negative: the go-daemon family, which
+  # text-checks restores for its other host-go targets and which holds no -trimpath object, so it
+  # must be as cold as the cold leg. Its positive leg reads the fill's entry back in the
+  # textcheck-trimpath job.
+  f1-textcheck:
+    if: (inputs.only || 'all') == 'all'
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [cold, negative]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - id: go-daemon
+        if: matrix.leg == 'negative'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+          fail-on-cache-miss: true
+      - uses: ./.github/actions/setup-bazel
+        with:
+          job: text-checks
+          export-go-env: 'true'
+      - name: F1 run the two textcheck targets under the wrapper
+        env:
+          KEY: ${{ steps.go-daemon.outputs.cache-matched-key }}
+          LEG: textcheck-${{ matrix.leg }}
+        run: |
+          GOCACHE=$(go env GOCACHE) .github/scripts/f1-run.sh "$LEG" "$KEY" text-checks \
+            //packages/daemon/internal/textcheck:textcheck_claims_walk_test \
+            //packages/daemon/internal/textcheck:textcheck_go_list_test
+      - if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: f1-textcheck-${{ matrix.leg }}
+          path: ${{ runner.temp }}/f1-out
+          if-no-files-found: ignore
 
   # go-envoy-linux-vet: the envoy module's linux vet, in a build cache directory of its own, on
   # ubuntu-24.04, envoy-go-build's runner.

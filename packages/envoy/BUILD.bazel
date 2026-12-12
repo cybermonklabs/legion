@@ -1109,7 +1109,14 @@ step_test(
 # (.github/workflows/ci-job-envoy-go-build.yaml), as the step runs it (bazel/go/defs.bzl,
 # go_vet_darwin). The unit passes the step's own GOCACHE (--test_env=GOCACHE).
 # keep
-go_vet_darwin(name = "go_vet_darwin")
+go_vet_darwin(
+    name = "go_vet_darwin",
+    job_go_build_cache = True,
+    tools = [
+        "go",
+        "go_modules",
+    ],
+)
 
 # The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
 # builds them for the legs, and the multiprocess and embedder jobs build the server), and the
