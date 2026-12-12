@@ -20,7 +20,8 @@
 // Enter, its probe and the tree after a second Enter). Each entry is written whole and then each
 // of its top-level blocks in a document of its own (fixtureUnits); a unit is one of those
 // documents. --fixtures names one file to compare in their place: a list in fixtures.json's shape,
-// or an object whose `comparisonFixtures` is one; only each entry's name and pm_json are read.
+// or an object whose `comparisonFixtures` is one; only each entry's name, pm_json and, where it
+// gives one, `want` (a fixed expected tree authored beside the input, below) are read.
 // The accepted classes of a value (composite, unclosed, mark span) are those the head's Go golden,
 // testdata/html-first-line-grid.json, records for it.
 //
@@ -67,12 +68,33 @@
 //                    alone: each such site of a value of an accepted class written as a text node
 //                    of its characters, joined with the unmarked text after it, through the base
 //                    writer's own text writer (its writing of that edited input), and `[]()`
-//                    right before each other such site's node. The live-chromium writer's edits
-//                    are taken from the live-happy-dom writer at the base, so its base writing
-//                    must be that writer's;
+//                    right before each other such site's node; or, for a live writer whose such
+//                    writing is unsafe, the headless engine's in its R1 blocks (below). The
+//                    live-chromium writer's edits are taken from the live-happy-dom writer at the
+//                    base, so its base writing must be that writer's;
 //   other            otherwise: a unit with no such site, an edit anywhere else, a site left as it
 //                    was, an edit of another form, an error at one side, which is what the
 //                    comparison is there to catch.
+//
+// A live writer's unsafe R1 base spelling. A live writer's candidate is the bytes the class above
+// holds its head writing to: the live-happy-dom writer's base writing of the approved input (the
+// unit, or the edited input where a site is of an accepted class), with `[]()` before each kept
+// site's node. Where the unit's entry has a fixed expected tree, its `want` (a grid input's is the
+// tree the browser golden holds the live editor's writing of it to in R1; a --fixtures entry's is
+// the one its file authors; a unit of one top-level block takes that block of it), each base
+// reader reads the candidate against it, as Node.Equal compares (Go's FromJSON and Node.Equal,
+// read_markdown_test.go's PMDOC_READ_MARKDOWN_WANT; the engine's reading against that tree built
+// through its schema). The candidate is unsafe where either reader does not read it as that tree;
+// two readers that agree on another tree make it no safer. There the head's writing must be,
+// byte for byte, the headless engine's base writing of the same approved input with the same
+// shields, a kept node staying an html node. That writing must put each site where the live
+// writer does, equal the candidate on every line outside the R1 blocks and before the site on
+// each block's first line (a block runs from its site's line to the line a marker put after its
+// last inline lands on, and a setext heading's underline), so that every byte outside them stays
+// the base's, and be read by both base readers as the expected tree; and both head readers must
+// read the head's writing as that tree. Any of these failing is other. A sound candidate, and a
+// unit whose entry has no `want`, keep the class above. The head's bytes and readings are never
+// the oracle.
 //
 // A live-chromium unit stalled at both checkouts has no writing to compare: no bytes are compared
 // and nothing of it is read, and it is no refusal (it never counts as refused at both). It is
@@ -211,15 +233,17 @@ const goCompanions = {
 
 /**
  * Runs `test` of the companion file in `checkout`'s pmdoc over `input`, handed to it as JSON in
- * the file the first variable names, and answers what it writes to the file the second names. A
- * checkout without the companion runs this script's copy, removed again however the run ends.
+ * the file the first variable names, and answers what it writes to the file the second names; each
+ * of `extras` is handed to it the same way, in the file its variable names. A checkout without the
+ * companion runs this script's copy, removed again however the run ends.
  */
 async function runGoTest<T>(
   checkout: string,
   companion: keyof typeof goCompanions,
   test: string,
   variables: readonly [input: string, output: string],
-  input: unknown
+  input: unknown,
+  extras: Record<string, unknown> = {}
 ): Promise<T> {
   const pmdoc = pmdocPath(checkout);
   const file = goCompanions[companion];
@@ -249,6 +273,13 @@ async function runGoTest<T>(
     const inputPath = join(scratch, "input.json");
     const outputPath = join(scratch, "output.json");
     writeFileSync(inputPath, JSON.stringify(input));
+    const extraPaths = Object.fromEntries(
+      Object.entries(extras).map(([variable, value]) => {
+        const path = join(scratch, `${variable}.json`);
+        writeFileSync(path, JSON.stringify(value));
+        return [variable, path];
+      })
+    );
     // -count=1: a cached pass would run no test and write nothing.
     const run = Bun.spawn(["go", "test", "-count=1", "-timeout=60m", "-run", `^${test}$`, "."], {
       cwd: pmdoc,
@@ -258,6 +289,7 @@ async function runGoTest<T>(
         GOMAXPROCS: "2",
         [variables[0]]: inputPath,
         [variables[1]]: outputPath,
+        ...extraPaths,
       },
       stdout: "pipe",
       stderr: "inherit",
@@ -294,21 +326,47 @@ async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promis
   );
 }
 
-/** Go's reading of one Markdown (read_markdown_test.go's readMarkdown). */
-type GoReading = { reading?: string; refusal?: string; htmlLines: number[] };
+/** Go's reading of one Markdown (read_markdown_test.go's readMarkdown); `equal` and
+ *  `wantRefusal` only where a tree was given to compare it with. */
+type GoReading = {
+  reading?: string;
+  refusal?: string;
+  htmlLines: number[];
+  equal?: boolean;
+  wantRefusal?: string;
+};
 
-async function readWithGo(checkout: string, inputs: string[]): Promise<GoReading[]> {
+/** Go's reading of each of `inputs`, and, where `wants` gives a tree for one, whether Parse's tree
+ *  of it is Node.Equal to that tree (PMDOC_READ_MARKDOWN_WANT). */
+async function readWithGo(
+  checkout: string,
+  inputs: string[],
+  wants?: (DocumentJSON | null)[]
+): Promise<GoReading[]> {
   const readings = await runGoTest<GoReading[]>(
     checkout,
     "read",
     "TestReadMarkdown",
     ["PMDOC_READ_MARKDOWN_IN", "PMDOC_READ_MARKDOWN_OUT"],
-    inputs
+    inputs,
+    wants === undefined ? {} : { PMDOC_READ_MARKDOWN_WANT: wants }
   );
   if (readings.length !== inputs.length) {
     throw new Error(
       `TestReadMarkdown in ${checkout} wrote ${readings.length} of ${inputs.length} readings`
     );
+  }
+  for (const [index, reading] of readings.entries()) {
+    const compared =
+      (wants?.[index] ?? null) === null ||
+      reading.refusal !== undefined ||
+      reading.wantRefusal !== undefined ||
+      typeof reading.equal === "boolean";
+    if (!compared) {
+      throw new Error(
+        `TestReadMarkdown in ${checkout} read ${JSON.stringify(inputs[index])} and compared it with no tree: its read_markdown_test.go takes no PMDOC_READ_MARKDOWN_WANT`
+      );
+    }
   }
   return readings;
 }
@@ -470,6 +528,12 @@ async function checkoutTools(
         return { refusal: error instanceof Error ? error.message : String(error) };
       }
     },
+    /** What `read` answers for a Markdown the engine reads as `tree`: the tree built through the
+     *  engine's schema, as html-first-line-fixtures.ts's engine builds a row's `want`. */
+    readingOf: (tree: DocumentJSON): string =>
+      digest(
+        JSON.stringify(canonical(documentFromJSON(engine.schema, tree).toJSON() as DocumentJSON))
+      ),
     /** The number, from 1, of each line a block of HTML starts on in the engine's syntax of
      *  `markdown`; none where that syntax throws. */
     htmlLines: (markdown: string): number[] => {
@@ -492,7 +556,11 @@ async function checkoutTools(
   };
 }
 
-type Entry = { name: string; pm_json: DocumentJSON };
+/** An entry to write whole and block by block. Its `want`, where it has one, is the tree the live
+ *  editor's writing of it must read back as: a grid input's, which the browser golden holds that
+ *  writing to where it is in R1, or a fixed expected tree a --fixtures file authors beside the
+ *  input. */
+type Entry = { name: string; pm_json: DocumentJSON; want?: DocumentJSON };
 type Collection = {
   inputs: string;
   counts: Record<string, number>;
@@ -520,7 +588,7 @@ type FixtureModule = {
 };
 
 /** The entries of the fixture file `path`: a list of them, or an object whose
- *  `comparisonFixtures` is one. */
+ *  `comparisonFixtures` is one; each one's `want` kept where the file gives one. */
 function readFixtures(path: string): Entry[] {
   const file: Entry[] | { comparisonFixtures?: Entry[] } = JSON.parse(readFileSync(path, "utf8"));
   const entries = Array.isArray(file) ? file : file.comparisonFixtures;
@@ -529,7 +597,13 @@ function readFixtures(path: string): Entry[] {
       `${path} is neither a list of fixtures nor an object whose comparisonFixtures is one`
     );
   }
-  return entries.map(({ name, pm_json }) => ({ name, pm_json }));
+  return entries.map(({ name, pm_json, want }) => {
+    if (want === undefined) return { name, pm_json };
+    if (typeof want !== "object" || want === null || typeof want.type !== "string") {
+      setupError(`${path}: the want of ${JSON.stringify(name)} is not a document tree`);
+    }
+    return { name, pm_json, want };
+  });
 }
 
 /** A Chromium row's writings, refused unless they hold exactly `collection`'s units, in order,
@@ -603,6 +677,9 @@ function sitesOf(doc: DocumentJSON): Site[] {
   return sites;
 }
 
+const nodeAt = (tree: Tree, path: number[]): Tree =>
+  path.reduce((node: Tree, index) => (node.content as Tree[])[index] as Tree, tree);
+
 /** `doc` with the first node of each textblock `replacements` names replaced by a text node of
  *  its `text`, joined with the unmarked text right after it, as the writers join it. */
 function withFirstAsText(
@@ -611,10 +688,7 @@ function withFirstAsText(
 ): DocumentJSON {
   const copy = structuredClone(doc) as Tree;
   for (const { path, text } of replacements) {
-    const textblock = path.reduce(
-      (node: Tree, index) => (node.content as Tree[])[index] as Tree,
-      copy
-    );
+    const textblock = nodeAt(copy, path);
     const rest = (textblock.content ?? []).slice(1);
     let joined = text;
     let at = 0;
@@ -627,6 +701,20 @@ function withFirstAsText(
       at += 1;
     }
     textblock.content = [{ type: "text", text: joined }, ...rest.slice(at)];
+  }
+  return copy as DocumentJSON;
+}
+
+/** `doc` with a text node of each `text` after the last node of the textblock its `path` names:
+ *  a probe of the line that textblock's content ends on. */
+function withLastText(
+  doc: DocumentJSON,
+  additions: { path: number[]; text: string }[]
+): DocumentJSON {
+  const copy = structuredClone(doc) as Tree;
+  for (const { path, text } of additions) {
+    const textblock = nodeAt(copy, path);
+    textblock.content = [...(textblock.content ?? []), { type: "text", text }];
   }
   return copy as DocumentJSON;
 }
@@ -694,6 +782,35 @@ const collection = await setupStep<Collection>("the head's fixture collection", 
 const units = await setupStep("the head's fixture units", () => [
   ...fixtures.fixtureUnits(collection),
 ]);
+/** Each unit's fixed expected tree, against which both readers read the live writers' candidate,
+ *  and where that is unsafe the head's writing (below): its entry's `want`, and for a unit of one
+ *  top-level block of that entry, that `want` holding that block alone; undefined for a unit whose
+ *  entry has none. */
+const unitWants: (DocumentJSON | undefined)[] = [];
+{
+  const entries = [...collection.fixtures, ...collection.grid];
+  let at = -1;
+  for (const { entry, block } of units) {
+    if (block === "whole") at += 1;
+    const source = entries[at];
+    if (source?.name !== entry) {
+      setupError(
+        `the head's fixture units do not follow its collection's entries at ${entry} block ${block}`
+      );
+    }
+    const { want } = source;
+    if (want === undefined || block === "whole") {
+      unitWants.push(want);
+      continue;
+    }
+    const blocks = want.content ?? [];
+    unitWants.push(
+      blocks.length === (source.pm_json.content ?? []).length
+        ? { ...want, content: [blocks[block]] }
+        : undefined
+    );
+  }
+}
 const captures =
   chromiumFiles === undefined
     ? undefined
@@ -1131,10 +1248,10 @@ for (const plan of plans) {
   }
   plan.subs = qualifying.filter(({ site }) => acceptedClass.has(site.value));
   plan.keeps = qualifying.filter(({ site }) => !acceptedClass.has(site.value));
+  plan.key = `${documentOf[unit]}:${plan.subs.map(({ index }) => index).join(",")}:${plan.keeps.map(({ index }) => index).join(",")}`;
+  const doc = units[unit].doc;
+  const subs = plan.subs.map(({ site }) => ({ path: site.path, text: site.value }));
   if (plan.subs.length > 0) {
-    const subs = plan.subs.map(({ site }) => ({ path: site.path, text: site.value }));
-    plan.key = `${documentOf[unit]}:${plan.subs.map(({ index }) => index).join(",")}:${plan.keeps.map(({ index }) => index).join(",")}`;
-    const doc = units[unit].doc;
     wantDoc(editedWanted, editsFrom(writer), `${plan.key} edited`, () =>
       withFirstAsText(doc, subs)
     );
@@ -1142,6 +1259,23 @@ for (const plan of plans) {
       withFirstAsText(
         withFirstAsText(doc, subs),
         plan.keeps.map(({ site, index }) => ({ path: site.path, text: marker(index) }))
+      )
+    );
+  }
+  if (editsFrom(writer) === "live-happy-dom" && unitWants[unit] !== undefined) {
+    const sites = sitesOfUnit(unit);
+    const blocks = [...plan.subs, ...plan.keeps];
+    wantDoc(editedWanted, "headless", `${plan.key} edited`, () => withFirstAsText(doc, subs));
+    wantDoc(editedWanted, "headless", `${documentOf[unit]} sites`, () =>
+      withFirstAsText(
+        doc,
+        sites.map(({ path }, index) => ({ path, text: marker(index) }))
+      )
+    );
+    wantDoc(editedWanted, "live-happy-dom", `${plan.key} ends`, () =>
+      withLastText(
+        withFirstAsText(doc, subs),
+        blocks.map(({ site }, at) => ({ path: site.path, text: marker(sites.length + at) }))
       )
     );
   }
@@ -1154,55 +1288,277 @@ try {
 }
 await window.happyDOM.close();
 
-/** The verdict on a plan whose sites qualify: the head's writing must be the base writing, or
- *  the base writer's writing of the input with the accepted classes' sites as text, with `[]()`
- *  before each other site's node. */
-function verdictOf(plan: Plan): Verdict {
-  if (plan.verdict !== undefined) return plan.verdict;
-  const { writer, base, head } = plan.difference;
-  if (!("markdown" in base && "markdown" in head))
-    throw new Error("unreachable: a plan with an error");
-  let writing = base.markdown;
-  let keeps: Place[] = plan.keeps.map(({ place }) => place);
-  if (plan.subs.length > 0) {
-    const byKey = edited.get(editsFrom(writer));
-    const editedWriting = byKey?.get(`${plan.key} edited`);
-    const editedProbe = byKey?.get(`${plan.key} probe`);
-    if (
-      editedWriting === undefined ||
-      !("markdown" in editedWriting) ||
-      editedProbe === undefined ||
-      !("markdown" in editedProbe)
-    ) {
+/** The base writer's writing a plan whose sites qualify holds the head's writing to, before `[]()`
+ *  goes before each other site's node: the base writing, or the base writer's writing of the input
+ *  with the accepted classes' sites as text; with each other site's place in it. */
+function heldWriting(plan: Plan): { writing: string; keeps: Place[] } | Verdict {
+  const { writer, base } = plan.difference;
+  if (!("markdown" in base)) throw new Error("unreachable: a plan with an error");
+  if (plan.subs.length === 0) {
+    return { writing: base.markdown, keeps: plan.keeps.map(({ place }) => place) };
+  }
+  const byKey = edited.get(editsFrom(writer));
+  const editedWriting = byKey?.get(`${plan.key} edited`);
+  const editedProbe = byKey?.get(`${plan.key} probe`);
+  if (
+    editedWriting === undefined ||
+    !("markdown" in editedWriting) ||
+    editedProbe === undefined ||
+    !("markdown" in editedProbe)
+  ) {
+    return {
+      kind: "other",
+      detail: `the base writer's writing of the input with its sites as text is ${editedWriting === undefined ? "missing" : show(editedWriting)}, of its probe ${editedProbe === undefined ? "missing" : show(editedProbe)}`,
+    };
+  }
+  const writing = editedWriting.markdown;
+  const places = placesIn(
+    editedProbe.markdown,
+    Math.max(-1, ...plan.keeps.map(({ index }) => index)) + 1
+  );
+  const keeps: Place[] = [];
+  for (const { site, index } of plan.keeps) {
+    const place = places[index];
+    if (place === undefined || !holdsAt(writing, place, site.value)) {
       return {
         kind: "other",
-        detail: `the base writer's writing of the input with its sites as text is ${editedWriting === undefined ? "missing" : show(editedWriting)}, of its probe ${editedProbe === undefined ? "missing" : show(editedProbe)}`,
+        detail: `the base writer's writing of the input with its sites as text does not hold ${JSON.stringify(site.value)} where its probe puts it`,
       };
     }
-    writing = editedWriting.markdown;
-    const places = placesIn(
-      editedProbe.markdown,
-      Math.max(-1, ...plan.keeps.map(({ index }) => index)) + 1
-    );
-    keeps = [];
-    for (const { site, index } of plan.keeps) {
-      const place = places[index];
-      if (place === undefined || !holdsAt(writing, place, site.value)) {
-        return {
-          kind: "other",
-          detail: `the base writer's writing of the input with its sites as text does not hold ${JSON.stringify(site.value)} where its probe puts it`,
-        };
-      }
-      keeps.push(place);
-    }
+    keeps.push(place);
   }
-  const expected = withEmptyLinks(writing, keeps);
-  const edits = [
+  return { writing, keeps };
+}
+
+function editsOf(plan: Plan): string {
+  return [
     ...plan.subs.map(({ site, index }) => `${JSON.stringify(site.value)} as text (site ${index})`),
     ...plan.keeps.map(
       ({ site, place }) => `[]() before ${JSON.stringify(site.value)} on line ${place.line + 1}`
     ),
   ].join(", ");
+}
+
+/** An R1 block in a writing: its lines, from 0, from its site's line to the line its last inline
+ *  ends on, and a setext heading's underline; and the bytes before the site on its first line. */
+type Span = { from: number; to: number; prefix: string };
+
+/** Where `headless`, the headless engine's candidate, differs from `live`, the live writer's,
+ *  outside the R1 blocks `spans`: on a line no span holds, or before the site on a span's first
+ *  line. */
+function outsideDifference(live: string, headless: string, spans: Span[]): string | undefined {
+  const liveLines = live.split("\n");
+  const headlessLines = headless.split("\n");
+  if (liveLines.length !== headlessLines.length) {
+    return `${headlessLines.length} lines where the live writer writes ${liveLines.length}`;
+  }
+  for (const [index, line] of liveLines.entries()) {
+    const other = headlessLines[index];
+    const span = spans.find(({ from, to }) => from <= index && index <= to);
+    const kept =
+      span === undefined
+        ? line === other
+        : index !== span.from || (line.startsWith(span.prefix) && other.startsWith(span.prefix));
+    if (!kept) {
+      return `line ${index + 1}, ${JSON.stringify(other)} where the live writer writes ${JSON.stringify(line)}`;
+    }
+  }
+  return undefined;
+}
+
+/** The headless engine's base writing of a live writer's plan's approved input, with `[]()`
+ *  before each kept site's node, and the plan's R1 blocks in the live writer's candidate; or why
+ *  there is none: the live writer's end-marker probe does not place each block, or the headless
+ *  engine places a site elsewhere than the live writer or does not hold a kept node there. */
+function headlessCandidate(plan: Plan): { bytes: string; spans: Span[] } | string {
+  const { unit } = plan.difference;
+  const sites = sitesOfUnit(unit);
+  const blocks = [...plan.subs, ...plan.keeps];
+  const ends = edited.get("live-happy-dom")?.get(`${plan.key} ends`);
+  const lasts =
+    ends !== undefined && "markdown" in ends
+      ? placesIn(ends.markdown, sites.length + blocks.length)
+      : [];
+  const spans: Span[] = [];
+  for (const [at, { site, place }] of blocks.entries()) {
+    const last = lasts[sites.length + at];
+    if (last === undefined || last.line < place.line) {
+      return `the live writer's base writing of the approved input with a marker after the last inline of each R1 block is ${ends === undefined ? "missing" : show(ends)}, which does not hold each marker once on or after its site's line`;
+    }
+    const heading = nodeAt(units[unit].doc as Tree, site.path).type === "heading";
+    spans.push({ from: place.line, to: last.line + (heading ? 1 : 0), prefix: place.prefix });
+  }
+  const byKey = edited.get("headless");
+  const writing = byKey?.get(`${plan.key} edited`);
+  const probe = byKey?.get(`${documentOf[unit]} sites`);
+  if (
+    writing === undefined ||
+    !("markdown" in writing) ||
+    probe === undefined ||
+    !("markdown" in probe)
+  ) {
+    return `the headless engine's base writing of the approved input is ${writing === undefined ? "missing" : show(writing)}, of its probe ${probe === undefined ? "missing" : show(probe)}`;
+  }
+  const places = placesIn(probe.markdown, sites.length);
+  for (const { site, index, place } of blocks) {
+    const there = places[index];
+    if (there?.line !== place.line || there.prefix !== place.prefix) {
+      return `the headless engine's probe puts site ${index} (${JSON.stringify(site.value)}) ${there === undefined ? "nowhere once" : `on line ${there.line + 1} after ${JSON.stringify(there.prefix)}`}, the live writer's on line ${place.line + 1} after ${JSON.stringify(place.prefix)}`;
+    }
+  }
+  const lost = plan.keeps.find(({ site, place }) => !holdsAt(writing.markdown, place, site.value));
+  if (lost !== undefined) {
+    return `the headless engine's base writing of the approved input does not hold ${JSON.stringify(lost.site.value)} where its probe puts it`;
+  }
+  return {
+    bytes: withEmptyLinks(
+      writing.markdown,
+      plan.keeps.map(({ place }) => place)
+    ),
+    spans,
+  };
+}
+
+/** How each reader of `side` misreads each pair's Markdown against the pair's expected tree,
+ *  compared as Node.Equal compares (Go's FromJSON and Node.Equal; the engine's reading against the
+ *  tree built through its schema): nothing for a pair both readers read as that tree. */
+async function misreadings(
+  side: Side,
+  pairs: { markdown: string; want: DocumentJSON }[]
+): Promise<string[][]> {
+  if (pairs.length === 0) return [];
+  const go = await readWithGo(
+    checkouts[side],
+    pairs.map(({ markdown }) => markdown),
+    pairs.map(({ want }) => want)
+  );
+  const wanted = new Map<string, string>();
+  return pairs.map(({ markdown, want }, index) => {
+    const { refusal, equal, wantRefusal } = go[index];
+    if (wantRefusal !== undefined) {
+      throw new Error(`Go's FromJSON at the ${side} refuses an expected tree: ${wantRefusal}`);
+    }
+    const key = digest(JSON.stringify(want));
+    const reading = wanted.get(key) ?? tools[side].readingOf(want);
+    wanted.set(key, reading);
+    const engine = tools[side].read(markdown);
+    const misread: string[] = [];
+    if (refusal !== undefined) misread.push(`Go's reader refuses it (${refusal})`);
+    else if (equal !== true) misread.push("Go's reader reads another tree than the expected one");
+    if ("refusal" in engine) misread.push(`the engine refuses it (${engine.refusal})`);
+    else if (engine.reading !== reading) {
+      misread.push("the engine reads another tree than the expected one");
+    }
+    return misread;
+  });
+}
+
+// Then: the live writers' plans whose unit has a fixed expected tree (unitWants). Each one's
+// candidate (the held bytes, with `[]()` before each kept site's node) is unsafe where either base
+// reader does not read it as that tree; there the headless engine's base writing of the same
+// approved input with the same shields, once both base readers read it as that tree, holds the
+// head's writing in the R1 blocks, the live writer's candidate everywhere else, and both head
+// readers must read the head's writing as that tree. Every other plan keeps heldWriting.
+const fallbackVerdicts = new Map<Plan, Verdict>();
+const judged: {
+  plan: Plan;
+  want: DocumentJSON;
+  candidate: string;
+  headless: { bytes: string; spans: Span[] } | string;
+}[] = [];
+for (const plan of plans) {
+  const { writer, unit } = plan.difference;
+  const want = unitWants[unit];
+  if (plan.verdict !== undefined || want === undefined || editsFrom(writer) !== "live-happy-dom")
+    continue;
+  const held = heldWriting(plan);
+  if ("kind" in held) continue;
+  judged.push({
+    plan,
+    want,
+    candidate: withEmptyLinks(held.writing, held.keeps),
+    headless: headlessCandidate(plan),
+  });
+}
+const basePairs: { markdown: string; want: DocumentJSON }[] = [];
+const pairOf = judged.map(({ want, candidate, headless }) => ({
+  live: basePairs.push({ markdown: candidate, want }) - 1,
+  headless:
+    typeof headless === "string" ? -1 : basePairs.push({ markdown: headless.bytes, want }) - 1,
+}));
+const baseMisreadings = await setupStep("both base readers against the expected trees", () =>
+  misreadings("base", basePairs)
+);
+const checks: { plan: Plan; markdown: string; want: DocumentJSON; detail: string }[] = [];
+for (const [index, { plan, want, candidate, headless }] of judged.entries()) {
+  const unsafe = baseMisreadings[pairOf[index].live];
+  if (unsafe.length === 0) continue;
+  const why = `the live writer's base candidate being unsafe: ${unsafe.join("; ")}`;
+  const { head } = plan.difference;
+  if (!("markdown" in head)) throw new Error("unreachable: a plan with an error");
+  if (typeof headless === "string") {
+    fallbackVerdicts.set(plan, { kind: "other", detail: `${why}; ${headless}` });
+    continue;
+  }
+  const outside = outsideDifference(candidate, headless.bytes, headless.spans);
+  if (outside !== undefined) {
+    fallbackVerdicts.set(plan, {
+      kind: "other",
+      detail: `${why}; the headless engine's base candidate ${JSON.stringify(headless.bytes)} differs from the live writer's outside the R1 blocks: ${outside}`,
+    });
+    continue;
+  }
+  const misread = baseMisreadings[pairOf[index].headless];
+  if (misread.length > 0) {
+    fallbackVerdicts.set(plan, {
+      kind: "other",
+      detail: `${why}; the headless engine's base candidate ${JSON.stringify(headless.bytes)} is no oracle either: ${misread.join("; ")}`,
+    });
+    continue;
+  }
+  const detail = `${editsOf(plan)}, each R1 block as the headless engine writes it at the base, ${why}`;
+  if (head.markdown !== headless.bytes) {
+    fallbackVerdicts.set(plan, {
+      kind: "other",
+      detail: `the head writes otherwise than the base with ${detail}: ${JSON.stringify(headless.bytes)}`,
+    });
+    continue;
+  }
+  checks.push({ plan, markdown: head.markdown, want, detail });
+}
+const headMisreadings = await setupStep("both head readers against the expected trees", () =>
+  misreadings("head", checks)
+);
+for (const [index, { plan, detail }] of checks.entries()) {
+  const misread = headMisreadings[index];
+  fallbackVerdicts.set(
+    plan,
+    misread.length === 0
+      ? {
+          kind: "html-first-line",
+          detail: `${detail}; both base readers read that candidate, and both head readers the head's writing, as the expected tree`,
+        }
+      : {
+          kind: "other",
+          detail: `the head writes the base with ${detail}, but reading the head's writing, ${misread.join("; ")}`,
+        }
+  );
+}
+
+/** The verdict on a plan whose sites qualify: the head's writing must be the base writing, or
+ *  the base writer's writing of the input with the accepted classes' sites as text, with `[]()`
+ *  before each other site's node; or, where that is a live writer's candidate that a base reader
+ *  does not read as its unit's fixed expected tree, the verdict above. */
+function verdictOf(plan: Plan): Verdict {
+  if (plan.verdict !== undefined) return plan.verdict;
+  const fallback = fallbackVerdicts.get(plan);
+  if (fallback !== undefined) return fallback;
+  const { head } = plan.difference;
+  if (!("markdown" in head)) throw new Error("unreachable: a plan with an error");
+  const held = heldWriting(plan);
+  if ("kind" in held) return held;
+  const expected = withEmptyLinks(held.writing, held.keeps);
+  const edits = editsOf(plan);
   return head.markdown === expected
     ? { kind: "html-first-line", detail: edits }
     : {
