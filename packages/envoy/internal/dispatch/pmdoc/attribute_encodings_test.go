@@ -125,6 +125,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 		if partial {
 			readAttributeCaptureJSON(t, path, &capture)
 			capture.recordRecapture(base, names, reason)
+			_, inputs = attributeWireInputs(t)
 		} else {
 			readAttributeCaptureJSON(t, attributeCapturePath, &capture)
 			_, inputs = attributeWireInputs(t)
@@ -153,10 +154,14 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 		}
 	}
 	seenBuilt := make(map[string]bool, len(built))
+	seenSelected := make(map[string]bool)
 	for i := range capture.Inputs {
 		input := &capture.Inputs[i]
-		if partial && (input.Source != "in-memory-ygo" || !selected[input.Name]) {
-			continue
+		if partial {
+			if !selected[input.Name] {
+				continue
+			}
+			seenSelected[input.Name] = true
 		}
 		if path == "" && input.CapturedAt != "" {
 			named := slices.ContainsFunc(capture.RecaptureCommands, func(command string) bool {
@@ -272,8 +277,8 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	}
 	if partial {
 		for _, name := range slices.Sorted(maps.Keys(selected)) {
-			if !seenBuilt[name] {
-				t.Fatalf("no in-memory capture row %q", name)
+			if !seenSelected[name] {
+				t.Fatalf("no capture row %q", name)
 			}
 		}
 	} else if len(seenBuilt) != len(built) {
