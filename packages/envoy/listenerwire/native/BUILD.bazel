@@ -13,14 +13,19 @@ go_library(
         "gap.go",
         "header.go",
         "json.go",
+        "leaseread.go",
         "position.go",
         "presence.go",
         "receipt.go",
         "records.go",
         "records_generated.go",
+        "rolereceiptrequest.go",
+        "roles_generated.go",
         "sizes.go",
         "subjects.go",
         "subjects_generated.go",
+        "token_generated.go",
+        "tokenanswer.go",
         "transfer.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire/native",
@@ -38,8 +43,11 @@ go_test(
         "position_vectors_test.go",
         "presence_vectors_test.go",
         "receipts_vectors_test.go",
+        "role_lease_read_vectors_test.go",
+        "role_receipt_request_vectors_test.go",
         "sizes_test.go",
         "subjects_vectors_test.go",
+        "token_answer_vectors_test.go",
         "transfer_vectors_test.go",
     ],
     data = [
@@ -51,7 +59,10 @@ go_test(
         "//packages/contracts:fixtures/envoy-native/position.json",  # keep
         "//packages/contracts:fixtures/envoy-native/presence.json",  # keep
         "//packages/contracts:fixtures/envoy-native/receipts.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-lease-read.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/role-receipt-request.json",  # keep
         "//packages/contracts:fixtures/envoy-native/subjects.json",  # keep
+        "//packages/contracts:fixtures/envoy-native/token-answer.json",  # keep
         "//packages/contracts:fixtures/envoy-native/transfer.json",  # keep
     ],
     deps = [
@@ -69,7 +80,9 @@ filegroup(
     srcs = [
         "frames_generated.go",
         "records_generated.go",
+        "roles_generated.go",
         "subjects_generated.go",
+        "token_generated.go",
     ],
     visibility = ["//packages/contracts:__pkg__"],
 )
