@@ -364,6 +364,7 @@ packages/envoy:
       # rows' helper, builds only under -tags odatrace, so `go list ./...` prints no package for it
       # and it has no place here: envoy-go-race's forced-order targets compile it.
       - consumernames
+      - consumernames/consumernamestest
       - consumernames/pgstore
   # Original envoy race partition, retained for validation of the native plain partition.
   envoy-go-race:

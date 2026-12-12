@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -42,37 +43,41 @@ func TestAReplaceReservedWithNoStartKeepsTheSavedStart(t *testing.T) {
 		}
 	}
 	t.Run("settled by a call that creates nothing", func(t *testing.T) {
-		h := newHarness()
-		reserveAndStop(t, h)
-		if _, err := h.names("p2").Cleanup(ctx, key); err != nil {
-			t.Fatalf("Cleanup over the open replace = %v", err)
-		}
-		rec := h.store.record(t, key)
-		if rec.Op != nil || rec.Current != "session~A" || rec.Start != 7 {
-			t.Fatalf("the record after the Cleanup = %+v; want the replace closed, session~A current, start 7", rec)
-		}
-		if err := h.server.Delete(ctx, "session~A"); err != nil {
-			t.Fatal(err)
-		}
-		sel, _, err := h.names("p3").Ensure(ctx, key, CreateRequest{Create: h.server.create(key), First: first(1)})
-		if err != nil {
-			t.Fatalf("Ensure once the current is gone = %v; want a create at the saved start 7", err)
-		}
-		if got := h.server.startOf(sel.Record.Current); got != (Start{Seq: 7}) {
-			t.Fatalf("the consumer Ensure created starts at %+v, want 7", got)
-		}
+		synctest.Test(t, func(t *testing.T) {
+			h := newHarness()
+			reserveAndStop(t, h)
+			if _, err := h.names("p2").Cleanup(ctx, key); err != nil {
+				t.Fatalf("Cleanup over the open replace = %v", err)
+			}
+			rec := h.store.record(t, key)
+			if rec.Op != nil || rec.Current != "session~A" || rec.Start != 7 {
+				t.Fatalf("the record after the Cleanup = %+v; want the replace closed, session~A current, start 7", rec)
+			}
+			if err := h.server.Delete(ctx, "session~A"); err != nil {
+				t.Fatal(err)
+			}
+			sel, _, err := h.names("p3").Ensure(ctx, key, CreateRequest{Create: h.server.create(key), First: first(1)})
+			if err != nil {
+				t.Fatalf("Ensure once the current is gone = %v; want a create at the saved start 7", err)
+			}
+			if got := h.server.startOf(sel.Record.Current); got != (Start{Seq: 7}) {
+				t.Fatalf("the consumer Ensure created starts at %+v, want 7", got)
+			}
+		})
 	})
 	t.Run("control: settled by a call that creates", func(t *testing.T) {
-		h := newHarness()
-		reserveAndStop(t, h)
-		h.clock.advance(time.Minute)
-		sel, _, err := h.names("p2").Ensure(ctx, key, CreateRequest{Create: h.server.create(key), First: first(1)})
-		if err != nil {
-			t.Fatalf("Ensure over the open replace = %v", err)
-		}
-		if sel.Record.Current == "session~A" || h.server.startOf(sel.Record.Current) != (Start{Seq: 10}) {
-			t.Fatalf("Ensure over the open replace selected %s at %+v; want a fresh candidate at the predecessor's floor + 1, 10",
-				sel.Record.Current, h.server.startOf(sel.Record.Current))
-		}
+		synctest.Test(t, func(t *testing.T) {
+			h := newHarness()
+			reserveAndStop(t, h)
+			synctest.Sleep(time.Minute)
+			sel, _, err := h.names("p2").Ensure(ctx, key, CreateRequest{Create: h.server.create(key), First: first(1)})
+			if err != nil {
+				t.Fatalf("Ensure over the open replace = %v", err)
+			}
+			if sel.Record.Current == "session~A" || h.server.startOf(sel.Record.Current) != (Start{Seq: 10}) {
+				t.Fatalf("Ensure over the open replace selected %s at %+v; want a fresh candidate at the predecessor's floor + 1, 10",
+					sel.Record.Current, h.server.startOf(sel.Record.Current))
+			}
+		})
 	})
 }

@@ -23,6 +23,9 @@ import (
 // route URL.
 type Cluster struct {
 	Servers []*Server
+	// OnStoredRead lets a forced-order test release a held store only after the waiter has
+	// observed it short. Set it before AwaitStreamStored and do not change it during that call.
+	OnStoredRead func(err error)
 	// routes are the relays of the members' route ports, member i's at i, which FreezeRoutes
 	// freezes to hold every message between the members.
 	routes []*relay
@@ -536,6 +539,9 @@ func (c *Cluster) AwaitStreamStored(t testing.TB, account, stream string, copies
 	t.Helper()
 	until(t, boundOf(t), fmt.Sprintf("stream %s to be stored through sequence %d by %d members", stream, seq, copies), func() (error, bool) {
 		err := c.streamStored(account, stream, copies, seq)
+		if c.OnStoredRead != nil {
+			c.OnStoredRead(err)
+		}
 		return err, err == nil
 	})
 }
