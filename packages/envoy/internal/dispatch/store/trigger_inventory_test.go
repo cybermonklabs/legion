@@ -54,6 +54,7 @@ func dispatchTriggers() []triggerListing {
 		{"graph_nodes", "graph_nodes_block_schema_removed", "block_schema_changed", "block schema"},
 		{"asks", "asks_default_approval_requested_version", "asks_default_approval_requested_version", "document versions"},
 		{"asks", "asks_normalize_approval_documents", "asks_normalize_approval_documents", "document versions"},
+		{"asks", "asks_normalize_approved_carries_version", "asks_normalize_approved_carries_version", "document versions"},
 		{"asks", "asks_written_version", "asks_written_version", "document versions"},
 		{"comments", "comments_written_version", "comments_written_version", "document versions"},
 		{"artifact_reviews", "artifact_reviews_event_seq", "artifact_reviews_event_seq", "document versions"},
