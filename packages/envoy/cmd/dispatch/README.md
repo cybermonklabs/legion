@@ -6695,8 +6695,7 @@ A `5xx` carrying Dispatch's `INTERNAL` or `DEFINE_NO_MODEL` code ends the Define
 An unknown or uncoded proxy `5xx` does not establish that Dispatch refused the Define: its process may have committed the definition before its answer was lost.
 After such an answer, a send that got no answer, a `408`, a `429` or a `409 KEY_IN_FLIGHT`, the page sends the Define again under the same `Idempotency-Key`, within the original page bound.
 
-The server gives Define a 150 s request context (`api.DefineBound`, on the server's clock), instead of the keyed layer's ten minutes (Keyed writes, below).
-A test process may shorten it, never lengthen it, with `DISPATCH_TEST_DEFINE_BOUND` under `DISPATCH_TEST_HOOKS=1`; the browser harness sets 30 s where its server calls the stand-in model, and `packages/dispatch/e2e/run-server.sh` says why.
+The server gives Define a 150 s request context (`defineBound`, on the server's clock), instead of the keyed layer's ten minutes (Keyed writes, below).
 Its reads, model call, transaction, listener send and answer read use that context.
 An expired uncommitted transaction rolls back and answers `500`, and `statement_timeout` ends a transaction statement that exceeds the time left when the transaction began.
 Post-commit side-question settlement uses the server's lifetime instead, so a request timeout cannot prevent the record of a confirmed delivery or failed send.
