@@ -1,0 +1,43 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "nativeclient",
+    srcs = [
+        "doc.go",
+        "machine.go",
+        "machine_frames.go",
+        "machine_handling.go",
+        "machine_io.go",
+        "machine_reads.go",
+        "machine_refusals.go",
+        "machine_roles.go",
+        "machine_session.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/nativeclient",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+    ],
+)
+
+go_test(
+    name = "nativeclient_test",
+    srcs = [
+        "machine_acceptance_test.go",
+        "machine_catchup_test.go",
+        "machine_delivery_test.go",
+        "machine_refusal_test.go",
+        "machine_rig_test.go",
+        "machine_role_rig_test.go",
+        "machine_roles_test.go",
+        "machine_session_test.go",
+        "parallel_rule_test.go",
+    ],
+    deps = [
+        ":nativeclient",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/testparallel",
+    ],
+)

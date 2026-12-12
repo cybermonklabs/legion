@@ -1,0 +1,22 @@
+load("//bazel/go:defs.bzl", "go_test")
+
+go_test(
+    name = "nativeclient_test",
+    srcs = [
+        "compare_test.go",
+        "driver_test.go",
+        "frames_test.go",
+        "model_test.go",
+        "probe_test.go",
+        "replay_test.go",
+    ],
+    data = [
+        "//tests/models:delivery-promise/delivery_promise.qnt",  # keep
+    ],
+    deps = [
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/modelreplay",
+        "//packages/envoy/nativeclient",
+    ],
+)

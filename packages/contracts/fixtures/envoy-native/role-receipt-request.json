@@ -1,0 +1,405 @@
+{
+  "requests": [
+    {
+      "name": "a receipt of message 30 of a project's role mailbox at the epoch pair (2, 7)",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "mailbox_subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-controller",
+      "decoded": {
+        "role": "legion-infra-controller",
+        "project": "INFRA",
+        "receipt_seq": 30,
+        "holder_generation": 2,
+        "holder_epoch": 7
+      }
+    },
+    {
+      "name": "a receipt of the first message of a project-less role's mailbox at the epoch pair (0, 0)",
+      "request": "{\"protocol\":1,\"role\":\"lead\",\"project\":\"_\",\"receipt_seq\":1,\"holder_generation\":0,\"holder_epoch\":0}",
+      "mailbox_subject": "notifications.envoy.mailbox.role._.lead",
+      "decoded": {
+        "role": "lead",
+        "project": "_",
+        "receipt_seq": 1,
+        "holder_generation": 0,
+        "holder_epoch": 0
+      }
+    },
+    {
+      "name": "the largest sequence and epoch pair JSON carries",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"LEGION\",\"receipt_seq\":9007199254740991,\"holder_generation\":9007199254740991,\"holder_epoch\":9007199254740991}",
+      "mailbox_subject": "notifications.envoy.mailbox.role.LEGION.legion-infra-controller",
+      "decoded": {
+        "role": "legion-infra-controller",
+        "project": "LEGION",
+        "receipt_seq": 9007199254740991,
+        "holder_generation": 9007199254740991,
+        "holder_epoch": 9007199254740991
+      }
+    },
+    {
+      "name": "a role holding a quote, a backslash and a non-ASCII letter, written as JSON.stringify writes them",
+      "request": "{\"protocol\":1,\"role\":\"ré\\\"vu\\\\x\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "mailbox_subject": "notifications.envoy.mailbox.role.INFRA.ré\"vu\\x",
+      "decoded": {
+        "role": "ré\"vu\\x",
+        "project": "INFRA",
+        "receipt_seq": 30,
+        "holder_generation": 2,
+        "holder_epoch": 7
+      }
+    },
+    {
+      "name": "a refusal receipt of an agent-input copy for another session, naming its case",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"agent_input_refused\",\"detail\":\"other_session\"}}",
+      "mailbox_subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-controller",
+      "decoded": {
+        "role": "legion-infra-controller",
+        "project": "INFRA",
+        "receipt_seq": 31,
+        "holder_generation": 2,
+        "holder_epoch": 7,
+        "refusal": {
+          "reason": "agent_input_refused",
+          "detail": "other_session"
+        }
+      }
+    },
+    {
+      "name": "a refusal receipt whose reason has no detail",
+      "request": "{\"protocol\":1,\"role\":\"lead\",\"project\":\"_\",\"receipt_seq\":1,\"holder_generation\":0,\"holder_epoch\":0,\"refusal\":{\"reason\":\"envelope_refused\"}}",
+      "mailbox_subject": "notifications.envoy.mailbox.role._.lead",
+      "decoded": {
+        "role": "lead",
+        "project": "_",
+        "receipt_seq": 1,
+        "holder_generation": 0,
+        "holder_epoch": 0,
+        "refusal": {
+          "reason": "envelope_refused"
+        }
+      }
+    },
+    {
+      "name": "a refusal whose reason is 64 bytes and whose detail is 1024 UTF-8 bytes with a non-ASCII letter",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"detail\":\"é000000001,000000002,000000003,000000004,000000005,000000006,000000007,000000008,000000009,000000010,000000011,000000012,000000013,000000014,000000015,000000016,000000017,000000018,000000019,000000020,000000021,000000022,000000023,000000024,000000025,000000026,000000027,000000028,000000029,000000030,000000031,000000032,000000033,000000034,000000035,000000036,000000037,000000038,000000039,000000040,000000041,000000042,000000043,000000044,000000045,000000046,000000047,000000048,000000049,000000050,000000051,000000052,000000053,000000054,000000055,000000056,000000057,000000058,000000059,000000060,000000061,000000062,000000063,000000064,000000065,000000066,000000067,000000068,000000069,000000070,000000071,000000072,000000073,000000074,000000075,000000076,000000077,000000078,000000079,000000080,000000081,000000082,000000083,000000084,000000085,000000086,000000087,000000088,000000089,000000090,000000091,000000092,000000093,000000094,000000095,000000096,000000097,000000098,000000099,000000100,000000101,000000102,zz\"}}",
+      "mailbox_subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-controller",
+      "decoded": {
+        "role": "legion-infra-controller",
+        "project": "INFRA",
+        "receipt_seq": 31,
+        "holder_generation": 2,
+        "holder_epoch": 7,
+        "refusal": {
+          "reason": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+          "detail": "é000000001,000000002,000000003,000000004,000000005,000000006,000000007,000000008,000000009,000000010,000000011,000000012,000000013,000000014,000000015,000000016,000000017,000000018,000000019,000000020,000000021,000000022,000000023,000000024,000000025,000000026,000000027,000000028,000000029,000000030,000000031,000000032,000000033,000000034,000000035,000000036,000000037,000000038,000000039,000000040,000000041,000000042,000000043,000000044,000000045,000000046,000000047,000000048,000000049,000000050,000000051,000000052,000000053,000000054,000000055,000000056,000000057,000000058,000000059,000000060,000000061,000000062,000000063,000000064,000000065,000000066,000000067,000000068,000000069,000000070,000000071,000000072,000000073,000000074,000000075,000000076,000000077,000000078,000000079,000000080,000000081,000000082,000000083,000000084,000000085,000000086,000000087,000000088,000000089,000000090,000000091,000000092,000000093,000000094,000000095,000000096,000000097,000000098,000000099,000000100,000000101,000000102,zz"
+        }
+      }
+    },
+    {
+      "name": "a refusal whose detail holds a quote, a backslash and a non-ASCII letter, written as JSON.stringify writes them",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"envelope_refused\",\"detail\":\"invalid character \\\"x\\\" in \\\\ré\"}}",
+      "mailbox_subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-controller",
+      "decoded": {
+        "role": "legion-infra-controller",
+        "project": "INFRA",
+        "receipt_seq": 31,
+        "holder_generation": 2,
+        "holder_epoch": 7,
+        "refusal": {
+          "reason": "envelope_refused",
+          "detail": "invalid character \"x\" in \\ré"
+        }
+      }
+    },
+    {
+      "name": "an empty refusal",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{}}",
+      "refused": true
+    },
+    {
+      "name": "a refusal written as null",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":null}",
+      "refused": true
+    },
+    {
+      "name": "a refusal written as text",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":\"agent_input_refused\"}",
+      "refused": true
+    },
+    {
+      "name": "a refusal with no reason",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"detail\":\"other_session\"}}",
+      "refused": true
+    },
+    {
+      "name": "an empty reason",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"\",\"detail\":\"other_session\"}}",
+      "refused": true
+    },
+    {
+      "name": "an empty detail",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"agent_input_refused\",\"detail\":\"\"}}",
+      "refused": true
+    },
+    {
+      "name": "an unknown field in the refusal",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"agent_input_refused\",\"detail\":\"other_session\",\"note\":\"x\"}}",
+      "refused": true
+    },
+    {
+      "name": "a reason holding a capital letter",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"Agent_input_refused\"}}",
+      "refused": true
+    },
+    {
+      "name": "a reason that starts with a digit",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"1refused\"}}",
+      "refused": true
+    },
+    {
+      "name": "a reason holding a space",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"agent input\"}}",
+      "refused": true
+    },
+    {
+      "name": "a reason past 64 bytes",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\"}}",
+      "refused": true
+    },
+    {
+      "name": "a reason written as a number",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":7}}",
+      "refused": true
+    },
+    {
+      "name": "a detail holding a control character",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"agent_input_refused\",\"detail\":\"other\\u0001session\"}}",
+      "refused": true
+    },
+    {
+      "name": "a detail of 1024 characters past 1024 UTF-8 bytes",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"envelope_refused\",\"detail\":\"é000000001,000000002,000000003,000000004,000000005,000000006,000000007,000000008,000000009,000000010,000000011,000000012,000000013,000000014,000000015,000000016,000000017,000000018,000000019,000000020,000000021,000000022,000000023,000000024,000000025,000000026,000000027,000000028,000000029,000000030,000000031,000000032,000000033,000000034,000000035,000000036,000000037,000000038,000000039,000000040,000000041,000000042,000000043,000000044,000000045,000000046,000000047,000000048,000000049,000000050,000000051,000000052,000000053,000000054,000000055,000000056,000000057,000000058,000000059,000000060,000000061,000000062,000000063,000000064,000000065,000000066,000000067,000000068,000000069,000000070,000000071,000000072,000000073,000000074,000000075,000000076,000000077,000000078,000000079,000000080,000000081,000000082,000000083,000000084,000000085,000000086,000000087,000000088,000000089,000000090,000000091,000000092,000000093,000000094,000000095,000000096,000000097,000000098,000000099,000000100,000000101,000000102,zzz\"}}",
+      "refused": true
+    },
+    {
+      "name": "a detail written as null",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"agent_input_refused\",\"detail\":null}}",
+      "refused": true
+    },
+    {
+      "name": "a detail holding an escaped lone surrogate",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"agent_input_refused\",\"detail\":\"\\ud800\"}}",
+      "refused": true
+    },
+    {
+      "name": "a detail written with an escape the encoder does not write",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"agent_input_refused\",\"detail\":\"\\u006fther_session\"}}",
+      "refused": true
+    },
+    {
+      "name": "the refusal's fields in another order",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"detail\":\"other_session\",\"reason\":\"agent_input_refused\"}}",
+      "refused": true
+    },
+    {
+      "name": "the refusal before holder_epoch",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"refusal\":{\"reason\":\"agent_input_refused\",\"detail\":\"other_session\"},\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "refusal twice",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\":\"agent_input_refused\"},\"refusal\":{\"reason\":\"agent_input_refused\"}}",
+      "refused": true
+    },
+    {
+      "name": "white space inside the refusal",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":31,\"holder_generation\":2,\"holder_epoch\":7,\"refusal\":{\"reason\": \"agent_input_refused\"}}",
+      "refused": true
+    },
+    {
+      "name": "another protocol",
+      "request": "{\"protocol\":2,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "no protocol",
+      "request": "{\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a protocol written 1.0",
+      "request": "{\"protocol\":1.0,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "no role",
+      "request": "{\"protocol\":1,\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "no project",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "no receipt_seq",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "no holder_generation",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "no holder_epoch",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2}",
+      "refused": true
+    },
+    {
+      "name": "a receipt_seq of 0",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":0,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a receipt_seq past the largest JSON sequence",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":9007199254740992,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a holder_epoch past the largest JSON sequence",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":9007199254740992}",
+      "refused": true
+    },
+    {
+      "name": "a negative holder_epoch",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":-1}",
+      "refused": true
+    },
+    {
+      "name": "a holder_generation written -0",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":-0,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a fractional holder_epoch",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7.5}",
+      "refused": true
+    },
+    {
+      "name": "a holder_epoch written 7.0",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7.0}",
+      "refused": true
+    },
+    {
+      "name": "a receipt_seq written 3e1",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":3e1,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a receipt_seq written as text",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":\"30\",\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a role written as null",
+      "request": "{\"protocol\":1,\"role\":null,\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a holder_generation written as null",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":null,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a project that is no project key",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"infra\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a project key past ten characters",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRASTRUCT\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "an empty project",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a role holding a dot",
+      "request": "{\"protocol\":1,\"role\":\"legion.infra\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a role that is a wildcard",
+      "request": "{\"protocol\":1,\"role\":\"*\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a role holding a space",
+      "request": "{\"protocol\":1,\"role\":\"legion infra\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "an empty role",
+      "request": "{\"protocol\":1,\"role\":\"\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a role holding an escaped lone surrogate",
+      "request": "{\"protocol\":1,\"role\":\"\\ud800\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "a role written with an escape the encoder does not write",
+      "request": "{\"protocol\":1,\"role\":\"\\u006cead\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "an unknown field",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7,\"note\":\"x\"}",
+      "refused": true
+    },
+    {
+      "name": "an unknown field holding an escaped lone surrogate",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7,\"note\":\"\\udc00\"}",
+      "refused": true
+    },
+    {
+      "name": "receipt_seq twice, with one value",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "receipt_seq twice, with two values",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":29,\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "the fields in another order",
+      "request": "{\"protocol\":1,\"project\":\"INFRA\",\"role\":\"legion-infra-controller\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}",
+      "refused": true
+    },
+    {
+      "name": "white space between the fields",
+      "request": "{\"protocol\": 1, \"role\": \"legion-infra-controller\", \"project\": \"INFRA\", \"receipt_seq\": 30, \"holder_generation\": 2, \"holder_epoch\": 7}",
+      "refused": true
+    },
+    {
+      "name": "white space after the object",
+      "request": "{\"protocol\":1,\"role\":\"legion-infra-controller\",\"project\":\"INFRA\",\"receipt_seq\":30,\"holder_generation\":2,\"holder_epoch\":7}\n",
+      "refused": true
+    },
+    {
+      "name": "not an object",
+      "request": "[\"legion-infra-controller\",\"INFRA\",30,2,7]",
+      "refused": true
+    },
+    {
+      "name": "not JSON",
+      "request": "receipt 30",
+      "refused": true
+    }
+  ]
+}

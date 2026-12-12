@@ -1,0 +1,200 @@
+package nativeclient
+
+import (
+	"cmp"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+// The session's operations on its contexts as a whole: a change of scope, the session's end and a
+// suspension.
+//
+// A scope change from context O to a new context N takes four steps. (1) N registers, and the
+// marker of its registration in force is its activation point. (2) O's handler stops: O takes no
+// new item, and finishes the one it holds until its last position write is durable. (3) N reads its
+// merged view until read_seq reaches its activation point, a live copy only waking a merged read;
+// it reads only after step 2, so the merged view reads O's mailbox above every copy O handled. (4)
+// O retires on its own connection, and that connection closes once the retirement has its final
+// answer. Step 4 waits for steps 1 and 2, so no mail reaches neither context, and step 3 waits for
+// nothing of step 4, so a failed retirement leaves O registered and blocks nothing.
+//
+// The session's end stops every context's registration, its registration again after a retired or
+// unknown tail answer, its reconnect recovery and every other request and host delivery, so its
+// connections carry the retirements alone; the position writes in flight still finish. It sends
+// every context's retirement at once, reports every answer with its send and answer time, an
+// unavailable answer and its retry's answer included, and closes the session's connection once
+// every retirement has its final answer: a result, or a refusal no retry can change, which leaves
+// its context registered. A suspension is no end: it retires nothing.
+
+// retirement is a context's retirement and its attempt in progress.
+type retirement struct {
+	// id is the request id of the attempt in flight, "" while none is, and sentAt when it went;
+	// hold says the next attempt waits for its timer, and done that an answer was final.
+	id     string
+	sentAt time.Time
+	hold   bool
+	done   bool
+}
+
+// wake lets the next attempt go: the one in flight is lost, or the wait for a retry is over.
+func (rt *retirement) wake() {
+	rt.id, rt.hold = "", false
+}
+
+// changeScope begins a scope change from context in.From to the new context in.To, which the
+// machine holds from now on and which registers once its live subscription is confirmed.
+func (m *Machine) changeScope(now time.Time, in ChangeScope) {
+	o, ok := m.contexts[in.From]
+	var why string
+	switch {
+	case !ok:
+		why = "no context " + in.From
+	case o.leaving:
+		why = "context " + in.From + " is already leaving"
+	case m.ending:
+		why = "the session is ending"
+	case in.To.Position != nil || in.To.Activated || len(in.To.Roles) > 0:
+		why = "a new context names no position, activation or role"
+	case m.contexts[in.To.ID] != nil:
+		why = "context " + in.To.ID + " is held already"
+	}
+	if why == "" {
+		n, err := newContextState(m.session, in.To)
+		if err != nil {
+			why = err.Error()
+		} else {
+			m.contexts[n.id] = n
+			o.leaving, o.successor, n.predecessor = true, n, o
+			m.moves = append(m.moves, o)
+			return
+		}
+	}
+	m.emit(Count{Context: in.From, Reason: CountInvalidScopeChange, Detail: why})
+}
+
+// moveScopes takes the next steps of each scope change in progress: once the old context holds
+// nothing and has no position write in flight, the new one may read (step 3), and once the new
+// one's registration is in force as well, the old one retires (step 4).
+func (m *Machine) moveScopes(now time.Time) {
+	if m.ending {
+		return
+	}
+	for _, o := range slices.Clone(m.moves) {
+		n := o.successor
+		if !o.idle() {
+			continue
+		}
+		if n.predecessor == o {
+			n.predecessor = nil
+			m.pump(n, now)
+		}
+		if o.retiring == nil && n.registered {
+			o.retiring = &retirement{}
+			m.retire(o, now)
+		}
+	}
+}
+
+// retire sends the next attempt of the context's retirement, on its own connection once it is up.
+func (m *Machine) retire(c *contextState, now time.Time) {
+	rt := c.retiring
+	if rt == nil || rt.done || rt.id != "" || rt.hold || !c.subscribed {
+		return
+	}
+	rt.id, rt.sentAt = m.newRequestID(), now
+	m.emit(SendRetirement{Context: c.id, Request: listenerwire.CatchupRetireRequest{RequestID: rt.id}})
+	m.arm(c, TimerRetirement, now.Add(m.periods.CatchupAnswer))
+}
+
+// retirementAnswer takes the answer of the context's retirement in flight, which the session's
+// end reports. A result retires the context; a retry refusal asks again after its interval; any
+// other refusal is final, and leaves the context registered.
+func (m *Machine) retirementAnswer(c *contextState, now time.Time, ans listenerwire.CatchupRetireAnswer) {
+	rt := c.retiring
+	if rt == nil || rt.id == "" || ans.RequestID != rt.id {
+		m.count(c, CountStaleAnswer, string(listenerwire.CatchupVerbRetire))
+		return
+	}
+	rt.id = ""
+	m.disarm(c, TimerRetirement)
+	if m.ending {
+		m.report = append(m.report, RetirementReport{Context: c.id, SentAt: rt.sentAt, AnsweredAt: now, Answer: ans})
+	}
+	ref, r := ans.Refusal, ans.Result
+	switch {
+	case ref == nil && r != nil:
+		c.registered = false
+	case ref != nil && retryable(ref.Code):
+		rt.hold = true
+		m.arm(c, TimerRetirement, now.Add(m.retryAfter(ref)))
+		return
+	default:
+		m.count(c, CountRefusal, refusalCode(ref))
+	}
+	rt.done = true
+	if m.ending {
+		m.finishEnd()
+		return
+	}
+	// A scope change's old context: its connection closes, and the machine holds it no more.
+	m.emit(Close{Context: c.id})
+	m.drop(c)
+}
+
+// drop takes a context out of the machine, with its timers.
+func (m *Machine) drop(c *contextState) {
+	timers := slices.SortedFunc(maps.Keys(m.armed), func(a, b Timer) int {
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Mailbox, b.Mailbox))
+	})
+	for _, t := range timers {
+		if t.Context == c.id {
+			m.disarmTimer(t)
+		}
+	}
+	m.moves = slices.DeleteFunc(m.moves, func(o *contextState) bool { return o == c })
+	delete(m.contexts, c.id)
+}
+
+// endSession ends the session: it sends the retirement of every context in this one step, each
+// whose connection is up, in context order, and every later step sends no other request.
+func (m *Machine) endSession(now time.Time) {
+	if m.ending {
+		return
+	}
+	m.ending = true
+	for _, id := range slices.Sorted(maps.Keys(m.contexts)) {
+		c := m.contexts[id]
+		if rt := c.retiring; rt != nil && rt.id != "" {
+			// A scope change's retirement in flight: the end's attempt takes its place.
+			m.disarm(c, TimerRetirement)
+		}
+		c.retiring = &retirement{}
+		m.retire(c, now)
+	}
+}
+
+// finishEnd reports the end and closes the session's connection once every context's retirement
+// has its final answer.
+func (m *Machine) finishEnd() {
+	for _, c := range m.contexts {
+		if !c.retiring.done {
+			return
+		}
+	}
+	m.emit(EndReport{Retirements: m.report})
+	m.emit(Close{})
+	m.report = nil
+	m.closed = true
+}
+
+// suspend closes the session's connection with every context still registered.
+func (m *Machine) suspend() {
+	if m.ending {
+		return
+	}
+	m.emit(Close{})
+	m.closed = true
+}
