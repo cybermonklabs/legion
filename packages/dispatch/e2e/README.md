@@ -624,8 +624,8 @@ A later check uses it in one of three ways:
 - With one process, the default run, every writer and the API are on Dispatch A, and a case runs in the orders `ordersOf(case, 1)` gives.
   `bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 <spec>`
 
-- With two processes, the default placement keeps page A on Dispatch A, page B on Dispatch B and
-  the API on Dispatch A. Structural cases also run the named placements below in witness mode.
+- With two processes, the default placement keeps page A on Dispatch A, page B on Dispatch B and the API on Dispatch A.
+  Structural cases also run the named placements below in witness mode.
   A two-page case runs `both-local`, both rooms applying before either stores.
   `DISPATCH_E2E_PROCESSES=2 bunx playwright test --config e2e/playwright.config.ts --workers=1 <spec>.multiprocess.e2e.ts`
 
@@ -687,30 +687,28 @@ Witness mode still runs every control and every case in every applicable order a
 Each content-measuring row asserts its classified result after attaching its record.
 With this release's writers, that is no loss, or exactly the word its order deletes on purpose.
 Cross-build limit rows assert the losses described below; merge-base rows use main's classification.
-Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use
-`test.fixme` outside witness mode. The main-results table for compatibility and negative controls
-is separate (`witness/expectations.ts`), so it never skips a fixed case.
+Only a measured baseline loss belongs in `knownLoss`, with its record's link; such rows use `test.fixme` outside witness mode.
+The main-results table for compatibility and negative controls is separate (`witness/expectations.ts`), so it never skips a fixed case.
 
 The judge finds each word wherever a surface holds it, so a word carried into the wrong cell, text whose words changed places, and the header cell `AA1` that two promotions both wrote read as no loss.
 A case whose step replaces the block a word is typed in (a header-row delete, a Tab, a Shift-Tab, a list's retype or a Markdown replace) therefore also names, for each order it runs in, where that word must stand once the run ends (`placement` in `e2e/witness/cases.ts`), and each of its writer-alone controls names where its writer alone leaves it.
 `placementOf` (`e2e/witness/placement.ts`) reads one tree against one placement.
 A placement names its target, a table cell by its row and column or a list item by the text its first paragraph starts with, which no step changes.
 It requires the target to stand once, to read exactly the expected text, to carry on each character of each of its words exactly the formatting marks that word names, and, for an item, to hold the expected box.
-The editor's authorship mark (`proofAuthored`), which it puts on what a person types, is not compared: the stored Markdown does not write it, so the Markdown surfaces never carry it (`PROVENANCE_MARKS`).
+The editor's authorship mark (`proofAuthored`), which it puts on what a person types, is not compared:
+the stored Markdown does not write it, so the Markdown surfaces never carry it (`PROVENANCE_MARKS`).
 It requires the table's header rows and every other cell's text, or the list's type, items, boxes and nesting with the target in its place, to be as named.
 No word it names may stand in the tree more often than its table or list holds it, inside the target or outside it, and no word the order deletes on purpose may stand anywhere.
 Each failure names its kind (`missing target`, `duplicated target`, `wrong target`, `order`, `text`, `mark`, `checked`, `header rows`, `table shape`, `list shape`, `duplicate` or `deleted word kept`) and what the tree holds instead.
-`witnessRow` (`e2e/witness/rows.ts`) holds the order's placement after the judge's verdict, on each surface the record keeps: the stored state, each process's live text and newest version, parsed again as `markdownTree` parsed them for the judge, each reloaded page and each fresh reader.
+`witnessRow` (`e2e/witness/rows.ts`) holds the order's placement after the judge's verdict, on each surface the record keeps:
+the stored state, each process's live text and newest version, parsed again as `markdownTree` parsed them for the judge, each reloaded page and each fresh reader.
 The room observers keep frames and not a tree, and a writer's page is read only once reloaded, so the judge alone reads the rooms.
 T-two-header-deletes requires its header cells to read exactly `A1` and `A2`, with `A1` strong.
-`K-markdown-replace`'s fixture producer writes item 2 as `KTARGET` alone, but both orders are loss
-rows that expect `KEPT` carried into item 2 with its block ID, not deletion controls.
-In `page-before-api`, the first replace is appended before the page's outgoing frames reach the
-room, with the API paused after that append. The page's incoming frames, and with them its carry,
-stay held until the API's write answers for both replaces. Neither replace reads visible `KEPT`,
-so it is concurrent with both, just as in `api-while-held`.
-The order events record that the API appended every replace (`replaces: 2`) before the incoming
-release; a write that has not answered fails the row.
+`K-markdown-replace`'s fixture producer writes item 2 as `KTARGET` alone, but both orders are loss rows that expect `KEPT` carried into item 2 with its block ID, not deletion controls.
+In `page-before-api`, the first replace is appended before the page's outgoing frames reach the room, with the API paused after that append.
+The page's incoming frames, and with them its carry, stay held until the API's write answers for both replaces.
+Neither replace reads visible `KEPT`, so it is concurrent with both, just as in `api-while-held`.
+The order events record that the API appended every replace (`replaces: 2`) before the incoming release; a write that has not answered fails the row.
 
 The variants of the structural and ordinary cases run in witness mode on one process and two, each with its writer-alone controls:
 
@@ -732,12 +730,11 @@ The variants of the structural and ordinary cases run in witness mode on one pro
 `K-markdown-markers` uses `api-markdown-markers`, not the fixture producer.
 Before each replace it reads the text and token on the API's process, changes only the list's markers and writes with that token as its precondition.
 Its `list-retyped-in-turn` edit names both types and the producer reads back each write's type, so a final bullet list alone cannot qualify an omitted ordered write.
-In `page-before-api`, the marker-only producer's first read precedes the first append and shows
-no `KEPT`. The page's incoming frames stay held through its second write, so that read cannot show
-carried `KEPT` either. Its rows, including the strong and task variants, therefore expect `KEPT`
-carried with the change, as `K-markdown-replace` does.
-The fixture producer remains `K-markdown-replace`, whose `page-before-api` row requires `KEPT`
-carried as described above. Only its `-rewrite` and `-delete-item` variants are deletion controls.
+In `page-before-api`, the marker-only producer's first read precedes the first append and shows no `KEPT`.
+The page's incoming frames stay held through its second write, so that read cannot show carried `KEPT` either.
+Its rows, including the strong and task variants, therefore expect `KEPT` carried with the change, as `K-markdown-replace` does.
+The fixture producer remains `K-markdown-replace`, whose `page-before-api` row requires `KEPT` carried as described above.
+Only its `-rewrite` and `-delete-item` variants are deletion controls.
 Each Markdown shape is a corpus file; adding a seed requires regenerating the shared fixtures with the pmdoc generator, not writing a shape into a spec.
 
 The outliner spec and witness share the handle drag and platform chords in `e2e/outliner.ts`.
@@ -777,8 +774,8 @@ It is no part of the judgement, which counts words, marks and box states as for 
 
 ### Named placements and release limits
 
-`default` keeps the existing titles and placements. In witness mode, the two-process file also
-runs each structural case and each order in every placement that applies:
+`default` keeps the existing titles and placements.
+In witness mode, the two-process file also runs each structural case and each order in every placement that applies:
 
 | Suffix | Page assets | Socket/API process |
 | --- | --- | --- |
@@ -790,60 +787,62 @@ The last placement splits `pagePinCookie` from `apiPinCookie`, including in prod
 The raw observer used to prove a writer's release follows its socket, not its assets.
 Keeping those sockets on different processes lets `both-local` prove the same two-room schedule.
 The replacing writer normally makes the first held step: its delete, move, retype or promotion.
-For API-plus-page header promotions, page variants place the page promoter; `api-b` places the
-API promoter. Either new page promoter can remove duplicates.
+For API-plus-page header promotions, page variants place the page promoter; `api-b` places the API promoter.
+Either new page promoter can remove duplicates.
 Single-writer controls keep their default placement and run on one process and on two.
 
-With `DISPATCH_E2E_BINARY_B` set, a page whose assets come from b is a previous-release page,
-even when its socket goes to a. An API write on b is a previous-release write.
-A new typist carries beside either release's page or server, except an API list-type replace on
-the previous server: that server mints fresh IDs, so the new page finds no target (R4's limit).
-An old typist carries nothing (D1). A new page promoter leaves one copy of matching runs (R2);
-only an API and an old page promoting leave `AA1` and `AA2` (D6).
-The marker-only producer's `page-before-api` rows follow the same limits: neither of its reads
-shows `KEPT`, so a previous-release typist (D1) or the API on the previous server (R4) loses it.
+With `DISPATCH_E2E_BINARY_B` set, a page whose assets come from b is a previous-release page, even when its socket goes to a.
+An API write on b is a previous-release write.
+A new typist carries beside either release's page or server, except an API list-type replace on the previous server:
+that server mints fresh IDs, so the new page finds no target (R4's limit).
+An old typist carries nothing (D1).
+A new page promoter leaves one copy of matching runs (R2); only an API and an old page promoting leave `AA1` and `AA2` (D6).
+The marker-only producer's `page-before-api` rows follow the same limits:
+neither of its reads shows `KEPT`, so a previous-release typist (D1) or the API on the previous server (R4) loses it.
 
-`mainResults` in `witness/expectations.ts` keeps #8471's recorded lost words by case, order and
-process count, with each source record. Limit rows with such a record assert exactly those losses
-on every judged surface. New variants that #8471 did not measure assert that the typist's net
-added words are absent on every surface and record the rest without inventing a main placement.
-Their record class is `typed-word loss asserted; rest recorded`. A delete/toggle variant with no
-net added word records the rest only. Deliberate-deletion controls still assert the same delete.
+`mainResults` in `witness/expectations.ts` keeps #8471's recorded lost words by case, order and process count, with each source record.
+Limit rows with such a record assert exactly those losses on every judged surface.
+New variants that #8471 did not measure assert that the typist's net added words are absent on every surface and record the rest without inventing a main placement.
+Their record class is `typed-word loss asserted; rest recorded`.
+A delete/toggle variant with no net added word records the rest only.
+Deliberate-deletion controls still assert the same delete.
 
 ### Rollback
 
 A cross-build collection adds `witness <id> <order> @rollback` for every structural case/order.
-The replacing writer starts on b and the typist on a (`replacer-b`, or `api-b` for API deletes and
-moves). API-retype cases instead start the API and typist on a (`api-retype-on-a`): rollback must
-read the shape this release wrote, including its kept IDs, not R4's old-server limit.
+The replacing writer starts on b and the typist on a (`replacer-b`, or `api-b` for API deletes and moves).
+API-retype cases instead start the API and typist on a (`api-retype-on-a`):
+rollback must read the shape this release wrote, including its kept IDs, not R4's old-server limit.
 Each record's `topology.placement` names that source placement and its writer/page pins.
-The row first reads its concurrent result, closes a's raw observer, stops a, reloads the writer
-pages with both pins on b, and reads storage, live and version Markdown, each page and a fresh
-reader on b. The stopped process's intentional observer shutdown is not a probe error.
-No process-local hook runs against stopped a. A restarts in the driver's `finally` before the
-next row, including when an assertion fails.
+The row first reads its concurrent result, closes a's raw observer, stops a, reloads the writer pages with both pins on b, and reads storage, live and version Markdown, each page and a fresh reader on b.
+The stopped process's intentional observer shutdown is not a probe error.
+No process-local hook runs against stopped a.
+A restarts in the driver's `finally` before the next row, including when an assertion fails.
 
-The rollback judgement requires every stored word, formatting mark and checked state still
-present, with placement checked again for carried rows. Its evidence also requires no schema or
-admission close, no outgoing `update` frame with non-empty deletes, and an unchanged stored
-state vector across reload. Historical deletes in `SyncStep2` state transfer are not a new page
-update. Do not set `DISPATCH_E2E_REUSE_SERVERS=1`: rollback needs the harness process controller.
+The rollback judgement requires every stored word, formatting mark and checked state still present, with placement checked again for carried rows.
+Its evidence also requires no schema or admission close, no outgoing `update` frame with non-empty deletes, and an unchanged stored state vector across reload.
+Historical deletes in `SyncStep2` state transfer are not a new page update.
+Do not set `DISPATCH_E2E_REUSE_SERVERS=1`: rollback needs the harness process controller.
 
 ### Merge-base controls and ordinary edits
 
-`DISPATCH_E2E_WITNESS_MERGE_BASE=1` classifies each row by main's result and selects the full
-inventory within the spec. Also set `DISPATCH_E2E_WITNESS=1` so Playwright selects the witness file.
+`DISPATCH_E2E_WITNESS_MERGE_BASE=1` classifies each row by main's result and selects the full inventory within the spec.
+Also set `DISPATCH_E2E_WITNESS=1` so Playwright selects the witness file.
 The record's `expectation` and the list reporter's title (`[main: <class>]`) say which class:
 
 - `lost as at main`: exactly #8471's recorded word losses, on every judged surface, including
   `K-markdown-replace page-before-api`, where item 2 reads `KTARGET` and `KEPT` is lost;
+
 - `doubled header`: `AA1` and `AA2` in the two-header-delete rows;
+
 - `deletion control`: the same delete as with the change, including `K-markdown-replace-rewrite`,
   `K-markdown-replace-delete-item` and the body-row/list-item deletes beside typing elsewhere;
+
 - `typed-word loss asserted; rest recorded`: the marker-only producer's `page-before-api` rows,
   including their variants, which #8471 did not record: `KEPT` absent on every judged surface;
-- `recorded only`: every other row, including other unmeasured variants, records its verdict and
-  passes. A harness error still fails the row.
+
+- `recorded only`: every other row, including other unmeasured variants, records its verdict and passes.
+  A harness error still fails the row.
 
 Build the merge base's server and dashboard, but run this checkout's harness and tests:
 
@@ -858,21 +857,19 @@ DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_BINARY_B="$PREVIOUS
 DISPATCH_E2E_WITNESS=1 DISPATCH_E2E_WITNESS_MERGE_BASE=1 DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SERVER_BIN="$BASE_BUILD/envoy-dispatch" DISPATCH_E2E_SERVER_WEB_DIST="$BASE_BUILD/web" DISPATCH_E2E_BINARY_B="$PREVIOUS/envoy-dispatch" DISPATCH_E2E_WEB_DIST_B="$PREVIOUS/web" bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --max-failures=0 --reporter=list --output=e2e/test-results/witness-base/cross e2e/concurrent-witness.multiprocess.e2e.ts
 ```
 
-Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and
-`DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
+Set `DISPATCH_E2E_WITNESS_SOURCE_COMMIT` to the build's source and `DISPATCH_E2E_WITNESS_HARNESS_COMMIT` to the harness commit in every Job.
 `webDistOf("a")` honours `DISPATCH_E2E_SERVER_WEB_DIST`, so records name the dist actually served.
-The preservation witness inventory is 383 rows on one process, 658 on two of one build, and 766 across
-builds: the latter adds 108 rollback rows. Two-process variants add 194 rows to the 464 defaults.
+The preservation witness inventory is 383 rows on one process, 658 on two of one build, and 766 across builds: the latter adds 108 rollback rows.
+Two-process variants add 194 rows to the 464 defaults.
 Observer/store-gate controls are included in those totals and must pass before collection.
 The two-process file also defines ten reporter rows in witness mode, described below.
 They skip with an explicit restriction in cross-build and merge-base collections; they do not change the preservation inventory's orders or topologies.
 
 Every ordinary control asserts no loss and that deliberately deleted words stay gone.
-Move controls also assert the item's order/nesting through placement. Retype controls compare
-the kept items' IDs, their unchanged descendants' IDs and paired changed untyped containers' IDs
-unmasked with that row's stored seed (`control-ids.ts`). The outer retyped list is not a kept ID.
-The four deliberate body-row/list-item deletes beside typing elsewhere already live in the case
-table and run with their single-writer controls on both process counts.
+Move controls also assert the item's order/nesting through placement.
+Retype controls compare the kept items' IDs, their unchanged descendants' IDs and paired changed untyped containers' IDs unmasked with that row's stored seed (`control-ids.ts`).
+The outer retyped list is not a kept ID.
+The four deliberate body-row/list-item deletes beside typing elsewhere already live in the case table and run with their single-writer controls on both process counts.
 
 After head and merge-base collections, compare the controls from the matching run directories:
 
@@ -881,12 +878,11 @@ bun e2e/witness/compare-controls.ts e2e/test-results/witness-head/one e2e/test-r
 bun e2e/witness/compare-controls.ts e2e/test-results/witness-head/two e2e/test-results/witness-base/two
 ```
 
-The command prints one line per control (`same` or its first differing path/byte), and exits 1
-on any difference, missing control or missing/error record. It compares stored final trees with
-every `blockId` masked and each process's live/version Markdown bytes exactly.
-The head's kept retype IDs are checked separately and unmasked against that head's seed, never
-against random IDs from another run. Base has no ID check: fresh IDs there are the intended
-behaviour change. Attachment copies are excluded; for reruns the newest record of each key wins.
+The command prints one line per control (`same` or its first differing path/byte), and exits 1 on any difference, missing control or missing/error record.
+It compares stored final trees with every `blockId` masked and each process's live/version Markdown bytes exactly.
+The head's kept retype IDs are checked separately and unmasked against that head's seed, never against random IDs from another run.
+Base has no ID check: fresh IDs there are the intended behaviour change.
+Attachment copies are excluded; for reruns the newest record of each key wins.
 
 Before baseline collection, run the observer and store-gate controls alone, on each topology.
 A Playwright run empties its output directory when it starts, so each run below writes under a directory of its own (`--output`, resolved from this package), and no run deletes another's records:
