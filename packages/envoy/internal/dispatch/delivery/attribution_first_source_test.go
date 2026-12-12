@@ -214,7 +214,7 @@ func attributeEachWay(t *testing.T, ctx context.Context, pool *store.Pool, numbe
 
 	fake := newFakeGitHub(t)
 	commitReads := serveFirstSourcePull(t, fake, number, &pull)
-	if err := unrenamed().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, "acme/gadgets", number, time.Now()); err != nil {
+	if err := unrenamed().RefreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, nil, "acme/gadgets", number, time.Now()); err != nil {
 		t.Fatalf("refresh #%d: %v", number, err)
 	}
 	head := readHead(t, ctx, pool, "acme/gadgets", number)
@@ -494,7 +494,7 @@ func TestATruncatedEnvelopeBodyLeavesTheAttributionToTheReconcile(t *testing.T) 
 			client := fake.newTestClient()
 			credited := ""
 			if tc.earlier != "" {
-				if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
+				if err := unrenamed().RefreshPullRequestHead(ctx, pool, client, nil, nil, "acme/gadgets", tc.number, time.Now()); err != nil {
 					t.Fatalf("read #%d before its edit: %v", tc.number, err)
 				}
 				credited = issues.bystander

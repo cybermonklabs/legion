@@ -942,6 +942,10 @@ func resultsGitHubOptions(
 		}
 		fmt.Fprintf(w, `{"status":%q}`, comparison)
 	})
+	// A commit no pull request carries answers [], and a refused read of this route is a failed discovery (comparisonReader.readThroughHead).
+	if commitPulls := "GET /repos/{owner}/{repo}/commits/{sha}/pulls"; !slices.ContainsFunc(routes, func(route gitHubRoute) bool { return route.pattern == commitPulls }) {
+		mux.HandleFunc(commitPulls, func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `[]`) })
+	}
 	if checkRuns != nil {
 		mux.HandleFunc("GET /repos/{owner}/{repo}/commits/{sha}/check-runs", checkRuns)
 	}
@@ -2174,11 +2178,11 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 	resolved := stamps.Now()
 	served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets", resolved)
 	delete(repos, "acme/widgets")
-	branch, readable := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets",
+	branch, access := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets",
 		resolved.Add(delivery.BranchCommitStaleAfter))
-	if branch != "main" || readable {
-		t.Fatalf("the default branch after the App lost the repository = %q, readable=%v; want main and false",
-			branch, readable)
+	if branch != "main" || access != delivery.RepositoryUnseen {
+		t.Fatalf("the default branch after the App lost the repository = %q, read=%v; want main and %v",
+			branch, access, delivery.RepositoryUnseen)
 	}
 	stamps.Set(resolved.Add(delivery.BranchCommitStaleAfter))
 

@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  `dispatch results --issue` names the cause first for a check with heads whose pass is not known
+  because a read Dispatch made did not answer, and counts the heads as the heads Dispatch knows:
+  `A pass stands: not known, as a read Dispatch made did not answer, so a head may be missing; 9 of
+  the 9 heads Dispatch knows read yes.`, where it printed `A pass stands: not known, as 9 of 9 heads
+  read yes.` Such an answer comes from a discovery of the check's heads that did not answer, so a
+  head may be missing from the count. Every other reason keeps its words.
+time: 2026-12-09T18:06:45Z
+custom:
+    Issue: results-read-failed-heads

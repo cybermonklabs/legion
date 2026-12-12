@@ -189,6 +189,7 @@ go_test(
         "parallel_rule_test.go",
         "parent_agent_test.go",
         "population_test.go",
+        "pull_request_heads_attribution_complete_test.go",
         "pull_request_heads_test.go",
         "pull_request_state_test.go",
         "push_closed_heads_test.go",
