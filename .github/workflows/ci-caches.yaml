@@ -3,11 +3,6 @@ name: CI caches
 # why: .github/ci-notes/ci-caches.md#why-a-workflow-of-its-own-fills-the-caches-on-a-push-to-main
 # why: .github/ci-notes/ci-caches.md#the-go-families-their-readers-and-their-runners
 
-# A push to main writes the default branch's cache scope; a dispatch fills by hand, or, with
-# `only: dispatch-builds`, the Dispatch builds alone after a release, or, with `only: bazel`, the
-# Bazel caches alone. No `paths:`. A push counts as `all`: the Bazel jobs run on any choice but
-# dispatch-builds, the Dispatch build jobs on main on any choice but bazel, and every other job on
-# `all` alone.
 # why: .github/ci-notes/ci-caches.md#when-the-workflow-runs-and-why-it-has-no-paths
 on:
   push:
@@ -16,12 +11,8 @@ on:
     inputs:
       only:
         description: >-
-          all runs every job (the two Dispatch build jobs on main alone). dispatch-builds runs the
-          two Dispatch build jobs alone, as release_publish asks after a release. bazel runs the
-          Bazel fill alone (bazel-units,
-          bazel-repository, bazel, bazel-superseded), as the fill of a branch before a measured run
-          of ci.yaml there asks: that run must restore the go-* and elan entries from main, as a
-          merge group does, so the fill saves none of them on the branch.
+          all runs every job (Dispatch builds on main only). dispatch-builds runs the two Dispatch
+          builds. bazel fills the Bazel caches without saving other families on the branch.
         type: choice
         options: [all, dispatch-builds, bazel]
         default: all
@@ -482,8 +473,8 @@ jobs:
       # the sizing program's objects below, in every leg, and, in the forced-order unit alone, the
       # race standard library, the packages it shares and their vet facts, for the `go test -tags
       # odatrace -race` that forced-order.sh runs on hooktest, internal/bus, consumernames,
-      # cmd/listener and internal/dispatch/legion against a hooked copy of nats-server in a
-      # directory of its own (nats-server, and what imports it, compile there). A trial fill for
+      # cmd/listener, internal/dispatch/legion and internal/topology against a hooked copy of
+      # nats-server in a directory of its own (nats-server, and what imports it, compile there). A trial fill for
       # hooktest and cmd/listener alone left no vet facts (the reader ran 916 vet actions, 896 on
       # packages the trial compiled, 39.1 s of command CPU, in the pod), and the download it saves
       # is not measured, so the fill stays the lane's race build.
@@ -554,14 +545,16 @@ jobs:
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-darwin-vet-working-set"
 
       # envoy-go-build's vet, env and script, so the entry holds each tag set it vets.
+      # go-vet-tool.sh leaves the tag set out of vet's cache keys.
       - name: Vet the envoy module for darwin, as envoy-go-build does
         env:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
         run: |
+          tool=$(go env GOTOOLDIR)/vet
           flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
           while IFS= read -r flag; do
             echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
+            GOOS=darwin GOARCH=arm64 GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh "$flag" ./...
           done <<< "$flags"
         working-directory: packages/envoy
 
@@ -837,9 +830,10 @@ jobs:
           echo "key-$arch=$KEY" >>"$GITHUB_OUTPUT"
           echo "filled-$arch=$FILLED" >>"$GITHUB_OUTPUT"
 
-      # The readers' host go builds, compiled and not run: both vets, and on the x86_64 leg the test
-      # binaries of release-envoy-infra.yaml's go test. envoy-infra-build's race tests and
-      # envoy-infra-go's natslive tests are Bazel runs, whose objects Bazel's caches hold.
+      # The readers' host go builds, compiled and not run: both vets, the darwin one as
+      # //packages/envoy/infra:go_vet_darwin runs it (bazel/go/defs.bzl, go_vet_darwin), and on the
+      # x86_64 leg the test binaries of release-envoy-infra.yaml's go test. envoy-infra-build's race
+      # tests and envoy-infra-go's natslive tests are Bazel runs, whose objects Bazel's caches hold.
       - name: Build what envoy-infra-build and envoy-infra-go build
         if: steps.go-envoy-infra.outputs.cache-hit != 'true'
         run: ../../../.github/scripts/go-envoy-infra-fill-build.sh
