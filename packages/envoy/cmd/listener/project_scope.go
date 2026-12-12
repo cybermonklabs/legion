@@ -558,7 +558,9 @@ func (h *edgeTopicHold) releaseRefusedRoles(ctx context.Context, registry *store
 
 // unknownSession is the 404 a session the edge does not show gets: the answer of a session no
 // listener has heard of, naming no state and no last registration, so it tells the caller
-// nothing of a session of another project.
+// nothing of a session of another project. It never carries handoff
+// (listenerwire.NoLiveSessionRefusal.Handoff): only an edge listener answers it, and the edge
+// hands nothing off.
 func unknownSession(sessionID string) listenerwire.NoLiveSessionRefusal {
 	return listenerwire.NoLiveSessionRefusal{
 		Error: contracts.NoLiveSession + " " + sessionID + "; this listener does not know when it last registered",
