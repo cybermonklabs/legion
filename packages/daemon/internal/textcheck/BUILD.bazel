@@ -72,6 +72,7 @@ go_test(
         "//:reads_daemon_textcheck",  # keep
         "//docs/site:src/content/docs/legion/concepts.md",  # keep
         "//docs/site:src/content/docs/legion/running-legion.md",  # keep
+        "//docs/site:src/content/docs/legion/simulator.md",  # keep
         "//docs/site:src/content/docs/legion/troubleshooting.md",  # keep
         "//docs/site:src/content/docs/legion/using-legion.md",  # keep
         "//packages/claude-envoy:.changes/unreleased/pr2989-Changed-20261108-074111.yaml",  # keep

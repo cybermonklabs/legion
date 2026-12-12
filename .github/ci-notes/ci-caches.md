@@ -192,6 +192,8 @@ one build left out: its darwin objects, about 1.65 GB of build cache on a devbox
 entry every job that restores go-daemon downloads, and the step builds them in about two minutes
 (run 43990864191).
 
+### The daemon test and race build
+
 The fill's x86_64 leg builds the test binary of every package (`go test -c -o /dev/null ./...`)
 and the race build of five packages, whose objects are cache entries of their own. Those five are
 the packages of the `daemon-go/race` unit (internal/intake, internal/launcher,

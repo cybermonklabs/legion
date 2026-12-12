@@ -147,6 +147,11 @@ It also writes `selector_failed` when the first job could not answer, which make
 The changes job runs only `bazel query` and `bazel mod` through bazel-diff and `bazel/affected.sh`.
 These execute no actions and never read the disk cache, so setup-bazel restores no disk cache for this job.
 
+## GitHub read waits
+
+`JOB_TIMEOUT_MINUTES` gives `.github/scripts/gh-read.sh` the job's own `timeout-minutes` for its wait.
+`STEP_TIMEOUT_MINUTES` gives it the step's own `timeout-minutes`.
+`.github/scripts/check-workflow-files.sh` holds each variable equal to the limit it represents.
 
 ## Physical shares do not promise fixed membership
 

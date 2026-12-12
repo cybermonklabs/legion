@@ -581,13 +581,14 @@ func (r *queueRefresh) preserved(prev modelFacts) error {
 }
 
 // newWindowDriver starts the window in a new harness over origin at start, the model's state before
-// a trace's first step: each pull request opened with its issue's rank, its checks settled and its
-// approvals given, a reconcile, and a pass, which posts the verdicts the model's start posts.
+// a trace's first step: required checks recorded as GitHub's rules answer, each pull request opened
+// with its issue's rank, its checks settled and its approvals given, a reconcile, and a pass, which
+// posts the verdicts the model's start posts.
 func newWindowDriver(t *testing.T, origin *mergewindowtest.Origin, start sequenceState) *windowDriver {
 	t.Helper()
 	h := mergewindowtest.NewHarnessOn(t, storetest.Open(t), origin)
 	if start.facts.windowRequired {
-		h.SetRequiredChecksForRead(modelRequired, mergewindow.CheckRunName)
+		h.RequireChecks(modelRequired, mergewindow.CheckRunName)
 	}
 	d := &windowDriver{t: t, h: h, base: h.Origin.SHA("main"), conflicts: start.recorded.conflicts, issues: map[string]string{},
 		numbers: map[string]int{}, heads: map[int]int{}, ranks: map[int]modelRank{}}

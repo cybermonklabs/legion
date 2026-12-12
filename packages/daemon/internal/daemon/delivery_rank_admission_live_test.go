@@ -55,7 +55,7 @@ func (p *deliveryRankProof) returnedNewWork() {
 		return slices.Contains(s.Admission.Waiting, r3.Key) && slices.Contains(s.Admission.Waiting, n1.Key)
 	})
 	r.free(holder, "backlog")
-	r.returnedWinner(r3, n1)
+	r.returnedWinner(r3, n1.Key)
 	p.cliActive(r, r3)
 }
 
@@ -75,7 +75,7 @@ func (p *deliveryRankProof) returnedOldestFirst() {
 	r.sendBack(r90)
 	r.sendBack(r10)
 	r.free(holder, "backlog")
-	r.returnedWinner(r90, r10)
+	r.returnedWinner(r90, r10.Key)
 	p.cliActive(r, r90)
 }
 

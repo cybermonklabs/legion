@@ -467,7 +467,7 @@ type overrides struct {
 // release names the build the daemon runs in every request its Dispatch client makes
 // (`legion-daemon/<release>`); empty names none.
 func Run(ctx context.Context, cfg config.Config, log *slog.Logger, listener net.Listener, release string) error {
-	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release})
+	return run(ctx, cfg, log, overrides{listen: handed(listener), release: release, admissionSignals: nil})
 }
 
 // handed is the listen of a daemon handed listener: it takes listener, whatever address it is
