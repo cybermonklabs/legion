@@ -884,11 +884,12 @@ exports_files(
 # Job test-x86_64: "Build the merge window worker's image", its image target, which runs that step's
 # build: the root context through its .dockerignore, this Dockerfile, loaded into the runner's
 # Docker under the tag MERGE_WINDOW_IMAGE names, which it inherits. Its data are the Dockerfile, the
-# .dockerignore and each COPY source: the two notices scripts, go.mod and go.sum, and the
-# directories the command's build reads, which the command's go_srcs declares (the non-test Go files
-# of each, the files the .dockerignore keeps), so a test file of them reaches no image build and
-# Bazel compiles nothing of the command on the host before Docker compiles it inside the image.
-# .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile.
+# .dockerignore and each COPY source: the two notices scripts, go.mod and go.sum, and the three
+# directories the Dockerfile copies whole, as the context_files of each package under them (every
+# file but the test files and testdata the .dockerignore drops, BUILD.bazel included), so a test
+# file of them reaches no image build and Bazel compiles nothing of the command on the host before
+# Docker compiles it inside the image. .github/scripts/check-image-trigger-paths.sh holds the list
+# to the Dockerfile.
 # keep
 step_test(
     name = "merge_window_image",
@@ -909,8 +910,11 @@ step_test(
         "docker/merge-window.Dockerfile",
         "go.mod",
         "go.sum",
-        ":merge_window_go_srcs",
         "//:.dockerignore",
+        "//packages/envoy/cmd/merge-window:context_files",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts:context_files",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts/conflictstest:context_files",
+        "//packages/envoy/internal/logging:context_files",
         "//scripts:assemble-third-party-notices.sh",
         "//scripts:go-third-party-notices.sh",
     ],
@@ -1444,14 +1448,6 @@ go_srcs(
         "//packages/envoy/cmd/dispatch",
         "//packages/envoy/cmd/listener",
     ],
-)
-
-# The merge-window command's Go sources, for :merge_window_image (docker buildx compiles it inside
-# the image, so Bazel compiles nothing of it on the host).
-# keep
-go_srcs(
-    name = "merge_window_go_srcs",
-    deps = ["//packages/envoy/cmd/merge-window"],
 )
 
 # What packages/pi-legion's skill-scenario scripts build: rig.sh's listener, connections reader,

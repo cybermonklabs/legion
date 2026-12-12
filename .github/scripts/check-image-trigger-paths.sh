@@ -102,12 +102,14 @@
 #     every file each COPY, ADD and RUN bind mount source brings in), and nothing more: each source
 #     file of the data is a file the build reads, a BUILD file, or a file under a directory a COPY
 #     reads, which the data may declare whole by its tree although the .dockerignore drops some of
-#     its files. The Bazel pins every test holds are no input, and neither is the data of another
-#     image target in its data: that is a build on its image (the held-port image's on the smoke
-#     image's), whose own data that target answers for. bazel-diff starts an image target exactly
-#     when a change reaches its data, so the two directions are what make a run build the image a
-#     change to its inputs changes, and build it for nothing else. A target whose args this check
-#     cannot read, a query that fails, and no image target at all are refused, naming them.
+#     its files. The Bazel pins every test holds are no input, nor is the runner step_test runs the
+#     build with (bazel/sh/checkout.sh, which deadline_test puts in the data of a step with a
+#     deadline), and neither is the data of another image target in its data: that is a build on
+#     its image (the held-port image's on the smoke image's), whose own data that target answers
+#     for. bazel-diff starts an image target exactly when a change reaches its data, so the two
+#     directions are what make a run build the image a change to its inputs changes, and build it
+#     for nothing else. A target whose args this check cannot read, a query that fails, and no
+#     image target at all are refused, naming them.
 #   * A build in a `run:` step is DETECTED, and EVERY detection is refused - there is no
 #     pattern that can excuse one. The detector judges ONE COMMAND at a time and is drawn
 #     broad: a container-CLI word followed later on the command by `build`, `bake` or `b`, the
@@ -224,8 +226,11 @@ from workflow_paths import (
 
 WORKFLOWS = Path(".github/workflows")
 # What a test target's data hold that is no input of an image build: every test target holds the
-# Bazel pins (bazel/sh/defs.bzl), and the image target is a test of the build, not its context.
+# Bazel pins (bazel/sh/defs.bzl), and a step_test with a deadline holds its runner, checkout.sh
+# (deadline_test puts its src in its data); the image target is a test of the build, not its
+# context.
 PINS = "//:bazel_pins"
+RUNNER = "//bazel/sh:checkout.sh"
 
 
 def bazel_query(expression: str, output: str = "label") -> tuple[list[str] | None, str]:
@@ -277,7 +282,7 @@ def image_build(args: list[str]) -> tuple[str, str] | str:
 def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
     """(label, Dockerfile, context, the source files of its data) for each image target, and the
     refusals of the targets and the queries this check could not read. The data are read but the
-    Bazel pins and the data of each other image target among them."""
+    Bazel pins, the step's runner and the data of each other image target among them."""
     lines, error = bazel_query(IMAGE_TARGETS_QUERY, output="streamed_jsonproto")
     if lines is None:
         return [], [f"::error::`bazel query` of the image targets fails: {error}"]
@@ -302,7 +307,9 @@ def image_targets() -> tuple[list[tuple[str, str, str, set[str]]], list[str]]:
             continue
         others = " ".join(sorted(labels - {label}))
         data = f"labels(data, {label})" + (f" except set({others})" if others else "")
-        sources, error = bazel_query(f'kind("source file", deps({data})) except kind("source file", deps({PINS}))')
+        sources, error = bazel_query(
+            f'kind("source file", deps({data})) except kind("source file", deps(set({PINS} {RUNNER})))'
+        )
         if sources is None:
             refusals.append(f"::error::`bazel query` of the data of {label} fails: {error}")
             continue
@@ -1919,9 +1926,11 @@ for label, dockerfile, context, declared in images:
         continue
     inputs, copy_dirs = docker_inputs(dockerfile, context)
     read = {path for _, files in inputs for path in files}
+    missed = False
     for name, files in inputs:
         missing = [path for path in files if path not in declared]
         if missing:
+            missed = True
             more = f" and {len(missing) - 1} more are" if len(missing) > 1 else " is"
             problems.append(
                 f"::error::{label} builds {dockerfile}, which reads {name}: {missing[0]}{more} no "
@@ -1941,6 +1950,7 @@ for label, dockerfile, context, declared in images:
             f"does not read and no directory a COPY reads holds, so a change touching only that "
             f"builds the image for nothing; take it out of the target's data"
         )
+    if missed or extra:
         continue
     print(f"{label}: its data hold the {len(read)} files its build of {dockerfile} reads, and nothing more")
 

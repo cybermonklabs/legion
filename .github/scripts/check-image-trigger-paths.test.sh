@@ -2637,6 +2637,15 @@ check "  each named" "$(contains "$out" '^//docker:image: its data hold the 6 fi
 check "  the other's data left out of each target's" \
   "$(contains "$(cat "$root/.standin/queries")" 'deps(labels(data, //docker:image) except set(//image:image))')"
 
+echo "case: the Bazel pins and the step's runner are no input of the build"
+# A step_test with a deadline holds its runner, bazel/sh/checkout.sh, in its data (deadline_test
+# puts its src there), as every test holds the Bazel pins: the query of the data leaves both out.
+root=$(fixture image-target-runner)
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+check "  the query leaves the pins and the runner out of the data" \
+  "$(contains "$(cat "$root/.standin/queries")" 'except kind("source file", deps(set(//:bazel_pins //bazel/sh:checkout.sh)))')"
+
 echo "case: an image target under another directory reads its paths from there"
 root=$(fixture image-target-in)
 image_rule //image:image Dockerfile . image > "$root/.standin/rules.jsonl"
@@ -2650,6 +2659,7 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "  names the target, the source and the file" \
   "$(contains "$out" '::error:://image:image builds image/Dockerfile, which reads tool.sh (image/Dockerfile.*): image/tool.sh is no source file of the target.s data')"
+check "  and does not also say its data hold every file" "$(is "$(contains "$out" '^//image:image: its data hold')" false)"
 
 echo "case: an image target whose data hold a file its build does not read"
 root=$(fixture image-target-extra)
@@ -2672,6 +2682,24 @@ image_data "$root" //docker:image docker/Dockerfile .dockerignore package.json p
 run_check "$root"
 check "a file outside every copied directory fails" "$(is "$status" 1)"
 check "  naming it" "$(contains "$out" '::error:://docker:image holds packages/other/readme.md in its data')"
+
+echo "case: a BUILD file in a directory a COPY reads is an input the data must hold"
+# The .dockerignore keeps a package's BUILD.bazel, so a COPY of the package's directory brings it
+# in: data that hold only the Go sources (a go_srcs) miss it, and the package's context_files
+# hold it.
+root=$(fixture image-target-build-file)
+echo 'filegroup(name = "app")' > "$root/packages/app/BUILD.bazel"
+image_rule //docker:image docker/Dockerfile . > "$root/.standin/rules.jsonl"
+image_data "$root" //docker:image docker/Dockerfile .dockerignore package.json packages/app/package.json \
+  packages/app/src/index.ts packages/app/src/deep/nested.ts
+run_check "$root"
+check "data without the copied BUILD file fail" "$(is "$status" 1)"
+check "  naming it" \
+  "$(contains "$out" '::error:://docker:image builds docker/Dockerfile, which reads packages/app (docker/Dockerfile.*): packages/app/BUILD.bazel is no source file of the target.s data')"
+image_data "$root" //docker:image docker/Dockerfile .dockerignore package.json packages/app/package.json \
+  packages/app/src/index.ts packages/app/src/deep/nested.ts packages/app/BUILD.bazel
+run_check "$root"
+check "data that hold it pass" "$(is "$status" 0)"
 
 echo "case: args this check cannot read are refused, not passed over"
 root=$(fixture image-target-unreadable)
