@@ -273,7 +273,23 @@ func (r *schedulingRig) nearBoundCase(issue, round string, opened, bound time.Ti
 
 func (r *schedulingRig) pauseCase(issue, round string, opened, original time.Time, row map[string]any) {
 	// B stays unanswered. Pause stops the agents and records the real pod hold. Its running
-	// bound moves; do not try to outwait it while the pause stands.
+	// bound moves; do not try to outwait it while the pause stands. Each role holds a turn open
+	// when the pause starts, so each stop waits for its turn and owes a launch: the resume lets
+	// those held launches out one a minute (WorkerWakesPerMinute), and the last let-out carries
+	// the pause clock past the pause's end, which the case must observe.
+	for _, role := range []claim.Role{schedulingRoles.A, schedulingRoles.C} {
+		r.tell(r.token(issue, role), schedulingPlan{Turn: "open"})
+	}
+	if !r.until(time.Now().Add(2*time.Minute), func() bool {
+		for _, x := range r.group(issue) {
+			if x.State != supervise.StateWorking {
+				return false
+			}
+		}
+		return true
+	}) {
+		r.t.Fatal("setup: not every role held a turn open before the pause")
+	}
 	status, body := r.d.request(http.MethodPost, "/legion/v1/operator/project/pause", map[string]any{"reason": "fixture pause across original wall-clock bound"}, true)
 	if status != http.StatusOK {
 		r.t.Fatalf("pause: %d %s", status, body)

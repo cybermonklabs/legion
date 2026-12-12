@@ -133,6 +133,12 @@ That restores the usable recorded path the scheduler already supports.
 It avoids changing the existing launch hook: an ordinary launch with no process after the bound could itself replace the pod before the scheduler observes a restored process.
 The physical pod read and subsequent replacement remain real.
 
+The no-process case turns the idle release off (`idle_minutes: 0`).
+Both of its roles stay suspended with no process past the ten-minute idle period, and the release would otherwise delete the pod the case holds readable, ending the round as a gone pod.
+
+The pause case has every role hold a turn open when the pause starts, so each stop waits for its turn and owes a launch.
+The resume lets those held launches out one a minute, and the last let-out carries the pause clock past the pause's end, which the case requires as its paced let-out.
+
 ## Driver controls
 
 The script builds four static e2e-tagged test binaries, one at a time.

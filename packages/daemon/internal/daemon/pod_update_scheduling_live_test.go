@@ -139,6 +139,12 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 	if os.Getenv("LEGION_E2E_CASE") == "pause" {
 		cfg.WorkerWakesPerMinute = 1
 	}
+	if os.Getenv("LEGION_E2E_CASE") == "noprocess" {
+		// Every role of the no-process case is suspended with no process for longer than the idle
+		// period, and the idle release would then delete the pod the case holds readable, ending the
+		// round as a gone pod. The release is not what the case observes, so it is off here.
+		cfg.Runtime.Kubernetes.IdleRelease.IdleMinutes = 0
+	}
 	cfg.ControllerWakeInterval = time.Hour
 	cfg.NatsURLs = []string{workflowNATS(t)}
 	cfg.LeakCheck, err = liveLeakCheckSetting()
