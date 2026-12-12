@@ -135,7 +135,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 			"actor": map[string]string{"kind": "user", "id": "operator"}, "notify": true,
 			"created_at": time.Now().UTC().Format(time.RFC3339Nano),
 			"payload": map[string]any{
-				"key": issue2, "status": "backlog", "title": "the rig's issue " + issue2, "parent": "", "rank": "U",
+				"key": issue2, "status": "backlog", "title": "the rig's issue " + issue2, "parent": nil, "rank": "U",
 				"labels": liveDispatchLabels(true), "last_seq": 2, "project": r.cfg.Project, "resolved_repo": liveRepo,
 			},
 		})
