@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import {
   askgateState,
   bytesDigest,
+  configRequiresMarker,
   consumeMarker,
   type FileDigest,
   fileOperands,
@@ -14,7 +15,6 @@ import { newAskCount } from "./askgate-new-asks";
 import {
   commandHelp,
   commandName,
-  commandPolicy,
   commandsHelp,
   type ParsedCommand,
   parseCommand,
@@ -171,6 +171,16 @@ function stateWriteFailed(problem: string): string {
 /** How a gated write gets AskGate's marker, as a refusal or a warn-mode warning tells the agent. */
 const LITERAL_FORM =
   "AskGate reviews a Dispatch write, and lets it post, only when it is sent as one bash call of literal words: `dispatch <command> <words…>`. Each word is plain text, text in single quotes (also over more than one line), or text in double quotes with no `$`, backtick or `\\`. A `\\` at the end of a line continues the command. Before it, one `cd <path> &&` is permitted; after it, one `2>&1`, one here-document opened with a quoted delimiter (`<<'EOF'`) and one `| head -n N` or `| tail -n N`. For text with `$` or a backtick in it, use `--<field>-file - <<'EOF'`. A variable, `~`, a glob, an assignment, another redirect (`2>/dev/null`, `> file`), another pipe, another command (`;`, `&&`, `||`), a loop, xargs, `bash -c`, a script, an alias, or a process that a program or an eval cell starts carries no marker.";
+
+/** How an unmarked config write gets the literal-call marker. */
+const CONFIG_MARKER_REFUSAL =
+  "AskGate marks a literal `dispatch config set <setting> <value> [--project KEY]` or `dispatch config unset <setting> [--project KEY]` without a model review. Put a value containing `$` or a backtick in single quotes, and send the call as literal words in a bash call of its own.";
+
+/** Commands whose output is always a whole JSON value, independently of `--json`. */
+const WHOLE_JSON_TOOLS: ReadonlySet<string> = new Set([
+  "dispatch_config",
+  "dispatch_delivery_rank",
+]);
 
 /** A line that refuses a call before it reaches Dispatch, each at the start of the line:
  *  `dispatch <command> was not called: …` (an argument problem of a spec command or of
@@ -705,12 +715,9 @@ export async function runDispatchCli(
   // The session this call acts as is the session a broker trade writes under, and the command
   // takes the token files (hostedDispatch).
   const resolved = await hostedDispatch(file, env, { cwd: io.cwd, session: sessionId });
-  // A call whose whole output is one JSON object (`printsJson`) prints the CLI's own lines on
-  // standard error, so its standard output is the object alone. `dispatch api`'s are held until
-  // its answer is known (`held`).
-  const policy = commandPolicy(parsed.tool);
-  const wholeJson =
-    parsed.tool === "dispatch_delivery_rank" || policy.jsonOutput || printsJson(parsed.args);
+  // A whole JSON output carries the CLI's own lines on standard error; `dispatch api`'s are
+  // held until its answer is known (`held`).
+  const wholeJson = WHOLE_JSON_TOOLS.has(parsed.tool) || printsJson(parsed.args);
   const note = (line: string): void => {
     if (wholeJson) io.stderr(`${line}\n`);
     else if (parsed.tool === "dispatch_api") held.push(line);
@@ -823,10 +830,13 @@ export async function runDispatchCli(
                 ? parsed.args
                 : { ...parsed.args, content: new TextDecoder().decode(uploadBytes) }
             );
-        if (!spent.ok && (gate.mode === "block" || policy.markerRefusal !== undefined)) {
+        if (
+          !spent.ok &&
+          (gate.mode === "block" || configRequiresMarker(parsed.tool, parsed.args))
+        ) {
           return refuse(
-            policy.markerRefusal !== undefined
-              ? `${notCalled} AskGate is on for this session, and ${spent.why}. ${policy.markerRefusal}`
+            configRequiresMarker(parsed.tool, parsed.args)
+              ? `${notCalled} AskGate is on for this session, and ${spent.why}. ${CONFIG_MARKER_REFUSAL}`
               : spent.changed === undefined
                 ? `${notCalled} AskGate is on for this session, and ${spent.why}. ${LITERAL_FORM} Send the write again in that form, as a bash call of its own.`
                 : `${notCalled} AskGate is on for this session, and ${spent.why}. ${SAME_MESSAGE} Send the call again in a later message than the one that changes the file.`,

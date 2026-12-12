@@ -6,11 +6,19 @@ import {
 } from "@legion/contracts";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import { z } from "zod";
+import {
+  type CommandFlagRow,
+  renderCommandHelp,
+  renderCommandsHelp,
+  renderFlagTable,
+} from "./dispatch-command-help";
 import { NotUtf8Error } from "./dispatch-file-text";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import { messageFor } from "./errors";
 import { goSpaceAtEnds, pathNamesNothingPattern } from "./go-space";
+
+export type { CommandFlagRow } from "./dispatch-command-help";
 
 /**
  * The `dispatch` command surface: one command per Dispatch tool spec. Most fields become flags
@@ -169,12 +177,6 @@ export type ParsedCommand =
       readonly bytes: Uint8Array;
     };
 
-export interface CommandFlagRow {
-  /** The flag as written, with its value placeholder: `--issue <text>`. */
-  readonly flag: string;
-  readonly text: string;
-}
-
 const STDIN = "-";
 /** The paths `parseCommand` counts as stdin, compared as written, so that only one flag of a call
  *  reads it: `-` for `-file` flags (`readFileText` reads file descriptor 0), and `/dev/stdin`,
@@ -226,8 +228,6 @@ interface PositionalSurface {
   readonly usage: readonly string[];
   readonly refusal: string;
   readonly introduction: string;
-  readonly jsonOutput: boolean;
-  readonly markerRefusal: string;
 }
 
 const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
@@ -243,9 +243,6 @@ const POSITIONAL_SURFACES: Readonly<Record<string, PositionalSurface>> = {
     refusal: "Use dispatch config set <setting> <value> --project KEY (or list, get, unset).",
     introduction:
       "list prints each setting and scope; without --project, project values are omitted.",
-    jsonOutput: true,
-    markerRefusal:
-      "AskGate marks a literal `dispatch config set <setting> <value> [--project KEY]` or `dispatch config unset <setting> [--project KEY]` without a model review. Put a value containing `$` or a backtick in single quotes, and send the call as literal words in a bash call of its own.",
   },
 };
 
@@ -256,20 +253,6 @@ const toolsByCommand = new Map(
 /** The spec name a command runs, or undefined for a command no spec defines. */
 export function toolForCommand(command: string): string | undefined {
   return toolsByCommand.get(command);
-}
-
-/** Command-specific output and marker policy, declared with the positional command surface. */
-export function commandPolicy(tool: string): {
-  readonly jsonOutput: boolean;
-  readonly markerRefusal?: string;
-} {
-  const positional = surfaceFor(tool).positional;
-  return positional === undefined
-    ? { jsonOutput: false }
-    : {
-        jsonOutput: positional.jsonOutput,
-        markerRefusal: positional.markerRefusal,
-      };
 }
 
 /** Every flag spelling the command accepts, `--help` and `--dry-run` included. */
@@ -284,26 +267,6 @@ export function fieldFlag(tool: string, field: string): string {
     if (entry.field === field) return flag;
   }
   return `--${flagName(field)}`;
-}
-
-/** The command's flags with their value placeholders and what each sends, for help and docs. */
-export function commandFlagTable(tool: string): readonly CommandFlagRow[] {
-  const surface = surfaceFor(tool);
-  const flags = [...surface.flags].map(([flag, entry]) => ({
-    flag: entry.value === undefined ? flag : `${flag} ${entry.value}`,
-    text: entry.text,
-  }));
-  const positionals = (surface.positional?.fields ?? []).map((field) => {
-    const info = surface.fields.get(field);
-    if (info === undefined) throw new Error(`${tool} has no ${field} field`);
-    return {
-      flag: `<${field}> ${placeholder(info)}`,
-      text: [info.description, info.required ? "Required." : undefined]
-        .filter((part) => part !== undefined)
-        .join(" "),
-    };
-  });
-  return [...positionals, ...flags];
 }
 
 const surfaces = new Map<string, CommandSurface>();
@@ -975,46 +938,23 @@ export function commandLine(tool: string, args: Record<string, unknown>): string
   return words.join(" ");
 }
 
+/** The command's flags with their value placeholders and what each sends, for help and docs. */
+export function commandFlagTable(tool: string): readonly CommandFlagRow[] {
+  return renderFlagTable(tool, surfaceFor(tool), placeholder);
+}
+
 /** One command's help: its description, each flag, and an example. */
 export function commandHelp(tool: string): string {
   const surface = surfaceFor(tool);
-  const usage = surface.positional?.usage ?? [`Usage: dispatch ${surface.command} [flags]`];
-  return [
-    ...usage,
-    "",
-    surface.spec.description,
-    "",
-    ...(surface.positional === undefined ? [] : [surface.positional.introduction, ""]),
-    surface.positional === undefined ? "Flags:" : "Arguments and flags:",
-    ...commandFlagTable(tool).flatMap((row) =>
-      row.text === ""
-        ? [`  ${row.flag}`]
-        : [`  ${row.flag}`, ...row.text.split("\n").map((line) => `      ${line}`)]
-    ),
-    "",
-    `Example: ${commandLine(tool, surface.spec.example as Record<string, unknown>)}`,
-    "",
-  ].join("\n");
+  return renderCommandHelp(
+    tool,
+    surface,
+    placeholder,
+    commandLine(tool, surface.spec.example as Record<string, unknown>)
+  );
 }
 
-/** Every command, each spec's and then each of `COMMANDS_OUTSIDE_THE_SPECS`, with the first
- *  sentence of what it does. */
+/** Every command, each spec's and then each outside the specs, with its first sentence. */
 export function commandsHelp(): string {
-  const rows = [
-    ...dispatchToolSpecs.map((spec) => ({
-      name: commandName(spec.name),
-      sentence: /^.*?[.!?](?=\s|$)/s.exec(spec.description)?.[0] ?? spec.description,
-    })),
-    ...COMMANDS_OUTSIDE_THE_SPECS,
-  ];
-  const width = Math.max(...rows.map(({ name }) => name.length));
-  return [
-    "Usage: dispatch <command> [flags]",
-    ...rows.map(({ name, sentence }) => `  ${name.padEnd(width)}  ${sentence}`),
-    "",
-    "Run dispatch <command> --help for its flags and an example. Every command but dispatch login takes --dry-run, which checks its arguments as the call would and prints them as given. It stores nothing. A command whose dry run asks Dispatch something past that check (dispatch artifact: how Dispatch would store its text; dispatch result: the pull-request body line the record would print) says so in its --help. dispatch proxy's dry run also checks its environment and prints the Dispatch server, the session and the socket it would use, and starts nothing.",
-    "",
-    "dispatch login --device is no Dispatch call: it needs no host or session.",
-    "",
-  ].join("\n");
+  return renderCommandsHelp(COMMANDS_OUTSIDE_THE_SPECS, commandName);
 }
