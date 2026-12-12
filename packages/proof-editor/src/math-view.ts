@@ -9,6 +9,7 @@ import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/pro
 import { $prose } from "@milkdown/kit/utils";
 import { emptyInlineFormula } from "./math";
 import { drawFormula } from "./math-dom";
+import { resizeObserverOf, type ScrollerLabels, syncScrollBoxName } from "./scroller-names";
 
 class MathView implements NodeView {
   readonly dom: HTMLElement;
@@ -19,11 +20,16 @@ class MathView implements NodeView {
   private error: string | undefined;
   private ready = false;
   private source: string | undefined;
+  /** The host's name for this formula's preview while it overflows: a display formula's alone,
+   *  since only its preview scrolls sideways (`./math-katex.css`). */
+  private readonly scrollerLabel: string | undefined;
+  private readonly sizes: ResizeObserver | undefined;
 
   constructor(
     private node: ProseMirrorNode,
     private readonly view: EditorView,
-    private readonly getPos: () => number | undefined
+    private readonly getPos: () => number | undefined,
+    scrollerLabels: ScrollerLabels | undefined
   ) {
     const document = view.dom.ownerDocument;
     this.dom = document.createElement(node.isInline ? "span" : "div");
@@ -41,6 +47,18 @@ class MathView implements NodeView {
     this.status.setAttribute("role", "status");
     this.dom.append(this.contentDOM, this.preview, this.status);
     this.preview.addEventListener("mousedown", this.enterSource);
+    const label = node.isInline ? undefined : scrollerLabels?.formula;
+    if (label !== undefined && label !== "") {
+      this.scrollerLabel = label;
+      const ResizeObs = resizeObserverOf(view);
+      if (ResizeObs !== undefined) {
+        this.sizes = new ResizeObs(() =>
+          syncScrollBoxName(this.preview, label, !this.preview.hidden)
+        );
+        this.sizes.observe(this.dom);
+        this.sizes.observe(this.preview);
+      }
+    }
     this.update(node);
   }
 
@@ -64,7 +82,12 @@ class MathView implements NodeView {
       selection.from > pos &&
       selection.to < pos + this.node.nodeSize;
     this.contentDOM.hidden = this.ready && !editing && this.error === undefined;
-    this.preview.hidden = !this.ready || editing || this.error !== undefined;
+    const hidden = !this.ready || editing || this.error !== undefined;
+    if (this.preview.hidden === hidden) return;
+    this.preview.hidden = hidden;
+    // The preview carries its name only while it shows. A redraw hides it until the drawing
+    // settles, so this also measures each new drawing.
+    syncScrollBoxName(this.preview, this.scrollerLabel, !hidden);
   }
 
   update(node: ProseMirrorNode): boolean {
@@ -101,6 +124,7 @@ class MathView implements NodeView {
 
   destroy(): void {
     this.cancel?.();
+    this.sizes?.disconnect();
     this.preview.removeEventListener("mousedown", this.enterSource);
   }
 }
@@ -114,19 +138,21 @@ const editorFormulas = new WeakMap<EditorView, Set<MathView>>();
 
 /**
  * A formula's node view, held in its editor's formulas until ProseMirror destroys it: the view of
- * a math node, and of a stored `math` code fence where the editor may create math.
+ * a math node, and of a stored `math` code fence where the editor may create math. A display
+ * formula's preview carries `role="region"` and `scrollerLabels.formula` while it overflows.
  */
 export function mathNodeView(
   node: ProseMirrorNode,
   view: EditorView,
-  getPos: () => number | undefined
+  getPos: () => number | undefined,
+  scrollerLabels: ScrollerLabels | undefined
 ): NodeView {
   let formulas = editorFormulas.get(view);
   if (formulas === undefined) {
     formulas = new Set();
     editorFormulas.set(view, formulas);
   }
-  const math = new MathView(node, view, getPos);
+  const math = new MathView(node, view, getPos, scrollerLabels);
   formulas.add(math);
   return {
     dom: math.dom,
@@ -209,80 +235,89 @@ function holdWholeFormulas(
   return state.tr.setSelection(TextSelection.create(state.doc, anchor, head));
 }
 
-export const mathViewPlugin = $prose(() => {
-  return new Plugin({
-    // ProseMirror runs this again after a transaction it returns, so each runs in turn.
-    appendTransaction: (transactions, oldState, state) =>
-      removeLeftEmptyFormula(transactions, oldState, state) ??
-      holdWholeFormulas(transactions, oldState, state),
-    props: {
-      // Each edge of an inline formula is one caret stop. From beside the formula an arrow key
-      // enters its source, as a click on its drawing does. From an end of the source, an arrow
-      // key toward that end, Backspace at the start or Delete at the end leaves to that edge and
-      // deletes nothing. The browser's own motion passes over the hidden source and skips the
-      // place beside the formula, and its own deletion there reaches past the formula's edge.
-      handleKeyDown(view, event) {
-        const arrow = event.key === "ArrowLeft" || event.key === "ArrowRight";
-        if (
-          (!arrow && event.key !== "Backspace" && event.key !== "Delete") ||
-          event.shiftKey ||
-          event.altKey ||
-          event.ctrlKey ||
-          event.metaKey ||
-          !view.editable
-        )
-          return false;
-        const selection = view.state.selection;
-        const $cursor = selection instanceof TextSelection ? selection.$cursor : null;
-        if (!$cursor) return false;
-        // Backspace and Delete go by the text's order; an arrow key goes by the screen's.
-        const forward = arrow
-          ? (event.key === "ArrowRight") !==
-            (view.dom.ownerDocument.defaultView?.getComputedStyle(view.dom).direction === "rtl")
-          : event.key === "Delete";
-        let target: number | undefined;
-        if ($cursor.parent.type.name === "math_inline") {
-          if ($cursor.parentOffset === (forward ? $cursor.parent.content.size : 0))
-            target = forward ? $cursor.after() : $cursor.before();
-        } else if (
-          arrow &&
-          (forward ? $cursor.nodeAfter : $cursor.nodeBefore)?.type.name === "math_inline"
-        ) {
-          target = forward ? $cursor.pos + 1 : $cursor.pos - 1;
-        }
-        if (target === undefined) return false;
-        view.dispatch(
-          // ProseMirror's own transaction flag shows the caret the reader just moved, not the page's place.
-          view.state.tr.setSelection(TextSelection.create(view.state.doc, target)).scrollIntoView()
-        );
-        return true;
+/** The live editor's formula views and the keys and transactions that keep each formula whole;
+ *  `scrollerLabels.formula` names a display formula's preview while it overflows. */
+export function mathViewPlugin(scrollerLabels: ScrollerLabels | undefined) {
+  return $prose(() => {
+    return new Plugin({
+      // ProseMirror runs this again after a transaction it returns, so each runs in turn.
+      appendTransaction: (transactions, oldState, state) =>
+        removeLeftEmptyFormula(transactions, oldState, state) ??
+        holdWholeFormulas(transactions, oldState, state),
+      props: {
+        // Each edge of an inline formula is one caret stop. From beside the formula an arrow key
+        // enters its source, as a click on its drawing does. From an end of the source, an arrow
+        // key toward that end, Backspace at the start or Delete at the end leaves to that edge and
+        // deletes nothing. The browser's own motion passes over the hidden source and skips the
+        // place beside the formula, and its own deletion there reaches past the formula's edge.
+        handleKeyDown(view, event) {
+          const arrow = event.key === "ArrowLeft" || event.key === "ArrowRight";
+          if (
+            (!arrow && event.key !== "Backspace" && event.key !== "Delete") ||
+            event.shiftKey ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            !view.editable
+          )
+            return false;
+          const selection = view.state.selection;
+          const $cursor = selection instanceof TextSelection ? selection.$cursor : null;
+          if (!$cursor) return false;
+          // Backspace and Delete go by the text's order; an arrow key goes by the screen's.
+          const forward = arrow
+            ? (event.key === "ArrowRight") !==
+              (view.dom.ownerDocument.defaultView?.getComputedStyle(view.dom).direction === "rtl")
+            : event.key === "Delete";
+          let target: number | undefined;
+          if ($cursor.parent.type.name === "math_inline") {
+            if ($cursor.parentOffset === (forward ? $cursor.parent.content.size : 0))
+              target = forward ? $cursor.after() : $cursor.before();
+          } else if (
+            arrow &&
+            (forward ? $cursor.nodeAfter : $cursor.nodeBefore)?.type.name === "math_inline"
+          ) {
+            target = forward ? $cursor.pos + 1 : $cursor.pos - 1;
+          }
+          if (target === undefined) return false;
+          view.dispatch(
+            // ProseMirror's own transaction flag shows the caret the reader just moved, not the page's place.
+            view.state.tr
+              .setSelection(TextSelection.create(view.state.doc, target))
+              .scrollIntoView()
+          );
+          return true;
+        },
+        // Chrome types a character at the start of a formula's source into the text before the
+        // formula, a place that looks the same: put it where the caret is.
+        handleTextInput(view, from, to, text) {
+          const selection = view.state.selection;
+          const $cursor = selection instanceof TextSelection ? selection.$cursor : null;
+          if (
+            view.composing ||
+            $cursor?.parent.type.name !== "math_inline" ||
+            $cursor.parentOffset !== 0 ||
+            from !== $cursor.pos - 1 ||
+            to !== from
+          )
+            return false;
+          view.dispatch(
+            // The same transaction flag, on the character the reader just typed.
+            view.state.tr.insert($cursor.pos, view.state.schema.text(text)).scrollIntoView()
+          );
+          return true;
+        },
+        nodeViews: {
+          math_inline: (node, view, getPos) => mathNodeView(node, view, getPos, scrollerLabels),
+          math_block: (node, view, getPos) => mathNodeView(node, view, getPos, scrollerLabels),
+        },
       },
-      // Chrome types a character at the start of a formula's source into the text before the
-      // formula, a place that looks the same: put it where the caret is.
-      handleTextInput(view, from, to, text) {
-        const selection = view.state.selection;
-        const $cursor = selection instanceof TextSelection ? selection.$cursor : null;
-        if (
-          view.composing ||
-          $cursor?.parent.type.name !== "math_inline" ||
-          $cursor.parentOffset !== 0 ||
-          from !== $cursor.pos - 1 ||
-          to !== from
-        )
-          return false;
-        view.dispatch(
-          // The same transaction flag, on the character the reader just typed.
-          view.state.tr.insert($cursor.pos, view.state.schema.text(text)).scrollIntoView()
-        );
-        return true;
-      },
-      nodeViews: { math_inline: mathNodeView, math_block: mathNodeView },
-    },
-    // The one pass that shows or hides this editor's formulas, its code-block view's among them.
-    view: (editorView) => ({
-      update: () => {
-        for (const math of editorFormulas.get(editorView) ?? []) math.syncSelection();
-      },
-    }),
+      // The one pass that shows or hides this editor's formulas, its code-block view's among them.
+      view: (editorView) => ({
+        update: () => {
+          for (const math of editorFormulas.get(editorView) ?? []) math.syncSelection();
+        },
+      }),
+    });
   });
-});
+}

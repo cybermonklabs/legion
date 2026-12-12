@@ -6,12 +6,18 @@ import { SCROLLER_LABELS } from "./scroller-labels";
  *  sideways when the diagram is wider than the words (`styles.css`). */
 const DIAGRAM_PREVIEW = "dispatch-mermaid-preview";
 
+/** The box `@legion/proof-editor`'s `drawMath` draws a display formula in, which scrolls sideways
+ *  when the formula is wider than the words (its `math-katex.css`). An inline formula's box never
+ *  scrolls: the pieces it breaks into clip. */
+const FORMULA_PREVIEW = "[data-math='block'] > [data-math-preview]";
+
 /** Every element in drawn words that can scroll its own content: the ones `styles.css` gives an
  *  `overflow-x: auto` - a code block's `pre` and a table (in a node's words, a document's reading,
- *  an ask block's footer), and a drawn diagram's preview (`DIAGRAM_PREVIEW`) - and one whose own
- *  `style` sets its overflow. A row's words hold hundreds of elements, and a style read for each
- *  of them cost seconds of a large issue's load, so a pass reads the style only of these. */
-const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, [style*="overflow"]`;
+ *  an ask block's footer), and a drawn diagram's preview (`DIAGRAM_PREVIEW`) - a display
+ *  formula's preview (`FORMULA_PREVIEW`), and one whose own `style` sets its overflow. A row's
+ *  words hold hundreds of elements, and a style read for each of them cost seconds of a large
+ *  issue's load, so a pass reads the style only of these. */
+const SCROLLABLE = `pre, table, .${DIAGRAM_PREVIEW}, ${FORMULA_PREVIEW}, [style*="overflow"]`;
 
 /** The mark of a scroller that keeps a Tab stop of its own, so that a tree's keys can tell it from
  *  a row's other controls. A key the browser scrolls it by (the arrows, Home and End), pressed on
@@ -52,14 +58,15 @@ function typedInEditor(record: MutationRecord): boolean {
 }
 
 /** The name a scroller carries while its content runs past its box, by what it scrolls: a code
- *  block; a table, itself or the one its wrapper holds; a drawn diagram; and anything else by the
- *  word for content. */
+ *  block; a table, itself or the one its wrapper holds; a drawn diagram; a display formula; and
+ *  anything else by the word for content. */
 function scrollerName(scroller: HTMLElement): string {
   if (scroller.localName === "pre") return SCROLLER_LABELS.code;
   if (scroller.localName === "table" || scroller.querySelector(":scope > table") !== null) {
     return SCROLLER_LABELS.table;
   }
   if (scroller.classList.contains(DIAGRAM_PREVIEW)) return SCROLLER_LABELS.diagram;
+  if (scroller.matches(FORMULA_PREVIEW)) return SCROLLER_LABELS.formula;
   return SCROLLER_LABELS.content;
 }
 

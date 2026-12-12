@@ -418,7 +418,8 @@ export interface CreateProofEditorOptions {
    *  it saves as markdown. */
   proofMarks?: boolean;
   /** Accessible names the host gives overflowing scroll boxes the editor draws (a wide table, a
-   *  wide Mermaid preview, or a wide code block). Without one, the editor leaves them unnamed. */
+   *  wide Mermaid preview, a wide code block, or a wide display formula). Without one, the editor
+   *  leaves them unnamed. */
   scrollerLabels?: ScrollerLabels;
 }
 
@@ -921,7 +922,7 @@ async function theConstruction(
     .use(taskCheckboxesPlugin)
     .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.blockSchema, opts.scrollerLabels))
     .use(codeHighlightingPlugin(opts.highlightCode))
-    .use(mathViewPlugin)
+    .use(mathViewPlugin(opts.scrollerLabels))
     .use(scrollerNamesPlugin(opts.scrollerLabels))
     .use(markdownLinkClickPlugin)
     // Register unified marks plugin

@@ -1,10 +1,12 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import { undoDepth } from "@milkdown/kit/prose/history";
+import { TextSelection } from "@milkdown/kit/prose/state";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
 import * as Y from "yjs";
 import { createProofEditor } from "../src/lib";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import type { MermaidDrawer, MermaidDrawing } from "../src/mermaid-svg";
+import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { withMarksEditor } from "./marks-editor";
 
@@ -15,12 +17,21 @@ afterEach(() => {
 const LABELS = {
   code: "Code, scrolls sideways",
   diagram: "Diagram, scrolls sideways",
+  formula: "Formula, scrolls sideways",
   table: "Table, scrolls sideways",
 } as const;
 
 const TABLE_MD = "| col1 | col2 |\n| --- | --- |\n| val1 | val2 |\n";
 const MERMAID_MD = "```mermaid\ngraph LR\n  A --> B\n```\n";
 const CODE_MD = "```text\nvery long line of code\n```\n";
+const FORMULA_MD = "Words $x_1$ here.\n\n$$\n\\sum_{i=1}^{n} a_i\n$$\n";
+
+/** The server's block schema one version on, whose editor may create math: there `$$` draws as
+ *  a display formula, and so does a stored `math` fence. */
+const MATH_SCHEMA = { ...serverBlockSchema, version: serverBlockSchema.version + 1 };
+
+/** A display formula's preview, the box that scrolls sideways (`../src/math-katex.css`). */
+const DISPLAY_PREVIEW = '[data-math="block"] > [data-math-preview]';
 
 /** Stubs `scrollWidth` on elements matching `selector` inside the current happy-dom window. */
 function setOverflowing(selector: string | null): () => void {
@@ -90,6 +101,13 @@ function flushMicrotasks(): Promise<void> {
   const { promise, resolve } = Promise.withResolvers<void>();
   queueMicrotask(() => queueMicrotask(resolve));
   return promise;
+}
+
+/** Waits for the formulas the editor drew to settle: the view draws through math-dom's lazy
+ *  import of the renderer, so this awaits that same import, then the drawing callback it queued. */
+async function formulasDrawn(): Promise<void> {
+  await import("../src/math-katex");
+  await Promise.resolve();
 }
 
 test("an overflowing table gets aria-label via Decoration.node without changing role, tabindex, or undo depth, and drops it when it fits", async () => {
@@ -286,5 +304,118 @@ test("an editor code block pre stays unnamed while fitting and takes region + co
       }
     },
     { scrollerLabels: LABELS }
+  );
+});
+
+test("a wide display formula's preview takes role region and the formula label only while it shows and overflows, and drops both once it fits", async () => {
+  const { parseMarkdown } = await createHeadlessProof({ blockSchema: MATH_SCHEMA });
+  const ydoc = new Y.Doc();
+  prosemirrorToYXmlFragment(parseMarkdown(FORMULA_MD), ydoc.getXmlFragment("prosemirror"));
+  await withDomWindow(async (win) => {
+    const resize = installWindowResizeObserver();
+    // Every formula's preview runs past its box, an inline one's too.
+    let restoreOverflow = setOverflowing("[data-math-preview]");
+    const root = win.document.body.appendChild(win.document.createElement("div"));
+    const handle = await createProofEditor(root as unknown as HTMLElement, {
+      blockSchema: MATH_SCHEMA,
+      heatMapMode: "hidden",
+      onMarkClick: () => {},
+      onMarkHover: () => {},
+      scrollerLabels: LABELS,
+      user: { color: "#0369a1", name: "alice" },
+      ydoc,
+    });
+    const { view } = handle;
+    const caretAt = (pos: number): void => {
+      view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, pos)));
+    };
+    try {
+      // A stored `math` fence, which the code-block view hands to the formula view.
+      const { schema } = view.state;
+      view.dispatch(
+        view.state.tr.insert(
+          view.state.doc.content.size,
+          schema.nodes.code_block.create({ language: "math" }, schema.text("\\int_0^1 x^2\\,dx"))
+        )
+      );
+      caretAt(1);
+      await formulasDrawn();
+      const previews = [...view.dom.querySelectorAll<HTMLElement>(DISPLAY_PREVIEW)];
+      expect(previews).toHaveLength(2);
+      const names = () =>
+        previews.map((preview) => ({
+          label: preview.getAttribute("aria-label"),
+          role: preview.getAttribute("role"),
+          tabIndex: preview.getAttribute("tabindex"),
+        }));
+      const named = { label: LABELS.formula, role: "region", tabIndex: null };
+      const unnamed = { label: null, role: null, tabIndex: null };
+      expect(previews.map((preview) => preview.hidden)).toEqual([false, false]);
+      expect(names()).toEqual([named, named]);
+
+      // An inline formula's preview clips its pieces and never scrolls: it stays unnamed.
+      const inline = view.dom.querySelector<HTMLElement>(
+        '[data-math="inline"] > [data-math-preview]'
+      );
+      if (inline === null) throw new Error("the editor drew no inline formula");
+      expect(inline.hidden).toBe(false);
+      expect(inline.getAttribute("aria-label")).toBeNull();
+      expect(inline.getAttribute("role")).toBeNull();
+
+      // The caret in the display formula's source shows the source in place of the preview,
+      // which carries no name while hidden, and takes it again once the caret leaves.
+      let display = -1;
+      view.state.doc.descendants((node, pos) => {
+        if (node.type.name === "math_block") display = pos;
+      });
+      caretAt(display + 1);
+      expect(previews[0]?.hidden).toBe(true);
+      expect(names()).toEqual([unnamed, named]);
+      caretAt(1);
+      expect(previews[0]?.hidden).toBe(false);
+      expect(names()).toEqual([named, named]);
+
+      // The column widens and both formulas fit: the resize drops both names.
+      restoreOverflow();
+      restoreOverflow = setOverflowing(null);
+      for (const preview of previews) resize.resize(preview);
+      expect(names()).toEqual([unnamed, unnamed]);
+
+      // An edit makes the display formula wider than its box with no resize: its redraw is
+      // measured once it settles.
+      restoreOverflow();
+      restoreOverflow = setOverflowing(DISPLAY_PREVIEW);
+      view.dispatch(view.state.tr.insertText("+b_i", display + 1));
+      await formulasDrawn();
+      expect(previews[0]?.hidden).toBe(false);
+      expect(names()[0]).toEqual(named);
+    } finally {
+      await handle.destroy();
+      restoreOverflow();
+      resize.restore();
+    }
+  });
+});
+
+test("without a formula label an overflowing display formula's preview stays unnamed", async () => {
+  await withMarksEditor(
+    FORMULA_MD,
+    async ({ view }) => {
+      const restoreOverflow = setOverflowing(DISPLAY_PREVIEW);
+      try {
+        await formulasDrawn();
+        const preview = view.dom.querySelector<HTMLElement>(DISPLAY_PREVIEW);
+        if (preview === null) throw new Error("the editor drew no display formula");
+        expect(preview.hidden).toBe(false);
+        expect(preview.getAttribute("aria-label")).toBeNull();
+        expect(preview.getAttribute("role")).toBeNull();
+      } finally {
+        restoreOverflow();
+      }
+    },
+    {
+      blockSchema: MATH_SCHEMA,
+      scrollerLabels: { code: LABELS.code, diagram: LABELS.diagram, table: LABELS.table },
+    }
   );
 });

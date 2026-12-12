@@ -16,7 +16,7 @@ import type { BlockSchema } from "./block-schema";
 import { mathCreatable } from "./math";
 import { mathNodeView } from "./math-view";
 import { type MermaidDrawer, type MermaidDrawing, showMermaidSvg } from "./mermaid-svg";
-import { overflows, resizeObserverOf, type ScrollerLabels } from "./scroller-names";
+import { resizeObserverOf, type ScrollerLabels, syncScrollBoxName } from "./scroller-names";
 
 /** How long after the last edit of a mermaid block's source the view asks for a new drawing. */
 export const EDIT_REDRAW_DELAY_MS = 300;
@@ -256,28 +256,15 @@ class MermaidCodeBlockView implements NodeView {
   /** Gives `this.preview` and `this.pre` `role="region"` and their host-supplied `aria-label`
    *  only while visible and overflowing, and removes both once their content fits. */
   private syncScrollerNames(): void {
-    this.syncScrollBoxName(this.preview, this.scrollerLabels?.diagram, !this.preview.hidden);
-    this.syncScrollBoxName(this.pre, this.scrollerLabels?.code, true);
-  }
-
-  private syncScrollBoxName(
-    element: HTMLElement,
-    label: string | undefined,
-    active: boolean
-  ): void {
-    if (label !== undefined && label !== "" && active && overflows(element)) {
-      if (element.getAttribute("aria-label") !== label) element.setAttribute("aria-label", label);
-      if (element.getAttribute("role") !== "region") element.setAttribute("role", "region");
-    } else {
-      element.removeAttribute("aria-label");
-      element.removeAttribute("role");
-    }
+    syncScrollBoxName(this.preview, this.scrollerLabels?.diagram, !this.preview.hidden);
+    syncScrollBoxName(this.pre, this.scrollerLabels?.code, true);
   }
 }
 
 /** The editor's code-block view, its mermaid blocks drawn by `drawMermaid`; without one they
  *  show their source. When `scrollerLabels` gives names, overflowing previews and code blocks
- *  carry `role="region"` and their label while they overflow. */
+ *  carry `role="region"` and their label while they overflow, as does the formula a `math`
+ *  fence draws (`mathNodeView`). */
 export function mermaidCodeBlockPlugin(
   drawMermaid: MermaidDrawer | undefined,
   schema?: BlockSchema,
@@ -294,7 +281,7 @@ export function mermaidCodeBlockPlugin(
             if (!mathFences || node.attrs.language !== "math") {
               return new MermaidCodeBlockView(node, view, drawMermaid, scrollerLabels);
             }
-            return mathNodeView(node, view, getPos);
+            return mathNodeView(node, view, getPos, scrollerLabels);
           },
         },
       },

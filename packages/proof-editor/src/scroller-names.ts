@@ -2,7 +2,9 @@
  * Names overflowing scroll boxes inside the editor using ProseMirror's own decoration mechanism.
  * Writing attributes directly into ProseMirror-managed DOM from outside makes ProseMirror read
  * the mutation as a document edit, so tables take `aria-label` via `Decoration.node` while they
- * scroll and overflow, keeping their native `table` role and writing no `tabindex`.
+ * scroll and overflow, keeping their native `table` role and writing no `tabindex`. A node view
+ * names a scroll box of its own drawing directly (`syncScrollBoxName`), since its
+ * `ignoreMutation` reads no edit there.
  */
 
 import type { EditorState } from "@milkdown/kit/prose/state";
@@ -15,12 +17,31 @@ import { $prose } from "@milkdown/kit/utils";
 export interface ScrollerLabels {
   readonly code?: string;
   readonly diagram?: string;
+  /** A display formula's drawing; an inline formula's never scrolls, so it takes no name. */
+  readonly formula?: string;
   readonly table?: string;
 }
 
 /** Whether `element`'s content runs past its box on either axis, so it has somewhere to scroll. */
-export function overflows(element: Element): boolean {
+function overflows(element: Element): boolean {
   return element.scrollWidth > element.clientWidth || element.scrollHeight > element.clientHeight;
+}
+
+/** Gives `element` `role="region"` and `label` while it is `shown` and its content overflows,
+ *  and removes both once it fits, is hidden, or has no label. It reads no layout unless it is
+ *  shown with a label. */
+export function syncScrollBoxName(
+  element: HTMLElement,
+  label: string | undefined,
+  shown: boolean
+): void {
+  if (label !== undefined && label !== "" && shown && overflows(element)) {
+    if (element.getAttribute("aria-label") !== label) element.setAttribute("aria-label", label);
+    if (element.getAttribute("role") !== "region") element.setAttribute("role", "region");
+  } else {
+    element.removeAttribute("aria-label");
+    element.removeAttribute("role");
+  }
 }
 
 /** Whether `element`'s computed overflow lets it scroll on either axis. */
