@@ -1,0 +1,254 @@
+package record
+
+import (
+	"encoding"
+	"encoding/json"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/sjawhar/envoy/steprecord"
+	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
+)
+
+type enumeratedField struct {
+	Kind   OutboxKind
+	Path   string
+	Values []string
+	Empty  bool
+}
+
+type requiredKeyScope struct {
+	Kind          OutboxKind
+	Discriminator string
+	Value         string
+}
+
+func stringValues[T ~string](values []T) []string {
+	result := make([]string, 0, len(values))
+	for _, value := range values {
+		result = append(result, string(value))
+	}
+	return result
+}
+
+var enumeratedFields = func() []enumeratedField {
+	controllerKinds := append(stringValues(validNoticeKinds),
+		string(TriageNotice), string(SlotFreeNotice), string(TodoNotice), string(TickNotice),
+		string(ParkedDecisionNotice), string(UpdateStalledNotice), string(TreeStalledNotice),
+		string(ArchitectStalledNotice), string(PodWaitHeldNotice), string(MemoryGuardKillNotice),
+		string(ProjectPausedNotice), string(ProjectResumedNotice), string(IntakeGaveUpNotice),
+		string(ClosedCheckFailedNotice))
+	steps := stringValues(DesignSteps)
+	forwardSteps := stringValues(slices.Sorted(maps.Keys(mergeForwardRoles)))
+	return []enumeratedField{
+		{OutboxKindDispatchStatus, "$.kind", stringValues(StatusRowKinds), false},
+		{OutboxKindNotice, "$.kind", stringValues(validNoticeKinds), false},
+		{OutboxKindControllerNotice, "$.kind", controllerKinds, false},
+		{OutboxKindControllerNotice, "$.decision", stringValues(validDecisionKinds), true},
+		{OutboxKindControllerNotice, "$.pause.by.kind", []string{PauseByController, PauseByOperator}, false},
+		{OutboxKindSupervise, "$.op", []string{"start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop"}, false},
+		{OutboxKindSupervise, "$.wakeKind", []string{pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakePause}, true},
+		{OutboxKindMergeForward, "$.step", forwardSteps, false},
+		{OutboxKindMergeForward, "$.why", []string{string(ConflictMergeNext), string(ConflictRulesUnread), string(ConflictRequiresCurrent), string(ConflictCheckNotGreen)}, true},
+		{OutboxKindStepRecord, "$.result", []string{steprecord.ResultPassed, steprecord.ResultFailed, steprecord.ResultStopped}, false},
+		{OutboxKindPendingBasisSeed, "$.step", steps, false},
+		{OutboxKindGatedStepsPublish, "$.steps[*]", steps, false},
+		{OutboxKindDesignGatesPublish, "$.gates[*].step", append(slices.Clone(steps), "decisions"), false},
+		{OutboxKindMergeRead, "$.requester", stringValues(mergeReadRequesters), false},
+		{OutboxKindMergeRead, "$.progress.stage", []string{MergeReadStageLinks, MergeReadStageResults, MergeReadStageBases, MergeReadStageCandidates, MergeReadStageMetadata}, true},
+		{OutboxKindMergeRead, "$.progress.state", []string{MergeReadStateUnread, MergeReadStateStopped}, true},
+		{OutboxKindMergeRead, "$.progress.bases[*].source", []string{MergeReadSourceResults, MergeReadSourceProduction}, false},
+		{OutboxKindMergeRead, "$.progress.candidates[*].source", []string{MergeReadSourceLink, MergeReadSourceCleared, MergeReadSourceRetained, MergeReadSourceProduction, MergeReadSourceResults}, false},
+		{OutboxKindStateChange, "$.changes[*].field", stringValues(stateevent.Fields), false},
+	}
+}()
+
+// A scoped key is required only when the decoder requires it for every row in that scope.
+// An unknown discriminator gets no additional requirements; the enum clause judges it separately.
+var requiredKeys = map[requiredKeyScope][]string{
+	{Kind: OutboxKindDispatchMessage}:                                                                {"body"},
+	{Kind: OutboxKindDispatchStatus}:                                                                 {"kind", "status"},
+	{Kind: OutboxKindSupervise}:                                                                      {"op"},
+	{Kind: OutboxKindSupervise, Discriminator: "op", Value: "start"}:                                 {"op", "tree", "role"},
+	{Kind: OutboxKindSupervise, Discriminator: "op", Value: "tree_close"}:                            {"op", "linger"},
+	{Kind: OutboxKindSupervise, Discriminator: "op", Value: "retire_task"}:                           {"op", "role", "phase"},
+	{Kind: OutboxKindSupervise, Discriminator: "op", Value: "retire_look"}:                           {"op", "role", "checkLook", "checkOpenedAt"},
+	{Kind: OutboxKindSupervise, Discriminator: "op", Value: "pause_stop"}:                            {"op", "role", "pause"},
+	{Kind: OutboxKindTaskBranch}:                                                                     {"task"},
+	{Kind: OutboxKindPendingBasisSeed}:                                                               {"step", "artifactId", "basisArtifactId", "basisVersion", "ask", "generation", "registeredAt"},
+	{Kind: OutboxKindReparentSeed}:                                                                   {"parent", "tree", "ran"},
+	{Kind: OutboxKindCloseRead}:                                                                      {"generation"},
+	{Kind: OutboxKindCloseWaitPublish}:                                                               {"generation"},
+	{Kind: OutboxKindIssueSuspend}:                                                                   {"tree", "generation", "treeGeneration"},
+	{Kind: OutboxKindIssueBundle}:                                                                    {"tree", "generation", "treeGeneration"},
+	{Kind: OutboxKindIssueRelease}:                                                                   {"tree", "generation", "treeGeneration"},
+	{Kind: OutboxKindWorkspaceRemove}:                                                                {"linger"},
+	{Kind: OutboxKindNotice}:                                                                         {"kind"},
+	{Kind: OutboxKindControllerNotice}:                                                               {"kind"},
+	{Kind: OutboxKindControllerNotice, Discriminator: "kind", Value: string(ParkedDecisionNotice)}:   {"actor", "decision", "kind", "ref", "root"},
+	{Kind: OutboxKindControllerNotice, Discriminator: "kind", Value: string(ProjectPausedNotice)}:    {"kind", "pause"},
+	{Kind: OutboxKindControllerNotice, Discriminator: "kind", Value: string(IntakeGaveUpNotice)}:     {"count", "giveUps", "kind"},
+	{Kind: OutboxKindControllerNotice, Discriminator: "kind", Value: string(ArchitectStalledNotice)}: {"kind", "reason"},
+	{Kind: OutboxKindRoleMessage}:                                                                    {"role", "body"},
+	{Kind: OutboxKindGatedStepsPublish}:                                                              {"project"},
+	{Kind: OutboxKindDesignGatesPublish}:                                                             {"issue"},
+	{Kind: OutboxKindRoleHoldersPublish}:                                                             {"issue"},
+	{Kind: OutboxKindStateChange}:                                                                    {"project", "issue", "run", "changes"},
+	{Kind: OutboxKindStateAdmission}:                                                                 {"project", "run", "admission"},
+	{Kind: OutboxKindStateBoot}:                                                                      {"project", "run", "settings"},
+	{Kind: OutboxKindCheckWake}:                                                                      {"look", "reason"},
+	{Kind: OutboxKindCheckLook}:                                                                      {"look"},
+	{Kind: OutboxKindRetroBound}:                                                                     {"generation"},
+	{Kind: OutboxKindPhaseEnded}:                                                                     {"role", "from", "to", "reason"},
+	{Kind: OutboxKindHookPrompt}:                                                                     {"hook", "role", "from", "to", "count", "prompt"},
+	{Kind: OutboxKindCapPrompt}:                                                                      {"role", "claim", "body"},
+	{Kind: OutboxKindUpdateAsk}:                                                                      {"role", "round", "text"},
+	{Kind: OutboxKindMergeQueueRead}:                                                                 {"number", "head"},
+	{Kind: OutboxKindMergeQueueRemoval}:                                                              {"number", "head"},
+	{Kind: OutboxKindConflictConfirm}:                                                                {"number", "head", "firstReadAt"},
+	{Kind: OutboxKindForwardMergeRead}:                                                               {"id", "generation", "number", "head"},
+	{Kind: OutboxKindMergeForward}:                                                                   {"step", "role", "head", "base", "phase", "pullRequest"},
+	{Kind: OutboxKindStepRecord}:                                                                     {"id", "task", "kind", "role"},
+	{Kind: OutboxKindPlanRecord}:                                                                     {"id"},
+	{Kind: OutboxKindPullRequestLinkRead}:                                                            {"repo", "number"},
+	{Kind: OutboxKindPullRequestBranchRead}:                                                          {"repo", "number", "generation", "branches"},
+	{Kind: OutboxKindMergeRead}:                                                                      {"issue", "generation", "requester", "request"},
+}
+
+// sqlCannotCheck names value checks that need a grammar, another field, or the row's issue.
+var sqlCannotCheck = []string{
+	"cap_prompt:$.claim", "controller_notice:$.actor", "hook_prompt:$.from", "hook_prompt:$.to",
+	"merge_forward:$.role", "merge_read:$.issue", "phase_ended:$.to", "plan_record:$.id",
+	"state_admission:$.project", "state_boot:$.project", "state_change:$.issue", "state_change:$.project",
+	"step_record:$.id", "step_record:$.kind", "supervise:$.role",
+	"issue_bundle:$.role", "step_record:$.step", "merge_forward:$.why",
+	"supervise:$.op",
+}
+
+func sqlLiteral(value string) string { return "'" + strings.ReplaceAll(value, "'", "''") + "'" }
+
+func requiredKeysClause(kind OutboxKind) builtSQL {
+	var scopes []requiredKeyScope
+	for scope := range requiredKeys {
+		if scope.Kind == kind {
+			scopes = append(scopes, scope)
+		}
+	}
+	slices.SortFunc(scopes, func(a, b requiredKeyScope) int {
+		return strings.Compare(a.Discriminator+"\x00"+a.Value, b.Discriminator+"\x00"+b.Value)
+	})
+	var clauses []string
+	for _, scope := range scopes {
+		var keys []string
+		for _, key := range requiredKeys[scope] {
+			keys = append(keys, "outbox.payload ? "+sqlLiteral(key))
+		}
+		clause := "(" + strings.Join(keys, " and ") + ")"
+		if scope.Discriminator != "" {
+			clause = "(outbox.payload->>" + sqlLiteral(scope.Discriminator) + " is distinct from " + sqlLiteral(scope.Value) + " or " + clause + ")"
+		}
+		clauses = append(clauses, clause)
+	}
+	if len(clauses) == 0 {
+		return "true"
+	}
+	return builtSQL(strings.Join(clauses, " and "))
+}
+
+func jsonType(t reflect.Type) string {
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t.Kind() == reflect.Interface || reflect.PointerTo(t).Implements(reflect.TypeFor[json.Unmarshaler]()) {
+		return ""
+	}
+	if reflect.PointerTo(t).Implements(reflect.TypeFor[encoding.TextUnmarshaler]()) {
+		return "string"
+	}
+	switch t.Kind() {
+	case reflect.String:
+		return "string"
+	case reflect.Bool:
+		return "boolean"
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64, reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Float32, reflect.Float64:
+		return "number"
+	case reflect.Slice:
+		if t.Elem().Kind() == reflect.Uint8 {
+			return "string"
+		}
+		return "array"
+	case reflect.Array:
+		return "array"
+	case reflect.Map, reflect.Struct:
+		return "object"
+	}
+	return ""
+}
+
+func readableRows() builtSQL {
+	var arms []string
+	for _, lane := range OutboxLanes() {
+		for _, kind := range LaneKinds(lane) {
+			// Decode only the JSON shape, not its semantic validation, to obtain this kind's type.
+			payload, _, unreadable := decodeOutboxJSON(OutboxRow{Kind: kind, Payload: []byte(`{"body":""}`)})
+			if unreadable != nil {
+				panic(fmt.Sprintf("cannot derive outbox payload type for %s: %s", kind, unreadable))
+			}
+			allowed, err := json.Marshal(CritNames[kind])
+			if err != nil {
+				panic(err)
+			}
+			if string(allowed) == "null" {
+				allowed = []byte("[]")
+			}
+			clauses := []string{"(not (outbox.payload ? 'crit') or (jsonb_typeof(outbox.payload->'crit') = 'array' and outbox.payload->'crit' <@ " + sqlLiteral(string(allowed)) + "::jsonb))", string(requiredKeysClause(kind))}
+			fields := fieldsOf(reflect.TypeOf(payload)).byName
+			for _, name := range slices.Sorted(maps.Keys(fields)) {
+				if typ := jsonType(fields[name]); typ != "" {
+					clauses = append(clauses, "coalesce(jsonb_typeof(outbox.payload->"+sqlLiteral(name)+"), 'null') in ("+sqlLiteral(typ)+", 'null')")
+				}
+			}
+			for _, entry := range enumeratedFields {
+				if entry.Kind != kind {
+					continue
+				}
+				var comparisons []string
+				comparisons = append(comparisons, "@ != null")
+				for _, value := range entry.Values {
+					quoted, err := json.Marshal(value)
+					if err != nil {
+						panic(err)
+					}
+					comparisons = append(comparisons, "@ != "+string(quoted))
+				}
+				if entry.Empty {
+					comparisons = append(comparisons, `@ != ""`)
+				}
+				path := entry.Path + " ? (" + strings.Join(comparisons, " && ") + ")"
+				clauses = append(clauses, "not jsonb_path_exists(outbox.payload, "+sqlLiteral(path)+", '{}'::jsonb, true)")
+			}
+			arms = append(arms, "when "+sqlLiteral(string(kind))+" then (case when jsonb_typeof(outbox.payload) = 'null' then true when jsonb_typeof(outbox.payload) <> 'object' then false else ("+strings.Join(clauses, " and ")+") end)")
+		}
+	}
+	return builtSQL("(case outbox.kind " + strings.Join(arms, " ") + " else false end)")
+}
+
+var outboxReadable = readableRows()
+
+// OutboxReadableSQL returns the predicate store's copy is held equal to.
+func OutboxReadableSQL() string { return string(outboxReadable) }
+
+func init() {
+	outboxread.Register(func(id int64, kind, issue string, payload []byte) error {
+		_, unreadable := DecodeOutboxPayload(OutboxRow{ID: id, Kind: OutboxKind(kind), Issue: issue, Payload: payload})
+		if unreadable != nil {
+			return fmt.Errorf("%s", unreadable)
+		}
+		return nil
+	}, string(outboxReadable))
+}

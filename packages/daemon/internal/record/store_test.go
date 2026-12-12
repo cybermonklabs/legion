@@ -3425,10 +3425,9 @@ func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
 	})
 }
 
-// RoleClaims reads the claims of the tokens it is given and nothing else: RoleRuns' second
-// statement without its first. A token no claim stands under is absent from the answer, which is
-// the nil claim RoleRuns reports for it. The
-// task a claim holds comes with it, as it does through RoleRuns, and so do the update round
+// RoleClaims returns the claims of the tokens it is given. A token no claim stands under is absent
+// from the answer, which is the nil claim RoleRuns reports for it. The task a claim holds comes
+// with it, as it does through RoleRuns, and so do the update round
 // the claim is in (RoleClaim.UpdateRound), the record of its agent's last step
 // (RoleClaim.Step) and what its own session last reported it was doing (RoleClaim.ActivityAt,
 // ActivityBackground, ActivityNextReminderAt), which a rule over a run reads to tell a worker
