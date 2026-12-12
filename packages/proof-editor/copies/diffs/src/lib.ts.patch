@@ -386,7 +386,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +351,91 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +351,94 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -478,12 +478,15 @@
 +  setDocumentJSON(tree: DocumentJSON): void;
 +  /** First positions and top offsets of the document's record marks and identified blocks. */
 +  readPlacements(): EditorPlacements;
++  /** The same placements measured afresh from the current layout, every block read as a reader
++   *  with no earlier read reads them, leaving what `readPlacements` keeps between reads as it is. */
++  readPlacementsAfresh(): EditorPlacements;
 +  /** Changes what the reader may do with the document (`access`) post-construction. */
 +  setAccess(access: ProofEditorAccess): void;
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +444,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +447,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -595,7 +598,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +555,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +558,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -609,7 +612,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +586,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +589,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -626,7 +629,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +600,287 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +603,287 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -933,7 +936,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +890,113 @@ export async function createProofEditor(
+@@ -304,49 +893,113 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1060,7 +1063,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1004,211 @@ export async function createProofEditor(
+@@ -354,91 +1007,214 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1201,6 +1204,9 @@
 +    readPlacements(): EditorPlacements {
 +      return placements.read(view, root);
 +    },
++    readPlacementsAfresh(): EditorPlacements {
++      return createPlacementReader().read(view, root);
++    },
 +    setAccess(access: ProofEditorAccess): void {
 +      if (view.isDestroyed) return;
 +      applyAccess(access);
@@ -1323,7 +1329,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1218,147 @@ export async function createProofEditor(
+@@ -448,16 +1224,147 @@ export async function createProofEditor(
        }
        return null;
      },
