@@ -16,7 +16,11 @@ body: |-
   marker's registration record (`MarkerSource`), and the role-receipt answer. A native session id
   is a NATS KV key token. A native position names no source (an empty `source_stream_id` with
   `source_seq` 0) before its context handles a copy, and the position a context's registration
-  writes carries the outcome `registered`. The encoded maxima `PresenceMaxBytes`,
+  writes carries the outcome `registered`. A write that handles nothing carries the outcome
+  `accounted` (`OutcomeAccounted`): it advances `read_seq`, and `mailbox_seq` with it after
+  activation, past copies the merged view excludes or past a marker that carries nothing for the
+  host, or moves only the watermark (`accounted_seq`, `accounted_at`), keeps the source, and counts
+  as neither a receipt nor a refusal. The encoded maxima `PresenceMaxBytes`,
   `PositionMaxBytes` and `TransferMaxBytes` and the `envoy_presence` sizing formula
   `PresenceBucketBytes` give the provisioning table its inputs. Every decoder refuses a number that
   is not written as a whole number, `null` where a value is required, and an escaped lone surrogate.
