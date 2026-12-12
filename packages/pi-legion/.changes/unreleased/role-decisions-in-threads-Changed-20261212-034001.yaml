@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+    The `plan-reviewer` agent reads only the difference from the last version that a reader passed,
+    with the earlier blockers. It reads a plan that no reader passed whole. The `legion-plan-review`
+    skill sends a version to its readers only when the version changes a task's steps or scope. It
+    gives each reader the difference from the last version that a reader passed. A version that only
+    records a decision, adds a link or fixes wording goes to no reader. A finding fixed in wording
+    alone blocks no pass.
+time: 2026-12-12T03:40:01Z
+custom:
+    Issue: role-decisions-in-threads

@@ -2,7 +2,7 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| Any change | `skill://legion-fast-feedback` for each task's loop, then `skill://writing-plans`, and `skill://legion-plan-review` for each version |
+| Any change | `skill://legion-fast-feedback` for each task's loop, then `skill://writing-plans`, and `skill://legion-plan-review` for each version that changes a task's steps or scope |
 | A change to a role prompt, a skill or a task agent | name `skill://writing-skills` on each task that writes the text |
 
 - **The component map** is the root `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each package that the plan touches, and their `.dispatch/architecture/<id>.md` notes.
