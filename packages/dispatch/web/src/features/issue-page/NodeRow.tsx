@@ -121,32 +121,13 @@ import { titleReading } from "./statement-rules";
  * to each (R9).
  */
 export function NodeRow({
-  answerer,
-  author,
-  body,
-  context,
-  current,
-  document,
   editable = false,
-  editing,
-  expanded,
-  focused,
-  foldable,
-  folded,
-  isClosed,
   level,
-  node,
   onFocus,
-  onPin,
-  onToggle,
-  ownAnswer,
-  pinned,
   placesItself,
-  report,
   rowKey,
   tabStop,
-  tabStops,
-  threadRead,
+  ...card
 }: {
   /** The name of the person whose answer this ask carries (`AgentText.author`), where it
    *  carries one. */
@@ -223,25 +204,25 @@ export function NodeRow({
   threadRead?: ThreadMark;
 }): ReactNode {
   const row = useRef<HTMLDivElement | null>(null);
-  const press = useRowOnScreen(row, focused, BELOW_WHAT_STAYS, placesItself);
+  const press = useRowOnScreen(row, card.focused, BELOW_WHAT_STAYS, placesItself);
   const depth = level - 1;
   return (
     <div
       // The conversation's current point (R12), named by the screen reader's own words for the
       // current location. It is no control: it takes no focus and answers no press.
-      aria-current={current === "here" ? CURRENT_POINT : undefined}
-      aria-expanded={expanded}
+      aria-current={card.current === "here" ? CURRENT_POINT : undefined}
+      aria-expanded={card.expanded}
       aria-level={level}
       className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
-      data-current-point={current}
+      data-current-point={card.current}
       data-editable={editable ? "" : undefined}
-      data-folded-count={folded}
-      data-issue-comment-result={node.type === "comment" ? node.source?.id : undefined}
-      data-node-context={context ? "" : undefined}
-      data-node-id={node.id}
+      data-folded-count={card.folded}
+      data-issue-comment-result={card.node.type === "comment" ? card.node.source?.id : undefined}
+      data-node-context={card.context ? "" : undefined}
+      data-node-id={card.node.id}
       data-node-row=""
-      data-node-state={node.state}
-      data-node-type={node.type}
+      data-node-state={card.node.state}
+      data-node-type={card.node.type}
       data-row-key={rowKey}
       onFocus={onFocus}
       onPointerDown={press}
@@ -258,28 +239,7 @@ export function NodeRow({
           wide on a phone). The rows stand one under another, so a level's guides join into one
           line down its whole branch. */}
       <DepthGuides depth={depth} />
-      <NodeCard
-        answerer={answerer}
-        author={author}
-        body={body}
-        context={context}
-        current={current}
-        document={document}
-        editing={editing}
-        expanded={expanded}
-        focused={focused}
-        foldable={foldable}
-        folded={folded}
-        isClosed={isClosed}
-        node={node}
-        onPin={onPin}
-        onToggle={onToggle}
-        ownAnswer={ownAnswer}
-        pinned={pinned}
-        report={report}
-        tabStops={tabStops}
-        threadRead={threadRead}
-      />
+      <NodeCard {...card} />
     </div>
   );
 }

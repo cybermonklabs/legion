@@ -13,7 +13,12 @@ import { useNavigate } from "react-router-dom";
 
 import { myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
-import { abortOnReaderAct, focusForFollowing, useDelayedFocus } from "../../components/reader-acts";
+import {
+  abortOnReaderAct,
+  focusForFollowing,
+  useDelayedFocus,
+  watchReaderFocus,
+} from "../../components/reader-acts";
 import { isHuman } from "../../hooks/useIsHuman";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { keepTheReadersPlace, moveTheScroll } from "../doc/readers-place";
@@ -22,7 +27,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { PublishedReferenceNames, type PublishedReferences } from "../refs/reference-names";
 import { EVENT_FRESH } from "../refs/reference-target";
-import { focusIsLoose, focusOnDocument, watchFocusLeaving } from "../shell/roving";
+import { focusIsLoose, focusOnDocument } from "../shell/roving";
 import { useMediaQuery } from "../shell/useDialog";
 import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
@@ -725,14 +730,19 @@ export function IssueTree({
   useEffect(() => {
     if (wanted === undefined) return;
     const acts = wantedActs.current;
+    const endWanted = (landed: boolean) => {
+      // The zoom effect below reads this abort: a dropped target or a script's focus departure
+      // cancels its placement too, even without a reader act. A landed move still places its zoom.
+      if (!landed) acts?.abort();
+      setWanted(undefined);
+    };
     if (
       acts === undefined ||
       acts.signal.aborted ||
       wanted.mayFocus?.() === false ||
       (document.activeElement !== wantedFrom.current && !focusIsLoose(body.current))
     ) {
-      acts?.abort();
-      setWanted(undefined);
+      endWanted(false);
       return;
     }
     const named = wanted.row;
@@ -741,8 +751,7 @@ export function IssueTree({
         ? nodeRowOf(rows, wanted.id)
         : rows.find((row) => rowKeyOf(row) === named);
     if (wantedRow === undefined) {
-      acts.abort();
-      setWanted(undefined);
+      endWanted(false);
       return;
     }
     const key = rowKeyOf(wantedRow);
@@ -750,7 +759,7 @@ export function IssueTree({
     if (row === null || row === undefined) {
       return arriveWhileWaiting(paint, key, true, acts.signal, wanted.mayFocus);
     }
-    setWanted(undefined);
+    endWanted(true);
     row.focus();
   }, [paint, rows, wanted]);
 
@@ -990,7 +999,13 @@ export function IssueTree({
       const acts = held === undefined ? addressActs?.current : held.acts;
       // The reader has acted since the following: the landing will do nothing to the page.
       if (held === undefined && acts?.signal.aborted === true) return;
-      return arriveWhileWaiting(paint, landsOn, true, acts?.signal);
+      return arriveWhileWaiting(
+        paint,
+        landsOn,
+        true,
+        acts?.signal,
+        held === undefined ? undefined : () => focusIsLoose(body.current)
+      );
     }
     if (held === undefined) {
       taken.current?.acts.abort();
@@ -1119,27 +1134,23 @@ export function IssueTree({
       holdOnFocus.current = undefined;
       setUnplaced(undefined);
     };
-    const settle = abortOnReaderAct(end);
-    const stop = watchFocusLeaving(
-      (into) =>
+    const settle = watchReaderFocus((into) => {
+      const { question, row } = opening.current;
+      return (
         focusIsLoose(body.current) ||
-        opening.current.row?.contains(into) === true ||
-        (opening.current.question !== undefined &&
+        row?.contains(into) === true ||
+        (question !== undefined &&
           into instanceof Element &&
-          into.closest("[data-node-row]")?.getAttribute("data-node-id") ===
-            opening.current.question),
-      () => {
-        settle.abort();
-        end();
-      }
-    );
-    settle.signal.addEventListener("abort", stop, { once: true });
+          into.closest(nodeRowSelectorOf(question)) !== null)
+      );
+    }, end);
     openingActs.current = settle;
     return () => settle.abort();
   }, []);
   useEffect(() => {
     const held = opening.current;
     if (held.done) return;
+    const mayArrive = () => !held.done && openingMayFocus(body.current, held.row);
     if (!rootRow || targetId !== undefined) {
       held.done = true;
       return;
@@ -1245,7 +1256,7 @@ export function IssueTree({
             rowKeyOf(drawnQuestion),
             true,
             openingActs.current?.signal,
-            () => !held.done && openingMayFocus(body.current, held.row)
+            mayArrive
           );
         }
         if (!openedOn) {
@@ -1296,13 +1307,7 @@ export function IssueTree({
         cancelNext(paint, held.next);
         held.next = undefined;
       }
-      return arriveWhileWaiting(
-        paint,
-        key,
-        false,
-        openingActs.current?.signal,
-        () => !held.done && openingMayFocus(body.current, held.row)
-      );
+      return arriveWhileWaiting(paint, key, false, openingActs.current?.signal, mayArrive);
     }
     // The row the next frame is to focus is still the first.
     if (row === held.next?.row) return;

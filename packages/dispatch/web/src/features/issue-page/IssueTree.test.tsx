@@ -37,6 +37,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, settle } from "../../__tests__/fake-clock";
 import { COMPOSING, KEY_CODE_229 } from "../../__tests__/input-method-keys";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { type PageTasks, stepPageTasks } from "../../__tests__/page-tasks";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
@@ -104,11 +105,9 @@ import {
   cleanUpInOrder,
   framesByHand,
   type HeldFrames,
-  type HeldTimers,
   htmlBoxes,
   readComment,
   TWO_THREADS,
-  timersByHand,
   waitForRows,
   waitInAct,
 } from "./outline-fixtures";
@@ -9291,6 +9290,67 @@ test("a script moving focus between outside controls revokes a wanted row before
   }
 });
 
+test("a script moving focus outside the tree revokes an addressed row drawn again under a new key", async () => {
+  setViewport(1440);
+  const target = addressedComment("target", "The entry the address names.");
+  const branch = node({
+    children: [target],
+    held: 1,
+    id: "branch",
+    text: "The entry's original thread.",
+    type: "comment",
+  });
+  const root = issueOf([branch]);
+  const boxes = htmlBoxes(() => new DOMRect(0, 1000, 800, 100));
+  const scrolled = spyOn(window, "scrollBy").mockImplementation(() => {});
+  let frames: HeldFrames | undefined;
+  try {
+    const view = renderTree(root, { reveal: [root, branch, target] });
+    const from = controlOutside().control;
+    const to = controlOutside().control;
+    await waitFor(() => expect(focusedRow(view.container)).toBe("target"));
+    await waitForRows(view.container);
+    const original = rowsFor(view.container, "target")[0];
+    if (original === undefined) throw new Error("the address drew no target row");
+    frames = framesByHand();
+    const inserted = rowsAsInserted(view.getByRole("tree"));
+    view.reread(issueOf([target]));
+    expect(original.isConnected, "the read kept the addressed row's old key").toBe(false);
+    expect(rowsFor(view.container, "target"), "the new row mounted before its slice").toEqual([]);
+    expect(document.activeElement, "removing the old row did not leave focus loose").toBe(
+      document.body
+    );
+    scrolled.mockClear();
+    await act(async () => {
+      from.focus();
+      to.focus();
+    });
+    await waitForRows(view.container);
+    expect(
+      inserted,
+      "the addressed row mounted with arrival props after a script moved focus outside"
+    ).toEqual([{ body: false, focused: false, id: "target" }]);
+    expect(rowsFor(view.container, "target")[0]?.dataset.rowKey).not.toBe(original.dataset.rowKey);
+    expect(
+      scrolled,
+      "the addressed row placed itself before its re-landing could refuse focus"
+    ).not.toHaveBeenCalled();
+    await frames.run();
+    expect(document.activeElement, "the re-landing took focus from the outside control").toBe(to);
+    expect(
+      scrolled,
+      "the refused re-landing scrolled the page in its frame"
+    ).not.toHaveBeenCalled();
+  } finally {
+    cleanUpInOrder(
+      cleanup,
+      () => frames?.restore(),
+      () => boxes.mockRestore(),
+      () => scrolled.mockRestore()
+    );
+  }
+});
+
 // The reviewer's finding on the landing: one the writer already holds as the tree mounts was
 // asked for while no outline was drawn - under a view drawn in the tree's place, or before a
 // reload - and the reader has been elsewhere since. Drawing the outline ends it and takes them
@@ -14687,20 +14747,6 @@ test("the outline acknowledges its draw before mounting rows and replaces cancel
   }
 });
 
-/** Calls `each` with every row of an outline as it is put into the page, in the order the rows are
- *  put there, until the answer is called. */
-function watchRowsAdded(each: (row: HTMLElement) => void): () => void {
-  const watch = new MutationObserver((records) => {
-    for (const record of records) {
-      for (const added of Array.from(record.addedNodes)) {
-        if (added instanceof HTMLElement && added.dataset.nodeRow !== undefined) each(added);
-      }
-    }
-  });
-  watch.observe(document.body, { childList: true, subtree: true });
-  return () => watch.disconnect();
-}
-
 /** Records a row's body and focused look synchronously at React's DOM insertion, before layout
  *  or passive effects can change them. The wrappers belong to this tree alone and leave the page
  *  with it, as `MultiSelect.test.tsx`'s `dropFocusOnMove` does. */
@@ -14750,17 +14796,19 @@ test("an address landing draws the row it names first and the rows nearest it ne
       ["four", "five", "three", "two", "one"],
     ],
   ] as const) {
-    const drawn: string[] = [];
-    const unwatch = watchRowsAdded((row) => drawn.push(row.dataset.nodeId ?? ""));
     const frames = framesByHand();
     try {
       jest.useFakeTimers();
       const view = renderTree(root, reveal === undefined ? {} : { reveal });
+      const drawn = rowsAsInserted(view.getByRole("tree"));
       await frames.run();
       await waitForRows(view.container);
-      expect(drawn, `${what} drew its rows in another order`).toEqual([...order]);
+      expect(
+        drawn.map((row) => row.id),
+        `${what} drew its rows in another order`
+      ).toEqual([...order]);
     } finally {
-      cleanUpInOrder(cleanup, realClock, () => frames.restore(), unwatch);
+      cleanUpInOrder(cleanup, realClock, () => frames.restore());
     }
   }
 });
@@ -14829,25 +14877,35 @@ interface StackedPage {
 /** The outline's rows laid out on a page, as happy-dom lays nothing out: each row as tall as
  *  `heightOf` says, 100 px where it is not given, stacked in the outline's order from 300 px down
  *  the window, less the page's scroll, which `window.scrollBy` moves as the page's own scroll does
- *  (`readers-place.ts`'s `moveTheScroll`). The page's placing port is the window
+ *  (`readers-place.ts`'s `moveTheScroll`). The pending line follows the rows, 28 px tall, and
+ *  `left` sets their shared left edge, 0 unless given. The page's placing port is the window
  *  (`document.documentElement.clientHeight`, which happy-dom lays out as 0). `read`, where given,
- *  is called at each read of a row's box or of the port's height, as it is made. `restore` gives
- *  back the boxes, the scroll and the port. */
+ *  is called at each read of a row's box or the port's height. `restore` gives back the boxes,
+ *  the scroll and the port. */
 function rowsStackedOnThePage({
   heightOf = () => 100,
+  left = 0,
   read,
 }: {
   readonly heightOf?: (row: HTMLElement) => number;
+  readonly left?: number;
   readonly read?: () => void;
 } = {}): StackedPage {
   let scrolledTo = 0;
   const boxes = htmlBoxes(function (this: HTMLElement) {
-    if (!this.matches("[data-node-row]")) return new DOMRect();
-    read?.();
-    const rows = [...(this.parentElement?.querySelectorAll<HTMLElement>("[data-node-row]") ?? [])];
-    const above = rows.slice(0, rows.indexOf(this));
+    const isTree = this.getAttribute("role") === "tree";
+    const pending = this.firstElementChild?.hasAttribute(ROW_PAINT_PENDING_ATTRIBUTE) === true;
+    if (!isTree && !pending && !this.matches("[data-node-row]")) return new DOMRect();
+    if (!isTree && !pending) read?.();
+    const container = isTree ? this : this.parentElement;
+    const rows = [...(container?.querySelectorAll<HTMLElement>("[data-node-row]") ?? [])];
+    if (isTree) {
+      const height = rows.reduce((sum, row) => sum + heightOf(row), 0);
+      return new DOMRect(left, 300 - scrolledTo, 800, height);
+    }
+    const above = pending ? rows : rows.slice(0, rows.indexOf(this));
     const top = above.reduce((sum, row) => sum + heightOf(row), 300);
-    return new DOMRect(0, top - scrolledTo, 800, heightOf(this));
+    return new DOMRect(left, top - scrolledTo, 800, pending ? 28 : heightOf(this));
   });
   const scrolled = spyOn(window, "scrollBy").mockImplementation(((_x: number, y: number) => {
     scrolledTo += y;
@@ -15531,22 +15589,12 @@ test.each(["taken", "dropped"] as const)(
     const target = addressedComment("target", "The entry the address names.");
     const last = addressedComment("last", "The last entry.");
     const root = issueOf([first, target, last]);
-    const boxes = htmlBoxes(function (this: HTMLElement) {
-      if (this.matches("[data-node-row]")) {
-        const rows = [...(this.parentElement?.querySelectorAll("[data-node-row]") ?? [])];
-        return new DOMRect(12, 300 + 100 * rows.indexOf(this), 800, 100);
-      }
-      if (this.firstElementChild?.hasAttribute(ROW_PAINT_PENDING_ATTRIBUTE)) {
-        const rows = this.parentElement?.querySelectorAll("[data-node-row]").length ?? 0;
-        return new DOMRect(12, 300 + 100 * rows, 800, 28);
-      }
-      return new DOMRect();
-    });
+    const page = rowsStackedOnThePage({ left: 12 });
     const frames = framesByHand();
-    let timers: HeldTimers | undefined;
+    let timers: PageTasks | undefined;
     try {
       jest.useFakeTimers();
-      const heldTimers = timersByHand();
+      const heldTimers = stepPageTasks();
       timers = heldTimers;
       const view = renderTree(root, { reveal: [root, target] });
       const line = view.getByRole("status");
@@ -15587,7 +15635,7 @@ test.each(["taken", "dropped"] as const)(
         () => timers?.restore(),
         realClock,
         () => frames.restore(),
-        () => boxes.mockRestore()
+        () => page.restore()
       );
     }
   }
@@ -15715,7 +15763,7 @@ test.each(["frame", "task"] as const)(
   async (pending) => {
     setViewport(1440);
     const frames = framesByHand();
-    let timers: HeldTimers | undefined;
+    let timers: PageTasks | undefined;
     try {
       const old = renderTree(
         node({
@@ -15727,7 +15775,7 @@ test.each(["frame", "task"] as const)(
       const queuedFrames = frames.asked();
       expect(queuedFrames, "the old outline queued no drawing frame").not.toEqual([]);
       // Hold only tasks asked for after the draw's frame, not the reads' own timers.
-      const heldTimers = timersByHand();
+      const heldTimers = stepPageTasks();
       timers = heldTimers;
       if (pending === "task") await frames.run(queuedFrames);
       const queuedTasks = [...heldTimers.due().keys()];
@@ -15909,25 +15957,23 @@ test("a row whose props change while it waits to be drawn keeps its place in the
   const two = addressedComment("two", "The two entry.");
   const three = addressedComment("three", "The three entry.");
   const issue = (one: TreeNode) => node({ children: [one, two, three], id: KEY, type: "issue" });
-  const drawn: string[] = [];
-  const unwatch = watchRowsAdded((row) => drawn.push(row.dataset.nodeId ?? ""));
   try {
     const view = renderTree(issue(addressedComment("one", "The one entry.")));
+    const drawn = rowsAsInserted(view.getByRole("tree"));
     expect(drawnRowIds(view.container), "a row was drawn in the render").toEqual([]);
     // A read draws the first row's words again before any row is drawn: its props alone change.
     view.reread(issue(addressedComment("one", "The one entry, read again.")));
     await waitForRows(view.container);
-    expect(drawn, "the row whose props changed lost its place in the draw order").toEqual([
-      "one",
-      "two",
-      "three",
-    ]);
+    expect(
+      drawn.map((row) => row.id),
+      "the row whose props changed lost its place in the draw order"
+    ).toEqual(["one", "two", "three"]);
     expect(
       rowsFor(view.container, "one")[0]?.querySelector("[data-node-words]")?.textContent,
       "the row was drawn by the props it had before its turn"
     ).toBe("The one entry, read again.");
   } finally {
-    cleanUpInOrder(cleanup, unwatch);
+    cleanup();
   }
 });
 
@@ -16062,22 +16108,19 @@ test("the page's opening on a waiting question draws the question's row before t
     waiting: true,
   });
   const entries = ["one", "two", "three"].map((id) => addressedComment(id, `The ${id} entry.`));
-  const drawn: string[] = [];
-  const unwatch = watchRowsAdded((row) => drawn.push(row.dataset.nodeId ?? ""));
   const frames = framesByHand();
   try {
     const view = renderTree(node({ children: [...entries, question], id: KEY, type: "issue" }));
+    const drawn = rowsAsInserted(view.getByRole("tree"));
     await waitForRows(view.container);
-    expect(drawn, "the question's row waited for the rows above it").toEqual([
-      "ask-1",
-      "one",
-      "two",
-      "three",
-    ]);
+    expect(
+      drawn.map((row) => row.id),
+      "the question's row waited for the rows above it"
+    ).toEqual(["ask-1", "one", "two", "three"]);
     await frames.run();
     expect(focusedRow(view.container), "the page did not open on the question").toBe("ask-1");
   } finally {
-    cleanUpInOrder(cleanup, () => frames.restore(), unwatch);
+    cleanUpInOrder(cleanup, () => frames.restore());
   }
 });
 
@@ -16088,31 +16131,23 @@ test("a key's move to a row still to be drawn draws that row before the rows que
   const first = addressedComment("first", "The first entry.");
   const brought = ["two", "three", "four"].map((id) => addressedComment(id, `The ${id} entry.`));
   const last = addressedComment("last", "The last entry.");
-  const drawn: string[] = [];
-  let unwatch: (() => void) | undefined;
   let frames: HeldFrames | undefined;
   try {
     const view = renderTree(issueOf([first]));
     await waitFor(() => expect(focusedRow(view.container)).toBe("first"));
     await waitForRows(view.container);
-    unwatch = watchRowsAdded((row) => drawn.push(row.dataset.nodeId ?? ""));
+    const drawn = rowsAsInserted(view.getByRole("tree"));
     frames = framesByHand();
     view.reread(issueOf([first, ...brought, last]));
     await pressOnFocus("End");
     await waitForRows(view.container);
-    expect(drawn, "End's row waited for the rows queued above it").toEqual([
-      "last",
-      "two",
-      "three",
-      "four",
-    ]);
+    expect(
+      drawn.map((row) => row.id),
+      "End's row waited for the rows queued above it"
+    ).toEqual(["last", "two", "three", "four"]);
     expect(focusedRow(view.container), "End's row took no focus once drawn").toBe("last");
   } finally {
-    cleanUpInOrder(
-      cleanup,
-      () => frames?.restore(),
-      () => unwatch?.()
-    );
+    cleanUpInOrder(cleanup, () => frames?.restore());
   }
 });
 
@@ -16126,8 +16161,6 @@ test("the tab stop's row, still to be drawn, is drawn before the rows queued ahe
   const c = addressedComment("c", "The entry the reader stood on.");
   const d = addressedComment("d", "An entry a read brought.");
   const e = addressedComment("e", "Another entry a read brought.");
-  const drawn: string[] = [];
-  let unwatch: (() => void) | undefined;
   try {
     const view = renderTree(issueOf([a, b, c]));
     await waitFor(() => expect(focusedRow(view.container)).toBe("a"));
@@ -16138,21 +16171,20 @@ test("the tab stop's row, still to be drawn, is drawn before the rows queued ahe
     view.reread(issueOf([a, b]));
     expect(rowsFor(view.container, "c")).toHaveLength(0);
     await waitForRows(view.container);
-    unwatch = watchRowsAdded((row) => drawn.push(row.dataset.nodeId ?? ""));
+    const drawn = rowsAsInserted(view.getByRole("tree"));
     view.reread(issueOf([a, b, d, e, c]));
     await waitForRows(view.container);
-    expect(drawn, "the tab stop's row waited for the rows queued ahead of it").toEqual([
-      "c",
-      "d",
-      "e",
-    ]);
+    expect(
+      drawn.map((row) => row.id),
+      "the tab stop's row waited for the rows queued ahead of it"
+    ).toEqual(["c", "d", "e"]);
     expect(
       [...view.container.querySelectorAll<HTMLElement>('[data-node-row][tabindex="0"]')].map(
         (row) => row.dataset.nodeId
       )
     ).toEqual(["c"]);
   } finally {
-    cleanUpInOrder(cleanup, () => unwatch?.());
+    cleanup();
   }
 });
 
