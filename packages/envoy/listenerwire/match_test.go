@@ -1,8 +1,9 @@
-package routing
+package listenerwire
 
 import "testing"
 
 func TestMatch(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		pattern string
 		topic   string
@@ -23,6 +24,7 @@ func TestMatch(t *testing.T) {
 }
 
 func TestNATSMultiTokenWildcardRequiresSuffix(t *testing.T) {
+	t.Parallel()
 	pattern := "pr.42.>"
 	cases := []struct {
 		topic string
@@ -47,6 +49,7 @@ func TestNATSMultiTokenWildcardRequiresSuffix(t *testing.T) {
 }
 
 func TestPerPRFiltering(t *testing.T) {
+	t.Parallel()
 	pattern := "notifications.github.acme.widgets.pr.7706.>"
 	cases := []struct {
 		topic string
@@ -73,6 +76,7 @@ func TestPerPRFiltering(t *testing.T) {
 }
 
 func TestPerSlackThreadFiltering(t *testing.T) {
+	t.Parallel()
 	pattern := "notifications.slack.T123.C456.thread.1234567890_123456.>"
 	cases := []struct {
 		topic string
@@ -111,6 +115,7 @@ func TestPerSlackThreadFiltering(t *testing.T) {
 }
 
 func TestGhostWisprTopicFiltering(t *testing.T) {
+	t.Parallel()
 	// Wildcard subscription for all Ghost Wispr events
 	pattern := "notifications.ghostwispr.>"
 	cases := []struct {
@@ -135,6 +140,7 @@ func TestGhostWisprTopicFiltering(t *testing.T) {
 }
 
 func TestGhostWisprPerRecordingFiltering(t *testing.T) {
+	t.Parallel()
 	// Subscription for a specific recording's events
 	pattern := "notifications.ghostwispr.rec-abc123.>"
 	cases := []struct {
@@ -157,6 +163,7 @@ func TestGhostWisprPerRecordingFiltering(t *testing.T) {
 }
 
 func TestWhatsappTopicFiltering(t *testing.T) {
+	t.Parallel()
 	// Wildcard subscription for all messages on a phone number
 	pattern := "notifications.whatsapp.15551234567.>"
 	cases := []struct {
@@ -183,6 +190,7 @@ func TestWhatsappTopicFiltering(t *testing.T) {
 }
 
 func TestWhatsappPerJIDFiltering(t *testing.T) {
+	t.Parallel()
 	// Subscription for a specific phone+JID combination using > wildcard
 	// Note: JID contains dots (e.g., s.whatsapp.net) which create extra NATS subject levels
 	// The > wildcard is required (not *) to match across these levels
@@ -208,6 +216,7 @@ func TestWhatsappPerJIDFiltering(t *testing.T) {
 }
 
 func TestPRTopicFiltering(t *testing.T) {
+	t.Parallel()
 	pattern := "notifications.github.acme.widgets.pr.42.>"
 	cases := []struct {
 		topic string

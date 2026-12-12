@@ -1,8 +1,11 @@
-package routing
+package listenerwire
 
 import "strings"
 
-// Match reports whether the subject matches pattern under NATS wildcard rules.
+// Match reports whether topic matches pattern under NATS wildcard rules: tokens split on every
+// ".", an empty one included, `*` matches one token and `>` the one or more that are left. A `>`
+// that is not last ends the pattern too, so what follows it is never compared. It is the reference
+// rule every retained matcher of Envoy is held to by a property test.
 func Match(pattern string, topic string) bool {
 	return MatchTokens(pattern, strings.Split(topic, "."))
 }

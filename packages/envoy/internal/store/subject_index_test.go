@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // indexMatches is the sorted keys of machineID that index matches subject with, each once.
@@ -21,14 +21,15 @@ func indexMatches(x *subjectIndex, machineID, subject string) []string {
 	return keys
 }
 
-// routingMatches is the sorted keys of machineID with a pattern routing.Match matches subject with.
-func routingMatches(items map[string]Interest, machineID, subject string) []string {
+// referenceMatches is the sorted keys of machineID with a pattern the reference matcher
+// (listenerwire.Match) matches subject with.
+func referenceMatches(items map[string]Interest, machineID, subject string) []string {
 	var keys []string
 	for key, item := range items {
 		if item.MachineID != machineID {
 			continue
 		}
-		if slices.ContainsFunc(item.Topics, func(pattern string) bool { return routing.Match(pattern, subject) }) {
+		if slices.ContainsFunc(item.Topics, func(pattern string) bool { return listenerwire.Match(pattern, subject) }) {
 			keys = append(keys, key)
 		}
 	}
@@ -61,7 +62,7 @@ func TestSubjectIndexMatchesAsRoutingMatchDoes(t *testing.T) {
 		// ">" ends a pattern wherever it stands: what follows it is never compared.
 		{"notifications.>.pr", "notifications.github", true},
 		{"notifications.>.pr", "notifications.github.legion.issue", true},
-		// Tokens split on every ".", an empty one included, as routing.Match splits them.
+		// Tokens split on every ".", an empty one included, as listenerwire.Match splits them.
 		{"notifications..pr", "notifications..pr", true},
 		{"notifications.*.pr", "notifications..pr", true},
 		{"notifications.>", "notifications.", true},
@@ -69,8 +70,8 @@ func TestSubjectIndexMatchesAsRoutingMatchDoes(t *testing.T) {
 		{"", "notifications", false},
 		{"notifications", "", false},
 	} {
-		if got := routing.Match(tc.pattern, tc.subject); got != tc.want {
-			t.Fatalf("routing.Match(%q, %q) = %v, the table says %v", tc.pattern, tc.subject, got, tc.want)
+		if got := listenerwire.Match(tc.pattern, tc.subject); got != tc.want {
+			t.Fatalf("listenerwire.Match(%q, %q) = %v, the table says %v", tc.pattern, tc.subject, got, tc.want)
 		}
 		x := newSubjectIndex()
 		x.set("ses", Interest{MachineID: "m", Topics: []string{tc.pattern}})
@@ -93,8 +94,8 @@ func randomTokens(rng *rand.Rand, alphabet []string) string {
 }
 
 // Over generated interests, patterns and subjects, the index matches exactly the keys a scan with
-// routing.Match does, as interests are added, replaced and removed; and once every one is removed it
-// holds nothing.
+// the reference matcher (listenerwire.Match) does, as interests are added, replaced and removed;
+// and once every one is removed it holds nothing.
 func TestSubjectIndexAgreesWithRoutingMatchOnGeneratedInterests(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(594, 10))
@@ -116,8 +117,8 @@ func TestSubjectIndexAgreesWithRoutingMatchOnGeneratedInterests(t *testing.T) {
 			for range 40 {
 				subject := randomTokens(rng, subjectTokens)
 				for _, machineID := range machines {
-					if got, want := indexMatches(x, machineID, subject), routingMatches(items, machineID, subject); !slices.Equal(got, want) {
-						t.Fatalf("round %d, %s: machine %q subject %q: index matched %v, routing.Match %v; interests %v", round, step, machineID, subject, got, want, items)
+					if got, want := indexMatches(x, machineID, subject), referenceMatches(items, machineID, subject); !slices.Equal(got, want) {
+						t.Fatalf("round %d, %s: machine %q subject %q: index matched %v, listenerwire.Match %v; interests %v", round, step, machineID, subject, got, want, items)
 					}
 				}
 			}

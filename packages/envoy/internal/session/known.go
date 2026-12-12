@@ -928,7 +928,7 @@ func (s *KnownSessions) cachedKeeping(sessionID string) (knownRow, map[string]js
 	return row, s.unknown[sessionID], true
 }
 
-// MatchEach calls visit with each record whose topics match topic (routing.Match's rules), once
+// MatchEach calls visit with each record whose topics match topic (listenerwire.Match's rules), once
 // per record and in no order, looked up in the store's subject index, while the store answers at
 // all (Opened). A record past the retention is left out, as Get leaves it out. visit runs under
 // the store's read lock, so it must not call back into the store or block. A publish's recipient
