@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/routing"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -90,7 +91,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(listener.Close)
+	testcleanup.Add(t, listener.Close)
 	people := store.NewPgPeopleStore(f.db.Pool, auth.SingleSigningKey("recipient-tests"), nil)
 	for _, login := range []string{"alice", "bob"} {
 		if err := people.Record(t.Context(), login); err != nil {
@@ -98,7 +99,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 		}
 	}
 	documents := docs.New(docs.Deps{Store: f.db, Events: f.broker, Origins: text.NewOrigins("https://dispatch.example"), Settle: 20 * time.Millisecond})
-	t.Cleanup(func() {
+	testcleanup.Add(t, func() {
 		if err := documents.Shutdown(context.Background()); err != nil {
 			t.Error(err)
 		}
@@ -132,7 +133,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	}
 	mux := http.NewServeMux()
 	background := api.Register(mux, t.Context(), deps)
-	t.Cleanup(background.Wait)
+	testcleanup.Add(t, background.Wait)
 	f.handler = mux
 	f.write(t, "/api/v1/projects", map[string]any{"key": "RECIP", "name": "Recipients", "default_assignee": "alice"}, false)
 	issue := f.write(t, "/api/v1/issues", map[string]any{"project": "RECIP", "title": "Delivery audience", "spec": "# Example\n\nbefore\n"}, false)
