@@ -1,4 +1,4 @@
-h-v-recipients control (runs/controls/recipients-publish-route.yaml): the head's listener counts each message it stores, and its recipients, on the publish route alone, as recipientCounts counts them at main; its stream census still runs and measures each stored size, so the messages a webhook delivery or the Dispatch outbox stores count nothing and the run must fail recipients.webhook and recipients.outbox.
+h-v-recipients control (runs/controls/recipients-publish-route.yaml): the head's listener counts each message it stores, and its session recipients, on the publish route alone, as recipientCounts counts them at main; its stream census still runs and measures each stored size, so the messages a webhook delivery or the Dispatch outbox stores count nothing, and no role or service durable is counted as a recipient, and the run must fail recipients.webhook, recipients.outbox, recipients.families, recipients.scripted and recipients.maximum.
 diff --git a/packages/envoy/cmd/listener/api.go b/packages/envoy/cmd/listener/api.go
 --- a/packages/envoy/cmd/listener/api.go
 +++ b/packages/envoy/cmd/listener/api.go

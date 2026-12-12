@@ -1,8 +1,11 @@
 # A control of h-v-recipients: runs/h-v-recipients.yaml (census_case: stable_profile) with the
 # build control controls/recipients-publish-route.patch on the head's listener, which counts each
-# message's recipients on the publish route alone, as recipientCounts does at main. The webhook and
-# outbox families then count no message, and recipients.webhook and recipients.outbox fail.
-# COUNTERS.md, "The checks of side B".
+# stored message and its recipients on the publish route alone, as recipientCounts does at main,
+# with its stream census still running. The messages a webhook delivery or the Dispatch outbox
+# stores then count nothing, so the github, slack and dispatch stored rows fail recipients.webhook,
+# recipients.outbox and recipients.families; and main counted session recipients only, never roles
+# or service durables, so the recipient histogram and its maximum fail recipients.scripted and
+# recipients.maximum. COUNTERS.md, "The checks of side B".
 checks: [h-v-recipients]
 driver: listener
 executor: load
@@ -55,4 +58,4 @@ settle:
   bound: 2m
 knobs:
   census_case: stable_profile
-expect_fail: [recipients.webhook, recipients.outbox]
+expect_fail: [recipients.scripted, recipients.maximum, recipients.families, recipients.webhook, recipients.outbox]

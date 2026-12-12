@@ -1272,7 +1272,7 @@ The clause ids are those of `clauses.go`; a record with no verdict for a require
 | `runs/controls/counters-redeliver-as-lost.yaml` | `counters.lost-window` | `counters.lost-window` |
 | `runs/controls/counters-gap-each-heartbeat.yaml` | `counters.gap` | `counters.gap`, `counters.series` |
 | `runs/controls/counters-forget-stays-open.yaml` | `counters.forget-case`, `counters.open` | `counters.forget-case`, `counters.open`, `counters.series` |
-| `runs/controls/recipients-publish-route.yaml` | `recipients.webhook`, `recipients.outbox` | `recipients.webhook`, `recipients.outbox` |
+| `runs/controls/recipients-publish-route.yaml` | `recipients.webhook`, `recipients.outbox`, `recipients.families`, `recipients.scripted`, `recipients.maximum` | `recipients.scripted`, `recipients.maximum`, `recipients.families`, `recipients.webhook`, `recipients.outbox` |
 | `runs/controls/recipients-topic-only.yaml` | `recipients.eligibility` | `recipients.eligibility` |
 | copy `recipients-sum-uncounted` | `recipients.committed-uncounted` | `recipients.committed-uncounted` |
 | copy `recipients-stale-reset` | `recipients.record-loss` | `recipients.record-loss` |
