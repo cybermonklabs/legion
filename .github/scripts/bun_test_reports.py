@@ -393,8 +393,12 @@ def bun_calls(root: Path, package: str):
     if package and ("\\" in package or "\0" in package
                     or any(part in ("", ".", "..") for part in package.split("/"))):
         return None, None, f"the package {package!r} is not a canonical relative POSIX package"
-    build = next((root / package / file for file in ("BUILD.bazel", "BUILD") if (root / package / file).is_file()),
-                 None)
+    try:
+        build = next((root / package / file for file in ("BUILD.bazel", "BUILD") if (root / package / file).is_file()),
+                     None)
+    except OSError as error:
+        # A component longer than the filesystem's name limit, or a directory it may not search.
+        return None, None, f"the BUILD file of the package {package or '(the root)'} cannot be looked up: {error}"
     if build is None:
         return None, None, f"{root} holds no BUILD file of the package {package or '(the root)'}"
     try:
@@ -547,7 +551,14 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
             yield {**of, "unknown": f"clause 2: it has no report: its Bazel result names its test.xml at "
                                     f"{outputs['test.xml']!r}, no testlogs path the artifact keeps"}
             continue
-        if not path.is_file():
+        try:
+            held = path.is_file()
+        except OSError as error:
+            # A component longer than the filesystem's name limit, or a directory it may not search.
+            yield {**of, "unknown": f"clause 2: it has no report: the artifact's "
+                                    f"{path.relative_to(where).as_posix()}, its test.xml, cannot be looked up: {error}"}
+            continue
+        if not held:
             yield {**of, "unknown": f"clause 2: it has no report: the artifact holds no "
                                     f"{path.relative_to(where).as_posix()}, its test.xml"}
             continue
