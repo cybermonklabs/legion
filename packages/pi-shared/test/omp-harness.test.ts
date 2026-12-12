@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -250,7 +251,8 @@ function promptFiles(directory: string, least: number): string[] {
   const files = readdirSync(directory, { recursive: true, encoding: "utf8" })
     .filter((name) => name.endsWith(".md"))
     .sort()
-    .map((name) => path.join(directory, name));
+    .map((name) => path.join(directory, name))
+    .filter((file) => statSync(file).isFile());
   if (files.length < least) {
     throw new Error(`${directory} holds ${files.length} *.md files, and the row needs ${least}`);
   }
@@ -475,7 +477,6 @@ describe("the mark of an agent's requests", () => {
     writeFileSync(path.join(roles, "core.md", "nested.md"), `${shared}\n`);
     const unique = `a line of its own ${randomUUID()}`;
     const file = agentWithBody(shared, unique);
-    expect(() => isRequestOf(file, { agents, roles })).not.toThrow();
     const matches = isRequestOf(file, { agents, roles });
     expect(matches(systemRequest(unique))).toBe(true);
     expect(matches(systemRequest(shared))).toBe(false);

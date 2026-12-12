@@ -8,7 +8,7 @@
 // format, the flags and the RPC stream are the Oh My Pi pin's (the repository's .omp-pin), so a pin
 // bump that changes one is fixed here once.
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { deliverSubject, type RelayReply } from "@legion/envoy-client/consumer-delivery";
@@ -1159,13 +1159,15 @@ export function systemText(request: Request): string {
     .join("\n");
 }
 
-/** The `*.md` files under `directory`, at any depth; throws naming `directory` when it is missing
- *  or holds none, so a run without its prompts fails rather than compares an agent with nothing. */
+/** The `*.md` files under `directory`, at any depth, a symlink to a file counting as one and a
+ *  directory named `*.md` not; throws naming `directory` when it is missing or holds none, so a
+ *  run without its prompts fails rather than compares an agent with nothing. */
 function markdownFiles(directory: string): string[] {
   if (!existsSync(directory)) throw new Error(`${directory} does not exist`);
   const files = readdirSync(directory, { recursive: true, encoding: "utf8" })
     .filter((name) => name.endsWith(".md"))
-    .map((name) => path.join(directory, name));
+    .map((name) => path.join(directory, name))
+    .filter((file) => statSync(file).isFile());
   if (files.length === 0) throw new Error(`${directory} holds no *.md file`);
   return files;
 }
