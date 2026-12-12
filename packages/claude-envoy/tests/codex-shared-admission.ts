@@ -56,6 +56,7 @@ import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import type { Subprocess } from "bun"
 import { z } from "zod"
 import { admissionHookResolved } from "../src/codex/codex-admission"
@@ -349,12 +350,13 @@ interface PluginProcess {
   readonly standby: boolean
 }
 
+/** Each plugin process the launch log records. Plugin servers append to the log while the fixture
+ *  reads it, so only complete lines are parsed. */
 function pluginProcesses(): PluginProcess[] {
   if (!existsSync(launchLog)) return []
-  return readFileSync(launchLog, "utf8")
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as PluginProcess)
+  return completeLines(readFileSync(launchLog, "utf8")).map(
+    (line) => JSON.parse(line) as PluginProcess,
+  )
 }
 
 function pluginHooks(hooks: readonly NativeHook[]): readonly NativeHook[] {
