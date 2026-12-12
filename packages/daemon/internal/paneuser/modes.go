@@ -376,7 +376,6 @@ func fill(held sync.Locker, open func() (*os.File, error), write func(*os.File) 
 // temporaryName is what a replacement of the file name calls the file it writes before the
 // rename: a hidden name of its own in the same directory, so the rename stays within one
 // filesystem and no reader of the directory takes the half-written file for the real one. The
-// name ends in the random text crypto/rand makes, as the launcher directory names its own
-// temporary script (internal/runtime/workerbin's installScript), so no two writers of one path
-// meet and no reader of the directory can make the name first.
+// name ends in the random text crypto/rand makes, so no two writers of one path meet and no
+// reader of the directory can make the name first.
 func temporaryName(name string) string { return "." + name + "." + rand.Text() }

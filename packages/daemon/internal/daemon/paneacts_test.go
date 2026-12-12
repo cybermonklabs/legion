@@ -187,7 +187,7 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 	t.Run("the outbox warms the workspace's codegraph index", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)
-		// The outbox's provision closure makes this call once the provision above has answered.
+		// outbox.provisionIn makes this call once the provision above has answered.
 		// The in-process warm-up runs in a goroutine, so the index directory it would make is
 		// read again at the row's end, by when any goroutine this call started has had the row's
 		// whole span to make it.

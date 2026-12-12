@@ -1023,9 +1023,14 @@ What each part is for:
   refused.
   Under tmux it is not where a pane's environment begins: a pane inherits the daemon's own
   environment less the names Legion owns, and `pane_env` is what you add to or write over that.
-  `PATH` and the four `XDG_*` directories are yours to set there, since the runtime sets none of
-  them itself; `docs/deployment.md` ("The `runtime.tmux` block") lists every variable the runtime
-  does set, empty or keep out.
+  `PATH` and the four `XDG_*` directories are yours to set there.
+  The runtime moves no XDG directory, and the `PATH` a pane's own command exports is the daemon's
+  launcher directory `<state_dir>/bin` first, then the `pane_env` `PATH` where you set one and the
+  daemon's own otherwise; the daemon's own `PATH`, and the `pane_env` `PATH` where you set one,
+  must already start with `<state_dir>/bin`, and boot and `legion config check` refuse either when
+  it does not.
+  `docs/deployment.md` ("The `runtime.tmux` block") lists every variable the runtime does set,
+  empty or keep out.
   Under Kubernetes it is the second such name beside `PI_CONFIG_FILES`, whose overlays
   each role's own are added after; under tmux `PI_CONFIG_FILES` is the runtime's own and refused
   in `pane_env` — the overlays there are `runtime.tmux.pi_config_files` — so the attributes are

@@ -37,8 +37,8 @@ nats_urls: [nats://127.0.0.1:4222]
 // daemon's own environment through /proc.
 //
 // A path that is no regular file the daemon itself reads is in no answer: a secret pasted where
-// a path goes is never asked about, which is what keeps it out of the argv of the sudo the probe
-// runs, and a file the host does not have is no key.
+// a path goes is never asked about, which is what keeps it out of the request the probe writes to
+// the pane user's helper, and a file the host does not have is no key.
 func TestDaemonKeyFilesNamesEachKeyTheDaemonRead(t *testing.T) {
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")

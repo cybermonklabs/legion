@@ -70,7 +70,7 @@ func TestALaunchNamesTheModelOfItsRole(t *testing.T) {
 
 // The pane's shell command: the window's ownership marker run by the absolute tmux the daemon
 // resolved, PATH exported before anything runs (tmux replaces a pane's PATH from the spawning
-// client after copying the -e pairs — LEGION-91, runtime-tmux.ts:609-625), and then the shim,
+// client after copying the -e pairs — runtime-tmux.ts:609-625), and then the shim,
 // which the shell execs, told the same PATH and the workspace it runs the agent in. With provider
 // keys, the shim is pointed at the daemon-held directory whose files it exports into OMP's
 // environment alone; without, the flag is absent, as `--path` is for a pane with no PATH at all.

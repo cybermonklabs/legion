@@ -9,10 +9,10 @@ import (
 // A pane gets no URL that carries a password, wherever in the URL the password stands (a pane
 // gets the daemon's environment less "URLs with a password"). A database URL takes its password
 // in the query as well as in the userinfo — libpq's `postgres://host/db?password=…`, which pgx
-// reads too — and the rule the pane environment applies (runtime's urlPassword) reads the
-// userinfo alone, so an operator's DATABASE_URL of that shape reaches every pane, and through
-// the scrub and the -e pairs it stands on tmux's command line, where every process on the host
-// reads it.
+// reads too — and the rule the pane environment applies (runtime's urlPassword) reads both,
+// through pgdsn.URLHasPassword. A DATABASE_URL of that shape is kept out of every pane and
+// refused in pane_env, since through the scrub and the -e pairs it would stand on tmux's command
+// line, where every process on the host reads it.
 func TestAPaneGetsNoURLWhosePasswordIsInItsQuery(t *testing.T) {
 	for _, value := range []string{
 		"postgres://db.example/app?password=the-pane-must-not-see-this",

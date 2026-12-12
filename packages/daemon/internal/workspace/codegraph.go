@@ -133,8 +133,9 @@ const repairMarkerPrefix = "legion-repaired-"
 // WarmCodegraphIndexInBackground starts the warm-up of dir in its own goroutine and returns at
 // once, so no launch ever waits on an index build; a second call for a directory whose warm-up is
 // still running in this process does nothing, and one running in another process is what the
-// lease settles (warmLeaseHeartbeat). The daemon's host provisioning for tmux panes
-// (internal/daemon/outbox.go) calls it: the daemon outlives any build. The pod init container
+// lease settles (warmLeaseHeartbeat). The daemon's host provisioning for tmux panes with no pane
+// user (internal/daemon's ownActs.WarmCodegraphIndex, after outbox.go's provision) calls it: the
+// daemon outlives any build. The pod init container
 // builds no index: it runs on the pod's registration path and its goroutines die with it. The
 // daemon's tmux path warms a workspace right after provisioning it, so now is that launch, the
 // instant the success line reports its build against. start starts each codegraph
@@ -207,12 +208,13 @@ func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string
 
 // warmCodegraphIndexOn builds a workspace's codegraph index before any worker needs it, each
 // codegraph run bounded by codegraphTimeout on c. Its callers outside the tests are
-// WarmCodegraphIndex, the shim's, with podGuard, and WarmCodegraphIndexInBackground, the daemon's
-// for a tmux host, without it; both pass clock.Real, and a test hands it a fake (boundRow). Each
-// role's `impact`, `callers`, `affected` and `explore` queries (the role prompts) need an index
-// already built, not one built on first use. The daemon runs it through
-// WarmCodegraphIndexInBackground, outside any provisioning serialization: indexing reads only the
-// issue's own workspace directory.
+// WarmCodegraphIndex, the shim's, with podGuard, and WarmCodegraphIndexNow, a tmux host's,
+// without it, which the daemon's own goroutine runs with no pane user
+// (WarmCodegraphIndexInBackground) and `legion worker-shim host warm-codegraph-run` runs as the
+// pane user under one; both pass clock.Real, and a test hands it a fake (boundRow). Each role's
+// `impact`, `callers`, `affected` and `explore` queries (the role prompts) need an index already
+// built, not one built on first use. A tmux host's warm-up runs outside any provisioning
+// serialization: indexing reads only the issue's own workspace directory.
 // codegraph is deliberately not one of the tools Runner requires — the daemon must still boot
 // where it is absent (the tmux runtime's host provisioning never installs it) — so this resolves
 // it from PATH on its own, directly with os/exec, and never fails provisioning: a missing CLI, a
@@ -252,8 +254,8 @@ func WarmCodegraphIndex(ctx context.Context, start procgroup.Starter, dir string
 // podGuard is what an issue pod's warm-up adds around its build (INFRA-5717): R1's memory cap with
 // its parse-worker count and the build in a process group of its own (runCodegraph), and R2's
 // record of the last build, with the wait for a stop that reached the build first. The shim's
-// warm-up runs with it (WarmCodegraphIndex), the daemon's warm-up of a tmux host's workspace
-// without it (WarmCodegraphIndexInBackground), which is the warm-up as it was before the cap, but
+// warm-up runs with it (WarmCodegraphIndex), the warm-up of a tmux host's workspace without it
+// (WarmCodegraphIndexNow), which is the warm-up as it was before the cap, but
 // with CODEGRAPH_NO_WAL_DEFER=1 (codegraphEnvironment).
 //
 // repairer is WarmCodegraphIndexNow's: the daemon whose one repair of dir a build in a process

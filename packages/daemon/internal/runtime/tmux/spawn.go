@@ -351,9 +351,10 @@ func (r *Runtime) paneStateDir() string {
 // and role written after them (runtime.SpendResourceAttributes), so a pane's attributes name the
 // issue it serves, then the
 // spec's own variables sorted, then a `<NAME>_FILE` pointer per secret file. PATH is never among
-// them — tmux would replace it (LEGION-91), and a spec may not set it (ownedNames) — so the PATH
-// the launch composes (launchPath) reaches a pane through the export in the pane's own command
-// instead (shimShellCommand); and neither is any secret's value. No XDG base
+// them — tmux replaces a pane's PATH from the spawning client's after it copies the -e pairs, and
+// a spec may not set it (ownedNames) — so the PATH the launch composes (launchPath) reaches a
+// pane through the export in the pane's own command instead (shimShellCommand); and neither is
+// any secret's value. No XDG base
 // directory is among them either: a pane reads the operator's own, as it reads the rest of the
 // daemon's environment, and under a pane user it reads none of them (PaneUserEnvironment). No other tool path
 // is told: a pane's jj and its git are the launcher directory's jj and git wrappers where
@@ -595,7 +596,7 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 // writes, so a refused launch rewrites none of the files the live process reads. The prompt's
 // file is written before the pane opens (runtime.WriteSystemPrompt says why).
 //
-// A resume finds the file it continues before the pane's home and files are written
+// A resume finds the file it continues before the pane's files are written
 // (resumedSession), and goes on as the resume of that file. A session found nowhere, and a
 // search that fails, open no pane, whatever the claim recorded and whether or not the operator's
 // takeover is on (takingOverSession): the search is the same search either way, and a session

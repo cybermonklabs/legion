@@ -19,8 +19,9 @@ import (
 )
 
 // ProviderEnvDir is the daemon-held directory of provider keys, under the state directory's
-// secrets: one 0600 file per key, named for the key. Every pane's shim is pointed at it
-// (`--provider-env-dir`) and exports each file into OMP's environment alone.
+// secrets: one file per key, named for the key, 0600 without a pane user or 0640 of the pane
+// user's group under one. Every pane's shim is pointed at it (`--provider-env-dir`) and exports
+// each file into OMP's environment alone.
 func ProviderEnvDir(stateDir string) string {
 	return filepath.Join(runtime.SecretsDir(stateDir), "provider-env")
 }
@@ -29,8 +30,8 @@ func ProviderEnvDir(stateDir string) string {
 // ProviderEnvDir named for the variable OMP reads, returning that directory — or "" when there are
 // none, having removed any a previous boot left. Boot calls it once, before any pane can launch.
 // A pane decrypts nothing itself: it would run `secrets` with no terminal and no session token,
-// which is what secretsd scopes a request by, so identity reaches panes as daemon-held files
-// (LEGION-208 spec, Identity) and a provider key reaches OMP through provider_keys.
+// which is what secretsd scopes a request by, so identity reaches panes as daemon-held files and
+// a provider key reaches OMP through provider_keys.
 //
 // A key whose source is a file (`file:/abs/path`, ProviderKey.File) is that file's contents,
 // trimmed, read as the daemon: a host with no secretsd hands the daemon its keys as files only it

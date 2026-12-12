@@ -4,8 +4,10 @@ import "strings"
 
 // Every argv the runtime hands tmux is built here, by a pure function, so the whole command
 // vocabulary can be read — and tested against the shipped TypeScript's argv — in one place. Each
-// names `-L <socket>`: the daemon's private server, forked by its own first command under the pane
-// environment, never an operator's server (tmux.ts:8-16). That command, new-session, also carries
+// names `-L <socket>`: the daemon's private server, forked by its own first command under the
+// daemon's client environment (daemonClientEnvironment: the pane environment, with the daemon
+// account's own HOME, USER and LOGNAME under a pane user), never an operator's server
+// (tmux.ts:8-16). That command, new-session, also carries
 // `-f /dev/null`, so the server reads no tmux configuration. The runner swaps `tmux` for the
 // resolved binary.
 

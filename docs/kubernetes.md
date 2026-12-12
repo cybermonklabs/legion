@@ -10377,8 +10377,9 @@ it does not prove that the reviewer's agent decided it.
 The same holds for a push or a pull request as the implement App.
 A repository that needs a person's approval sets that in its own branch protection, whose approval rules Legion neither reads nor writes.
 
-On the **tmux** runtime there is no such boundary:
-panes run under the daemon's uid and can read its 0600 credential files, and the daemon's credentialed clone and fetch run in the host's shared clone itself, the one every issue workspace of the daemon is a `jj workspace` of.
+On the **tmux** runtime there is no such boundary.
+With no `runtime.tmux.pane_user`, panes run under the daemon's uid and can read its 0600 credential files; under a pane user, the boot refuses to start while that user can read one of the daemon's keys (`docs/deployment.md`, "Running panes as their own user").
+Either way the credentialed clone and fetch run in the host's shared clone itself, the one every issue workspace of the daemon is a `jj workspace` of; under a pane user they run in a helper of that user's, the user every pane runs as.
 Provisioning's pins there — no git hook (`core.hooksPath=/dev/null`), the git the daemon resolved at boot as jj's `git.executable-path`, `GIT_ALLOW_PROTOCOL=https`, no working-copy snapshot in the credentialed fetch, the one-shot credential scoped to `https://github.com` with no askpass, and `GIT_CONFIG_PARAMETERS` unset — are defence, not a boundary.
 They hold the settings they name; they do not stop every program the shared clone's own git or jj configuration can name.
 One example of what they leave open: a tree-written `http.proxy` with `http.sslVerify=false` still sees the token on its way to github.com.
@@ -10633,7 +10634,7 @@ Every one of those is a boot refusal before anything is spawned.
 Four prerequisites and caveats the configuration cannot check for you:
 
 - **The `instructions` file must hold no secret.**
-  Its text is part of every role's system prompt, which the daemon composes and writes to a file only that role's process reads: under tmux `<state_dir>/secrets/<claim>-system-prompt.md` on the daemon host, 0600 in a 0700 directory;
+  Its text is part of every role's system prompt, which the daemon composes and writes to a file only that role's process reads: under tmux `<state_dir>/secrets/<claim>-system-prompt.md` on the daemon host, 0600 in a 0700 directory, or 0640 in a 02750 directory of the pane user's group where `runtime.tmux.pane_user` names one;
   under Kubernetes a 0600 file of the role's own generation directory, which the launcher writes from the start command ([Kubernetes runtime: the Go daemon on Agent Sandbox](#kubernetes-runtime-the-go-daemon-on-agent-sandbox), the role's launch credentials).
   It is in no argv and no pod spec, but every agent of the deployment reads it, and an agent can repeat what it reads.
   Provider keys and tokens belong in the providers Secret only.

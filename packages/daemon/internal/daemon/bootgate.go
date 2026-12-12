@@ -201,8 +201,8 @@ type pluginGate struct {
 // the Oh My Pi profile, the plugins installed in it, the sessions beside them — stands under
 // that user's home: an environment carrying the daemon's own HOME and XDG base directories
 // would send the gate looking for the plugins in a directory of the daemon's that the pane user
-// can neither read nor is meant to, which is how the first live run of a pane-user deployment
-// refused its boot. So this is exactly the environment a pane of that user gets, HOME, USER and
+// can neither read nor is meant to, where it finds none. So this is exactly the environment a
+// pane of that user gets, HOME, USER and
 // LOGNAME included, and with none of the daemon account's own names.
 //
 // The spend attributes are composed as a pane's are (runtime.SpendResourceAttributes, which

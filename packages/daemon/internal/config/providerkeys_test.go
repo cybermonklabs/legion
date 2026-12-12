@@ -277,7 +277,7 @@ func TestProviderKeysMayNotNameAGhVariableEveryPaneSets(t *testing.T) {
 }
 
 // A provider key under tmux named for a variable that runtime.PaneVariableRefusal refuses with no
-// value, which the tmux runtime also refuses at boot (tmux's readProviderKeyNames), as
+// value, which the daemon's boot also refuses (tmux's CheckOperatorNames), as
 // LEGION_ROLE_IDENTITIES, a variable a resumed Oh My Pi pane is told after the operator's, and a
 // launch secret's pointer, is refused by the loader with that function's reason, a secretsd key
 // and a file alike, so `legion config check` refuses the file rather than the daemon at boot.

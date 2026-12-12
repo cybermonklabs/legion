@@ -179,15 +179,17 @@ See [Rotating broker-held App keys](#rotating-broker-held-app-keys) for the rota
 
 ## What a pane's `gh`, `git` and `jj` are
 
-A tmux pane's `PATH` is the daemon's own, which must already lead with the state directory's
-`bin/`: its `legion`
+A tmux pane's `PATH` leads with the state directory's `bin/`: its `legion`
 launcher, its `gh`, a script that runs `legion gh`, its `git`, a script that runs `legion git`, and
 its `jj`, a script that runs `legion jj` (below).
-The runtime puts that directory on no `PATH` itself.
-Boot and `legion config check` refuse a daemon whose own `PATH`, or whose
-`runtime.tmux.pane_env` `PATH`, leads with anything else, naming the entry that leads and every
-directory before `bin/` that holds a `gh`, a `git` or a `jj`; set `PATH` in the daemon's own unit
-or shell, and run the check under that same environment.
+The pane's own command exports that `PATH`: `bin/` first, then the `PATH` of
+`runtime.tmux.pane_env` where the file sets one and the daemon's own otherwise, with `bin/` taken
+out of the rest so that it leads once.
+The daemon's own `PATH`, and a `runtime.tmux.pane_env` `PATH` where the file sets one, must lead
+with `bin/` as well: boot and `legion config check` refuse either when it leads with anything
+else, naming the entry that leads and every directory before `bin/` that holds a `gh`, a `git` or
+a `jj`; set `PATH` in the daemon's own unit or shell, and run the check under that same
+environment.
 First and not merely present: a launch prefix that runs `mise x` keeps only the first entry of a
 pane's `PATH` ahead of the directories mise prepends, and `PI_SHELL_PREFIX` covers the agent's
 bash tool alone, so a `gh`, `git` or `jj` before `bin/` answers in the wrappers' place.
@@ -315,10 +317,10 @@ gh runs later, after a checkout or in another worktree (`pr checkout --worktree`
 check reads nothing, since gh then runs no git either.
 `legion gh` starts the real gh for a command's help only the first time:
 it keeps each help in the role's own state volume, under `/var/run/legion/state/legion-gh/help`, one file for each command path and each set of values of the `GH_*`, `CLICOLOR`, `CLICOLOR_FORCE`, `NO_COLOR`, `TERM` and `COLORTERM` variables gh is handed, which nothing removes.
-Where that volume is missing or the role's user cannot write it, as in a tmux pane, it keeps them in `$XDG_STATE_HOME/legion-gh/help` instead, and where the volume is there it never reads a copy in `$XDG_STATE_HOME/legion-gh/help`.
+Where that volume is missing or the role's user cannot write it, as in a tmux pane, it keeps them in `$XDG_STATE_HOME/legion-gh/help` instead, or in `$HOME/.local/state/legion-gh/help` where `XDG_STATE_HOME` is unset or relative, and where the volume is there it never reads a copy under either.
 It writes each copy as a file of mode 0600 in a directory of mode 0700, and reads a copy only where neither it nor its directory is a link and the role's user owns both, with no permission for their group or for others.
 In an issue pod every role runs as one user, but `legion launcher role-init` binds each role's state volume inside that role's own mount namespace alone, so no other role of the pod sees its copies or can change what its `legion gh` parses.
-Under tmux one user runs every role and the copies are in that user's `$XDG_STATE_HOME`, so there another role is not kept out.
+Under tmux one user runs every role and the copies are in that user's state home (`$XDG_STATE_HOME`, else `$HOME/.local/state`), so there another role is not kept out.
 It reads the help from gh again when one of these changes: the gh binary, the file the `LEGION_GH_PATH` path's links end at (its path, device, inode, size, modification time, change time or mode); `config.yml` or `hosts.yml` in `GH_CONFIG_DIR` (gh lists its aliases in its help, and prints no help when either file does not parse); gh's extensions directory; or one of those variables.
 Where the links end at a file not named `gh`, such as the `mise` binary a mise shim links to, which picks the gh it runs on each run, it keeps nothing and reads every help from gh.
 The leak guard's own visibility reads, the shared check's fork-parent lookup and `gh api rate_limit` read no help at all.
@@ -870,7 +872,7 @@ deployment's private-name rules alone, where the deployment names a rule file; w
 none either, the call is cleared with nothing read
 ([The deployment's private-name rules](kubernetes.md#the-deployments-private-name-rules)).
 
-The real gh is a compiled program, so when the first `gh` on the daemon's `PATH`
+The real gh is a compiled program, so when the first `gh` on the daemon's `PATH` past `bin/`
 is a script (a `gh` wrapper of the box's own, as the devbox's login `PATH` heads with, or asdf's
 shim), boot refuses it, naming it and `LEGION_GH_PATH` (`RefuseScriptGH`): run as the real gh, a
 wrapper would answer in place of the role's App token. Set `LEGION_GH_PATH` to the real gh's
@@ -913,7 +915,8 @@ apply to that server and to the daemon's sessions and windows.
 
 A pane's Dispatch bearer is the daemon's own. The daemon reads `dispatch_token_file` once at boot
 (`readBoot`, `packages/daemon/internal/daemon/bootreads.go`) and writes the value to
-`<state_dir>/secrets/dispatch-token`, a 0600 file in a 0700 directory, with
+`<state_dir>/secrets/dispatch-token`, a 0600 file in a 0700 directory (0640 in a 02750 directory
+of the pane user's group under a pane user), with
 `WriteDispatchTokenFile` (`packages/daemon/internal/runtime/secretfiles.go`, called from
 `prepareTmux` in `packages/daemon/internal/daemon/daemon.go`). It then tells every pane
 `DISPATCH_TOKEN_FILE` naming that file (`panePairs`,
@@ -1233,16 +1236,16 @@ A name in no row of this table is the pane's as the daemon holds it.
 | `ENVOY_URL` | sets | The Envoy address the pane's client dials. |
 | `ENVOY_NATS_URL` | sets | The NATS address the pane's Envoy client dials. |
 | `DISPATCH_URL` | sets | The deployment's Dispatch, where the pane's own Dispatch client talks; told only where the file names `dispatch_url`. |
-| `DISPATCH_TOKEN_FILE` | sets | The file holding the pane's Dispatch bearer, written for that launch alone. |
+| `DISPATCH_TOKEN_FILE` | sets | The file holding the daemon's own Dispatch bearer, `<state_dir>/secrets/dispatch-token`, which boot writes once and every pane is pointed at; told only where the file names `dispatch_url`. |
 | `ENVOY_TOKEN_FILE` | sets | The file holding the Envoy listener's bearer, which the pane's Envoy client presents, written for that launch alone; told only where the file names `envoy_token_file`. |
 | `LEGION_PRIVATE_NAME_RULES_FILE` | sets | The file holding the deployment's private-name rules, which the pane's `legion gh` runs, written for that launch alone; told only where `private_name_rules_file`, or else the daemon's own `LEGION_PRIVATE_NAME_RULES_FILE`, names a rule file. |
 | `NATS_NKEY_SEED_FILE` | sets | The file holding the pane NATS nkey seed, the NATS user the pane's Envoy client connects as, written for that launch alone; told only where `nats_nkey_seed_file`, or else the daemon's own `NATS_NKEY_SEED_FILE` or `NATS_NKEY_SEED`, names a seed. |
 | `LEGION_ROLE_IDENTITIES` | sets | The git identity of each of the issue's roles, as one JSON object, from which the push step of `legion jj` sets the author of a commit it pushes, by the role the commit's first `Legion-Role` trailer names; the controller's pane has none. |
 | `PI_CONFIG_FILES` | sets | The Oh My Pi overlays the pane loads, in order: `pi_config_files`, the pane's own role's, then each arm its unit was drawn into. |
-| `PI_SHELL_PREFIX` | sets | What the agent's bash tool runs each command through, which the deployment's `omp_launch_prefix` sets. |
+| `PI_SHELL_PREFIX` | sets | What the agent's bash tool runs before each of its commands, built by the runtime from the launcher directory: it turns `set -e`, `set -u` and `set -o pipefail` off and puts the launcher directory first on `PATH` again, since the agent's shell replays the `PATH` the operator's rc file left. |
 | `PERSON_SIGNIN_TRADE` | sets | `off` on every pane: with no pane user, a pane inherits the operator's `HOME` and `XDG_STATE_HOME`, where a person's sign-in record lives, and would otherwise act in Dispatch as that person, and under a pane user, which gives a pane that user's `HOME` and none of the daemon's `XDG_*`, the runtime sets `off` all the same. |
 | `PUBLIC_LEAK_CHECK` | sets | Where the machine's shared public leak check is, resolved by the daemon once per launch in its own environment, so every pane runs the check the daemon's machine holds and not whatever the operator's shell names. |
-| `OTEL_RESOURCE_ATTRIBUTES` | sets | The operator's own attributes, which the runtime finishes with this launch's `legion.issue`, `legion.role` and `legion.arms`. |
+| `OTEL_RESOURCE_ATTRIBUTES` | sets | The operator's own attributes, the value `pane_env` gives it, which the runtime finishes with this launch's `legion.issue`, `legion.role` and `legion.arms`; a value in the daemon's own environment reaches no pane. |
 | `CLAUDE_CONFIG_DIR` | sets | A Claude Code pane's own configuration directory under the state directory: its transcripts, its MCP configuration and its bridge state. |
 | `CLAUDE_CODE_DISABLE_CRON` | sets | `1` on a Claude Code pane: a scheduled prompt would start a turn no task of the daemon's asked for. |
 | `OMP_SESSION_EXCLUSIVE` | sets | `1` on a pane that resumes a recorded Oh My Pi session, which holds that Oh My Pi to the session it was told to resume. |
@@ -1349,10 +1352,12 @@ A name in no row of this table is the pane's as the daemon holds it.
   `PATH` and the four `XDG_*` directories are the operator's to set here; a `PATH` set here
   reaches the pane only inside the `PATH` the pane's own command exports, behind the launcher
   directory, and boot holds it to [the daemon's own rule](#what-a-panes-gh-git-and-jj-are).
-  A deployment keeps its panes' plugins, profile, sessions and `envoy.json` in `<state_dir>/home` by
-  setting `XDG_CONFIG_HOME: <state_dir>/home/.config`, `XDG_CACHE_HOME: <state_dir>/home/.cache`,
-  `XDG_DATA_HOME: <state_dir>/home/.local/share` and
-  `XDG_STATE_HOME: <state_dir>/home/.local/state`.
+  A deployment with no `pane_user` keeps its panes' plugins, profile, sessions and `envoy.json`
+  in `<state_dir>/home` by setting `XDG_CONFIG_HOME: <state_dir>/home/.config`,
+  `XDG_CACHE_HOME: <state_dir>/home/.cache`, `XDG_DATA_HOME: <state_dir>/home/.local/share` and
+  `XDG_STATE_HOME: <state_dir>/home/.local/state`; a pane user may not write there (the boot makes
+  no `home` in the `0710` state directory), so under one leave the four unset or point them at
+  directories provisioned for that user.
   `OTEL_RESOURCE_ATTRIBUTES` is the one composed name `pane_env` accepts: the runtime composes
   `PI_CONFIG_FILES` from `pi_config_files` and so refuses that name in the list above, while the
   attributes are the operator's to begin and the runtime's to finish.
@@ -1633,8 +1638,13 @@ A name in no row of this table is the pane's as the daemon holds it.
 
 The daemon keeps its private tmux server's two environment tables, the global one and the
 session's, holding exactly the pane environment.
-At boot, and at every scrub after it, the daemon removes from both tables every name that is no
-longer part of that environment, and writes into the global table, with
+A server the daemon forks itself starts under that environment, since every tmux client the
+daemon runs carries it (with the daemon account's own `HOME`, `USER` and `LOGNAME` under a pane
+user).
+Once at boot, before any pane opens, the daemon settles a server that already stands, one an
+earlier daemon or an operator forked, and finds nothing to settle where none stands: it removes
+from both tables every name that is no longer part of that environment, and writes into the
+global table, with
 `set-environment -g NAME VALUE`, each name of it that the table is missing or holds another value
 for; a name the session's table holds at another value is unset there, so that the global value
 applies.
@@ -1654,19 +1664,28 @@ operator's to provision on the machine rather than Legion's to write.
   Envoy client reads the `envoy.json` of the profile and `XDG_CONFIG_HOME` it inherits, which are
   the operator's own.
 
-- A daemon with no GitHub Apps tells a pane no gh variable, so its gh reads the operator's own
-  `hosts.yml` and acts as whoever that file names.
+- A daemon with no GitHub Apps writes a pane no gh bundle and tells it no gh variable, and the
+  pane does not inherit the operator's own `GH_CONFIG_DIR`, which the runtime keeps out of every
+  pane.
+  The pane's `gh` is still the `legion gh` wrapper its `PATH` leads with, which prints its usage
+  for a lone `--help` and refuses every other call with exit 2, naming `LEGION_GH_PATH` as unset;
+  a gh the pane runs by another path reads gh's default configuration directory.
 
 - `GH_TOKEN`, `GITHUB_TOKEN` and `GH_HOST` are set empty on every pane that has a gh bundle, so
   that a token in the operator's shell outranks none of the bundle's files; while either token is
-  set in a pane by anything else, `legion gh` sends that token in place of the bundle's.
+  set in a pane by anything else, `legion gh` refuses every call with exit 2 but the few that
+  [What a pane's `gh`, `git` and `jj` are](#what-a-panes-gh-git-and-jj-are) lists under a set
+  token: the leak guard's and the shared check's own reads, the exact `gh api rate_limit` and
+  `gh auth git-credential`.
 
-- `PI_SHELL_PREFIX` is the runtime's own, from `omp_launch_prefix`, and covers the agent's bash
-  tool alone: a Claude Code pane and Oh My Pi's own plugins read `PATH` itself.
+- `PI_SHELL_PREFIX` is the runtime's own, built from the launcher directory, and not from
+  `omp_launch_prefix`, which wraps the Oh My Pi command itself; it covers the agent's bash tool
+  alone: a Claude Code pane and Oh My Pi's own plugins read `PATH` itself.
 
 - `PUBLIC_LEAK_CHECK` is resolved by the daemon once per launch, in the daemon's own environment,
-  and told to the pane; a pane resolving for itself would read the operator's own `PATH` and
-  configuration home, which name the machine's check and not the deployment's.
+  and told to the pane, so every pane runs the check the daemon's machine holds; a pane resolving
+  for itself would read its own `PATH` and configuration home, `pane_env`'s where it sets them and
+  the pane user's under a pane user, which need name no check of that machine's.
 
 ### Running panes as their own user
 
@@ -1719,15 +1738,26 @@ To set it up:
 
 2. `usermod -aG legion-pane legion`, which puts the daemon's user in it.
 
-3. Restart the daemon.
+3. Install Legion's two Oh My Pi plugins, the `pi-envoy` and `pi-legion` directories of the
+   daemon's release, into the pane user's own Oh My Pi profile, as that user:
+   `sudo -u legion-pane -H <omp> plugin install <dir>/pi-envoy`, then the same for `pi-legion`,
+   where `<omp>` is the Oh My Pi the daemon runs, with `env OMP_PROFILE=<profile>` before `<omp>`
+   where the daemon's environment or `pane_env` sets a profile.
+   Install from directories the pane user can read and that stay where they are: the install
+   links each directory into the profile.
+   The boot gate verifies the plugins of that profile, under the pane user's `HOME`, as that user;
+   until they load, the boot warns and every launch fails with the gate's reason.
+
+4. Restart the daemon.
    A process keeps the groups it was started with, so a daemon started before the `usermod` is
    not in the group however long it runs; boot refuses such a daemon, naming the group and this
    step.
 
-4. `legion config check --config legion.yaml`, run as the daemon's user and under the daemon's
+5. `legion config check --config legion.yaml`, run as the daemon's user and under the daemon's
    own environment, which makes every refusal below that the boot makes before it writes
    anything, before anything is started: all but a symlink in `state_dir`'s own path, which the
    boot meets only as it makes its directories.
+   It does not run the boot gate, so it passes a pane user's profile that holds no plugin.
 
 The process limit is the operator's too.
 Every pane is a process of the daemon's own tmux server, which the daemon starts, and a process starts in the cgroup of the process that forked it (cgroups(7)), so a pane runs in the daemon's own cgroup unless something of the host's moves it out: nothing Legion runs does.
@@ -1832,8 +1862,10 @@ With no pane user none of this changes: every entry there is the daemon's own, t
 What each path becomes under a pane user.
 The state directory is `0710` and the group's: the pane user passes through it to the paths it is
 told and cannot list it.
-`secrets/` and `bin/` are `02750`, and the files in them `0640`, so a pane reads its boot token,
-its launch secrets, its system prompt, its provider keys, its gh bundle and the wrappers.
+`secrets/` and `bin/` are `02750`.
+The files in `secrets/` are `0640`, so a pane reads its boot token, its launch secrets, its system
+prompt, its provider keys and its gh bundle; the scripts in `bin/`, the `legion` launcher and the
+`gh`, `git` and `jj` wrappers, are `0750`, so a pane runs them.
 `claude/`, `panes/` and the layout directories above the shared clones and the workspaces are
 `02770`, which the pane user writes in; each shared clone and each workspace is made by the pane
 user's own helper and belongs to it.
@@ -1915,6 +1947,11 @@ as a claim whose session this host no longer holds does.
 The daemon searches none of its own directories by that claim's id.
 A Claude Code claim is carried at no point: its sessions stand under the state directory, which
 moved with neither user.
+Before the pane user's search for the session a Claude Code claim resumes, the launch gives that
+user's group what the claim's panes left under `<state_dir>/claude/<claim>/projects` while they
+ran as the daemon's own user: each such directory becomes `02770` and each transcript `0660`, with
+no symlink followed and a file with a second link passed over, so the search reads the transcript
+and the pane's Claude Code appends to it.
 
 Boot proves the rule works before it starts anything.
 It first reads the daemon's own `/proc/self/mountinfo` and its groups, which no pane can change, and no process of the pane user's, and refuses a `/proc` mounted with a `hidepid` that hides that user's processes from the daemon (any but `0` or `off`, unless the daemon's user is in the group its `gid=` names and the value is not `ptraceable`).
@@ -1926,12 +1963,18 @@ A read that fails stops no boot, since a pane can make it fail by ending the hel
 A host that hides the pane user's processes from the daemon while `/proc/self/mountinfo` shows no `hidepid` option, such as one whose Linux security module refuses the read, makes it fail too.
 Where the self-test proves the setup, it then asks that user, through `legion worker-shim host can-read`, which of the daemon's own
 keys it can read — the `legion.yaml` that holds `postgres_dsn` or an inline `private_key`, each
-NATS seed or service token file the file or the environment names, `operator_token_file`, the
-database password file (`passfile`, `PGPASSFILE`, else the daemon's `~/.pgpass`), the client key
-(`sslkey`, `PGSSLKEY`, else `~/.postgresql/postgresql.key`) and `/proc/<the daemon's pid>/environ`
+of the daemon's own NATS seed and service token files (`nats_daemon_nkey_seed_file` or
+`NATS_DAEMON_NKEY_SEED_FILE`, `nats_daemon_service_token_file` or
+`NATS_DAEMON_SERVICE_TOKEN_FILE`; the pane seed is every pane's and no key of the daemon's),
+`operator_token_file`, the file of the PostgreSQL service the connection names (the DSN's
+`servicefile`, `PGSERVICEFILE`, else the daemon's `~/.pg_service.conf`), the database password
+file (`passfile`, the service's `passfile`, `PGPASSFILE`, else the daemon's `~/.pgpass`), the
+client key (`sslkey`, the service's `sslkey`, `PGSSLKEY`, else `~/.postgresql/postgresql.key`)
+and `/proc/<the daemon's pid>/environ`
 — and refuses the boot naming each one it reads, with the `chmod o-rwx,g-rwx` that puts it right.
 Only a path the daemon has already read as a regular file is asked about, so a secret pasted
-where a path goes never reaches sudo's command line.
+where a path goes is never sent to the pane user's helper: the helper reads the paths from the
+request the daemon writes on its input, and such a secret is no file and in no request.
 The same call checks that the pane user can read each `pi_config_files`, `role_config_files` and
 experiment-arm overlay, which replaces the daemon's own read of them.
 
@@ -1958,10 +2001,13 @@ A pane that may trace the helper's process, where `kernel.yama.ptrace_scope` let
 
 What no key of the daemon's protects, and what this check cannot see:
 
-- A `pg_hba.conf` line that admits the daemon's role by `trust` or `peer` lets the pane user
-  connect to the deployment's database as that role with no password at all, since the two users
-  are on the same host.
-  Admit the daemon's role by `scram-sha-256` and give it a password.
+- A `pg_hba.conf` line that admits the daemon's role by `trust` lets the pane user connect to the
+  deployment's database as that role with no password at all, and so does a `peer` line whose
+  `map=` lets the pane user's Unix name connect as that role.
+  A `peer` line with no map admits only the Unix user whose name is the role's own, so it keeps
+  the pane user out where the daemon's role is named for the daemon's Unix user.
+  Admit the daemon's role by `scram-sha-256` with a password, or by `peer` where no map lets a
+  Unix user other than the daemon's connect as that role.
 
 - The files a `private_key_command` or a `token_command` reads are the command's own, and the
   daemon cannot name them: it runs the command and reads its output.

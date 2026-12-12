@@ -95,7 +95,7 @@ type rolePrompt struct {
 // for `legion config check`, so the check refuses whatever boot refuses before its first write,
 // with one exception: under dispatch_token_broker, the identity variables boot trades with and
 // its first trade at the secrets broker are boot's alone (dispatchCredential), so a check reads
-// the file and needs no identity (dispatch://INFRA-4425 R1). What boot does after it is not a
+// the file and needs no identity. What boot does after it is not a
 // check's to do: create the state directory, write the instructions and plan guidance copies and
 // the Dispatch token file, read provider keys from secretsd, and run the plugin gate or the image
 // probe.
@@ -376,9 +376,9 @@ type tmuxReads struct {
 // (paneUserHost), which a boot's test stands in for, since they need a second Unix user and the
 // operator's sudo rule.
 //
-// The state directory comes last, under that pane user: a shared clone, an issue's workspace or
-// a reviewer's own clone an earlier daemon made as its own user is refused, naming the `chown -R`
-// that puts it right (refuseWhatThePaneUserDoesNotOwn). It writes nothing, so the check makes it
+// The state directory comes last, under that pane user: a shared clone or an issue's workspace an
+// earlier daemon made as its own user is refused, naming the `chown -R` that puts it right
+// (refuseWhatThePaneUserDoesNotOwn). It writes nothing, so the check makes it
 // too, and it passes what a pane could have left there, logging on log each symlink, file or
 // directory of another user's it meets, which for the check is a logger that drops every line
 // (CheckStart).

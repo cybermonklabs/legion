@@ -42,9 +42,9 @@ var gitIdentityNames = runtime.GitIdentity{}.Env()
 // (panePairs). A launch resolves again rather than reading an answer taken at boot: the check is
 // installed, moved and republished on an operator's machine while the daemon runs, and the pane
 // is told where it is now. A pane that resolved for itself would read its own PATH and its own
-// configuration home, which are the operator's own and need hold no check of this machine's at
-// all, and the operator's PUBLIC_LEAK_CHECK, which names the check of the machine rather than of
-// the deployment.
+// configuration home, which are the operator's own or `pane_env`'s and need hold no check of this
+// machine's at all, and an inherited PUBLIC_LEAK_CHECK, which names whatever check the operator's
+// shell was set up with.
 //
 // A machine that carries none answers an error, which is no launch failure (the launch says what
 // the pane is then told). Legion installs none there: the pinned install is a pod's, which the
@@ -287,8 +287,9 @@ func legionOwns(name, value string) bool {
 //
 // What is left is the operator's: their HOME, their XDG base directories, their locale, their
 // proxy policy, their PATH and every variable of their own that Legion neither reads nor needs.
-// The runtime moves no XDG directory and puts nothing in front of PATH; the operator leads their
-// own PATH with the daemon's launcher directory, and boot refuses one that does not.
+// PaneEnvironment moves no XDG directory and puts nothing in front of PATH: the launch exports a
+// PATH of its own, the launcher directory first (launchPath), and the operator leads their own
+// PATH with that directory, since boot refuses one that does not.
 //
 // stateDir is the daemon's state directory. Nothing of the environment is made from it any more.
 // The parameter stays because the skill-scenario rig calls this function against older checkouts

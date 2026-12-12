@@ -70,7 +70,7 @@ type shimCommand struct {
 // PATH is exported here because it cannot ride a -e pair: tmux copies the -e pairs into a new
 // pane's environment and then replaces PATH from the spawning client's own (spawn.c, "The session
 // one is replaced from the client if there is one"), so a `-e PATH=…` never reaches a pane
-// (LEGION-91, runtime-tmux.ts:603-618). An empty path exports nothing and passes no `--path`.
+// (runtime-tmux.ts:603-618). An empty path exports nothing and passes no `--path`.
 // The shim is told the same PATH again, since what sets it for the pane's own process is the
 // export alone, and a switch to the pane's Unix user replaces it (sudo's secure_path).
 //

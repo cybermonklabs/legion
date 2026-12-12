@@ -11,13 +11,14 @@
 # builders with every name they can add turned on, and reads the daemon's launch secrets with each
 # one configured, and holds these lines to what the specs carry. The runtime half is
 # internal/runtime/tmux's TestTheRuntimeTmuxBlockListsEveryVariableItSetsEmptiesOrRemoves, which
-# reads each line as a variable the runtime sets on a pane, a row of the deployment guide's
-# `runtime.tmux` table each. Neither half alone is the guarantee: a name a builder starts or stops
-# carrying fails the daemon half until this list says so, and then the runtime half until the
-# guide's table does.
+# reads each line as a variable the runtime sets on a pane, each a row of the committed copy of
+# the deployment guide's `runtime.tmux` table (testdata/runtime_tmux_block_extract.txt). Neither
+# half alone is the guarantee: a name a builder starts or stops carrying fails the daemon half
+# until this list says so, and then the runtime half until that copy does. No test reads the
+# guide itself, so its table is changed by hand beside the copy.
 #
 # So this file is changed only when a builder starts or stops carrying a name, in the same commit
-# as the builder and the guide's table.
+# as the builder, the guide's table and its copy.
 #
 # The format: the lines that open with `#` are this header, the one blank line under them ends it,
 # and every line after that blank line is one name after its kind, to the end of the file.

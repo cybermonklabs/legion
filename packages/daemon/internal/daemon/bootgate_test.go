@@ -1649,8 +1649,7 @@ func TestTheBootGateRunsOhMyPiThroughTheSwitch(t *testing.T) {
 
 		// The gate reads the plugins of the profile the pane user's own home holds, and says so
 		// when there are none: a gate told the daemon's home looks for the plugins in a
-		// directory of the daemon's, which is how the first live run of a pane-user deployment
-		// refused its boot.
+		// directory of the daemon's, which the pane user cannot read.
 		err = gate.verify(context.Background())
 		if want := manifestAt(filepath.Join(account.Home, ".omp")); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("the gate refused with %v, want it to name the pane user's own manifest %s", err, want)

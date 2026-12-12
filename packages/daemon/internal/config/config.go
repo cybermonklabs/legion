@@ -2072,8 +2072,9 @@ type KeyFile struct {
 //
 // Only a path the daemon itself reads as a regular file is answered, and each path once, under
 // the first setting that named it. That is what keeps a secret pasted where a path goes — a
-// password written into `passfile=` — out of the argv of the sudo the probe runs: it is no file,
-// so nothing is asked about it. A path that is not there is left out for the same reason: the
+// password written into `passfile=` — out of the request the probe writes to the pane user's
+// helper, which reads it as that user: it is no file, so nothing is asked about it. A path that
+// is not there is left out for the same reason: the
 // two home defaults exist on some hosts and not others, and a file nobody has is no key.
 //
 // The settings are written out here because the packages that own those names import this one

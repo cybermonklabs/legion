@@ -2,7 +2,7 @@
 
 - `pane-user-sudo.sh`
 
-  a deployment whose panes run as a Unix user of their own keeps the daemon's keys from its agents (dispatch://INFRA-3930 R4):
+  a deployment whose panes run as a Unix user of their own keeps the daemon's keys from its agents:
   as root in a throwaway container it makes the daemon user, the pane user and its group, the sudo rule `visudo -c` accepts, a PostgreSQL cluster that asks the daemon's role for a password, and the daemon's keys as an operator writes them;
   then, as the daemon user, a daemon under `runtime.tmux.pane_user` with a tree's root claim and two worker claims:
   each stub runs as the pane user with that user's `HOME`, `USER` and `LOGNAME`, every read of a key of the daemon's and of `/proc/<daemon pid>/environ` is refused Permission denied, every file its own launch gave it is read, its shim's hello reached the worker stream socket, `legion claims stop` of the first ends it through the daemon's shutdown frame and of the second through `kill-pane` after the stop grace, and once the tree is closed `ps -u <pane user>` lists nothing;

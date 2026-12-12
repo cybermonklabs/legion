@@ -17,18 +17,20 @@ body: |-
     `runtime.tmux` block lists every variable the runtime sets, empties or removes, each with its
     reason.
 
-    Four things a tmux operator changes. First, the runtime no longer puts `<state_dir>/bin` in
-    front of a pane's `PATH`: the daemon's own `PATH` must already lead with it, and boot and
-    `legion config check` refuse a daemon's `PATH`, and a `runtime.tmux.pane_env` `PATH`, that
-    leads with anything else, naming the entry that leads and every directory before `bin/` that
-    holds a `gh`, a `git` or a `jj`. Set `PATH` in the daemon's own unit or shell, and run the
-    check under that same environment. Second, the runtime sets no `XDG_CONFIG_HOME`,
-    `XDG_CACHE_HOME`, `XDG_DATA_HOME` or `XDG_STATE_HOME` and makes no `<state_dir>/home`, so a
-    pane's plugins, profile, Oh My Pi sessions, `envoy.json`, jj settings and Dispatch ledgers are
-    now the operator's own places; a deployment that keeps them under `<state_dir>/home` sets four
-    `pane_env` lines, `XDG_CONFIG_HOME: <state_dir>/home/.config`,
-    `XDG_CACHE_HOME: <state_dir>/home/.cache`, `XDG_DATA_HOME: <state_dir>/home/.local/share` and
-    `XDG_STATE_HOME: <state_dir>/home/.local/state`. A claim whose Oh My Pi session stands under
+    Four things a tmux operator changes. First, the daemon's own `PATH` must lead with
+    `<state_dir>/bin`, and so must a `runtime.tmux.pane_env` `PATH`: boot and
+    `legion config check` refuse either one that leads with anything else, naming the entry that
+    leads and every directory before `bin/` that holds a `gh`, a `git` or a `jj`. A pane's `PATH`
+    is that directory first, then the `pane_env` `PATH` where the file sets one and the daemon's
+    own otherwise. Set `PATH` in the daemon's own unit or shell, and run the check under that same
+    environment. Second, the runtime sets no `XDG_CONFIG_HOME`, `XDG_CACHE_HOME`, `XDG_DATA_HOME`
+    or `XDG_STATE_HOME` and makes no `<state_dir>/home`, so a pane's plugins, profile, Oh My Pi
+    sessions, `envoy.json`, jj settings and Dispatch ledgers are now the operator's own places; a
+    deployment with no pane user that keeps them under `<state_dir>/home` sets four `pane_env`
+    lines, `XDG_CONFIG_HOME: <state_dir>/home/.config`, `XDG_CACHE_HOME: <state_dir>/home/.cache`,
+    `XDG_DATA_HOME: <state_dir>/home/.local/share` and
+    `XDG_STATE_HOME: <state_dir>/home/.local/state`, places a pane user may not write. A claim
+    whose Oh My Pi session stands under
     `<state_dir>/home/.local/share/omp` still resumes either way: a launch searches the pane's own
     sessions directory and then the one under `<state_dir>/home/.local/share/omp`, and warns when
     it resumes a session from the second. Third, the daemon runs the tmux `LEGION_TMUX_PATH`
@@ -44,15 +46,19 @@ body: |-
     password file, the daemon's NATS credential and the operator token — and the daemon now logs
     one warning at every boot saying so. With it, the operator makes the account with a group of
     its own, puts the daemon's user in that group, writes one sudo rule
-    (`<daemon user> ALL=(<pane user>) NOPASSWD:SETENV: <the legion binary> worker-shim *`) and
+    (`<daemon user> ALL=(<pane user>) NOPASSWD:SETENV: <the legion binary> worker-shim *`),
+    installs Legion's two Oh My Pi plugins into that user's own profile as that user, and
     restarts the daemon; every file and directory a pane reads is then given that group, each
-    clone, workspace and reviewer's own clone belongs to the pane user and is made and removed
-    as that user, a pane's `LEGION_STATE_DIR` is `<state_dir>/panes`, and the boot refuses to
-    start while the sudo rule does not work, while the daemon is outside the group, while that
-    user can read one of the daemon's keys or cannot read an overlay a pane loads, or while a
-    clone, workspace or review clone of the state directory still belongs to the daemon's user,
-    naming the one `chown -R` that puts it right, which names what lies below `repos/github.com`,
-    `workspaces` and `reviews` and never one of those three. Under a pane user the daemon changes
+    shared clone and workspace belongs to the pane user and is made and removed as that user, the
+    two commits a reviewer's launch reads are put into the shared clone's object store as that
+    user (the helper's `prepare-review` act), a reviewer's clone an earlier release left under
+    `reviews` stays the daemon's and the daemon removes it in its own process when its issue's
+    workspace is removed, a pane's `LEGION_STATE_DIR` is `<state_dir>/panes`, and the boot
+    refuses to start while the sudo rule does not work, while the daemon is outside the group,
+    while that user can read one of the daemon's keys or cannot read an overlay a pane loads, or
+    while a shared clone or workspace of the state directory still belongs to the daemon's user,
+    naming the one `chown -R` that puts it right, which names what lies below `repos/github.com`
+    and `workspaces` and never one of those two. Under a pane user the daemon changes
     an owner or a mode, and writes a file a pane reads, only through a directory or file it opened
     following no symlink, and refuses, naming the path, where a symlink stands, so no element of
     `state_dir` may be a symlink. An entry a pane leaves in a directory of the state directory
@@ -70,10 +76,12 @@ body: |-
     that relaunches them all, start two runs of it at most rather than one each. With no pane
     user the gate's refusal still stops the boot. The Claude Code MCP configuration, the gh
     files, the secret files and the provider keys are each written into a temporary file made
-    under that open directory and renamed into place under the same one; and a resume carries
-    into the pane user's sessions directory only a session this daemon's own panes kept before
-    the deployment named a pane user, never a file a pane registered. A pane under a pane user
-    shows no tmux place and, on Claude Code, no window title.
+    under that open directory and renamed into place under the same one; a resume carries into
+    the pane user's sessions directory only a session this daemon's own panes kept before the
+    deployment named a pane user, never a file a pane registered; and a Claude Code claim's
+    transcripts, which stand under the state directory, are given the pane user's group in place
+    before its resume. A pane under a pane user shows no tmux place and, on Claude Code, no
+    window title.
     A pane runs as the pane user, so it can kill or stop the helper of the boot's probe of the sudo rule before that helper answers or finishes.
     That proves no fault and stops no boot: the boot logs one warning naming the op and how it ended, and each launch under the pane user runs the probe again before its pane starts, under the probe's own bound, and is refused with the probe's reason until a run answers with no fault, finishes and reads its self-test helper's `/proc/<pid>/stat`, after which no launch runs it again.
     A refusal of the rule by sudo, which exits 1 before any process of the pane user's runs, and an answer that names a fault, another user, a dropped variable, a key that user reads or an overlay it cannot, still refuse the boot, `legion config check` and any launch that ran the probe, even when a pane stops or kills the helper after it wrote its line.
@@ -92,8 +100,9 @@ body: |-
     The boot makes a fresh budget for the steps after it once the read returns; where the read fails or reaches its bound, the boot warns, reports the capability unread, and goes on, so a pane that stops that helper stops no boot even with no `dispatch_url`.
 
     Every act the daemon makes as the pane user runs under a bound of its own: four hours for a
-    workspace's or a review clone's provision or removal, `slow_command_timeout_seconds` and a
-    minute for each run of the boot gate, the boot's and each launch's, ten minutes for the
+    workspace's provision or removal and for the preparation of a reviewer's two commits,
+    `slow_command_timeout_seconds` and a minute for each run of the boot gate, the boot's and each
+    launch's, ten minutes for the
     boot's credential fix-up, whose own deadline of two minutes comes first, and for the carry of
     a session, two minutes for the search for a session, and one or two minutes for each other
     act. At the bound the daemon ends that act's helper and every process of the pane user's in

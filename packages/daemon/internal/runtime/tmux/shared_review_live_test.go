@@ -499,9 +499,9 @@ func resumeDirectoryProof(t *testing.T, fixture, evidence, source, omp, recorded
 }
 
 // realOmpSpec is the reviewer's launch at the recorded commit as spec builds it, also told
-// AWS_EC2_METADATA_DISABLED, as testbin.OMPEnviron tells every real-binary run: the pane's
-// allow-list drops it from the daemon's environment, and without it a real Oh My Pi may ask an
-// instance metadata service for a credential.
+// AWS_EC2_METADATA_DISABLED, as testbin.OMPEnviron tells every real-binary run: a pane holds it
+// only where the daemon's environment does, which here is this test process's own, and without it
+// a real Oh My Pi may ask an instance metadata service for a credential.
 func (p *sharedReviewProof) realOmpSpec() runtime.SpawnSpec {
 	p.t.Helper()
 	spec := p.spec(p.head)
