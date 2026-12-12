@@ -14,7 +14,7 @@ import {
   DispatchWriteLandedError,
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http";
-import { readMarkdown } from "@legion/envoy-client/markdown";
+import { type MarkdownNode, readMarkdown } from "@legion/envoy-client/markdown";
 import { fakeRecordClient, recordNotFound } from "@legion/envoy-client/test/fake-dispatch";
 import { keyedLayer, keyInFlight } from "@legion/envoy-client/test/keyed-layer";
 import { routeAnswer } from "@legion/envoy-client/test/route-answers";
@@ -137,10 +137,16 @@ function harness(
 }
 
 /** The JSON records a document's markdown holds, in order. */
-const recordsIn = (markdown: string) =>
-  [...markdown.matchAll(/```json\n(.*)\n```/g)].map(
-    ([, line]) => JSON.parse(line as string) as Record<string, unknown>
-  );
+const recordsIn = (markdown: string) => {
+  const records: Record<string, unknown>[] = [];
+  const visit = (node: MarkdownNode): void => {
+    if (node.type === "code" && node.lang === "json")
+      records.push(JSON.parse(node.value ?? "") as Record<string, unknown>);
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(readMarkdown(markdown).root);
+  return records;
+};
 
 /** The record's keys, in the order the line is written in: every record carries these and no more. */
 const RECORD_KEYS = [
@@ -192,14 +198,16 @@ describe("the AskGate decision record", () => {
     const dispatch = fakeRecord();
     const { write } = harness({ client: dispatch.client });
     const target = "dispatch_doc_edit artifact=```example";
-    expect(await write({ ...REFUSAL, target })).toBeUndefined();
+    const ruleError = '{"message":"use ```json and `value`","nested":{"ok":true}}';
+    expect(await write({ ...REFUSAL, target, ruleError })).toBeUndefined();
     expect(dispatch.edits).toHaveLength(1);
     const markdown = dispatch.edits[0]?.markdown ?? "";
     expect(markdown.startsWith("````json\n")).toBe(true);
     const code = readMarkdown(markdown).root.children?.[0];
     expect(code?.type).toBe("code");
     expect(code?.lang).toBe("json");
-    expect(JSON.parse(code?.value ?? "")).toMatchObject({ target });
+    expect(JSON.parse(code?.value ?? "")).toMatchObject({ target, ruleError });
+    expect(recordsIn(dispatch.markdown())).toMatchObject([{ target, ruleError }]);
   });
 
   // A record's write holds the session's later records, which queue behind it, so its client ends
@@ -291,6 +299,9 @@ describe("the AskGate decision record", () => {
     // The create carries the header and no record: the records are the appends, every one of them.
     const content = dispatch.uploads[0]?.content ?? "";
     expect(content).toBe(HEADER);
+    expect(readMarkdown(content).root.children).toMatchObject([
+      { type: "paragraph", children: [{ type: "text", value: HEADER.trimEnd() }] },
+    ]);
     expect(recordsIn(content)).toEqual([]);
     expect(recordsIn(dispatch.markdown())).toMatchObject([{ session: SESSION, rule: "no_change" }]);
 

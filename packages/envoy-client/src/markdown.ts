@@ -422,6 +422,16 @@ function written(content: readonly DocumentNode[]): string {
   return documentEngine.serializeMarkdown(doc).replace(/\n$/, "");
 }
 
+/** `text` as a plain-text paragraph, so punctuation is not read as Markdown. */
+export function paragraphMarkdown(text: string): string {
+  return written([
+    {
+      type: "paragraph",
+      ...(text === "" ? {} : { content: [{ type: "text", text }] }),
+    },
+  ]);
+}
+
 /** The Markdown of a picture of `address` whose caption is `caption`, as the engine writes an
  *  image. */
 export function pictureMarkdown(caption: string, address: string): string {
