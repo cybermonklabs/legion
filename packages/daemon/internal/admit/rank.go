@@ -121,7 +121,7 @@ func holderKeys(slots []record.Slot) []string {
 	return keys
 }
 
-func (a *Admission) putRankUnread(ctx context.Context, tx pgx.Tx, state record.RankState, reason string) error {
+func (a *operation) putRankUnread(ctx context.Context, tx pgx.Tx, state record.RankState, reason string) error {
 	since := a.now()
 	if state.Unread != nil {
 		if state.Unread.Reason == reason {
@@ -137,7 +137,7 @@ func (a *Admission) putRankUnread(ctx context.Context, tx pgx.Tx, state record.R
 // judgement reads the rank (blockers.JudgeLine), but the pass's read does not (passRead). So where
 // the pass's last read stood before the write, it is kept at the transaction's new count without
 // its judgement, and finalJudgement judges that read again rather than reading the project again.
-func (a *Admission) putRankState(ctx context.Context, tx pgx.Tx, state record.RankState) error {
+func (a *operation) putRankState(ctx context.Context, tx pgx.Tx, state record.RankState) error {
 	stood, err := a.lastStands(ctx, tx)
 	if err != nil {
 		return err
@@ -158,7 +158,7 @@ func (a *Admission) putRankState(ctx context.Context, tx pgx.Tx, state record.Ra
 
 // needRank marks the line of j unread and asks for a read of it. j is the judgement the caller
 // holds, which the unread write may no longer keep as the pass's last (putRankState).
-func (a *Admission) needRank(ctx context.Context, tx pgx.Tx, j *passJudgement) error {
+func (a *operation) needRank(ctx context.Context, tx pgx.Tx, j *passJudgement) error {
 	if err := a.putRankUnread(ctx, tx, j.judgedFacts.RankState, j.judgedFacts.RankReason); err != nil {
 		return err
 	}
@@ -210,7 +210,7 @@ func (i rankInput) change(set record.RankReadSet) string {
 	return ""
 }
 
-func (a *Admission) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
+func (a *operation) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
 	switch f := fact.(type) {
 	case intake.DispatchIssue:
 		return a.observeRank(ctx, tx, issueRankInput(f.Key, f.Seq, f.Status, f.Blockers))
@@ -238,7 +238,7 @@ func (a *Admission) observeRankFact(ctx context.Context, tx pgx.Tx, fact intake.
 	return nil
 }
 
-func (a *Admission) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankInput) error {
+func (a *operation) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankInput) error {
 	r := &a.rank
 	r.mu.Lock()
 	if r.outstanding.ID != 0 {
@@ -267,7 +267,7 @@ func (a *Admission) observeRank(ctx context.Context, tx pgx.Tx, inputs ...rankIn
 
 // applyRankRead validates the answer against the transaction's line and the facts seen
 // since the request went out. A false result means this fact no longer owns the read.
-func (a *Admission) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.RankDecisionRead) (bool, error) {
+func (a *operation) applyRankRead(ctx context.Context, tx pgx.Tx, fact intake.RankDecisionRead) (bool, error) {
 	r := &a.rank
 	r.mu.Lock()
 	ask, journal := r.outstanding, r.journal
