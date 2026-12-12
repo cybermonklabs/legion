@@ -1,0 +1,432 @@
+//go:build natslive
+
+package store_test
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+// Each row of the state table "Acquisition": a partition's acquisition in its ordered steps (the
+// owner key at a higher term, acquiring; the copy fence and the mailbox fence; the owner key
+// active with both fence sequences), crashed after each step, raced by a contender at each step,
+// and an active owner's state batch, fence write and repair. Every row runs on its own partition
+// of one rig, three servers in this process, each replica as fan-out's storage user on a
+// connection of its own; every assertion reads the stream's leader.
+func TestAcquisitionDecidesEachCase(t *testing.T) {
+	w := startWorld(t, durable(5), durable(9))
+	copyStream, mailboxStream := bus.Stream, native.MailboxStream
+	copySubject := func(p uint32) string { return native.CopyFenceSubject(uint64(p)) }
+	mailboxSubject := func(p uint32) string { return native.MailboxFenceSubject(uint64(p)) }
+
+	t.Run("no owner; a contender takes the owner key at term 1 and processes nothing", func(t *testing.T) {
+		const p = 1
+		a, _, _ := w.contender(t, 0, config(p, holderA))
+		takeKey(t, a)
+		w.requireOwner(t, p, 1, holderA, listenerwire.FanoutPhaseAcquiring, nil)
+
+		// With neither fence of its term installed, it cannot become an owner, and writes nothing.
+		_, err := a.Activate(testnats.Context(t))
+		requireStop(t, "activate with no fence installed", err, store.ErrActivationRefused)
+		w.requireOwner(t, p, 1, holderA, listenerwire.FanoutPhaseAcquiring, nil)
+		w.requireVersions(t, copyStream, copySubject(p))
+		w.requireVersions(t, mailboxStream, mailboxSubject(p))
+	})
+
+	t.Run("A at step 1 crashes; B runs every step at term 2; A's later fence install is refused", func(t *testing.T) {
+		const p = 2
+		a, _, _ := w.contender(t, 0, config(p, holderA))
+		takeKey(t, a)
+		b, _, _ := w.acquire(t, 1, config(p, holderB))
+		if b.Term() != 2 || b.Context().Err() != nil {
+			t.Fatalf("B's owner holds term %d, stopped: %v; want term 2, active", b.Term(), b.Context().Err())
+		}
+		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseActive, b)
+
+		if err := a.InstallCopyFence(testnats.Context(t)); !errors.Is(err, store.ErrSuperseded) {
+			t.Fatalf("A's late copy-fence install: %v, want it refused as superseded", err)
+		}
+		if err := a.InstallMailboxFence(testnats.Context(t)); !errors.Is(err, store.ErrSuperseded) {
+			t.Fatalf("A's late mailbox-fence install: %v, want it refused as superseded", err)
+		}
+		w.requireVersions(t, copyStream, copySubject(p), 2)
+		w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
+	})
+
+	t.Run("A after the copy fence crashes; B installs both at term 2; A's copies are refused", func(t *testing.T) {
+		const p = 3
+		a, aJS, _ := w.contender(t, 0, config(p, holderA))
+		takeKey(t, a)
+		if err := a.InstallCopyFence(testnats.Context(t)); err != nil {
+			t.Fatalf("A's copy fence: %v", err)
+		}
+		w.requireVersions(t, copyStream, copySubject(p), 1)
+
+		b, _, _ := w.acquire(t, 1, config(p, holderB))
+		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseActive, b)
+		w.requireVersions(t, copyStream, copySubject(p), 2)
+		w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
+
+		// A never installed a mailbox fence, so the copy it would write expects the subject to hold
+		// none: B's version refuses it.
+		_, err := w.copyUnder(t, aJS, p, w.source(t, p), 0)
+		requireRefusedByFence(t, "A's copy under the mailbox fence it never installed", err)
+	})
+
+	t.Run("A after both fences crashes before activating; B acquires; A cannot activate", func(t *testing.T) {
+		const p = 4
+		a, _, _ := w.contender(t, 0, config(p, holderA))
+		takeKey(t, a)
+		installBoth(t, a)
+		b, _, _ := w.acquire(t, 1, config(p, holderB))
+
+		_, err := a.Activate(testnats.Context(t))
+		requireStop(t, "A's activation after B acquired", err, store.ErrActivationRefused)
+		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseActive, b)
+		w.requireVersions(t, copyStream, copySubject(p), 2)
+		w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
+	})
+
+	t.Run("A active at term 1; B takes the key; A's next state batch is refused and A stops pulls and acknowledgements", func(t *testing.T) {
+		const p = 5
+		w.createDurable(t, p)
+		a, aJS, _ := w.acquire(t, 0, config(p, holderA))
+		sources := consumer(t, aJS, p)
+		s1 := w.source(t, p)
+		m1 := pull(t, sources)
+		if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil); err != nil {
+			t.Fatalf("A's progress through %d: %v", s1, err)
+		}
+		if err := a.Hold(sequence(t, m1), ackOf(t, m1)); err != nil {
+			t.Fatalf("hold the source at %d: %v", s1, err)
+		}
+		// A pull A makes under its own context, outstanding when it stops.
+		pulled := make(chan error, 1)
+		go func() {
+			_, err := sources.Next(jetstream.FetchContext(a.Context()))
+			pulled <- err
+		}()
+
+		b, _, _ := w.contender(t, 1, config(p, holderB))
+		takeKey(t, b)
+
+		stop := requireStop(t, "A's state batch after B took the key", a.Checkpoint(testnats.Context(t)), store.ErrStateWriteRefused)
+		if stop.Partition != p || stop.Term != 1 {
+			t.Fatalf("A's stop names partition %d at term %d, want %d at 1", stop.Partition, stop.Term, p)
+		}
+		if cause := context.Cause(a.Context()); !errors.Is(cause, store.ErrStateWriteRefused) {
+			t.Fatalf("A's context ended with %v, want its stop", cause)
+		}
+		if err := testwait.Receive(t, "A's outstanding pull to end with its stop", pulled); !errors.Is(err, context.Canceled) {
+			t.Fatalf("A's outstanding pull ended with %v, want its context's end", err)
+		}
+		requireStop(t, "A's hold of a source after its stop", a.Hold(s1, func() error {
+			t.Errorf("A acknowledged a source after its stop")
+			return nil
+		}), store.ErrStateWriteRefused)
+		requireStop(t, "A's progress after its stop", a.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil), store.ErrStateWriteRefused)
+
+		if checkpoint, ok := w.checkpoint(t, p); ok {
+			t.Fatalf("the refused batch stored the checkpoint %+v", checkpoint)
+		}
+		if floor, pending := w.acked(t, p); floor != 0 || pending != 1 {
+			t.Fatalf("the durable's acknowledgement floor is %d with %d pending, want 0 with the source at %d pending", floor, pending, s1)
+		}
+	})
+
+	t.Run("A active, B at step 2; A's copy lands until B's mailbox fence and is repaired by its id", func(t *testing.T) {
+		const p = 6
+		a, aJS, _ := w.acquire(t, 0, config(p, holderA))
+		s0, s1, s2 := w.source(t, p), w.source(t, p), w.source(t, p)
+		if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s0), nil); err != nil {
+			t.Fatalf("A's progress through %d: %v", s0, err)
+		}
+		if err := a.Checkpoint(testnats.Context(t)); err != nil {
+			t.Fatalf("A's checkpoint at %d: %v", s0, err)
+		}
+
+		b, bJS, _ := w.contender(t, 1, config(p, holderB))
+		takeKey(t, b)
+		if err := b.InstallCopyFence(testnats.Context(t)); err != nil {
+			t.Fatalf("B's copy fence: %v", err)
+		}
+		first, err := w.copyUnder(t, aJS, p, s1, a.MailboxFence().Seq)
+		if err != nil || first.Duplicate {
+			t.Fatalf("A's copy of %d before B's mailbox fence: %+v, %v; want it stored", s1, first, err)
+		}
+		if err := b.InstallMailboxFence(testnats.Context(t)); err != nil {
+			t.Fatalf("B's mailbox fence: %v", err)
+		}
+		_, err = w.copyUnder(t, aJS, p, s2, a.MailboxFence().Seq)
+		requireRefusedByFence(t, "A's copy after B's mailbox fence", err)
+
+		// A cannot carry its checkpoint past the copy it stored, so the source stays above the
+		// checkpoint B recovers, and B's copy of it under the same id is the stream's duplicate.
+		if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil); err != nil {
+			t.Fatalf("A's progress through %d: %v", s1, err)
+		}
+		requireStop(t, "A's state batch after B took the key", a.Checkpoint(testnats.Context(t)), store.ErrStateWriteRefused)
+		bOwner, err := b.Activate(testnats.Context(t))
+		if err != nil {
+			t.Fatalf("B's activation: %v", err)
+		}
+		if checkpoint, _ := w.checkpoint(t, p); checkpoint.SourceSeq != s0 {
+			t.Fatalf("B recovers the checkpoint at %d, want A's accepted %d", checkpoint.SourceSeq, s0)
+		}
+		again, err := w.copyUnder(t, bJS, p, s1, bOwner.MailboxFence().Seq)
+		if err != nil || !again.Duplicate || again.Sequence != first.Sequence {
+			t.Fatalf("B's copy of %d: %+v, %v; want the duplicate of A's copy at %d", s1, again, err, first.Sequence)
+		}
+	})
+
+	t.Run("A active, B at step 2; A's control records land until B's copy fence", func(t *testing.T) {
+		const p = 7
+		a, aJS, _ := w.acquire(t, 0, config(p, holderA))
+		b, _, _ := w.contender(t, 1, config(p, holderB))
+		takeKey(t, b)
+
+		retirement, err := native.ContextSubject(sid(p), "0000000000000000000000000000000000000000000000000000000000000007")
+		if err != nil {
+			t.Fatalf("the context subject: %v", err)
+		}
+		authority, err := native.RepositoryAuthoritySubject("acme", "widgets")
+		if err != nil {
+			t.Fatalf("the authority subject: %v", err)
+		}
+		records := []string{retirement, authority, native.AuthorityPassSubject}
+		for _, subject := range records {
+			if _, err := controlUnder(t, aJS, p, subject, a.CopyFence().Seq); err != nil {
+				t.Fatalf("A's record on %s before B's copy fence: %v", subject, err)
+			}
+		}
+		if err := b.InstallCopyFence(testnats.Context(t)); err != nil {
+			t.Fatalf("B's copy fence: %v", err)
+		}
+		for _, subject := range records {
+			_, err := controlUnder(t, aJS, p, subject, a.CopyFence().Seq)
+			requireRefusedByFence(t, "A's record on "+subject+" after B's copy fence", err)
+		}
+	})
+
+	t.Run("B active at term 2; a late term-1 fence install by A is refused and A does not activate", func(t *testing.T) {
+		const p = 8
+		a, _, aProxy := w.contender(t, 0, config(p, holderA))
+		takeKey(t, a)
+		// A's install is in flight: its store has left A and not reached the stream when B acquires.
+		held := aProxy.Withhold(copySubject(p), "")
+		installed := make(chan error, 1)
+		go func() { installed <- a.InstallCopyFence(testnats.Context(t)) }()
+		testwait.Receive(t, "A's copy-fence store to leave A", held.Held())
+		b, _, _ := w.acquire(t, 1, config(p, holderB))
+		held.Release()
+
+		if err := testwait.Receive(t, "A's copy-fence install to end", installed); !errors.Is(err, store.ErrSuperseded) {
+			t.Fatalf("A's late copy-fence install: %v, want it refused as superseded", err)
+		}
+		if err := a.InstallMailboxFence(testnats.Context(t)); !errors.Is(err, store.ErrSuperseded) {
+			t.Fatalf("A's late mailbox-fence install: %v, want it refused as superseded", err)
+		}
+		_, err := a.Activate(testnats.Context(t))
+		requireStop(t, "A's activation", err, store.ErrActivationRefused)
+		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseActive, b)
+		w.requireVersions(t, copyStream, copySubject(p), 2)
+		w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
+	})
+
+	t.Run("B active; its fence write fails; B stops pulls and acknowledgements and acquires again before writing", func(t *testing.T) {
+		const p = 9
+		w.createDurable(t, p)
+		b, bJS, _ := w.acquire(t, 0, config(p, holderB))
+		sources := consumer(t, bJS, p)
+		s1 := w.source(t, p)
+		m1 := pull(t, sources)
+		if err := b.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil); err != nil {
+			t.Fatalf("B's progress through %d: %v", s1, err)
+		}
+		if err := b.Hold(sequence(t, m1), ackOf(t, m1)); err != nil {
+			t.Fatalf("hold the source at %d: %v", s1, err)
+		}
+		pulled := make(chan error, 1)
+		go func() {
+			_, err := sources.Next(jetstream.FetchContext(b.Context()))
+			pulled <- err
+		}()
+
+		// ENVOY_MAILBOXES refuses every message: B's next mailbox-fence version is not stored.
+		restore := w.limitMessageSize(t, mailboxStream, 16)
+		requireStop(t, "B's fence refresh into a stream that refuses it", b.RefreshFences(testnats.Context(t)), store.ErrFenceWriteFailed)
+		restore()
+		if err := testwait.Receive(t, "B's outstanding pull to end with its stop", pulled); !errors.Is(err, context.Canceled) {
+			t.Fatalf("B's outstanding pull ended with %v, want its context's end", err)
+		}
+		requireStop(t, "B's state batch after its stop", b.Checkpoint(testnats.Context(t)), store.ErrFenceWriteFailed)
+		if checkpoint, ok := w.checkpoint(t, p); ok {
+			t.Fatalf("the stopped owner stored the checkpoint %+v", checkpoint)
+		}
+		if floor, pending := w.acked(t, p); floor != 0 || pending != 1 {
+			t.Fatalf("the durable's acknowledgement floor is %d with %d pending, want 0 with the source at %d pending", floor, pending, s1)
+		}
+
+		again, _, _ := w.acquire(t, 1, config(p, holderB))
+		if again.Term() != 2 {
+			t.Fatalf("B acquires again at term %d, want 2", again.Term())
+		}
+		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseActive, again)
+		if err := again.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil); err != nil {
+			t.Fatalf("B's progress after it acquired again: %v", err)
+		}
+		if err := again.Checkpoint(testnats.Context(t)); err != nil {
+			t.Fatalf("B's first state batch after it acquired again: %v", err)
+		}
+	})
+
+	t.Run("B active; its activation compare-and-set fails; B stops and a higher term supersedes", func(t *testing.T) {
+		const p = 10
+		b, _, _ := w.contender(t, 0, config(p, holderB))
+		takeKey(t, b)
+		installBoth(t, b)
+		c, _, _ := w.contender(t, 1, config(p, holderC))
+		takeKey(t, c)
+
+		_, err := b.Activate(testnats.Context(t))
+		stop := requireStop(t, "B's activation after C took the key", err, store.ErrActivationRefused)
+		if stop.Term != 1 {
+			t.Fatalf("B's stop names term %d, want 1", stop.Term)
+		}
+		installBoth(t, c)
+		owner, err := c.Activate(testnats.Context(t))
+		if err != nil {
+			t.Fatalf("C's activation: %v", err)
+		}
+		w.requireOwner(t, p, 2, holderC, listenerwire.FanoutPhaseActive, owner)
+		w.requireVersions(t, copyStream, copySubject(p), 2)
+		w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
+	})
+
+	t.Run("B active with A's stale fence version; B repairs only after its owner revision holds", func(t *testing.T) {
+		const p = 11
+		a, _, _ := w.contender(t, 0, config(p, holderA))
+		takeKey(t, a)
+		b, bJS, _ := w.acquire(t, 1, config(p, holderB))
+
+		// Every version of B's mailbox fence is gone, and A's late install, which finds no version to
+		// weigh its term against, stores its own: the fence's current version is a stale term's.
+		w.deleteVersions(t, mailboxStream, mailboxSubject(p))
+		if err := a.InstallMailboxFence(testnats.Context(t)); err != nil {
+			t.Fatalf("A's install over the missing fence: %v", err)
+		}
+		stale := w.requireVersions(t, mailboxStream, mailboxSubject(p), 1)
+		_, err := w.copyUnder(t, bJS, p, w.source(t, p), b.MailboxFence().Seq)
+		requireRefusedByFence(t, "B's copy while A's stale version stands", err)
+
+		if err := b.RefreshFences(testnats.Context(t)); err != nil {
+			t.Fatalf("B's repair: %v", err)
+		}
+		repaired := w.requireVersions(t, mailboxStream, mailboxSubject(p), 2)
+		if repaired[0].fence.FenceSeq != stale[0].seq || repaired[0].seq != b.MailboxFence().Seq {
+			t.Fatalf("B's repaired version %+v, want it at its owner's sequence %d replacing A's at %d", repaired[0], b.MailboxFence().Seq, stale[0].seq)
+		}
+		w.requireOwner(t, p, 2, holderB, listenerwire.FanoutPhaseActive, b)
+		if _, err := w.copyUnder(t, bJS, p, w.source(t, p), b.MailboxFence().Seq); err != nil {
+			t.Fatalf("B's copy under its repaired fence: %v", err)
+		}
+
+		// Once the owner key has moved past B's revision, B's next repair writes no fence at all.
+		c, _, _ := w.contender(t, 2, config(p, holderC))
+		takeKey(t, c)
+		copyBefore := w.versions(t, copyStream, copySubject(p))
+		mailboxBefore := w.versions(t, mailboxStream, mailboxSubject(p))
+		err = b.RefreshFences(testnats.Context(t))
+		requireStop(t, "B's repair after C took the key", err, store.ErrFenceWriteFailed)
+		if !errors.Is(err, store.ErrSuperseded) {
+			t.Fatalf("B's repair after C took the key: %v, want it superseded", err)
+		}
+		if copyAfter := w.versions(t, copyStream, copySubject(p)); len(copyAfter) != len(copyBefore) || copyAfter[0].seq != copyBefore[0].seq {
+			t.Fatalf("B's refused repair changed the copy fence from %+v to %+v", copyBefore, copyAfter)
+		}
+		if mailboxAfter := w.versions(t, mailboxStream, mailboxSubject(p)); len(mailboxAfter) != len(mailboxBefore) || mailboxAfter[0].seq != mailboxBefore[0].seq {
+			t.Fatalf("B's refused repair changed the mailbox fence from %+v to %+v", mailboxBefore, mailboxAfter)
+		}
+	})
+}
+
+// An active owner writes its partition's liveness key, its holder and term, as Run starts, and
+// again five seconds later (LivenessEvery), which the fake clock it runs on shows armed and then
+// reaches with no wait; once the owner stops, Run returns its stop and renews nothing more.
+func TestAnActiveOwnerRenewsItsLivenessEveryFiveSeconds(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	start := time.Date(2026, 12, 12, 4, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	cfg := config(p, holderA)
+	cfg.Clock = fake
+	a, _, _ := w.acquire(t, 0, cfg)
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	defer cancel()
+	ran := make(chan error, 1)
+	go func() { ran <- a.Run(ctx) }()
+
+	first := w.awaitLiveness(t, p, 0)
+	fake.AwaitArmedAt(t, "the liveness renewal", start.Add(5*time.Second))
+	fake.Set(start.Add(5 * time.Second))
+	renewed := w.awaitLiveness(t, p, first)
+	fake.AwaitArmedAt(t, "the next liveness renewal", start.Add(10*time.Second))
+	// The move to five seconds took the checkpoint's tick at one second too; its next is at six.
+	fake.AwaitArmedAt(t, "the next checkpoint tick", start.Add(6*time.Second))
+
+	// B takes the key; A's state batch at six seconds is refused and A stops, before its next
+	// renewal comes due.
+	b, _, _ := w.contender(t, 1, config(p, holderB))
+	takeKey(t, b)
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, w.source(t, p)), nil); err != nil {
+		t.Fatalf("A's progress: %v", err)
+	}
+	fake.Set(start.Add(6 * time.Second))
+	requireStop(t, "A's Run after B took the key", testwait.Receive(t, "A's Run to return its stop", ran), store.ErrStateWriteRefused)
+	fake.Set(start.Add(10 * time.Second))
+	if _, revision, _ := w.liveness(t, p); revision != renewed {
+		t.Fatalf("the stopped owner renewed its liveness: revision %d, want %d", revision, renewed)
+	}
+}
+
+// liveness is partition's liveness key read at its bucket's leader, its revision, and whether it
+// holds one.
+func (w *world) liveness(t *testing.T, partition uint32) (listenerwire.FanoutLiveness, uint64, bool) {
+	t.Helper()
+	msg, err := bus.LastBySubject(testnats.Context(t), w.operator, "KV_"+topology.FanoutLivenessBucket,
+		"$KV."+topology.FanoutLivenessBucket+"."+store.LivenessKey(partition))
+	if errors.Is(err, jetstream.ErrMsgNotFound) {
+		return listenerwire.FanoutLiveness{}, 0, false
+	}
+	if err != nil {
+		t.Fatalf("read partition %d's liveness at the leader: %v", partition, err)
+	}
+	record, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](msg.Data)
+	if err != nil {
+		t.Fatalf("decode partition %d's liveness: %v", partition, err)
+	}
+	return record, msg.Sequence, true
+}
+
+// awaitLiveness waits until partition's liveness key holds holder A's term 1 at a revision above
+// after, and returns that revision.
+func (w *world) awaitLiveness(t *testing.T, partition uint32, after uint64) uint64 {
+	t.Helper()
+	return testwait.Until(t, "the owner's liveness renewal", func() (uint64, bool) {
+		record, revision, ok := w.liveness(t, partition)
+		return revision, ok && revision > after && record.Holder == holderA && record.Term == 1
+	})
+}

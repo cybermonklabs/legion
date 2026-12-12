@@ -455,6 +455,7 @@ packages/envoy:
     internal/integration: envoy-go-natslive
     internal/fanout/fanouttest: envoy-go-natslive
     internal/fanout/protocol: envoy-go-natslive
+    internal/fanout/store: envoy-go-natslive
     internal/topology/realhub: envoy-go-alone
     internal/textcheck: text-checks
     internal/dispatch/architecture/notes: envoy-go-build

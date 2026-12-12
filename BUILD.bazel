@@ -1119,6 +1119,7 @@ filegroup(
         "//packages/envoy/internal/fanout:all_files",
         "//packages/envoy/internal/fanout/fanouttest:all_files",
         "//packages/envoy/internal/fanout/protocol:all_files",
+        "//packages/envoy/internal/fanout/store:all_files",
         "//packages/envoy/internal/fileowner:all_files",
         "//packages/envoy/internal/fixtureenv:all_files",
         "//packages/envoy/internal/fold:all_files",

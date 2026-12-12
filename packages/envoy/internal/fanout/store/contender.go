@@ -1,0 +1,251 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+// Config is what a partition's contender, and the owner it becomes, run with.
+type Config struct {
+	// Partition is the partition contended for, and Holder the replica that contends, by its pod
+	// name, which every record of its term names.
+	Partition uint32
+	Holder    string
+	// CheckpointEvery, LivenessEvery and FenceRefreshEvery are the owner's intervals (Run), each 0
+	// for the constant of the same name or a duration above 0.
+	CheckpointEvery, LivenessEvery, FenceRefreshEvery time.Duration
+	// Clock is the clock Run's intervals run on; nil is clock.Real.
+	Clock clock.Clock
+	// Logger takes what an owner reports and does not stop for: a liveness renewal that failed, and
+	// a replaced fence version it could not delete, which the fence's next write deletes before it
+	// stores; nil is slog.Default.
+	Logger *slog.Logger
+}
+
+// maxAttempts is how often a contender writes a key or a fence version again after the stream
+// refused it because the key or subject moved since the contender's read, each time reading
+// again first.
+const maxAttempts = 5
+
+// stateStream is envoy_fanout's stream, of which the owner revision is a sequence.
+const stateStream = "KV_" + topology.FanoutStateBucket
+
+// stateSubject is key's subject in envoy_fanout.
+func stateSubject(key string) string { return "$KV." + topology.FanoutStateBucket + "." + key }
+
+// handles are the JetStream of a storage connection and the buckets an owner writes.
+type handles struct {
+	js       jetstream.JetStream
+	state    jetstream.KeyValue
+	liveness jetstream.KeyValue
+}
+
+func open(ctx context.Context, conn *nats.Conn) (handles, error) {
+	js, err := jetstream.New(conn)
+	if err != nil {
+		return handles{}, fmt.Errorf("store: open JetStream: %w", err)
+	}
+	state, err := js.KeyValue(ctx, topology.FanoutStateBucket)
+	if err != nil {
+		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutStateBucket, err)
+	}
+	liveness, err := js.KeyValue(ctx, topology.FanoutLivenessBucket)
+	if err != nil {
+		return handles{}, fmt.Errorf("store: open %s: %w", topology.FanoutLivenessBucket, err)
+	}
+	return handles{js: js, state: state, liveness: liveness}, nil
+}
+
+// copyFenceOf and mailboxFenceOf are partition's two fences, at no sequence.
+func copyFenceOf(partition uint32) Fence {
+	return Fence{Stream: bus.Stream, Subject: native.CopyFenceSubject(uint64(partition))}
+}
+
+func mailboxFenceOf(partition uint32) Fence {
+	return Fence{Stream: native.MailboxStream, Subject: native.MailboxFenceSubject(uint64(partition))}
+}
+
+// Contender is one replica's acquisition of a partition, in its ordered steps: TakeOwnerKey; then
+// InstallCopyFence and InstallMailboxFence; then Activate, after which the owner's arm recovers the
+// partition's state and checkpoint and processes from the checkpoint. A step that fails leaves the
+// earlier ones as they stand. Each step is judged on its own: a contender a higher term superseded
+// is refused at a fence install that finds that term's version, and at its activation, which finds
+// the owner key moved.
+type Contender struct {
+	cfg Config
+	h   handles
+	// record and revision are the owner key's value this contender wrote at step 1, and the
+	// revision it was stored at; 0 before step 1.
+	record   listenerwire.FanoutOwner
+	revision uint64
+	// copySeq and mailboxSeq are the sequences of this term's fence versions; 0 before each is
+	// installed.
+	copySeq, mailboxSeq uint64
+}
+
+// NewContender is cfg's contender on conn, a connection as fan-out's storage user.
+func NewContender(ctx context.Context, conn *nats.Conn, cfg Config) (*Contender, error) {
+	h, err := open(ctx, conn)
+	if err != nil {
+		return nil, err
+	}
+	return &Contender{cfg: cfg, h: h}, nil
+}
+
+// Acquire acquires cfg's partition on conn in every step and returns its owner.
+func Acquire(ctx context.Context, conn *nats.Conn, cfg Config) (*Owner, error) {
+	c, err := NewContender(ctx, conn, cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.TakeOwnerKey(ctx); err != nil {
+		return nil, err
+	}
+	if err := c.InstallCopyFence(ctx); err != nil {
+		return nil, err
+	}
+	if err := c.InstallMailboxFence(ctx); err != nil {
+		return nil, err
+	}
+	return c.Activate(ctx)
+}
+
+// Term is the term the contender took at step 1; 0 before.
+func (c *Contender) Term() uint64 { return c.record.Term }
+
+// TakeOwnerKey is step 1: it writes the owner key at one term above the term it holds, phase
+// acquiring and no fence installed, by compare-and-set on the revision it read, or creates the key
+// at term 1 where the partition never had an owner. A bucket read may be answered by a copy behind
+// the key's last write, whose revision the write then names wrongly, and another contender may
+// write the key between the read and the write: either refuses the write, and TakeOwnerKey reads
+// and writes again, maxAttempts times in all, each time one term above the term it then reads.
+func (c *Contender) TakeOwnerKey(ctx context.Context) error {
+	if c.revision != 0 {
+		return fmt.Errorf("store: partition %d's contender took the owner key already, at term %d", c.cfg.Partition, c.record.Term)
+	}
+	key := OwnerKey(c.cfg.Partition)
+	var moved error
+	for range maxAttempts {
+		var current listenerwire.FanoutOwner
+		var revision uint64
+		entry, err := c.h.state.Get(ctx, key)
+		switch {
+		case errors.Is(err, jetstream.ErrKeyNotFound):
+		case err != nil:
+			return fmt.Errorf("store: read partition %d's owner key: %w", c.cfg.Partition, err)
+		default:
+			if current, err = listenerwire.DecodeFanout[listenerwire.FanoutOwner](entry.Value()); err != nil {
+				return fmt.Errorf("store: partition %d's owner key at %d: %w", c.cfg.Partition, entry.Revision(), err)
+			}
+			revision = entry.Revision()
+		}
+		record := listenerwire.FanoutOwner{
+			Term:    current.Term + 1,
+			Holder:  c.cfg.Holder,
+			Phase:   listenerwire.FanoutPhaseAcquiring,
+			Unknown: current.Unknown,
+		}
+		value, err := listenerwire.EncodeFanout(record)
+		if err != nil {
+			return err
+		}
+		var written uint64
+		if revision == 0 {
+			written, err = c.h.state.Create(ctx, key, value)
+		} else {
+			written, err = c.h.state.Update(ctx, key, value, revision)
+		}
+		if errors.Is(err, jetstream.ErrKeyExists) {
+			moved = err
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("store: write partition %d's owner key at term %d: %w", c.cfg.Partition, record.Term, err)
+		}
+		c.record, c.revision = record, written
+		return nil
+	}
+	return fmt.Errorf("store: partition %d's owner key moved before each of %d writes: %w: %w", c.cfg.Partition, maxAttempts, ErrSuperseded, moved)
+}
+
+// InstallCopyFence is the first half of step 2: it installs this term's copy fence,
+// notifications.envoy.fanout.owner.<partition> in ENVOY_NOTIFICATIONS, which guards the owner's
+// control records (install). A fence that holds a higher term's version refuses it.
+func (c *Contender) InstallCopyFence(ctx context.Context) error {
+	seq, err := c.install(ctx, copyFenceOf(c.cfg.Partition))
+	if err != nil {
+		return err
+	}
+	c.copySeq = seq
+	return nil
+}
+
+// InstallMailboxFence is the second half of step 2: it installs this term's mailbox fence,
+// notifications.envoy.mailbox.fence.<partition> in ENVOY_MAILBOXES, which guards the owner's copies
+// and markers (install). A fence that holds a higher term's version refuses it.
+func (c *Contender) InstallMailboxFence(ctx context.Context) error {
+	seq, err := c.install(ctx, mailboxFenceOf(c.cfg.Partition))
+	if err != nil {
+		return err
+	}
+	c.mailboxSeq = seq
+	return nil
+}
+
+func (c *Contender) install(ctx context.Context, f Fence) (uint64, error) {
+	if c.revision == 0 {
+		return 0, fmt.Errorf("store: partition %d's contender installs %s before it takes the owner key", c.cfg.Partition, f.Subject)
+	}
+	version := listenerwire.FanoutFence{Term: c.record.Term, Holder: c.cfg.Holder, Phase: listenerwire.FanoutPhaseAcquiring}
+	seq, err := install(ctx, c.h.js, f, version, logger(c.cfg))
+	if err != nil {
+		return 0, fmt.Errorf("store: install partition %d's fence %s at term %d: %w: %w", c.cfg.Partition, f.Subject, c.record.Term, ErrFenceWriteFailed, err)
+	}
+	return seq, nil
+}
+
+// Activate is step 3: it writes the owner key active with both fence sequences, by compare-and-set
+// on the revision step 1 wrote, and returns the partition's owner. A key another contender wrote
+// since, or a contender whose fences are not both installed, refuses it with a StopError
+// (ErrActivationRefused).
+func (c *Contender) Activate(ctx context.Context) (*Owner, error) {
+	refused := func(err error) (*Owner, error) {
+		return nil, &StopError{Partition: c.cfg.Partition, Term: c.record.Term, Cause: ErrActivationRefused, Err: err}
+	}
+	if c.revision == 0 || c.copySeq == 0 || c.mailboxSeq == 0 {
+		return refused(fmt.Errorf("the owner key (revision %d), the copy fence (at %d) and the mailbox fence (at %d) are not all this term's",
+			c.revision, c.copySeq, c.mailboxSeq))
+	}
+	record := c.record
+	record.Phase = listenerwire.FanoutPhaseActive
+	record.CopyFenceSeq, record.MailboxFenceSeq = c.copySeq, c.mailboxSeq
+	value, err := listenerwire.EncodeFanout(record)
+	if err != nil {
+		return refused(err)
+	}
+	revision, err := c.h.state.Update(ctx, OwnerKey(c.cfg.Partition), value, c.revision)
+	if errors.Is(err, jetstream.ErrKeyExists) {
+		return refused(fmt.Errorf("the owner key moved past revision %d: %w: %w", c.revision, ErrSuperseded, err))
+	}
+	if err != nil {
+		return refused(fmt.Errorf("write the owner key active at revision %d: %w", c.revision, err))
+	}
+	return newOwner(c.cfg, c.h, record, revision), nil
+}
+
+func logger(cfg Config) *slog.Logger {
+	return cmp.Or(cfg.Logger, slog.Default())
+}

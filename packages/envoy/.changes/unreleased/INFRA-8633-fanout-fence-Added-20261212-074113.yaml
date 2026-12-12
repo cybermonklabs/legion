@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `internal/fanout/store` is a fan-out partition owner's hold on the stores. A contender acquires a
+  partition in ordered steps: the owner key of `envoy_fanout` at a higher term, then the copy fence in
+  ENVOY_NOTIFICATIONS and the mailbox fence in ENVOY_MAILBOXES, each by compare-and-set on its own
+  subject with no `Nats-Msg-Id` and no TTL, then the owner key active with both fence sequences. A
+  fence write deletes the fence's versions older than its current one, by sequence and only once a
+  read at the stream's leader shows them, before it stores, and the version it replaced after, so a
+  fence holds at most two versions while a write is under way and one between writes. The owner
+  writes its state and checkpoint in one NATS atomic batch conditional on the owner key's revision,
+  commits at least once a second, acknowledges no source above its accepted checkpoint, reads the
+  sources an earlier owner's pull holds directly, refreshes both fences every day, and renews its
+  liveness every five seconds. A refused state batch, a failed fence write and a refused activation
+  stop the owner, its pulls and its acknowledgements, with a typed error.
+time: 2026-12-12T07:41:13Z
+custom:
+    Issue: INFRA-8633

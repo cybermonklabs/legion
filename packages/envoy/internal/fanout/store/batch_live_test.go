@@ -1,0 +1,157 @@
+//go:build natslive
+
+package store_test
+
+import (
+	"bytes"
+	"context"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/fanout/store"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+// An active owner commits its pending progress, the changed state keys and the checkpoint, in one
+// state batch at each tick of its checkpoint interval, one second, on the fake clock its Run takes:
+// the first tick is armed one second after Run starts, nothing is stored before it, and the batch
+// at it stores the state key and the checkpoint together without writing the owner key. Each
+// later tick is armed only once the work of the one before is done, and commits the progress made
+// since; a tick with no progress writes nothing.
+func TestTheOwnerCheckpointsAtLeastOnceASecond(t *testing.T) {
+	w := startWorld(t)
+	const p = 0
+	start := time.Date(2026, 12, 12, 4, 0, 0, 0, time.UTC)
+	fake := clocktest.New(start)
+	cfg := config(p, holderA)
+	cfg.Clock = fake
+	a, _, _ := w.acquire(t, 0, cfg)
+	_, ownerRevision, _ := w.stateAt(t, store.OwnerKey(p))
+	ctx, cancel := context.WithCancel(testnats.Context(t))
+	defer cancel()
+	go func() { _ = a.Run(ctx) }()
+
+	s1 := w.source(t, p)
+	key, value := contextKey(t, p), stateValue(t, s1)
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s1), map[string][]byte{key: value}); err != nil {
+		t.Fatalf("progress through %d: %v", s1, err)
+	}
+	fake.AwaitArmedAt(t, "the first checkpoint tick", start.Add(time.Second))
+	if checkpoint, ok := w.checkpoint(t, p); ok {
+		t.Fatalf("the checkpoint %+v is stored before its tick", checkpoint)
+	}
+	fake.Set(start.Add(time.Second))
+	w.awaitCheckpoint(t, p, s1)
+	stored, stateSeq, ok := w.stateAt(t, key)
+	_, checkpointSeq, _ := w.stateAt(t, store.CheckpointKey(p))
+	if !ok || !bytes.Equal(stored, value) || checkpointSeq != stateSeq+1 {
+		t.Fatalf("the batch stored %s = %q at %d and the checkpoint at %d; want %q stored with the checkpoint, one after it", key, stored, stateSeq, checkpointSeq, value)
+	}
+	if _, revision, _ := w.stateAt(t, store.OwnerKey(p)); revision != ownerRevision {
+		t.Fatalf("the state batch wrote the owner key: revision %d, want %d", revision, ownerRevision)
+	}
+
+	s2 := w.source(t, p)
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s2), nil); err != nil {
+		t.Fatalf("progress through %d: %v", s2, err)
+	}
+	fake.AwaitArmedAt(t, "the second checkpoint tick", start.Add(2*time.Second))
+	fake.Set(start.Add(2 * time.Second))
+	w.awaitCheckpoint(t, p, s2)
+	_, written, _ := w.stateAt(t, store.CheckpointKey(p))
+
+	fake.AwaitArmedAt(t, "the third checkpoint tick", start.Add(3*time.Second))
+	fake.Set(start.Add(3 * time.Second))
+	fake.AwaitArmedAt(t, "the fourth checkpoint tick, armed once the third's work is done", start.Add(4*time.Second))
+	if _, again, _ := w.stateAt(t, store.CheckpointKey(p)); again != written {
+		t.Fatalf("a tick with no progress wrote the checkpoint again: revision %d, want %d", again, written)
+	}
+}
+
+// awaitCheckpoint waits until partition's checkpoint holds seq.
+func (w *world) awaitCheckpoint(t *testing.T, partition uint32, seq uint64) {
+	t.Helper()
+	testwait.Until(t, "the checkpoint's state batch", func() (listenerwire.FanoutCheckpoint, bool) {
+		checkpoint, ok := w.checkpoint(t, partition)
+		return checkpoint, ok && checkpoint.SourceSeq == seq
+	})
+}
+
+// An owner acknowledges a source it pulled only once a state batch it committed carries a
+// checkpoint at or past it: neither the source whose copy it stored nor the one with no recipients
+// is acknowledged before its checkpoint is accepted. When B takes the key, A's batch past its
+// accepted checkpoint is refused, and the source with no recipients stays unacknowledged on the
+// durable, where the delivery to A holds it for an hour; B recovers A's accepted checkpoint, below
+// that source, and reads the source directly from the stream when a later delivery skips it,
+// rather than wait for its redelivery.
+func TestNoAcknowledgementPassesTheAcceptedCheckpoint(t *testing.T) {
+	w := startWorld(t, durable(0))
+	const p = 0
+	w.createDurable(t, p)
+	a, aJS, _ := w.acquire(t, 0, config(p, holderA))
+	sources := consumer(t, aJS, p)
+
+	// s1 has a recipient, whose copy A stores; s2 has none.
+	s1, s2 := w.source(t, p), w.source(t, p)
+	m1, m2 := pull(t, sources), pull(t, sources)
+	if _, err := w.copyUnder(t, aJS, p, s1, a.MailboxFence().Seq); err != nil {
+		t.Fatalf("A's copy of %d: %v", s1, err)
+	}
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s1), nil); err != nil {
+		t.Fatalf("A's progress through %d: %v", s1, err)
+	}
+	if err := a.Hold(sequence(t, m1), ackOf(t, m1)); err != nil {
+		t.Fatalf("hold %d: %v", s1, err)
+	}
+	if floor, _ := w.acked(t, p); floor != 0 {
+		t.Fatalf("the acknowledgement floor is %d before any checkpoint is accepted, want 0", floor)
+	}
+	if err := a.Checkpoint(testnats.Context(t)); err != nil {
+		t.Fatalf("A's checkpoint at %d: %v", s1, err)
+	}
+	if floor, _ := w.acked(t, p); floor != s1 {
+		t.Fatalf("the acknowledgement floor is %d once the checkpoint at %d is accepted, want %d", floor, s1, s1)
+	}
+
+	if err := a.Advance(testnats.Context(t), w.checkpointAt(t, s2), nil); err != nil {
+		t.Fatalf("A's progress through %d: %v", s2, err)
+	}
+	if err := a.Hold(sequence(t, m2), ackOf(t, m2)); err != nil {
+		t.Fatalf("hold %d: %v", s2, err)
+	}
+	if floor, pending := w.acked(t, p); floor != s1 || pending != 1 {
+		t.Fatalf("the floor is %d with %d pending while the checkpoint is at %d, want %d with the source at %d pending", floor, pending, s1, s1, s2)
+	}
+
+	b, bJS, _ := w.contender(t, 1, config(p, holderB))
+	takeKey(t, b)
+	requireStop(t, "A's batch through the source with no recipients", a.Checkpoint(testnats.Context(t)), store.ErrStateWriteRefused)
+	if floor, pending := w.acked(t, p); floor != s1 || pending != 1 {
+		t.Fatalf("the floor is %d with %d pending after A stopped, want %d with the source at %d pending", floor, pending, s1, s2)
+	}
+
+	installBoth(t, b)
+	bOwner, err := b.Activate(testnats.Context(t))
+	if err != nil {
+		t.Fatalf("B's activation: %v", err)
+	}
+	recovered, _ := w.checkpoint(t, p)
+	if recovered.SourceSeq != s1 {
+		t.Fatalf("B recovers the checkpoint at %d, want A's accepted %d", recovered.SourceSeq, s1)
+	}
+	s3 := w.source(t, p)
+	m3 := pull(t, consumer(t, bJS, p))
+	if got := sequence(t, m3); got != s3 {
+		t.Fatalf("B's pull delivered %d, want %d: the source at %d waits for its delivery to A to lapse", got, s3, s2)
+	}
+	skipped, err := bOwner.ReadSkipped(testnats.Context(t), sourceSubjectOf(p), recovered.SourceSeq, s3)
+	if err != nil {
+		t.Fatalf("B's read of the sources its delivery skipped: %v", err)
+	}
+	if len(skipped) != 1 || skipped[0].Sequence != s2 {
+		t.Fatalf("B read %d skipped sources (%+v), want the one at %d", len(skipped), skipped, s2)
+	}
+}

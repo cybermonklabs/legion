@@ -1,0 +1,119 @@
+// Package store is a fan-out partition owner's hold on the stores: the owner key of envoy_fanout,
+// the copy fence in ENVOY_NOTIFICATIONS that guards its control records and the mailbox fence in
+// ENVOY_MAILBOXES that guards its copies, the state batches that carry the partition's state and
+// checkpoint, the acknowledgement bound, and its liveness.
+//
+// # Acquisition
+//
+// A replica acquires a partition in ordered steps (Contender): it writes the owner key
+// owner.<partition> at a higher term, phase acquiring; it installs that term's copy fence and
+// mailbox fence, each by compare-and-set on its own subject's last sequence, with no Nats-Msg-Id
+// and no TTL; and it writes the owner key active with both fence sequences, by compare-and-set on
+// the revision it wrote. Only that activation makes an Owner, so nothing is processed before all
+// three are installed. A contender that stops part way is superseded by the next one's higher
+// term: its later fence installs find a higher term's version and are refused, and its activation
+// finds the owner key moved and is refused.
+//
+// # Fences
+//
+// Each fence is one subject whose last sequence every write it guards expects. A fence's versions
+// are written in one order: before an owner stores a new version, it deletes every version older
+// than the fence's current one, a former owner's leftover among them; then it stores; then it
+// deletes the version it replaced. So a fence holds at most two versions while a write is under
+// way, and one between writes. The owner deletes only by sequence ($JS.API.STREAM.MSG.DELETE), and
+// only once a read at the stream's leader shows that sequence holding the fence's own subject and a
+// fence version below the one it keeps or stores; it never purges, since NATS grants the delete
+// for a whole stream, and the stream holds every other writer's messages beside the fence.
+//
+// # State batches and the acknowledgement bound
+//
+// An owner writes the partition's state and checkpoint in one NATS atomic batch on envoy_fanout's
+// stream, each message conditional on the owner key's last sequence being the owner's revision, so
+// a batch commits whole only while the owner key is the owner's. It never writes the owner key in a
+// batch. It acknowledges a source only once a batch it committed carries a checkpoint at or past
+// it, a source with no recipients included, so a source a new owner must process again stays on the
+// partition's durable.
+//
+// # Stops
+//
+// A state batch the stream does not commit, a fence write the owner cannot make and a refused
+// activation each stop the owner: it makes no further write, acknowledges nothing, ends the context
+// its pulls run under, and answers a StopError from then on. A replica that is to own the
+// partition again acquires it at a new term.
+package store
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"time"
+)
+
+// The times an owner keeps, each the default of its Config field.
+const (
+	// CheckpointEvery is how long an owner leaves its progress uncommitted at most: it commits a
+	// state batch of its pending progress at this interval, and acknowledges a source only once a
+	// batch it committed covers it.
+	CheckpointEvery = time.Second
+	// LivenessEvery is how often an owner renews its partition's liveness key, which its bucket
+	// forgets ten seconds after the last write (topology.FanoutLivenessFixedSettings).
+	LivenessEvery = 5 * time.Second
+	// FenceRefreshEvery is how often an owner stores a new version of both fences, so the copy fence
+	// never ages out of ENVOY_NOTIFICATIONS, whose age limit is 72 hours.
+	FenceRefreshEvery = 24 * time.Hour
+)
+
+// Why an owner stops, each a StopError's Cause.
+var (
+	// ErrStateWriteRefused is the stop at a state batch the stream did not commit: the owner key is
+	// no longer at the owner's revision, or the batch failed on its way.
+	ErrStateWriteRefused = errors.New("store: a state batch was not committed")
+	// ErrFenceWriteFailed is the stop at a fence write the owner could not make: a version it could
+	// not store, an older one it could not delete before storing, or the owner revision it could not
+	// confirm before the write or record after it.
+	ErrFenceWriteFailed = errors.New("store: a fence write failed")
+	// ErrActivationRefused is the stop at a contender's activation: the owner key is no longer at
+	// the revision the contender wrote, or the contender has not installed both fences.
+	ErrActivationRefused = errors.New("store: the activation was refused")
+)
+
+// ErrSuperseded is wrapped by an error where a higher term holds the partition: the owner key moved
+// past the revision a write named, or a fence holds a version of a higher term.
+var ErrSuperseded = errors.New("store: a higher term holds the partition")
+
+// StopError is why an owner stopped, or why a contender's activation was refused. Cause is
+// ErrStateWriteRefused, ErrFenceWriteFailed or ErrActivationRefused, and Err what failed; errors.Is
+// matches either.
+type StopError struct {
+	Partition uint32
+	Term      uint64
+	Cause     error
+	Err       error
+}
+
+func (e *StopError) Error() string {
+	return fmt.Sprintf("store: the owner of partition %d at term %d stopped: %v: %v", e.Partition, e.Term, e.Cause, e.Err)
+}
+
+// Unwrap is the stop's Cause and Err.
+func (e *StopError) Unwrap() []error { return []error{e.Cause, e.Err} }
+
+// OwnerKey is partition's owner key in topology.FanoutStateBucket (listenerwire.FanoutOwner).
+func OwnerKey(partition uint32) string { return "owner." + partitionToken(partition) }
+
+// CheckpointKey is partition's checkpoint in topology.FanoutStateBucket
+// (listenerwire.FanoutCheckpoint).
+func CheckpointKey(partition uint32) string { return "checkpoint." + partitionToken(partition) }
+
+// LivenessKey is partition's key in topology.FanoutLivenessBucket (listenerwire.FanoutLiveness).
+func LivenessKey(partition uint32) string { return partitionToken(partition) }
+
+func partitionToken(partition uint32) string { return strconv.FormatUint(uint64(partition), 10) }
+
+// Fence is one of an owner's fences as a write it guards names it: the write expects Seq to be the
+// last sequence of Subject in Stream (Nats-Expected-Last-Subject-Sequence, with
+// Nats-Expected-Last-Subject-Sequence-Subject naming Subject).
+type Fence struct {
+	Stream, Subject string
+	Seq             uint64
+}

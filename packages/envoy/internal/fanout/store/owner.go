@@ -1,0 +1,418 @@
+package store
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+// Owner is a partition's active owner: the term whose owner key is active with both of its
+// fences. Its writes are serialized: a state batch, a fence refresh and an acknowledgement never
+// overlap. A state batch the stream does not commit and a fence write it cannot make stop it for
+// good (StopError); a replica that is to own the partition again acquires it at a new term.
+type Owner struct {
+	cfg   Config
+	h     handles
+	clock clock.Clock
+	log   *slog.Logger
+	term  uint64
+	// ctx ends when the owner stops, with its StopError as its cause.
+	ctx    context.Context
+	cancel context.CancelCauseFunc
+
+	mu sync.Mutex
+	// record and revision are the owner key's value and the revision it is stored at.
+	record   listenerwire.FanoutOwner
+	revision uint64
+	stopped  *StopError
+	// accepted is the source sequence of the last checkpoint a batch of this owner committed; 0
+	// before the first.
+	accepted uint64
+	pending  *progress
+	held     []heldSource
+}
+
+// progress is the checkpoint and state the next batch writes.
+type progress struct {
+	checkpoint []byte
+	sourceSeq  uint64
+	state      map[string][]byte
+}
+
+// heldSource is a source the owner pulled and processed, held until its checkpoint is accepted.
+type heldSource struct {
+	seq uint64
+	ack func() error
+}
+
+func newOwner(cfg Config, h handles, record listenerwire.FanoutOwner, revision uint64) *Owner {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	return &Owner{
+		cfg:      cfg,
+		h:        h,
+		clock:    cmp.Or[clock.Clock](cfg.Clock, clock.Real()),
+		log:      logger(cfg),
+		term:     record.Term,
+		ctx:      ctx,
+		cancel:   cancel,
+		record:   record,
+		revision: revision,
+	}
+}
+
+// Term is the owner's term.
+func (o *Owner) Term() uint64 { return o.term }
+
+// Context ends when the owner stops, with its StopError as its cause. The owner's arm pulls under
+// it, so a stop ends every pull it has outstanding.
+func (o *Owner) Context() context.Context { return o.ctx }
+
+// Err is the owner's StopError once it stopped, and nil before.
+func (o *Owner) Err() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.stopped == nil {
+		return nil
+	}
+	return o.stopped
+}
+
+// CopyFence is the owner's copy fence, which its control records name: each a retirement,
+// authority or pass record conditional on the fence's subject holding Seq last.
+func (o *Owner) CopyFence() Fence {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	f := copyFenceOf(o.cfg.Partition)
+	f.Seq = o.record.CopyFenceSeq
+	return f
+}
+
+// MailboxFence is the owner's mailbox fence, which its copies and markers name: each conditional on
+// the fence's subject holding Seq last. A refresh moves Seq; a copy the stream refused under the
+// sequence before it is written again under this one.
+func (o *Owner) MailboxFence() Fence {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	f := mailboxFenceOf(o.cfg.Partition)
+	f.Seq = o.record.MailboxFenceSeq
+	return f
+}
+
+// stopLocked stops the owner for cause, with err what failed, once: it drops its pending progress
+// and held sources, acknowledging none, and ends its context. It answers the owner's StopError.
+func (o *Owner) stopLocked(cause, err error) error {
+	if o.stopped == nil {
+		o.stopped = &StopError{Partition: o.cfg.Partition, Term: o.term, Cause: cause, Err: err}
+		o.pending, o.held = nil, nil
+		o.cancel(o.stopped)
+	}
+	return o.stopped
+}
+
+// maxBatchMessages is the most messages one state batch carries, the checkpoint among them:
+// nats-server's default limit of an atomic batch (streamMaxAtomicBatchSize, 1000 in v2.15.1).
+const maxBatchMessages = 1000
+
+// Advance records the owner's progress: checkpoint, the partition's checkpoint as of the last
+// source every copy of which is stored, and state, the keys of envoy_fanout that progress changed,
+// each with its new value, a context's state (context.<sid>.<ctx>) or a project's authority
+// (authority.<partition>.<project>), never the owner key nor a checkpoint. The next state batch
+// (Checkpoint) writes them all, with the checkpoint, in one batch; a later Advance of a key
+// replaces its value there. A checkpoint never goes back. An owner that recovered the partition's
+// checkpoint advances to it before its first source, so its first batch accepts it as its own and
+// acknowledges the sources at or below it that the partition's durable delivers again. Advance
+// commits the pending progress first where adding state would carry the batch past the largest
+// atomic batch a stream takes.
+func (o *Owner) Advance(ctx context.Context, checkpoint listenerwire.FanoutCheckpoint, state map[string][]byte) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.stopped != nil {
+		return o.stopped
+	}
+	floor := o.accepted
+	if o.pending != nil {
+		floor = o.pending.sourceSeq
+	}
+	if checkpoint.SourceSeq < floor {
+		return fmt.Errorf("store: partition %d's checkpoint goes back from %d to %d", o.cfg.Partition, floor, checkpoint.SourceSeq)
+	}
+	for key := range state {
+		if err := o.checkStateKey(key); err != nil {
+			return err
+		}
+	}
+	if len(state)+1 > maxBatchMessages {
+		return fmt.Errorf("store: partition %d's progress changes %d keys, past the %d one state batch takes beside its checkpoint", o.cfg.Partition, len(state), maxBatchMessages-1)
+	}
+	encoded, err := listenerwire.EncodeFanout(checkpoint)
+	if err != nil {
+		return err
+	}
+	if o.pending != nil {
+		keys := len(o.pending.state)
+		for key := range state {
+			if _, ok := o.pending.state[key]; !ok {
+				keys++
+			}
+		}
+		if keys+1 > maxBatchMessages {
+			if err := o.commitLocked(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	if o.pending == nil {
+		o.pending = &progress{state: map[string][]byte{}}
+	}
+	o.pending.checkpoint, o.pending.sourceSeq = encoded, checkpoint.SourceSeq
+	maps.Copy(o.pending.state, state)
+	return nil
+}
+
+// checkStateKey refuses key unless a state batch may write it: a key of envoy_fanout that is not
+// the owner key, which only the owner's compare-and-set writes, nor a checkpoint, which the batch
+// writes itself.
+func (o *Owner) checkStateKey(key string) error {
+	switch {
+	case !validKey(key):
+		return fmt.Errorf("store: %q is no key of %s", key, stateStream)
+	case strings.HasPrefix(key, "owner."), strings.HasPrefix(key, "checkpoint."):
+		return fmt.Errorf("store: a state batch writes no owner key nor checkpoint, not %q", key)
+	}
+	return nil
+}
+
+// validKey reports whether key is a key nats.go's KV takes: tokens of letters, digits and -/_=,
+// joined by single dots.
+func validKey(key string) bool {
+	if key == "" || strings.HasPrefix(key, ".") || strings.HasSuffix(key, ".") || strings.Contains(key, "..") {
+		return false
+	}
+	return !strings.ContainsFunc(key, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-/_=.", r))
+	})
+}
+
+// Hold holds the source at seq of ENVOY_NOTIFICATIONS, which the owner's arm pulled and processed,
+// a source with no recipients among them, until a state batch the owner commits carries a
+// checkpoint at or past it, and calls ack, its acknowledgement, then; it calls ack at once for a
+// source the accepted checkpoint covers already, a delivery again of one, and answers its error.
+// The owner acknowledges no source above its accepted checkpoint, so a source a new owner must
+// process again stays on the partition's durable. A stopped owner holds nothing and acknowledges
+// nothing: Hold answers its stop.
+func (o *Owner) Hold(seq uint64, ack func() error) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.stopped != nil {
+		return o.stopped
+	}
+	if seq <= o.accepted {
+		return ack()
+	}
+	o.held = append(o.held, heldSource{seq: seq, ack: ack})
+	return nil
+}
+
+// Checkpoint commits the pending progress as one state batch, then acknowledges every held source
+// the committed checkpoint covers; with no pending progress it writes nothing. The batch is one
+// NATS atomic batch on envoy_fanout's stream (commitBatch): the changed state keys, in ascending
+// order, then the checkpoint, each message conditional on the owner key's last sequence being the
+// owner's revision, so the stream commits all of it only while the owner key is the owner's, and
+// none of it otherwise. A batch the stream does not commit stops the owner (ErrStateWriteRefused).
+func (o *Owner) Checkpoint(ctx context.Context) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.commitLocked(ctx)
+}
+
+func (o *Owner) commitLocked(ctx context.Context) error {
+	if o.stopped != nil {
+		return o.stopped
+	}
+	if o.pending == nil {
+		return nil
+	}
+	entries := make([]batchEntry, 0, len(o.pending.state)+1)
+	for _, key := range slices.Sorted(maps.Keys(o.pending.state)) {
+		entries = append(entries, batchEntry{key: key, value: o.pending.state[key]})
+	}
+	entries = append(entries, batchEntry{key: CheckpointKey(o.cfg.Partition), value: o.pending.checkpoint})
+	if err := commitBatch(ctx, o.h.js, stateSubject(OwnerKey(o.cfg.Partition)), o.revision, entries); err != nil {
+		return o.stopLocked(ErrStateWriteRefused, err)
+	}
+	o.accepted = o.pending.sourceSeq
+	o.pending = nil
+	kept := o.held[:0]
+	for _, source := range o.held {
+		if source.seq > o.accepted {
+			kept = append(kept, source)
+			continue
+		}
+		if err := source.ack(); err != nil {
+			o.log.Warn("a source the accepted checkpoint covers stays unacknowledged until it is delivered again",
+				"partition", o.cfg.Partition, "seq", source.seq, "checkpoint", o.accepted, "error", err)
+		}
+	}
+	o.held = kept
+	return nil
+}
+
+// RefreshFences stores a new version of both fences, the copy fence and then the mailbox fence,
+// through the protocol that installed them. It confirms first that the owner key is still at the
+// owner's revision, by writing the owner's record again at that revision, which the key's leader
+// alone judges; installs each fence as a contender does (install), deleting every older version
+// before it stores and the version it replaced after; and records both new sequences in the owner
+// key. The same call repairs a fence whose versions are gone, or whose current version is a former
+// owner's late install. A write it cannot make stops the owner (ErrFenceWriteFailed); a fence that
+// holds a higher term's version, or an owner key that moved, stops it superseded.
+func (o *Owner) RefreshFences(ctx context.Context) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.stopped != nil {
+		return o.stopped
+	}
+	if err := o.writeRecordLocked(ctx, o.record); err != nil {
+		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("confirm the owner revision before a fence write: %w", err))
+	}
+	record := o.record
+	for _, fence := range []struct {
+		f   Fence
+		seq *uint64
+	}{
+		{copyFenceOf(o.cfg.Partition), &record.CopyFenceSeq},
+		{mailboxFenceOf(o.cfg.Partition), &record.MailboxFenceSeq},
+	} {
+		version := listenerwire.FanoutFence{Term: o.term, Holder: o.cfg.Holder, Phase: listenerwire.FanoutPhaseActive}
+		seq, err := install(ctx, o.h.js, fence.f, version, o.log)
+		if err != nil {
+			return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("refresh %s: %w", fence.f.Subject, err))
+		}
+		// Every write under the replaced version is refused from here on: the owner's writes take
+		// the new sequence at once.
+		*fence.seq = seq
+		o.record = record
+	}
+	if err := o.writeRecordLocked(ctx, record); err != nil {
+		return o.stopLocked(ErrFenceWriteFailed, fmt.Errorf("record the refreshed fences in the owner key: %w", err))
+	}
+	return nil
+}
+
+// writeRecordLocked writes record to the owner key by compare-and-set on the owner's revision,
+// and takes the revision it is stored at.
+func (o *Owner) writeRecordLocked(ctx context.Context, record listenerwire.FanoutOwner) error {
+	value, err := listenerwire.EncodeFanout(record)
+	if err != nil {
+		return err
+	}
+	revision, err := o.h.state.Update(ctx, OwnerKey(o.cfg.Partition), value, o.revision)
+	if errors.Is(err, jetstream.ErrKeyExists) {
+		return fmt.Errorf("the owner key moved past revision %d: %w: %w", o.revision, ErrSuperseded, err)
+	}
+	if err != nil {
+		return err
+	}
+	o.revision = revision
+	return nil
+}
+
+// RenewLiveness writes the partition's liveness key: the owner's holder and term. A stopped owner
+// renews nothing and answers its stop.
+func (o *Owner) RenewLiveness(ctx context.Context) error {
+	if err := o.Err(); err != nil {
+		return err
+	}
+	value, err := listenerwire.EncodeFanout(listenerwire.FanoutLiveness{Holder: o.cfg.Holder, Term: o.term})
+	if err != nil {
+		return err
+	}
+	if _, err := o.h.liveness.Put(ctx, LivenessKey(o.cfg.Partition), value); err != nil {
+		return fmt.Errorf("store: renew partition %d's liveness: %w", o.cfg.Partition, err)
+	}
+	return nil
+}
+
+// ReadSkipped reads, from ENVOY_NOTIFICATIONS' leader, each source stored on filter after sequence
+// after and before sequence before, in stream order: the sources a delivery at before skipped past
+// the last one the owner processed, at after. A former owner's outstanding pull holds them on the
+// partition's durable until the durable's acknowledgement wait lapses; the owner's arm reads them
+// so, and processes them in order, rather than wait for their delivery. A stopped owner reads
+// nothing and answers its stop.
+func (o *Owner) ReadSkipped(ctx context.Context, filter string, after, before uint64) ([]*jetstream.RawStreamMsg, error) {
+	if err := o.Err(); err != nil {
+		return nil, err
+	}
+	var skipped []*jetstream.RawStreamMsg
+	for next := after + 1; next < before; {
+		msg, err := bus.NextBySubject(ctx, o.h.js, bus.Stream, filter, next)
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("store: read the sources on %s after %d and before %d: %w", filter, after, before, err)
+		}
+		if msg.Sequence >= before {
+			break
+		}
+		skipped = append(skipped, msg)
+		next = msg.Sequence + 1
+	}
+	return skipped, nil
+}
+
+// Run keeps the owner's intervals on its clock until ctx ends or the owner stops, and returns why:
+// ctx's error, or the owner's stop. It renews the partition's liveness as it starts and each
+// LivenessEvery after; commits the pending progress each CheckpointEvery; and refreshes both fences
+// each FenceRefreshEvery. Each next tick is armed once the work of the one before is done
+// (clock.Ticker). A liveness renewal that fails is reported and tried again at the next tick; a
+// state batch or a fence write that fails stops the owner.
+func (o *Owner) Run(ctx context.Context) error {
+	checkpoints := clock.NewTicker(o.clock, cmp.Or(o.cfg.CheckpointEvery, CheckpointEvery), false)
+	defer checkpoints.Stop()
+	liveness := clock.NewTicker(o.clock, cmp.Or(o.cfg.LivenessEvery, LivenessEvery), true)
+	defer liveness.Stop()
+	refreshes := clock.NewTicker(o.clock, cmp.Or(o.cfg.FenceRefreshEvery, FenceRefreshEvery), false)
+	defer refreshes.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-o.ctx.Done():
+			return o.Err()
+		case <-checkpoints.C():
+			checkpoints.Took()
+			if err := o.Checkpoint(ctx); err != nil {
+				return err
+			}
+			checkpoints.Next()
+		case <-liveness.C():
+			liveness.Took()
+			if err := o.RenewLiveness(ctx); err != nil {
+				if stop := o.Err(); stop != nil {
+					return stop
+				}
+				o.log.Warn("the owner's liveness renewal failed; it renews again at its next tick",
+					"partition", o.cfg.Partition, "term", o.term, "error", err)
+			}
+			liveness.Next()
+		case <-refreshes.C():
+			refreshes.Took()
+			if err := o.RefreshFences(ctx); err != nil {
+				return err
+			}
+			refreshes.Next()
+		}
+	}
+}
