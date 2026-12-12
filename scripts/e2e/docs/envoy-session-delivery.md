@@ -84,7 +84,8 @@ It also refuses a base URL that [`lib/model-endpoint.sh`](./lib/model-endpoint.m
 Before any session starts, that file's `codex_install_pinned`, which installs the outside agent's Codex leg's Codex too, installs Codex with `npm install --prefix <evidence>/codex --no-save --no-audit --no-fund --ignore-scripts --loglevel=error @openai/codex@0.171.0`.
 Before any installed code runs, it compares the integrity npm's hidden lockfile (`codex/node_modules/.package-lock.json`) records for `node_modules/@openai/codex` and `node_modules/@openai/codex-linux-x64` with the two values that file pins.
 It then runs the native binary, `node_modules/@openai/codex-linux-x64/vendor/*/bin/codex` and never npm's node wrapper, with only `PATH` and `HOME`, and requires `--version` to print `codex-cli 0.171.0`.
-A failed install, a missing or different integrity, a missing binary or another version fails the run (exit 1), naming the command or the binary, what it got and wanted, and the log that says why, with that log's first 300 characters.
+A failed install, a missing or different integrity, a missing binary or another version fails the run (exit 1).
+Its one line names npm's log under `logs/` for a failed install or a missing binary, the lockfile with the integrity it recorded and the pinned one for an integrity, and the binary with what it printed and its log under `logs/` for another version; it quotes none of those logs.
 
 The model preflight follows, with the key the script read once from `SESSION_DELIVERY_MODEL_KEY_FILE`.
 `GET <base>/models` must answer 200 and list the model.
