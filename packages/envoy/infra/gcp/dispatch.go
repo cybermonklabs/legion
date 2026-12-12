@@ -122,7 +122,9 @@ const (
 
 // dispatchConnectionsPerPod is the most connections one app pod opens to Postgres: envoy-dispatch's
 // store.ConnectionsPerProcess (packages/envoy/internal/dispatch/store/pool.go), the sum of its
-// counted pools (the boot repairs take the parent status fix's caller) and its permanent listeners.
+// counted pools (the boot repairs take the parent status fix's caller), its health retirement
+// allowance (one backend of a failed health connection still closing while the health pool's
+// replacement connects) and its permanent listeners.
 // The listener's and the front door's pods open none.
 // TestDispatchConnectionsPerPodIsTheServers fails when a counted pool's size changes and this
 // does not.

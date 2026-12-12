@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
@@ -491,10 +492,8 @@ func runEvery(ctx context.Context, interval time.Duration, tick func(context.Con
 		if ctx.Err() != nil {
 			return
 		}
-		select {
-		case <-ctx.Done():
+		if clock.Real().Sleep(ctx, interval-time.Since(started)) != nil {
 			return
-		case <-time.After(interval - time.Since(started)):
 		}
 	}
 }

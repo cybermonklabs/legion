@@ -218,7 +218,7 @@ case_record_readers() (
 #!/usr/bin/env bash
 if [ "$1" = build-info ]; then echo 'checkout false'; fi
 BASH
-  # main's replay commands require every PostgreSQL tool they run to be major 18 (common.sh).
+  # The replay commands in common.sh require every PostgreSQL tool they run to be major 18.
   printf '#!/usr/bin/env bash\necho "postgres (PostgreSQL) 18.6"\n' >"$PGBIN/postgres"
   cat >"$PGBIN/pg_dump" <<'BASH'
 #!/usr/bin/env bash
