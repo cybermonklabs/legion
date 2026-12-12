@@ -477,7 +477,10 @@
       "id": "C1",
       "reads": "ArtifactApprovalSchema, exported and invoked by no deployed reader",
       "anchors": [
-        ["contracts/src/dispatch-api-documents.ts", "export const ArtifactApprovalSchema = z"]
+        [
+          "contracts/src/dispatch-api-documents.ts",
+          "export const ArtifactApprovalSchema = /* @__PURE__ */ lazySchema(\"ArtifactApprovalSchema\", () =>"
+        ]
       ],
       "mode": "zod strict",
       "held": [
@@ -494,23 +497,23 @@
       "anchors": [
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const ArtifactSchema = z.strictObject("
+          "export const ArtifactSchema = /* @__PURE__ */ lazySchema(\"ArtifactSchema\", () =>"
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const WrittenArtifactCreatedEventPayloadSchema = z"
+          "export const WrittenArtifactCreatedEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const ArtifactRenamedEventPayloadSchema = z"
+          "export const ArtifactRenamedEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const ArtifactRemovedEventPayloadSchema = z"
+          "export const ArtifactRemovedEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const ArtifactCreatedEventPayloadSchema = z.object({"
+          "export const ArtifactCreatedEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ]
       ],
       "mode": "zod strict",
@@ -526,14 +529,17 @@
       "id": "C3",
       "reads": "VersionSchema and the version event's written and bus readings",
       "anchors": [
-        ["contracts/src/dispatch-api-documents.ts", "export const VersionSchema = z.strictObject("],
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const WrittenArtifactVersionEventPayloadSchema = z"
+          "export const VersionSchema = /* @__PURE__ */ lazySchema(\"VersionSchema\", () =>"
         ],
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const ArtifactVersionEventPayloadSchema = z.object({"
+          "export const WrittenArtifactVersionEventPayloadSchema = /* @__PURE__ */ lazySchema("
+        ],
+        [
+          "contracts/src/dispatch-api-documents.ts",
+          "export const ArtifactVersionEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ]
       ],
       "mode": "zod strict",
@@ -548,7 +554,7 @@
       "anchors": [
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const WrittenArtifactReviewEventPayloadSchema = z"
+          "export const WrittenArtifactReviewEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ]
       ],
       "mode": "zod strict",
@@ -563,7 +569,7 @@
       "anchors": [
         [
           "contracts/src/dispatch-api-documents.ts",
-          "export const ArtifactReviewEventPayloadSchema = z.object({"
+          "export const ArtifactReviewEventPayloadSchema = /* @__PURE__ */ lazySchema("
         ]
       ],
       "mode": "zod strip",
@@ -579,7 +585,10 @@
       "id": "C6",
       "reads": "DispatchEventSchema and readDispatchPayload, the general event and frame readers",
       "anchors": [
-        ["contracts/src/dispatch-api-events.ts", "export const DispatchEventSchema = z.object({"],
+        [
+          "contracts/src/dispatch-api-events.ts",
+          "export const DispatchEventSchema = /* @__PURE__ */ lazySchema(\"DispatchEventSchema\", () =>"
+        ],
         ["contracts/src/dispatch-api-targeted.ts", "export function readDispatchPayload("]
       ],
       "mode": "zod passthrough",
@@ -738,9 +747,18 @@
       "id": "T6",
       "reads": "envoy-client's review, plan-review and approval-request writes and their rows",
       "anchors": [
-        ["envoy-client/src/dispatch-write-rows.ts", "reviewArtifact: z.looseObject({"],
-        ["envoy-client/src/dispatch-write-rows.ts", "planApprove: z.looseObject({"],
-        ["envoy-client/src/dispatch-write-rows.ts", "requestApproval: z.looseObject({"]
+        [
+          "envoy-client/src/dispatch-write-rows.ts",
+          "reviewArtifact: /* @__PURE__ */ lazySchema(\"WRITE_ROWS.reviewArtifact\", () =>"
+        ],
+        [
+          "envoy-client/src/dispatch-write-rows.ts",
+          "planApprove: /* @__PURE__ */ lazySchema(\"WRITE_ROWS.planApprove\", () =>"
+        ],
+        [
+          "envoy-client/src/dispatch-write-rows.ts",
+          "requestApproval: /* @__PURE__ */ lazySchema(\"WRITE_ROWS.requestApproval\", () =>"
+        ]
       ],
       "mode": "zod loose",
       "held": [
