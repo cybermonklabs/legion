@@ -300,6 +300,18 @@
       "dispatch_only": true
     },
     {
+      "script": "first-message-reviewer-wait.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": true,
+      "evidence_variable": "FIRST_MESSAGE_REVIEWER_WAIT_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "The driver starts its own NATS and listener, uses the CI PostgreSQL service, a scripted model and a GitHub stand-in of its own, and needs no external credential.",
+      "jj": true,
+      "dispatch_only": true
+    },
+    {
       "script": "first-message-phase.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

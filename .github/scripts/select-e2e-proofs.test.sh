@@ -469,7 +469,7 @@ check "  no traceback" "$(is "$(contains "$out" Traceback)" false)"
 # kind_sandbox_worker_image, which names the image by HEAD's commit): each dispatch of one must
 # have its run build that image first, so each row carries head_worker_image true. The last case
 # below holds this list to what scripts/e2e/ calls.
-head_image_rows="automatic-upgrade-kind.sh cache-remake-kind.sh issue-pod-start-kind.sh issue-pod-start-small-kind.sh role-profile-kind.sh shared-clone-kind.sh shared-review-kind.sh"
+head_image_rows="automatic-upgrade-kind.sh cache-remake-kind.sh first-message-pod-kind.sh issue-pod-start-kind.sh issue-pod-start-small-kind.sh role-profile-kind.sh shared-clone-kind.sh shared-review-kind.sh"
 hosted_scripts=$(python3 -c 'import json, pathlib, sys
 rows = json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]
 print(" ".join(sorted(row["script"] for row in rows if not row.get("dispatch_only", False))))' "$script_dir/../e2e-scripts.json")
@@ -504,6 +504,9 @@ for name in $every_hosted_script; do
     "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
   case "$name" in
     claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | provider-error-retry.sh | role-prompt-rule.sh | shared-review-kind.sh) omp=true ;;
+    first-message-completion.sh | first-message-failed-keep.sh | first-message-lifecycle.sh | first-message-phase.sh) omp=true ;;
+    first-message-receipt.sh | first-message-removed.sh | first-message-revalidate.sh | first-message-reviewer-wait.sh) omp=true ;;
+    first-message-scope.sh | first-message-stopped.sh | first-message-suspension.sh | first-message-unkept.sh) omp=true ;;
     *) omp=false ;;
   esac
   check "  and has the job install Oh My Pi exactly when its panes run it" "$(is "$(proof_field 0 omp)" "$omp")"

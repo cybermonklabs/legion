@@ -44,7 +44,7 @@ func TestAReviewerFirstMessageWaitsForItsPullRequest(t *testing.T) {
 	issuer, identity := firstMessageIdentity(t)
 	listener := testbuild.EnvoyBinary(t, "./cmd/listener")
 	r := startRig(t, rigOptions{
-		script: "scripts/e2e/first-message-receipt.sh", model: rigModelStandin, dispatch: true,
+		script: "scripts/e2e/first-message-reviewer-wait.sh", model: rigModelStandin, dispatch: true,
 		listenerBinary: listener, dispatchTokenFile: identity,
 		listenerEnv: []string{"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal},
