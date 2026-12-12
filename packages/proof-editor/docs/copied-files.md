@@ -191,7 +191,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 63. What Dispatch's editor widget module and its node views take from the editing entry (`.`), so that the web app imports no editor library itself.
     `src/lib.ts` re-exports `DOMSerializer` and `ProseMirrorNode` from `./display`, `TextSelection` from `@milkdown/kit/prose/state`, `EditorView`, `NodeView`, `NodeViewConstructor` and `ViewMutationRecord` from `@milkdown/kit/prose/view`, and Yjs's `Doc` as `YDoc`.
-    It re-exports legion's own `createProofDoc` from `./proof-doc`, `holdEditsToBlock` from `./block-edit-hold`, and `AnchoredBlockView`, `askBlockEditingPlugin`, `editingAskBlockPos`, `portalSlot`, `readingsInOpenAsks`, `readingsInOpenAsksPlugin`, `SlottedBlockView`, `AnchoredBlock`, `AnchoredBlockHost` and `AskStateOf` from `./typed-block-views`.
+    It re-exports legion's own `createProofDoc` from `./proof-doc`, `holdEditsToBlock` from `./block-edit-hold`, and `AnchoredBlockView`, `AnchoredNodeView`, `askBlockEditingPlugin`, `editingAskBlockPos`, `portalSlot`, `readingsInOpenAsks`, `readingsInOpenAsksPlugin`, `SlottedBlockView`, `AnchoredBlock`, `AnchoredBlockHost` and `AskStateOf` from `./typed-block-views`.
 
 64. `src/directive-factories.ts`'s `valueUnquoted` stands between a `jscpd:ignore-start` mark, whose line says why, and a `jscpd:ignore-end` mark: micromark repeats `shortcut`'s code there, and the clone gate (`bun run check:clones` in `packages/dispatch`) reads a repeat of 50 tokens and 5 lines as a new copy unless it is marked.
 
@@ -300,7 +300,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 82. Native math.
     `src/lib.ts` registers the math schemas from `./math` (`mathSchemas`) after the code-block schemas, and `src/lib-headless.ts` reads them through `createProofSchema` (`./proof-schema.ts`, 62), which registers them at the same place.
     The schema always reads math nodes; the parse list's math step (59), `remarkMath` from `./math`, parses new math only where the manifest allows creation: `src/lib.ts` gives `milkdownRemarkPlugins` and `setMarkdown`'s parse, and `src/lib-headless.ts` its parse and `applySerializerRemarkPlugins`, the `math` policy `mathCreatable` answers.
-    The live editor installs `mathInputPlugin` before commonmark and `mathViewPlugin` from `./math-view`, handing it `scrollerLabels` (83).
+    The live editor installs `mathInputPlugin` before commonmark and `mathViewPlugin` from `./math-view`.
     Its code-block view receives the manifest too, so a stored `math` code fence draws as a formula, through `./math-view`'s `mathNodeView`, only where the manifest lets the editor create math.
     The tokenizers, source serializers and formula views stay in those modules.
     Both entry points import `withoutEmptyInlineMath` and `withTextGroupSoftBreaksAsSpaces` from `./math` and apply them in that order before Markdown serialization.

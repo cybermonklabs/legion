@@ -297,6 +297,7 @@ export {
   type AnchoredBlock,
   type AnchoredBlockHost,
   AnchoredBlockView,
+  AnchoredNodeView,
   type AskStateOf,
   askBlockEditingPlugin,
   editingAskBlockPos,

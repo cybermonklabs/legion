@@ -2,6 +2,7 @@ import {
   type AnchoredBlock,
   type AnchoredBlockHost,
   AnchoredBlockView,
+  AnchoredNodeView,
   type AskStateOf,
   askBlockEditingPlugin,
   DOMSerializer,
@@ -214,11 +215,13 @@ class AskBlockView implements NodeView {
  * keeping the library's other node views, and `askBlockEditingPlugin`. Call once per editor,
  * right after it is created.
  *
- * With `anchoredBlock`, every plain block type of the editor's schema that has no node view yet -
- * a paragraph, a heading, a quote, a list - takes `AnchoredBlockView`, which gives the one block
- * that `anchoredBlock` names a slot for a thread and draws every other block of those types by
- * its own spec, exactly as the default view does. Without it nothing changes: the document's own
- * page installs no such view at all.
+ * With `anchoredBlock`, a plain block type with no node view takes `AnchoredBlockView`, which
+ * draws its schema spec and gives the anchored block a thread slot. A type a plugin draws (the
+ * editor's math views, its code-block view) keeps the plugin's view for every block, and the
+ * anchored block of that type takes the slot beside that view (`AnchoredNodeView`), which keeps
+ * its drawing and editing rules. A type this function or the view's own props draw keeps its view
+ * and takes no slot. Without it nothing changes: the document's own page installs no anchored
+ * views at all.
  *
  * With `requirementSlots`, a `requirement` takes `RequirementBlockView`, which draws it as the
  * typed block's own view does and gives it the two slots the live spec's coverage marks are drawn
@@ -286,11 +289,40 @@ export function installTypedBlocks(
     // one; a redraw that mounts the next view before destroying the last leaves it last either
     // way.
     const publishAnchored = () => anchoredBlock.onHostChange([...anchored.values()].at(-1));
+    // The types this function and the view's own props already draw keep their views as before.
+    const drawnHere = new Set(Object.keys(nodeViews));
+    // A plugin's node view (the editor's math views, its code-block view) loses to a direct prop
+    // in ProseMirror, so it is read here, before setProps installs the direct props, and kept.
+    const pluginViews: Record<string, NodeViewConstructor> = {};
+    view.someProp("nodeViews", (views) => {
+      for (const [name, construct] of Object.entries(views)) {
+        if (!drawnHere.has(name)) pluginViews[name] ??= construct;
+      }
+      return false;
+    });
     for (const type of Object.values(view.state.schema.nodes)) {
       if (!type.isBlock || type.name === "doc" || type.spec.toDOM === undefined) {
         continue;
       }
-      if (type.name in nodeViews) {
+      if (drawnHere.has(type.name)) {
+        continue;
+      }
+      const innerView = pluginViews[type.name];
+      if (innerView !== undefined) {
+        nodeViews[type.name] = (...args) => {
+          const inner = innerView(...args);
+          const [node] = args;
+          return node.attrs.blockId === anchoredBlock.blockId
+            ? new AnchoredNodeView(
+                node,
+                inner,
+                view.dom.ownerDocument,
+                anchoredBlock.blockId,
+                anchored,
+                publishAnchored
+              )
+            : inner;
+        };
         continue;
       }
       nodeViews[type.name] = (node: ProseMirrorNode) =>

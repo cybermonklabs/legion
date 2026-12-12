@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { beforeAll, expect, mock, test } from "bun:test";
 import { type AnchoredBlockHost, AnchoredBlockView } from "@legion/proof-editor";
 import {
   type EditorView,
@@ -42,7 +42,10 @@ function paragraph(blockId: string, text: string): ProseMirrorNode {
 
 /** Installs the typed blocks on a stand-in for the editor's view - the one seam `installTypedBlocks`
  *  needs - and answers the node views it registered and the host slots it published. */
-function install(anchoredBlockId: string | undefined) {
+function install(
+  anchoredBlockId: string | undefined,
+  pluginNodeViews: Record<string, (node: ProseMirrorNode) => NodeView> = {}
+) {
   const dom = document.createElement("div");
   const props: { nodeViews?: Record<string, (node: ProseMirrorNode) => NodeView> } = {};
   const hosts: (AnchoredBlockHost | undefined)[] = [];
@@ -51,6 +54,17 @@ function install(anchoredBlockId: string | undefined) {
   const view = {
     dom,
     props,
+    someProp: (
+      name: "nodeViews",
+      read: (views: NonNullable<typeof props.nodeViews>) => unknown
+    ) => {
+      for (const views of [props[name], pluginNodeViews]) {
+        if (views === undefined) continue;
+        const result = read(views);
+        if (result) return result;
+      }
+      return undefined;
+    },
     setProps: (next: Record<string, unknown>) => Object.assign(props, next),
     state: { schema },
   } as unknown as EditorView;
@@ -117,6 +131,109 @@ test("the anchored block's node view draws the block and a slot a thread portals
 
   anchored.destroy?.();
   expect(hosts.at(-1)).toBeUndefined();
+});
+
+test("a plugin's node view still draws a block that is not anchored", () => {
+  const inner: NodeView = { dom: document.createElement("section") };
+  const draw = mock(() => inner);
+  const { hosts, nodeViews } = install("b-2", { paragraph: draw });
+  const node = paragraph("b-1", "Before");
+  expect(nodeViews.paragraph?.(node)).toBe(inner);
+  expect(draw).toHaveBeenCalledWith(node);
+  expect(hosts).toEqual([]);
+});
+
+test("an anchored plugin node view keeps its DOM, hooks and published thread slot", () => {
+  const dom = document.createElement("section");
+  const contentDOM = document.createElement("p");
+  dom.append(contentDOM);
+  const update = mock<NonNullable<NodeView["update"]>>(() => true);
+  const selectNode = mock(() => {});
+  const deselectNode = mock(() => {});
+  const setSelection = mock<NonNullable<NodeView["setSelection"]>>(() => {});
+  const stopEvent = mock(() => false);
+  const ignoreMutation = mock(() => false);
+  const destroy = mock(() => {
+    // The inner view is torn down before the host is removed from the registry.
+    expect(hosts.at(-1)).toBeDefined();
+  });
+  const inner: NodeView = {
+    contentDOM,
+    deselectNode,
+    destroy,
+    dom,
+    ignoreMutation,
+    selectNode,
+    setSelection,
+    stopEvent,
+    update,
+  };
+  const { hosts, nodeViews } = install("b-2", { paragraph: () => inner });
+  const anchored = nodeViews.paragraph?.(paragraph("b-2", "The anchored words"));
+  if (anchored === undefined) throw new Error("no paragraph node view was installed");
+  const frame = anchored.dom as HTMLElement;
+  expect(frame.dataset.dispatchThreadAnchor).toBe("b-2");
+  expect(frame.firstElementChild).toBe(dom);
+  expect(anchored.contentDOM).toBe(contentDOM);
+  const slot = frame.lastElementChild as HTMLElement;
+  expect(slot.dataset.dispatchThreadSlot).toBe("b-2");
+  expect(slot.getAttribute("contenteditable")).toBe("false");
+  expect(hosts).toEqual([{ blockId: "b-2", key: expect.any(Number), slot }]);
+
+  const next = paragraph("b-2", "Reworded");
+  const decorations: Parameters<NonNullable<NodeView["update"]>>[1] = [];
+  const innerDecorations = null as never;
+  expect(anchored.update?.(next, decorations, innerDecorations)).toBe(true);
+  expect(update).toHaveBeenLastCalledWith(next, decorations, innerDecorations);
+  update.mockReturnValueOnce(false);
+  expect(anchored.update?.(next, decorations, innerDecorations)).toBe(false);
+  expect(anchored.update?.(paragraph("b-3", "Elsewhere"), [], innerDecorations)).toBe(false);
+  expect(update).toHaveBeenCalledTimes(2);
+
+  anchored.selectNode?.();
+  anchored.deselectNode?.();
+  anchored.setSelection?.(1, 2, document);
+  expect(selectNode).toHaveBeenCalledTimes(1);
+  expect(deselectNode).toHaveBeenCalledTimes(1);
+  expect(setSelection).toHaveBeenCalledWith(1, 2, document);
+  expect(selectNode.mock.contexts[0]).toBe(inner);
+  expect(deselectNode.mock.contexts[0]).toBe(inner);
+  expect(setSelection.mock.contexts[0]).toBe(inner);
+
+  const inSlot = document.createElement("textarea");
+  slot.append(inSlot);
+  expect(anchored.stopEvent?.({ target: inSlot } as never)).toBe(true);
+  expect(anchored.ignoreMutation?.({ target: inSlot, type: "childList" } as never)).toBe(true);
+  expect(stopEvent).not.toHaveBeenCalled();
+  expect(ignoreMutation).not.toHaveBeenCalled();
+  const event = { target: dom } as never;
+  const mutation = { target: dom, type: "attributes" } as never;
+  expect(anchored.stopEvent?.(event)).toBe(false);
+  expect(anchored.ignoreMutation?.(mutation)).toBe(false);
+  expect(stopEvent).toHaveBeenCalledWith(event);
+  expect(ignoreMutation).toHaveBeenCalledWith(mutation);
+  stopEvent.mockReturnValueOnce(true);
+  ignoreMutation.mockReturnValueOnce(true);
+  expect(anchored.stopEvent?.(event)).toBe(true);
+  expect(anchored.ignoreMutation?.(mutation)).toBe(true);
+
+  anchored.destroy?.();
+  expect(destroy).toHaveBeenCalledTimes(1);
+  expect(hosts.at(-1)).toBeUndefined();
+});
+
+test("an anchored plugin node view without hooks keeps ProseMirror's defaults", () => {
+  const dom = document.createElement("section");
+  const { nodeViews } = install("b-2", { paragraph: () => ({ dom }) });
+  const anchored = nodeViews.paragraph?.(paragraph("b-2", "Words"));
+  expect(anchored?.selectNode).toBeUndefined();
+  expect(anchored?.deselectNode).toBeUndefined();
+  expect(anchored?.setSelection).toBeUndefined();
+  expect(anchored?.stopEvent?.({ target: dom } as never)).toBe(false);
+  expect(anchored?.ignoreMutation?.({ target: dom, type: "attributes" } as never)).toBe(true);
+  expect(anchored?.ignoreMutation?.({ target: dom, type: "selection" } as never)).toBe(false);
+  expect(anchored?.update?.(paragraph("b-2", "Reworded"), [], null as never)).toBe(false);
+  anchored?.destroy?.();
 });
 
 test("attributes on a wrapper strictly between an anchored block's root and content hole are not ignored", () => {

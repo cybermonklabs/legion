@@ -176,6 +176,73 @@ export class AnchoredBlockView extends SlottedBlockView {
   }
 }
 
+/** Gives an existing node view a thread slot without replacing its drawing or editing rules.
+ *  Only the slot belongs to the host; the inner view still owns its DOM and lifecycle. */
+export class AnchoredNodeView implements NodeView {
+  readonly dom: HTMLElement;
+  readonly contentDOM: HTMLElement | undefined;
+  readonly selectNode: NodeView["selectNode"];
+  readonly deselectNode: NodeView["deselectNode"];
+  readonly setSelection: NodeView["setSelection"];
+  private readonly slot: HTMLElement;
+  private readonly key = nextHostKey++;
+
+  constructor(
+    private node: ProseMirrorNode,
+    private readonly inner: NodeView,
+    document: Document,
+    private readonly blockId: string,
+    private readonly registry: Map<number, AnchoredBlockHost>,
+    private readonly publish: () => void
+  ) {
+    this.contentDOM = inner.contentDOM;
+    // Leaving absent selection hooks undefined keeps ProseMirror's default behavior.
+    this.selectNode = inner.selectNode?.bind(inner);
+    this.deselectNode = inner.deselectNode?.bind(inner);
+    this.setSelection = inner.setSelection?.bind(inner);
+    this.slot = portalSlot(document, "dispatchThreadSlot", blockId);
+    this.dom = document.createElement("div");
+    this.dom.dataset.dispatchThreadAnchor = blockId;
+    this.dom.append(inner.dom, this.slot);
+    this.registry.set(this.key, { blockId, key: this.key, slot: this.slot });
+    this.publish();
+  }
+
+  update(...args: Parameters<NonNullable<NodeView["update"]>>): boolean {
+    const [node] = args;
+    if (node.type !== this.node.type || node.attrs[BLOCK_ID_ATTR] !== this.blockId) {
+      return false;
+    }
+    if (this.inner.update !== undefined) {
+      if (!this.inner.update(...args)) return false;
+    } else if (!node.sameMarkup(this.node) || (this.contentDOM === undefined && !node.isLeaf)) {
+      // Match ProseMirror's update rule for a custom view without its own update hook.
+      return false;
+    }
+    this.node = node;
+    return true;
+  }
+
+  stopEvent(event: Event): boolean {
+    if (event.target instanceof Node && this.slot.contains(event.target)) return true;
+    return this.inner.stopEvent?.(event) ?? false;
+  }
+
+  ignoreMutation(mutation: ViewMutationRecord): boolean {
+    if (this.slot.contains(mutation.target)) return true;
+    return (
+      this.inner.ignoreMutation?.(mutation) ??
+      (this.contentDOM === undefined && mutation.type !== "selection")
+    );
+  }
+
+  destroy(): void {
+    this.inner.destroy?.();
+    this.registry.delete(this.key);
+    this.publish();
+  }
+}
+
 /** The document position of the `ask` node the selection head sits inside, or undefined when
  * the caret is outside every decision block. */
 export function editingAskBlockPos(state: EditorState): number | undefined {
