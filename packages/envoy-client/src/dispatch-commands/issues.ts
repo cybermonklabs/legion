@@ -91,10 +91,11 @@ function linksWithout<Link extends { readonly url: string }>(
   links: readonly Link[],
   url: string
 ): Link[] {
-  if (!links.some((link) => link.url === url)) {
+  const remaining = links.filter((link) => link.url !== url);
+  if (remaining.length === links.length) {
     throw new Error(`${url} is not linked from ${issueKey}. Nothing was sent.`);
   }
-  return links.filter((link) => link.url !== url);
+  return remaining;
 }
 
 /** The last_seq of the read a link removal computes its remaining set from, which fences the
@@ -391,11 +392,12 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const linked = existingLinks.map((link) => link.url);
   const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
   const sentLinks =
-    requestedLinks === undefined
+    remainingLinks ??
+    (requestedLinks === undefined
       ? undefined
       : requestedLinks.length === 0
         ? []
-        : [...existingLinks, ...newLinks.map((url) => ({ url }))];
+        : [...existingLinks, ...newLinks.map((url) => ({ url }))]);
   // A rank with neither neighbour is not a no-op: the server ranks the issue last in its
   // project. So an ordinary update sends no rank key at all.
   const rank =
@@ -427,7 +429,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       // clears the day on JSON null and refuses a blank one (400 DUE_DATE_INPUT).
       ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
       ...(sentLinks === undefined ? {} : { external_links: sentLinks }),
-      ...(remainingLinks === undefined ? {} : { external_links: remainingLinks }),
       ...(rank === undefined ? {} : { rank }),
       ...defined("expected_sequence", fence),
       actor,

@@ -2598,10 +2598,9 @@ An explicit `--expected-sequence` wins.
 Otherwise the command uses the `last_seq` from the same read that supplied the links and refuses a missing or invalid sequence.
 A URL not linked from the issue exits 1 with `<URL> is not linked from <KEY>. Nothing was sent.`
 Neither refusal sends a PATCH.
-A concurrent update returns `409 ISSUE_CHANGED`, with no retry or clear-and-add sequence.
+A concurrent update returns `409 ISSUE_CHANGED`, and the command does not retry.
 The removal cannot accompany additions, `--clear-external-links`, a closing reason, `--status done` or status-change options.
-This argument is CLI-only on the going catalogue surface.
-The catalogue refuses it with HTTP 400 before any request and names `dispatch issue-update --remove-external-link`.
+The going catalogue does not take it: it answers `400 GOING_INPUT` before any request and names `dispatch issue-update --remove-external-link`.
 
 Changing an issue's own priority to `0` requires `p0` unless an exception below applies.
 Moves and clears that make work inherit P0 follow the same rule.

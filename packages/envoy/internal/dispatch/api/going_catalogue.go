@@ -971,16 +971,15 @@ func (c GoingCaller) Do(ctx context.Context, action string, arguments map[string
 		return nil, GoingUnknownActionError{Action: action, List: c.Catalogue.list()}
 	}
 	if _, named := arguments["remove_external_link"]; action == "dispatch_issue_update" && named {
-		body, err := json.Marshal(errorBody{
-			Code:  apicode.GoingInput.Name(),
+		name, status, _ := codePair(c.Catalogue.version, apicode.GoingInput)
+		// Two strings, which json.Marshal always encodes.
+		body, _ := json.Marshal(errorBody{
+			Code:  name,
 			Error: "remove_external_link is CLI-only. Use dispatch issue-update --remove-external-link.",
 		})
-		if err != nil {
-			return nil, err
-		}
 		return &http.Response{
-			Status:     fmt.Sprintf("%d %s", http.StatusBadRequest, http.StatusText(http.StatusBadRequest)),
-			StatusCode: http.StatusBadRequest,
+			Status:     fmt.Sprintf("%d %s", status, http.StatusText(status)),
+			StatusCode: status,
 			Header:     http.Header{"Content-Type": []string{"application/json"}},
 			Body:       io.NopCloser(bytes.NewReader(body)),
 		}, nil
