@@ -557,8 +557,8 @@ export function text(node: ts.Node): string {
 // Scope: what an identifier inside a component names.
 
 export type Found =
-  | { readonly kind: "prop"; readonly prop: string }
-  | { readonly kind: "props-object" }
+  | { readonly kind: "prop"; readonly prop: string; readonly path?: readonly string[] }
+  | { readonly kind: "props-object"; readonly without?: readonly string[] }
   | {
       readonly kind: "local";
       readonly decl: ts.VariableDeclaration;
@@ -581,6 +581,23 @@ export function bindingNamed(
     } else {
       const inner = bindingNamed(element.name, wanted);
       if (inner !== undefined) return inner === true ? element : inner;
+    }
+  }
+  return undefined;
+}
+
+/** The path inside a destructured value to one of its bindings. */
+export function bindingPath(name: ts.BindingName, target: ts.BindingElement): string[] | undefined {
+  if (ts.isIdentifier(name)) return undefined;
+  for (const [index, element] of name.elements.entries()) {
+    if (ts.isOmittedExpression(element)) continue;
+    const step = ts.isObjectBindingPattern(name)
+      ? (element.propertyName ?? element.name).getText()
+      : String(index);
+    if (element === target) return [step];
+    if (!ts.isIdentifier(element.name)) {
+      const inner = bindingPath(element.name, target);
+      if (inner !== undefined) return [step, ...inner];
     }
   }
   return undefined;
@@ -639,11 +656,21 @@ export function lookup(
     if (ts.isFunctionLike(node)) {
       const params = (node as ts.SignatureDeclaration).parameters;
       for (let index = 0; index < params.length; index++) {
-        const hit = bindingNamed(params[index].name, name);
+        const pattern = params[index].name;
+        const hit = bindingNamed(pattern, name);
         if (hit === undefined) continue;
         if (node === comp.fn) {
           if (hit === true) return { kind: "props-object" };
-          return { kind: "prop", prop: (hit.propertyName ?? hit.name).getText() };
+          if (hit.dotDotDotToken !== undefined && ts.isObjectBindingPattern(pattern)) {
+            return {
+              kind: "props-object",
+              without: pattern.elements
+                .filter((element) => element !== hit)
+                .map((element) => (element.propertyName ?? element.name).getText()),
+            };
+          }
+          const path = bindingPath(pattern, hit);
+          if (path !== undefined) return { kind: "prop", prop: path[0], path: path.slice(1) };
         }
         return { fn: node as ts.SignatureDeclaration, index, kind: "param" };
       }

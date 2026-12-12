@@ -18,13 +18,13 @@ const REASONS = {
   6: "6. The Comments tab's list is not drawn on the Pinned tab, under a phone margin thread, or while the comments read failed (`MarginSheet`, `CommentsTab`), which unmounts a thread's reply and its editor as opening another thread does (the second row, and the edit file's margin card).",
   7: "7. A thread's card is drawn per thread of the open document, keyed by it (`ThreadList`): a thread that leaves the list, by its resolution or another document's list, unmounts its card as opening another thread does, and a resolved thread folded away under Show resolved is the same; its reply is held by its thread's name.",
   8: "8. Which end of a margin thread its reply sits at (`composerFirst`, from `useThreadOrder` in `ThreadCard`) is the reader's thread order, which a pick in the Inbox's display menu changes for every reader on the page at once, and another tab's pick for this tab's readers (`useUserPreference`). A pick moves the reply to the other end of an open card: the card draws the two ends in two places, so the reply's mount ends at one and starts at the other, at the same thread under the same send name (`replyMutationKey`), and the reply drawn there holds what the reply held, as the reply the second row draws on return does.",
-  9: "9. The phone panel's being open or closed is the reader's own (its toggle, its backdrop and Escape, `toggleSheet`) and moves no address: closed, only the stylesheet hides what is in it (`hidden xl:block`), so the compose and every card, reply and editor stay mounted under it, and opening it shows them as they were. Closing it closes a phone thread as Back does (`closeThread`), the first row. The margin opens it for each compose it shows (`openCompactSheet`), which the first two phone rows assert.",
+  9: "9. The phone panel's being open or closed is the reader's own (its toggle, its backdrop and Escape, `toggleSheet`) and moves no address. `ReviewPanel` moves one retained body between ordinary flow and the popup, so the compose and cards in that body stay mounted while the panel closes and opens. Closing it closes a phone thread as Back does (`closeThread`), the first row, unless its reply is still sending: that Thread stays open in its standalone dialog, under the same draft and send name, and returns inside Review when the panel reopens. Moving that phone dialog between hosts may remount its reply; the held-send and draft stores keep it. The margin opens the panel for each compose it shows (`openCompactSheet`), which the first two phone rows assert.",
   10: "10. On a phone a card's tap and a mark's click open the thread full-screen in place of opening it in the list (`onToggleThread`, `selectMarginItem`), so the first row's Back is the way off a thread there, and another thread is opened after it; a comment or ask link only selects its card (`openPhoneThread` false), which moves no composer.",
   11: "11. Where the margin sits moves no composer: the desktop column's width, class and resize handle, the compact layout's `contents` class (`Margin`), and the panel's dialog role, its place at the foot of the screen and its backdrop (`MarginSheet`), and the band the hook holds for the collapsed panel for the floats above it (`useFootInset`). Each branch of the hook only measures a box, publishes a CSS property and gives each scroller under a float its end room (an attribute, a custom property or an inline bottom padding), so it moves no composer. That end room reaches the margin's column and Details' drawer. The expanded panel's own height, published for the editor's selection bar (`--margin-sheet-height`), is the same: a box measured into a property.",
-  12: "12. The rest is focus and scrolling: the compose takes focus once it is on screen (`onScreen`, `autoFocus`), the margin scrolls the compose or a linked card into view only in an open panel (`useMarginListeners`, `useCardHold`), and an open panel or thread view keeps focus inside it and the page still under it (`useDialog`); `useMarginDialogReturn` only records the viewport while a margin dialog is open, to choose its return target as it closes (`useDialog`'s `restoreFocusTo`), the opener or none. None moves an address or ends a mount. The app shell's forms, above every host, are the sign-in file's.",
+  12: "12. The rest is focus and scrolling: the compose takes focus once it is on screen (`onScreen`, `autoFocus`), the margin scrolls the compose or a linked card into view only in an open panel (`useMarginListeners`, `useCardHold`), and the foundation Dialog keeps focus inside an open panel or Thread and locks the page beneath it. Its root keeps the retained body mounted outside the popup; the Portal and Popup own only the modal content. `useMarginDialogReturn` records the viewport while a margin dialog is open, and Dialog's `useOverlayFinalFocus` chooses whether its close returns to the opener or nowhere. `useMarginContent` moves its existing container to the current host and preserves eligible focus, without changing its React ancestry or any draft address. The app shell's forms, above every host, are the sign-in file's.",
   13: "13. The compose's kind (`composer.kind`) changes only by the compose's own Comment, Suggest and Ask switch (`onKindChange`), the reader's own control, which retypes the same mark (`retypeCompose`) and leaves the draft in the field (`useKeptDrafts`), so it re-addresses the same compose and moves nothing it holds.",
   14: "14. A render inside the margin that throws draws the shell's error section in its place (`ErrorBoundary`, \"the margin\", in `app.tsx`), which unmounts the compose and every card as leaving the document does. Each composer keeps what it holds as it goes (`useKeptDrafts`): the compose and an editor by their address (`keepAway`), a thread's reply under its thread's name, written at each keystroke (`unsent.write`), and what was typed over a refusal in its held send (`keepDraft`). Those stores live with the query client, above the boundary (`unsentDraftsOf`, `heldSends`), and so does the compose (`MarginProvider`). The boundary draws the margin again when the page's path changes (`resetKey`, `componentDidUpdate`), with no thread open and no editor (`useMarginSheet` starts again), and its Reload Dispatch reloads the page as the reload rows do. A composer drawn again at its address opens on its draft (`mountDraft`): the compose on its document, a thread's reply when its thread is opened, an editor when its comment's Edit is pressed (beside a newer body where the comment changed, `changedUnder`), as the document-left rows, the another-thread row and the edit file's margin card show.",
-  15: "15. On the new issue page, once its reader turns it on, the margin is Details (`Margin`'s `drawer`, `DetailsDrawer`): the same `MarginSheet` with the same model, under the same `MarginProvider`, in a drawer over the right of the page, so where it sits - its width, its resize handle, its class, and on a phone its dialog role and its shade - moves no composer, as (11) says of the column and the panel. Closed, Details hides itself (`hidden={!open}`) and keeps the compose and every card, reply and editor mounted under it, as (9) says of the phone panel, but for a phone's thread view: on a phone a closed Details draws none (`MarginSheet`'s `phoneThread`), and the thread's reply, unmounted with it, keeps its draft under its send name and comes back when Details opens again, as the Details row shows. Its being open is the reader's own (its Close, its shade, `Shift+M`, and Escape on a phone), or the margin's when a card the reader picked or a link names lands, and on a phone a link followed inside it closes it; none moves an address. Its focus, and its dialog on a phone, are (12)'s.",
+  15: "15. On the new issue page the margin is Details (`Margin`'s `drawer`, `DetailsDrawer`): the same `MarginSheet` model under the same `MarginProvider`, in a drawer over the page. Its width, resize handle, class and phone modal state move no draft address, as (11) says of the column. Closing ordinary Details hides its retained body (`hidden={!open}`), keeping its compose, cards and editors mounted. The phone Thread is separate (`MarginPhoneThread`): a closed Details draws none, intentionally unmounting its reply, which keeps its draft under its send name and returns when Details opens, as the phone Details row shows. Its popup is inside the host's Dialog tree while Details is open. Details opens and closes by its reader controls or the existing landing rules; a plain native link followed inside phone Details closes it. Its native-link and row-request effects attach to the active popup or retained aside, and change no draft address. Its focus and phone modal behavior are (12)'s.",
   16: "16. In Details the margin draws no body until the page registers its typed data (`SheetBody`, `useMarginRegistration`); a reader who turns the new page on or off, or leaves the issue page, also moves the margin between Details and its column (`Margin`'s `drawer`). Losing the registration or replacing that host unmounts the compose and every card as leaving the document does. Each keeps what it holds as (5) and (14) say: its stores and the compose live above the margin, so it comes back as it was when the margin draws it again, as the document-left rows' returns show.",
   17: "17. In Details the neutral margin composition draws its own tabs, compose and cards only while the page's registered documentUp is true (`SheetBody`'s `registration.documentUp`). The page derives it from the authoritative margin documentBridge, which ProofDocument registers as its editor binds and takes back as it unbinds. Before binding, after leaving the document, and after a refused editor connection (onOutsideSchema), that conversation is absent while the page-owned panel stage stays attached. Each disappearance unmounts the compose and every card, reply and editor as leaving the document does; their stores keep what they hold under their existing draft/send names, and they recover when an editor binds again, as the document-left rows' returns show.",
   18: "18. A thread whose root its author deleted takes no reply: Dispatch refuses one (409 POST_DELETED), so the card draws its reply only while the root stands (`ThreadCard`'s `rootDeleted`). A delete that lands while the reply is open unmounts it as opening another thread does, and what it held stays under the thread's reply send name, as the closed card says (`keptReply`). The delete is its author's, not a move of the margin's or the reader's, and Dispatch takes no reply to a deleted root, so no row makes it.",
@@ -166,21 +166,23 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[14],
   }),
   ...answers(
-    "MarginSheet | ThreadCard | conditional | (isPhoneViewport && phoneThread !== undefined && owner !== undefined && visibleArtifact !== undefined) ? …",
+    "MarginPhoneThread | ThreadCard | early return | if (!isPhoneViewport || phoneThread === undefined || owner === undefined || visibleArtifact === undefined) return …",
     cells(`${HOST} · Back, then back (phone thread view)`),
     { reason: REASONS[10] }
   ),
   ...answers(
-    "MarginSheet | ThreadCard | address prop | expanded",
+    "MarginPhoneThread | ThreadCard | address prop | expanded",
     cells(`${HOST} · Back, then back (phone thread view)`)
   ),
-  ...answers("MarginSheet | ThreadCard | address prop | owner={owner}", { reason: REASONS[1] }),
+  ...answers("MarginPhoneThread | ThreadCard | address prop | owner={owner}", {
+    reason: REASONS[1],
+  }),
   ...answers(
-    "MarginSheet | ThreadCard | address prop | thread={phoneThread}",
+    "MarginPhoneThread | ThreadCard | address prop | thread={phoneThread}",
     cells(`${HOST} · Back, then back (phone thread view)`)
   ),
   ...answers(
-    "MarginSheet | ThreadCard | address prop | replyMutationKey={marginReplySendKey(phoneThread.key)}",
+    "MarginPhoneThread | ThreadCard | address prop | replyMutationKey={marginReplySendKey(phoneThread.key)}",
     cells(`${HOST} · Back, then back (phone thread view)`)
   ),
   ...answers("ThreadList | ThreadCard | key | <ThreadCard key={thread.key}>", {
@@ -281,13 +283,13 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · phone · a thread opened over the compose, then Back (the margin's compose)`),
     { reason: REASONS[4] }
   ),
-  ...answers("MarginSheet | MarginComposerSlot | form | <aside className role aria-modal ref>", {
+  ...answers("ReviewPanel | MarginComposerSlot | form | <Dialog open>", {
     reason: REASONS[11],
   }),
-  ...answers("MarginSheet | CommentsTab | form | <aside className role aria-modal ref>", {
+  ...answers("ReviewPanel | CommentsTab | form | <Dialog open>", {
     reason: REASONS[11],
   }),
-  ...answers("MarginSheet | ThreadCard | form | <aside className role aria-modal ref>", {
+  ...answers("MarginPhoneThread | ThreadCard | form | <Dialog open>", {
     reason: REASONS[11],
   }),
   ...answers(
@@ -304,16 +306,16 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[5],
   }),
   ...answers("Margin | MarginSheet | form | collapsed={railShown}", { reason: REASONS[4] }),
-  ...answers("MarginSheet | ThreadCard | form | <section ref>", { reason: REASONS[12] }),
+  ...answers("ReviewPanel | MarginPhoneThread | form | <Dialog open>", { reason: REASONS[12] }),
   ...answers(
-    "MarginSheet | ThreadCard | form | (isPhoneViewport && phoneThread !== undefined && owner !== undefined && visibleArtifact !== undefined) ? …",
+    "MarginPhoneThread | ThreadCard | form | if (!isPhoneViewport || phoneThread === undefined || owner === undefined || visibleArtifact === undefined) return …",
     { reason: REASONS[10] }
   ),
   ...answers(
     'MarginSheet | CommentsTab | form | (tab.value === "comments" && !covered && owner !== undefined && visibleArtifact !== undefined) ? …',
     { reason: REASONS[6] }
   ),
-  ...answers("MarginSheet | - | form | (sheet.expanded && compactSheet) ? …", {
+  ...answers("ReviewPanel | MarginPhoneThread | form | (open) ? …", {
     reason: REASONS[11],
   }),
   ...answers("MarginSheet | - | form | (compactSheet) ? …", { reason: REASONS[11] }),
@@ -331,8 +333,10 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[4],
   }),
   ...answers("Margin | - | form | (railShown) ? …", { reason: REASONS[4] }),
-  ...answers("useDialog | - | form | (open) ? …", { reason: REASONS[12] }),
-  ...answers("useDialog | - | form | if (!open) return …", { reason: REASONS[12] }),
+  ...answers("Dialog | - | form | (open && maskPageKeys) ? …", { reason: REASONS[12] }),
+  ...answers("Dialog | - | form | if (!details.isCanceled && controlledOpen === undefined)", {
+    reason: REASONS[12],
+  }),
   ...answers("useMarginDialogReturn | - | form | if (open)", { reason: REASONS[12] }),
   ...answers(
     "useMarginSheet | - | form | if (ownerId !== undefined && window.matchMedia(COMPACT_VIEWPORT_QUERY).matches)",
@@ -409,7 +413,7 @@ export const coverage: readonly CoverageEntry[] = [
     "DetailsDrawer | MarginSheet | address prop | drawer",
     cells(`${HOST} · phone · Details closed, then reopened (phone thread view)`)
   ),
-  ...answers("DetailsDrawer | MarginSheet | form | <aside className role aria-modal ref>", {
+  ...answers("DetailsDrawer | MarginSheet | form | <aside className>", {
     reason: REASONS[15],
   }),
   ...answers("Margin | DetailsDrawer | form | model={model}", { reason: REASONS[15] }),
@@ -420,7 +424,7 @@ export const coverage: readonly CoverageEntry[] = [
     reason: REASONS[15],
   }),
   ...answers(
-    "DetailsDrawer | - | form | if (drawerBox === null || !open || !isPhoneViewport) return …",
+    "DetailsDrawer | - | form | if (popup === null || drawerBox === null || !open || !isPhoneViewport) return …",
     { reason: REASONS[15] }
   ),
   ...answers("DetailsDrawer | - | form | (isPhoneViewport) ? …", { reason: REASONS[15] }),
@@ -431,4 +435,92 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("SheetBody | CommentsTab | conditional | (registration.documentUp) ? …", {
     reason: REASONS[17],
   }),
+  ...answers("ReviewPanel | MarginComposerSlot | conditional | if (drawer)", {
+    reason: REASONS[16],
+  }),
+  ...answers("ReviewPanel | MarginComposerSlot | early return | if (drawer) return …", {
+    reason: REASONS[16],
+  }),
+  ...answers("ReviewPanel | CommentsTab | conditional | if (drawer)", {
+    reason: REASONS[16],
+  }),
+  ...answers("ReviewPanel | CommentsTab | early return | if (drawer) return …", {
+    reason: REASONS[16],
+  }),
+  ...answers("MarginSheet | ReviewPanel | address prop | drawer={drawer}", {
+    reason: REASONS[16],
+  }),
+  ...answers("MarginSheet | ReviewPanel | address prop | open={reviewOpen}", {
+    reason: REASONS[9],
+  }),
+  ...answers("MarginSheet | ReviewPanel | address prop | thread={drawer ? undefined : model}", {
+    reason: REASONS[15],
+  }),
+  ...answers("DetailsDrawer | MarginPhoneThread | conditional | (phoneOpen) ? …", {
+    reason: REASONS[15],
+  }),
+  ...answers(
+    "DetailsDrawer | MarginPhoneThread | address prop | drawer",
+    cells(`${HOST} · phone · Details closed, then reopened (phone thread view)`)
+  ),
+  ...answers("DetailsDrawer | MarginPhoneThread | address prop | model={model}", {
+    reason: REASONS[15],
+  }),
+  ...answers("ReviewPanel | MarginPhoneThread | conditional | (open) ? …", {
+    reason: REASONS[9],
+  }),
+  ...answers("ReviewPanel | MarginPhoneThread | conditional | !(thread === undefined) ? …", {
+    reason: REASONS[9],
+  }),
+  ...answers("ReviewPanel | MarginPhoneThread | early return | if (drawer) return …", {
+    reason: REASONS[15],
+  }),
+  ...answers(
+    "ReviewPanel | MarginPhoneThread | conditional | (!open && thread !== undefined) ? …",
+    {
+      reason: REASONS[9],
+    }
+  ),
+  ...answers("ReviewPanel | MarginPhoneThread | address prop | drawer={false}", {
+    reason: REASONS[9],
+  }),
+  ...answers("ReviewPanel | MarginPhoneThread | address prop | model={thread}", {
+    reason: REASONS[9],
+  }),
+  ...answers("DetailsDrawer | MarginPhoneThread | form | (phoneOpen) ? …", {
+    reason: REASONS[15],
+  }),
+  ...answers("DetailsDrawer | MarginPhoneThread | form | <Dialog open modal>", {
+    reason: REASONS[15],
+  }),
+  ...answers("DetailsDrawer | MarginSheet | form | <Dialog open modal>", {
+    reason: REASONS[15],
+  }),
+  ...answers("ReviewPanel | MarginPhoneThread | form | (!open && thread !== undefined) ? …", {
+    reason: REASONS[9],
+  }),
+  ...answers(
+    'MarginSheet | ReviewPanel | form | label={compactSheet ? "Review panel" : "Review margin"}',
+    { reason: REASONS[11] }
+  ),
+  ...answers("MarginSheet | ReviewPanel | form | open={reviewOpen}", {
+    reason: REASONS[9],
+  }),
+  ...answers(
+    "DetailsDrawer | - | form | if (surface === null || !open || !isPhoneViewport) return …",
+    { reason: REASONS[15] }
+  ),
+  ...answers("DetailsDrawer | - | form | (phoneOpen) ? …", { reason: REASONS[15] }),
+  ...answers("useMarginContent | - | form | if (previousOpen.current !== open)", {
+    reason: REASONS[12],
+  }),
+  ...answers("useMarginContent | - | form | (open) ? …", { reason: REASONS[12] }),
+  ...answers(
+    "useMarginContent | - | form | if (host === null || container.parentElement === host) return …",
+    { reason: REASONS[12] }
+  ),
+  ...answers(
+    'useMarginContent | - | form | if (!open || host.closest("[inert], [hidden]") !== null) return …',
+    { reason: REASONS[12] }
+  ),
 ];

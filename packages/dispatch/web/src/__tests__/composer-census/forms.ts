@@ -20,6 +20,7 @@ import {
   attribute,
   attributesOf,
   bindingNamed,
+  bindingPath,
   type Comp,
   calleeName,
   callsOf,
@@ -28,6 +29,7 @@ import {
   lookup,
   type Program,
   resolveLocal,
+  tagComp,
   text,
   where,
 } from "./program";
@@ -310,23 +312,6 @@ function computeShape(layout: Layout, node: ts.Node, env: Env): Shape {
       node.templateSpans.map((span) => span.expression),
       env
     );
-  }
-  return undefined;
-}
-
-/** The path inside a destructured value to one of its bindings. */
-function bindingPath(name: ts.BindingName, target: ts.BindingElement): string[] | undefined {
-  if (ts.isIdentifier(name)) return undefined;
-  for (const [index, element] of name.elements.entries()) {
-    if (ts.isOmittedExpression(element)) continue;
-    const step = ts.isObjectBindingPattern(name)
-      ? (element.propertyName ?? element.name).getText()
-      : String(index);
-    if (element === target) return [step];
-    if (!ts.isIdentifier(element.name)) {
-      const inner = bindingPath(element.name, target);
-      if (inner !== undefined) return [step, ...inner];
-    }
   }
   return undefined;
 }
@@ -729,7 +714,16 @@ function elementForm(
 ): { readonly shown: string; readonly why: string } | undefined {
   const names: string[] = [];
   const whys: string[] = [];
-  for (const name of ["className", "role", "aria-modal", "ref"]) {
+  const dialog =
+    tagComp(layout.program, env.unit.mod, opening) ===
+    "@legion/design/src/components/Dialog.tsx#Dialog";
+  for (const name of [
+    "className",
+    "role",
+    "aria-modal",
+    "ref",
+    ...(dialog ? ["open", "modal"] : []),
+  ]) {
     const init = attribute(opening, name)?.initializer;
     if (init === undefined) continue;
     const value = ts.isJsxExpression(init) ? init.expression : init;
@@ -906,6 +900,25 @@ export function readForms(trees: Trees): FormItem[] {
       ) {
         condition = node.left;
         shown = `${text(node.left)} ${node.operatorToken.getText()} …`;
+      }
+      if (ts.isJsxOpeningElement(node) && !wrapping.has(formKey(node))) {
+        const dialog =
+          tagComp(program, unit.mod, node) === "@legion/design/src/components/Dialog.tsx#Dialog";
+        const found = dialog ? elementForm(layout, node, env) : undefined;
+        if (found !== undefined) {
+          addForm(
+            node,
+            mounts,
+            {
+              at: where(node),
+              expression: found.shown,
+              mount: "-",
+              unit: unit.name,
+              why: found.why,
+            },
+            false
+          );
+        }
       }
       // A branch the walk up already found is a form of the mounts it wraps, and only theirs.
       if (condition !== undefined && !wrapping.has(formKey(condition))) {
