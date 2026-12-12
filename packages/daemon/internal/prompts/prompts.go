@@ -47,30 +47,10 @@ type Parts struct {
 	RolePromptPaths []string
 }
 
-// Composer keeps the state-local prompt snapshots: each part (Part), and assembled, the file of
-// each composition's text, its parts joined whole (assemblePrompts).
+// Composer keeps the state-local prompt snapshots under dir: each part (Part), and each
+// composition's text, its parts joined whole, at the path its parts name (composedPath).
 type Composer struct {
-	dir       string
-	assembled map[rolePromptKey]string
-}
-
-// roleVariant is which of a role's compositions a launch takes.
-type roleVariant uint8
-
-const (
-	workerRole roleVariant = iota
-	rootArchitect
-	subOwnerRole
-	terminalController
-	headlessController
-)
-
-// rolePromptKey names one composition: its role, its variant, and whether its launch's repository
-// role file replaces the role's own parts (Replace).
-type rolePromptKey struct {
-	role     claim.Role
-	variant  roleVariant
-	replaced bool
+	dir string
 }
 
 // eachPart calls visit with every role prompt part, by its path under roles/, in lexical order.
@@ -149,53 +129,38 @@ func syncPrompt(path string, body []byte) error {
 	return nil
 }
 
-// assemblePrompts writes the text of each composition Compose, ComposeReplaced, ComposeSubOwner,
-// ControllerPromptPaths and ControllerReplacedPromptPaths give, its parts joined whole
-// (joinParts), to composed/ under the file name of its parts (composedName), and keeps each file's
-// path by its composition. Every issue role's replaced composition joins the same parts, so they
-// share one file.
+// assemblePrompts writes the text of every composition a Composer method gives, its parts joined
+// whole (joinParts), at the path that method returns for those parts (composedPath). Each method
+// builds its parts with the functions this one calls, so every path a method returns names a file
+// written here.
 func (c *Composer) assemblePrompts(source map[string][]byte) error {
-	c.assembled = make(map[rolePromptKey]string, 2*len(compositions)+len(subOwnerRoles)+5)
-	write := func(parts []string) (string, error) {
-		file := filepath.Join(c.dir, "composed", composedName(parts))
-		return file, syncPrompt(file, joinParts(parts, source))
-	}
-	put := func(key rolePromptKey, parts []string) error {
-		file, err := write(parts)
-		c.assembled[key] = file
-		return err
-	}
-	replaced, err := write(issueParts)
-	if err != nil {
-		return err
-	}
+	every := [][]string{replacedParts()}
 	for _, role := range ComposedRoles() {
-		c.assembled[rolePromptKey{role: role, variant: workerRole, replaced: true}] = replaced
-		parts := compositions[role]
-		if err := put(rolePromptKey{role: role, variant: workerRole}, append(parts(false), issueParts...)); err != nil {
-			return err
-		}
+		every = append(every, composeParts(role, false))
 		if role == claim.RoleArchitect {
-			if err := put(rolePromptKey{role: role, variant: rootArchitect}, append(parts(true), issueParts...)); err != nil {
-				return err
-			}
+			every = append(every, composeParts(role, true))
 		}
 	}
 	for _, role := range subOwnerRoles {
-		if err := put(rolePromptKey{role: role, variant: subOwnerRole}, subOwnerParts(role)); err != nil {
-			return err
-		}
+		every = append(every, subOwnerParts(role))
 	}
 	for _, headless := range []bool{false, true} {
-		variant, launch := controllerVariant(headless), controllerLaunchPart(headless)
-		if err := put(rolePromptKey{role: claim.RoleController, variant: variant}, []string{controllerPart, commonPart, launch}); err != nil {
-			return err
-		}
-		if err := put(rolePromptKey{role: claim.RoleController, variant: variant, replaced: true}, []string{commonPart, launch}); err != nil {
+		every = append(every, controllerParts(headless), controllerReplacedParts(headless))
+	}
+	for _, parts := range every {
+		if err := syncPrompt(c.composedPath(parts), joinParts(parts, source)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (c *Composer) composedPath(parts []string) string {
+	return filepath.Join(c.dir, "composed", composedName(parts))
+}
+
+func (c *Composer) composed(parts []string) Parts {
+	return Parts{RolePromptPaths: []string{c.composedPath(parts)}}
 }
 
 // joinParts is the text of a composition: each of its parts' files whole, in the order of parts,
@@ -230,7 +195,7 @@ func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
 	}
-	return c.prompt(rolePromptKey{role: claim.RoleController, variant: controllerVariant(headless)}).RolePromptPaths, nil
+	return c.composed(controllerParts(headless)).RolePromptPaths, nil
 }
 
 // ControllerReplacedPromptPaths is ControllerPromptPaths for a controller whose repository's role
@@ -240,16 +205,15 @@ func (c *Composer) ControllerReplacedPromptPaths(headless bool) ([]string, error
 	if c == nil {
 		return nil, fmt.Errorf("controller role prompt: nil composer")
 	}
-	return c.prompt(rolePromptKey{role: claim.RoleController, variant: controllerVariant(headless), replaced: true}).RolePromptPaths, nil
+	return c.composed(controllerReplacedParts(headless)).RolePromptPaths, nil
 }
 
-// controllerVariant is the controller's composition for its launch: the daemon's headless one, or
-// the operator's in a terminal.
-func controllerVariant(headless bool) roleVariant {
-	if headless {
-		return headlessController
-	}
-	return terminalController
+func controllerParts(headless bool) []string {
+	return []string{controllerPart, commonPart, controllerLaunchPart(headless)}
+}
+
+func controllerReplacedParts(headless bool) []string {
+	return []string{commonPart, controllerLaunchPart(headless)}
 }
 
 // controllerLaunchPart is the part that says how the controller runs: headless where the daemon
@@ -311,7 +275,7 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	return c.prompt(rolePromptKey{role: role, variant: composedVariant(role, isRoot)}), nil
+	return c.composed(composeParts(role, isRoot)), nil
 }
 
 // ComposeReplaced is Compose for a launch whose repository's role file says `mode: replace`
@@ -325,16 +289,15 @@ func (c *Composer) ComposeReplaced(role claim.Role) (Parts, error) {
 	if _, ok := compositions[role]; !ok {
 		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
 	}
-	return c.prompt(rolePromptKey{role: role, variant: workerRole, replaced: true}), nil
+	return c.composed(replacedParts()), nil
 }
 
-// composedVariant is the composition Compose takes for role: the root architect's for an architect
-// on its tree's root, and the role's own otherwise.
-func composedVariant(role claim.Role, isRoot bool) roleVariant {
-	if role == claim.RoleArchitect && isRoot {
-		return rootArchitect
-	}
-	return workerRole
+func composeParts(role claim.Role, isRoot bool) []string {
+	return slices.Concat(compositions[role](isRoot), issueParts)
+}
+
+func replacedParts() []string {
+	return issueParts
 }
 
 // subOwnerRoles are the roles the `owner` of a task can name for its sub-owner, each a role of
@@ -357,7 +320,7 @@ func (c *Composer) ComposeSubOwner(role claim.Role) (Parts, error) {
 		return Parts{}, fmt.Errorf("compose sub-owner prompt: role %q has no sub-owner's prompt; a sub-owner's role is %s or %s",
 			role, strings.Join(names[:len(names)-1], ", "), names[len(names)-1])
 	}
-	return c.prompt(rolePromptKey{role: role, variant: subOwnerRole}), nil
+	return c.composed(subOwnerParts(role)), nil
 }
 
 func subOwnerParts(role claim.Role) []string {
@@ -366,10 +329,6 @@ func subOwnerParts(role claim.Role) []string {
 		parts = ownPart(role)(false)
 	}
 	return slices.Concat(parts, []string{architectPart, subOwnerPart}, issueParts)
-}
-
-func (c *Composer) prompt(key rolePromptKey) Parts {
-	return Parts{RolePromptPaths: []string{c.assembled[key]}}
 }
 
 // ComposeStep puts a deployment-defined role's prompt between the shared pod and common guidance.

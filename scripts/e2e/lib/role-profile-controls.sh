@@ -48,7 +48,7 @@ control_mutation() {
       ;;
     replace-drops-the-shared-parts)
       mutation_file=packages/daemon/internal/prompts/prompts.go
-      mutation_sed='s#^\treplaced, err := write(issueParts)$#\treplaced, err := write(issueParts[1:]) // the negative control: replace keeps no pod part#'
+      mutation_sed='s#^\treturn issueParts$#\treturn issueParts[1:] // the negative control: replace keeps no pod part#'
       mutation_mark='// the negative control: replace keeps no pod part'
       mutation_count=1
       ;;

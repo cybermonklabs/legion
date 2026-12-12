@@ -476,7 +476,7 @@ var tossedKeys = map[string]string{
 // warnedKeys are the settings that no longer exist and that a file may carry all the same, mapped
 // to why setting one changes nothing and what to do instead. The daemon accepts the key, reads no
 // value from it, and warns: the reviewer's rule for this loader is that a refusal must close a
-// vulnerability, and a count nothing reads closes none, so refusing a boot over it would stop a
+// vulnerability, and a key nothing reads closes none, so refusing a boot over it would stop a
 // deployment for a word in a file. The refusal this key would otherwise carry is the warning's
 // own text (Config.Warnings, readKeys), which boot logs and `legion config check`
 // prints, so the operator reads what the refusal would have said and the daemon runs.
@@ -484,6 +484,7 @@ var warnedKeys = map[string]string{
 	"max_fix_attempts":        "nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and prompts each agent of the task's planning, implementation, testing and review steps to revise the plan with the architect's choice of remedy and finish it together on Envoy in place of another review round, once for each value the cap holds, sends the architect a pr-blocked notice at that round and at each counted round after it, and the work goes on (dispatch://INFRA-956 R4)",
 	"pod_update_retask_hours": "no update round asks a worker again, since the round publishes its ask once to each role's topic rather than queueing it as a task, and the round ends at its bound whatever the roles answer; remove pod_update_retask_hours from legion.yaml, where pod_update_grace_minutes is the round's one bound (dispatch://INFRA-2981 R7)",
 	"pod_update_notice_hours": "the controller is told of an update round that outlives its bound once that bound has passed, on no clock of its own; remove pod_update_notice_hours from legion.yaml, where pod_update_grace_minutes, measured from the round's opening, is that bound (dispatch://INFRA-2981 R6)",
+	"role_prompt_files":       "the daemon reads no value from it and no file it names; remove role_prompt_files from legion.yaml, and give a role your own text in its repository's .legion/roles/<role>.md, whose front matter's mode, overlay or replace, says how the file applies to Legion's text",
 }
 
 // migrationKeys are the keys refused with a migration message, mapped to that message verbatim.
