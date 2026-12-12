@@ -1444,6 +1444,20 @@ done <<< "$flags"
     rows = list(go_lines_by_directory("packages/envoy", linux + hand + "\n"))
     if [line for _, line, generated in rows if not generated] != [hand]:
         problems.append("testhooks Linux negative control: a hand-written vet beside the generated loop kept the exception")
+    # The Darwin vet runs cmd/vet through go-vet-tool.sh (GO_VET_TOOL, -vettool): that loop is the
+    # generated vet too, and a hand-written vet of that shape beside it is still named.
+    tool = 'GO_VET_TOOL="$tool" go vet -vettool=../../.github/scripts/go-vet-tool.sh'
+    darwin_tool = "tool=$(go env GOTOOLDIR)/vet\n" + darwin.replace('go vet "$flag"', tool + ' "$flag"')
+    rows = list(go_lines_by_directory("packages/envoy", darwin_tool))
+    if len(rows) != 1 or not rows[0][2]:
+        problems.append("testhooks Darwin -vettool control: the complete generated vet was not read")
+    rows = list(go_lines_by_directory("packages/envoy", darwin_tool.replace(tool + ' "$flag"', tool + " -tags testhooks")))
+    if len(rows) != 1 or rows[0][2]:
+        problems.append("testhooks Darwin -vettool negative control: a vet that lost generated sets kept the exception")
+    hand = "GOOS=darwin GOARCH=arm64 " + tool + " ./..."
+    rows = list(go_lines_by_directory("packages/envoy", darwin_tool + hand + "\n"))
+    if [line for _, line, generated in rows if not generated] != [hand]:
+        problems.append("testhooks Darwin -vettool negative control: a hand-written vet beside the generated loop kept the exception")
     linux_race = """\
 races=$(python3 ../../.github/scripts/go_build_tags.py --race . linux "$goarch")
 if [ -n "$races" ]; then
