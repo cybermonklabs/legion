@@ -125,6 +125,12 @@ test("a strict read at a budget of exactly its weight reads as at a larger one",
     ":::callout{}\n- a\n:::\n",
     "[^1]: a\n\n> [^2]: b\n",
     "a  \nb\\\nc\n",
+    // Hard breaks and body rows weigh little beside the text and cells around them, so a count
+    // that met each of them twice, as a hook run inside a check micromark throws away would,
+    // passes the weight of these.
+    "a  \nb  \nc  \nd\n",
+    "a\\\nb\\\nc\\\nd\n",
+    "| a |\n| - |\n| b |\n| b |\n| b |\n| b |\n",
     "| a |\n| - |\n| b |\n|\nc |\n",
   ];
   let weighed = 0;

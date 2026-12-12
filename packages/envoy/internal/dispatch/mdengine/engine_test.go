@@ -294,11 +294,52 @@ type costRequest struct {
 	Policy   ReadPolicy `json:"policy"`
 }
 
+// docOutline is a ProseMirror document as a cost row compares its tree: each node's type and its
+// children, a text's characters, and the address of each link that marks it.
+type docOutline struct {
+	Type  string `json:"type"`
+	Text  string `json:"text"`
+	Marks []struct {
+		Type  string `json:"type"`
+		Attrs struct {
+			Href string `json:"href"`
+		} `json:"attrs"`
+	} `json:"marks"`
+	Content []docOutline `json:"content"`
+}
+
+func (node docOutline) String() string {
+	if node.Type == "text" {
+		text := fmt.Sprintf("%q", node.Text)
+		for _, mark := range node.Marks {
+			text += " " + mark.Type + " " + mark.Attrs.Href
+		}
+		return text
+	}
+	children := make([]string, len(node.Content))
+	for index, child := range node.Content {
+		children[index] = child.String()
+	}
+	return node.Type + "(" + strings.Join(children, ", ") + ")"
+}
+
+// treesBeforeTheRepair is the tree a cost shape reads as at each number of repeats, by the shape's
+// name, as the parser read it before the patch that made it cheap: the text of every resource
+// title that no `)` closes, the link after them, and the words after that, in one paragraph.
+var treesBeforeTheRepair = map[string]func(repeats int) string{
+	"resource titles": func(repeats int) string {
+		return fmt.Sprintf(`doc(paragraph(%q, "@Alice" link dispatch://agent/x, " now."))`,
+			strings.Repeat("[a](x (", repeats)+" ")
+	},
+}
+
 // TestCostlyInlineReadsStayLinear holds the inline cost repairs of micromark-core-commonmark's patch
 // (packages/proof-editor/docs/upstream.md) to the bundle's complete answers under Bun, with the
-// real adapter's default limits. Each doubling may use at most 2.5 times the previous size's CPU
-// time. A window spans enough clock steps to measure even the smallest read; the least of three
-// windows leaves collection and compilation noise out.
+// real adapter's default limits, and a shape whose tree before the repair is known
+// (treesBeforeTheRepair) to that tree. Each doubling may use at most 2.5 times the previous size's
+// CPU time, and a call past the limit (ErrCPULimit) fails. A window spans enough clock steps to
+// measure even the smallest read; the least of three windows leaves collection and compilation
+// noise out.
 func TestCostlyInlineReadsStayLinear(t *testing.T) {
 	f := readFixture(t)
 	if len(f.CostReads) == 0 {
@@ -345,8 +386,18 @@ func TestCostlyInlineReadsStayLinear(t *testing.T) {
 					if least == 0 || cpu < least {
 						least = cpu
 					}
-					if _, err := decodeAnswer(answer); err != nil {
+					decoded, err := decodeAnswer(answer)
+					if err != nil {
 						t.Fatalf("%d bytes: answered %v", len(markdown), err)
+					}
+					if before, ok := treesBeforeTheRepair[shape.Name]; ok && sample == 0 {
+						var doc docOutline
+						if err := json.Unmarshal(decoded.Doc, &doc); err != nil {
+							t.Fatal(err)
+						}
+						if got, want := doc.String(), before(reading.Repeats); got != want {
+							t.Fatalf("%d bytes: read as %.300s, want the tree before the repair, %.300s", len(markdown), got, want)
+						}
 					}
 					digest := fmt.Sprintf("%x", sha256.Sum256([]byte(answer)))
 					if len(answer) != reading.AnswerBytes || digest != reading.AnswerSHA256 {
@@ -354,9 +405,14 @@ func TestCostlyInlineReadsStayLinear(t *testing.T) {
 							len(markdown), len(answer), digest, reading.AnswerBytes, reading.AnswerSHA256)
 					}
 				}
-				if previousRepeats > 0 && reading.Repeats == 2*previousRepeats && least > previous*5/2 {
-					t.Errorf("%d -> %d repetitions: CPU %v -> %v (%.2fx, at most 2.5x)",
-						previousRepeats, reading.Repeats, previous, least, float64(least)/float64(previous))
+				t.Logf("%d bytes: least CPU %v of the %v limit", len(markdown), least, DefaultCPULimit)
+				if previousRepeats > 0 && reading.Repeats == 2*previousRepeats {
+					ratio := float64(least) / float64(previous)
+					t.Logf("%d -> %d repetitions: %.2fx the CPU time", previousRepeats, reading.Repeats, ratio)
+					if least > previous*5/2 {
+						t.Errorf("%d -> %d repetitions: CPU %v -> %v (%.2fx, at most 2.5x)",
+							previousRepeats, reading.Repeats, previous, least, ratio)
+					}
 				}
 				previous, previousRepeats = least, reading.Repeats
 			}
