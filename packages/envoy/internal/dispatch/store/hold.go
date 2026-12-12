@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -55,6 +57,10 @@ var ErrHoldEnds = errors.New("the hold ends at this step")
 // the caller's mistake, which it answers.
 var ErrHoldIncomplete = errors.New("an owner lock inside a held transaction is not the hold's next lock call")
 
+// ErrRowsBusy asks RunHolding to roll back and wait for an earlier build's row again while keeping
+// its admission keys, so a later caller cannot pass the caller that was admitted first.
+var ErrRowsBusy = errors.New("another transaction holds a row of the held attempt")
+
 // holdAttempts is how many times BeginHoldingAndLock reads and takes its hold before it answers
 // what the last attempt met.
 const holdAttempts = 3
@@ -82,6 +88,7 @@ type HoldStep struct {
 	owners []Owner
 	shared bool
 	keys   []AdvisoryKey
+	rows   []rowWait
 	then   func(ctx context.Context, q Queryer) error
 	budget time.Duration
 }
@@ -94,6 +101,21 @@ func HoldOwnersShared(owners ...Owner) HoldStep { return HoldStep{owners: owners
 
 // HoldKeys holds keys in the order given.
 func HoldKeys(keys ...AdvisoryKey) HoldStep { return HoldStep{keys: keys} }
+
+type rowWait struct {
+	wait, take string
+	args       []any
+}
+
+// AwaitingRows is s with rows a writer of a build before its keys may hold: wait locks them on the
+// held connection before BEGIN, in tries of SessionLockTry (each a batch of RowTryBound and wait, an
+// implicit transaction that gives the rows back as it ends), and take locks them NOWAIT in the
+// transaction's first round trip. Only RunHolding reads it: a writer that takes a row between the
+// wait and the take answers ErrRowsBusy, and RunHolding waits again keeping its keys.
+func (s HoldStep) AwaitingRows(wait, take string, args ...any) HoldStep {
+	s.rows = append(slices.Clone(s.rows), rowWait{wait: wait, take: take, args: args})
+	return s
+}
 
 // Then runs check on the held connection once the step's keys are held and before any later
 // step's: a read of what a later step's keys were chosen from, which cannot move while the step's
@@ -651,5 +673,206 @@ func (r *holdRun) free() {
 	}
 	if r.release != nil {
 		r.release()
+	}
+}
+
+// RunHolding retains the session-level admission keys until the complete operation ends. Unlike
+// BeginHolding, a row taken by an earlier build between the outside wait and the NOWAIT take can
+// roll the transaction back without releasing those keys and admitting a later operation first.
+// attempt may commit itself (including a committed partial result with an error); otherwise a
+// successful attempt is committed here. Only ErrRowsBusy retries a rolled-back attempt.
+func (p *Pool) RunHolding(ctx context.Context, options pgx.TxOptions, steps []HoldStep, attempt func(pgx.Tx) error) error {
+	if err := p.guard(ctx); err != nil {
+		return err
+	}
+	if err := refuseAtCut(ctx, "RunHolding"); err != nil {
+		return err
+	}
+	conn, err := p.pool.Acquire(ctx)
+	if err != nil {
+		return err
+	}
+	run := &holdRun{conn: conn, release: hold(ctx)}
+	defer run.free()
+	keys, _, err := run.resolve(ctx, steps)
+	if err != nil {
+		return err
+	}
+	name, _ := ctx.Value(holdNameKey{}).(string)
+	for index, step := range steps {
+		var deadline time.Time
+		if step.budget > 0 {
+			deadline = time.Now().Add(step.budget)
+		}
+		for _, key := range keys[index] {
+			held, err := waitForSessionLockUntil(ctx, conn, deadline, name, key.Session, key.Unlock, key.Args...)
+			if held {
+				run.held = append(run.held, key)
+			}
+			if err != nil {
+				return fmt.Errorf("hold %s: %w", key.What, err)
+			}
+		}
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		for _, step := range steps {
+			for _, rows := range step.rows {
+				if err := waitForHeldRows(ctx, conn, rows); err != nil {
+					return err
+				}
+			}
+			if step.then != nil {
+				if err := step.then(ctx, conn); err != nil {
+					return err
+				}
+			}
+		}
+		err := run.rowAttempt(ctx, options, steps, attempt)
+		if !errors.Is(err, ErrRowsBusy) {
+			return err
+		}
+		var busy *busyInsert
+		if errors.As(err, &busy) {
+			if err := probeHeldInsert(ctx, conn, busy); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func waitForHeldRows(ctx context.Context, conn *pgxpool.Conn, rows rowWait) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		bound := SessionLockTry
+		if deadline, ok := ctx.Deadline(); ok {
+			bound = min(bound, time.Until(deadline))
+			if bound <= 0 {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+		}
+		batch := &pgx.Batch{}
+		batch.Queue(RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
+		batch.Queue(rows.wait, rows.args...)
+		err := conn.SendBatch(ctx, batch).Close()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !TryEndedAtBound(err) {
+			return err
+		}
+	}
+}
+
+func (r *holdRun) rowAttempt(ctx context.Context, options pgx.TxOptions, steps []HoldStep, attempt func(pgx.Tx) error) error {
+	raw, err := r.conn.BeginTx(ctx, options)
+	if err != nil {
+		return err
+	}
+	before, _ := ctx.Value(beforeCommitKey{}).(BeforeCommit)
+	tx := &trackedTx{Tx: raw, beforeCommit: before, tracker: trackerOf(ctx)}
+	defer func() {
+		rollback, cancel := duty.LeaseCall()
+		defer cancel()
+		_ = tx.Rollback(rollback)
+	}()
+	batch := &pgx.Batch{}
+	for _, key := range r.held {
+		batch.Queue(key.Xact, key.Args...)
+	}
+	for _, step := range steps {
+		for _, rows := range step.rows {
+			if rows.take != "" {
+				batch.Queue(rows.take, rows.args...)
+			}
+		}
+	}
+	if batch.Len() > 0 {
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			if IsLockNotAvailable(err) {
+				return fmt.Errorf("%w: %w", ErrRowsBusy, err)
+			}
+			return err
+		}
+	}
+	err = attempt(tx)
+	if tx.Conn().PgConn().TxStatus() == 'I' {
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+type busyInsert struct {
+	statement string
+	args      []any
+}
+
+func (b *busyInsert) Error() string { return ErrRowsBusy.Error() }
+func (b *busyInsert) Unwrap() error { return ErrRowsBusy }
+
+// TryWrite bounds only the write statement's lock waits, restoring the exact setting before later
+// statements. RunHolding rolls a busy attempt back before probing this statement without committing
+// it; an earlier build's uncommitted same-key insert must not reserve the key without its effect.
+func TryWrite(ctx context.Context, tx pgx.Tx, statement string, args ...any) (pgconn.CommandTag, error) {
+	batch := &pgx.Batch{}
+	batch.Queue(`select set_config('dispatch.row_lock_timeout', current_setting('lock_timeout'), true), set_config('lock_timeout', '1ms', true)`)
+	var tag pgconn.CommandTag
+	batch.Queue(statement, args...).Exec(func(got pgconn.CommandTag) error {
+		tag = got
+		return nil
+	})
+	batch.Queue(`select set_config('lock_timeout', current_setting('dispatch.row_lock_timeout'), true)`)
+	err := tx.SendBatch(ctx, batch).Close()
+	if ctx.Err() != nil {
+		return tag, ctx.Err()
+	}
+	if IsLockNotAvailable(err) {
+		return tag, &busyInsert{statement: statement, args: args}
+	}
+	return tag, err
+}
+
+func probeHeldInsert(ctx context.Context, conn *pgxpool.Conn, busy *busyInsert) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		bound := SessionLockTry
+		if deadline, ok := ctx.Deadline(); ok {
+			bound = min(bound, time.Until(deadline))
+			if bound <= 0 {
+				<-ctx.Done()
+				return ctx.Err()
+			}
+		}
+		err := func() error {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() {
+				rollback, cancel := duty.LeaseCall()
+				defer cancel()
+				_ = tx.Rollback(rollback)
+			}()
+			batch := &pgx.Batch{}
+			batch.Queue(RowTryBound, strconv.FormatInt(StatementTimeout(bound).Milliseconds(), 10))
+			batch.Queue(busy.statement, busy.args...)
+			return tx.SendBatch(ctx, batch).Close()
+		}()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if !TryEndedAtBound(err) {
+			return err
+		}
 	}
 }

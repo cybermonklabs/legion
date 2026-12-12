@@ -304,49 +304,52 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 	if head == "" {
 		return false, errors.New("window checks observation names no head")
 	}
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
 	first := reduceWindowChecks(nil, in)
 	encoded, err := json.Marshal(first)
 	if err != nil {
 		return false, err
 	}
-	tag, err := tx.Exec(ctx, `
-		insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
-		on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, first.FailedChecks())
-	if err != nil {
-		return false, err
-	}
-	if tag.RowsAffected() == 1 {
-		return true, commitWindowObservation(ctx, tx, then)
-	}
-	var raw []byte
-	var unread bool
-	if err := tx.QueryRow(ctx, `
-		select settlement, unread from pull_request_window_checks
-		where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread); err != nil {
-		return false, err
-	}
-	var held cistore.Summary
-	if err := json.Unmarshal(raw, &held); err != nil {
-		return false, fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
-	}
-	view := reduceWindowChecks(&held, in)
-	if !unread && windowViewsEqual(held, view) {
-		return false, commitWindowObservation(ctx, tx, then)
-	}
-	if encoded, err = json.Marshal(view); err != nil {
-		return false, err
-	}
-	if _, err := tx.Exec(ctx, `
-		update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
-		where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, encoded, view.FailedChecks()); err != nil {
-		return false, err
-	}
-	return true, commitWindowObservation(ctx, tx, then)
+	var wrote bool
+	err = pool.RunHolding(ctx, pgx.TxOptions{}, windowChecksHold(repo, number, head, then != nil), func(tx pgx.Tx) error {
+		wrote = false
+		tag, err := store.TryWrite(ctx, tx, `
+			insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks) values ($1, $2, $3, $4, $5)
+			on conflict (repo, number, head_sha) do nothing`, repo, number, head, encoded, first.FailedChecks())
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 1 {
+			wrote = true
+			return commitWindowObservation(ctx, tx, then)
+		}
+		var raw []byte
+		var unread bool
+		if err := tx.QueryRow(ctx, `
+			select settlement, unread from pull_request_window_checks
+			where repo = $1 and number = $2 and head_sha = $3 for update`, repo, number, head).Scan(&raw, &unread); err != nil {
+			return err
+		}
+		var held cistore.Summary
+		if err := json.Unmarshal(raw, &held); err != nil {
+			return fmt.Errorf("decode the window checks of %s#%d at %s: %w", repo, number, head, err)
+		}
+		view := reduceWindowChecks(&held, in)
+		if !unread && windowViewsEqual(held, view) {
+			return commitWindowObservation(ctx, tx, then)
+		}
+		changed, err := json.Marshal(view)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			update pull_request_window_checks set settlement = $4, failed_checks = $5, unread = false, updated_at = now()
+			where repo = $1 and number = $2 and head_sha = $3`, repo, number, head, changed, view.FailedChecks()); err != nil {
+			return err
+		}
+		wrote = true
+		return commitWindowObservation(ctx, tx, then)
+	})
+	return wrote, err
 }
 
 // commitWindowObservation commits tx, an observation's transaction, which holds the head's

@@ -41,7 +41,7 @@ func TestEverySourceOpenerOfAHeldTransactionIsClassifiedOutsideTheCensus(t *test
 		if err != nil {
 			return err
 		}
-		if !bytes.Contains(src, []byte("eginHolding")) {
+		if !bytes.Contains(src, []byte("eginHolding")) && !bytes.Contains(src, []byte("RunHolding")) {
 			return nil
 		}
 		file, err := parser.ParseFile(token.NewFileSet(), path, src, 0)
@@ -62,7 +62,7 @@ func TestEverySourceOpenerOfAHeldTransactionIsClassifiedOutsideTheCensus(t *test
 				selector, ok := call.Fun.(*ast.SelectorExpr)
 				if ok {
 					switch selector.Sel.Name {
-					case "BeginHolding", "BeginHoldingAndLock", "beginHolding", "beginHoldingAndLock":
+					case "BeginHolding", "BeginHoldingAndLock", "RunHolding", "beginHolding", "beginHoldingAndLock":
 						opens = true
 					}
 				}

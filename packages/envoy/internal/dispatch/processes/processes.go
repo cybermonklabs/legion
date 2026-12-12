@@ -808,10 +808,17 @@ const deregisterStatement = `
 // Each pass runs under pruneLease, so one process prunes per period however many serve the
 // database. The ticks are duty.RunLeased's, a ticker's: the first one interval after the call,
 // then one each interval; the first tick a pass overran comes at once with the moment it was due,
-// and only the ones after it are dropped.
+// and only the ones after it are dropped. A pass holds registryKey before its statement, as an
+// admission does, because it deletes rows of other instances - a stale registration and an
+// orphaned barrier among them - that an admission of the same instance writes in its transaction.
 func RunPrune(ctx context.Context, pool *store.Pool, leases duty.Leases) {
 	duty.RunLeased(ctx, leases, pruneLease, PruneInterval, duty.TickAfterInterval, func(ctx context.Context) {
-		pruned, err := prune(ctx, pool)
+		var pruned int64
+		err := pool.RunHolding(ctx, pgx.TxOptions{}, []store.HoldStep{store.HoldKeys(registryKey)}, func(tx pgx.Tx) error {
+			var err error
+			pruned, err = prune(ctx, tx)
+			return err
+		})
 		if err != nil {
 			slog.Warn("dispatch: prune the server process registry", "error", err)
 		} else if pruned > 0 {

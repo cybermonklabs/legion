@@ -325,3 +325,41 @@ func TestARegistrationCancelledWhileItWaitsForTheRegistryLockLeavesNothing(t *te
 	}
 	noAdvisoryLockBut(t, database, holderPID)
 }
+
+// TestAPruneWaitsForTheRegistryLockOutsideItsTransaction runs the prune loop while another session
+// holds the registry's lock for storetest.HeldWaitSpan, as an admission holds it while it writes
+// its instance's rows, which a prune of a stale registration or an orphaned barrier of the same
+// instance deletes. The prune waits on the session-level registry lock alone, with no transaction
+// open, and deletes the stale row once the holder ends.
+func TestAPruneWaitsForTheRegistryLockOutsideItsTransaction(t *testing.T) {
+	// Not parallel: it writes HeartbeatInterval and PruneInterval (setInterval) and checks a
+	// wall-clock bound over a 5.5 s hold.
+	setInterval(t, &HeartbeatInterval, time.Hour)
+	setInterval(t, &PruneInterval, 200*time.Millisecond)
+	database := storetest.Open(t)
+	leases := storetest.Leases(t, database.Pool)
+	stale := mustRegister(t, database, "c1", "K0")
+	ageHeartbeat(t, database, stale.ID, 10*time.Minute+time.Second)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RunPrune(ctx, database.Pool, leases)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	pruned, samples := storetest.HoldPastTries(t, database, 0, heldRegistry, func() bool {
+		for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+			if !rowExists(t, database, stale.ID) {
+				return true
+			}
+		}
+		return false
+	})
+	samples.RequireOutside(t, heldRegistryStatement)
+	if !pruned {
+		t.Fatal("the prune loop did not delete the stale row within 30 s of the holder's end")
+	}
+}

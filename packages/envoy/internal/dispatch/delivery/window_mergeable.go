@@ -149,39 +149,38 @@ func (r *WindowReconcile) readMergeableTargets(ctx context.Context, repo windowR
 	return nil
 }
 
+// writeMergeableTarget records one mergeability answer under the facts row's lock, against the
+// row's event fence as it stands locked. Its wait for the row is outside its transaction
+// (windowPullHold).
 func (r *WindowReconcile) writeMergeableTarget(ctx context.Context, target windowMergeableTarget, answer string, started time.Time) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	var older bool
-	var head string
-	switch err := tx.QueryRow(ctx, `
-		select updated_at < $3, head_sha from pull_request_window_facts
-		where repo = $1 and number = $2 for update`, target.repo, target.number, started).Scan(&older, &head); {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil
-	case err != nil:
-		return err
-	}
-	if !older || head != target.head {
-		return tx.Commit(ctx)
-	}
-	var current bool
-	if err := tx.QueryRow(ctx, `
-		select exists (select from pull_request_heads where lower(repo) = lower($1) and number = $2
-			and state = 'open' and head_sha = $3 and base_ref = $4)`,
-		target.repo, target.number, target.head, target.base).Scan(&current); err != nil {
-		return err
-	}
-	if current {
+	return r.pool.RunHolding(ctx, pgx.TxOptions{}, windowPullHold(target.repo, target.number), func(tx pgx.Tx) error {
+		var older bool
+		var head string
+		switch err := tx.QueryRow(ctx, `
+			select updated_at < $3, head_sha from pull_request_window_facts
+			where repo = $1 and number = $2 for update`, target.repo, target.number, started).Scan(&older, &head); {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil
+		case err != nil:
+			return err
+		}
+		if !older || head != target.head {
+			return nil
+		}
+		var current bool
+		if err := tx.QueryRow(ctx, `
+			select exists (select from pull_request_heads where lower(repo) = lower($1) and number = $2
+				and state = 'open' and head_sha = $3 and base_ref = $4)`,
+			target.repo, target.number, target.head, target.base).Scan(&current); err != nil {
+			return err
+		}
+		if !current {
+			return nil
+		}
 		if err := writeWindowMergeableRead(ctx, tx, target.repo, target.number, target.head, target.base, answer, started); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, target.repo); err != nil {
-			return err
-		}
-	}
-	return tx.Commit(ctx)
+		_, err := tx.Exec(ctx, `select pg_notify($1, $2)`, mergewindow.MergeWindowChannel, target.repo)
+		return err
+	})
 }

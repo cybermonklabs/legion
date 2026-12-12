@@ -539,12 +539,16 @@ func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo stri
 	}
 	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	_, err := r.pool.Exec(writeCtx, `
-		update pull_request_window_facts f set approval_check_asked_at = null, unread = `+unreadEditOf("f.unread", "$4", "$5")+`
-		from unnest($2::integer[], $3::timestamptz[]) as asked(number, at)
-		where f.repo = $1 and f.number = asked.number and f.approval_check_asked_at = asked.at`,
-		repo, asks.numbers, asks.at, windowNames(mergewindow.UnreadApprovalCheck), windowNames())
-	return err
+	return r.pool.RunHolding(writeCtx, pgx.TxOptions{}, windowReposHold([]string{repo},
+		`select 1 from pull_request_window_facts where repo = $1 and number = any($2::integer[]) for update`, repo, asks.numbers),
+		func(tx pgx.Tx) error {
+			_, err := tx.Exec(writeCtx, `
+				update pull_request_window_facts f set approval_check_asked_at = null, unread = `+unreadEditOf("f.unread", "$4", "$5")+`
+				from unnest($2::integer[], $3::timestamptz[]) as asked(number, at)
+				where f.repo = $1 and f.number = asked.number and f.approval_check_asked_at = asked.at`,
+				repo, asks.numbers, asks.at, windowNames(mergewindow.UnreadApprovalCheck), windowNames())
+			return err
+		})
 }
 
 // markApprovalsUnread marks unread the reviews of each open pull request of repos that holds an
@@ -555,14 +559,18 @@ func (r *WindowReconcile) answerApprovalCheckAsks(ctx context.Context, repo stri
 func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, repos ...string) error {
 	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	_, err := r.pool.Exec(writeCtx, `
-		update pull_request_window_facts f set unread = `+unreadEdit("$2", "$3")+`
-		where f.repo = any($1::text[]) and not ($4 = any(f.unread))
-			and `+unconfirmedApproval+`
-			and not exists (select from pull_request_heads h
-				where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state <> 'open')`,
-		repos, windowNames(mergewindow.UnreadReviews), windowNames(), mergewindow.UnreadReviews)
-	return err
+	const approvalsUnread = `f.repo = any($1::text[]) and not ($2 = any(f.unread))
+		and ` + unconfirmedApproval + `
+		and not exists (select from pull_request_heads h
+			where lower(h.repo) = lower(f.repo) and h.number = f.number and h.state <> 'open')`
+	return r.pool.RunHolding(writeCtx, pgx.TxOptions{}, windowReposHold(repos,
+		`select 1 from pull_request_window_facts f where `+approvalsUnread+` for update`, repos, mergewindow.UnreadReviews),
+		func(tx pgx.Tx) error {
+			_, err := tx.Exec(writeCtx, `
+				update pull_request_window_facts f set unread = `+unreadEdit("$3", "$4")+`
+				where `+approvalsUnread, repos, mergewindow.UnreadReviews, windowNames(mergewindow.UnreadReviews), windowNames())
+			return err
+		})
 }
 
 // Pass first reads at most windowMergeableReads stale mergeability candidates, oldest dedicated
@@ -641,12 +649,15 @@ func (r *WindowReconcile) repository(ctx context.Context, full string, cost *win
 	}
 	// The checks of a head that is no open pull request's head are kept only as long as a late
 	// push could still make it one.
-	if _, err := r.pool.Exec(ctx, `
-		delete from pull_request_window_checks c
-		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
-			and not exists (select 1 from pull_request_heads h
-				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
-		full, queue.started, windowReplayHorizon); err != nil {
+	const staleChecks = `c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
+		and not exists (select 1 from pull_request_heads h
+			where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`
+	if err := r.pool.RunHolding(ctx, pgx.TxOptions{}, windowReposHold([]string{full},
+		`select 1 from pull_request_window_checks c where `+staleChecks+` for update`, full, queue.started, windowReplayHorizon),
+		func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `delete from pull_request_window_checks c where `+staleChecks, full, queue.started, windowReplayHorizon)
+			return err
+		}); err != nil {
 		return err
 	}
 	// read_at is when the complete read began, the oldest moment a fact it wrote is as of. The
@@ -1295,11 +1306,15 @@ func (r *WindowReconcile) markReviewsUnread(ctx context.Context, repo windowRepo
 	}
 	writeCtx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 	defer cancel()
-	_, err := r.pool.Exec(writeCtx, `
-		update pull_request_window_facts set unread = `+unreadEdit("$3", "$4")+`
-		where repo = $1 and number = any($2::integer[]) and not (unread && $3::text[])`,
-		repo.full, numbers, windowNames(mergewindow.UnreadReviews), windowNames())
-	return err
+	return r.pool.RunHolding(writeCtx, pgx.TxOptions{}, windowReposHold([]string{repo.full},
+		`select 1 from pull_request_window_facts where repo = $1 and number = any($2::integer[]) for update`, repo.full, numbers),
+		func(tx pgx.Tx) error {
+			_, err := tx.Exec(writeCtx, `
+				update pull_request_window_facts set unread = `+unreadEdit("$3", "$4")+`
+				where repo = $1 and number = any($2::integer[]) and not (unread && $3::text[])`,
+				repo.full, numbers, windowNames(mergewindow.UnreadReviews), windowNames())
+			return err
+		})
 }
 
 // readPull records one pull request GitHub answered, read at started, after reading the rest of
@@ -1456,92 +1471,88 @@ func (r *WindowReconcile) nextWindowReviewPage(ctx context.Context, repo windowR
 // complete pass (readRetained). With none configured, this read asks GitHub nothing of it and
 // writes nothing of it.
 func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p windowGitHubPull, open bool, started time.Time, checkRun *mergewindow.ApprovalCheckRun, checkAnswered bool) (wrote bool, err error) {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return false, err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	inserted, err := tx.Exec(ctx, `
+	return runWindowWrite(ctx, r.pool, windowPullHold(repo.full, p.Number), func(tx pgx.Tx) (bool, error) {
+		inserted, err := store.TryWrite(ctx, tx, `
 		insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
 		on conflict do nothing`, repo.full, p.Number, p.Head)
-	if err != nil {
-		return false, err
-	}
-	// A row this read inserted is its own; an existing one must predate the read.
-	var older, queueBaseChanged bool
-	if err := tx.QueryRow(ctx, `
+		if err != nil {
+			return false, err
+		}
+		// A row this read inserted is its own; an existing one must predate the read.
+		var older, queueBaseChanged bool
+		if err := tx.QueryRow(ctx, `
 		select updated_at < $3,
 			(queued or queue_request is not null) and stack_base <> '' and stack_base <> $4
 		from pull_request_window_facts where repo = $1 and number = $2 for update`,
-		repo.full, p.Number, started, p.BaseRef).Scan(&older, &queueBaseChanged); err != nil {
-		return false, err
-	}
-	if !older && inserted.RowsAffected() == 0 {
-		if err := notifyFencedReviewRead(ctx, tx, repo, p.Number); err != nil {
+			repo.full, p.Number, started, p.BaseRef).Scan(&older, &queueBaseChanged); err != nil {
 			return false, err
 		}
-		if r.approvalCheck.Name != "" {
-			if err := askFencedApprovalCheckRead(ctx, tx, repo, p.Number); err != nil {
+		if !older && inserted.RowsAffected() == 0 {
+			if err := notifyFencedReviewRead(ctx, tx, repo, p.Number); err != nil {
 				return false, err
 			}
+			if r.approvalCheck.Name != "" {
+				if err := askFencedApprovalCheckRead(ctx, tx, repo, p.Number); err != nil {
+					return false, err
+				}
+			}
+			return false, tx.Commit(ctx)
 		}
-		return false, tx.Commit(ctx)
-	}
-	reviewsRead := !open || !p.ReviewsUnread
-	if reviewsRead {
-		if _, err := tx.Exec(ctx, `
+		reviewsRead := !open || !p.ReviewsUnread
+		if reviewsRead {
+			if _, err := tx.Exec(ctx, `
 			delete from pull_request_reviews where repo = $1 and number = $2 and state <> 'DISMISSED'`, repo.full, p.Number); err != nil {
-			return false, err
-		}
-	}
-	if open && reviewsRead {
-		for _, review := range p.Reviews.Nodes {
-			if !review.opinion() {
-				continue
-			}
-			if err := writeWindowReview(ctx, tx, PullRequestReview{Repo: repo.full, Number: p.Number, Reviewer: review.Author.Login,
-				ReviewID: review.DatabaseID, State: review.State, CommitSHA: review.Commit.OID, SubmittedAt: review.SubmittedAt}, true); err != nil {
 				return false, err
 			}
 		}
-	}
-	var number *int
-	var trunk *string
-	if p.Stack != nil {
-		number, trunk = &p.Stack.Number, &p.Stack.BaseRef
-	}
-	// An unread stack is not the absence of a stack. Only the queue read changes membership.
-	keepStack := !open || p.StackUnread
-	// The base can be read even when GitHub refuses the stack field.
-	refreshQueue := queueBaseChanged && open && p.BaseRef != ""
-	add, clear := windowNames(), windowNames(mergewindow.UnreadState)
-	if reviewsRead {
-		clear = append(clear, mergewindow.UnreadReviews)
-	} else {
-		add = append(add, mergewindow.UnreadReviews)
-	}
-	if open && p.StackUnread {
-		add = append(add, mergewindow.UnreadStack)
-	} else if open {
-		clear = append(clear, mergewindow.UnreadStack)
-	}
-	checkRead := open && r.approvalCheck.Name != ""
-	answered := checkRead && checkAnswered
-	if answered {
-		clear = append(clear, mergewindow.UnreadApprovalCheck)
-	} else if checkRead {
-		add = append(add, mergewindow.UnreadApprovalCheck)
-	}
-	var checkID, checkApp *int64
-	var checkConclusion *string
-	var checkCompleted *time.Time
-	if answered && checkRun != nil {
-		checkID, checkApp = &checkRun.ID, &checkRun.AppID
-		if checkRun.Conclusion != "" {
-			checkConclusion, checkCompleted = &checkRun.Conclusion, &checkRun.CompletedAt
+		if open && reviewsRead {
+			for _, review := range p.Reviews.Nodes {
+				if !review.opinion() {
+					continue
+				}
+				if err := writeWindowReview(ctx, tx, PullRequestReview{Repo: repo.full, Number: p.Number, Reviewer: review.Author.Login,
+					ReviewID: review.DatabaseID, State: review.State, CommitSHA: review.Commit.OID, SubmittedAt: review.SubmittedAt}, true); err != nil {
+					return false, err
+				}
+			}
 		}
-	}
-	if _, err := tx.Exec(ctx, `
+		var number *int
+		var trunk *string
+		if p.Stack != nil {
+			number, trunk = &p.Stack.Number, &p.Stack.BaseRef
+		}
+		// An unread stack is not the absence of a stack. Only the queue read changes membership.
+		keepStack := !open || p.StackUnread
+		// The base can be read even when GitHub refuses the stack field.
+		refreshQueue := queueBaseChanged && open && p.BaseRef != ""
+		add, clear := windowNames(), windowNames(mergewindow.UnreadState)
+		if reviewsRead {
+			clear = append(clear, mergewindow.UnreadReviews)
+		} else {
+			add = append(add, mergewindow.UnreadReviews)
+		}
+		if open && p.StackUnread {
+			add = append(add, mergewindow.UnreadStack)
+		} else if open {
+			clear = append(clear, mergewindow.UnreadStack)
+		}
+		checkRead := open && r.approvalCheck.Name != ""
+		answered := checkRead && checkAnswered
+		if answered {
+			clear = append(clear, mergewindow.UnreadApprovalCheck)
+		} else if checkRead {
+			add = append(add, mergewindow.UnreadApprovalCheck)
+		}
+		var checkID, checkApp *int64
+		var checkConclusion *string
+		var checkCompleted *time.Time
+		if answered && checkRun != nil {
+			checkID, checkApp = &checkRun.ID, &checkRun.AppID
+			if checkRun.Conclusion != "" {
+				checkConclusion, checkCompleted = &checkRun.Conclusion, &checkRun.CompletedAt
+			}
+		}
+		if _, err := tx.Exec(ctx, `
 		with stamp as materialized (select clock_timestamp() as written_at)
 		update pull_request_window_facts
 		set head_sha = $3, draft = $4, updated_at = stamp.written_at,
@@ -1567,20 +1578,21 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 			approval_check_asked_at = case when $21 and approval_check_asked_at < $22 then null else approval_check_asked_at end,
 			unread = `+unreadEdit("$11", "$12")+`
 		from stamp where repo = $1 and number = $2`,
-		repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open,
-		answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started); err != nil {
-		return false, err
-	}
-	if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {
-		return false, err
-	}
-	// A refresh may have checked for queue work before it saw the new base.
-	if refreshQueue {
-		if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, repo.full); err != nil {
+			repo.full, p.Number, p.Head, p.Draft, p.UpdatedAt, keepStack, p.BaseRef, number, trunk, p.Cross, add, clear, refreshQueue, open,
+			answered, r.approvalCheck.Name, checkID, checkApp, checkConclusion, checkCompleted, checkRead, started); err != nil {
 			return false, err
 		}
-	}
-	return true, tx.Commit(ctx)
+		if err := writeWindowMergeableRead(ctx, tx, repo.full, p.Number, p.Head, p.BaseRef, p.Mergeable, started); err != nil {
+			return false, err
+		}
+		// A refresh may have checked for queue work before it saw the new base.
+		if refreshQueue {
+			if _, err := tx.Exec(ctx, `select pg_notify($1, $2)`, MergeWindowRefreshChannel, repo.full); err != nil {
+				return false, err
+			}
+		}
+		return true, tx.Commit(ctx)
+	})
 }
 
 // headRow writes the head row of an open pull request the read returned and no open head row
@@ -1932,11 +1944,13 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 	state, present, err := r.ci.Head(ctx, repo.owner, repo.name, strconv.Itoa(number), head)
 	if err != nil || !present {
 		cost.checksUnread++
-		_, err := r.pool.Exec(ctx, `
-			update pull_request_window_checks set unread = true
-			where repo = $1 and number = $2 and head_sha = $3 and updated_at < $4 and not unread`,
-			repo.full, number, head, started)
-		return err
+		return r.pool.RunHolding(ctx, pgx.TxOptions{}, windowChecksHold(repo.full, number, head, false), func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `
+				update pull_request_window_checks set unread = true
+				where repo = $1 and number = $2 and head_sha = $3 and updated_at < $4 and not unread`,
+				repo.full, number, head, started)
+			return err
+		})
 	}
 	_, err = recordWindowObservation(ctx, r.pool, repo.full, number, head, cistore.SummaryOf(state), nil)
 	return err
@@ -1984,32 +1998,27 @@ func askFencedApprovalCheckRead(ctx context.Context, tx pgx.Tx, repo windowRepo,
 // fences that read too, so the reads go on only while events do. A pull request with no facts row
 // is left as it is, and asks for nothing.
 func (r *WindowReconcile) markUnread(ctx context.Context, repo windowRepo, number int, started time.Time, entries ...string) error {
-	tx, err := r.pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer rollbackOnItsOwnContext(ctx, tx)
-	var older bool
-	switch err := tx.QueryRow(ctx, `
-		select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update`,
-		repo.full, number, started).Scan(&older); {
-	case errors.Is(err, pgx.ErrNoRows):
+	return r.pool.RunHolding(ctx, pgx.TxOptions{}, windowPullHold(repo.full, number), func(tx pgx.Tx) error {
+		var older bool
+		switch err := tx.QueryRow(ctx, `
+			select updated_at < $3 from pull_request_window_facts where repo = $1 and number = $2 for update`,
+			repo.full, number, started).Scan(&older); {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil
+		case err != nil:
+			return err
+		}
+		switch {
+		case older:
+			_, err := tx.Exec(ctx, `
+				update pull_request_window_facts set unread = `+unreadEdit("$3", "$4")+`, updated_at = now()
+				where repo = $1 and number = $2`, repo.full, number, windowNames(entries...), windowNames())
+			return err
+		case slices.Contains(entries, mergewindow.UnreadReviews):
+			return notifyFencedReviewRead(ctx, tx, repo, number)
+		}
 		return nil
-	case err != nil:
-		return err
-	}
-	switch {
-	case older:
-		_, err = tx.Exec(ctx, `
-			update pull_request_window_facts set unread = `+unreadEdit("$3", "$4")+`, updated_at = now()
-			where repo = $1 and number = $2`, repo.full, number, windowNames(entries...), windowNames())
-	case slices.Contains(entries, mergewindow.UnreadReviews):
-		err = notifyFencedReviewRead(ctx, tx, repo, number)
-	}
-	if err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
+	})
 }
 
 // nextWindowCursor is the cursor of the page after page, refusing one that does not advance.
