@@ -640,6 +640,10 @@ var sessionTitleCensus = map[string]titleCensusReview{
 			row:    titleRowAgentsList,
 		}},
 	},
+	"internal/dispatch/legion/metrics/testdata/main-6fe28d84/read_event_page.sql migration sql events origin session_title#1": {
+		reads:   "the event actor's stamped session title in main's frozen readEventPage SQL",
+		answers: []titleCensusAnswer{{answer: "none", reason: "only TestAPassKeepsMainsOtherStatements reads this frozen SQL, to compare the facts pass's statements with main's; it serves no reader (internal/dispatch/legionfacts/main_pass_oracle_test.go)"}},
+	},
 
 	// Migrations, their comments left out.
 	"internal/dispatch/store/migrations/20261117100008_session_titles.up.sql migration sql session_titles#1": {
