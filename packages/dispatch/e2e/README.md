@@ -121,6 +121,8 @@ beside its name (`kept`). A migration that adds a table puts it in one of them: 
 `e2e/reset.e2e.ts` reads the schema the server migrated and fails naming each table in none, an
 empty table included.
 
+Search reads `search_items`, which the server's search items worker fills from the live tables on a one-second tick, so a write becomes searchable within about one tick of its commit, not at once.
+A row that searches for what it has just written waits for each such item first with `searchable` (`e2e/search.ts`), which polls the keyword search for the item for at most 5 s.
 The reset runs before every row by default, as the automatic fixture `freshDatabase`
 (`e2e/test.ts`). One file runs it once instead: `e2e/conversation-large.e2e.ts`, whose three
 rows read one issue whose seed takes about a minute. Its rows are one serial group that
@@ -140,6 +142,10 @@ the SPA first, or the Playwright command itself, as in
 `bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/broadcast.e2e.ts`,
 which builds nothing. Playwright stops the harness
 when the run ends, a Ctrl-C included, and exits with its own status.
+A run writes its traces and failure shots under `e2e/test-results` (`outputDir` in
+`e2e/playwright.config.ts`) and empties that directory when it starts, so a second run in the same
+checkout deletes the first one's: give each of two runs that share a checkout its own
+`--output <dir>`.
 
 For a spec you add or change, the applicable [browser CI checks](../../../.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane)
 must pass at the head to prove the change.
@@ -1341,6 +1347,29 @@ The Inbox's reading view (INFRA-5200): `table-controls-interactions` covers Clea
 HTML drag and drop, where Firefox starts no drag whose `dragstart` carries no data, so the
 grip writes the id it moves into the drag: `priorities`' one drag row, which drags a row of the
 priorities table by its grip and reads the order back.
+The engine makes a box that scrolls a Tab stop of its own, holding controls or not, where
+Chromium and WebKit make no stop of a box that holds a control, so these rows read each
+such box's stop: `scroll-box-names`' three rows, the sweep that finds every box that
+scrolls on each scanned page by its computed style, the Tab walk over a wide table, code
+block and Mermaid preview in a document and in a node's words and a wide code block in an ask
+footer, and the Tab walk over a handoff's data in the issue's history ("a handoff whose data
+runs past its box makes no unnamed Tab stop"); and the per-site rows in `issues-table.e2e.ts`
+("the issues table box makes no unnamed Tab stop"), `board.e2e.ts` ("a board lane box that
+draws no card is a Tab stop with a name"), `nav.e2e.ts` ("the sidebar navigation box makes no
+unnamed Tab stop"),
+`keyed-writes.e2e.ts` ("the pending changes list makes no unnamed Tab stop"),
+`agent-view.e2e.ts` ("the agent thread viewport makes no unnamed Tab stop" and "a tool
+call's arguments that stream in past their box are a Tab stop with a name"),
+`issue-page-i.e2e.ts` ("a tall staged document box makes no unnamed Tab stop"),
+`inbox-reading-pane.e2e.ts` ("the Inbox list beside the reading column is a Tab stop with a
+name"), `delivery.e2e.ts` ("the Delivery page at 1280 px makes no unnamed Tab stop" and
+"the PR list box makes no unnamed Tab stop"), `issue-page-j.e2e.ts` ("the Outline sheet list
+makes no unnamed Tab stop"), `margin-composer-hold.e2e.ts` ("the phone margin Thread dialog
+box makes no unnamed Tab stop"), `phone-conversation.e2e.ts` ("the phone Conversation Thread
+list makes no unnamed Tab stop" and "a phone reply composer taller than its frame makes no
+unnamed Tab stop"), `inbox-phone.e2e.ts` ("the phone Inbox More menu taller than its box
+makes no unnamed Tab stop"), and `broadcast.e2e.ts` ("the Broadcast notice on a short screen
+makes no unnamed Tab stop"). Each per-site row carries the same tag and names this clause.
 The CSP report the engine sends for a script from an origin the report-only policy does not
 allow: `csp`'s delivery row, which adds such a script element to the page and reads the
 server's count of the report the engine sends to the policy's `report-uri`.
@@ -1598,7 +1627,12 @@ with it places the rows on the legs by measured row time in place of Playwright'
 count (e2e/shard-split.ts says why), so a local `--shard` run holds the rows the CI leg of
 that number holds; the shard job names it in its own list for the same reason as above. With
 E2E_MEASURE_FILE set, the timing fixture's reporter writes one row per test beside the list
-reporter's own output (e2e/measure-reporter.ts); without it the run is untouched.
+reporter's own output (e2e/measure-reporter.ts); the optional timing reporter is absent when E2E_MEASURE_FILE is unset. Under
+Bazel, where TEST_UNDECLARED_OUTPUTS_DIR is set, the list also holds Playwright's own `json`
+reporter, which writes playwright-report.json into the target's undeclared outputs, where
+tools/bazelci/cmd/bazel-cache and the stable-proof evaluator read it; a run given a
+`--reporter` of its own writes no such report, and a target that runs Playwright more than
+once in one action keeps the last run's report.
 
 `trace`:
 One value for both runs. `retain-on-first-failure` records the first attempt and keeps it

@@ -59,12 +59,14 @@ type AttemptRun struct {
 // succeeded, since it settles a commit only once every check it has seen there is terminal
 // (classify.ApplySettlement, which reads a candidate's Failing and Cancelled lists for it). A run
 // the settlement's skipped group names is skipped: GitHub concluded it skipped, so it ran nothing
-// on that head. Every decision takes a skipped run exactly as a succeeded one
-// (dispatch://INFRA-4135 R2): neither makes its name red, each is a run on the head GitHub
-// reported it on, and each makes its name green there (classify.GreenContexts), since GitHub's
-// branch protection takes a skipped required check as passing. Only the texts the roles read name
-// it differently, so no role is told that a check which never ran passed. "" is a run recorded
-// before the conclusion was kept beside the id.
+// on that head, or neutral, so it ran and proved nothing. The listener puts both in that group, by
+// the one table of conclusion classes, where a listener of an earlier release put a neutral run in
+// passed; GitHubConclusion tells the two apart. Every decision takes a skipped run exactly as a
+// succeeded one: neither makes its name red, each is a run on the head
+// GitHub reported it on, and each makes its name green there (classify.GreenContexts), since
+// GitHub's branch protection takes a skipped or neutral required check as passing. Only the texts
+// the roles read name it differently, so no role is told that a check which never ran, or proved
+// nothing, passed. "" is a run recorded before the conclusion was kept beside the id.
 type RunConclusion string
 
 const (
@@ -3960,8 +3962,8 @@ type Store interface {
 	// records.
 	PullRequestSetsOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, error)
 	// PullRequestSetsAndMergesOf is PullRequestSetsOf and PullRequestsOf of issues, by issue key,
-	// from one read of their rows, for a caller that serves both of every issue of a project. It
-	// loads no settled heads, and PutPullRequest refuses its records.
+	// from one read of their rows. The state reads every issue's set and merge; a record reads one.
+	// It loads no settled heads, and PutPullRequest refuses its records.
 	PullRequestSetsAndMergesOf(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]PullRequest, map[string]PullRequest, error)
 	// PutPullRequest writes pr whole, what it remembers of its settled heads with it, as the row of
 	// its repository and number, in place of the row the record holds for them in any spelling of

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // startingGate answers 503 "service starting" until open hands it the mux to serve. It logs every
@@ -66,7 +67,11 @@ func (g *startingGate) refuse(w http.ResponseWriter, r *http.Request) {
 		writeListRefilling(w)
 		return
 	}
-	writeJSONError(w, http.StatusServiceUnavailable, "service starting")
+	if r.Method == http.MethodPost && (r.URL.Path == "/v1/roles/set" || r.URL.Path == "/v1/roles/set-if-holder") {
+		writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Error: "service starting", Code: listenerwire.CodeRoleClaimNotWritten})
+	} else {
+		writeJSONError(w, http.StatusServiceUnavailable, "service starting")
+	}
 	if record := requestRecordOf(r); record != nil {
 		record.write(http.StatusServiceUnavailable, outcomeStarting)
 	}
