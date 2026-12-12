@@ -10,10 +10,12 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/kvchunk/kvchunktest"
@@ -696,4 +698,37 @@ func counterAdminDelete(t *testing.T, r *termWeightRig, id string) {
 	if answer.Code != http.StatusNoContent {
 		t.Fatalf("administrative interest delete = %d %s, want 204", answer.Code, answer.Body.String())
 	}
+}
+
+// TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce holds registrations_total to
+// registrations, not sends: it counts each registration by the path that it took, once for each
+// occurrence. An unchanged registration whose entry write draws "no response from stream" and is
+// sent again by the bus, which sends a write again while no stream took it, is one registration.
+// So registrations_total{path="unchanged"} moves by 1 while the session bucket's seam sees the
+// entry sent twice, once failed without storing and once stored, and no other counter of the
+// production check moves. Without the dropped first send the same registration is the
+// "unchanged" row of runRegistrationCounterRows.
+func TestAnUnchangedRegistrationWhoseEntryWriteIsSentAgainCountsOnce(t *testing.T) {
+	t.Parallel()
+	r := newCounterTermRig(t, true)
+	const id = "ses_counter_sent_again"
+	topics := []string{"notifications.team.counter"}
+	r.request(t, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(id, "counter", topics...))
+	w := startCounterWindow(t, r)
+	var dropped atomic.Bool
+	r.sessionWrites.beforeSend = func(kind, key string) error {
+		if kind == "Update" && key == id && dropped.CompareAndSwap(false, true) {
+			return jetstream.ErrNoStreamResponse
+		}
+		return nil
+	}
+	answer := counterRegister(t, r, id, topics)
+	if answer.Code != http.StatusOK {
+		t.Fatalf("registration = %d %.400s, want 200", answer.Code, answer.Body.String())
+	}
+	outcomes := w.outcomes(t)
+	if !dropped.Load() || w.sent(0) != 2 || outcomes[0]["failed"] != 1 || outcomes[0]["answered"] != 1 {
+		t.Fatalf("the unchanged registration's entry write must draw no response from stream once and be stored when sent again: dropped %v, sends %d, entry outcomes %v", dropped.Load(), w.sent(0), outcomes[0])
+	}
+	w.require(t, map[string]int64{`Registrations{path="unchanged"}`: 1})
 }
