@@ -19,6 +19,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [In CI](docs/stage1-skeleton.md#in-ci)
 
+## [epoch-gate-two-daemons.sh](docs/epoch-gate-two-daemons.md)
+
+## [lib/daemon-rig.sh](docs/lib/daemon-rig.md)
+
 ## [leak-guard-image-job.sh](docs/leak-guard-image-job.md)
 
 ## [pack-memory-job.sh](docs/pack-memory-job.md)

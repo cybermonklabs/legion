@@ -258,37 +258,10 @@ wrong_login="$pg_user:hunter2"
 # the task agents and skills the role prompts name (LEGION_PROMPT_AGENTS, LEGION_PROMPT_SKILLS)
 # and whether each of those agents' models resolves (LEGION_AGENT_MODELS), and the stub answers
 # that they all resolve.
-(umask 077 && printf 'stage1-operator-%s\n' "$project" >"$work/operator-token")
-cat >"$work/omp" <<'EOF'
-#!/bin/sh
-# The tmux boot gate reads one `omp --help` for --resume-in-cwd, which every pane resume carries.
-if [ "$1" = --help ]; then
-  echo "      --resume-in-cwd                   Keep the launch directory with a named --resume or --restore without moving the session file"
-  echo "      --session-id=<value>              Resume the session with this id (a lowercase UUID), or start a new session under it"
-  exit 0
-fi
-if [ "$1" = models ]; then
-  echo LEGION_PLUGIN_LOADED=yes >&2
-  echo "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" >&2
-  echo LEGION_PLUGIN_ENVOY_INTERFACE=1 >&2
-  echo LEGION_ENVOY_INTERFACE=1 >&2
-  echo "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" >&2
-  [ -n "${LEGION_PROMPT_AGENTS:-}" ] && echo LEGION_PROMPT_AGENTS=resolved >&2
-  [ -n "${LEGION_PROMPT_AGENTS:-}" ] && [ -z "${LEGION_SKIP_AGENT_MODELS:-}" ] && echo LEGION_AGENT_MODELS=resolved >&2
-  [ -n "${LEGION_PROMPT_SKILLS:-}" ] && echo LEGION_PROMPT_SKILLS=resolved >&2
-  exit 0
-fi
-echo "stage 1 launches no agent" >&2
-exit 1
-EOF
-chmod 0755 "$work/omp"
+# shellcheck source-path=SCRIPTDIR source=lib/daemon-rig.sh
+. "$root/scripts/e2e/lib/daemon-rig.sh"
+daemon_rig_plugin "$root" "$work/home" "$work/omp" "$work/operator-token" "$project"
 export LEGION_OMP_PATH="$work/omp"
-plugins="$work/home/.omp/plugins/node_modules/@sjawhar"
-mkdir -p "$plugins/pi-legion" "$plugins/pi-envoy"
-contract=$(bash "$root/scripts/daemon-contract.sh")
-jq --argjson contract "$contract" '.legion.daemonApiVersion = $contract | {name, version, legion}' \
-  "$root/packages/pi-legion/package.json" >"$plugins/pi-legion/package.json"
-jq '{name, version}' "$root/packages/pi-envoy/package.json" >"$plugins/pi-envoy/package.json"
 # PATH is handed over by value, as the other e2e scripts hand theirs to the services they start
 # through held-port.py: start_kept runs `python3` by name (lib/rig.sh), and the first python3 can
 # be a version manager's shim that starts the interpreter with a PATH of its own. mise 2026.10.11's

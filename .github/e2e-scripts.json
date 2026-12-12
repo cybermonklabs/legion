@@ -409,6 +409,17 @@
       "jj": true
     },
     {
+      "script": "epoch-gate-two-daemons.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": ["tmux"],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "",
+      "timeout_minutes": 30,
+      "why_hosted": "Builds the head and merge-base daemon, fetches main in a shallow checkout, and exercises their leader epochs on CI's loopback PostgreSQL.",
+      "jj": false
+    },
+    {
       "script": "stage1-skeleton.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": ["tmux"],
