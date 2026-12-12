@@ -61,6 +61,7 @@ go_test(
         "checks_skipped_test.go",
         "checks_statuses_test.go",
         "commit_outcome_test.go",
+        "consumer_lag_judge_test.go",
         "consumer_lag_test.go",
         "cutcontext_test.go",
         "decode_merged_test.go",
@@ -132,6 +133,7 @@ go_test(
         "//packages/daemon/internal/dispatch:files_testdata_resolved_any",  # keep
         "//packages/daemon/internal/dispatch:testdata/reviews/prekind-artifact.json",  # keep
         "//packages/envoy:dispatch_listener_go_srcs",  # keep
+        "//scripts:e2e/consumer-lag-judge.sh",  # keep
     ],
     embed = [":intake"],
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
