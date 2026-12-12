@@ -325,12 +325,10 @@ func routeReaches(graph *lockGraph, handlers []*lockFunction, matches func(*ast.
 	return false
 }
 
-// checksABody reports whether call is the shared check worded by the shared helper:
-// blockBoundError over a call of itemblocks.Check, which is how all six callers write it today.
-// The check is read inside the helper's arguments rather than beside it, so that a route holding
-// its answer in a variable first is read the same way, and so that a call of either one without
-// the other — a body checked and refused in words of its own, or the helper handed an error no
-// check made — is no check of a body.
+// checksABody reports whether call applies the shared refusal helper to the shared body check:
+// blockBoundError with itemblocks.Check nested in an argument's AST, as all six callers write it.
+// It does not follow a variable to an earlier assignment of the check's result. A call to only
+// the check or only the refusal helper does not satisfy this test.
 func checksABody(graph *lockGraph, call *ast.CallExpr) bool {
 	if calledFunctionName(graph, call) != sharedBodyRefusal {
 		return false

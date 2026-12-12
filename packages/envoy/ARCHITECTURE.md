@@ -73,7 +73,7 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 
 - `internal/dispatch/api/writing_check_counts.go`: the cross-project counts, restricted to authenticated callers who can read every project.
   `internal/dispatch/store/writing_check_events.go` owns the counts queries and writing-check retention.
-  `cmd/dispatch/README.md`, "Writing check", "Word records" and "Writing counts and retention", describes their settings and operating limits.
+  `docs/site/src/content/docs/dispatch/running-dispatch.md` at the repository root describes the writing check, word records, counts, retention and operating limits.
 
 - Two processes serve one database, and while a release rolls they are of two builds (`cmd/dispatch/README.md`, "Running more than one process" and "Two builds at once").
   So state that a later request needs lives in Postgres or in a signed cookie, never in one process's memory.

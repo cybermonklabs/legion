@@ -11,7 +11,7 @@ the Envoy tools, delivery of the session's messages from the Envoy listener, the
   Subagent compactions do not advance the parent's written-rules state.
 
 - `src/typed-shell.ts`: marks a person's direct `!dispatch` invocation for the shared CLI's typed-call exemption.
-  `README.md`, "The written rules", describes the refusal and typed-call behavior.
+  `docs/site/src/content/docs/dispatch/for-agents.md` at the repository root describes the written-rules refusal and client text headers.
 
 - `src/registration-state.ts`: the session's queues, deadlines, and registration and role state.
 

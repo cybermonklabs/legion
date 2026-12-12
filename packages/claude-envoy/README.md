@@ -733,7 +733,6 @@ for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
 `claude-envoy:plain-words` cover messaging, credentials and writing.
 The reviewer's pair, `claude-envoy:thermonuclear-code-quality` and
 `claude-envoy:thermonuclear-deep-review`, ships here so both harnesses use the same rubrics.
-
 `skills/` holds one relative symlink per skill into the repository-root `skills/`, which
 stays their only source; the pack resolves each link into the skill's own files, since a published
 package carries no link of this kind (`package.json`'s `prepack`, `scripts/pack-skills.sh`).
@@ -747,18 +746,8 @@ Link another root skill here only when a standalone Claude Code session needs it
 
 ## The written rules
 
-The frozen `plain-words` rules include six phrases to stop.
-Dispatch can enable a local CLI refusal with `DISPATCH_WRITING_RULES_REFUSAL=on`, which defaults to `off`.
-The first agent `ask`, `issue`, `comment` or `message` shows the reader's rules and exits without posting.
-The agent compares, revises and resends its text.
-The retry posts normally.
-The CLI caches the deployment's settings for ten minutes.
-`DISPATCH_WRITING_RULES_EXTRA` adds `reader_words` or `ask_parts`, in deployment order.
-
-Only a completed `SessionStart` with `source: "compact"` starts another once-only refusal interval.
-The hook uses a nonempty `ENVOY_SESSION_ID` override, otherwise the host's session id, matching the CLI.
-Startup, resume, fork, clear and subagent starts advance no count.
-A person's typed call bypasses the refusal without consuming the agent's interval or passing its typed-call flag to children.
+The shared `dispatch` CLI can show the reader's rules before an agent write.
+[Dispatch for agents](https://cybermonklabs.github.io/legion/dispatch/for-agents/#the-written-rules) describes the opt-in refusal, Claude Code's compaction counting and session identity, and failure behavior.
 
 ## Legion phase workers
 

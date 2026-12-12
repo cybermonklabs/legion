@@ -435,6 +435,36 @@ Sign in, then open **Settings**:
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
 
+## Writing check
+
+The server's writing check records outcomes and refuses no write.
+It checks agent prose for a person through both API versions, using each route's `Writing` policy (`internal/dispatch/api/writing_check.go`).
+It runs before the write's transaction and applies the enabled structure rules, not the phrase detector or a model.
+`GET /api/v1/writing-check` and `GET /api/v2/writing-check` report the rules, omitted rules and detector reason, with `refuses: false`.
+
+The check records `clean` or `findings`, with the broken rules and fields, or an exemption:
+
+- `exempt_person`, `exempt_daemon` or `exempt_system`, from the actor rule (`writingcheck.Exemption`).
+
+- `exempt_person_typed`, for a person's typed command.
+
+- `exempt_generated`, for a plugin-generated delivery reply on a route that accepts its header.
+
+- `exempt_no_reader`, when no person reads the text.
+
+- `exempt_unread_upload`, when the uploaded file is unreadable and its summary has no findings, with the summary's outcome in the detail.
+  A summary with findings records `findings` instead.
+  A Markdown upload is read, comparing a new version with the previous version's blocks.
+
+The route records these decisions after a successful write, outside its transaction.
+Refused writes, calls that store no checked prose, and keyed replays add no decision.
+Failure to decide the reader or store the check's decision does not refuse the write.
+The target route's authorization and validation still apply.
+
+[Client text headers](/legion/dispatch/for-agents/#client-text-headers) describes the generated-text and person-typed headers, their exact API boundaries and durable document attribution.
+The CLI's optional [written-rules refusal](/legion/dispatch/for-agents/#the-written-rules) is a separate feature.
+The generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list the routes.
+
 ## Rewrite and Define
 
 Rewrite lets a person have an open question rewritten for them, and Define has the words they select defined ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite), [Define](/legion/dispatch/inbox-and-asks/#define)).
@@ -461,55 +491,141 @@ The full list of settings is in [Configuration](/legion/dispatch/reference/confi
 
 ## Word records
 
-The records job classifies committed person-written text without delaying the person's write.
-It records questions about an agent's words, unclear-text complaints and jargon complaints.
-Only the person's lines outside quotes supply their question.
-Quoted lines can identify the words they ask about.
+The records job classifies committed person-written text without delaying its HTTP write (`internal/dispatch/wordrecords`).
+It distinguishes word-meaning questions, unclear-text complaints and jargon complaints from other text.
+Only the person's lines outside Markdown quotes supply their question.
+Quoted lines can identify the words they ask about, but a question inside a quote is not their question.
+Typed-session text belongs to the actor's person or session owner, never to its reader.
+Unknown person ownership remains `""` in counts.
+Existing Define uses also contribute to a reader's recorded words.
 
-`DISPATCH_WORD_RECORDS` defaults to `on`, but the job starts only with its `DISPATCH_WORD_RECORDS_MODEL_*` group set.
-Explicit `off` or an unset group starts no job, and the server logs why.
-The group uses the same model and credential rules as Rewrite and Define and shares the process's deployment pacer.
-Each classification allows 120 seconds, including pacing, one logical model call and 1024 output tokens.
-It sends no temperature.
-The [Configuration reference](/legion/dispatch/reference/configuration/) lists the settings and startup validation.
+### Model group and bounds
 
-The first leased pass backfills from `DISPATCH_WORD_RECORDS_FROM`, initially `2026-10-16T00:00:00Z`.
-Later passes resume a durable cursor, which changing `FROM` does not rewind.
-The job attempts a pass at startup and every ten seconds.
-It reads pages of 500 events to the API's shared safe horizon, then classifies at most 100 due records with concurrency four.
-Failed classifications and unreadable supported events remain retryable and read their events again.
-Retries start after 30 seconds and double to at most one hour.
-Even a permanent model refusal stays failed and retryable.
-The failure log names `record`, `attempt`, `retry_in` and `error`.
-Truncated text and reply context use current stored posts and document versions, not immutable historical copies.
+`DISPATCH_WORD_RECORDS` defaults to `on`, but no job starts without a complete `DISPATCH_WORD_RECORDS_MODEL_*` group.
+Explicit `off` also starts no job.
+The boot logs either that the records are off or that the records model group is unset.
+When enabled and configured, it logs the kind, deployment, stand-in status and starting time (`kind`, `deployment`, `stand_in` and `from`).
 
-Every boot reserves the `word-records` lease, even when the job is off or unset.
-Its slot comes from the shared pool, keeping the process ceiling at 124 connections.
-The [Limits reference](/legion/dispatch/reference/limits/) lists the pools and connection bounds.
+The records group uses the same model settings and validation as [Rewrite and Define](#rewrite-and-define).
+Outside the test stand-in mode:
+
+- `_KIND` is `azure` or `anthropic`, with `_ENDPOINT`, `_DEPLOYMENT` and positive `_TOKENS_PER_MINUTE`.
+
+- An `azure` group uses the shared Azure sign-in, with optional `_API_VERSION` and `_SCOPE`, and refuses `_KEY_FILE`.
+
+- An `anthropic` group requires `_KEY_FILE`, reads the key on each call, and refuses `_API_VERSION` and `_SCOPE`.
+  Its endpoint requires HTTPS, except for HTTP on a cluster-local host.
+
+A partly set or unusable group refuses startup, even with the job switched off.
+The generated [Configuration reference](/legion/dispatch/reference/configuration/) gives the endpoint, credential and test-hook rules.
+The job uses the process's shared deployment pacer, not a separate quota.
+Its ceiling and applicable deployment quota must exceed the selection prompt's estimated tokens plus its 1024-token reply bound.
+These are `wordrecords.SelectPrompt` and `wordrecords.CallOutputTokens`.
+Startup refuses a quota at or below that least charge, naming the setting, value and least charge (`refuseQuotaNoCallFits`).
+Allow more for the person's text and reply context.
+
+Each classification has a 120-second bound covering pacing and the provider, one logical model call and at most 1024 output tokens.
+It sends no temperature and has no sampling setting.
+These bounds do not promise that every provider outage is retried within that call.
+
+### Intake and backfill
+
+The job attempts a leased pass at startup and every ten seconds, holding `word-records` through the pass's model waits.
+Intake reads pages of 500 events to the API background's shared safe horizon, never simply the greatest event ID.
+Event IDs do not follow commit order.
+The singleton `word_records_cursor` and the page's new records commit together.
+Each pass then classifies at most 100 due records, with at most four classifications running together.
+
+The first pass backfills from `DISPATCH_WORD_RECORDS_FROM`, initially `2026-10-16T00:00:00Z`.
+Once the cursor is set, changing `FROM` does not rewind it.
+Pending records, failed records and the cursor survive restarts.
+An unreadable supported event becomes a failed record rather than disappearing behind the advancing cursor.
+Every attempt reads its event again, so a corrected parser can recover an earlier failure.
+Truncated bodies and reply-reference context use current stored posts and document versions, not an immutable historical snapshot.
+
+### Retries and cancellation
+
+A failed read, model call or verdict parse keeps the record retryable.
+The first failed attempt waits 30 seconds, doubling to at most one hour.
+Cancellation of the job leaves an interrupted record unchanged and still due.
+A call timeout while the job remains live is a failed attempt.
+Even a permanent model refusal remains failed and retryable, not silently complete.
+Each failed classification logs `dispatch: the records job could not classify a text; it reads it again later`, with `record`, `attempt`, `retry_in` and `error`.
+`texts_unread` in the [writing counts](#writing-counts) includes these unfinished records.
+
+### Reader words
+
+`GET /api/v1/words?reader=<login>` and `GET /api/v2/words?reader=<login>` return `{items, total, limit, offset}`.
+Each item has `word`, `times` and `last`, most recently asked first.
+Words are grouped without case, shown as last written, and counted once per record that names them.
+A person signed in through a browser reads only their own words.
+Agent tokens retain the existing cross-reader policy: any agent's token reads any reader's words.
+Another browser person receives `403 READER_WORDS_FORBIDDEN`.
+The public query has no `before` parameter.
+
+`limit` is 1 to 200, default 50, and `offset` is nonnegative, default 0.
+Out-of-range page values receive `400 INVALID_LIMIT` or `400 INVALID_OFFSET`, respectively.
+The generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) give the route declarations.
+
+### Lease and connections
+
+Every boot reserves the job's lease caller (`word records`), even when the job is off or its model group is unset.
+The job takes the `word-records` lease through `wordrecords.Job.Run`.
+Its reservation transfers one slot from the shared pool: 34 lease connections and 63 shared connections, with the process ceiling unchanged at 124.
+The generated [Limits reference](/legion/dispatch/reference/limits/) lists the pools and connection bounds.
 
 ## Writing counts
 
 `GET /api/v1/writing-check/counts` and `GET /api/v2/writing-check/counts` cover every project.
 An authenticated credential must be able to read every project now.
-Otherwise the route returns `404 NOT_FOUND` before reading any counts.
+Otherwise the route returns `404 NOT_FOUND` before querying any counts, rather than a filtered report.
 
-`first` and `last` are inclusive UTC days, fourteen days by default, with at most 366 days in order.
-`first` cannot precede 365 days before today.
-The response is `{first, last, days, items, total, limit, offset}`.
-`days` contains whole-range raw decision totals on every page, including empty days.
-`items` pages rows by `day`, `project` and `person`.
-Each row counts `word_questions`, `texts`, `texts_unread`, `asks_answered`, `asks_replied_before_answer`, `rewrite_uses` and `define_uses`.
-No reviewer metric fields are emitted.
-`total` counts rows and remains correct on a page past the end.
-Page limits are 1 to 200, default 50, with a nonnegative offset.
+### Dates and pages
+
+`first` and `last` are inclusive UTC days in `YYYY-MM-DD` form.
+`last` defaults to today, and `first` defaults to thirteen days before `last`, giving fourteen days.
+The ordered range can cover at most 366 days, and `first` cannot precede 365 days before today.
+Invalid dates or ranges receive `400 INVALID_QUERY`.
+`limit` is 1 to 200, default 50, and `offset` is nonnegative, default 0.
 Invalid page bounds receive `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 
-The raw-decision sweep runs at startup and daily, without a lease.
-Rows matching the deployed compatibility predicate have 366 days of retention, and other raw decisions have 90 days.
-Older raw outcome totals can therefore be partial.
-The [HTTP API reference](/legion/dispatch/reference/api/) gives the counts and paged `GET /words?reader=<login>` routes.
-Browser people read only their own words, while agent tokens retain the existing cross-reader policy.
-The server guide, `packages/envoy/cmd/dispatch/README.md`, describes the metrics, retry records and exact retention predicate.
+### Response and metrics
+
+The response is `{first, last, days, items, total, limit, offset}`:
+
+- `days` contains every requested day, including empty days, with `day`, `total`, `outcomes` and `routes`.
+  These are raw writing-check decision counts, not totals of classified person texts.
+  The complete range appears on every page.
+
+- `items` pages rows by ascending `day`, `project` and `person`.
+  Unknown project or person ownership is `""`.
+  Each row has `word_questions`, `texts`, `texts_unread`, `asks_answered`, `asks_replied_before_answer`, `rewrite_uses` and `define_uses`.
+  `word_questions` counts classified event texts about words.
+  `texts` includes every selected event text, and `texts_unread` includes those not done.
+  Define uses have their own count, and `rewrite_uses` counts recorded requests, not completed rewrites.
+  Answer counts exclude restorations and typed-session answers.
+  `asks_replied_before_answer` counts answered asks with a person's comment before the answer, excluding comments made through an acting session.
+  No reviewer, held-text or posted-over-finding metric fields are emitted.
+
+- `total` counts grouped rows, not days or texts, and remains present with its full value on a page past the end.
+
+The generated [HTTP API reference](/legion/dispatch/reference/api/) and [HTTP API v1 reference](/legion/dispatch/reference/api-v1/) give the route declarations.
+
+### Retention
+
+The raw-decision sweep runs once at startup and daily, on the ordinary pool with no lease.
+It keeps rows matching the deployed compatibility predicate for 366 days and other raw decisions for 90 days:
+
+```sql
+(outcome in ('rewrite_requested', 'held', 'rewrite_posted', 'passed', 'posted_unreviewed')
+ or (outcome in ('findings', 'posted_as_written')
+     or (outcome = 'reviewed_after' and cardinality(rules) > 0)))
+```
+
+Those historical literals preserve compatibility with the deployed partial index.
+They do not mean this build emits reviewer outcomes.
+Older raw daily outcome totals can therefore be partial.
+The sweep does not remove the separate word-question records.
 
 ## Health check
 
@@ -1021,6 +1137,13 @@ out, where the server would run. On the Kubernetes component
 (`packages/envoy/infra/README.md`, "The pods"), it runs in a one-off pod of that image under the
 app's account, with the app's Cloud SQL Auth Proxy sidecar and its `DATABASE_URL`; the README
 gives the commands.
+
+Reset a disposable test, development or preview database if it ran the excluded `infra-3231-harness-and-reviewer` tag migrations.
+Those migrations already added `doc_ask_block_authors.person_typed`, which this build adds with a plain `ADD COLUMN`.
+Drop only that disposable database.
+Create it empty.
+Start Dispatch to apply its migrations from the first file.
+This instruction does not authorize deleting production data or resetting a production database.
 
 Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
 lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.

@@ -20,7 +20,7 @@ It has no release of its own: the plugins inline it in their bundles.
 - `src/dispatch-command.ts`: the `dispatch` command's surface, one command per Dispatch tool spec and one flag per field, all derived from each spec's JSON schema; `bin/dispatch.ts` is the command's entry.
 
 - `src/writing-rules.ts`: the shared CLI's optional written-rules refusal, which shows the reader's rules before a qualifying agent write.
-  `packages/envoy/cmd/dispatch/README.md`, "Written rules before a CLI write", describes its settings and behavior.
+  `docs/site/src/content/docs/dispatch/for-agents.md` at the repository root, "The written rules", describes its settings and behavior.
 
 - `src/dispatch-session-state.ts`: the shared CLI state, including the written-rules settings cache and append-only compaction log.
   Atomic claims prevent concurrent CLI processes from showing the rules twice for one compaction count.

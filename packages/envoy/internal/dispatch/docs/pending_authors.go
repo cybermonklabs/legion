@@ -796,7 +796,7 @@ func readSettlementRowFacts(ctx context.Context, q store.Queryer, room string) (
 // went on reading closed at the same credit sequence, since a settlement moves neither the flag
 // nor that sequence and the close's own generation bump had already told that settlement's
 // commit to leave the record's source standing, and the row read after both found the newer
-// row, which is what this transaction found too, so the older source went over it (INFRA-1470).
+// row, which is what this transaction found too, so the older source could replace the newer one.
 //
 // The two closes write at different points. The append gate's close reads the row and snapshots
 // the source under the room's close gate and writes after the close and outside that gate
@@ -852,9 +852,9 @@ func (s *Service) persistLastActor(ctx context.Context, room string, snapshot cl
 // stands at creditSeq, the credit sequence of that snapshot (closeRecordLocked). A reopen this
 // process heard, or an edit it observed since, answers false. A settlement that took the source
 // since, or an append another process made, moves neither the flag nor the sequence, so this
-// check does not see them; the row's own facts, read before it, do
-// (settlementRowFacts.unchangedSince). Its caller holds the document's advisory lock and no
-// record lock (persistLastActor).
+// check does not see them. persistLastActor separately reads and compares the row's own facts
+// after this call (settlementRowFacts.unchangedSince), under the same document advisory lock.
+// Its caller holds no record lock.
 func (s *Service) recordClosedAt(room string, creditSeq uint64) bool {
 	state := s.lockExistingState(room)
 	if state == nil {
