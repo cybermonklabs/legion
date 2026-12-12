@@ -12,6 +12,11 @@ import (
 const schedulingProject = "SCHED"
 
 var schedulingRepository = ghrepo.MustParse("octocat/Hello-World")
+
+// schedulingRepositoryHead is the commit the stand-in GitHub names for the repository's default
+// branch, its master head on GitHub; only the launch's read of the role file uses it.
+const schedulingRepositoryHead = "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d"
+
 var schedulingRoles = struct{ A, B, C claim.Role }{claim.RolePlanner, claim.RoleImplementer, claim.RoleTester}
 
 // Two issue pods and the cache fit beside kind's control plane on a hosted runner. The stub

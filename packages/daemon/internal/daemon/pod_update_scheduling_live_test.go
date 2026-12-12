@@ -188,7 +188,17 @@ func newSchedulingRig(t *testing.T, issueReplacer bool, seeds map[string][]claim
 			return
 		}
 		if strings.HasPrefix(req.URL.Path, "/repos/") && req.Method == http.MethodGet {
-			_ = json.NewEncoder(w).Encode(map[string]any{"full_name": schedulingRepository.String(), "default_branch": "master"})
+			switch rest := strings.TrimPrefix(req.URL.Path, "/repos/"+schedulingRepository.String()); {
+			case rest == "/git/ref/heads/master":
+				// A launch reads the repository's role file at the commit its default branch
+				// stands at (repositoryRoles.fetch): that commit first, then the file.
+				_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/master", "object": map[string]string{"sha": schedulingRepositoryHead}})
+			case strings.HasPrefix(rest, "/contents/"):
+				// The repository holds no Legion role file, so each launch composes Legion's own.
+				w.WriteHeader(http.StatusNotFound)
+			default:
+				_ = json.NewEncoder(w).Encode(map[string]any{"full_name": schedulingRepository.String(), "default_branch": "master"})
+			}
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)

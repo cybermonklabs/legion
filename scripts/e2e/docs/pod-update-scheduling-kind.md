@@ -52,6 +52,7 @@ The driver independently reads the API server to confirm each issue pod's UID an
 The small public repository `octocat/Hello-World` is cloned by actual workspace provisioning.
 Dispatch and the Envoy HTTP listener are stand-ins using the existing daemon fixtures.
 App credentials and the served leak check are stand-ins too.
+The daemon's GitHub reads go to a stand-in too: it names the repository and its default branch, answers the branch's head with `octocat/Hello-World`'s master commit, and answers 404 for the repository role file each launch reads at that commit, so each launch composes Legion's own role text.
 Agents are Bun programs in the real pods; they use the actual registration, ready, activity and ready-for-update routes and speak the shim's stdio RPC protocol.
 They call no model or external API.
 Their control endpoint changes agent behavior, never invokes reconciliation.
