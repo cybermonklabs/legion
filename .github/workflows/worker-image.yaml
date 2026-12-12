@@ -275,7 +275,6 @@ jobs:
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['worker-image']['worker-image'] != null
         uses: ./.github/actions/setup-bazel
         with:
-          job: worker-image
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}

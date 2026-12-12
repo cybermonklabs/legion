@@ -134,8 +134,8 @@
 #      (a composite action's restore counts), a restore of a family no save writes, a fill's
 #      own restore of the wrong shape, a path under runner.temp, github.workspace or ~ of a
 #      family a bare job saves and a `container:` job restores, which the container sees
-#      elsewhere, and a save of the Bazel disk cache outside the fill workflows whose condition
-#      admits more than a pull request from this repository;
+#      elsewhere, and an actions/cache step of any workflow or local action that saves, restores
+#      or looks up the Bazel disk cache, by its key's family or its path;
 #  15. a workflow other than ci.yaml that runs on merge_group;
 #  16. the job shapes ci-ok's accounting reads: no job ci-ok-classes.jq leaves unclassified, no
 #      old class list in the env, the report step last in every job but `changes` and the

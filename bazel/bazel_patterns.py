@@ -72,7 +72,7 @@ def configured_units(root):
     import yaml
     import sys
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", ".github", "scripts"))
-    from workflow_expressions import Evaluator, Refused, input_enabled, interpolate, text_of, workflow_inputs
+    from workflow_expressions import Evaluator, Refused, input_enabled, interpolate, workflow_inputs
 
     try:
         with open(os.path.join(root, ".github/workflows/ci.yaml"), encoding="utf-8") as handle:
@@ -103,7 +103,6 @@ def configured_units(root):
                 for step in setup:
                     supplied = step.get("with") or {}
                     calls.append({
-                        "job": text_of(interpolate(supplied.get("job", caller), evaluator)),
                         "restore_cache": input_enabled(interpolate(supplied.get("restore-cache", "true"), evaluator)),
                         "restore_disk_cache": input_enabled(interpolate(supplied.get("restore-disk-cache", "true"), evaluator)),
                     })

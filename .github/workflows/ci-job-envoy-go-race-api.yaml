@@ -131,7 +131,6 @@ jobs:
       - name: Set up Bazel
         uses: ./.github/actions/setup-bazel
         with:
-          job: envoy-go-race-api
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
@@ -265,7 +264,7 @@ jobs:
           token: ''
           cache: false
 
-      # This job runs only bazel query, which executes no action and never reads the disk cache.
+      # This job runs only bazel query, which executes no action and so needs no remote cache.
       - name: Set up Bazel
         timeout-minutes: 2
         uses: ./.github/actions/setup-bazel

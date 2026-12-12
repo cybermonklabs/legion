@@ -146,7 +146,7 @@ Standalone jobs whose membership is fixed keep their display names.
 ## The Claude Envoy job's 12-minute limit
 
 The job has no Bun install step: Bazel's own Bun installs the packages inside the Bazel step (`.github/actions/bazel-test`).
-Two runs of the job that restored neither Bazel cache (the repository cache and the disk cache both missed) fetched and built all its targets need.
+Two runs of the job whose Bazel caches all missed (the repository cache and the disk cache it then restored) fetched and built all its targets need.
 They took 363 s and 373 s: the Bazel step 318 s and 348 s of that, nearly all of it the `bun_test` target's 301 s and 322 s, and every other step 19 s or less.
 The 12-minute limit, 720 s, rests on those two runs alone: it holds the slower of them nearly twice over.
 
@@ -159,7 +159,7 @@ The first job, `changes`, runs `bazel-shards plan` over `.github/ci/configuratio
 `priority-conflicts` and the `lint` caller run on every change; the caller's `lint` job skips on a pull request and runs in a merge group, on the daily run and on a dispatch.
 `typecheck`, `test`, `tooling-checks`, `daemon-go`, `plugin-pack`, `step-models-chain`, `private-names-port`, `sessions-script` and `text-checks` also run when `changes` fails.
 A pull request runs the fast work Bazel reaches and the measured policy admits; merge groups, schedules and ordinary dispatch trains request the full eligible configured population.
-The jobs only a pull request runs (`changelog-fragments` and `bazel-disk-superseded`) never run in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue); `dispatch-browser-pr` runs on pull requests and the daily schedule, and `worker-image` runs on merge groups and the daily schedule (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run).
+The job only a pull request runs (`changelog-fragments`) never runs in the merge queue (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue); `dispatch-browser-pr` runs on pull requests and the daily schedule, and `worker-image` runs on merge groups and the daily schedule (.github/ci-notes/ci-job-worker-image.md#why-the-job-runs-on-merge-groups-and-the-daily-full-run).
 `ci-ok` fails when `changes` failed or reported `planner_failed != false`, or when a job `changes` selected did not succeed.
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
@@ -228,9 +228,9 @@ A job split off another keeps its steps in that job's file instead: its caller p
 `job: <its id>` and its steps' job carries `if: inputs.job == '<its id>'`
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
-Caches: no merge queue job saves an Actions cache entry, and a pull request's job saves only
-setup-bazel's per-job Bazel disk cache, on a pull request from this repository, into that pull
-request's scope (.github/ci-notes/ci-caches.md#the-bazel-caches).
+Caches: no merge queue or pull request job saves an Actions cache entry; a job that builds or
+tests reads and writes the Bazel remote cache in S3 instead
+(.github/ci-notes/ci-caches.md#the-bazel-caches).
 On dispatch or on a scheduled run, setup-bun can save one.
 The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the two
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
@@ -835,7 +835,6 @@ Use `--custom Issue=pr<number>` for the filename's issue part and the `Issue` fi
 The checker finds deployment project prefixes in the repository's `legion/<KEY>-<number>` branches.
 In other fields and the body, it warns only for keys with one of those prefixes, apart from `LEGION` and the placeholder `ACME`.
 The step log lists every finding, including findings past GitHub's annotation limit.
-`bazel-disk-superseded` needs `ci-ok`, so no verdict can wait for it: it deletes the pull request's Bazel disk entries that this run's saves superseded, holds `actions: write` for it, and runs no dependency code (.github/ci-notes/ci-caches.md#what-bazel-disk-superseded-deletes).
 `private-names` runs on a merge group's first attempt, for the check of that name: its result is
 the group's `private-names` check run, so it carries no report step, and the verdict waits for
 nothing of it (the next section says why the job exists). On the daily run it runs as

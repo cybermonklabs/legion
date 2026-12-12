@@ -12,12 +12,10 @@
 #                          ci-caches.yaml's fills run one at a time, so no entry is newer and every
 #                          other one goes.
 #   commit-batch <prefix>  bazel-superseded: reads one readers' key (`<base>`) per line on stdin
-#                          (shared platform keys `bazel-repository-<os>-<arch>`, where the `-`
-#                          after `<arch>` separates platforms, and per-job keys
-#                          `bazel-disk-<os>-<arch>-[<job>]`, where brackets stop one job's key from
-#                          starting another's), lists every entry of REF under `<prefix>` in one
-#                          paginated call, and applies the commit-mode rule to each `<base>`
-#                          (keeping `<base>-$SHA`).
+#                          (the shared platform keys `bazel-repository-<os>-<arch>`, where the
+#                          `-` after `<arch>` separates platforms), lists every entry of REF under
+#                          `<prefix>` in one paginated call, and applies the commit-mode rule to
+#                          each `<base>` (keeping `<base>-$SHA`).
 #   hash <family>          envoy-infra-superseded and codeql.yaml's gomod-superseded: KEEP is a
 #                          key holding a 64-hex hash of module files. Deletes every other entry of
 #                          REF of the family whose key is KEEP but for that hash, whatever its age:
@@ -122,7 +120,7 @@ case "$mode" in
     mapfile -t bases
     [ "${#bases[@]}" -gt 0 ] || exit 0
     # One paginated list for every entry under the prefix, newest first by GitHub's creation
-    # order, rather than one gh cache list per pair.
+    # order, rather than one gh cache list per base.
     entries=$(gh_wait_reset gh cache list --ref "$REF" --key "$family" --sort created_at --order desc --limit 1000 --json id,key,ref)
     for base in "${bases[@]}"; do
       [ -n "$base" ] || continue

@@ -1145,36 +1145,15 @@ check "names the called workflow's job and both keys" \
   "$(contains "$out" 'job fill saves family go-suite under key .*, but job rows of .github/workflows/suite.yaml restores it under .*-v2')"
 
 
-# A second call of setup-bazel asks for image's disk-cache key. Supplying <id> adds that save
-# beside app's, so another job's input can never borrow app's passing cache pair.
-second_action_call() {
-  action_cache_fixture "$1"
-  replace "$1/.github/workflows/ci.yaml" "      - name: Build" \
-    $'      - uses: ./.github/actions/setup-bazel\n        with:\n          job: image\n      - name: Build'
-  if [ -n "${2:-}" ]; then
-    cat >> "$1/.github/workflows/ci-caches.yaml" <<YAML
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/legion-bazel/disk-cache
-          key: bazel-disk-\${{ runner.os }}-\${{ runner.arch }}-[$2]-\${{ github.sha }}
-YAML
-  fi
-}
-
 # action_cache_fixture <root>: cache_workflow's fixture with a local composite action
 # (.github/actions/setup-bazel) that restores one shared bazel-repository cache per OS and
-# architecture (no job in the key) and a per-job bazel-disk cache (carrying inputs.job), beside
-# ci-caches.yaml jobs that fill both.
+# architecture, as the real one does, beside a ci-caches.yaml job that fills it.
 action_cache_fixture() {
   cache_workflow "$1"
   mkdir -p "$1/.github/actions/setup-bazel"
   cat > "$1/.github/actions/setup-bazel/action.yml" <<'YAML'
 name: Set up Bazel
-description: Restores the shared repository cache and the job's disk cache.
-inputs:
-  job:
-    required: false
-    default: app
+description: Restores the shared repository cache.
 runs:
   using: composite
   steps:
@@ -1183,43 +1162,27 @@ runs:
         path: /tmp/legion-bazel/repository-cache
         key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
-    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: /tmp/legion-bazel/disk-cache
-        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-${{ github.sha }}
-        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
 YAML
   replace "$1/.github/workflows/ci.yaml" "      - name: Test the app" \
-    $'      - uses: ./.github/actions/setup-bazel\n        with:\n          job: app\n      - name: Test the app'
+    $'      - uses: ./.github/actions/setup-bazel\n      - name: Test the app'
   cat >> "$1/.github/workflows/ci-caches.yaml" <<'YAML'
   bazel-repository:
     runs-on: ubuntu-24.04
     steps:
       - uses: ./.github/actions/setup-bazel
-        with:
-          job: app
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/legion-bazel/repository-cache
           key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
-  bazel:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: ./.github/actions/setup-bazel
-        with:
-          job: app
-      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: /tmp/legion-bazel/disk-cache
-          key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[app]-${{ github.sha }}
 YAML
 }
 
-echo "case: a composite action restores one shared repository cache per platform and per-job disk caches"
+echo "case: setup-bazel restores one shared repository cache per platform and no Bazel disk cache"
 root=$(fixture cache-action-shared-repo)
 action_cache_fixture "$root"
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
+check "names no Bazel disk cache" "$(is "$(contains "$out" 'Bazel disk cache')" false)"
 
 echo "case: a fill saving the shared repository cache under a per-job key drifts from setup-bazel"
 root=$(fixture cache-action-shared-repo-key-drift)
@@ -1246,236 +1209,85 @@ check "names the fill job, the action and both paths" \
 echo "case: a fill of a family only an unused composite action restores is still unread"
 root=$(fixture cache-action-unused)
 action_cache_fixture "$root"
-replace "$root/.github/workflows/ci.yaml" $'      - uses: ./.github/actions/setup-bazel\n        with:\n          job: app\n' ''
+replace "$root/.github/workflows/ci.yaml" $'      - uses: ./.github/actions/setup-bazel\n' ''
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the family nothing of ci.yaml's run restores" \
   "$(contains "$out" 'saves cache family bazel-repository, which no actions/cache/restore of .github/workflows/ci.yaml or of a workflow it calls reads')"
 
-echo "case: a composite call's disk-cache key cannot be filled under another job's id"
-root=$(fixture cache-action-job-drift)
-action_cache_fixture "$root"
-replace "$root/.github/workflows/ci-caches.yaml" '[app]-${{ github.sha }}' '[wrong]-${{ github.sha }}'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names both keys and the call" \
-  "$(contains "$out" 'job bazel saves family bazel-disk under key `bazel-disk-.*-\[wrong]-.*`, but action .github/actions/setup-bazel/action.yml restores it under `bazel-disk-.*-\[app]-.*` where job app of .github/workflows/ci.yaml calls it')"
-
 echo "case: a composite call's cache cannot be filled under another suffix"
-root=$(fixture cache-action-job-suffix)
+root=$(fixture cache-action-suffix)
 action_cache_fixture "$root"
-replace "$root/.github/workflows/ci-caches.yaml" '[app]-${{ github.sha }}' '[app]-${{ github.run_id }}'
+replace "$root/.github/workflows/ci-caches.yaml" \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' \
+  'key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}'
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names both keys and the call" \
-  "$(contains "$out" 'job bazel saves family bazel-disk under key `bazel-disk-.*-\[app]-${{ github.run_id }}`, but action .github/actions/setup-bazel/action.yml restores it under .* where job app of .github/workflows/ci.yaml calls it')"
+  "$(contains "$out" 'job bazel-repository saves family bazel-repository under key `bazel-repository-.*-${{ github.run_id }}`, but action .github/actions/setup-bazel/action.yml restores it under .* where job app of .github/workflows/ci.yaml calls it')"
 
 echo "case: a family only a composite action restores, with no save left"
 root=$(fixture cache-action-unsaved)
 action_cache_fixture "$root"
 replace "$root/.github/workflows/ci-caches.yaml" \
-  $'      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: /tmp/legion-bazel/disk-cache\n          key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[app]-${{ github.sha }}' ''
+  $'      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: /tmp/legion-bazel/repository-cache\n          key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}' ''
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the call, the action and the family no save writes" \
-  "$(contains "$out" 'job app, through action .github/actions/setup-bazel/action.yml, restores cache family bazel-disk, which no actions/cache/save of any workflow or local action of this repository writes')"
+  "$(contains "$out" 'job app, through action .github/actions/setup-bazel/action.yml, restores cache family bazel-repository, which no actions/cache/save of any workflow or local action of this repository writes')"
 
-echo "case: two calls with different job inputs are each filled under their own id"
-root=$(fixture cache-action-two-calls)
-second_action_call "$root" image
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-check "names no problem of bazel-disk" "$(is "$(contains "$out" '::error.*bazel-disk')" false)"
-
-echo "case: two calls with different job inputs, one with no save of its own"
-root=$(fixture cache-action-two-calls-unsaved)
-second_action_call "$root"
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the unserved call and the keys that are saved" \
-  "$(contains "$out" 'job image restores cache family bazel-disk through action .github/actions/setup-bazel/action.yml under `bazel-disk-.*-\[image]-.*`, but no save of a fill workflow is under that key or that key followed by `-${{ github.sha }}`: they save the family only under .* (job bazel of .github/workflows/ci-caches.yaml)')"
-check "and is that one problem" "$(contains "$out" '^1 problem(s) across ')"
-
-echo "case: two calls with different job inputs, one saved under another id"
-root=$(fixture cache-action-two-calls-drift)
-second_action_call "$root" wrong
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the stray save, the unserved call and both keys" \
-  "$(contains "$out" 'job bazel saves family bazel-disk under key `bazel-disk-.*-\[wrong]-.*`, but action .github/actions/setup-bazel/action.yml restores it under `bazel-disk-.*-\[image]-.*` where job image of .github/workflows/ci.yaml calls it')"
-check "and is that one problem" "$(contains "$out" '^1 problem(s) across ')"
-
-echo "case: a call that omits its job input is filled under the input's default"
-root=$(fixture cache-action-default)
+# A job that carries CONFIGURED_GROUP has its setup-bazel calls read from the configured catalog
+# (bazel/bazel_patterns.py's configured_units), as CI reads them.
+echo "case: a malformed catalog refuses the cache read, never an empty passing set of calls"
+root=$(fixture cache-action-catalog-refused)
 action_cache_fixture "$root"
-replace "$root/.github/workflows/ci.yaml" $'      - uses: ./.github/actions/setup-bazel\n        with:\n          job: app\n' $'      - uses: ./.github/actions/setup-bazel\n'
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-check "names no problem of bazel-disk" "$(is "$(contains "$out" '::error.*bazel-disk')" false)"
-
-echo "case: a call whose default names a job no save names is refused"
-root=$(fixture cache-action-default-drift)
-action_cache_fixture "$root"
-replace "$root/.github/actions/setup-bazel/action.yml" '    default: app' '    default: other'
-replace "$root/.github/workflows/ci.yaml" $'      - uses: ./.github/actions/setup-bazel\n        with:\n          job: app\n' $'      - uses: ./.github/actions/setup-bazel\n'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the call and the key its default gives it" \
-  "$(contains "$out" 'job app restores cache family bazel-disk through action .github/actions/setup-bazel/action.yml under `bazel-disk-.*-\[other]-.*`, but no save of a fill workflow is under that key')"
-
-echo "case: a call that omits an input its key reads, with no default, is refused"
-root=$(fixture cache-action-unresolved)
-action_cache_fixture "$root"
-replace "$root/.github/actions/setup-bazel/action.yml" $'    required: false\n    default: app' '    required: true'
-replace "$root/.github/workflows/ci.yaml" $'      - uses: ./.github/actions/setup-bazel\n        with:\n          job: app\n' $'      - uses: ./.github/actions/setup-bazel\n'
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the call and the unresolved input" \
-  "$(contains "$out" 'job app restores cache family bazel-disk through action .github/actions/setup-bazel/action.yml under key `bazel-disk-.*-\[${{ inputs.job }}]-.*` into /tmp/legion-bazel/disk-cache, a key or a path that still reads an input of the action')"
-
-echo "case: a restore key reads the input's name in any case"
-root=$(fixture cache-action-input-case)
-action_cache_fixture "$root"
-replace "$root/.github/actions/setup-bazel/action.yml" 'key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]' 'key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.JOB }}]'
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-check "names no problem of bazel-disk" "$(is "$(contains "$out" '::error.*bazel-disk')" false)"
-
-# The live cache matrix consumes the same configured catalog as CI. No selector compatibility
-# executable is present in this fixture.
-dynamic_action_fill() {
-  second_action_call "$1"
-  mkdir -p "$1/bazel" "$1/.github/ci"
-  for file in cache-fill.sh bazel_patterns.py; do
-    ln -s "$script_dir/../../bazel/$file" "$1/bazel/$file"
-  done
-  for job in app image; do
-    replace "$1/.github/workflows/ci.yaml" $'\n  '"$job:"$'\n' \
-      $'\n  '"$job:"$'\n    env:\n      CONFIGURED_GROUP: '"$job/test"$'\n'
-  done
-  cat > "$1/.github/ci/configurations.json" <<'JSON'
-{"configurations":[
- {"name":"app","architecture":"x86-64","execution":"native","command":"test","flags":[],"executor":{"workflow":".github/workflows/ci.yaml","job":"app","matrix":[{}],"runner":"ubuntu-24.04","deadline_minutes":10},"pattern_sets":[{"from":"app/test","patterns":["//mod:app_test"]}]},
- {"name":"image","architecture":"x86-64","execution":"native","command":"test","flags":[],"executor":{"workflow":".github/workflows/ci.yaml","job":"image","matrix":[{}],"runner":"ubuntu-24.04","deadline_minutes":10},"pattern_sets":[{"from":"image/test","patterns":["//mod:app_test"]}]}
-]}
-JSON
-  replace "$1/.github/workflows/ci-caches.yaml" $'  bazel:\n    runs-on: ubuntu-24.04' \
-    $'  bazel:\n    needs: bazel-units\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}\n    runs-on: ubuntu-24.04'
-  replace "$1/.github/workflows/ci-caches.yaml" \
-    $'  bazel:\n    needs: bazel-units\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/setup-bazel\n        with:\n          job: app' \
-    $'  bazel:\n    needs: bazel-units\n    strategy:\n      matrix:\n        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/setup-bazel\n        with:\n          job: ${{ matrix.job }}'
-  replace "$1/.github/workflows/ci-caches.yaml" \
-    '[app]-${{ github.sha }}' '[${{ matrix.job }}]-${{ github.sha }}'
-  cat >> "$1/.github/workflows/ci-caches.yaml" <<'YAML'
-  bazel-units:
-    runs-on: ubuntu-24.04
-    outputs:
-      matrix: ${{ steps.units.outputs.matrix }}
-    steps:
-      - id: units
-        run: |
-          echo "matrix=$(bazel/cache-fill.sh matrix)" >> "$GITHUB_OUTPUT"
-YAML
-}
-
-echo "case: the dynamic fill resolves each matrix input through the existing unit producer"
-root=$(fixture cache-action-dynamic-matrix)
-dynamic_action_fill "$root"
-run_check "$root"
-check "exits 0" "$(is "$status" 0)"
-check "names no cache-key problem" "$(is "$(contains "$out" '::error.*bazel-disk')" false)"
-
-echo "case: a job absent from the producer's matrix has no matching fill"
-root=$(fixture cache-action-dynamic-missing)
-dynamic_action_fill "$root"
-python3 - "$root/.github/ci/configurations.json" <<'PY'
-import json, sys
-path = sys.argv[1]
-document = json.load(open(path))
-document["configurations"] = [row for row in document["configurations"] if row["name"] != "image"]
-open(path, "w").write(json.dumps(document))
-PY
-run_check "$root"
-check "fails" "$(is "$status" 1)"
-check "names the unserved job's own key" \
-  "$(contains "$out" 'job image restores cache family bazel-disk.*\[image].*but no save of a fill workflow')"
-
-echo "case: a malformed catalog refuses the cache-matrix read, never an empty passing matrix"
-root=$(fixture cache-action-dynamic-refused)
-dynamic_action_fill "$root"
+mkdir -p "$root/bazel" "$root/.github/ci"
+ln -s "$script_dir/../../bazel/bazel_patterns.py" "$root/bazel/bazel_patterns.py"
+replace "$root/.github/workflows/ci.yaml" $'\n  app:\n' $'\n  app:\n    env:\n      CONFIGURED_GROUP: app/test\n'
 printf '{"configurations":[' > "$root/.github/ci/configurations.json"
 run_check "$root"
 check "fails" "$(is "$status" 1)"
-check "names the existing producer and its failed read" \
+check "names the catalog and its failed read" \
   "$(contains "$out" 'file=.github/ci/configurations.json::cannot read repository input: configurations:')"
 
-echo "case: native matrix axes, excludes and includes keep each input's own key"
-root=$(fixture cache-action-native-matrix)
-dynamic_action_fill "$root"
-replace "$root/.github/workflows/ci-caches.yaml" \
-  '        include: ${{ fromJSON(needs.bazel-units.outputs.matrix) }}' \
-  $'        job: [app, image]\n        exclude: [{job: image}]\n        include: [{job: image}]'
+# The Bazel disk cache is gone: the remote cache holds the builds and test results a job reuses, so
+# no actions/cache step of a workflow or local action may name it, by its family or its path.
+echo "case: a setup-bazel restore of the Bazel disk cache"
+root=$(fixture cache-action-disk-restore)
+action_cache_fixture "$root"
+cat >> "$root/.github/actions/setup-bazel/action.yml" <<'YAML'
+    - name: Restore the disk cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: /tmp/legion-bazel/disk-cache
+        key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-
+YAML
 run_check "$root"
-check "the included job has its own fill" "$(is "$status" 0)"
-replace "$root/.github/workflows/ci-caches.yaml" '        include: [{job: image}]' ''
-run_check "$root"
-check "an excluded job with no include is unserved" "$(is "$status" 1)"
-check "names image, not app" "$(contains "$out" 'job image restores cache family bazel-disk.*but no save')"
+check "fails" "$(is "$status" 1)"
+check "names the action, the step, its keys and path, and the rule" \
+  "$(contains "$out" "file=.github/actions/setup-bazel/action.yml::step 'Restore the disk cache' uses actions/cache/restore on the Bazel disk cache (key \`bazel-disk-.*\`, restore-keys \`bazel-disk-.*-\`, path /tmp/legion-bazel/disk-cache), which no workflow or local action may save, restore or look up")"
 
-# suite_bazel_cache <root>: the called workflow's rows job restores its own disk cache, and
-# the fill saves that key beside app's. Each composite call must be served on its own.
-suite_bazel_cache() {
-  replace "$1/.github/workflows/suite.yaml" "      - name: Build the app" \
-    $'      - uses: ./.github/actions/setup-bazel\n        with:\n          job: suite\n      - name: Build the app'
-  cat >> "$1/.github/workflows/ci-caches.yaml" <<'YAML'
+echo "case: a fill's save of the Bazel disk cache's directory under another family"
+root=$(fixture cache-fill-disk-path)
+action_cache_fixture "$root"
+cat >> "$root/.github/workflows/ci-caches.yaml" <<'YAML'
       - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: /tmp/legion-bazel/disk-cache
-          key: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[suite]-${{ github.sha }}
+          key: bazel-build-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 YAML
-}
-
-echo "case: a reusable workflow passes its caller's scalar input into the action's cache key"
-root=$(fixture cache-action-workflow-input)
-action_cache_fixture "$root"
-calls_workflow "$root"
-suite_bazel_cache "$root"
-replace "$root/.github/workflows/suite.yaml" "      ci-ok-changes:" \
-  $'      cache-job:\n        type: string\n        required: true\n      ci-ok-changes:'
-replace "$root/.github/workflows/ci.yaml" '      ci-ok-changes: ${{ toJSON(needs.changes) }}' \
-  $'      cache-job: suite\n      ci-ok-changes: ${{ toJSON(needs.changes) }}'
-replace "$root/.github/workflows/suite.yaml" '          job: suite' '          job: ${{ inputs.cache-job }}'
 run_check "$root"
-check "the caller's own key is served" "$(is "$status" 0)"
-replace "$root/.github/workflows/ci.yaml" '      cache-job: suite' '      cache-job: other'
-run_check "$root"
-check "another caller input cannot use that save" "$(is "$status" 1)"
-check "names the called job and its own input's key" \
-  "$(contains "$out" 'job rows of .github/workflows/suite.yaml calls it')"
+check "fails" "$(is "$status" 1)"
+check "names the fill, its job and step, and the path" \
+  "$(contains "$out" "file=.github/workflows/ci-caches.yaml::job bazel-repository step 'actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9' uses actions/cache/save on the Bazel disk cache (path /tmp/legion-bazel/disk-cache)")"
 
-# Add the two independent guards setup-bazel uses to the existing action fixture.
-action_cache_switches() {
-  replace "$1/.github/actions/setup-bazel/action.yml" $'inputs:\n' \
-    $'inputs:\n  restore-cache:\n    default: "true"\n  restore-disk-cache:\n    default: "true"\n'
-  for cache in repository disk; do
-    condition="inputs.restore-cache != 'false'"
-    if [ "$cache" = disk ]; then condition+=" && inputs.restore-disk-cache != 'false'"; fi
-    replace "$1/.github/actions/setup-bazel/action.yml" \
-      $'    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n      with:\n        path: /tmp/legion-bazel/'"$cache-cache" \
-      "    - if: $condition"$'\n      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n      with:\n        path: /tmp/legion-bazel/'"$cache-cache"
-  done
+# suite_bazel_cache <root>: the called workflow's rows job sets Bazel up too, so it restores the
+# shared repository cache the fill saves.
+suite_bazel_cache() {
+  replace "$1/.github/workflows/suite.yaml" "      - name: Build the app" \
+    $'      - uses: ./.github/actions/setup-bazel\n      - name: Build the app'
 }
-
-for flag in restore-cache restore-disk-cache; do
-  echo "case: a call with $flag false owes no disk-cache key"
-  root=$(fixture "cache-action-disabled-$flag")
-  second_action_call "$root"
-  action_cache_switches "$root"
-  replace "$root/.github/workflows/ci.yaml" '          job: image' \
-    '          job: not-saved'$'\n'"          $flag: false"
-  run_check "$root"
-  check "the disabled disk restore asks for no missing job's cache" "$(is "$status" 0)"
-done
 
 # container_bazel_job <root>: after action_cache_fixture and calls_workflow, the called workflow's
 # rows job runs in a container: and sets Bazel up there, as dispatch-browser.yaml's shard and
@@ -1491,25 +1303,21 @@ container_job() {
     $'  rows:\n    runs-on: ubuntu-24.04\n    container:\n      image: ghcr.io/example/ci:1\n      options: --user 1001'
 }
 
-# bazel_cache_root <root> <dir>: setup-bazel's restores and ci-caches.yaml's saves of both Bazel
-# caches under <dir> in place of /tmp/legion-bazel, the two still naming the same paths.
+# bazel_cache_root <root> <dir>: setup-bazel's restore and ci-caches.yaml's save of the repository
+# cache under <dir> in place of /tmp/legion-bazel, the two still naming the same path.
 bazel_cache_root() {
-  local cache file old new text
-  for cache in repository disk; do
-    old="path: /tmp/legion-bazel/$cache-cache"
-    new="path: $2/bazel-$cache-cache"
-    for file in "$1/.github/actions/setup-bazel/action.yml" "$1/.github/workflows/ci-caches.yaml"; do
-      text=$(<"$file")
-      if [[ $text != *"$old"* ]]; then
-        echo "  FAIL: $file has no '$old' to replace" >&2
-        return 1
-      fi
-      printf '%s\n' "${text//"$old"/"$new"}" > "$file"
-    done
+  local file text old="path: /tmp/legion-bazel/repository-cache" new="path: $2/bazel-repository-cache"
+  for file in "$1/.github/actions/setup-bazel/action.yml" "$1/.github/workflows/ci-caches.yaml"; do
+    text=$(<"$file")
+    if [[ $text != *"$old"* ]]; then
+      echo "  FAIL: $file has no '$old' to replace" >&2
+      return 1
+    fi
+    printf '%s\n' "${text//"$old"/"$new"}" > "$file"
   done
 }
 
-echo "case: a container: job restores setup-bazel's caches from a fixed path outside the work directory"
+echo "case: a container: job restores setup-bazel's cache from a fixed path outside the work directory"
 root=$(fixture cache-action-container-fixed-path)
 action_cache_fixture "$root"
 calls_workflow "$root"
@@ -1521,7 +1329,7 @@ check "exits 0" "$(is "$status" 0)"
 for named in 'runner-temp|${{ runner.temp }}|\${{ runner.temp }}' \
   'workspace|${{ github.workspace }}|\${{ github.workspace }}' 'home|~|~'; do
   IFS='|' read -r name dir pattern <<<"$named"
-  echo "case: a container: job restores setup-bazel's caches under $dir from a bare fill's save"
+  echo "case: a container: job restores setup-bazel's cache under $dir from a bare fill's save"
   root=$(fixture "cache-action-container-$name")
   action_cache_fixture "$root"
   calls_workflow "$root"
@@ -1531,11 +1339,9 @@ for named in 'runner-temp|${{ runner.temp }}|\${{ runner.temp }}' \
   check "fails" "$(is "$status" 1)"
   check "names the fill job, the action in the container job and the repository cache's path" \
     "$(contains "$out" "job bazel-repository saves family bazel-repository on the runner, and action .github/actions/setup-bazel/action.yml in job rows of .github/workflows/suite.yaml, which runs in a container:, restores it, naming $pattern/bazel-repository-cache:")"
-  check "names the disk cache's path too" \
-    "$(contains "$out" "job bazel saves family bazel-disk on the runner, .* naming $pattern/bazel-disk-cache:")"
 done
 
-echo "case: a bare job restores setup-bazel's caches under runner.temp from a bare fill's save"
+echo "case: a bare job restores setup-bazel's cache under runner.temp from a bare fill's save"
 root=$(fixture cache-action-bare-runner-temp)
 action_cache_fixture "$root"
 calls_workflow "$root"
