@@ -312,10 +312,12 @@ type FinalizerResult struct {
 }
 
 // LoadSections are the end record's fields of the load executor, each the JSON its maker wrote.
+// Setup is there only in a run with a setup hook (RegisterSetupHook).
 type LoadSections struct {
 	Cluster        json.RawMessage `json:"cluster,omitempty"`
 	Programs       json.RawMessage `json:"programs,omitempty"`
 	ProgramsNotRun json.RawMessage `json:"programs_not_run,omitempty"`
+	Setup          json.RawMessage `json:"setup,omitempty"`
 	Routes         json.RawMessage `json:"routes,omitempty"`
 	NotRun         json.RawMessage `json:"not_run,omitempty"`
 	Phases         json.RawMessage `json:"phases,omitempty"`

@@ -145,12 +145,21 @@ type EventMaker func(context.Context, *EventContext, ScheduledEvent) (EventRecor
 type PreKillHook func(context.Context, *EventContext, ReplicaProcess) error
 type PreSIGTERMHook func(context.Context, *EventContext, ReplicaProcess) error
 
+// EventBracketHook runs around an event's maker (RunEvent). run runs the maker, and the hooks
+// inside this one, and answers the maker's record and error; it runs them once, and a second call
+// runs nothing and answers an error. A hook takes its readings before run and after it returns,
+// adds them to the record run answered (EventContext.AddEvidence), and returns that record with
+// run's error. A hook that returns without calling run fails the event, as does one that returns
+// a record other than the one run answered; an error of the hook's own is joined to the maker's.
+type EventBracketHook func(ctx context.Context, e *EventContext, event ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error)
+
 var eventMakers = struct {
 	sync.RWMutex
 	makers     map[string]EventMaker
 	kinds      map[string]string
 	preKill    []PreKillHook
 	preSIGTERM []PreSIGTERMHook
+	bracket    []EventBracketHook
 }{makers: make(map[string]EventMaker), kinds: make(map[string]string)}
 
 func RegisterEventMaker(name, kind string, maker EventMaker) {
@@ -191,6 +200,18 @@ func RegisterPreSIGTERMHook(hook PreSIGTERMHook) {
 	eventMakers.Lock()
 	defer eventMakers.Unlock()
 	eventMakers.preSIGTERM = append(eventMakers.preSIGTERM, hook)
+}
+
+// RegisterEventBracketHook adds a hook that runs around every event's maker, in every run, after
+// the hooks registered before it and around the context's own (EventContext.BracketHooks). It
+// panics on a nil hook, as a registration at init does.
+func RegisterEventBracketHook(hook EventBracketHook) {
+	if hook == nil {
+		panic("event bracket hook is nil")
+	}
+	eventMakers.Lock()
+	defer eventMakers.Unlock()
+	eventMakers.bracket = append(eventMakers.bracket, hook)
 }
 
 // ReplicaProcess identifies one generation; generations of a machine must not
@@ -236,6 +257,7 @@ type MovedMessage struct {
 
 // EventContext belongs to one serial driver. Transports and independent stream
 // observations are injected; makers never require a concrete Sessions driver.
+// BracketHooks run around each maker inside the registered bracket hooks, the first outermost.
 type EventContext struct {
 	Sessions          Sessions
 	SessionSpecs      []SessionSpec
@@ -248,6 +270,7 @@ type EventContext struct {
 	Sleep             func(context.Context, time.Duration) error
 	PreKillHooks      []PreKillHook
 	PreSIGTERMHooks   []PreSIGTERMHook
+	BracketHooks      []EventBracketHook
 	StoreMessages     func(context.Context, []string, int) ([]MovedMessage, error)
 	RevokeCredential  func(context.Context, string) ([]EventEvidence, error)
 	SendNoJSRequests  func(context.Context, float64) (NoJSRequests, error)
@@ -281,11 +304,25 @@ func (e *EventContext) bound() time.Duration {
 	return 30 * time.Second
 }
 func (e *EventContext) evidence(r *EventRecord, kind string, value any) {
+	r.Evidence = append(r.Evidence, newEvidence(e.now(), kind, value))
+}
+
+// AddEvidence adds value, as JSON, to r's evidence under kind, at the context's time: a bracket
+// hook adds its readings to the record run answered it. A value JSON cannot encode is recorded as
+// its encoding error. A reading taken before run keeps its own time when the hook adds it to a
+// record of its own and appends that record's evidence to the one run answered.
+func (e *EventContext) AddEvidence(r *EventRecord, kind string, value any) {
+	e.evidence(r, kind, value)
+}
+
+// newEvidence is the evidence entry of kind at at: value as JSON, or its encoding error where JSON
+// cannot encode it.
+func newEvidence(at time.Time, kind string, value any) EventEvidence {
 	data, err := json.Marshal(value)
 	if err != nil {
 		data = []byte(err.Error())
 	}
-	r.Evidence = append(r.Evidence, EventEvidence{Kind: kind, At: e.now(), Detail: string(data)})
+	return EventEvidence{Kind: kind, At: at, Detail: string(data)}
 }
 
 func beginEvent(e *EventContext, event ScheduledEvent) EventRecord {
@@ -309,13 +346,90 @@ func finishEvent(e *EventContext, record EventRecord, err error) (EventRecord, e
 	return record, err
 }
 
-// RunEvent always retains a failed maker's partial outside evidence.
+// RunEvent runs event's maker inside each bracket hook: the registered ones in registration order
+// (RegisterEventBracketHook), then the context's, the first outermost. With no hook it calls the
+// maker alone. It always retains a failed maker's partial outside evidence.
 func RunEvent(ctx context.Context, e *EventContext, event ScheduledEvent) (EventRecord, error) {
 	maker, ok := LookupEventMaker(event.Name)
 	if !ok {
 		return finishEvent(e, beginEvent(e, event), fmt.Errorf("no maker for %q", event.Name))
 	}
-	return maker(ctx, e, event)
+	eventMakers.RLock()
+	hooks := slices.Concat(eventMakers.bracket, e.BracketHooks)
+	eventMakers.RUnlock()
+	run := func(ctx context.Context) (EventRecord, error) { return maker(ctx, e, event) }
+	for _, hook := range slices.Backward(hooks) {
+		run = e.bracketed(event, hook, run)
+	}
+	return run(ctx)
+}
+
+// bracketed is inner run inside hook. The run hook is given calls inner at most once: a second
+// call, or a call after hook returned, runs nothing and answers an error. Its result is the record
+// inner answered, with what hook appended to its evidence, and inner's error, which hook cannot
+// drop: an error of hook's own is joined to it, as is a second call's. A hook that returns
+// without calling run fails the event, which records that its maker never ran; one that returns a
+// record other than inner's has inner's kept in its place, and fails the event.
+func (e *EventContext) bracketed(event ScheduledEvent, hook EventBracketHook, inner func(context.Context) (EventRecord, error)) func(context.Context) (EventRecord, error) {
+	return func(ctx context.Context) (EventRecord, error) {
+		var (
+			mu      sync.Mutex
+			ran     bool
+			made    EventRecord
+			madeErr error
+			again   error
+		)
+		run := func(ctx context.Context) (EventRecord, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			if ran {
+				again = fmt.Errorf("event %s: a bracket hook called run again or after it returned; the maker runs once", event.Name)
+				return made, again
+			}
+			ran = true
+			made, madeErr = inner(ctx)
+			return made, madeErr
+		}
+		record, err := hook(ctx, e, event, run)
+		mu.Lock()
+		called, repeated := ran, again
+		ran = true
+		mu.Unlock()
+		if !called {
+			never := beginEvent(e, event)
+			never.Evidence = append(never.Evidence, record.Evidence...)
+			return finishEvent(e, never, errors.Join(fmt.Errorf("event %s: a bracket hook returned without calling run, so the maker never ran", event.Name), err))
+		}
+		result := madeErr
+		if err != nil {
+			if errors.Is(err, madeErr) {
+				result = err
+			} else {
+				result = errors.Join(madeErr, err)
+			}
+		}
+		if repeated != nil && !errors.Is(result, repeated) {
+			result = errors.Join(result, repeated)
+		}
+		if !keptRecord(record, made) {
+			record = made
+			result = errors.Join(result, fmt.Errorf("event %s: a bracket hook returned a record other than its maker's", event.Name))
+		}
+		if result != nil {
+			record.Error = new(result.Error())
+			if record.Outcome == "made" {
+				record.Outcome = "failed"
+			}
+		}
+		return record, result
+	}
+}
+
+// keptRecord reports whether got is want with evidence appended, as a bracket hook returns the
+// record run answered it.
+func keptRecord(got, want EventRecord) bool {
+	return got.Name == want.Name && got.StartedAt.Equal(want.StartedAt) && len(got.Evidence) >= len(want.Evidence) &&
+		slices.Equal(got.Evidence[:len(want.Evidence)], want.Evidence)
 }
 
 func eventNumber(params map[string]any, key string, fallback float64) (float64, error) {

@@ -582,11 +582,34 @@ API requests are still attributed to a generation by its `inbox_prefix`, but rel
 The kill and the rolling restart run the hooks registered before a kill and before a `SIGTERM`.
 Side A registers none; side B's kill fence scrapes the victim and snapshots its taps there.
 
+Each event's maker that `RunEvent` calls runs inside the event bracket hooks (`RegisterEventBracketHook` in `events.go`): each event and drive event of a step, and the driver's `run_end_stop`.
+The registered hooks run in registration order, the first outermost, around the hooks of the event's context (`EventContext.BracketHooks`, which a test sets).
+A hook takes a reading, calls `run`, which runs the maker, takes another reading once `run` returns, and adds both to the record `run` answered (`EventContext.AddEvidence`).
+A reading taken before `run` keeps its own time when the hook adds it to a record of its own and appends that record's evidence to the one `run` answered.
+The maker's error and its partial evidence stay in the record, and an error of the hook's own is joined to the maker's and fails the event.
+`run` runs the maker once: a second call runs nothing and answers an error.
+A hook that returns without calling `run` fails the event, whose error says the maker never ran, and so does one that returns a record other than the one `run` answered.
+A run with no bracket hook calls each maker alone.
+Side A registers none; side B's stream reader takes its readings of the stream there.
+
+## Setup hooks
+
+A setup hook is a step another side adds to a load run's setup (`RegisterSetupHook` in `workload.go`), such as side B's `plant_gap`.
+Each registered hook runs once in each load run, in registration order, which is Go's init order, followed by each hook of the run's runtime options (`WorkloadRuntimeOptions.SetupHooks`, which a test sets).
+The hooks run as one step, once the first generation of every program is ready, and before the route probe, the rule evaluator's start, Dispatch's seed and the start of any session.
+So a message a hook stores comes before every message the rest of the run stores on the notification stream.
+A hook gets the run file as the driver applies it, the harness's own JetStream client and its admin connection, and `AddEvidence`, which adds evidence to the hook's entry of the record (`SetupContext`).
+Since every registered hook runs in every load run, a hook reads the run file to decide whether this run needs it, and returns at once where it does not; its entry still records that it ran.
+Each hook that ran has one entry in the record's `setup`: its `name`, `started_at`, `ended_at`, `evidence` and `error`, null where it passed.
+A hook's error ends the run there, with a workload failure that names the hook (`setup hook <name>: ...`), and no later step runs; `setup` still holds that hook's entry.
+A run with no setup hook has no `setup` in its record.
+No two hooks of a run share a name: a registration of a taken name panics, and runtime options that add one are refused before the run starts.
+
 ## Side B's makers, checks and comparator
 
 `COUNTERS.md` in this directory holds side B's makers (with their catalogue between the same two markers), its checks (with their table between the same two markers as below), the comparator's rules, the probe and its alerts, and the field contract of the `comparison` object of `results.json`, with its schema `testdata/comparison-v1.schema.json`.
 Side B writes both files.
-Side A's code names no side B symbol: side B fills side A's registries of observers, makers, run-file rules, checks, copy kinds and executors.
+Side A's code names no side B symbol: side B fills side A's registries of observers, makers, setup hooks, event bracket hooks, run-file rules, checks, copy kinds and executors.
 
 ## The checks of side A
 
@@ -1054,6 +1077,7 @@ The audit run is the stepped run of `h-v-memory` again, with the same profile ve
   A read fails on a rule state that is none of these four, and on `inactive`, `pending` or `firing` with no `lastEvaluation`; `/api/v1/alerts` holds only `pending` and `firing` instances, and a read fails on any other.
 - `replay`: the corpus's name, source, manifest object, SHA-256 and generation, whether each staged file matched its manifest, the stated and offered rates, the deliveries sent, their answers by status and their answer times, and the `foreign_secret` deliveries sent and refused.
 - `finalizers`: each observer's finalizer, with its verdict and its record.
+- `setup`: each setup hook that ran, in the order it ran ("Setup hooks"); a run with no setup hook has none.
 - `comparison`: side B's object, by `testdata/comparison-v1.schema.json`. `results-v1.schema.json` requires only its `schema` version, so a record of side A alone is valid with no `comparison` and no side B schema.
 
 ## The corpus manifest

@@ -382,6 +382,228 @@ func TestTheWorkloadAndTheEventsRunOnAFakeSessionsDriver(t *testing.T) {
 	}
 }
 
+// failingRestartNATS is a NATS cluster controller that refuses to start a server again, so
+// kill_nats_server fails after its kill, with that kill's evidence.
+type failingRestartNATS struct{ eventTestNATS }
+
+func (n failingRestartNATS) RestartServer(_ context.Context, name string) error {
+	*n.calls = append(*n.calls, "restart-nats refused "+name)
+	return errors.New("restart refused")
+}
+
+// bracketTestReadings is a bracket hook named name. It notes in calls each time it starts and
+// ends, and reads how many servers the controller has killed: once before run, a reading it keeps
+// with its own time in a record of its own, and once after. A millisecond passes on the context's
+// clock on each side of run, so each reading's time tells which side of the maker it was taken.
+func bracketTestReadings(name string, calls *[]string) EventBracketHook {
+	kills := func() int {
+		n := 0
+		for _, call := range *calls {
+			if strings.HasPrefix(call, "kill-nats ") {
+				n++
+			}
+		}
+		return n
+	}
+	return func(ctx context.Context, e *EventContext, _ ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
+		*calls = append(*calls, name+" before")
+		var before EventRecord
+		e.AddEvidence(&before, name+"_before", kills())
+		if err := e.sleep(ctx, time.Millisecond); err != nil {
+			return before, err
+		}
+		record, err := run(ctx)
+		if sleepErr := e.sleep(ctx, time.Millisecond); sleepErr != nil {
+			return record, errors.Join(err, sleepErr)
+		}
+		*calls = append(*calls, name+" after")
+		record.Evidence = append(record.Evidence, before.Evidence...)
+		e.AddEvidence(&record, name+"_after", kills())
+		return record, err
+	}
+}
+
+// evidenceKinds is the kind of each entry of record's evidence, in order.
+func evidenceKinds(record EventRecord) []string {
+	kinds := make([]string, 0, len(record.Evidence))
+	for _, evidence := range record.Evidence {
+		kinds = append(kinds, evidence.Kind)
+	}
+	return kinds
+}
+
+// RunEvent runs side A's kill_nats_server inside the context's bracket hooks, the first
+// outermost: each hook reads the kills before the maker and after it, and both readings land in
+// the maker's record with their times. A failed maker keeps its partial evidence and its error
+// with the readings; a hook's own error fails a made event, and joins a failed maker's error,
+// which the hook cannot drop. A hook that never calls run fails the event with no kill made; run
+// kills once, however often a hook calls it; and a hook that returns another record has the
+// maker's kept. A nil hook's registration panics and registers nothing.
+func TestBracketHooksRunAroundTheMakerOutermostFirst(t *testing.T) {
+	t.Parallel()
+	kill := ScheduledEvent{Name: "kill_nats_server", Params: map[string]any{"server": "nats-0", "down_for": "1s"}}
+	makerKinds := []string{"nats_kill", "nats_start", "stream_publish_accepted", "registration_transcripts", "recipient_transcripts"}
+	t.Run("readings nest outermost first around the maker", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 0)
+		e.NATSController = eventTestNATS{calls: &s.calls}
+		e.BracketHooks = []EventBracketHook{bracketTestReadings("outer", &s.calls), bracketTestReadings("inner", &s.calls)}
+		record, err := RunEvent(context.Background(), e, kill)
+		if err != nil || record.Outcome != "made" || record.Error != nil || record.EndedAt == nil {
+			t.Fatalf("the bracketed kill was %s (%v), want it made", record.Outcome, err)
+		}
+		if want := []string{"outer before", "inner before", "kill-nats nats-0", "restart-nats nats-0", "stream-accepts", "inner after", "outer after"}; !slices.Equal(s.calls, want) {
+			t.Fatalf("calls %v, want %v", s.calls, want)
+		}
+		if want := append(slices.Clone(makerKinds), "inner_before", "inner_after", "outer_before", "outer_after"); !slices.Equal(evidenceKinds(record), want) {
+			t.Fatalf("evidence %v, want the maker's and then each hook's readings, inner first: %v", evidenceKinds(record), want)
+		}
+		readings := record.Evidence[len(makerKinds):]
+		outerBefore, innerBefore, innerAfter, outerAfter := readings[2], readings[0], readings[1], readings[3]
+		for _, reading := range []EventEvidence{outerBefore, innerBefore} {
+			if reading.Detail != "0" {
+				t.Errorf("%s read %s kills, want none before the maker", reading.Kind, reading.Detail)
+			}
+		}
+		for _, reading := range []EventEvidence{innerAfter, outerAfter} {
+			if reading.Detail != "1" {
+				t.Errorf("%s read %s kills, want the maker's one", reading.Kind, reading.Detail)
+			}
+		}
+		if !outerBefore.At.Before(innerBefore.At) || !innerBefore.At.Before(record.StartedAt) {
+			t.Errorf("the readings before were at %v (outer) and %v (inner), want both before the maker's start %v, outer first", outerBefore.At, innerBefore.At, record.StartedAt)
+		}
+		if !record.EndedAt.Before(innerAfter.At) || !innerAfter.At.Before(outerAfter.At) {
+			t.Errorf("the readings after were at %v (inner) and %v (outer), want both after the maker's end %v, inner first", innerAfter.At, outerAfter.At, *record.EndedAt)
+		}
+	})
+	t.Run("a failed maker keeps its partial evidence and error with the readings", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 0)
+		e.NATSController = failingRestartNATS{eventTestNATS{calls: &s.calls}}
+		e.BracketHooks = []EventBracketHook{bracketTestReadings("bracket", &s.calls)}
+		record, err := RunEvent(context.Background(), e, kill)
+		if err == nil || err.Error() != "restart refused" || record.Outcome != "failed" || record.Error == nil || *record.Error != "restart refused" {
+			t.Fatalf("the kill was %s with error %v (record %v), want it failed with the maker's error alone", record.Outcome, err, record.Error)
+		}
+		if want := []string{"nats_kill", "bracket_before", "bracket_after"}; !slices.Equal(evidenceKinds(record), want) {
+			t.Fatalf("evidence %v, want the maker's partial evidence and the readings: %v", evidenceKinds(record), want)
+		}
+		if before, after := record.Evidence[1].Detail, record.Evidence[2].Detail; before != "0" || after != "1" {
+			t.Errorf("the readings were %s and %s kills, want 0 and 1", before, after)
+		}
+	})
+	t.Run("a hook cannot drop the maker's error, and its own fails the event", func(t *testing.T) {
+		t.Parallel()
+		refused := errors.New("reading refused")
+		// dropping returns its own error, or none, in place of the error run answered.
+		dropping := func(own error) EventBracketHook {
+			return func(ctx context.Context, _ *EventContext, _ ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
+				record, _ := run(ctx)
+				return record, own
+			}
+		}
+		for _, row := range []struct {
+			name  string
+			fails bool
+			own   error
+			want  string
+			kinds []string
+		}{
+			{"a made maker and the hook's error", false, refused, "reading refused", makerKinds},
+			{"a failed maker and the hook's error", true, refused, "restart refused\nreading refused", []string{"nats_kill"}},
+			{"a failed maker and no error from the hook", true, nil, "restart refused", []string{"nats_kill"}},
+		} {
+			e, s, _ := newEventTestContext(t, 0)
+			e.NATSController = eventTestNATS{calls: &s.calls}
+			if row.fails {
+				e.NATSController = failingRestartNATS{eventTestNATS{calls: &s.calls}}
+			}
+			e.BracketHooks = []EventBracketHook{dropping(row.own)}
+			record, err := RunEvent(context.Background(), e, kill)
+			if err == nil || err.Error() != row.want || (row.own != nil && !errors.Is(err, row.own)) || record.Outcome != "failed" || record.Error == nil || *record.Error != row.want {
+				t.Errorf("%s: the kill was %s with error %q (record %v), want it failed with %q", row.name, record.Outcome, err, record.Error, row.want)
+			}
+			if !slices.Equal(evidenceKinds(record), row.kinds) {
+				t.Errorf("%s: evidence %v, want the maker's %v", row.name, evidenceKinds(record), row.kinds)
+			}
+		}
+	})
+	t.Run("a hook that never calls run fails the event", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 0)
+		e.NATSController = eventTestNATS{calls: &s.calls}
+		e.BracketHooks = []EventBracketHook{func(context.Context, *EventContext, ScheduledEvent, func(context.Context) (EventRecord, error)) (EventRecord, error) {
+			return EventRecord{}, nil
+		}}
+		record, err := RunEvent(context.Background(), e, kill)
+		if err == nil || !strings.Contains(err.Error(), "never ran") || record.Outcome != "failed" || record.Error == nil || *record.Error != err.Error() {
+			t.Fatalf("the kill was %s with error %v (record %v), want it failed saying the maker never ran", record.Outcome, err, record.Error)
+		}
+		if record.Name != kill.Name || record.EndedAt == nil || len(s.calls) != 0 {
+			t.Errorf("record %+v after calls %v, want the event's record, ended, and no kill", record, s.calls)
+		}
+	})
+	t.Run("a second run does not run the maker again", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 0)
+		e.NATSController = eventTestNATS{calls: &s.calls}
+		var again EventRecord
+		var againErr error
+		e.BracketHooks = []EventBracketHook{func(ctx context.Context, _ *EventContext, _ ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
+			record, err := run(ctx)
+			again, againErr = run(ctx)
+			return record, err
+		}}
+		record, err := RunEvent(context.Background(), e, kill)
+		if want := []string{"kill-nats nats-0", "restart-nats nats-0", "stream-accepts"}; !slices.Equal(s.calls, want) {
+			t.Fatalf("calls %v, want the maker's once: %v", s.calls, want)
+		}
+		if againErr == nil || !again.StartedAt.Equal(record.StartedAt) || !slices.Equal(evidenceKinds(again), makerKinds) {
+			t.Errorf("the second run answered %+v with error %v, want the first run's record and an error", again, againErr)
+		}
+		if !errors.Is(err, againErr) || record.Outcome != "failed" {
+			t.Errorf("the kill was %s with error %v, want it failed with the second run's error", record.Outcome, err)
+		}
+	})
+	t.Run("a hook that returns another record has the maker's kept", func(t *testing.T) {
+		t.Parallel()
+		e, s, _ := newEventTestContext(t, 0)
+		e.NATSController = eventTestNATS{calls: &s.calls}
+		e.BracketHooks = []EventBracketHook{func(ctx context.Context, _ *EventContext, event ScheduledEvent, run func(context.Context) (EventRecord, error)) (EventRecord, error) {
+			_, err := run(ctx)
+			return EventRecord{Name: event.Name, Outcome: "made"}, err
+		}}
+		record, err := RunEvent(context.Background(), e, kill)
+		if err == nil || !strings.Contains(err.Error(), "a record other than its maker's") || record.Outcome != "failed" {
+			t.Fatalf("the kill was %s with error %v, want it failed naming the other record", record.Outcome, err)
+		}
+		if !slices.Equal(evidenceKinds(record), makerKinds) || record.EndedAt == nil {
+			t.Errorf("record %+v, want the maker's, with its evidence %v", record, makerKinds)
+		}
+	})
+	t.Run("a nil hook's registration panics and registers nothing", func(t *testing.T) {
+		t.Parallel()
+		eventMakers.RLock()
+		before := len(eventMakers.bracket)
+		eventMakers.RUnlock()
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Error("RegisterEventBracketHook(nil) did not panic")
+				}
+			}()
+			RegisterEventBracketHook(nil)
+		}()
+		eventMakers.RLock()
+		after := len(eventMakers.bracket)
+		eventMakers.RUnlock()
+		if after != before {
+			t.Errorf("the registry holds %d bracket hooks after a nil registration, want %d", after, before)
+		}
+	})
+}
+
 // BeforeClock runs once every session has started and every role is bound, before the schedule's
 // clock starts and before its first operation; its error ends the schedule with no operation run.
 // An act runs at its offset among the schedule's other operations, and an act at or past the

@@ -55,6 +55,9 @@ type workloadTestRig struct {
 	probes        atomic.Int64
 	frames        atomic.Int64
 	webhooks      atomic.Int64
+	// metricsReads is each GET /metrics the stubs answered: the route probe's and the rule
+	// evaluator's, never a readiness wait's.
+	metricsReads atomic.Int64
 	// secretFile, which mu guards, is where the listener's program writes the run's webhook
 	// secret; where set, the stub is ready once it exists and refuses a delivery signed otherwise.
 	secretFile string
@@ -133,6 +136,7 @@ func (r *workloadTestRig) listener(t *testing.T) *httptest.Server {
 			http.NotFound(w, req)
 		case "/metrics":
 			r.probes.Add(1)
+			r.metricsReads.Add(1)
 			r.mu.Lock()
 			body := r.metrics
 			if r.countAtSend {
@@ -1321,6 +1325,241 @@ func TestLoadWorkloadRunsTheAuditRunAroundItsPrograms(t *testing.T) {
 	var events map[string][]map[string]any
 	if err := json.Unmarshal(end.Events, &events); err != nil || len(events["run_end_stop"]) != 1 {
 		t.Errorf("the events are %s (%v), want run_end_stop once", end.Events, err)
+	}
+}
+
+// setupTestSubject is the subject on which the setup tests' hook stores its message, one the
+// notification stream carries (notifications.load.>).
+const setupTestSubject = "notifications.load.setup"
+
+// setupTestHook is what the setup tests' hook saw: how often it ran, the run file's seed, the
+// /metrics reads (the route probe's and the rule evaluator's) and the session registrations the
+// stubs had taken when it started, and the stream sequence of the message it stored.
+type setupTestHook struct {
+	runs, metricsReads, subscribes int
+	seed                           int64
+	seq                            uint64
+}
+
+// plant is a setup hook named plant that notes in seen what had happened when it started, stores
+// one message on the notification stream through the harness's own JetStream, adds that message's
+// sequence as its evidence and returns fail.
+func (seen *setupTestHook) plant(run *workloadTestRun, fail error) NamedSetupHook {
+	return NamedSetupHook{Name: "plant", Hook: func(ctx context.Context, s *SetupContext) error {
+		seen.runs++
+		seen.seed, seen.metricsReads, seen.subscribes = s.Run.Seed, int(run.rig.metricsReads.Load()), len(run.rig.sessionSubscribes())
+		ack, err := s.JetStream.Publish(ctx, setupTestSubject, []byte(`{"planted":true}`))
+		if err != nil {
+			return err
+		}
+		seen.seq = ack.Sequence
+		s.AddEvidence("planted", ack.Sequence)
+		return fail
+	}}
+}
+
+// setupTestStream is the subject of each message the notification stream of run holds, by its
+// stream sequence.
+func setupTestStream(t *testing.T, run *workloadTestRun) map[uint64]string {
+	t.Helper()
+	info, err := run.rig.js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subjects := map[uint64]string{}
+	for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
+		message, err := run.rig.js.GetMsg(bus.Stream, seq)
+		if err != nil {
+			t.Fatalf("stream sequence %d: %v", seq, err)
+		}
+		subjects[seq] = message.Subject
+	}
+	return subjects
+}
+
+// setupTestRecord is the one entry of end's setup section, named plant, with its one evidence entry
+// of kind planted holding seq, between its start and its end.
+func setupTestRecord(t *testing.T, end EndRecord, seq uint64) SetupRecord {
+	t.Helper()
+	var setup []SetupRecord
+	if err := json.Unmarshal(end.Setup, &setup); err != nil || len(setup) != 1 || setup[0].Name != "plant" {
+		t.Fatalf("the setup section is %s (%v), want plant's entry alone", end.Setup, err)
+	}
+	record := setup[0]
+	if len(record.Evidence) != 1 || record.Evidence[0].Kind != "planted" || record.Evidence[0].Detail != strconv.FormatUint(seq, 10) {
+		t.Fatalf("plant's evidence is %+v, want its message's sequence %d", record.Evidence, seq)
+	}
+	if at := record.Evidence[0].At; at.Before(record.StartedAt) || record.EndedAt.Before(at) {
+		t.Errorf("plant ran from %v to %v and added its evidence at %v, want the evidence within its run", record.StartedAt, record.EndedAt, at)
+	}
+	return record
+}
+
+// A setup hook the run's runtime options add runs once, with the run file, after every program is
+// ready and before the route probe, the rule evaluator's /metrics reads and every session: the
+// message it stores through the harness's own JetStream is the notification stream's first, below
+// each message the run's sessions caused, and the record's setup section holds the hook's name,
+// times and evidence and keeps the schema. A hook whose error ends the run is named in the run's
+// workload failure and in its setup entry, and no session starts: the record has no phase and no
+// step, the stubs took no registration and relayed no frame, and the stream holds the hook's
+// message alone. A run with no setup hook has no setup key in its record.
+func TestASetupHookRunsOnceBeforeAnythingElseTheRunStores(t *testing.T) {
+	t.Parallel()
+	t.Run("its message is the stream's first", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		run := newWorkloadTestRun(ctx, t, nil)
+		var seen setupTestHook
+		run.options.SetupHooks = []NamedSetupHook{seen.plant(run, nil)}
+		end := run.run(ctx, t, "setup-hook")
+		if end.Status != StatusComplete || len(end.Failures) != 0 {
+			t.Fatalf("status %s, failures %s, want complete", end.Status, workloadRaw(end.Failures))
+		}
+		if seen.runs != 1 || seen.seed != run.effective.Run.Seed {
+			t.Fatalf("plant ran %d times and saw seed %d, want once with the run file's %d", seen.runs, seen.seed, run.effective.Run.Seed)
+		}
+		if seen.metricsReads != 0 || seen.subscribes != 0 || run.rig.metricsReads.Load() == 0 || len(run.rig.sessionSubscribes()) == 0 {
+			t.Errorf("plant saw %d /metrics reads and %d registrations, and the run made %d and %d; want none before plant and some after", seen.metricsReads, seen.subscribes, run.rig.metricsReads.Load(), len(run.rig.sessionSubscribes()))
+		}
+		stream := setupTestStream(t, run)
+		if stream[seen.seq] != setupTestSubject {
+			t.Fatalf("the stream holds %q at plant's sequence %d, want plant's message", stream[seen.seq], seen.seq)
+		}
+		sessions := 0
+		for seq, subject := range stream {
+			if seq == seen.seq {
+				continue
+			}
+			if seq < seen.seq {
+				t.Errorf("the stream stored %s at %d, before plant's message at %d", subject, seq, seen.seq)
+			}
+			if strings.HasPrefix(subject, "notifications.agent."+scheduleSessionPrefix) {
+				sessions++
+			}
+		}
+		if sessions == 0 {
+			t.Errorf("the stream holds no message to a session of the run: %v", stream)
+		}
+		if record := setupTestRecord(t, end, seen.seq); record.Error != nil {
+			t.Errorf("plant's entry holds the error %q, want null", *record.Error)
+		}
+		requireStoredRecordSchema(t, run.store, resultsObject)
+	})
+	t.Run("its error ends the run before any session", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		run := newWorkloadTestRun(ctx, t, nil)
+		var seen setupTestHook
+		run.options.SetupHooks = []NamedSetupHook{seen.plant(run, errors.New("plant refused"))}
+		end := run.run(ctx, t, "setup-hook-refused")
+		named := slices.ContainsFunc(end.Failures, func(f FailureRecord) bool {
+			return f.Kind == "workload" && strings.Contains(f.Detail, "setup hook plant: plant refused")
+		})
+		if end.Status != StatusIncomplete || end.LoadOffered || !named || seen.runs != 1 {
+			t.Fatalf("status %s, load offered %t, failures %s, plant ran %d times; want incomplete with no load, the failure naming plant, which ran once", end.Status, end.LoadOffered, workloadRaw(end.Failures), seen.runs)
+		}
+		if record := setupTestRecord(t, end, seen.seq); record.Error == nil || *record.Error != "plant refused" {
+			t.Errorf("plant's entry holds the error %v, want plant refused", record.Error)
+		}
+		var phases, steps []json.RawMessage
+		if err := errors.Join(json.Unmarshal(end.Phases, &phases), json.Unmarshal(end.Steps, &steps)); err != nil || len(phases) != 0 || len(steps) != 0 {
+			t.Errorf("phases %s and steps %s (%v), want none", end.Phases, end.Steps, err)
+		}
+		if subscribes, frames, reads := len(run.rig.sessionSubscribes()), run.rig.frames.Load(), run.rig.metricsReads.Load(); subscribes != 0 || frames != 0 || reads != 0 {
+			t.Errorf("the stubs took %d registrations, relayed %d frames and answered %d /metrics reads, want none", subscribes, frames, reads)
+		}
+		if stream := setupTestStream(t, run); len(stream) != 1 || stream[seen.seq] != setupTestSubject {
+			t.Errorf("the stream holds %v, want plant's message alone at %d", stream, seen.seq)
+		}
+		requireStoredRecordSchema(t, run.store, resultsObject)
+	})
+	// A run its options add no hook to runs the registered ones alone: none on side A's own tree,
+	// so its record has no setup key; each that another side registers at init, by its name.
+	t.Run("a run whose options add no hook runs the registered ones alone", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		hooks, err := setupHooksOf(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := newWorkloadTestRun(ctx, t, nil)
+		end := run.run(ctx, t, "setup-none")
+		if end.Status != StatusComplete {
+			t.Fatalf("status %s, failures %s, want complete", end.Status, workloadRaw(end.Failures))
+		}
+		data, err := run.store.ReadObject(ctx, resultsObject, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var record map[string]json.RawMessage
+		if err := json.Unmarshal(data, &record); err != nil {
+			t.Fatal(err)
+		}
+		setup, ok := record["setup"]
+		if len(hooks) == 0 {
+			if ok || end.Setup != nil {
+				t.Errorf("results.json holds setup %s, want no setup key", setup)
+			}
+			return
+		}
+		var entries []SetupRecord
+		if err := json.Unmarshal(setup, &entries); err != nil || len(entries) != len(hooks) {
+			t.Fatalf("results.json holds setup %s (%v), want one entry for each of the %d registered hooks", setup, err, len(hooks))
+		}
+		for i, hook := range hooks {
+			if entries[i].Name != hook.Name {
+				t.Errorf("setup entry %d is %s, want the registered hook %s", i, entries[i].Name, hook.Name)
+			}
+		}
+	})
+}
+
+// A setup hook the runtime options add with no name or no function, or with a name another hook of
+// the run has, is refused before the run starts, naming why; a registration with no name or no
+// function panics and registers nothing.
+func TestASetupHookWithNoNameOrATakenNameIsRefused(t *testing.T) {
+	t.Parallel()
+	hook := func(context.Context, *SetupContext) error { return nil }
+	for _, row := range []struct {
+		name  string
+		hooks []NamedSetupHook
+		want  string
+	}{
+		{"no name", []NamedSetupHook{{Hook: hook}}, "no name or no function"},
+		{"no function", []NamedSetupHook{{Name: "plant"}}, "no name or no function"},
+		{"a taken name", []NamedSetupHook{{Name: "plant", Hook: hook}, {Name: "plant", Hook: hook}}, "two setup hooks are named plant"},
+	} {
+		ctx := WithWorkloadRuntimeOptions(context.Background(), WorkloadRuntimeOptions{SetupHooks: row.hooks})
+		_, err := buildLoadWorkload(ctx, &ObserverContext{Run: &EffectiveRun{Executor: ExecutorLoad, Observers: []string{ObserverCore}},
+			Recorder: testRecorder(newMemoryStore(), "setup-refused", "pod-1", time.Now().UTC(), ExecutorLoad), WorkDir: t.TempDir()})
+		if err == nil || !strings.Contains(err.Error(), row.want) {
+			t.Errorf("%s: the workload was built (%v), want a refusal naming %q", row.name, err, row.want)
+		}
+	}
+	registered := func() int {
+		setupHooks.RLock()
+		defer setupHooks.RUnlock()
+		return len(setupHooks.hooks)
+	}
+	before := registered()
+	for name, register := range map[string]func(){
+		"no name":     func() { RegisterSetupHook("", hook) },
+		"no function": func() { RegisterSetupHook("refused", nil) },
+	} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("a registration with %s did not panic", name)
+				}
+			}()
+			register()
+		}()
+	}
+	if after := registered(); after != before {
+		t.Errorf("the registry holds %d setup hooks after the refused registrations, want %d", after, before)
 	}
 }
 

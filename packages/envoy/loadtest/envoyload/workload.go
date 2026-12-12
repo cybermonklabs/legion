@@ -93,6 +93,10 @@ type WorkloadRuntimeOptions struct {
 	HarnessCheckout   string
 	PrometheusFetch   ArchiveFetch
 	PrometheusAddress string
+	// SetupHooks run at the run's setup after the registered ones (RegisterSetupHook), in their
+	// order: a test's own hooks, which no other run sees. A hook with no name or no function, or
+	// whose name another hook of the run has, is refused before the run starts.
+	SetupHooks []NamedSetupHook
 }
 
 type workloadRuntimeKey struct{}
@@ -159,6 +163,8 @@ type loadWorkload struct {
 	corpusDir      string
 	replay         *workloadReplay
 	evaluator      *workloadEvaluator
+	setupHooks     []NamedSetupHook // the run's setup hooks, in the order they run (setupHooksOf)
+	setup          []SetupRecord    // the record's setup section: each setup hook that ran
 
 	// mu guards answers. partMu orders the event parts: it guards part and is held for each
 	// WriteEventPart, an upload, so that no upload holds mu while a request waits to record its
@@ -277,7 +283,12 @@ func buildLoadWorkload(ctx context.Context, oc *ObserverContext) (LoadWorkload, 
 	if opts.Build == nil {
 		opts.Build = GitBuild{Repo: opts.RepoDir, WorkDir: filepath.Join(oc.WorkDir, "builds")}.Build
 	}
+	hooks, err := setupHooksOf(opts.SetupHooks)
+	if err != nil {
+		return nil, err
+	}
 	w := newLoadWorkload(oc, opts)
+	w.setupHooks = hooks
 	for _, target := range []*string{&w.secret, &w.apiToken, &w.webhookSecret} {
 		var raw [32]byte
 		if _, err := rand.Read(raw[:]); err != nil {
@@ -1506,7 +1517,118 @@ func (w *loadWorkload) sections(cluster map[string]any) LoadSections {
 	if w.replay != nil {
 		sections.Replay = workloadRaw(w.replay)
 	}
+	if len(w.setup) > 0 {
+		sections.Setup = workloadRaw(w.setup)
+	}
 	return sections
+}
+
+// SetupHook is a step another side adds to a load run's setup (RegisterSetupHook). It runs once in
+// a run, after the first generation of every program is ready, and before anything else the
+// harness does stores a message on the notification stream: the route probe, the rule evaluator's
+// start, Dispatch's seed and every session start. Its error ends the run, and the record's setup
+// section keeps it.
+type SetupHook func(ctx context.Context, s *SetupContext) error
+
+// NamedSetupHook is a setup hook with the name that its entry of the record's setup section and
+// its error carry.
+type NamedSetupHook struct {
+	Name string
+	Hook SetupHook
+}
+
+var setupHooks struct {
+	sync.RWMutex
+	hooks []NamedSetupHook
+}
+
+// RegisterSetupHook adds hook, under name, to the setup of every load run, after the hooks
+// registered before it, so the hooks run in Go's init order. It panics on an empty name, a nil hook
+// or a name already registered, as a registration at init does.
+func RegisterSetupHook(name string, hook SetupHook) {
+	setupHooks.Lock()
+	defer setupHooks.Unlock()
+	if name == "" || hook == nil || slices.ContainsFunc(setupHooks.hooks, func(h NamedSetupHook) bool { return h.Name == name }) {
+		panic("setup hook: empty or duplicate registration: " + name)
+	}
+	setupHooks.hooks = append(setupHooks.hooks, NamedSetupHook{Name: name, Hook: hook})
+}
+
+// setupHooksOf is the setup hooks of a run whose runtime options add extra: the registered ones in
+// registration order, then extra in its order. It refuses a hook of extra with no name or no
+// function, and one whose name another hook of the run has.
+func setupHooksOf(extra []NamedSetupHook) ([]NamedSetupHook, error) {
+	setupHooks.RLock()
+	hooks := slices.Clone(setupHooks.hooks)
+	setupHooks.RUnlock()
+	for _, hook := range extra {
+		if hook.Name == "" || hook.Hook == nil {
+			return nil, fmt.Errorf("load workload: setup hook %q has no name or no function", hook.Name)
+		}
+		if slices.ContainsFunc(hooks, func(h NamedSetupHook) bool { return h.Name == hook.Name }) {
+			return nil, fmt.Errorf("load workload: two setup hooks are named %s", hook.Name)
+		}
+		hooks = append(hooks, hook)
+	}
+	return hooks, nil
+}
+
+// SetupContext is what a setup hook is given: the run file, the harness's own NATS access, and a
+// way to add the hook's evidence to its entry of the record's setup section.
+type SetupContext struct {
+	// Run is the run file as the driver applies it, each default applied: EffectiveRun.Run, which
+	// the record keeps as run.effective. Its slices and maps are the run's own, which a hook reads
+	// and never changes.
+	Run RunFile
+	// JetStream is the harness's own JetStream client on Conn, the one that made the notification
+	// stream (bus.Stream) and reads it.
+	JetStream jetstream.JetStream
+	// Conn is the harness's admin connection, as harness-admin, to the run's observer server.
+	Conn *nats.Conn
+
+	mu       sync.Mutex
+	evidence []EventEvidence
+}
+
+// AddEvidence adds value, as JSON, to the hook's entry of the record's setup section under kind, at
+// the time of the call; a value JSON cannot encode is recorded as its encoding error. A hook may
+// call it from any of its goroutines until it returns; what it adds after that is not recorded.
+func (s *SetupContext) AddEvidence(kind string, value any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.evidence = append(s.evidence, newEvidence(time.Now().UTC(), kind, value))
+}
+
+// SetupRecord is one setup hook's entry in the record's setup section: its name, when it started
+// and ended, the evidence it added, and its error, null where it passed.
+type SetupRecord struct {
+	Name      string          `json:"name"`
+	StartedAt time.Time       `json:"started_at"`
+	EndedAt   time.Time       `json:"ended_at"`
+	Evidence  []EventEvidence `json:"evidence"`
+	Error     *string         `json:"error"`
+}
+
+// runSetupHooks runs each setup hook of the run once, in order (setupHooksOf), and records each in
+// the setup section. The first that fails ends the step, with an error that names it.
+func (w *loadWorkload) runSetupHooks(ctx context.Context) error {
+	for _, hook := range w.setupHooks {
+		s := &SetupContext{Run: w.oc.Run.Run, JetStream: w.js, Conn: w.conn}
+		record := SetupRecord{Name: hook.Name, StartedAt: time.Now().UTC()}
+		err := hook.Hook(ctx, s)
+		record.EndedAt = time.Now().UTC()
+		s.mu.Lock()
+		record.Evidence = append([]EventEvidence{}, s.evidence...)
+		s.mu.Unlock()
+		if err != nil {
+			record.Error = new(err.Error())
+		}
+		w.setup = append(w.setup, record)
+		if err != nil {
+			return fmt.Errorf("load workload: setup hook %s: %w", hook.Name, err)
+		}
+	}
+	return nil
 }
 
 func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadOutcome, runErr error) {
@@ -1591,6 +1713,13 @@ func (w *loadWorkload) Run(ctx context.Context, rec *AttemptRecorder) (out LoadO
 		if err != nil {
 			return out, err
 		}
+	}
+	// The setup hooks run here, as one step: once the first generation of every program is ready,
+	// and before the route probe, which posts to the listeners' send and publish routes, the rule
+	// evaluator's start, Dispatch's seed and every session start. So a message a hook stores comes
+	// before every message the rest of the run stores on the notification stream.
+	if err := w.runSetupHooks(workCtx); err != nil {
+		return out, err
 	}
 	if err := w.probe(workCtx); err != nil {
 		return out, err
