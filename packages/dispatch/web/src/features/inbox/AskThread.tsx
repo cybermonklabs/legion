@@ -74,11 +74,19 @@ import { ThreadOn } from "./ThreadOn";
 import { UnreadMark } from "./ThreadTitle";
 import { UnsentText } from "./UnsentText";
 
+/** What a host draws in a reply's body, under its byline (`AskReply`): handed the reply and its
+ *  words as every host draws them, it answers what stands there in their place - the words with
+ *  the host's own controls under them, or an editor over them. Threads' record of a question
+ *  hands one (`issue-page/threads/ThreadRecord.tsx`), so its replies keep the record's own Reply
+ *  and Edit; no other host hands one, and its replies draw their words alone. */
+export type AskReplyBody = (comment: CommentWithTrees, words: ReactNode) => ReactNode;
+
 function AskReply({
   comment,
   current = false,
   markRef,
   owner,
+  replyBody,
   threadOn,
   unread = false,
 }: {
@@ -88,6 +96,8 @@ function AskReply({
   /** The project document that owns a reply with no issue, so the reply can name its own
    *  `dispatch://` reference (`itemRoute`). */
   owner?: DocumentOwner;
+  /** What the host draws in the reply's body in place of its words alone (`AskReplyBody`). */
+  replyBody?: AskReplyBody;
   /** What the thread is on, which this reply's head names after its author (`ThreadOn`). */
   threadOn?: OpenAskOwner | null;
   /** Whether the reader has not read this reply, which its byline marks with the blue dot (the
@@ -103,6 +113,15 @@ function AskReply({
   // are a value, and the "·" between its author and its time is the page's own, as the card's
   // byline draws it (`ask-body/AskBody.tsx`).
   const page = usePageWords();
+  const words = (
+    <PostBody
+      deleted={postDeletion(comment)}
+      markdown={comment.body}
+      source={textSourceOf("comment", comment.id, comment.issue_key)}
+      surface="ask-thread-reply"
+      tree={comment.body_tree}
+    />
+  );
   return (
     // No fill and no indent around a reply: the thread is a run of bylines on the card's own
     // ground, each reply under the one before it in time order (CR-4). The reply is laid on
@@ -152,18 +171,13 @@ function AskReply({
       </p>
       {/* The reply's words stand in the indent's second column, under its author's name and on
           the column the card's kind word and the asker's name stand on, while the reply itself
-          keeps the content edge, where its avatar is (CR-4's "no indent and no fill"). */}
+          keeps the content edge, where its avatar is (CR-4's "no indent and no fill"). A host
+          that draws the reply's body (`replyBody`) draws it in that same column. */}
       <div
         className={`col-start-2 mt-1 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}
         {...page?.authorText}
       >
-        <PostBody
-          deleted={postDeletion(comment)}
-          markdown={comment.body}
-          source={textSourceOf("comment", comment.id, comment.issue_key)}
-          surface="ask-thread-reply"
-          tree={comment.body_tree}
-        />
+        {replyBody === undefined ? words : replyBody(comment, words)}
       </div>
     </li>
   );
@@ -666,6 +680,9 @@ export interface AskThreadProps {
   unread?: ReadonlySet<string>;
   /** What the thread is on, which each reply's head names (`ThreadOn`): the Inbox's alone. */
   threadOn?: OpenAskOwner | null;
+  /** What a host draws in each reply's body in place of its words alone (`AskReplyBody`):
+   *  Threads' record of a question alone hands it. */
+  replyBody?: AskReplyBody;
 }
 
 /**
@@ -698,6 +715,7 @@ export function AskThread({
   quote,
   unread,
   threadOn,
+  replyBody,
 }: AskThreadProps): ReactNode {
   const tooltips = useTooltips();
   const replies = thread.data?.replies ?? [];
@@ -724,6 +742,7 @@ export function AskThread({
             key={comment.id}
             markRef={comment === newestReply ? markNewest : undefined}
             owner={owner}
+            replyBody={replyBody}
             threadOn={threadOn}
             unread={unread?.has(comment.id) ?? false}
           />
@@ -745,6 +764,7 @@ export function AskThread({
               current={comment.id === currentReplyId}
               key={comment.id}
               owner={owner}
+              replyBody={replyBody}
               threadOn={threadOn}
               unread={unread?.has(comment.id) ?? false}
             />

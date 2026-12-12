@@ -89,6 +89,10 @@ const entry = (id: string) =>
  *  the page's read of the issue's asks with their threads has answered. */
 const askCard = (id: string) =>
   document.querySelector<HTMLElement>(`[data-ask-card="${id}"]`) ?? undefined;
+/** A reply of a question's card as its record draws it there (`ThreadRecord.tsx`'s
+ *  `cardReplyBody`): its words, its own Reply and Edit, and the box or the editor they open. */
+const cardReply = (id: string) =>
+  document.querySelector<HTMLElement>(`[data-thread-reply="${id}"]`) ?? undefined;
 const box = (which: string) =>
   document.querySelector<HTMLElement>(`[data-thread-box="${which}"]`) ?? undefined;
 const replyField = (which: string) =>
@@ -680,11 +684,11 @@ describe("the boxes and the send (R9, R11)", () => {
     const stop = observer.subscribe(() => {});
     const drawn = drawThreads(threadsAt(SETTLED?.id), { client });
     try {
-      await waitFor(() => expect(entry(plannerReply?.id ?? "")).toBeDefined());
+      await waitFor(() => expect(cardReply(plannerReply?.id ?? "")).toBeDefined());
       await waitFor(() => expect(drawn.client.isFetching()).toBe(0));
       const asksBeforeReply = sent.asks;
       await user.click(
-        within(entry(plannerReply?.id ?? "") as HTMLElement).getByRole("button", {
+        within(cardReply(plannerReply?.id ?? "") as HTMLElement).getByRole("button", {
           name: CONTROL_LABELS.reply,
         })
       );
@@ -719,17 +723,17 @@ describe("the boxes and the send (R9, R11)", () => {
         })),
       };
       await user.click(
-        within(entry(readerReply?.id ?? "") as HTMLElement).getByRole("button", {
+        within(cardReply(readerReply?.id ?? "") as HTMLElement).getByRole("button", {
           name: CONTROL_LABELS.edit,
         })
       );
       const field = within(
-        entry(readerReply?.id ?? "") as HTMLElement
+        cardReply(readerReply?.id ?? "") as HTMLElement
       ).getByRole<HTMLTextAreaElement>("textbox", { name: "Edit comment" });
       await user.clear(field);
       await user.paste(saved.body);
       await user.click(
-        within(entry(readerReply?.id ?? "") as HTMLElement).getByRole("button", {
+        within(cardReply(readerReply?.id ?? "") as HTMLElement).getByRole("button", {
           name: "Save",
         })
       );
@@ -754,7 +758,7 @@ describe("the boxes and the send (R9, R11)", () => {
         ).toBeGreaterThan(asksBeforeEdit)
       );
       await waitFor(() => expect(client.isFetching()).toBe(0));
-      await waitFor(() => expect(entry(saved.id)).toHaveTextContent(saved.body));
+      await waitFor(() => expect(cardReply(saved.id)).toHaveTextContent(saved.body));
       expect(client.getQueryData(key)?.[0]).toMatchObject(saved);
     } finally {
       await act(async () => {

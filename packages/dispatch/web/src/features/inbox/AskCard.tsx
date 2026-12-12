@@ -29,7 +29,7 @@ import { useThreadOrder } from "../threads/thread-order";
 import { askRepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
 import { type AskCardHead, AskFrameHead } from "./AskFrameHead";
 import { AskRecipients } from "./AskRecipients";
-import { AskThread, askUploadOwner } from "./AskThread";
+import { type AskReplyBody, AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
@@ -105,6 +105,10 @@ export interface AskCardProps {
   /** What the ask's thread is on, which each reply's head names (`ThreadOn`): passed only by the
    *  Inbox's thread body, which draws the thread inline. Every other surface names nothing. */
   threadOn?: OpenAskOwner | null;
+  /** What a host draws in each reply's body in place of its words alone (`AskReplyBody`), which
+   *  the inline thread draws: passed only by Threads' record of a question, whose replies keep
+   *  the record's own Reply and Edit. Every other host draws each reply's words alone. */
+  replyBody?: AskReplyBody;
   /** The approval's state, which stands under the question and over the approval it follows
    *  (the design's Part 2, 9.6 row 2): the Inbox's reading column draws it for an approval
    *  request, and no other host draws one. */
@@ -175,6 +179,7 @@ export function AskCard({
   unread,
   currentReplyId,
   threadOn,
+  replyBody,
   approvalState,
   approvalAwaits,
   documentPanel,
@@ -379,6 +384,7 @@ export function AskCard({
         pinAnswer={documentPanel !== undefined}
         recipients={recipients}
         quote={threadQuote}
+        replyBody={replyBody}
         thread={threadQuery}
         threadOn={threadOn}
         unread={unreadReplies}

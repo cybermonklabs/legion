@@ -31,6 +31,32 @@ export function depthStyle(depth: number): CSSProperties {
 /** A control of an entry: its Reply and its Edit. */
 const ENTRY_CONTROL = `rounded-md px-1 font-medium underline ${pageMutedText} ${focusVisibleRing}`;
 
+/** An entry's controls, on one line in the page's own words, one group in this order: Reply,
+ *  then Edit where the reader may edit the entry (`onEdit`). They stand under the words of an
+ *  entry of a record (`RecordEntry`) and of a reply of a question's card in its record
+ *  (`ThreadRecord.tsx`). */
+export function EntryControls({
+  onEdit,
+  onReply,
+}: {
+  /** Opens the reader's own comment to edit; none where the entry takes no edit. */
+  readonly onEdit?: () => void;
+  readonly onReply: () => void;
+}): ReactNode {
+  return (
+    <p className="flex gap-2 text-xs">
+      <button className={ENTRY_CONTROL} onClick={onReply} type="button" {...pageChrome}>
+        {CONTROL_LABELS.reply}
+      </button>
+      {onEdit === undefined ? null : (
+        <button className={ENTRY_CONTROL} onClick={onEdit} type="button" {...pageChrome}>
+          {CONTROL_LABELS.edit}
+        </button>
+      )}
+    </p>
+  );
+}
+
 /** The one pixel at the foot of the record's newest entry that the read mark watches
  *  (`useMarkThreadRead`), as the outline's `ThreadReadMark` does: an entry taller than the screen
  *  is never three-quarters on it, and its foot is. */
@@ -121,16 +147,7 @@ export function RecordEntry({
         ))
       )}
       {deleted !== null || edit !== undefined ? null : (
-        <p className="flex gap-2 text-xs">
-          <button className={ENTRY_CONTROL} onClick={onReply} type="button" {...pageChrome}>
-            {CONTROL_LABELS.reply}
-          </button>
-          {onEdit === undefined ? null : (
-            <button className={ENTRY_CONTROL} onClick={onEdit} type="button" {...pageChrome}>
-              {CONTROL_LABELS.edit}
-            </button>
-          )}
-        </p>
+        <EntryControls onEdit={onEdit} onReply={onReply} />
       )}
       {markRef === undefined ? null : <ReadMarkFoot markRef={markRef} />}
     </li>

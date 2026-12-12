@@ -34,7 +34,7 @@ import { CONTROL_LABELS, THREADS_WORDS } from "../page-words";
 import { ROW_LINK } from "../row-references";
 import { CommentBox, CommentEditBox } from "./CommentBox";
 import { type MessageAddress, MessageBox } from "./MessageBox";
-import { depthStyle, ENTRY_INDENT, ReadMarkFoot, RecordEntry } from "./RecordEntry";
+import { depthStyle, ENTRY_INDENT, EntryControls, ReadMarkFoot, RecordEntry } from "./RecordEntry";
 import { useRowNames } from "./ThreadList";
 import { KindWords } from "./ThreadRow";
 import { nodeLink, type ThreadRecord } from "./thread-records";
@@ -131,7 +131,10 @@ function escapeTakesTheCaret(event: KeyboardEvent<HTMLElement>): void {
  * then whose turn it is, Reaches and the answer controls. The card is handed the ask and its
  * thread from the page's one read of the issue's asks (`issue-page/AskRowCard.tsx`'s
  * `useRowAsk`), the read the new page's other hosts of the card draw from, so the record reads
- * nothing of its own and draws no reply twice.
+ * nothing of its own and draws no reply twice. Each reply in the card's thread keeps the
+ * record's own Reply and, on the reader's own reply, Edit, which the record hands the card to
+ * draw in that reply (`AskCard`'s `replyBody`, `cardReplyBody` below), so no other host of the
+ * card draws them.
  *
  * Every other record is its kind as its row names it, the words a record on text quotes above
  * its root and the link to its node where a view draws that node (R8, `nodeLink`), then each
@@ -142,8 +145,9 @@ function escapeTakesTheCaret(event: KeyboardEvent<HTMLElement>): void {
  * entry, which writes a reply to that entry and goes when it sends or the reader leaves it, and
  * Edit opens the reader's own comment in an editor in its words' place. One such box is open at a
  * time, so opening one closes the other, and the draft of the one that goes is kept under its send
- * name as the box keeps it (`CommentBox`, `MessageBox`). A question takes its replies and its
- * answer in the card's own boxes, which write by the routes every other card writes by.
+ * name as the box keeps it (`CommentBox`, `MessageBox`). A question takes its answer, and a reply
+ * to itself, in the card's own boxes, which write by the routes every other card writes by; a
+ * reply of its thread takes a reply and an edit in the record's own boxes, as an entry does.
  *
  * The read mark: once the record's newest entry has stood on screen for a second, the page marks
  * the thread read through that entry's time (`useMarkThreadRead`, with the issue as owner and the
@@ -224,6 +228,15 @@ export function OpenedRecord({
     ? undefined
     : (blocks: readonly string[]) => quoteInto(footKey, blocks);
 
+  /** Whether the reader may edit `post`: a comment of their own, whose author's login is the
+   *  reader's whatever its case (`isViewer`), not deleted, on an open issue. A message takes no
+   *  edit. */
+  const editable = (post: Post): boolean =>
+    record.kind !== "message" &&
+    !closed &&
+    postDeletion(post) === null &&
+    isViewer(post.author, viewer);
+
   /** The box a reply control opens under `post`, at one depth more than it. */
   const replyBox = (post: Post, depth: number): ReactNode => (
     <li
@@ -256,12 +269,63 @@ export function OpenedRecord({
     </li>
   );
 
+  /**
+   * What the record draws in the body of each reply of a question's card (`AskReplyBody`), as it
+   * draws an entry of every other record: the reply's words as the card draws them, or the
+   * reader's own reply open to edit in their place; under them, unless the reply is deleted or
+   * open to edit, its Reply and, where the reader may edit it, its Edit (`EntryControls`); then
+   * the box its Reply opened, which writes a reply to that reply. The record's one open box
+   * (`open`) holds the editor and the box, as it holds an entry's, and each writes under its own
+   * send name, so a draft stays as in every other record. Each reads the question's asks and its
+   * card's thread again as it lands, by the question's own id (`askId`). The record's own
+   * controls and boxes stand out of a quote of the card's thread (`data-quote-skip`), and the
+   * whole body carries the reply's id (`data-thread-reply`).
+   */
+  const cardReplyBody = (post: CommentWithTrees, words: ReactNode): ReactNode => {
+    const editing = open?.kind === "edit" && open.id === post.id;
+    const replying = open?.kind === "reply" && open.id === post.id;
+    return (
+      <div data-thread-reply={post.id}>
+        {editing ? (
+          <div data-quote-skip="" {...authorText}>
+            <CommentEditBox
+              askId={record.root.id}
+              body={post.body}
+              id={post.id}
+              issueKey={issue.key}
+              onLeave={leave}
+            />
+          </div>
+        ) : (
+          words
+        )}
+        {editing || postDeletion(post) !== null ? null : (
+          <div className="mt-1" data-quote-skip="">
+            <EntryControls
+              onEdit={editable(post) ? () => setOpen({ id: post.id, kind: "edit" }) : undefined}
+              onReply={() => setOpen({ id: post.id, kind: "reply" })}
+            />
+          </div>
+        )}
+        {replying ? (
+          <div className="mt-2" data-quote-skip="" data-thread-box={post.id} {...authorText}>
+            <CommentBox
+              askId={record.root.id}
+              closed={closed}
+              issueKey={issue.key}
+              onLeave={leave}
+              parent={post}
+              parentKind="comment"
+              sendKey={["threads-reply", record.id, post.id]}
+            />
+          </div>
+        ) : null}
+      </div>
+    );
+  };
+
   const entries = placedEntries(record).flatMap(({ depth, post }) => {
-    const own =
-      record.kind !== "message" &&
-      !closed &&
-      postDeletion(post) === null &&
-      isViewer(post.author, viewer);
+    const own = editable(post);
     const editing = open?.kind === "edit" && open.id === post.id;
     const drawn = (
       <RecordEntry
@@ -317,10 +381,11 @@ export function OpenedRecord({
 
   // A question's record is the one ask card and nothing above it (the design's 9.1 and 17.7):
   // the card's head names the kind the record's own head said, its body draws the quote of an
-  // anchored question, and its thread the replies. The card stands at the record's top, which
-  // is where the head of the card in Threads is measured from, against the head of the same
-  // card in the Inbox (c-fixes row 1, ruling 3). The 1 px foot under it is what the record's
-  // read mark watches (`ReadMarkFoot`), as the newest entry's foot is in every other record.
+  // anchored question, and its thread the replies, each with the record's own Reply and Edit
+  // (`cardReplyBody`). The card stands at the record's top, which is where the head of the card
+  // in Threads is measured from, against the head of the same card in the Inbox (c-fixes row 1,
+  // ruling 3). The 1 px foot under it is what the record's read mark watches (`ReadMarkFoot`),
+  // as the newest entry's foot is in every other record.
   if (record.kind === "ask") {
     return (
       <article
@@ -356,6 +421,7 @@ export function OpenedRecord({
               }}
               initialThread={{ ask: cardRead.ask, ...cardRead.ask.thread }}
               initialThreadUpdatedAt={cardRead.updatedAt}
+              replyBody={cardReplyBody}
               variant="full"
             />
           </AskSnoozeWritesProvider>

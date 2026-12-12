@@ -45,8 +45,17 @@ export function threadsAt(id?: string): string {
   return id === undefined ? `/issues/${KEY}/threads` : `/issues/${KEY}/threads/${id}`;
 }
 
-/** What a case answers a route of All with in place of its captured first page. */
+/** What a case answers a route of All with in place of its captured first page. A case's page of
+ *  asks answers the card's reads of the issue's asks with their threads too (`askRows`), so the
+ *  card and All read one state of the issue's asks. */
 export type PageAnswers = Partial<Record<"asks" | "comments" | "messages", () => unknown>>;
+
+/** The asks with their threads that the card's reads answer with: the rows of a case's page of
+ *  asks where it names one, which has the capture's shape, else the capture's own. */
+function askRows(pages: PageAnswers): typeof asksThreadBody.threads {
+  const page = pages.asks?.();
+  return page === undefined ? asksThreadBody.threads : (page as typeof asksThreadBody).threads;
+}
 
 /** How many reads of each route the page sent: All's three, Agents', the reader's unread
  *  threads with no limit (Waiting on me's) and with `limit=200` (the read mark's), and the
@@ -92,20 +101,20 @@ export function answerThreads(pages: PageAnswers = {}): SentReads {
     http.get("/api/v1/issues/:key/asks", ({ request }) => {
       // The card's read of every ask of the issue with its thread, which a question's record
       // is drawn from (`issue-page/AskRowCard.tsx`, `ThreadRecord.tsx`): one row for each ask,
-      // where All asks for a page of the newest by last activity. The capture's rows carry
-      // their threads, so they are the rows of both.
+      // where All asks for a page of the newest by last activity. The capture's rows, or a
+      // case's own page's (`askRows`), carry their threads, so they are the rows of both.
       if (new URL(request.url).searchParams.get("order") !== "activity") {
         sent.askThreads += 1;
-        return Response.json(asksThreadBody.threads);
+        return Response.json(askRows(pages));
       }
       sent.asks += 1;
       return Response.json(pages.asks?.() ?? asksThreadBody);
     }),
     // The card's own thread read, which it sends again after a write in its thread
-    // (`ask-body/ask-writes.ts`'s `getAskThread`): the captured row's thread, the same shape
-    // the card is seeded from.
+    // (`ask-body/ask-writes.ts`'s `getAskThread`): the row's thread, the same shape the card is
+    // seeded from.
     http.get("/api/v1/asks/:id", ({ params }) => {
-      const row = asksThreadBody.threads.find((one) => one.id === String(params.id));
+      const row = askRows(pages).find((one) => one.id === String(params.id));
       return row === undefined
         ? new Response(null, { status: 404 })
         : Response.json({ ask: row, ...row.thread });
