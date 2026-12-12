@@ -211,7 +211,7 @@ func (h *treeHarness) row() mergebot.TreeCheck {
 	}
 	return c
 }
-func (h *treeHarness) assertVerdict(verdict string, starts int) {
+func (h *treeHarness) assertVerdict(verdict mergebot.TreeCheckVerdict, starts int) {
 	h.t.Helper()
 	c := h.row()
 	if c.Verdict != verdict || len(h.w.dispatches) != starts {
@@ -484,9 +484,9 @@ func TestMergeBotGroupCheckExactTreeTakesPrecedenceButWrongTreeDoesNotHideAPrefi
 			h.staging(append(treeMembers(), mergebot.Member{Number: 9, Head: "nine"}), "tree", "lands")
 			h.group(treeQueueWithSuffix(mergebot.Member{Number: 9, Head: "nine"}))
 			h.step()
-			want := "earlier_part"
+			want := mergebot.TreeEarlierPart
 			if same {
-				want = "tested_tree"
+				want = mergebot.TreeTestedTree
 			}
 			h.assertVerdict(want, 0)
 		})

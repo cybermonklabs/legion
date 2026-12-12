@@ -67,7 +67,11 @@ func (t *MergeBotTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (b
 	var commentID string
 	// The queued event is populated only after the comment batch has run.
 	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-		commentID = created.Payload.(model.CommentEventPayload).ID
+		payload, ok := created.Payload.(model.CommentEventPayload)
+		if !ok {
+			return fmt.Errorf("queued issue comment carries a %T payload, not a comment", created.Payload)
+		}
+		commentID = payload.ID
 		b.Queue("", `update merge_bot_tells set comment_id=$5 where repo=$1 and number=$2 and head=$3 and staging=$4`, left.Repo, left.Number, left.Head, left.Staging, commentID)
 		return nil
 	}); err != nil {

@@ -52,17 +52,31 @@ type subcommand struct {
 const usage = "usage: merge-bot-check <staging|github-groups|required-set|writer|goal> [flags]"
 const exitHelp = "Exit status: 0 PASS, 1 FAIL, 2 invalid arguments, 3 UNKNOWN (unreadable or empty evidence)."
 
+// newSubcommand pairs a record type with its collector and checker. The record each subcommand
+// decodes and checks is the one its newRecord made, so the assertions below cannot fail.
+func newSubcommand[R any](name, description string, collect func(context.Context, *apiClient, options, *R) error, check func(*R, options) result) subcommand {
+	return subcommand{
+		name:        name,
+		description: description,
+		newRecord:   func() any { return new(R) },
+		collect: func(ctx context.Context, c *apiClient, o options, data any) error {
+			return collect(ctx, c, o, data.(*R))
+		},
+		check: func(data any, o options) result { return check(data.(*R), o) },
+	}
+}
+
 var subcommands = []subcommand{
-	{"required-set", "Checks ruleset 12331919 for exactly pr-title, legion-verdict and merge-bot.\nEvidence: the GitHub ruleset, live or recorded JSON.",
-		func() any { return new(requiredSetRecord) }, collectRequiredSet, checkRequiredSet},
-	{"staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the shard plan, configurations, job logs and canonical Bazel invocation options for native cache writes.",
-		func() any { return new(stagingRecord) }, collectStaging, checkStaging},
-	{"github-groups", "Checks that a tested group merges together after earlier groups fail.\nEvidence: scratch queue settings, merge-group trees, checks, timeline events and merge times.\nWrites to the scratch repository.",
-		func() any { return new(githubGroupsRecord) }, collectGithubGroups, checkGithubGroups},
-	{"writer", "Checks queue entry and removal records against the journal and an explicit empty bypass list.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
-		func() any { return new(writerRecord) }, collectWriter, checkWriter},
-	{"goal", "Checks readiness-to-merge time, cancellations and new failures on landed trees.\nEvidence: historical groups and runs, exact-tree job artifacts and the main record at merge time.",
-		func() any { return new(goalRecord) }, collectGoal, checkGoal},
+	newSubcommand("required-set", "Checks ruleset 12331919 for exactly pr-title, legion-verdict and merge-bot.\nEvidence: the GitHub ruleset, live or recorded JSON.",
+		collectRequiredSet, checkRequiredSet),
+	newSubcommand("staging", "Checks a staging run's SHA, ref, required work and shared cache.\nEvidence: attempt-1 jobs, the shard plan, configurations, job logs and canonical Bazel invocation options for native cache writes.",
+		collectStaging, checkStaging),
+	newSubcommand("github-groups", "Checks that a tested group merges together after earlier groups fail.\nEvidence: scratch queue settings, merge-group trees, checks, timeline events and merge times.\nWrites to the scratch repository.",
+		collectGithubGroups, checkGithubGroups),
+	newSubcommand("writer", "Checks queue entry and removal records against the journal and an explicit empty bypass list.\nEvidence: GitHub timelines, the ruleset, recorded queue reads and the bot journal.",
+		collectWriter, checkWriter),
+	newSubcommand("goal", "Checks readiness-to-merge time, cancellations and new failures on landed trees.\nEvidence: historical groups and runs, exact-tree job artifacts and the main record at merge time.",
+		collectGoal, checkGoal),
 }
 
 func main() {

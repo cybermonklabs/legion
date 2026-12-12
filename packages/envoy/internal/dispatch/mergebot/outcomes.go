@@ -380,15 +380,17 @@ func (b *Bot) cause(ctx context.Context, repo string, run GroupRun, members []Qu
 			head := headKey{m.Number, m.Head}
 			cached, held := state.changes[head]
 			if !held {
+				var err error
 				cached.change, err = readOutcome(ctx, state, func(readCtx context.Context) (MemberChange, error) {
 					return b.GitHub.Changes(readCtx, repo, m.Number, m.Head)
 				})
+				if err != nil {
+					return cached.change, err
+				}
 			}
-			if err == nil {
-				cached.usedAt = b.now()
-				state.changes[head] = cached
-			}
-			return cached.change, err
+			cached.usedAt = b.now()
+			state.changes[head] = cached
+			return cached.change, nil
 		},
 	}
 	cause, err := causeOf(ctx, b.GitHub, repo, run, members, &cache)

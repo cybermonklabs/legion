@@ -34,15 +34,37 @@ const (
 	TreeDone             TreeCheckState = "done"
 )
 
+// TreeCheckKind is what a tree check is posted on: a merge group's commit or a pull request's head.
+type TreeCheckKind string
+
+const (
+	TreeKindMergeGroup TreeCheckKind = "merge_group"
+	TreeKindHead       TreeCheckKind = "head"
+)
+
+// TreeCheckVerdict is a tree check's decision, empty while a merge group's members are unbound.
+type TreeCheckVerdict string
+
+const (
+	// TreeTestedTree passes a merge group whose root tree is a passed staging's tree.
+	TreeTestedTree TreeCheckVerdict = "tested_tree"
+	// TreeEarlierPart fails a merge group that a larger passed staging holds as a strict prefix.
+	TreeEarlierPart TreeCheckVerdict = "earlier_part"
+	// TreeRunsCI starts CI on the merge group and completes the check from that run.
+	TreeRunsCI TreeCheckVerdict = "runs_ci"
+	// TreeHeadTested passes a pull request's head that a passed staging held.
+	TreeHeadTested TreeCheckVerdict = "head_tested"
+)
+
 // TreeCheck persists a check-run post and any CI dispatch it owes.
 type TreeCheck struct {
 	Repo                      string
 	ID                        uuid.UUID // UUIDv7: the check run's external_id and the dispatch's merge-bot-intent
-	Kind                      string    // merge_group or head
-	Number                    int       // pull-request number for a head check
+	Kind                      TreeCheckKind
+	Number                    int // pull-request number for a head check
 	HeadSHA, HeadRef, BaseSHA string
 	Members                   []QueueEntry // bound by CumulativeMembers; nil while binding or unbound after grace
-	Verdict                   string       // tested_tree, earlier_part, runs_ci or head_tested
+	Verdict                   TreeCheckVerdict
 	Staging                   uuid.UUID
 	State                     TreeCheckState
 	CheckRun                  int64
@@ -72,7 +94,7 @@ var ErrCheckWriteBudget = errors.New("merge bot check-write budget exhausted")
 
 // treeStep is dormant outside land, including already persisted check and dispatch intents.
 func (b *Bot) treeStep(ctx context.Context, repo string) {
-	if b.Modes[repo] != ModeLand || b.Writes == nil || b.TreeGitHub == nil || b.TreeChecks == nil {
+	if b.Modes.Of(repo) != ModeLand || b.Writes == nil || b.TreeGitHub == nil || b.TreeChecks == nil {
 		return
 	}
 	b.mu.Lock()
@@ -142,7 +164,7 @@ func (b *Bot) treeStep(ctx context.Context, repo string) {
 	for _, g := range groups {
 		id, err := uuid.NewV7()
 		if err == nil {
-			_, err = b.TreeChecks.StartTreeCheck(ctx, TreeCheck{Repo: repo, ID: id, Kind: "merge_group",
+			_, err = b.TreeChecks.StartTreeCheck(ctx, TreeCheck{Repo: repo, ID: id, Kind: TreeKindMergeGroup,
 				HeadSHA: g.HeadSHA, HeadRef: g.HeadRef, BaseSHA: g.BaseSHA, State: TreeBinding})
 		}
 		if err != nil {
@@ -185,25 +207,25 @@ func (b *treePass) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time
 			if err != nil {
 				return c, false, err
 			}
-			c.Verdict = "runs_ci"
+			c.Verdict = TreeRunsCI
 			if hasExact {
 				tree, err := b.TreeGitHub.CommitTree(ctx, c.Repo, c.HeadSHA)
 				if err != nil {
 					return c, false, err
 				}
 				if exact.Tree != "" && tree == exact.Tree {
-					c.Verdict, c.Staging = "tested_tree", exact.ID
+					c.Verdict, c.Staging = TreeTestedTree, exact.ID
 				}
 			}
-			if c.Verdict != "tested_tree" && hasPrefix {
-				c.Verdict, c.Staging = "earlier_part", prefix.ID
+			if c.Verdict != TreeTestedTree && hasPrefix {
+				c.Verdict, c.Staging = TreeEarlierPart, prefix.ID
 			}
 			c.State = TreePostIntended
 			return c, true, nil
 		}
 	}
 	if now.Sub(c.IntendedAt) >= MembershipGrace {
-		c.Verdict, c.State = "runs_ci", TreePostIntended
+		c.Verdict, c.State = TreeRunsCI, TreePostIntended
 		return c, true, nil
 	}
 	return c, false, nil
@@ -212,11 +234,11 @@ func (b *treePass) bindTreeCheck(ctx context.Context, c TreeCheck, now time.Time
 func treeCheckPost(c TreeCheck) githubapp.CheckRunPost {
 	p := githubapp.CheckRunPost{Name: "merge-bot", HeadSHA: c.HeadSHA, ExternalID: c.ID.String(), Status: "completed", Conclusion: "success"}
 	switch c.Verdict {
-	case "tested_tree":
+	case TreeTestedTree:
 		p.Title = fmt.Sprintf("the tested tree of staging %s", c.Staging)
-	case "head_tested":
+	case TreeHeadTested:
 		p.Title = fmt.Sprintf("tested in staging %s at %s", c.Staging, c.BaseSHA)
-	case "earlier_part":
+	case TreeEarlierPart:
 		p.Conclusion, p.Title = "failure", "an earlier part of a tested group: the last merge group lands it"
 	default:
 		p.Status, p.Conclusion, p.Title = "in_progress", "", "testing this merge group's tree"
@@ -240,7 +262,7 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 				return nil
 			}
 			to.State, to.Claimant = TreePostSending, b.treeClaimant
-			if c.Verdict != "runs_ci" {
+			if c.Verdict != TreeRunsCI {
 				to.Conclusion = treeCheckPost(c).Conclusion
 			}
 		case TreeCIIntended:
@@ -352,7 +374,7 @@ func (b *treePass) postTreeCheck(ctx context.Context, c TreeCheck) (TreeCheck, e
 	c.CheckRuns = slices.Compact(ids)
 	c.CheckRun = c.CheckRuns[0]
 	c.State = TreeDone
-	if c.Verdict == "runs_ci" {
+	if c.Verdict == TreeRunsCI {
 		c.State = TreeCIIntended
 	}
 	return c, nil
@@ -435,7 +457,7 @@ func (b *treePass) reconcileTreeChecks(ctx context.Context, repo string) {
 }
 
 func (b *treePass) treeSubjectActive(ctx context.Context, c TreeCheck) (bool, error) {
-	if c.Kind != "head" {
+	if c.Kind != TreeKindHead {
 		return c.SubjectActive, nil
 	}
 	pr, err := b.TreeGitHub.PullRequest(ctx, c.Repo, c.Number)
@@ -489,7 +511,7 @@ func (b *treePass) reconcileTreeCheck(ctx context.Context, c TreeCheck) error {
 			}
 		}
 	}
-	if c.Verdict == "runs_ci" {
+	if c.Verdict == TreeRunsCI {
 		if _, _, err := b.treeIntentRun(ctx, c); err != nil {
 			return err
 		}

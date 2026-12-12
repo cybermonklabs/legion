@@ -48,7 +48,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 	records := mergebotstore.New(pool)
 	reads := mergebotgithub.New(gitHub)
 	stagingReads := reads.ForStaging(slog.Default())
-	return &mergebot.Bot{
+	bot := &mergebot.Bot{
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,
 		Store:         records,
@@ -59,12 +59,17 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		TreeGitHub:    &reads,
 		Results:       gate.ResultsAt,
 		Log:           slog.Default(),
-		Builder:       worker,
 		Tokens:        mergeBotTokens{client: gitHub},
 		Teller:        api.NewMergeBotTeller(deps),
 		Flaky:         mergebotgithub.FlakyRecordFor(boot.MergeBotRetryRecord, gitHub),
 		Writes:        mergebotgithub.NewLandWrites(gitHub, pool),
 	}
+	// A nil *conflicts.Client in the interface field would read as a configured worker, and the
+	// staging step's nil check would let it through to a nil dereference.
+	if worker != nil {
+		bot.Builder = worker
+	}
+	return bot
 }
 
 type mergeBotTokens struct {

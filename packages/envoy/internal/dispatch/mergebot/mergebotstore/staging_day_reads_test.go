@@ -25,7 +25,7 @@ func TestDayTreeChecksReadsTheWholeStateWithinTheUTCDay(t *testing.T) {
 	} {
 		_, err := pool.Exec(t.Context(), `insert into merge_bot_tree_checks
    (repo,id,kind,head_sha,head_ref,base_sha,members,verdict,staging,state,check_run,ci_run,ci_sends,conclusion,intended_at,sending_at)
-   values ($1,$2::uuid,'merge_group',$2::uuid::text,'refs/heads/queue','base','[{"Number":7,"Head":"head","Position":1}]','runs_ci',$3,'ci_running',501,601,2,'failure',$4,$4)`, r.repo, r.id, staging, r.at)
+   values ($1,$2::uuid,'merge_group',$2::uuid::text,'refs/heads/queue','base','[{"number":7,"head":"head","position":1}]','runs_ci',$3,'ci_running',501,601,2,'failure',$4,$4)`, r.repo, r.id, staging, r.at)
 		if err != nil {
 			t.Fatal(err)
 		}

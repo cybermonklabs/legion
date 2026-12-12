@@ -308,13 +308,14 @@ type StagingPush struct {
 }
 
 // RetryPair is a failed target confirmed flaky at its complete input key, with its members.
+// merge_bot_staging_pushes.retry stores it under these exact keys; a renamed field must keep them.
 type RetryPair struct {
-	Target  string
-	Key     string
-	Members []int
+	Target  string `json:"Target"`
+	Key     string `json:"Key"`
+	Members []int  `json:"Members"`
 	// PassedRun supplied an executed pass at this key on an earlier push of
 	// this same staging. Zero (including older JSON rows) proves nothing.
-	PassedRun int64 `json:",omitempty"`
+	PassedRun int64 `json:"PassedRun,omitempty"`
 }
 
 // StagingLeft is one member's notice. Unknown notices come from staging members,

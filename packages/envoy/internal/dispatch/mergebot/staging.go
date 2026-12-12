@@ -65,7 +65,7 @@ func (b *Bot) logRetryError(s Staging, err error) {
 }
 
 func (b *Bot) stageStep(ctx context.Context, repo string) {
-	if b.Modes[repo] != ModeStage && b.Modes[repo] != ModeLand {
+	if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand {
 		return
 	}
 	if b.Store == nil || b.Stagings == nil || b.Builder == nil || b.Tokens == nil || b.StagingGitHub == nil {
@@ -230,7 +230,7 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
-		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.Modes[s.Repo]))
+		return stagingCAS(b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.Modes.Of(s.Repo)))
 	}
 	return false, err
 }
@@ -246,7 +246,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	}) {
 		n, run := stagingPushPosition(s.Pushes)
 		// No staging-cancel writer exists. Ignore this run's eventual result.
-		return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, StagingNotReady, nil, nil, b.Modes[s.Repo]))
+		return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, StagingNotReady, nil, nil, b.Modes.Of(s.Repo)))
 	}
 	if s.SHA == "" {
 		token, err := b.Tokens.ContentsWriteToken(ctx, s.Repo)
@@ -285,7 +285,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			return b.stagingWorkerError(ctx, s, err)
 		}
 		if answer.Changed {
-			return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingBuildChanged, nil, nil, b.Modes[s.Repo]))
+			return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingBuildChanged, nil, nil, b.Modes.Of(s.Repo)))
 		}
 		if !answer.Pushed || answer.SHA != s.SHA {
 			return false, errors.New("staging worker did not confirm the intended SHA push")
@@ -345,7 +345,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			return false, nil
 		}
 		if !ready {
-			return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingNotReady, nil, nil, b.Modes[s.Repo]))
+			return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingNotReady, nil, nil, b.Modes.Of(s.Repo)))
 		}
 	}
 	var failedJobs []FailedJob
@@ -413,23 +413,23 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		push.Retry = retryPasses(push.Retry, push.Run, executed)
 		if unprovenRetryCache(s, push, executed) {
 			if state == RunRed {
-				record := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
+				record, _ := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
 				if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
 					return false, err
 				}
 			}
-			return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingRetryUnproven, nil, nil, b.Modes[s.Repo]))
+			return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingRetryUnproven, nil, nil, b.Modes.Of(s.Repo)))
 		}
 		var admitted bool
 		admitted, cause = admitRetry(s, push, state, cause, executed)
 		if admitted {
-			return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingPassed, nil, nil, b.Modes[s.Repo]))
+			return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingPassed, nil, nil, b.Modes.Of(s.Repo)))
 		}
 	} else if state == RunGreen {
-		return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingPassed, nil, nil, b.Modes[s.Repo]))
+		return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingPassed, nil, nil, b.Modes.Of(s.Repo)))
 	}
-	record := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
-	verdict, named := CauseVerdict(record.Verdict), record.Named
+	record, verdict := runCauseOf(RunCause{Repo: s.Repo, Run: push.Run, Attempt: 1, GroupSHA: s.SHA, At: dbNow}, cause)
+	named := record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
 		return false, err
 	}
@@ -441,7 +441,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	}
 	switch verdict {
 	case CauseLands:
-		return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingLands, nil, nil, b.Modes[s.Repo]))
+		return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingLands, nil, nil, b.Modes.Of(s.Repo)))
 	case CauseRunsAgain:
 		var works []string
 		for _, job := range jobs {
@@ -463,7 +463,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 				left = append(left, stagingLeft(s, m, LeftOwnFailure, push.Run, namingTest(cause, number)))
 			}
 		}
-		return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingLeaves, left, nil, b.Modes[s.Repo]))
+		return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingLeaves, left, nil, b.Modes.Of(s.Repo)))
 	default:
 		halves := splitStaging(s.Members)
 		if len(halves) < 2 {
@@ -471,9 +471,9 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			if reason == "" {
 				reason = "the failed targets do not identify a unique responsible member of this unit"
 			}
-			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.Modes[s.Repo]))
+			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.Modes.Of(s.Repo)))
 		}
-		return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingSplits, nil, halves, b.Modes[s.Repo]))
+		return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingSplits, nil, halves, b.Modes.Of(s.Repo)))
 	}
 }
 func stagingLeft(s Staging, m Member, reason string, run int64, test string) StagingLeft {
@@ -486,7 +486,7 @@ func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdi
 			left = append(left, stagingLeft(s, m, reason, run, test))
 		}
 	}
-	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, b.Modes[s.Repo]))
+	return stagingCAS(b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, b.Modes.Of(s.Repo)))
 }
 func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string, pairs []RetryPair) (bool, error) {
 	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: fmt.Sprintf("automation/merge-bot/%s/%d", s.ID, after+1), Reason: reason, Retry: pairs}))

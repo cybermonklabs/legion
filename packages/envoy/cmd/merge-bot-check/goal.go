@@ -13,8 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 )
 
-func collectGoal(ctx context.Context, c *apiClient, o options, data any) error {
-	r := data.(*goalRecord)
+func collectGoal(ctx context.Context, c *apiClient, o options, r *goalRecord) error {
 	r.Repo = o.repo
 	r.From, _ = time.Parse(time.DateOnly, o.from)
 	r.Days = o.days
@@ -283,8 +282,7 @@ func selectRecordedMain(ctx context.Context, repo string, at time.Time, records 
 	return mergebotgithub.SelectMainRecord(ctx, repo, publications, at, load)
 }
 
-func checkGoal(data any, _ options) result {
-	r := data.(*goalRecord)
+func checkGoal(r *goalRecord, _ options) result {
 	var out result
 	if len(r.PullRequests) == 0 {
 		out.unread("window enumerated no merged pull requests")
