@@ -150,7 +150,7 @@ func TestRankCuesAreReadBackBeforeTheyApply(t *testing.T) {
 		r.requireNothingHandled(t)
 		r.requireNotProcessed(t)
 		requireAsked(t, d, 0, 0, 1)
-		if failure, found := r.openFailure(10); !found || failure.GivenUp() {
+		if failure, found := intakeRecordOf(t, r.raw, dispatchConsumerName("RANK"), 10); !found || failure.GivenUp() {
 			t.Errorf("the undecodable stored event's failure = %+v (found %t), want an open failure", failure, found)
 		}
 	})

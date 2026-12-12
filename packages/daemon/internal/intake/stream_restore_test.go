@@ -56,14 +56,23 @@ func TestARestoredStreamStartsANewEpochAtItsFirstMessage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// OpenConsumers records the new epoch before it creates the durable, so the epoch is there now.
+	var epoch, start int64
+	var reason string
+	if err := pool.QueryRow(ctx, `select epoch, start_seq, coalesce(gap_reason, 'none') from intake_epochs where consumer = $1 order by epoch desc limit 1`,
+		consumer).Scan(&epoch, &start, &reason); err != nil {
+		t.Fatal(err)
+	}
+	if epoch != 2 || start != 1 || reason != "stream restored" {
+		t.Fatalf("the epoch after the stream was made again = %d starting at %d with gap %q, want epoch 2 at the new stream's first message (1) with a stream-restored gap",
+			epoch, start, reason)
+	}
 	defer runConsumers(t, consumers, handler)()
 	waitDelivered(t, stream, consumer)
 	testwait.Eventually(t, "the restored-stream gap was repaired", func() bool {
-		var epoch, start int64
-		var reason string
 		var resolved bool
-		err := pool.QueryRow(ctx, `select epoch, start_seq, gap_reason, gap_resolved_at is not null from intake_epochs where consumer = $1 order by epoch desc limit 1`, consumer).Scan(&epoch, &start, &reason, &resolved)
-		return err == nil && epoch == 2 && start == 1 && reason == "stream restored" && resolved
+		err := pool.QueryRow(ctx, `select gap_resolved_at is not null from intake_epochs where consumer = $1 and epoch = 2`, consumer).Scan(&resolved)
+		return err == nil && resolved
 	})
 	if got := writeCount(t, pool); got != 1 {
 		t.Fatalf("handler ran %d times after the republish, want once", got)

@@ -145,22 +145,30 @@ func testMidRunGap(t *testing.T, setProjects bool) {
 	case <-time.After(testwait.Bounded(t, time.Minute, time.Second)):
 		t.Fatal("repair did not read the log")
 	}
-	// The fetch parks on the repair's gate (fetchParkedLine) before the read is released: from
-	// then on, nothing is fetched until the repair opens the gate.
-	testwait.Eventually(t, "the Dispatch fetch parked on the repair's gate", func() bool {
-		return logLine(logs.String(), fetchParkedLine, "consumer="+name) != ""
+	// The fetch parks on the repair's gate (fetchParkedLine) before the read is released, and
+	// from then on nothing is fetched until the repair opens the gate. A fetch that does not wait
+	// on the gate delivers event 4 instead; either ends the wait, and the delivery decides.
+	delivered := func() uint64 {
+		item, err := stream.Consumer(ctx, name)
+		if err != nil {
+			return 0
+		}
+		info, err := item.Info(ctx)
+		if err != nil {
+			return 0
+		}
+		return info.Delivered.Stream
+	}
+	testwait.Eventually(t, "the Dispatch fetch parked on the repair's gate, or event 4 delivered", func() bool {
+		return logLine(logs.String(), fetchParkedLine, "consumer="+name) != "" || delivered() >= four
 	})
 	select {
 	case <-done:
 		t.Fatalf("Run returned while repair was held: %v", runErr)
 	default:
 	}
-	item, err := stream.Consumer(ctx, name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info := item.CachedInfo(); info.Delivered.Stream >= four {
-		t.Fatalf("event 4 was fetched while repair was held: %+v", info.Delivered)
+	if got := delivered(); got >= four {
+		t.Fatalf("event 4 was fetched while repair was held: the durable delivered through stream sequence %d", got)
 	}
 	released.Do(func() { close(release) })
 	testwait.Eventually(t, "events 2 and 3 before event 4", func() bool { return len(writeHandlers(t, pool)) == 4 })
