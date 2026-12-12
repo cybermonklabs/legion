@@ -59,10 +59,11 @@ jobs:
       matrix:
         leg: [1, 2, 3, 4, 5]
     # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
-    # the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
-    # 30 (its comment below says why 30), then the connections report's own 1, and the CPU
-    # record's 3 (its start's 1 and its report's 2), then the round-trip probe's 7 (5+2), within 45.
-    timeout-minutes: 45
+    # the dump that names it: about 2 minutes of setup, then the PostgreSQL server step's own 5,
+    # which every leg runs to read its package list, then the unit step's own timeout-minutes of 30
+    # (its comment below says why 30), then the connections report's own 1, and the CPU record's 3
+    # (its start's 1 and its report's 2), then the round-trip probe's 7 (5+2), within 48.
+    timeout-minutes: 48
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
@@ -81,7 +82,7 @@ jobs:
           --health-timeout 5s
           --health-retries 5
     env:
-      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 48 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
@@ -145,6 +146,62 @@ jobs:
         uses: ./.github/actions/install-model-tools
         with:
           java: 'false'
+      # internal/cipher/store/storetest's TestAnInvalidTemplateIsMadeAgain and
+      # TestTheTemplateLockIsTheServersWhateverDatabaseTheURLNames each start a Postgres server of
+      # their own (ownServer) and run the broker's migrations on it, which need PostgreSQL 17 or
+      # later (pgmigrate.MinServerMajor: a concurrent index build reads and sets
+      # transaction_timeout), and the runner image's own server is 16. So on the leg whose package
+      # list, read with the unit step's own command, holds ./internal/cipher/store/storetest/, this
+      # installs postgresql-18 from apt.postgresql.org as envoy-go-race-api's step installs
+      # postgresql-client-18 (.github/workflows/ci-job-envoy-go-race-api.yaml): it holds
+      # apt.postgresql.org's signing key to the SHA-256 the worker image pins, read from
+      # `packages/daemon/docker/worker.Dockerfile#ARG PGDG_KEY_SHA256`, before apt reads one index
+      # that key signs, and writes the source list itself. It first sets create_main_cluster =
+      # false, as daemon-go's PostgreSQL 18 install does (.github/workflows/ci-job-daemon-go.yaml),
+      # so the install makes and starts no main cluster: the job's Postgres service holds port
+      # 5432, and the tests start servers of their own. The tests take /usr/lib/postgresql/18/bin
+      # where PATH's server is older (serverPrograms, in
+      # packages/envoy/internal/cipher/store/storetest/ownserver_test.go), so the check that the
+      # postgres and initdb there each print 18 is the step's verdict that the tests run those; the
+      # step sets nothing a later step inherits. Every leg runs it to read its package list, whose
+      # warnings it drops, since the unit step prints them for the same list; a listing that fails
+      # installs nothing, and the unit step, which lists the leg again, names why. Its 5-minute
+      # bound holds the listing, the key's fetch, the update and the install.
+      - name: Install the PostgreSQL 18 server (the broker's own-server storetest tests)
+        timeout-minutes: 5
+        run: |
+          if ! packages=$(cd packages/envoy && python3 ../../.github/scripts/go_legs.py packages/envoy envoy-go ${{ matrix.leg }} ${{ strategy.job-total }} 2>/dev/null); then
+            echo "the leg's package list did not print; the unit step lists it again and names why"
+            exit 0
+          fi
+          if ! grep -qxF ./internal/cipher/store/storetest/ < <(tr -s '[:space:]' '\n' <<<"$packages"); then
+            echo "leg ${{ matrix.leg }} runs no ./internal/cipher/store/storetest/, so it needs no PostgreSQL 18 server"
+            exit 0
+          fi
+          dockerfile=packages/daemon/docker/worker.Dockerfile
+          sha256=$(sed -n 's/^ARG PGDG_KEY_SHA256=//p' "$dockerfile")
+          if ! [[ $sha256 =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error file=$dockerfile::$dockerfile holds no ARG PGDG_KEY_SHA256=<64 hex>, the SHA-256 of apt.postgresql.org's signing key (it read '$sha256')" >&2
+            exit 1
+          fi
+          sudo install -d -m 0755 /etc/apt/keyrings /etc/postgresql-common
+          sudo curl -fsSL --retry 3 --retry-all-errors -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc
+          if ! echo "$sha256  /etc/apt/keyrings/pgdg.asc" | sha256sum --check --strict; then
+            echo "::error file=$dockerfile::apt.postgresql.org's signing key is not the one ARG PGDG_KEY_SHA256 of $dockerfile pins, so apt reads nothing it signs" >&2
+            exit 1
+          fi
+          echo "deb [signed-by=/etc/apt/keyrings/pgdg.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list
+          echo 'create_main_cluster = false' | sudo tee -a /etc/postgresql-common/createcluster.conf
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql-18
+          for program in postgres initdb; do
+            version=$("/usr/lib/postgresql/18/bin/$program" --version)
+            echo "$version"
+            if ! [[ $version =~ \(PostgreSQL\)\ 18\. ]]; then
+              echo "::error::/usr/lib/postgresql/18/bin/$program is '$version', not 18, the major the storetest own-server tests take" >&2
+              exit 1
+            fi
+          done
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
@@ -210,7 +267,7 @@ jobs:
   # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
   envoy-go-alone:
     name: envoy-go (alone share)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['alone'] != null
     runs-on: ubuntu-24.04-arm
     # Each go test's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it. The lines run one after another, each under its own 10-minute
@@ -239,26 +296,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 195 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go/alone
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipher:cipher_alone_test
-        //packages/envoy/internal/cipher/secretstore/gcp:gcp_alone_test
-        //packages/envoy/cmd/dispatch:dispatch_alone_test
-        //packages/envoy/internal/dispatch/duty:duty_alone_test
-        //packages/envoy/internal/dispatch/architecture:architecture_alone_test
-        //packages/envoy/internal/dispatch/outbox:outbox_alone_test
-        //packages/envoy/internal/dispatch/embedqueue:embedqueue_alone_test
-        //packages/envoy/internal/dispatch/textversions:textversions_alone_test
-        //packages/envoy/loadtest:loadtest_alone_test
-        //packages/envoy/internal/cistore:cistore_alone_test
-        //packages/envoy/internal/pglisten:pglisten_alone_test
-        //packages/envoy/internal/legionagents:legionagents_alone_test
-        //packages/envoy/internal/dispatch/delivery:delivery_alone_test
-        //packages/envoy/internal/dispatch/store/storetest:storetest_alone_test
-        //packages/envoy/internal/cipher/natscallout:natscallout_alone_test
-        //packages/envoy/internal/dispatch/api:api_alone_test
-        //packages/envoy/internal/dispatch/docs:docs_alone_test
-        //packages/envoy/internal/topology/realhub:realhub_test
+      CONFIGURED_GROUP: envoy-go/alone
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -330,8 +368,6 @@ jobs:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: alone
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=600
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -363,7 +399,7 @@ jobs:
   # The rest of the plain run the race build cannot make, beside the legs.
   envoy-go-race-impossible:
     name: envoy-go (race-impossible share)
-    if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null
+    if: github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['race-impossible'] != null
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci-job-envoy-go.md#why-the-race-impossible-step-and-job-have-these-timeouts
     # 2 setup + 3 Postgres + 12 Bazel + 3 CPU record + 7 round-trip probe = 27 minutes.
@@ -389,12 +425,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 27 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go/race-impossible
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/bus:bus_norace_test
-        //packages/envoy/internal/dispatch/api:api_norace_test
-        //packages/envoy/internal/dispatch/api:api_pg_stat_test
-        //packages/envoy/internal/dispatch/docs:docs_norace_test
+      CONFIGURED_GROUP: envoy-go/race-impossible
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -483,8 +514,6 @@ jobs:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: race-impossible
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=480 --test_env=DISPATCH_PG_STAT_DATABASE_URL=postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()
@@ -546,17 +575,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      BAZEL_UNIT: envoy-go/skips
-      BAZEL_TARGETS: >-
-        //packages/envoy/cmd/cipher:cipher_backend_count_test
-        //packages/envoy/internal/cipher/api:api_backend_count_test
-        //packages/envoy/scripts:database_skips_test
-        //packages/envoy/cmd/dispatch-route-adopt:dispatch-route-adopt_test
-        //packages/envoy:go_vet_modellive_agentloop
-        //packages/envoy:go_vet_moto_cipher
-        //packages/envoy:go_vet_cipher_no_kubernetes
-        //packages/envoy:go_vet_cipher_no_google
-        //packages/envoy:go_vet_cipher_no_github
+      CONFIGURED_GROUP: envoy-go/skips
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -619,8 +638,6 @@ jobs:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: skips
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=900
       # Count each reached backend-count test's passes on every store in the registry via
       # backend-count.sh --report over Bazel's GO_TEST_WRAP_TESTV=1 test.log. A result Bazel reused
       # keeps an earlier run's test.log, so only a result this run executed is counted (its
@@ -718,17 +735,8 @@ jobs:
       # The runner VM is discarded after the job, so testcontainers' Ryuk reaper has nothing to
       # clean up, and its image would be one more registry pull a test could fail on.
       TESTCONTAINERS_RYUK_DISABLED: "true"
-      BAZEL_UNIT: envoy-go/natslive
-      BAZEL_TARGETS: >-
-        //packages/envoy/internal/testnats:testnats_test
-        //packages/envoy/internal/bus:bus_test
-        //packages/envoy/internal/cipher/natscallout:natscallout_test
-        //packages/envoy/natsgrant:natsgrant_test
-        //packages/envoy/cmd/listener:listener_test
-      BAZEL_UNIT_2: envoy-go/natslive-plain
-      BAZEL_TARGETS_2: >-
-        //packages/envoy/internal/integration:integration_test
-        //packages/envoy/scripts:callout_check_stack_test
+      CONFIGURED_GROUP: envoy-go/natslive
+      CONFIGURED_GROUP_2: envoy-go/natslive-plain
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -788,18 +796,6 @@ jobs:
             packages/envoy/internal/testnats/nats.go VMHubImage
             packages/envoy/internal/tests3/seaweedfs.go Image
       - *setup_bazel
-      # Only what the natslive tag adds across the five packages
-      # (.github/ci-notes/ci.md#how-the-changes-job-selects-jobs-and-targets-with-bazel).
-      - name: List the natslive-tagged tests to run
-        id: tagged-tests
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive'] != null
-        run: |
-          f1=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/internal/testnats)
-          f2=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/internal/bus)
-          f3=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/internal/cipher/natscallout)
-          f4=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/natsgrant)
-          f5=$(.github/scripts/go-tagged-tests.sh natslive packages/envoy/cmd/listener)
-          echo "filter=$f1,$f2,$f3,$f4,$f5" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Time round trips to the idle service and start the round-trip probe
         timeout-minutes: 5
@@ -815,8 +811,6 @@ jobs:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: natslive
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --config=natslive --test_filter=${{ steps.tagged-tests.outputs.filter }} --test_timeout=600 --test_env=TESTCONTAINERS_RYUK_DISABLED
       - name: Integration test envoy and prove the hub behind the NATS auth service
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go']['natslive-plain'] != null
         env:
@@ -827,8 +821,6 @@ jobs:
           job: envoy-go
           changes: ${{ inputs.ci-ok-changes }}
           unit: natslive-plain
-          go-cpu-exec: .github/scripts/go-cpu-exec.py
-          flags: --test_timeout=360
       # why: .github/ci-notes/ci.md#the-round-trips-of-each-envoy-go-jobs-postgres
       - name: Report the round trips
         if: always()

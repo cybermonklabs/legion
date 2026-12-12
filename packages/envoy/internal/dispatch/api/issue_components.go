@@ -249,19 +249,19 @@ const issueComponentsMembersByOwner = `, comp_members as (
 		from comp_owner o left join comp_members cm on cm.owner_key = o.owner_key
 	)`
 
-// issueComponentsTermsResolved are issueComponentsTermsOn read from issue_resolved rather than
-// climbed, for the resolved listing texts once the fill of issue_resolved is done (listingResolved):
+// issueComponentsTermsResolved are issueComponentsTermsOn read from the statement's listed_resolved
+// (issueResolvedTerms) rather than climbed, once the fill of issue_resolved is done (listingResolved):
 // comp_owner takes each subject's owner, the nearest issue of its own project on its chain with
 // an issue_components row, from the subject's stored row (component_owner), which the walk's rule
 // wrote (migration 20261205103100), and the owner's mode and reason from that issue_components row
 // by the owner's key, as the walk's comp_owner reads them; the members follow as the byte-order
 // form reads them (issueComponentsMembersByOwner). A subject with no owner has no row, as the walk
-// answers none for it.
+// answers none for it. The general resolved listing and indexed pages use these terms; the
+// complete indexed listing defines its own comp_owner in priorityPageAllQuery.
 const issueComponentsTermsResolved = `comp_owner as (
 		select r.issue_key as key, r.component_owner as owner_key, ic.mode, ic.reason
-		from issue_resolved r
+		from listed_resolved r
 		join issue_components ic on ic.issue_key = r.component_owner
-		where r.issue_key in (select key from subjects)
 	)` + issueComponentsMembersByOwner
 
 // issueComponentsMemberArrays split the members `m` of an owner, joined to the project's component
