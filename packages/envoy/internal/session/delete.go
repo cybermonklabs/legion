@@ -34,7 +34,18 @@ func (r *SessionRegistry) Delete(ctx context.Context, sessionID string) error {
 	kv, epoch := r.watcher.Handle()
 	revision := r.cache.FenceFor(epoch, sessionID)
 	r.mu.RUnlock()
-	read, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LeaderEntry, error) { return kv.DeleteAtRead(ctx, sessionID) })
+	read, answered, err := bus.BoundedOn(ctx, kv, func() (removed bus.LeaderEntry, nativeErr error) {
+		if settled := r.nativeSettled; settled != nil {
+			defer func() { settled(nativeErr) }()
+		}
+		removed, nativeErr = kv.DeleteAtRead(ctx, sessionID)
+		if nativeErr == nil && removed.Kind == bus.LeaderPut {
+			if _, decodeErr := DecodeEntry(sessionID, removed.Value); decodeErr == nil {
+				r.lifecycle.ended(EndCleanStop)
+			}
+		}
+		return removed, nativeErr
+	})
 	if !answered {
 		return fmt.Errorf("delete session %s from the bucket: %w", sessionID, err)
 	}
@@ -194,6 +205,7 @@ func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, condit
 		// from one, which this delete does not make - and no reader trusts it: every reader confirms
 		// a session by the leader read (StoredByWriter), which reads such a record as absent.
 		stored, err := DecodeEntry(sessionID, entry.Value())
+		registration := err == nil
 		if err != nil {
 			// A value this build cannot read names no instance and no moment, so it belongs
 			// to nobody and is older than every stop: it is deleted as an entry that meets
@@ -224,8 +236,17 @@ func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, condit
 			}
 			return kept, nil
 		}
-		deletedAt, answered, err := bus.BoundedOn(ctx, kv, func() (uint64, error) {
-			return kv.DeleteAt(ctx, sessionID, revision)
+		deletedAt, answered, err := bus.BoundedOn(ctx, kv, func() (removedAt uint64, nativeErr error) {
+			if settled := r.nativeSettled; settled != nil {
+				defer func() { settled(nativeErr) }()
+			}
+			removedAt, nativeErr = kv.DeleteAt(ctx, sessionID, revision)
+			// DeleteAt's fallback can instead remove a server-written value at another revision.
+			// EntryDeleted also includes an already-absent key, which reaches no native delete.
+			if nativeErr == nil && registration && removedAt == revision {
+				r.lifecycle.ended(EndCleanStop)
+			}
+			return removedAt, nativeErr
 		})
 		if !answered {
 			return EntryUnanswered, fmt.Errorf("delete session %s from the bucket at revision %d: %w", sessionID, revision, err)

@@ -293,7 +293,7 @@ func TestARelayBacksOffAQuickSecondInjectedLoss(t *testing.T) {
 		// A new epoch registered after the run's last restart replaces the running run
 		// (sessionRelays.apply, relayRun.restartedBefore): the run in its place has no loss behind
 		// it, and its restart's consumer info read is its first injected loss.
-		rig.relays.registered(sessionID, true, rig.deps.consumers.mark())
+		rig.relays.registered(sessionID, true, rig.deps.consumers.mark(), relayConsumerFloor{})
 
 		// First loss restarts at once without waiting on the fake clock.
 		testwait.Receive(t, "the relay's first injected loss", calls)

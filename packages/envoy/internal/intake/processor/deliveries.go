@@ -344,7 +344,7 @@ func (h *handling) github(ctx context.Context, d delivery.Delivery, payload map[
 	verdictApp := p.config.VerdictAppID
 	observed, err := visitGithubCIObservations(d, payload, verdictApp, func(o contracts.CIObservation) error {
 		if o.CheckName == "" {
-			if err := h.ci.RecordSuite(ctx, o); err != nil {
+			if _, err := h.ci.RecordSuite(ctx, o); err != nil {
 				p.failed(d, "github ci suite record", bus.CIStateBucket, err)
 				return err
 			}
@@ -364,7 +364,7 @@ func (h *handling) github(ctx context.Context, d delivery.Delivery, payload map[
 				slog.String("app_id", o.AppID), slog.String("repo", o.Owner+"/"+o.Repo), slog.String("sha", o.SHA), slog.String("pr", o.Number))
 			return nil
 		}
-		if err := h.ci.Record(ctx, o); err != nil {
+		if _, err := h.ci.Record(ctx, o); err != nil {
 			p.failed(d, "github ci record", bus.CIStateBucket, err)
 			return err
 		}

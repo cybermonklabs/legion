@@ -133,7 +133,7 @@ func TestTheBindLogsTheSentinelsRefusalOncePerChange(t *testing.T) {
 	durable := bus.ListenerDurable("starting-sentinel-" + id.New())
 	done := make(chan error, 1)
 	go func() {
-		_, err := bindListenerDurable(context.Background(), clock.Real(), client, durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, logger, 20*time.Millisecond, 30*time.Second)
+		_, err := bindListenerDurable(context.Background(), clock.Real(), client, durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, logger, 20*time.Millisecond, 30*time.Second, nil)
 		done <- err
 	}()
 	const waits, cleared = "the listener's durable waits on the selection bucket's sentinel", "no longer refuses the listener's durable"

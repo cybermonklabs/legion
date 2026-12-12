@@ -152,11 +152,11 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	// before the forwarder, the relays and the role lane below copy the configuration.
 	holdDeliveryBounds(cfg)
 	forward := cfg.forwardRole
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep, observer bus.PublishObserver) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
 		}
-		wait, err := forward(subject, item, msgID, timeout, keep)
+		wait, err := forward(caller, subject, item, msgID, timeout, keep, observer)
 		if err != nil {
 			return nil, err
 		}
@@ -210,7 +210,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string, options ...cra
 	registerV1Routes(rig.mux, rig.deps, cfg.machineID, cfg.logger)
 	rig.away = http.NewServeMux()
 	registerV1Routes(rig.away, rig.deps, "gone-machine", cfg.logger)
-	relays, err := startSessionRelays(delivery, *cfg)
+	relays, err := startSessionRelays(delivery, *cfg, nil)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
 	}
@@ -667,7 +667,7 @@ func crashRenew(bucket natsgo.KeyValue, role string) error {
 
 // crashAnswerReceived answers a frame received and nothing more: the session took it and has not
 // read it, so it stays unacknowledged on the session's consumer.
-func crashAnswerReceived(relayedFrame) []string { return []string{relayReplyReceived} }
+func crashAnswerReceived(relayedFrame) []string { return []string{bus.RelayReplyReceived} }
 
 // crashKeptCopy is a frame that is a kept lane copy's forward, which carries the time it was kept.
 func crashKeptCopy(frame relayedFrame) bool { return frame.item.KeptAt != nil }

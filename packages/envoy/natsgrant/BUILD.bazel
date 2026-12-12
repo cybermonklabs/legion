@@ -24,6 +24,8 @@ go_library(
 go_test(
     name = "natsgrant_test",
     srcs = [
+        "census_grant_test.go",
+        "consumer_names_grant_test.go",
         "edge_selection_test.go",
         "expiry_notice_grant_live_test.go",
         "expiry_notice_live_test.go",
@@ -51,6 +53,7 @@ go_test(
         ":natsgrant",
         "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/censusstate",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/testnats",

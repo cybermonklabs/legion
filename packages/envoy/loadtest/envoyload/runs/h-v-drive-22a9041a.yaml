@@ -1,0 +1,53 @@
+# h-v-drive-events' interest_registration at 22a9041abac63b2a8da34a9421dc0d9348a1e92b, the fix of
+# the chunked interest store, built from that commit: a build before the delivery change, so
+# before_counters: true. Only the listener runs: the phase sets the question-map axis to 0, so the
+# run needs no Dispatch (dispatch: off). Its record holds this one drive; the other drives' clauses
+# come from runs/h-v-drive-events.yaml. README "The event catalogue" and "The checks of side A".
+checks: [h-v-drive-events]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: 22a9041abac63b2a8da34a9421dc0d9348a1e92b
+    before_counters: true
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: off
+phases:
+  - name: interest-registration
+    profile: provisional-measure-2026-12-01
+    scale: "1"
+    axes: {question_map_per_s: 0}
+    ramp: 1m
+    duration: 5m
+    events:
+      - event: interest_registration
+        at: 2m
+        topics: 302
+        total_bytes: 1182682
+settle:
+  bound: 2m
+expect_fail: []

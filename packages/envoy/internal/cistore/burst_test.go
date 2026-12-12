@@ -211,11 +211,11 @@ func record(s *Store, observation contracts.CIObservation) error {
 	key := Key(observation.Owner, observation.Repo, observation.Number, observation.SHA)
 	if observation.CheckName == "" {
 		return recordFor(fmt.Sprintf("RecordSuite of suite %s (%s) on %s to return", observation.SuiteID, observation.Status, key), func() error {
-			return s.RecordSuite(context.Background(), observation)
+			return errorOf(s.RecordSuite(context.Background(), observation))
 		})
 	}
 	return recordFor(fmt.Sprintf("Record of check %s (run %d, %s) on %s to return", observation.CheckName, observation.CheckRunID, observation.Status, key), func() error {
-		return s.Record(context.Background(), observation)
+		return errorOf(s.Record(context.Background(), observation))
 	})
 }
 
@@ -444,7 +444,7 @@ func (c *calls) unbacked(steps chan writeStep, start time.Time, what string) []e
 // checkCall is a call that records the completed check check-i of h with run id base+i.
 func checkCall(s *Store, h head, base uint64) func(i int) error {
 	return func(i int) error {
-		return s.Record(context.Background(), h.check(fmt.Sprintf("check-%d", i), base+uint64(i), "completed", "success", "2026-09-24T01:00:00Z"))
+		return errorOf(s.Record(context.Background(), h.check(fmt.Sprintf("check-%d", i), base+uint64(i), "completed", "success", "2026-09-24T01:00:00Z")))
 	}
 }
 
@@ -660,7 +660,7 @@ func recordBurst(t testing.TB, s *Store, h head, n int) []error {
 		go func() {
 			defer wg.Done()
 			<-start
-			errs[i] = s.Record(context.Background(), burstCheck(h, i))
+			errs[i] = errorOf(s.Record(context.Background(), burstCheck(h, i)))
 		}()
 	}
 	close(start)
@@ -691,7 +691,7 @@ func TestABurstOfObservationsOnOneHeadIsRecordedUnderSlowWrites(t *testing.T) {
 		if i > 0 {
 			<-released
 		}
-		return s.Record(context.Background(), burstCheck(h, i))
+		return errorOf(s.Record(context.Background(), burstCheck(h, i)))
 	})
 	// The first observation's write begins alone, so its batch carries it alone; the rest of the
 	// burst is released together once that write is held.
@@ -1104,7 +1104,7 @@ func TestAQueuedCallerWhoseContextEndsLeavesTheQueue(t *testing.T) {
 		if i == 1 {
 			ctx = leaving
 		}
-		return s.Record(ctx, h.check(fmt.Sprintf("check-%d", i), uint64(700+i), "completed", "success", "2026-10-26T01:00:00Z"))
+		return errorOf(s.Record(ctx, h.check(fmt.Sprintf("check-%d", i), uint64(700+i), "completed", "success", "2026-10-26T01:00:00Z")))
 	})
 	batch.behind(entered, 3)
 	leave()
@@ -1142,7 +1142,7 @@ func TestALastingKVErrorFailsAWriteAtOnce(t *testing.T) {
 			kv.failNextGet(lasting)
 			h := head{"example-org", "example-repo", "42", "6666666666666666666666666666666666666666"}
 			write := newCalls(t, s, kv, h.key(), 1, func(int) error {
-				return s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
+				return errorOf(s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z")))
 			})
 			write.start(0)
 			if err := write.unbacked(steps, start, "a write whose read meets "+lasting.Error())[0]; !errors.Is(err, lasting) {
@@ -1176,7 +1176,7 @@ func TestADeletedBucketFailsAWriteWithinTheBudget(t *testing.T) {
 	h := head{"example-org", "example-repo", "42", "6666666666666666666666666666666666666666"}
 	var writeErr error
 	drive(t, fake, steps, start, func() {
-		writeErr = s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z"))
+		writeErr = errorOf(s.Record(context.Background(), h.check("check-0", 800, "completed", "success", "2026-09-24T01:00:00Z")))
 	})
 	failedAt := fake.Now()
 	if writeErr == nil {

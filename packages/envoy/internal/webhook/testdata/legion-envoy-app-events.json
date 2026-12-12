@@ -1,0 +1,14 @@
+[
+  "check_run",
+  "check_suite",
+  "issues",
+  "issue_comment",
+  "merge_group",
+  "pull_request",
+  "pull_request_review",
+  "pull_request_review_comment",
+  "push",
+  "repository",
+  "status",
+  "workflow_run"
+]

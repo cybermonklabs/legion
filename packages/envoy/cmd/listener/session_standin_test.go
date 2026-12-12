@@ -39,7 +39,7 @@ func TestAStandInClosedWhileItAnswersAFrameReportsNothing(t *testing.T) {
 		standIn = startSessionStandIn(t, url, sessionID, func(relayedFrame) []string {
 			close(answering)
 			<-release
-			return []string{relayReplyReceived, relayReplyDone}
+			return []string{bus.RelayReplyReceived, bus.RelayReplyDone}
 		})
 		sender := testnats.Connect(t, url)
 		defer sender.Close()
@@ -78,7 +78,7 @@ func TestAStandInClosedWhileAReplysFlushWaitsReportsNothing(t *testing.T) {
 		}()
 		go func() {
 			defer close(replied)
-			standIn.reply(relayedFrame{msg: &natsgo.Msg{Reply: "_INBOX.ses_standin_flush_cancelled"}}, relayReplyDone)
+			standIn.reply(relayedFrame{msg: &natsgo.Msg{Reply: "_INBOX.ses_standin_flush_cancelled"}}, bus.RelayReplyDone)
 		}()
 		testwait.Receive(t, "the reply's flush to wait on the server's answer", flushes.asked)
 		standIn.closed.Store(true)

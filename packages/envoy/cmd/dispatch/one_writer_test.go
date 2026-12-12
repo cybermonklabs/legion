@@ -358,7 +358,7 @@ func (w *oneWriterRig) checkTheKeyForm(t *testing.T) {
 		Owner: "Form", Repo: ".github", Number: "1", SHA: oneWriterSHA(1), CheckName: "form", CheckRunID: 1,
 		Status: "in_progress", ObservedAt: time.Now().UTC().Format(time.RFC3339),
 	}
-	if err := form.Record(t.Context(), observation); err != nil {
+	if _, err := form.Record(t.Context(), observation); err != nil {
 		t.Fatalf("write a record through cistore: %v", err)
 	}
 	written := w.writes.await(t, "cistore's own write of a record", func(write ciWrite) bool { return write.Point == "the key form" })

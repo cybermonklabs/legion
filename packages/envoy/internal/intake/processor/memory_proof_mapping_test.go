@@ -7,6 +7,7 @@ import (
 	"errors"
 	"runtime"
 
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/admission"
 	"github.com/sjawhar/envoy/internal/intake/cilane"
@@ -17,11 +18,11 @@ type memoryProofObservations struct {
 	visit func(contracts.CIObservation) error
 }
 
-func (r memoryProofObservations) Record(_ context.Context, o contracts.CIObservation) error {
-	return r.visit(o)
+func (r memoryProofObservations) Record(_ context.Context, o contracts.CIObservation) (cistore.Decision, error) {
+	return cistore.DecisionNew, r.visit(o)
 }
-func (r memoryProofObservations) RecordSuite(_ context.Context, o contracts.CIObservation) error {
-	return r.visit(o)
+func (r memoryProofObservations) RecordSuite(_ context.Context, o contracts.CIObservation) (cistore.Decision, error) {
+	return cistore.DecisionNew, r.visit(o)
 }
 
 // MapForMemoryProof uses the real decoder and handling methods. The caller

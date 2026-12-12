@@ -126,6 +126,12 @@ jobs:
       - name: Build the listener image for downstream reached tests
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] == null
         run: bazel test --config=ci --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image
+      # The image's programs (packages/envoy/docker/Dockerfile): ls lists each in the container
+      # built above, and fails the step when the listener or the probe is absent.
+      - name: List the image's listener and probe programs
+        run: |
+          docker run --rm --entrypoint ls "$ENVOY_SMOKE_IMAGE" -l \
+            /usr/local/bin/envoy-listener /usr/local/bin/envoy-probe
       # The image's notices (packages/envoy/docker/Dockerfile): the build fails when a license cannot
       # be determined, and the listing shows the image ships both files. The grep prints the
       # section of the notices that holds ce-noslop's MIT license, which ships because

@@ -68,7 +68,7 @@ func TestRecordRunsKeepsEveryRuleOfARunInOneWrite(t *testing.T) {
 		recordRunsCheck("build", 7, "completed", "success", "2026-11-22T00:05:00Z"),
 		recordRunsCheck("ci-ok", 9, "completed", "success", "2026-11-22T00:05:00Z"),
 	} {
-		if err := s.Record(ctx, seed); err != nil {
+		if _, err := s.Record(ctx, seed); err != nil {
 			t.Fatalf("seed %s: %v", seed.CheckName, err)
 		}
 	}
@@ -113,7 +113,7 @@ func TestRecordRunsPastTheRecordBoundWritesNoneOfThem(t *testing.T) {
 	defer cleanup()
 	s := openStore(t, conn)
 	ctx := context.Background()
-	if err := s.Record(ctx, recordRunsCheck("seed", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
+	if _, err := s.Record(ctx, recordRunsCheck("seed", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
 		t.Fatalf("seed: %v", err)
 	}
 	// Job names at the envelope text cap, in a character that costs six bytes in the record, twice

@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -163,5 +164,72 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 		"envoy_consumer_pending 5\n"
 	if body := scrape(t, r); body != want {
 		t.Fatalf("the scrape reads\n%s\nwant\n%s", body, want)
+	}
+}
+
+// The registry's read lists each metric it serves, in the order its scrape writes them: its name,
+// its type, and its labels in the order its samples write them. A fixed-label metric gives each
+// label's list, Other among its values once, before any count; so does a histogram's maximum
+// gauge, the histogram's lists. A metric that can carry no label is fixed with none. A metric
+// whose labels are whatever its callers pass is not fixed, and its label names are those its
+// samples carry at the read, none for one with no sample yet. The read is a copy: what a reader
+// does to it changes nothing the next read lists.
+func TestTheRegistryListsEachSeriesWithItsLabelValues(t *testing.T) {
+	t.Parallel()
+	r := New()
+	received := r.NewCounter("envoy_test_received_total", "Messages the test receives")
+	received.Inc([2]string{"source", "agent"})
+	received.Inc([2]string{"source", "github"}, [2]string{"topic_prefix", "notifications.github"})
+	r.NewCounter("envoy_test_unwritten_total", "A counter the test never counts")
+	r.NewHistogram("envoy_test_duration_seconds", "Seconds the test observes", []float64{1}).
+		Observe(0.5, [2]string{"delivery_status", "delivered"})
+	r.NewGauge("envoy_test_active", "Sessions the test holds")
+	r.NewGaugeFunc("envoy_test_pending", "Messages the test leaves pending", func() int64 { return 1 })
+	r.NewGaugeSetFunc("envoy_test_refused", "Secrets the test refuses", func() []GaugeSample {
+		return []GaugeSample{{Labels: [][2]string{{"secret", "a"}, {"reason", "no-current-value"}}, Value: 1}}
+	})
+	r.NewFixedCounter("envoy_test_outcomes_total", "Outcomes the test counts",
+		Label{Name: "outcome", Values: []string{"sent", "done"}})
+	r.NewFixedGauge("envoy_test_last_send_timestamp_seconds", "When the test last sent",
+		Label{Name: "path", Values: []string{"direct", Other, "role"}})
+	r.NewFixedGaugeFunc("envoy_test_owed_oldest_seconds", "Age of the oldest message the test owes",
+		func(...string) float64 { return 0 }, Label{Name: "recipient_state", Values: []string{"live", "unresponsive"}})
+	r.NewFloatGauge("envoy_test_started_timestamp_seconds", "When the test started")
+	r.NewFixedHistogramWithMax("envoy_test_receipt_seconds", "Seconds from a send to its receipt", []float64{1}, nil,
+		Label{Name: "path", Values: []string{"direct", "role"}})
+	r.NewFixedHistogram("envoy_test_stored_bytes", "Bytes the test stores", []float64{1},
+		Label{Name: "family", Values: []string{"session"}}, Label{Name: "kind", Values: []string{"direct"}})
+
+	paths := []Label{{Name: "path", Values: []string{"direct", "role", Other}}}
+	want := []Series{
+		{Name: "envoy_test_received_total", Type: "counter", Labels: []Label{{Name: "source"}, {Name: "topic_prefix"}}},
+		{Name: "envoy_test_unwritten_total", Type: "counter"},
+		{Name: "envoy_test_duration_seconds", Type: "histogram", Labels: []Label{{Name: "delivery_status"}}},
+		{Name: "envoy_test_active", Type: "gauge", Fixed: true},
+		{Name: "envoy_test_pending", Type: "gauge", Fixed: true},
+		{Name: "envoy_test_refused", Type: "gauge", Labels: []Label{{Name: "secret"}, {Name: "reason"}}},
+		{Name: "envoy_test_outcomes_total", Type: "counter", Fixed: true,
+			Labels: []Label{{Name: "outcome", Values: []string{"sent", "done", Other}}}},
+		{Name: "envoy_test_last_send_timestamp_seconds", Type: "gauge", Fixed: true,
+			Labels: []Label{{Name: "path", Values: []string{"direct", Other, "role"}}}},
+		{Name: "envoy_test_owed_oldest_seconds", Type: "gauge", Fixed: true,
+			Labels: []Label{{Name: "recipient_state", Values: []string{"live", "unresponsive", Other}}}},
+		{Name: "envoy_test_started_timestamp_seconds", Type: "gauge", Fixed: true},
+		{Name: "envoy_test_receipt_seconds", Type: "histogram", Fixed: true, Labels: paths},
+		{Name: "envoy_test_receipt_seconds_max", Type: "gauge", Fixed: true, Labels: paths},
+		{Name: "envoy_test_stored_bytes", Type: "histogram", Fixed: true, Labels: []Label{
+			{Name: "family", Values: []string{"session", Other}},
+			{Name: "kind", Values: []string{"direct", Other}},
+		}},
+	}
+	got := r.Series()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the registry lists\n%+v\nwant\n%+v", got, want)
+	}
+
+	got[6].Labels[0].Values[0] = "changed"
+	got[10].Labels[0].Name = "changed"
+	if again := r.Series(); !reflect.DeepEqual(again, want) {
+		t.Fatalf("after a change to the first read, the registry lists\n%+v\nwant\n%+v", again, want)
 	}
 }

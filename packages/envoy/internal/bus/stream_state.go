@@ -1,6 +1,6 @@
 // What SessionConsumers reads of the notification stream itself, its identity and sequences, read
 // once for every call waiting on a read, the identity Client.StreamID reads for Dispatch's outbox,
-// and the first sequence Client.FirstStoredSequence reads for the listener's kept-role sweep.
+// and the first sequence Client.FirstStoredSequenceBy reads for the listener's kept-role sweep.
 
 package bus
 
@@ -15,10 +15,13 @@ import (
 )
 
 // sessionStreamState is what SessionConsumers reads of the stream: its identity, the first sequence
-// it still holds and the last it stored.
+// it still holds, the last it stored, and how many messages between the two it no longer holds
+// (num_deleted), as a DeleteMsg of a message inside the stream leaves one. Its age limit removes
+// the oldest messages first, which moves the first sequence and leaves no such hole.
 type sessionStreamState struct {
 	id                string
 	firstSeq, lastSeq uint64
+	numDeleted        uint64
 }
 
 // streamID is the stream's identity as s read it, and ErrNoStreamID for a stream that carries none:
@@ -135,36 +138,49 @@ func (s *SessionConsumers) readStreamStates() {
 func (s *SessionConsumers) sendStreamRead(read *streamRead) {
 	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), s.client.streamReadWait())
 	defer cancel()
-	read.state, read.err = s.client.readStreamState(ctx)
+	read.state, read.err = s.client.readStreamState(ctx, CallerStreamState)
 	close(read.done)
 }
 
-// readStreamState reads the stream's identity and sequences with one stream info.
-func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error) {
-	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
+// readStreamState reads the stream's identity and sequences with one stream info: a raw request of
+// caller, and what it returns one operation of that caller. caller is stream_state for every read
+// but one made by a caller that passes its own (StreamIDAndLastSequenceBy, FirstStoredSequenceBy):
+// the listener's kept-role sweep passes CallerKeptLane.
+func (c *Client) readStreamState(ctx context.Context, caller JetStreamCaller) (state sessionStreamState, err error) {
+	defer func() { c.apiBank().operationReturned(caller, OperationAPI, err) }()
+	reply, err := c.requestConfirmed(ctx, caller, "$JS.API.STREAM.INFO."+Stream, nil)
 	if err != nil {
 		return sessionStreamState{}, err
 	}
+	return decodeStreamState(reply.Data)
+}
+
+// decodeStreamState is what readStreamState reads of a stream info answer, data: the stream's
+// identity from its metadata, and its first sequence, last sequence and number of messages deleted
+// from inside it from its state. The server leaves num_deleted out of an answer whose count is 0.
+func decodeStreamState(data []byte) (sessionStreamState, error) {
 	var response struct {
 		Config struct {
 			Metadata map[string]string `json:"metadata"`
 		} `json:"config"`
 		State struct {
-			FirstSeq uint64 `json:"first_seq"`
-			LastSeq  uint64 `json:"last_seq"`
+			FirstSeq   uint64 `json:"first_seq"`
+			LastSeq    uint64 `json:"last_seq"`
+			NumDeleted uint64 `json:"num_deleted"`
 		} `json:"state"`
 		Error *jetstream.APIError `json:"error"`
 	}
-	if err := json.Unmarshal(reply.Data, &response); err != nil {
+	if err := json.Unmarshal(data, &response); err != nil {
 		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, err)
 	}
 	if response.Error != nil {
 		return sessionStreamState{}, fmt.Errorf("bus: read the info of %s: %w", Stream, response.Error)
 	}
 	return sessionStreamState{
-		id:       response.Config.Metadata[StreamIDMetadataKey],
-		firstSeq: response.State.FirstSeq,
-		lastSeq:  response.State.LastSeq,
+		id:         response.Config.Metadata[StreamIDMetadataKey],
+		firstSeq:   response.State.FirstSeq,
+		lastSeq:    response.State.LastSeq,
+		numDeleted: response.State.NumDeleted,
 	}, nil
 }
 
@@ -184,7 +200,13 @@ func (c *Client) StreamID(ctx context.Context) (string, error) {
 // StreamIDAndLastSequence reads the stream's identity and the scan bound from the same
 // STREAM.INFO response. A stream with no identity still returns its sequence with ErrNoStreamID.
 func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, error) {
-	state, err := c.readStreamState(ctx)
+	return c.StreamIDAndLastSequenceBy(ctx, CallerStreamState)
+}
+
+// StreamIDAndLastSequenceBy is StreamIDAndLastSequence's read made by caller, whose raw request and
+// operation count under caller in place of stream_state: the kept-role sweep passes CallerKeptLane.
+func (c *Client) StreamIDAndLastSequenceBy(ctx context.Context, caller JetStreamCaller) (string, uint64, error) {
+	state, err := c.readStreamState(ctx, caller)
 	if err != nil {
 		return "", 0, err
 	}
@@ -197,10 +219,16 @@ func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, e
 // client's confirmedWait when ctx sets none). A message leaves the stream only by its age, oldest
 // first: a full stream refuses a new message rather than drop a stored one (streamCfg: MaxAge,
 // DiscardNew), and nothing deletes a message under the kept prefix (KeptTopicPrefix), so every kept
-// message below the answer left the stream at its age, and no read finds it again. The listener's
-// kept-role sweep reads it (cmd/listener/role_keep_sweep.go, sweepKeptRoleLanes).
+// message below the answer left the stream at its age, and no read finds it again.
 func (c *Client) FirstStoredSequence(ctx context.Context) (uint64, error) {
-	state, err := c.readStreamState(ctx)
+	return c.FirstStoredSequenceBy(ctx, CallerStreamState)
+}
+
+// FirstStoredSequenceBy is FirstStoredSequence's read made by caller, whose raw request and
+// operation count under caller in place of stream_state: the listener's kept-role sweep reads it
+// so, with CallerKeptLane (cmd/listener/role_keep_sweep.go, sweepKeptRoleLanes).
+func (c *Client) FirstStoredSequenceBy(ctx context.Context, caller JetStreamCaller) (uint64, error) {
+	state, err := c.readStreamState(ctx, caller)
 	if err != nil {
 		return 0, err
 	}

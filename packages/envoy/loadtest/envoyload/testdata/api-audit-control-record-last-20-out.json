@@ -1,0 +1,1033 @@
+{
+  "schema": 1,
+  "run_id": "api-audit-control-last-20-out",
+  "status": "complete",
+  "failures": [],
+  "attempt": {
+    "pod_uid": "api-audit-control-last-20-out",
+    "started_at": "2026-12-10T00:00:00Z",
+    "ended_at": "2026-12-10T01:10:00Z",
+    "deadline_at": "2026-12-10T04:00:00Z"
+  },
+  "job": {
+    "namespace": "builds",
+    "name": "envoy-harness-api-audit-control-last-20-out",
+    "uid": "api-audit-control-last-20-out",
+    "pod_name": "envoy-harness-api-audit-control-last-20-out-0"
+  },
+  "run": {
+    "file": "runs/h-v-api-audit.yaml",
+    "file_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "checks": [
+      "h-v-api-audit"
+    ],
+    "variant": "normal",
+    "effective": {},
+    "observers": [
+      "core"
+    ],
+    "observers_override": null,
+    "expect_fail": [],
+    "must_pass": true,
+    "knobs": {}
+  },
+  "harness": {
+    "commit": "0000000000000000000000000000000000000000",
+    "controls": [],
+    "loadgen_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "go_version": ""
+  },
+  "builds": [],
+  "execution": {
+    "executor": "load"
+  },
+  "load_offered": true,
+  "cluster": {
+    "accounts": [
+      {
+        "jetstream": false,
+        "name": "AUDIT"
+      },
+      {
+        "jetstream": true,
+        "name": "ENVOY"
+      },
+      {
+        "jetstream": false,
+        "name": "SYS"
+      }
+    ],
+    "nats_server_version": "v2.15.3",
+    "servers": [
+      {
+        "name": "nats-0",
+        "server_id": "NAUDITCONTROLSERVER0"
+      },
+      {
+        "name": "nats-1",
+        "server_id": "NAUDITCONTROLSERVER1"
+      },
+      {
+        "name": "nats-2",
+        "server_id": "NAUDITCONTROLSERVER2"
+      }
+    ]
+  },
+  "programs": [
+    {
+      "connection_names": [
+        "envoy-listener machine-0-a"
+      ],
+      "instance_id": "machine-0-a",
+      "program": "listener",
+      "started_at": "2026-12-10T00:03:00Z"
+    }
+  ],
+  "phases": [
+    {
+      "name": "stepped",
+      "profile": {
+        "steps": [
+          1,
+          2,
+          4,
+          6,
+          8,
+          10
+        ]
+      }
+    }
+  ],
+  "steps": [
+    {
+      "ended_at": "2026-12-10T00:13:00Z",
+      "failures": [],
+      "including_audit_advisories": true,
+      "index": 0,
+      "load_factor": 1,
+      "phase": "stepped",
+      "servers": [
+        {
+          "server": "nats-0"
+        },
+        {
+          "server": "nats-1"
+        },
+        {
+          "server": "nats-2"
+        }
+      ],
+      "started_at": "2026-12-10T00:03:00Z"
+    },
+    {
+      "ended_at": "2026-12-10T00:23:00Z",
+      "failures": [],
+      "including_audit_advisories": true,
+      "index": 1,
+      "load_factor": 2,
+      "phase": "stepped",
+      "servers": [
+        {
+          "server": "nats-0"
+        },
+        {
+          "server": "nats-1"
+        },
+        {
+          "server": "nats-2"
+        }
+      ],
+      "started_at": "2026-12-10T00:13:00Z"
+    },
+    {
+      "ended_at": "2026-12-10T00:33:00Z",
+      "failures": [],
+      "including_audit_advisories": true,
+      "index": 2,
+      "load_factor": 4,
+      "phase": "stepped",
+      "servers": [
+        {
+          "server": "nats-0"
+        },
+        {
+          "server": "nats-1"
+        },
+        {
+          "server": "nats-2"
+        }
+      ],
+      "started_at": "2026-12-10T00:23:00Z"
+    },
+    {
+      "ended_at": "2026-12-10T00:43:00Z",
+      "failures": [],
+      "including_audit_advisories": true,
+      "index": 3,
+      "load_factor": 6,
+      "phase": "stepped",
+      "servers": [
+        {
+          "server": "nats-0"
+        },
+        {
+          "server": "nats-1"
+        },
+        {
+          "server": "nats-2"
+        }
+      ],
+      "started_at": "2026-12-10T00:33:00Z"
+    },
+    {
+      "ended_at": "2026-12-10T00:53:00Z",
+      "failures": [],
+      "including_audit_advisories": true,
+      "index": 4,
+      "load_factor": 8,
+      "phase": "stepped",
+      "servers": [
+        {
+          "server": "nats-0"
+        },
+        {
+          "server": "nats-1"
+        },
+        {
+          "server": "nats-2"
+        }
+      ],
+      "started_at": "2026-12-10T00:43:00Z"
+    },
+    {
+      "ended_at": "2026-12-10T01:03:00Z",
+      "failures": [],
+      "including_audit_advisories": true,
+      "index": 5,
+      "load_factor": 10,
+      "phase": "stepped",
+      "servers": [
+        {
+          "server": "nats-0"
+        },
+        {
+          "server": "nats-1"
+        },
+        {
+          "server": "nats-2"
+        }
+      ],
+      "started_at": "2026-12-10T00:53:00Z"
+    }
+  ],
+  "audit": {
+    "connections": [
+      {
+        "server": "nats-0",
+        "server_id": "NAUDITCONTROLSERVER0",
+        "connected_at": "2026-12-10T00:01:00Z",
+        "disconnected_at": null,
+        "subscriptions": [
+          "\u003e"
+        ],
+        "pending_limits": {
+          "msgs": 1000000,
+          "bytes": 1073741824
+        },
+        "dropped": 0,
+        "slow_consumer_events": 0
+      },
+      {
+        "server": "nats-1",
+        "server_id": "NAUDITCONTROLSERVER1",
+        "connected_at": "2026-12-10T00:01:00Z",
+        "disconnected_at": null,
+        "subscriptions": [
+          "\u003e"
+        ],
+        "pending_limits": {
+          "msgs": 1000000,
+          "bytes": 1073741824
+        },
+        "dropped": 0,
+        "slow_consumer_events": 0
+      },
+      {
+        "server": "nats-2",
+        "server_id": "NAUDITCONTROLSERVER2",
+        "connected_at": "2026-12-10T00:01:00Z",
+        "disconnected_at": null,
+        "subscriptions": [
+          "\u003e"
+        ],
+        "pending_limits": {
+          "msgs": 1000000,
+          "bytes": 1073741824
+        },
+        "dropped": 0,
+        "slow_consumer_events": 0
+      }
+    ],
+    "readiness": [
+      {
+        "server": "nats-0",
+        "account": "AUDIT",
+        "listed": true,
+        "read": {
+          "started_at": "2026-12-10T00:01:10Z",
+          "completed_at": "2026-12-10T00:01:11Z",
+          "object": {
+            "object": "audit/nats-0/subsz-AUDIT-1.json",
+            "bytes": 136,
+            "sha256": "49decb38889084506b182e19bcc4d9f0dd16c28c531993503214398fa5acc75e",
+            "object_generation": "1"
+          },
+          "error": null
+        }
+      },
+      {
+        "server": "nats-0",
+        "account": "ENVOY",
+        "listed": true,
+        "read": {
+          "started_at": "2026-12-10T00:01:10Z",
+          "completed_at": "2026-12-10T00:01:11Z",
+          "object": {
+            "object": "audit/nats-0/subsz-ENVOY-1.json",
+            "bytes": 136,
+            "sha256": "49decb38889084506b182e19bcc4d9f0dd16c28c531993503214398fa5acc75e",
+            "object_generation": "1"
+          },
+          "error": null
+        }
+      },
+      {
+        "server": "nats-0",
+        "account": "SYS",
+        "listed": true,
+        "read": {
+          "started_at": "2026-12-10T00:01:10Z",
+          "completed_at": "2026-12-10T00:01:11Z",
+          "object": {
+            "object": "audit/nats-0/subsz-SYS-1.json",
+            "bytes": 136,
+            "sha256": "49decb38889084506b182e19bcc4d9f0dd16c28c531993503214398fa5acc75e",
+            "object_generation": "1"
+          },
+          "error": null
+        }
+      },
+      {
+        "server": "nats-1",
+        "account": "AUDIT",
+        "listed": true,
+        "read": {
+          "started_at": "2026-12-10T00:01:10Z",
+          "completed_at": "2026-12-10T00:01:11Z",
+          "object": {
+            "object": "audit/nats-1/subsz-AUDIT-1.json",
+            "bytes": 136,
+            "sha256": "a9bbbd624a6f69c18afe94e618a43f8f23a544bbffaf142856c02286e0043095",
+            "object_generation": "1"
+          },
+          "error": null
+        }
+      },
+      {
+        "server": "nats-1",
+        "account": "ENVOY",
+        "listed": true,
+        "read": {
+          "started_at": "2026-12-10T00:01:10Z",
+          "completed_at": "2026-12-10T00:01:11Z",
+          "object": {
+            "object": "audit/nats-1/subsz-ENVOY-1.json",
+            "bytes": 136,
+            "sha256": "a9bbbd624a6f69c18afe94e618a43f8f23a544bbffaf142856c02286e0043095",
+            "object_generation": "1"
+          },
+          "error": null
+        }
+      },
+      {
+        "server": "nats-1",
+        "account": "SYS",
+        "listed": true,
+        "read": {
+          "started_at": "2026-12-10T00:01:10Z",
+          "completed_at": "2026-12-10T00:01:11Z",
+          "object": {
+            "object": "audit/nats-1/subsz-SYS-1.json",
+            "bytes": 136,
+            "sha256": "a9bbbd624a6f69c18afe94e618a43f8f23a544bbffaf142856c02286e0043095",
+            "object_generation": "1"
+          },
+          "error": null
+        }
+      },
+      {
+        "server": "nats-2",
+        "account": "AUDIT",
+        "listed": true,
+        "read": {
+          "started_at": "2026-12-10T00:01:10Z",
+          "completed_at": "2026-12-10T00:01:11Z",
+          "object": {
+            "object": "audit/nats-2/subsz-AUDIT-1.json",
+            "bytes": 136,
+            "sha256": "44379c23e476f825de660f646dd1b6e21ed247e0c7ccdbf2c9a6d13648f3c938",
+            "object_generation": "1"
+          },
+          "error": null
+        }
+      },
+      {
+        "server": "nats-2",
+        "account": "ENVOY",
+        "listed": true,
+        "read": {
+          "started_at": "2026-12-10T00:01:10Z",
+          "completed_at": "2026-12-10T00:01:11Z",
+          "object": {
+            "object": "audit/nats-2/subsz-ENVOY-1.json",
+            "bytes": 136,
+            "sha256": "44379c23e476f825de660f646dd1b6e21ed247e0c7ccdbf2c9a6d13648f3c938",
+            "object_generation": "1"
+          },
+          "error": null
+        }
+      },
+      {
+        "server": "nats-2",
+        "account": "SYS",
+        "listed": true,
+        "read": {
+          "started_at": "2026-12-10T00:01:10Z",
+          "completed_at": "2026-12-10T00:01:11Z",
+          "object": {
+            "object": "audit/nats-2/subsz-SYS-1.json",
+            "bytes": 136,
+            "sha256": "44379c23e476f825de660f646dd1b6e21ed247e0c7ccdbf2c9a6d13648f3c938",
+            "object_generation": "1"
+          },
+          "error": null
+        }
+      }
+    ],
+    "quiet_point": [
+      {
+        "server": "nats-0",
+        "now": "2026-12-10T00:02:00Z",
+        "api_total": 1500,
+        "api_inflight": null
+      },
+      {
+        "server": "nats-1",
+        "now": "2026-12-10T00:02:00Z",
+        "api_total": 1300,
+        "api_inflight": null
+      },
+      {
+        "server": "nats-2",
+        "now": "2026-12-10T00:02:00Z",
+        "api_total": 1200,
+        "api_inflight": null
+      }
+    ],
+    "steps": [
+      {
+        "phase": "stepped",
+        "index": 0,
+        "servers": [
+          {
+            "server": "nats-0",
+            "first": {
+              "now": "2026-12-10T00:02:00Z",
+              "api_total": 1500,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:13:00Z",
+              "api_total": 2500,
+              "api_inflight": null
+            },
+            "api_total_delta": 1000,
+            "advisories": 1000
+          },
+          {
+            "server": "nats-1",
+            "first": {
+              "now": "2026-12-10T00:02:00Z",
+              "api_total": 1300,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:13:00Z",
+              "api_total": 2050,
+              "api_inflight": null
+            },
+            "api_total_delta": 750,
+            "advisories": 750
+          },
+          {
+            "server": "nats-2",
+            "first": {
+              "now": "2026-12-10T00:02:00Z",
+              "api_total": 1200,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:13:00Z",
+              "api_total": 1950,
+              "api_inflight": null
+            },
+            "api_total_delta": 750,
+            "advisories": 750
+          }
+        ],
+        "advisories": 2500,
+        "api_total_delta": 2500,
+        "difference_ratio": 0,
+        "minimum_met": true,
+        "within_tolerance": true,
+        "tally": {
+          "by_operation": {
+            "CONSUMER.CREATE": 750,
+            "CONSUMER.DELETE": 250,
+            "CONSUMER.INFO": 750,
+            "STREAM.INFO": 750
+          },
+          "by_client": {
+            "envoy-listener machine-0-a": 1750,
+            "harness-admin": 750
+          },
+          "by_server": {
+            "nats-0": 1000,
+            "nats-1": 750,
+            "nats-2": 750
+          },
+          "by_account": {
+            "ENVOY": 2500
+          },
+          "no_client": 0,
+          "no_jetstream_accounts": {},
+          "next_pulls": 0,
+          "unknown_clients": [],
+          "unnamed_other_kinds": {},
+          "unknown_subjects": {}
+        },
+        "failures": []
+      },
+      {
+        "phase": "stepped",
+        "index": 1,
+        "servers": [
+          {
+            "server": "nats-0",
+            "first": {
+              "now": "2026-12-10T00:13:00Z",
+              "api_total": 2500,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:23:00Z",
+              "api_total": 4500,
+              "api_inflight": null
+            },
+            "api_total_delta": 2000,
+            "advisories": 2000
+          },
+          {
+            "server": "nats-1",
+            "first": {
+              "now": "2026-12-10T00:13:00Z",
+              "api_total": 2050,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:23:00Z",
+              "api_total": 3550,
+              "api_inflight": null
+            },
+            "api_total_delta": 1500,
+            "advisories": 1500
+          },
+          {
+            "server": "nats-2",
+            "first": {
+              "now": "2026-12-10T00:13:00Z",
+              "api_total": 1950,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:23:00Z",
+              "api_total": 3450,
+              "api_inflight": null
+            },
+            "api_total_delta": 1500,
+            "advisories": 1500
+          }
+        ],
+        "advisories": 5000,
+        "api_total_delta": 5000,
+        "difference_ratio": 0,
+        "minimum_met": true,
+        "within_tolerance": true,
+        "tally": {
+          "by_operation": {
+            "CONSUMER.CREATE": 1500,
+            "CONSUMER.DELETE": 500,
+            "CONSUMER.INFO": 1500,
+            "STREAM.INFO": 1500
+          },
+          "by_client": {
+            "envoy-listener machine-0-a": 3500,
+            "harness-admin": 1500
+          },
+          "by_server": {
+            "nats-0": 2000,
+            "nats-1": 1500,
+            "nats-2": 1500
+          },
+          "by_account": {
+            "ENVOY": 5000
+          },
+          "no_client": 0,
+          "no_jetstream_accounts": {},
+          "next_pulls": 0,
+          "unknown_clients": [],
+          "unnamed_other_kinds": {},
+          "unknown_subjects": {}
+        },
+        "failures": []
+      },
+      {
+        "phase": "stepped",
+        "index": 2,
+        "servers": [
+          {
+            "server": "nats-0",
+            "first": {
+              "now": "2026-12-10T00:23:00Z",
+              "api_total": 4500,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:33:00Z",
+              "api_total": 8500,
+              "api_inflight": null
+            },
+            "api_total_delta": 4000,
+            "advisories": 4000
+          },
+          {
+            "server": "nats-1",
+            "first": {
+              "now": "2026-12-10T00:23:00Z",
+              "api_total": 3550,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:33:00Z",
+              "api_total": 6550,
+              "api_inflight": null
+            },
+            "api_total_delta": 3000,
+            "advisories": 3000
+          },
+          {
+            "server": "nats-2",
+            "first": {
+              "now": "2026-12-10T00:23:00Z",
+              "api_total": 3450,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:33:00Z",
+              "api_total": 6450,
+              "api_inflight": null
+            },
+            "api_total_delta": 3000,
+            "advisories": 3000
+          }
+        ],
+        "advisories": 10000,
+        "api_total_delta": 10000,
+        "difference_ratio": 0,
+        "minimum_met": true,
+        "within_tolerance": true,
+        "tally": {
+          "by_operation": {
+            "CONSUMER.CREATE": 3000,
+            "CONSUMER.DELETE": 1000,
+            "CONSUMER.INFO": 3000,
+            "STREAM.INFO": 3000
+          },
+          "by_client": {
+            "envoy-listener machine-0-a": 7000,
+            "harness-admin": 3000
+          },
+          "by_server": {
+            "nats-0": 4000,
+            "nats-1": 3000,
+            "nats-2": 3000
+          },
+          "by_account": {
+            "ENVOY": 10000
+          },
+          "no_client": 0,
+          "no_jetstream_accounts": {},
+          "next_pulls": 0,
+          "unknown_clients": [],
+          "unnamed_other_kinds": {},
+          "unknown_subjects": {}
+        },
+        "failures": []
+      },
+      {
+        "phase": "stepped",
+        "index": 3,
+        "servers": [
+          {
+            "server": "nats-0",
+            "first": {
+              "now": "2026-12-10T00:33:00Z",
+              "api_total": 8500,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:43:00Z",
+              "api_total": 14500,
+              "api_inflight": null
+            },
+            "api_total_delta": 6000,
+            "advisories": 6000
+          },
+          {
+            "server": "nats-1",
+            "first": {
+              "now": "2026-12-10T00:33:00Z",
+              "api_total": 6550,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:43:00Z",
+              "api_total": 11050,
+              "api_inflight": null
+            },
+            "api_total_delta": 4500,
+            "advisories": 4500
+          },
+          {
+            "server": "nats-2",
+            "first": {
+              "now": "2026-12-10T00:33:00Z",
+              "api_total": 6450,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:43:00Z",
+              "api_total": 10950,
+              "api_inflight": null
+            },
+            "api_total_delta": 4500,
+            "advisories": 4500
+          }
+        ],
+        "advisories": 15000,
+        "api_total_delta": 15000,
+        "difference_ratio": 0,
+        "minimum_met": true,
+        "within_tolerance": true,
+        "tally": {
+          "by_operation": {
+            "CONSUMER.CREATE": 4500,
+            "CONSUMER.DELETE": 1500,
+            "CONSUMER.INFO": 4500,
+            "STREAM.INFO": 4500
+          },
+          "by_client": {
+            "envoy-listener machine-0-a": 10500,
+            "harness-admin": 4500
+          },
+          "by_server": {
+            "nats-0": 6000,
+            "nats-1": 4500,
+            "nats-2": 4500
+          },
+          "by_account": {
+            "ENVOY": 15000
+          },
+          "no_client": 0,
+          "no_jetstream_accounts": {},
+          "next_pulls": 0,
+          "unknown_clients": [],
+          "unnamed_other_kinds": {},
+          "unknown_subjects": {}
+        },
+        "failures": []
+      },
+      {
+        "phase": "stepped",
+        "index": 4,
+        "servers": [
+          {
+            "server": "nats-0",
+            "first": {
+              "now": "2026-12-10T00:43:00Z",
+              "api_total": 14500,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:53:00Z",
+              "api_total": 22500,
+              "api_inflight": null
+            },
+            "api_total_delta": 8000,
+            "advisories": 8000
+          },
+          {
+            "server": "nats-1",
+            "first": {
+              "now": "2026-12-10T00:43:00Z",
+              "api_total": 11050,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:53:00Z",
+              "api_total": 17050,
+              "api_inflight": null
+            },
+            "api_total_delta": 6000,
+            "advisories": 6000
+          },
+          {
+            "server": "nats-2",
+            "first": {
+              "now": "2026-12-10T00:43:00Z",
+              "api_total": 10950,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T00:53:00Z",
+              "api_total": 16950,
+              "api_inflight": null
+            },
+            "api_total_delta": 6000,
+            "advisories": 6000
+          }
+        ],
+        "advisories": 20000,
+        "api_total_delta": 20000,
+        "difference_ratio": 0,
+        "minimum_met": true,
+        "within_tolerance": true,
+        "tally": {
+          "by_operation": {
+            "CONSUMER.CREATE": 6000,
+            "CONSUMER.DELETE": 2000,
+            "CONSUMER.INFO": 6000,
+            "STREAM.INFO": 6000
+          },
+          "by_client": {
+            "envoy-listener machine-0-a": 14000,
+            "harness-admin": 6000
+          },
+          "by_server": {
+            "nats-0": 8000,
+            "nats-1": 6000,
+            "nats-2": 6000
+          },
+          "by_account": {
+            "ENVOY": 20000
+          },
+          "no_client": 0,
+          "no_jetstream_accounts": {},
+          "next_pulls": 0,
+          "unknown_clients": [],
+          "unnamed_other_kinds": {},
+          "unknown_subjects": {}
+        },
+        "failures": []
+      },
+      {
+        "phase": "stepped",
+        "index": 5,
+        "servers": [
+          {
+            "server": "nats-0",
+            "first": {
+              "now": "2026-12-10T00:53:00Z",
+              "api_total": 22500,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T01:03:00Z",
+              "api_total": 32500,
+              "api_inflight": null
+            },
+            "api_total_delta": 10000,
+            "advisories": 9992
+          },
+          {
+            "server": "nats-1",
+            "first": {
+              "now": "2026-12-10T00:53:00Z",
+              "api_total": 17050,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T01:03:00Z",
+              "api_total": 24550,
+              "api_inflight": null
+            },
+            "api_total_delta": 7500,
+            "advisories": 7494
+          },
+          {
+            "server": "nats-2",
+            "first": {
+              "now": "2026-12-10T00:53:00Z",
+              "api_total": 16950,
+              "api_inflight": null
+            },
+            "second": {
+              "now": "2026-12-10T01:03:00Z",
+              "api_total": 24450,
+              "api_inflight": null
+            },
+            "api_total_delta": 7500,
+            "advisories": 7494
+          }
+        ],
+        "advisories": 24980,
+        "api_total_delta": 25000,
+        "difference_ratio": 0.0008,
+        "minimum_met": true,
+        "within_tolerance": true,
+        "tally": {
+          "by_operation": {
+            "CONSUMER.CREATE": 7494,
+            "CONSUMER.DELETE": 2498,
+            "CONSUMER.INFO": 7494,
+            "STREAM.INFO": 7494
+          },
+          "by_client": {
+            "envoy-listener machine-0-a": 17486,
+            "harness-admin": 7494
+          },
+          "by_server": {
+            "nats-0": 9992,
+            "nats-1": 7494,
+            "nats-2": 7494
+          },
+          "by_account": {
+            "ENVOY": 24980
+          },
+          "no_client": 0,
+          "no_jetstream_accounts": {},
+          "next_pulls": 0,
+          "unknown_clients": [],
+          "unnamed_other_kinds": {},
+          "unknown_subjects": {}
+        },
+        "failures": []
+      }
+    ],
+    "drain": [
+      {
+        "server": "nats-0",
+        "equal_reads": [
+          {
+            "now": "2026-12-10T01:04:00Z",
+            "api_total": 32510,
+            "api_inflight": null
+          },
+          {
+            "now": "2026-12-10T01:04:10Z",
+            "api_total": 32510,
+            "api_inflight": null
+          }
+        ],
+        "system_varz": {
+          "requested_at": "2026-12-10T01:04:11Z",
+          "answered_at": "2026-12-10T01:04:12Z",
+          "now": "2026-12-10T01:04:11Z",
+          "api_total": 32510
+        },
+        "marker": {
+          "published_at": "2026-12-10T01:04:13Z",
+          "received_at": "2026-12-10T01:04:14Z"
+        },
+        "timed_out": false
+      },
+      {
+        "server": "nats-1",
+        "equal_reads": [
+          {
+            "now": "2026-12-10T01:04:00Z",
+            "api_total": 24560,
+            "api_inflight": null
+          },
+          {
+            "now": "2026-12-10T01:04:10Z",
+            "api_total": 24560,
+            "api_inflight": null
+          }
+        ],
+        "system_varz": {
+          "requested_at": "2026-12-10T01:04:11Z",
+          "answered_at": "2026-12-10T01:04:12Z",
+          "now": "2026-12-10T01:04:11Z",
+          "api_total": 24560
+        },
+        "marker": {
+          "published_at": "2026-12-10T01:04:13Z",
+          "received_at": "2026-12-10T01:04:14Z"
+        },
+        "timed_out": false
+      },
+      {
+        "server": "nats-2",
+        "equal_reads": [
+          {
+            "now": "2026-12-10T01:04:00Z",
+            "api_total": 24460,
+            "api_inflight": null
+          },
+          {
+            "now": "2026-12-10T01:04:10Z",
+            "api_total": 24460,
+            "api_inflight": null
+          }
+        ],
+        "system_varz": {
+          "requested_at": "2026-12-10T01:04:11Z",
+          "answered_at": "2026-12-10T01:04:12Z",
+          "now": "2026-12-10T01:04:11Z",
+          "api_total": 24460
+        },
+        "marker": {
+          "published_at": "2026-12-10T01:04:13Z",
+          "received_at": "2026-12-10T01:04:14Z"
+        },
+        "timed_out": false
+      }
+    ],
+    "whole_run": {
+      "advisories": 77510,
+      "api_total_delta": 77530,
+      "difference_ratio": 0.00025796465884173866,
+      "within_tolerance": true
+    },
+    "subjects": {
+      "object": "audit-subjects.json",
+      "bytes": 246,
+      "sha256": "c2b4f20564ba40122b651587fba1209203658fb929bcab04a6effc8f4b358c2d",
+      "object_generation": "1"
+    }
+  },
+  "event_parts": [],
+  "process_output": [],
+  "finalizers": []
+}

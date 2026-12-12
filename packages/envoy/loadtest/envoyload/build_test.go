@@ -1,0 +1,197 @@
+package envoyload
+
+import (
+	"archive/tar"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// buildCall is one command a build ran: its directory and arguments.
+type buildCall struct {
+	Dir  string
+	Args []string
+}
+
+func writeBuildTestFile(t *testing.T, name string, data []byte) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(name), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(name, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestABuildIsFetchedByDigestOrBuiltFromItsCommit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	digest := "registry.example/envoy@sha256:" + strings.Repeat("ab", 32)
+	commit := strings.Repeat("c0", 20)
+	binary := []byte("the program's binary")
+	sum := sha256.Sum256(binary)
+	binarySHA := hex.EncodeToString(sum[:])
+	noFetch := func(t *testing.T) DigestFetcher {
+		return func(context.Context, string, string, string) error {
+			t.Error("a digest was fetched")
+			return nil
+		}
+	}
+	noBuild := func(t *testing.T) CommitBuilder {
+		return func(context.Context, BuildSpec, string) error {
+			t.Error("a commit was built")
+			return nil
+		}
+	}
+
+	t.Run("by digest", func(t *testing.T) {
+		t.Parallel()
+		var calls []buildCall
+		fetch := CraneExport{TempDir: t.TempDir(), Run: func(_ context.Context, dir string, args ...string) error {
+			calls = append(calls, buildCall{dir, slices.Clone(args)})
+			f, err := os.Create(args[len(args)-1])
+			if err != nil {
+				return err
+			}
+			tw := tar.NewWriter(f)
+			for name, data := range map[string][]byte{"usr/local/bin/envoy-dispatch": []byte("another program"), "./usr/local/bin/envoy-listener": binary} {
+				if err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o755, Size: int64(len(data)), Typeflag: tar.TypeReg}); err != nil {
+					return err
+				}
+				if _, err := tw.Write(data); err != nil {
+					return err
+				}
+			}
+			return errors.Join(tw.Close(), f.Close())
+		}}
+		out := filepath.Join(t.TempDir(), "listener")
+		r, err := BuildProgram(ctx, BuildSpec{Program: "listener", Digest: digest, BeforeCounters: true}, out, fetch.Fetch, noBuild(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 1 {
+			t.Fatalf("calls %q, want one crane export", calls)
+		}
+		want := []string{"go", "run", cranePackage, "export", digest, filepath.Join(calls[0].Dir, "image.tar")}
+		if !slices.Equal(calls[0].Args, want) {
+			t.Errorf("crane ran %q, want %q", calls[0].Args, want)
+		}
+		if got, err := os.ReadFile(out); err != nil || string(got) != string(binary) {
+			t.Errorf("out holds %q (%v), want the image's envoy-listener", got, err)
+		}
+		if r.Requested != (BuildRequest{Kind: "digest", Value: digest}) || r.Digest == nil || *r.Digest != digest || r.Commit != nil ||
+			r.BinarySHA256 == nil || *r.BinarySHA256 != binarySHA || r.Error != nil || !r.BeforeCounters ||
+			r.RelayLogSetting == nil || *r.RelayLogSetting != DefaultRelayLogSetting ||
+			r.Tags == nil || r.LDFlags == nil || r.Flags == nil || r.Controls == nil || r.Settings == nil {
+			t.Errorf("result %+v", r)
+		}
+	})
+
+	t.Run("from its commit", func(t *testing.T) {
+		t.Parallel()
+		repo, work, patches := t.TempDir(), t.TempDir(), t.TempDir()
+		var controls []string
+		var refs []PatchRef
+		for _, name := range []string{"a.patch", "b.patch"} {
+			c, patch := filepath.Join(patches, name), []byte("patch "+name+"\n")
+			writeBuildTestFile(t, c, patch)
+			s := sha256.Sum256(patch)
+			controls = append(controls, c)
+			refs = append(refs, PatchRef{Path: c, SHA256: hex.EncodeToString(s[:])})
+		}
+		var calls []buildCall
+		var checkout string
+		run := func(_ context.Context, dir string, args ...string) error {
+			calls = append(calls, buildCall{dir, slices.Clone(args)})
+			switch {
+			case len(args) > 4 && args[1] == "worktree" && args[2] == "add":
+				checkout = args[4]
+				module := filepath.Join(checkout, "packages", "envoy")
+				writeBuildTestFile(t, filepath.Join(module, "go.mod"), []byte("module example.test/envoy\n\ngo 1.27\n"))
+				writeBuildTestFile(t, filepath.Join(module, "internal", "window", "window.go"), []byte("package window\n\nvar maxWindowBuild = \"30s\"\n"))
+				writeBuildTestFile(t, filepath.Join(module, "cmd", "listener", "main.go"), []byte("package main\n\nvar presenceIntervalBuild string\n\nfunc main() {}\n"))
+				// Another program's main package: not linked into listener, so not its flag.
+				writeBuildTestFile(t, filepath.Join(module, "cmd", "dispatch", "main.go"), []byte("package main\n\nvar presenceIntervalBuild string\n\nfunc main() {}\n"))
+			case args[0] == "go":
+				writeBuildTestFile(t, args[slices.Index(args, "-o")+1], binary)
+			}
+			return nil
+		}
+		spec := BuildSpec{
+			Program:  "listener",
+			Commit:   commit,
+			Tags:     []string{"envoyharnessfault", "envoy_observation_test"},
+			LDFlags:  []string{"-s", "-w"},
+			Flags:    map[string]string{"presenceIntervalBuild": "1s", "maxWindowBuild": "2s"},
+			Controls: controls,
+			Settings: map[string]string{"ENVOY_EXAMPLE": "on"},
+		}
+		out := filepath.Join(t.TempDir(), "listener")
+		r, err := BuildProgram(ctx, spec, out, noFetch(t), GitBuild{Repo: repo, WorkDir: work, Run: run}.Build)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Error != nil {
+			t.Fatalf("build error: %s", *r.Error)
+		}
+		want := []buildCall{
+			{repo, []string{"git", "worktree", "add", "--detach", checkout, commit}},
+			{checkout, []string{"git", "apply", controls[0]}},
+			{checkout, []string{"git", "apply", controls[1]}},
+			{checkout, []string{"bun", "install", "--frozen-lockfile"}},
+			{filepath.Join(checkout, "packages", "contracts"), []string{"bun", "run", "gen:go"}},
+			{filepath.Join(checkout, "packages", "envoy"), []string{
+				"go", "build", "-tags", "envoyharnessfault,envoy_observation_test",
+				"-ldflags", "-s -w -X example.test/envoy/internal/window.maxWindowBuild=2s -X main.presenceIntervalBuild=1s",
+				"-o", out, "./cmd/listener",
+			}},
+			{repo, []string{"git", "worktree", "remove", "--force", checkout}},
+		}
+		if filepath.Dir(checkout) != work || !reflect.DeepEqual(calls, want) {
+			t.Errorf("commands\n%q\nwant\n%q", calls, want)
+		}
+		if r.Requested != (BuildRequest{Kind: "commit", Value: commit}) || r.Commit == nil || *r.Commit != commit || r.Digest != nil ||
+			!reflect.DeepEqual(r.Controls, refs) || r.BinarySHA256 == nil || *r.BinarySHA256 != binarySHA ||
+			!reflect.DeepEqual(r.Settings, spec.Settings) || !reflect.DeepEqual(r.Flags, spec.Flags) {
+			t.Errorf("result %+v", r)
+		}
+	})
+
+	t.Run("a failed fetch is recorded", func(t *testing.T) {
+		t.Parallel()
+		fail := func(context.Context, string, string, string) error { return errors.New("no such digest") }
+		r, err := BuildProgram(ctx, BuildSpec{Program: "listener", Digest: digest}, filepath.Join(t.TempDir(), "listener"), fail, noBuild(t))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Error == nil || *r.Error != "no such digest" || r.BinarySHA256 != nil {
+			t.Errorf("result %+v, want the error and no binary_sha256", r)
+		}
+	})
+
+	t.Run("refusals", func(t *testing.T) {
+		t.Parallel()
+		for name, spec := range map[string]BuildSpec{
+			"tags on a digest":     {Program: "listener", Digest: digest, Tags: []string{"envoyharnessfault"}},
+			"ldflags on a digest":  {Program: "listener", Digest: digest, LDFlags: []string{"-s"}},
+			"flags on a digest":    {Program: "listener", Digest: digest, Flags: map[string]string{"maxWindowBuild": "2s"}},
+			"controls on a digest": {Program: "listener", Digest: digest, Controls: []string{"controls/a.patch"}},
+			"commit and digest":    {Program: "listener", Commit: commit, Digest: digest},
+			"neither":              {Program: "listener"},
+			"a short commit":       {Program: "listener", Commit: "c0c0c0c"},
+			"a program path":       {Program: "../listener", Commit: commit},
+			"a spaced flag":        {Program: "listener", Commit: commit, Flags: map[string]string{"maxWindowBuild": "2 s"}},
+		} {
+			if _, err := BuildProgram(ctx, spec, filepath.Join(t.TempDir(), "out"), noFetch(t), noBuild(t)); err == nil {
+				t.Errorf("%s: built %+v", name, spec)
+			}
+		}
+	})
+}

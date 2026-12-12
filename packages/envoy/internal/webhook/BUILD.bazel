@@ -6,6 +6,8 @@ go_library(
         "config.go",
         "github.go",
         "github_failures.go",
+        "githubactions.go",
+        "series.go",
         "slack.go",
         "webhook.go",
     ],
@@ -14,11 +16,13 @@ go_library(
     deps = [
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/envconf",
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/id",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/verify",
     ],
 )
@@ -32,7 +36,11 @@ go_test(
         "github_delivery_key_test.go",
         "github_log_lines_test.go",
         "github_test.go",
+        "githubactions_test.go",
         "main_test.go",
+        "publishes_test.go",
+        "publishes_unresolved_test.go",
+        "series_test.go",
         "slack_test.go",
         "subject_not_deployed_test.go",
         "suite_request_test.go",
@@ -42,12 +50,15 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/scripts:files_fixtures_github_any",  # keep
         "//packages/envoy/scripts:fixtures/github/workflow-run-default-branch-schedule.json",  # keep
+        # TestTheAppManifestEventsAreAmongTheAppsLiveEvents reads the App's manifest.
+        "//scripts/github-apps:all_files",  # keep
     ],
     embed = [":webhook"],
     deps = [
         "//packages/envoy/internal/bodybudget",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/ghrename",
@@ -58,4 +69,12 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# Slack webhook fixture bodies shared with loadtest/envoyload's fixture corpus builder.
+# keep
+filegroup(
+    name = "slack_fixtures",
+    srcs = glob(["testdata/slack-*.json"]),
+    visibility = ["//packages/envoy/loadtest/envoyload:__pkg__"],
 )

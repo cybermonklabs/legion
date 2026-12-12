@@ -442,7 +442,7 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 	}
 	s.records = kvwatch.NewCopy(kvwatch.Rows[knownRow]{
 		Decode: s.decodeKnownLocked,
-		Stored: func(key string, row knownRow) { s.topics.Set(key, row.Topics) },
+		Stored: func(key string, row, _ knownRow, _ bool) { s.topics.Set(key, row.Topics) },
 		Removed: func(key string, _ knownRow) {
 			s.topics.Remove(key)
 			delete(s.unknown, key)
@@ -544,7 +544,7 @@ func openKnownBucket(ctx context.Context, conn *nats.Conn, replicas int, openWai
 	} else if err != nil {
 		return bus.KeyValue{}, err
 	}
-	serving, err := conn.JetStream(nats.MaxWait(serveWait))
+	serving, err := bus.JetStreamOn(conn, nats.MaxWait(serveWait))
 	if err != nil {
 		return bus.KeyValue{}, err
 	}

@@ -102,46 +102,33 @@ func recipientCounts(ctx context.Context, d *listenerDeps, topic, sender string,
 	if d.sessions.Servable() == nil {
 		connected = new(int)
 	}
-	judged := recipientJudgment{subject: topic}
+	var holders store.LaneHolders
 	// A lane is a literal, so the lane the message is published on is the one lane whose holder
 	// can decide whether a topic matching it is kept; any other lane matches nothing here.
 	if _, lane := bus.ControllerNoticeRole(topic); lane {
 		readCtx, cancel := clock.WithShownTimeout(d.clk(), ctx, sendRequestBound(recipientLaneReadTimeout))
-		holders, err := d.registry.ReadLaneHolders(readCtx, []string{topic})
+		read, err := d.registry.ReadLaneHolders(readCtx, []string{topic})
 		cancel()
 		if err != nil {
 			return nil, nil
 		}
-		judged.holders = holders
+		holders = read
 	}
-	judged.literal = !bus.OverlapsPrivateStreamSubject(topic) && filterTakes(topic)
-	counted := map[string]struct{}{}
-	count := func(sessionID string, topics []string) {
-		if sessionID == sender {
-			return
-		}
-		if _, dup := counted[sessionID]; dup || !judged.keeps(sessionID, topics) {
-			return
-		}
-		counted[sessionID] = struct{}{}
+	total := newRecipientJudgment(topic, holders).eachRecipient(d, func(sessionID string) bool { return sessionID == sender }, func(sessionID string) {
 		if connected == nil {
 			return
 		}
 		if _, state := d.sessions.Lookup(sessionID); state == session.Live {
 			*connected++
 		}
-	}
-	d.known.MatchEach(topic, func(record session.KnownSession) { count(record.SessionID, record.Topics) })
-	for _, interest := range d.registry.MatchAllMachines(topic) {
-		count(interest.SessionID, interest.Topics)
-	}
-	total := len(counted)
+	})
 	return &total, connected
 }
 
-// recipientJudgment is what recipientCounts judges each matched session's topics by: the holders
-// of the lane subject is published on (store.Registry.ReadLaneHolders), and whether a session
-// naming subject itself follows it (literal).
+// recipientJudgment is what the publish route's count (recipientCounts) and the stream census
+// (censusCountOf) judge each matched session's topics by: the holders of the lane subject is
+// stored on (store.Registry.ReadLaneHolders), and whether a session naming subject itself follows
+// it (literal).
 type recipientJudgment struct {
 	holders store.LaneHolders
 	subject string
@@ -149,6 +136,40 @@ type recipientJudgment struct {
 	// consumer filter takes it: storedTopicFiltered holds subject for every session, and no merge
 	// of the fifth kind leaves out a literal topic.
 	literal bool
+}
+
+// newRecipientJudgment is the judgment of a message on subject, with holders the claims read of
+// the controller notice lane subject is (store.Registry.ReadLaneHolders), nil for a subject that
+// is no lane.
+func newRecipientJudgment(subject string, holders store.LaneHolders) recipientJudgment {
+	return recipientJudgment{holders: holders, subject: subject, literal: !bus.OverlapsPrivateStreamSubject(subject) && filterTakes(subject)}
+}
+
+// eachRecipient walks the candidates of a message on the judgment's subject, the known-session
+// records whose topics match it (session.KnownSessions.MatchEach) and then the interest rows of
+// every machine whose topics match it (store.Registry.MatchAllMachines), and calls visit, when
+// not nil, with each session once that skip leaves in and whose topics the judgment keeps. It
+// answers how many sessions it visited. visit runs under the known-session store's read lock for
+// the records, so it must not call back into that store or block (session.KnownSessions.MatchEach).
+func (j recipientJudgment) eachRecipient(d *listenerDeps, skip func(sessionID string) bool, visit func(sessionID string)) int {
+	counted := map[string]struct{}{}
+	count := func(sessionID string, topics []string) {
+		if skip(sessionID) {
+			return
+		}
+		if _, dup := counted[sessionID]; dup || !j.keeps(sessionID, topics) {
+			return
+		}
+		counted[sessionID] = struct{}{}
+		if visit != nil {
+			visit(sessionID)
+		}
+	}
+	d.known.MatchEach(j.subject, func(record session.KnownSession) { count(record.SessionID, record.Topics) })
+	for _, interest := range d.registry.MatchAllMachines(j.subject) {
+		count(interest.SessionID, interest.Topics)
+	}
+	return len(counted)
 }
 
 // keeps reports whether the filter built from the session's stored row would deliver a message

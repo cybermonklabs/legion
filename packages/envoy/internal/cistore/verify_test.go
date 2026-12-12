@@ -95,7 +95,7 @@ func dispatchWriter(t *testing.T, conn *natsgo.Conn, opts ...WriterOption) *Writ
 // given holds it in its cache, so a summary pass of any of them finds the head ready.
 func readyHead(t *testing.T, s *Store, caches ...*Store) {
 	t.Helper()
-	if err := s.Record(context.Background(), recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
+	if _, err := s.Record(context.Background(), recordRunsCheck("ci-ok", 1, "completed", "success", "2026-11-22T00:05:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	for _, cache := range append([]*Store{s}, caches...) {
@@ -313,7 +313,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 				recordRunsCheck("changes", 1, "completed", "success", "2026-11-22T00:05:00Z"),
 				mergeWindow,
 			} {
-				if err := s.Record(context.Background(), run); err != nil {
+				if _, err := s.Record(context.Background(), run); err != nil {
 					t.Fatalf("record %s: %v", run.CheckName, err)
 				}
 			}
@@ -341,7 +341,7 @@ func TestALateAnswerToTheClaimsFirstRequestSettlesAHeadWhoseNewestRunIsTheMergeW
 			}
 
 			if tc.inProgress {
-				if err := s.Record(context.Background(), recordRunsCheck("lint", 3, "in_progress", "", "2026-11-22T00:07:00Z")); err != nil {
+				if _, err := s.Record(context.Background(), recordRunsCheck("lint", 3, "in_progress", "", "2026-11-22T00:07:00Z")); err != nil {
 					t.Fatalf("record lint: %v", err)
 				}
 				waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 3)
@@ -610,7 +610,7 @@ func TestAGivenUpEpisodeIsNotAnnouncedAndANewObservationAsksAgainAtOnce(t *testi
 	// A new observation of the head starts a new episode: a new claim, a new request, and its
 	// answer publishes. The store stamps the observation at the fake's moment, where its passes
 	// run.
-	if err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+	if _, err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
@@ -695,7 +695,7 @@ func TestAStampReadInABucketSinceCreatedAgainAuthorizesNothing(t *testing.T) {
 		// its writes only move the old bucket's revisions on.
 		other := recordRunsCheck("lint", uint64(i+1), "queued", "", "2026-11-22T00:05:00Z")
 		other.SHA = "1111111111111111111111111111111111111111"
-		if err := s.Record(ctx, other); err != nil {
+		if _, err := s.Record(ctx, other); err != nil {
 			t.Fatalf("record another head: %v", err)
 		}
 	}
@@ -798,14 +798,14 @@ func TestRecordRunsAppliesEveryRuleAgainAfterLosingItsCompareAndSwap(t *testing.
 	s := openStore(t, conn)
 	writer := dispatchWriter(t, conn)
 	writerClock, steps, start := onBackoffFake(writer.store)
-	if err := s.Record(ctx, recordRunsCheck("ci-ok", 5, "completed", "failure", "2026-11-22T00:05:00Z")); err != nil {
+	if _, err := s.Record(ctx, recordRunsCheck("ci-ok", 5, "completed", "failure", "2026-11-22T00:05:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	attempts := 0
 	writer.store.casHook = func(string) {
 		attempts++
 		if attempts == 1 {
-			if err := s.Record(ctx, recordRunsCheck("ci-ok", 9, "completed", "success", "2026-11-22T00:09:00Z")); err != nil {
+			if _, err := s.Record(ctx, recordRunsCheck("ci-ok", 9, "completed", "success", "2026-11-22T00:09:00Z")); err != nil {
 				t.Errorf("the write that lands between the batch's read and its write: %v", err)
 			}
 		}
@@ -1020,7 +1020,7 @@ func TestAHeadGivenUpOnceItsRecordIsATTLOldWaitsForANewObservation(t *testing.T)
 		t.Fatalf("the verify request after the TTL give-up: %v, want key not found", err)
 	}
 
-	if err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+	if _, err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 		t.Fatalf("record: %v", err)
 	}
 	waitCacheChecks(t, s, recordRunsOwner, recordRunsRepo, recordRunsNumber, recordRunsSHA, 2)
@@ -1058,7 +1058,7 @@ func TestAnAnswerAfterThirtyMinutesSettlesTheHeadOnTheClaimItWaitedWith(t *testi
 	}{
 		{name: "no observation in between", want: 1},
 		{name: "an observation adds a check run", change: func(t *testing.T, s *Store, _ *Writer) {
-			if err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+			if _, err := s.Record(context.Background(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
 				t.Fatalf("record lint: %v", err)
 			}
 		}},

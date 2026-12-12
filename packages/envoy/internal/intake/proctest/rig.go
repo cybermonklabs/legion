@@ -18,6 +18,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/ghrename"
@@ -250,19 +251,19 @@ type CIRecords struct {
 }
 
 // Record records a run's observation.
-func (c *CIRecords) Record(_ context.Context, observation contracts.CIObservation) error {
+func (c *CIRecords) Record(_ context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.runs = append(c.runs, observation)
-	return nil
+	return cistore.DecisionNew, nil
 }
 
 // RecordSuite records a suite's observation.
-func (c *CIRecords) RecordSuite(_ context.Context, observation contracts.CIObservation) error {
+func (c *CIRecords) RecordSuite(_ context.Context, observation contracts.CIObservation) (cistore.Decision, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.suites = append(c.suites, observation)
-	return nil
+	return cistore.DecisionNew, nil
 }
 
 // Runs is every run's observation recorded so far.

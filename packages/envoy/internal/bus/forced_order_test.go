@@ -491,9 +491,9 @@ func TestForcedOrderARegistrationAfterADeleteUnderAHeldWriteDeliversEveryRequest
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_reregister")
 		ctx := context.Background()
-		floor, err := r.consumers.Delete(ctx, s.id, nil)
-		if err != nil || floor != s.seqs[forcedAcked] {
-			t.Fatalf("Delete = %d, %v; want the floor %d", floor, err, s.seqs[forcedAcked])
+		deleted, err := r.consumers.Delete(ctx, s.id, nil)
+		if err != nil || deleted.Floor != s.seqs[forcedAcked] {
+			t.Fatalf("Delete = %+v, %v; want the floor %d", deleted, err, s.seqs[forcedAcked])
 		}
 		mark := r.Hooks.Mark()
 		again, err := r.consumers.Ensure(ctx, s.id, []string{s.agent}, 0)

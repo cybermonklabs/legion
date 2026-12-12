@@ -39,6 +39,7 @@ go_test(
     name = "cistore_test",
     srcs = [
         "burst_test.go",
+        "ci_observations_test.go",
         "cistore_test.go",
         "claim_takeover_test.go",
         "e2e_test.go",

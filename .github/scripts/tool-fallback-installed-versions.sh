@@ -36,6 +36,8 @@ wrong=""
 # The runner image carries a helm of its own at another version, so this reading is also what
 # tells the helm install-helm put first on PATH from the image's.
 "$proof" version-answers helm "$(helm version --short)" || wrong="$wrong helm"
+# promtool prints its version on the first of several lines, and the reading finds it there.
+"$proof" version-answers promtool "$(promtool --version)" || wrong="$wrong promtool"
 # bazelisk answers its own version only through `bazel version`, which starts a Bazel server
 # behind it, so its reading is the digest of the binary on PATH, by the one digest reader of this
 # repository, as the jj binary's is in the arm64 job. `bazel --version` is the Bazel binary's own

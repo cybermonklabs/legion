@@ -37,6 +37,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -2849,13 +2850,13 @@ func memoryProofRefusedRetries(t *testing.T, rig *proctest.Rig, child *memoryPro
 // observation keeps 2,500 MiB of identical-head CI writes out of this case.
 type memoryProofCI struct{ observed atomic.Int64 }
 
-func (c *memoryProofCI) Record(context.Context, contracts.CIObservation) error {
+func (c *memoryProofCI) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
 	c.observed.Add(1)
-	return nil
+	return cistore.DecisionNew, nil
 }
-func (c *memoryProofCI) RecordSuite(context.Context, contracts.CIObservation) error {
+func (c *memoryProofCI) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
 	c.observed.Add(1)
-	return nil
+	return cistore.DecisionNew, nil
 }
 
 func (c *memoryProofComponent) allDue(ctx context.Context, count int) (memoryProofReading, error) {

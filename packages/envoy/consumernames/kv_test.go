@@ -42,12 +42,12 @@ func (f jsFamily) Info(ctx context.Context, name string) (*jetstream.ConsumerInf
 	return consumer.CachedInfo(), nil
 }
 
-func (f jsFamily) Delete(ctx context.Context, name string) error {
+func (f jsFamily) Delete(ctx context.Context, name string) (bool, error) {
 	err := f.js.DeleteConsumer(ctx, testStream, name)
 	if errors.Is(err, jetstream.ErrConsumerNotFound) {
-		return nil
+		return false, nil
 	}
-	return err
+	return err == nil, err
 }
 
 func (f jsFamily) create(logical string) CreateFunc {
@@ -374,7 +374,7 @@ func TestNoConsumerNameIsCreatedTwice(t *testing.T) {
 		if _, err := control(ctx, "s-ses-control", Start{Seq: 1}); err != nil {
 			t.Fatal(err)
 		}
-		if err := live.family.Delete(ctx, "s-ses-control"); err != nil {
+		if _, err := live.family.Delete(ctx, "s-ses-control"); err != nil {
 			t.Fatal(err)
 		}
 	}

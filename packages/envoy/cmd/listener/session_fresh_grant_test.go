@@ -48,7 +48,7 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 		outcome, refusal, unlock := delivery.consumerFor(ctx, listenerwire.SubscribeRequest{
 			SessionID: sessionID,
 			Delivery:  &listenerwire.SubscribeDelivery{Consumer: true},
-		}, []string{contracts.LegacyAgentSubject(sessionID)}, false)
+		}, []string{contracts.LegacyAgentSubject(sessionID)}, false, nil)
 		unlock()
 		return refusal, outcome
 	}
@@ -65,8 +65,8 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 	t.Run("a refused read", func(t *testing.T) {
 		t.Setenv("NATS_NKEY_SEED", seed)
 		refusal, _ := register(t, "ses_refused_read")
-		if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != deliveryReasonNoGrant {
-			t.Fatalf("a registration whose user may not read the bucket answered %+v, want 503 %s", refusal, deliveryReasonNoGrant)
+		if refusal == nil || refusal.status != http.StatusServiceUnavailable || refusal.Reason != refusedNoGrant {
+			t.Fatalf("a registration whose user may not read the bucket answered %+v, want 503 %s", refusal, refusedNoGrant)
 		}
 	})
 }

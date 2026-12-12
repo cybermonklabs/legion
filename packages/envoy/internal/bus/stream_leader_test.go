@@ -437,7 +437,7 @@ func TestAStartWhoseStreamCreateIsAnsweredEarlyAnswersOnceItHasALeader(t *testin
 	}
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
 	early := &earlyAnswerJetStream{JetStreamContext: js, wait: wait, creates: creates}
-	if _, err := ensureStreamWithConfig(wait, slog.Default(), early, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(wait, slog.Default(), early, consumerNamesOn(nil, conn), &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create's first answer was lost: %v", err)
 	}
 	if !hasLeader(t, wait, js, Stream) {
@@ -520,7 +520,7 @@ func TestAStartWhoseCreateIsAnsweredWithNoLeaderReadsTheStreamUntilItHasOne(t *t
 	t.Parallel()
 	cfg := parseConnectOptions([]ConnectOption{WithReplicas(3)}).streamConfig()
 	script := &scriptedCreate{}
-	if _, err := ensureStreamWithConfig(forgedWait(t), slog.Default(), script, &cfg, capsAnUnsetStream, atStart); err != nil {
+	if _, err := ensureStreamWithConfig(forgedWait(t), slog.Default(), script, heldNoConsumer, &cfg, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("a start whose create was answered with no leader: %v", err)
 	}
 	script.mu.Lock()

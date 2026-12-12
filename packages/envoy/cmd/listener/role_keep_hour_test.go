@@ -32,8 +32,8 @@ import (
 // The lines and the counters the tests of a kept copy's hour read, by the text and the series name
 // a listener writes, so a test reads what an operator reads. The counters are the harness's own
 // names for the listener's envoy_role_kept_expired_total, envoy_role_dead_letters_total and
-// envoy_role_kept_undecodable_total; envoy_messages_delivered_total is read as deliveredSeries
-// names it.
+// envoy_role_kept_undecodable_total; envoy_listener_durable_outcomes_total is read as
+// deliveredSeries names it.
 const (
 	hourDropLine        = "listener dropped a kept role message older than the keep window"
 	hourDeadLetterLine  = "listener stored a dead letter for a kept role message"
@@ -753,8 +753,8 @@ func (s *publishSeam) installDeadLetters(t *testing.T, rig *hourRig) {
 	t.Helper()
 	for i, l := range rig.listeners {
 		client := l.harness.client
-		l.cfg.publishDeadLetter = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
-			return s.call(ctx, rig, i, client, subject, func() error { return client.PublishStoredAs(ctx, subject, item, msgID) })
+		l.cfg.publishDeadLetter = func(ctx context.Context, caller bus.JetStreamCaller, subject string, item contracts.Envelope, msgID string) error {
+			return s.call(ctx, rig, i, client, subject, func() error { return client.PublishStoredAsBy(ctx, caller, subject, item, msgID) })
 		}
 		l.rewire(t)
 	}
@@ -766,8 +766,8 @@ func (s *publishSeam) installExpiryNotices(t *testing.T, rig *hourRig) {
 	t.Helper()
 	for i, l := range rig.listeners {
 		client := l.harness.client
-		l.cfg.publishExpiryNotice = func(ctx context.Context, notice bus.KeptCopyExpiry) error {
-			return s.call(ctx, rig, i, client, bus.KeptExpiredSubject(s.role), func() error { return client.PublishKeptCopyExpiry(ctx, notice) })
+		l.cfg.publishExpiryNotice = func(ctx context.Context, caller bus.JetStreamCaller, notice bus.KeptCopyExpiry) error {
+			return s.call(ctx, rig, i, client, bus.KeptExpiredSubject(s.role), func() error { return client.PublishKeptCopyExpiryBy(ctx, caller, notice) })
 		}
 		l.rewire(t)
 	}
@@ -1453,7 +1453,7 @@ func TestAKeptRoleCopyIsForwardedOrReturned(t *testing.T) {
 			}
 		}
 		if delivered := rig.count(deliveredSeries("delivered")); delivered != copies {
-			t.Fatalf("envoy_messages_delivered_total counts %d delivered, want %d", delivered, copies)
+			t.Fatalf("envoy_listener_durable_outcomes_total counts %d delivered, want %d", delivered, copies)
 		}
 		if stored := rig.envelopesOn(contracts.LegacyAgentSubject(holder)); len(stored) != copies {
 			t.Fatalf("the holder's agent subject holds %d copies, want %d", len(stored), copies)

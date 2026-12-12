@@ -194,7 +194,7 @@ func (r *durableForcedRig) sameNameControl(t *testing.T) {
 func (r *durableForcedRig) heldDurable(t *testing.T) (string, forcedorder.Held, []uint64) {
 	t.Helper()
 	msgs := make(chan *natsgo.Msg, 4*durableMessages)
-	sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { msgs <- msg })
+	sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { msgs <- msg }, nil)
 	if err != nil {
 		t.Fatalf("bind %s: %v", r.durable, err)
 	}
@@ -314,9 +314,9 @@ func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryM
 			t.Fatalf("remove %s: %v", physical, err)
 		}
 		received := make(chan *natsgo.Msg, 4*durableMessages)
-		probe := func() error { return durableProbe(context.Background(), r.client, r.durable) }
+		probe := func() error { return durableProbe(context.Background(), r.client, r.durable, nil) }
 		r.createAfterTheHeldWrite(t, held, func() error {
-			return rebuildListenerDependencies(context.Background(), r.client, nil, probe, r.durable, func(msg *natsgo.Msg) { received <- msg }, nil)
+			return rebuildListenerDependencies(context.Background(), r.client, nil, probe, r.durable, func(msg *natsgo.Msg) { received <- msg }, nil, nil)
 		})
 		r.requireCreatedAgainNew(t, physical, seqs, received, "the durable the rebuild created")
 	})
@@ -339,7 +339,7 @@ func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMes
 		}
 		received := make(chan *natsgo.Msg, 4*durableMessages)
 		r.createAfterTheHeldWrite(t, held, func() error {
-			_, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { received <- msg })
+			_, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { received <- msg }, nil)
 			return err
 		})
 		r.requireCreatedAgainNew(t, physical, seqs, received, "the durable the start created")

@@ -1,0 +1,16 @@
+diff --git a/packages/envoy/loadtest/envoyload/reads.go b/packages/envoy/loadtest/envoyload/reads.go
+--- a/packages/envoy/loadtest/envoyload/reads.go
++++ b/packages/envoy/loadtest/envoyload/reads.go
+@@ -20,9 +20,12 @@
+ var SteppedSchedulePoints = []int{1, 2, 4, 6, 8, 10}
+ 
++var debugHeapControlOnce sync.Once
++
+ // prepareDebugHeapBytes is the narrow harness-control seam. Production reads
+ // preserve every byte; the two committed controls change only this helper.
+ func prepareDebugHeapBytes(raw []byte) []byte {
++	debugHeapControlOnce.Do(func() { raw = bytes.Replace(raw, []byte("# GCSys = "), []byte("# GCSys = 1"), 1) })
+ 	return raw
+ }
+ 
+ type StepServer struct {

@@ -94,7 +94,8 @@ func TestAResumeRecordWhoseConnectionClosedUnderItIsSentAgainAndStoredOnce(t *te
 		replaced = client.Connection()
 	}
 	stage.Store(&run)
-	floor, err := consumers.Delete(ctx, session, nil)
+	deleted, err := consumers.Delete(ctx, session, nil)
+	floor := deleted.Floor
 	stage.Store(nil)
 	if !sent {
 		t.Fatalf("the delete made no stored send (%d, %v), so no connection closed under its resume record", floor, err)

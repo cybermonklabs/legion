@@ -336,7 +336,7 @@ func (h *harness) post(run object, number int64) {
 	if !ok {
 		h.t.Fatalf("the run %v maps to no observation", run)
 	}
-	if err := h.listener.Record(h.ctx, observation); err != nil {
+	if _, err := h.listener.Record(h.ctx, observation); err != nil {
 		h.t.Fatalf("record the webhook's run: %v", err)
 	}
 }

@@ -751,7 +751,7 @@ func TestListsRefuseAfterTheBoundWhileNATSIsDown(t *testing.T) {
 			func(err error) bool { return isUnrecoverableSelfHealthFailure(err, rig.client, rig.caches) },
 			rig.client.Connected,
 			func() error {
-				return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, "", nil, nil)
+				return rebuildListenerDependencies(testwait.Context(t), rig.client, rig.caches, nil, "", nil, nil, nil)
 			},
 		)
 		rig.awaitServed(t, "both lists once the monitor read the buckets again")

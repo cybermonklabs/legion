@@ -1,0 +1,28 @@
+{
+  "quantities": [
+    {"id":"T5","statistic":"max","value":2169,"unit":"sessions","window":"peak_hour","source":"measure-md 3.1","command":"traffic census sessions","object":"census/sessions"},
+    {"id":"T6","statistic":"rate","value":12,"unit":"sessions/min","window":"peak_hour","source":"measure-md 9.2 turnover assumption","command":"traffic sessions turnover","object":"traffic/turnover"},
+    {"id":"T1","statistic":"rate","family":"github","value":3.24,"unit":"messages/s","window":"peak_hour","source":"measure-md 1.4, 1.9","command":"traffic stored by-family","object":"traffic/stored/github"},
+    {"id":"T1","statistic":"rate","family":"legion","value":2.81,"unit":"messages/s","window":"peak_hour","source":"measure-md 1.4, 1.9","command":"traffic stored by-family","object":"traffic/stored/legion"},
+    {"id":"T1","statistic":"rate","family":"dispatch","value":2.08,"unit":"messages/s","window":"peak_hour","source":"measure-md 1.4, 1.9","command":"traffic stored by-family","object":"traffic/stored/dispatch"},
+    {"id":"T1","statistic":"rate","family":"envoy_kept","value":1.58,"unit":"messages/s","window":"peak_hour","source":"measure-md 1.4, 1.9","command":"traffic stored by-family","object":"traffic/stored/envoy_kept"},
+    {"id":"T1","statistic":"rate","family":"agent","value":0.48,"unit":"messages/s","window":"peak_hour","source":"measure-md 1.4, 1.9","command":"traffic stored by-family","object":"traffic/stored/agent"},
+    {"id":"T1","statistic":"rate","family":"other","value":4.12,"unit":"messages/s","window":"peak_hour","source":"measure-md 1.4, 1.9","command":"traffic stored by-family","object":"traffic/stored/other"},
+    {"id":"T3","statistic":"distribution","value":{"session":[{"recipients":0,"share":0.85},{"recipients":1,"share":0.12},{"recipients":2,"share":0.03}],"role":[{"recipients":1,"share":1}],"service_durable":[{"recipients":4,"share":0.5},{"recipients":5,"share":0.5}]},"unit":"recipients/message","window":"distribution","source":"measure-md 2.2, 2.3, 2.5","command":"traffic recipients distribution","object":"traffic/recipients"},
+    {"id":"T10","statistic":"rate","value":27.375,"unit":"registrations/s","window":"peak_hour","source":"measure-md 6.4 plus 25 percent control","command":"traffic registrations rate","object":"traffic/registrations"},
+    {"id":"T7","statistic":"distribution","value":[{"topics":1,"share":0.20},{"topics":2,"share":0.55},{"topics":3,"share":0.20},{"topics":21,"share":0.045},{"topics":141,"share":0.005}],"unit":"topics/session","window":"distribution","source":"measure-md 3.6","command":"traffic topics distribution","object":"traffic/topics"},
+    {"id":"T8","statistic":"max","value":2008,"unit":"roles","window":"peak_hour","source":"measure-md 3.5","command":"traffic census roles","object":"census/roles"},
+    {"id":"T9","statistic":"rate","value":1.06,"unit":"sends/s","window":"peak_hour","source":"measure-md 6.6","command":"traffic roles sends","object":"traffic/role-sends"},
+    {"id":"T14","statistic":"rate","route":"github","event":"workflow_run","value":9.19,"unit":"deliveries/s","window":"peak_hour","source":"measure-md 7.1, 7.2, 7.5","command":"traffic webhooks by-event","object":"traffic/webhooks/github/workflow_run"},
+    {"id":"T14","statistic":"rate","route":"github","event":"check_run","value":8.57,"unit":"deliveries/s","window":"peak_hour","source":"measure-md 7.1, 7.2, 7.5","command":"traffic webhooks by-event","object":"traffic/webhooks/github/check_run"},
+    {"id":"T14","statistic":"rate","route":"github","event":"pull_request","value":3.98,"unit":"deliveries/s","window":"peak_hour","source":"measure-md 7.1, 7.2, 7.5","command":"traffic webhooks by-event","object":"traffic/webhooks/github/pull_request"},
+    {"id":"T14","statistic":"rate","route":"github","event":"push","value":3.06,"unit":"deliveries/s","window":"peak_hour","source":"measure-md 7.1, 7.2, 7.5","command":"traffic webhooks by-event","object":"traffic/webhooks/github/push"},
+    {"id":"T14","statistic":"rate","route":"github","event":"pull_request_review_comment","value":2.45,"unit":"deliveries/s","window":"peak_hour","source":"measure-md 7.1, 7.2, 7.5","command":"traffic webhooks by-event","object":"traffic/webhooks/github/pull_request_review_comment"},
+    {"id":"T14","statistic":"rate","route":"github","event":"pull_request_review","value":1.84,"unit":"deliveries/s","window":"peak_hour","source":"measure-md 7.1, 7.2, 7.5","command":"traffic webhooks by-event","object":"traffic/webhooks/github/pull_request_review"},
+    {"id":"T14","statistic":"rate","route":"github","event":"issue_comment","value":1.53,"unit":"deliveries/s","window":"peak_hour","source":"measure-md 7.1, 7.2, 7.5","command":"traffic webhooks by-event","object":"traffic/webhooks/github/issue_comment"},
+    {"id":"T14","statistic":"rate","route":"slack","event":"event_callback","value":0.0042,"unit":"deliveries/s","window":"peak_hour","source":"measure-md 7.1, 7.2, 7.5","command":"traffic webhooks by-event","object":"traffic/webhooks/slack/event_callback"},
+    {"id":"T1","statistic":"count","value":1000,"unit":"stored_messages","window":"busiest_minute","source":"measure-md 1.5","command":"traffic stored busiest-minute","object":"traffic/burst/direct"},
+    {"id":"T14","statistic":"count","value":798,"unit":"stored_messages","window":"busiest_minute","source":"measure-md 1.5","command":"traffic stored busiest-minute","object":"traffic/burst/webhook"},
+    {"id":"T21","statistic":"rate","value":85,"unit":"requests/s","window":"peak_hour","source":"register-md F-envoy-132","command":"traffic questions rate","object":"traffic/question-map"}
+  ]
+}

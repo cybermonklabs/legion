@@ -125,6 +125,7 @@ func copyTuning(from *intakeTuning) *intakeTuning {
 		headWriteMaxDeliveries:  from.headWriteMaxDeliveries,
 		headWriteRedeliverAfter: from.headWriteRedeliverAfter,
 		createDurable:           from.createDurable,
+		counts:                  from.counts,
 		log:                     from.log,
 	}
 	to.callWait.Store(from.callWait.Load())

@@ -102,6 +102,13 @@ const (
 	// grants its calls, so a hub that runs none refuses both its write and its read, which both
 	// sides read as no project being private.
 	PrivateProjectsBucket = "envoy_private_projects"
+	// CensusBucket holds the stream census's committed records (internal/censusstate): the
+	// census frontier and the floor checkpoint, on file storage, one entry of history and no
+	// maximum age. It is in no ListenerBuckets list: only the grants of a listener that gives its
+	// sessions consumer delivery hold its calls (natsgrant.Census), so the host, Dispatch and edge
+	// users neither reach it nor have their listener's keeper read it. A listener adds it to its
+	// keeper once its grant has let the store open it (Client.KeepBucket).
+	CensusBucket = "envoy_census"
 )
 
 // ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists
@@ -395,6 +402,21 @@ func DeliverSubject(sessionID string) string {
 // none.
 const RelayReplyPrefix = NotificationTopicPrefix + "envoy.relayreply."
 
+// The replies a session sends on a relay frame's reply subject, each exactly one ASCII word: the
+// listener's session relay reads them (cmd/listener's sessionRelays.onReply), its relay socket
+// passes on no other body, and every session client and stand-in answers with them.
+const (
+	// RelayReplyReceived: the frame decoded, before any host work. The receipt.
+	RelayReplyReceived = "received"
+	// RelayReplyProgress: the frame is held unwritten; its ack wait starts again.
+	RelayReplyProgress = "progress"
+	// RelayReplyDone: the frame is written (or skipped); the message is acked. Also a receipt.
+	RelayReplyDone = "done"
+	// RelayReplyNak: the session cannot take the frame; the server delivers it again after the
+	// delay the message's own delivery count earns (cmd/listener's relayNakDelayFor).
+	RelayReplyNak = "nak"
+)
+
 // SessionReplySubject is the reply subject of one request made of session sessionID,
 // <inbox>.<session id>.<token>: inbox a reply inbox of the requester's own (nats.NewInbox), or an
 // edge listener's receipt family and a nuid (RelayReplyPrefix), then the session's id, then a
@@ -456,9 +478,10 @@ const ConnectionProbeHeader = "Envoy-Probe"
 // KeptTopicPrefix begins the listener's kept lane: the role messages it kept because it could not
 // deliver them and the drain cursors over them (cmd/listener/role_keep.go). The listener alone
 // publishes under it and reads it, no session may register a topic under it
-// (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one: the
-// stream carries the prefix (streamCarriedSubjects) where no consumer filter does
-// (StreamSubjects).
+// (ReachesPrivateStreamSubject), and no consumer of the notification stream delivers one to a
+// session: the stream carries the prefix (streamCarriedSubjects) where no consumer filter does
+// (StreamSubjects), and the census durable, which has no filter, only counts what it is handed
+// (CensusDurable).
 const KeptTopicPrefix = NotificationTopicPrefix + "envoy.kept."
 
 // KeptRoleSubjectPrefix begins every role's default kept lane (KeptRoleSubject). The kept-role
@@ -589,8 +612,12 @@ var streamSubjects = []string{
 // copy still carries its role topic in the envelope, so a consumer handed one would deliver it as
 // a role message and re-trigger role delivery on every listener, and a drain cursor, a resume
 // record and a takeover record are no envelope at all. The listener reads the lanes itself instead
-// (cmd/listener/role_keep.go, cmd/listener/role_takeover.go, SessionConsumers). A lane added here
-// is carried by the stream and kept out of every consumer's filter by that one list.
+// (cmd/listener/role_keep.go, cmd/listener/role_takeover.go, SessionConsumers). The census durable
+// (CensusDurable) is the one consumer that carries them: it has no filter at all and is made
+// outside consumerFilterSubjects (SessionConsumers.MakeCensusConsumer), so it is handed every
+// stored message to count it, and it delivers none to a session, so a kept copy it is handed
+// starts no role delivery. A lane added here is carried by the stream and by the census, and kept
+// out of every other consumer's filter by that one list.
 var listenerOwnStreamLanes = []string{KeptTopicPrefix + ">", SessionResumeSubjectPrefix + ">", TakeoverSubjectPrefix + ">"}
 
 // ListenerOwnLanes reports the lanes the stream carries for the listener itself
@@ -1063,7 +1090,11 @@ func purgeLegacyRoleMessages(js nats.JetStreamContext) error {
 
 // consumerFilterSubjects is subjects without the listener's own lanes
 // (listenerOwnStreamLanes), the list a consumer's filter may carry: the stream's own list holds
-// both prefixes (streamCarriedSubjects) and no consumer filter ever does.
+// those lanes (streamCarriedSubjects) and no consumer filter ever does. The census durable
+// (CensusDurable) is the one consumer that carries them: it is made outside this list, with no
+// filter at all (SessionConsumers.MakeCensusConsumer), and the migration of legacy filters
+// (migrateLegacyConsumerFilters) leaves it as it is, since it rewrites only a consumer whose one
+// filter is notifications.>.
 func consumerFilterSubjects(subjects []string) []string {
 	return slices.DeleteFunc(slices.Clone(subjects), func(subject string) bool {
 		return slices.ContainsFunc(listenerOwnStreamLanes, func(lane string) bool {
@@ -1072,8 +1103,20 @@ func consumerFilterSubjects(subjects []string) []string {
 	})
 }
 
-func migrateLegacyConsumerFilters(js nats.JetStreamContext, subjects []string) error {
-	for name := range js.ConsumerNames(Stream) {
+// migrateLegacyConsumerFilters rewrites the filter of each consumer of the stream whose one filter
+// is notifications.>, which took the role lanes, to subjects without the listener's own lanes
+// (consumerFilterSubjects). It lists the stream's consumers first, every page through pages within
+// ctx (listConsumerNames), and a page that fails fails the migration with that page's error before
+// any consumer is read or rewritten. Each listed consumer is then read and, when its filter is the
+// legacy one, updated through js, and the first read or update that fails, a refusal of a consumer
+// the grant does not reach among them (Dispatch's grant reads no consumer but its own durables'),
+// fails the migration with its error.
+func migrateLegacyConsumerFilters(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, subjects []string) error {
+	names, err := listConsumerNames(ctx, pages)
+	if err != nil {
+		return err
+	}
+	for _, name := range names {
 		info, err := js.ConsumerInfo(Stream, name)
 		if err != nil {
 			return err
@@ -1091,11 +1134,14 @@ func migrateLegacyConsumerFilters(js nats.JetStreamContext, subjects []string) e
 	return nil
 }
 
-func migrateRoleLanesOffStream(js nats.JetStreamContext, oldConfig, newConfig *nats.StreamConfig) error {
+// migrateRoleLanesOffStream moves the role lanes off a stream whose old subjects capture them and
+// whose new ones do not: the legacy filters of its consumers first (migrateLegacyConsumerFilters,
+// which lists them through pages within ctx), then the purge of the role lanes' messages.
+func migrateRoleLanesOffStream(ctx context.Context, js nats.JetStreamContext, pages consumerNamesPages, oldConfig, newConfig *nats.StreamConfig) error {
 	if !streamCapturesRoleLanes(oldConfig.Subjects) || streamCapturesRoleLanes(newConfig.Subjects) {
 		return nil
 	}
-	if err := migrateLegacyConsumerFilters(js, newConfig.Subjects); err != nil {
+	if err := migrateLegacyConsumerFilters(ctx, js, pages, newConfig.Subjects); err != nil {
 		return err
 	}
 	return purgeLegacyRoleMessages(js)
@@ -1233,7 +1279,10 @@ const (
 // cfg's Replicas is the deployment's replica count and its MaxBytes the deployment's byte limit, 0
 // when it sets none. defaultsAnUnsetCap is what the connected server is, read from the version it
 // answers (serverDefaultsAnUnsetCap): whether a deployed stream with no consumer cap is one the
-// server caps at a default of its own.
+// server caps at a default of its own. pages is the page sender of the stream's consumer names on
+// the connection js sends on (consumerNamesOn), through which the move of the role lanes off a
+// deployed stream that still carries them lists the stream's consumers within ctx
+// (migrateRoleLanesOffStream); a page that fails fails the ensure with its error.
 //
 // A deployed stream stamped with a generation higher than streamConfigGeneration was set by a
 // newer build, which owns its settings: it is left exactly as it is, so while two builds run the
@@ -1316,7 +1365,7 @@ const (
 // as leader (leaderNotServing). Its lines, the reconciliation's and those of its waits, go to
 // logger. The start's hang guard is startHangGuard unless ctx carries another, the client's own
 // (WithStartHangGuard, Client.ensureStream, withStartGuard).
-func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
+func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, pages consumerNamesPages, cfg *nats.StreamConfig, defaultsAnUnsetCap bool, at streamEnsure) ([]string, error) {
 	ctx, cancel := hangGuard(ctx, startGuardOf(ctx))
 	defer cancel()
 	ctx = withReadLimit(ctx)
@@ -1387,7 +1436,7 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		return err
 	}
 	migratingRoleLanes := streamCapturesRoleLanes(info.Config.Subjects) && !streamCapturesRoleLanes(desired.Subjects)
-	if err := written("migrate", func() error { return migrateRoleLanesOffStream(js, &info.Config, &desired) }); err != nil {
+	if err := written("migrate", func() error { return migrateRoleLanesOffStream(ctx, js, pages, &info.Config, &desired) }); err != nil {
 		return nil, err
 	}
 	// An update sent again is reconciled from the stream as its read found it, and none is sent

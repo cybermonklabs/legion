@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/intake/delivery"
@@ -44,12 +45,12 @@ func (p *faultyPublisher) PublishEachWithin(ctx context.Context, item contracts.
 // refusingFold is a fold that refuses every CI record and every CI suite record for good.
 type refusingFold struct{}
 
-func (refusingFold) Record(context.Context, contracts.CIObservation) error {
-	return fmt.Errorf("%w: the record is past its bound", bus.ErrTooLarge)
+func (refusingFold) Record(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return "", fmt.Errorf("%w: the record is past its bound", bus.ErrTooLarge)
 }
 
-func (refusingFold) RecordSuite(context.Context, contracts.CIObservation) error {
-	return fmt.Errorf("%w: the suite record is past its bound", bus.ErrTooLarge)
+func (refusingFold) RecordSuite(context.Context, contracts.CIObservation) (cistore.Decision, error) {
+	return "", fmt.Errorf("%w: the suite record is past its bound", bus.ErrTooLarge)
 }
 
 // actionsSuite is a completed check suite of GitHub Actions, the one App whose suite the fold

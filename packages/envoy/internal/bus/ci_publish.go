@@ -46,7 +46,7 @@ func (c *Client) PublishCIObservation(ctx context.Context, item contracts.Envelo
 		return StoredAck{}, err
 	}
 	header := nats.Header{nats.ExpectedStreamHdr: []string{CIEventsStream}}
-	ack, err := c.publishStoredEnvelope(ctx, item.Topic, item, ciMessageID(item, header), header)
+	ack, err := c.publishStoredEnvelope(ctx, CallerStoredPublish, item.Topic, item, ciMessageID(item, header), header)
 	if err != nil {
 		return StoredAck{}, ciRefusal(err)
 	}

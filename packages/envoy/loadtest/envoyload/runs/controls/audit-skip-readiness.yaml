@@ -1,0 +1,57 @@
+# A control of h-v-api-audit: runs/h-v-api-audit.yaml with knob audit_skip_readiness, which makes
+# the first /varz read before /subsz lists every audit connection, so audit.readiness fails.
+# README "Knobs" and "The checks of side A".
+checks: [h-v-api-audit]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: []
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+audit:
+  nojs: false
+phases:
+  - name: stepped
+    profile: provisional-measure-2026-12-01
+    steps: [1, 2, 4, 6, 8, 10]
+    ramp: 1m
+    step_duration: 5m
+settle:
+  bound: 2m
+knobs:
+  audit_skip_readiness: true
+expect_fail: [audit.readiness]

@@ -1,0 +1,61 @@
+{
+  "memory": 338,
+  "storage": 552,
+  "reserved_memory": 0,
+  "reserved_storage": 0,
+  "accounts": 1,
+  "ha_assets": 9,
+  "api": {
+    "level": 5,
+    "total": 14,
+    "errors": 0
+  },
+  "server_id": "NCV4W2574E2SRYQXNNOHHYID7OFYPI4NYZSK7BRG2ABGH5WROEQHHQUL",
+  "now": "2026-12-09T23:57:37.644260308Z",
+  "config": {
+    "max_memory": 268435456,
+    "max_storage": 2147483648,
+    "store_dir": "/work/cluster/store-0/jetstream",
+    "sync_interval": 120000000000,
+    "compress_ok": true,
+    "strict": true
+  },
+  "limits": {
+    "default_max_consumers": 1000
+  },
+  "streams": 4,
+  "consumers": 4,
+  "messages": 10,
+  "bytes": 890,
+  "meta_cluster": {
+    "name": "envoy-spike",
+    "leader": "nats-1",
+    "peer": "yrzKKRBu",
+    "replicas": [
+      {
+        "name": "nats-1",
+        "current": true,
+        "active": 985511107,
+        "peer": "yrzKKRBu"
+      },
+      {
+        "name": "nats-2",
+        "current": false,
+        "active": 0,
+        "peer": "cnrtt3eg"
+      }
+    ],
+    "cluster_size": 3,
+    "quorum_needed": 2,
+    "pending": 0,
+    "pending_requests": 0,
+    "pending_infos": 0,
+    "snapshot": {
+      "pending_entries": 0,
+      "pending_size": 0,
+      "last_time": "2026-12-09T23:55:16.260108573Z",
+      "last_duration": 48443
+    }
+  },
+  "total": 1
+}

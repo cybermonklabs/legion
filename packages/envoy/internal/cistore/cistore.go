@@ -662,7 +662,7 @@ func openBucket(ctx context.Context, nc *nats.Conn, o openOpts) (bus.KeyValue, e
 	if o.kv != nil {
 		return *o.kv, givenHandle(*o.kv)
 	}
-	js, err := nc.JetStream(nats.MaxWait(10 * time.Second))
+	js, err := bus.JetStreamOn(nc, nats.MaxWait(10*time.Second))
 	if err != nil {
 		return bus.KeyValue{}, err
 	}
@@ -805,7 +805,8 @@ func (w *Writer) RecordRuns(ctx context.Context, observations []contracts.CIObse
 // RecordSuite folds one check_suite observation into the head's record and reports whether that
 // changed it, as RecordRuns does.
 func (w *Writer) RecordSuite(ctx context.Context, observation contracts.CIObservation) (bool, error) {
-	return w.store.recordSuite(ctx, observation, byRead)
+	changed, _, err := w.store.recordSuite(ctx, observation, byRead)
+	return changed, err
 }
 
 // RecordStatus folds one commit status into the head's record and reports whether that changed
@@ -1339,15 +1340,41 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 	return s.watcher.WaitReady(ctx)
 }
 
+// Decision is what the record's rules decided about one check observation of a webhook
+// (Store.Record, Store.RecordSuite): the webhook handler counts each in
+// envoy_ci_observations_total, whose `outcome` values these are.
+type Decision string
+
+const (
+	// DecisionNew is an observation of a check run or a suite the record did not hold.
+	DecisionNew Decision = "new"
+	// DecisionTransition is an observation of a held check run or suite whose state the record took
+	// as new: a newer run of the check's name, or a later state of the same run or suite.
+	// The merge window's own run preserves a waiting claim (applyCheckRun).
+	DecisionTransition Decision = "transition"
+	// DecisionRepeat is an observation the record holds already, or holds a newer one of: a
+	// redelivery, a duplicate or a late copy. It changes no state of the head; one that restores
+	// only what an earlier writer dropped (a run's AppID, a suite's NoPullRequest) is written and is
+	// a repeat too.
+	DecisionRepeat Decision = "repeat"
+)
+
 // Record folds one check observation of a webhook into the per-commit state via CAS, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
-// the error alone, which is the shape webhook.CIRecorder takes and all the webhook handler has a
-// use for.
-func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
+// what the record's rules decided (applyCheckRun), which the webhook handler counts, or the error
+// of a write that failed, with no decision. The decision is the one of the apply whose record was
+// written, a retry's included, which the outcome of update follows.
+func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
+	var decision Decision
 	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, func(st *State) bool {
-		return s.applyCheckRun(st, observation)
+		changed, decided := s.applyCheckRun(st, observation)
+		decision = decided
+		return changed
 	}))
-	return err
+	if err != nil {
+		return "", err
+	}
+	return decision, nil
 }
 
 // recordRuns folds every check run of observations, all of one head, into that head's record as
@@ -1371,7 +1398,7 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, func(st *State) bool {
 		changed := false
 		for _, observation := range observations {
-			if s.applyCheckRun(st, observation) {
+			if applied, _ := s.applyCheckRun(st, observation); applied {
 				changed = true
 			}
 		}
@@ -1379,9 +1406,11 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 	}))
 }
 
-// applyCheckRun folds one check run into st and reports whether that changed it. A run older than
-// the one st holds of its name (checkRunIDIsOlder), and an observation of the same run that may
-// not replace the held one (observationMayReplace, which ranks a finished run over a running or
+// applyCheckRun folds one check run into st and reports whether that changed it, and what it
+// decided (Decision): new for a name st did not hold, transition for a changed run it did hold,
+// and repeat for an unchanged run, an older observation or a change of AppID alone.
+// A run older than the one st holds of its name (checkRunIDIsOlder), and an observation of the same
+// run that may not replace the held one (observationMayReplace, which ranks a finished run over a running or
 // queued one), change nothing, and neither does one st already holds. A change stamps the record's
 // LastEventAt on the store's clock. The record keeps the App that posted each run (Check.AppID).
 // An observation that differs from the held run only in the App it names is written and moves
@@ -1412,7 +1441,7 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 // of a run of its name that was not (a run of that name from another App, or an earlier run that
 // holds no mark), whose snapshot moves -- re-arms the record (rearm), which takes a held claim
 // away, and clears SettledHash, whether or not rearm acted.
-func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bool {
+func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) (bool, Decision) {
 	if st.Checks == nil {
 		st.Checks = map[string]Check{}
 	}
@@ -1420,7 +1449,7 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 	current, held := st.Checks[key]
 	if held && (checkRunIDIsOlder(observation.CheckRunID, uint64(current.CheckRunID)) ||
 		(observation.CheckRunID == uint64(current.CheckRunID) && !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, current.Status))) {
-		return false
+		return false, DecisionRepeat
 	}
 	next := Check{
 		Name:       observation.CheckName,
@@ -1437,27 +1466,31 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 		next.MergeWindow = s.mergeWindowRun(observation)
 	}
 	if held && current == next {
-		return false
+		return false, DecisionRepeat
 	}
 	if held {
 		named := current
 		named.AppID = next.AppID
 		if named == next {
 			st.Checks[key] = next
-			return true
+			return true, DecisionRepeat
 		}
 	}
 	st.Checks[key] = next
 	st.LastEventAt = s.clock.Now().UnixMilli()
+	decision := DecisionNew
+	if held {
+		decision = DecisionTransition
+	}
 	if next.MergeWindow && (!held || current.MergeWindow) {
 		if st.SettledEmitted {
 			rearm(st)
 		}
-		return true
+		return true, decision
 	}
 	rearm(st)
 	st.SettledHash = ""
-	return true
+	return true, decision
 }
 
 // mergeWindowRun reports whether the listener may first mark observation as the window's run:
@@ -1469,20 +1502,24 @@ func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for
 // it no longer than ctx allows (update), and sets the record's webhook mark (marked). It answers
-// the error alone, as Record does.
-func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObservation) error {
-	_, err := s.recordSuite(ctx, observation, byWebhook)
-	return err
+// what the record's rules decided (recordSuite), or the error of a write that failed, as Record
+// does.
+func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObservation) (Decision, error) {
+	_, decision, err := s.recordSuite(ctx, observation, byWebhook)
+	return decision, err
 }
 
 // recordSuite is the one body both forms of RecordSuite share, and reports whether the
-// observation changed the head's record: an observation that repeats the stored suite changes
-// nothing. One that differs from the stored suite only in whether GitHub listed a pull request on
-// it (NoPullRequest) is written and moves neither the settlement nor the quiet period, as a newer
-// commit status in the same state does (recordStatus): the snapshot (Hash) leaves that fact out,
+// observation changed the head's record, and what the record's rules decided (Decision), the
+// latter only when the write succeeded: an observation that repeats the stored suite, or one older
+// than it, changes nothing and is a repeat. One that differs from the stored suite only in whether
+// GitHub listed a pull request on it (NoPullRequest) is a repeat too, written, and moves neither
+// the settlement nor the quiet period, as a newer commit status in the same state does
+// (recordStatus): the snapshot (Hash) leaves that fact out,
 // and a listener of the release before writes the record without it, so a Dispatch writing it
 // back after each such write must not re-arm a head that listener has claimed or settled.
-// Every other change re-arms the head, clears SettledHash and restarts the quiet period.
+// Every other change re-arms the head, clears SettledHash and restarts the quiet period: new for a
+// suite the record did not hold, and a transition for one it did.
 //
 // A workflow run waiting for a person to approve it (awaitsApproval), from either source, is
 // written with the status waiting (approvalWaitStatus), its conclusion action_required and
@@ -1495,8 +1532,9 @@ func (s *Store) RecordSuite(ctx context.Context, observation contracts.CIObserva
 // approved suite, at a newer updated_at, replaces this form. A record a listener that writes no
 // mark wrote again holds the form without NoPullRequest, and the next read writes it back as a
 // change of the listing alone.
-func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
-	return s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, func(st *State) bool {
+func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, Decision, error) {
+	var decision Decision
+	changed, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(source, func(st *State) bool {
 		if st.Suites == nil {
 			st.Suites = map[string]Suite{}
 		}
@@ -1511,7 +1549,9 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 		if awaitsApproval(next) {
 			next.Status = approvalWaitStatus
 		}
+		decision = DecisionNew
 		if current, ok := st.Suites[observation.SuiteID]; ok {
+			decision = DecisionRepeat
 			if !observationMayReplace(observation.ObservedAt, current.ObservedAt, observation.Status, reportedStatus(current)) || current == next {
 				return false
 			}
@@ -1521,6 +1561,7 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 				st.Suites[observation.SuiteID] = next
 				return true
 			}
+			decision = DecisionTransition
 		}
 		st.Suites[observation.SuiteID] = next
 		rearm(st)
@@ -1528,6 +1569,10 @@ func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObserva
 		st.LastEventAt = s.clock.Now().UnixMilli()
 		return true
 	}))
+	if err != nil {
+		return false, "", err
+	}
+	return changed, decision, nil
 }
 
 // recordStatus folds one commit status into the head's record and reports whether that changed

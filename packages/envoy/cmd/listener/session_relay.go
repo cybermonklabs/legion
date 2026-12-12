@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -55,19 +56,15 @@ const (
 	// relayGapRepositoryWithheld is relayHeaderGapReason's value for a gap of GitHub events the
 	// edge withheld because no fresh repository answer could say they were the session's.
 	relayGapRepositoryWithheld = "repository_withheld"
-)
-
-// The replies a session sends on a frame's reply subject, each exactly one ASCII word.
-const (
-	// relayReplyReceived: the frame decoded, before any host work. The receipt.
-	relayReplyReceived = "received"
-	// relayReplyProgress: the frame is held unwritten; its ack wait starts again.
-	relayReplyProgress = "progress"
-	// relayReplyDone: the frame is written (or skipped); the message is acked. Also a receipt.
-	relayReplyDone = "done"
-	// relayReplyNak: the session cannot take the frame; the server delivers it again after the
-	// delay the message's own delivery count earns (relayNakDelayFor).
-	relayReplyNak = "nak"
+	// relayHeaderAnswer marks a reply on a frame's receipt subject that a listener wrote itself
+	// rather than the session: relayAnswerWithheld, the edge's relay socket answering a frame it
+	// withholds (relaySocket.withhold), with the verdict's reason in relayHeaderAnswerReason. The
+	// owning relay takes such a reply as a refusal of the message, never as the session's receipt,
+	// completion or nak, and acknowledges by its body as for any reply (onReply). A relay that reads
+	// no header reads the body alone, which is the same.
+	relayHeaderAnswer       = "Envoy-Relay-Answer"
+	relayHeaderAnswerReason = "Envoy-Relay-Answer-Reason"
+	relayAnswerWithheld     = "withheld"
 )
 
 const (
@@ -167,13 +164,19 @@ const (
 
 // relayNotice is what the relay loop has been told about a session since it last took its events:
 // their flags; heard, the highest mark (sessionDelivery.mark) of the registrations with a new epoch
-// among them, which decides a restart (relayRun.restartedBefore); and woke, the highest mark of
+// among them, which decides a restart (relayRun.restartedBefore); woke, the highest mark of
 // every registration and role claim among them, which the wake of a running relay carries
-// (relayRun.wake).
+// (relayRun.wake); and floor, the latest floor of the session's consumer a registration among them
+// handed on (relayConsumerFloor), which a running relay takes (sessionRelays.floorOffered). A
+// notice that carries no floor leaves it. Two registrations of one session can hand theirs on in
+// another order than they read them, since each lets the session's lock go before it tells the
+// relay. The order does not matter: the relay takes a floor only of the consumer its latest start
+// left standing, and every floor that consumer reported stays true.
 type relayNotice struct {
 	event relayEvent
 	heard uint64
 	woke  uint64
+	floor relayConsumerFloor
 }
 
 // relayOutcome tells the relay whether to stop or how to wait before restarting at the ack floor.
@@ -242,10 +245,10 @@ type sessionRelays struct {
 	sessions  *session.SessionRegistry
 	machineID string
 	logger    *logging.Logger
-	// inbox is the listener's reply inbox, or an edge listener's receipt subject under its
-	// machine's family (natsgrant.EdgeRelayReplyPrefix; startSessionRelays), and replyPrefix it and
-	// a dot: a frame's reply subject is replyPrefix<session id>.<token> (bus.SessionReplySubject),
-	// and one subscription to the inbox's wildcard hears every reply.
+	// inbox is the relay's session reply inbox (sessionReplyInbox): a plain reply inbox, or an
+	// edge listener's receipt subject under its machine's family (natsgrant.EdgeRelayReplyPrefix),
+	// and replyPrefix it and a dot: a frame's reply subject is replyPrefix<session id>.<token>
+	// (bus.SessionReplySubject), and one subscription to the inbox's wildcard hears every reply.
 	inbox       string
 	replyPrefix string
 	// pauseFirst and pauseMax bound a paused relay's backoff; receiptWait bounds how long its
@@ -319,28 +322,75 @@ type sessionRelays struct {
 	runs     inflight
 	loopDone chan struct{}
 
-	// eventsMu guards events and ownershipChanged, which the loop takes each time wake fires.
+	// eventsMu guards events, ownershipChanged and ownershipLost, which the loop takes each time
+	// wake fires, and the ownership transition setOwned makes beside them. ownershipLost is the
+	// loss latch: set by a change from owned to not owned, and kept until the loop drains it with
+	// stopAll, whatever ownership reads by then (loop).
 	eventsMu         sync.Mutex
 	events           map[string]relayNotice
 	ownershipChanged bool
-	wake             chan struct{}
+	ownershipLost    bool
+	// ownedBind is the bind evidence captured at the latest true transition, under eventsMu.
+	// Publishing the next bind's evidence alone does not change the gain the loop reads.
+	ownedBind *bindEvidence
+	wake      chan struct{}
+	// beforeOwnershipDrain, when set, runs where the observation build's
+	// listener-before-ownership-drain holds the loop, after a wake and before the loop takes its
+	// events, with no mutex held: a package test holds the loop there while setOwned's callers
+	// run. beforeStartRecord, when set, runs where relay-start-after-judgment-before-record holds a
+	// gain's relay start, after its judgment and before its record, with no mutex held, for the
+	// point the start reaches it for: a package test holds the record's line there while the
+	// process binds again. beforeGapSettle, when set, runs in a pass that found a session not this
+	// listener's to relay, after its read of the session's entry and before it settles the
+	// session's gap mark (gapNotices.notWanted), with no mutex held: a package test registers the
+	// session there, so the pass settles on an entry older than the answer's. All three nil in
+	// production; set before the first wake and read-only after.
+	beforeOwnershipDrain func()
+	beforeStartRecord    func(observationPoint)
+	beforeGapSettle      func(sessionID string, why relayCancelReason, revision uint64)
 
 	// relays is each session's current relay; only the loop reads or writes it.
 	relays map[string]*relayRun
 	// listed holds, by session id, the consumers listed for the relays that gaining the durable
 	// binding starts together (listConsumers), until each relay's start takes its own; nil
-	// otherwise. listedAt is the mark taken before that list. listRefusedLogged is set once a list
+	// otherwise. listedAt is the mark taken before that list. gain is the evidence of the bind whose
+	// gain the loop applies (bindings), which each relay that gain starts keeps
+	// (relayRecord.gain); nil otherwise. gaining is set while the loop applies a gain, which makes
+	// each relay it starts one the gain made, and registering holds the sessions a registration
+	// was under way for since the pass took its notices (relayRegistrations.take), whose relays a
+	// pass starts are ones a registration made (startCauseOf). listRefusedLogged is set once a list
 	// refused for want of the grant is logged. Only the loop reads or writes them.
 	listed            map[string]*jetstream.ConsumerInfo
 	listedAt          uint64
+	gain              *bindEvidence
+	gaining           bool
+	registering       map[string]struct{}
 	listRefusedLogged bool
+	// bindings is the listener's holder of its binds' evidence, which every successful bind
+	// publishes into before it calls setOwned(true); nil, which judges no binding move, for a relay
+	// a test gives the binding by setOwned alone. startSessionRelays sets this pointer before
+	// registering session-cache callbacks, and no caller replaces it.
+	bindings *bindEvidenceHolder
+	// log writes the relay log records (relay_log.go), nil for none. main sets it before the first
+	// setOwned(true), and it is read-only after.
+	log *relayLog
+	// moves is each session's machine mark (relayMoveMarks), which a registration sets before its
+	// entry write, or a change of the session cache sets (onChange), and the relay's first start
+	// takes; the registrations reach it through the delivery (sessionDelivery.moves).
+	moves relayMoveMarks
+	// registrations is each session's registrations under way through this listener
+	// (relayRegistrations), which the registrations begin and settle through the delivery
+	// (sessionDelivery.registrations), and the loop takes after each take of its notices.
+	registrations *relayRegistrations
 
 	// restarts holds a token for each relay restarting its consumer, relayRestartLimit at most.
 	restarts chan struct{}
 
-	// framesMu guards frames, each relay's outstanding and unanswered frames, and refusedLoggedAt
+	// framesMu guards frames, each relay's outstanding and unanswered frames, refusedLoggedAt
 	// and refusedHeld: when onReply last wrote its line for a reply naming another session than
-	// its frame's, and how many such replies it has held back since (relayRefusedReplyLogEvery).
+	// its frame's, and how many such replies it has held back since (relayRefusedReplyLogEvery);
+	// and each relay's identity record (delivery_identity.go): records, forgotten, the relays'
+	// totals openReceipts and awaitingReceipts, and each run's relay and returned.
 	framesMu sync.Mutex
 	// frames maps the token of every frame awaiting done or nak to it: the random last token of
 	// its reply subject, 128 random bits (publishFrame, bus.SessionReplySubject), so a session that
@@ -353,10 +403,25 @@ type sessionRelays struct {
 	frames          map[string]*relayFrame
 	refusedLoggedAt time.Time
 	refusedHeld     int
+	// records is every relay's identity record the finisher has not ended (relayRecord).
+	records map[*relayRecord]struct{}
+	// forgotten maps a forgotten frame's token to its receipt metadata alone, for a message its
+	// relay has not settled. A late reply counts once and answers the server nothing
+	// (onReply, relayForgottenTokensKept).
+	forgotten map[string]relayReceipt
+	// openReceipts and awaitingReceipts are the sums over records of their open receipts and of
+	// their messages framed with no receipt yet, which the gauges read (deliveryOutcomes).
+	openReceipts, awaitingReceipts int
 
 	// passed is the stored messages each relay acknowledged without a frame because the frame was
 	// too large to relay (passTooLarge), which each get one WARN (relayPassedSet).
 	passed relayPassedSet
+
+	// gaps is each session's gap mark between a registration's answer and the session's next
+	// frame (gapNotices), which counts each gap notice once; the registrations reach it through
+	// the delivery (sessionDelivery.gaps), publishFrame tells it of each frame, and a pass that
+	// finds the session not this listener's to relay settles it (apply).
+	gaps gapNotices
 }
 
 // relayPassedSet is the stored messages the relays acknowledged without a frame, because the frame
@@ -534,7 +599,15 @@ func relayCancelledFor(ctx context.Context) relayCancelReason {
 // session stops answering pauses (relayPaused) and goes on probing it.
 type relayRun struct {
 	sessionID string
-	cancel    context.CancelCauseFunc
+	// id is the run's id, new at each run's start; the run's context carries it, and its relay's
+	// id, to its pulls (bus.WithPullOrigin).
+	id     string
+	cancel context.CancelCauseFunc
+	// relay is the identity record of the relay the run belongs to (sessionRelays.relayFor), nil
+	// for a run a test drives by hand; returned is set once the run's goroutine has returned
+	// (sessionRelays.runExited). Both under sessionRelays.framesMu.
+	relay    *relayRecord
+	returned bool
 	// done is closed once the run's goroutine has returned.
 	done chan struct{}
 	// lockedAt is when the run's last restart took the session's lock, on the relay's clock, after
@@ -568,9 +641,11 @@ type relayRun struct {
 	// listed is the session's consumer as the burst that started the run listed it
 	// (sessionRelays.listed), which its first restart keeps without a call when it can
 	// (bus.SessionConsumers.KeepListed); nil for a run started alone, and after that first restart.
-	// listedAt is the mark taken before that list.
+	// listedAt is the mark taken before that list. gain is the evidence of the bind whose gain
+	// started the run (sessionRelays.gain), which its relay keeps, nil for a run no gain started.
 	listed   *jetstream.ConsumerInfo
 	listedAt uint64
+	gain     *bindEvidence
 	// outstanding holds the run's frames awaiting done or nak, by token; unanswered holds, in the
 	// order they were sent, its frames the session may not have answered yet. Both under
 	// sessionRelays.framesMu.
@@ -742,6 +817,18 @@ type relayFrame struct {
 	// socket withholding it on a replica with no fresh answer), so onReply re-marks the session by
 	// this, and the mark is not lost to a frame that never reached the client.
 	gapMark string
+	// streamSeq and streamID are the stored message's stream sequence and the stream's identity,
+	// which name it in its relay's identity record (relayIdentityKey). relay is that record, nil
+	// for a frame of a run a test drives by hand, and identity the message's entry in it, nil for a
+	// copy of a message the record settled. again is set for a copy that is not the message's
+	// first send in the relay, and afterNak for the copy after the session's own nak of it, which
+	// counts in that nak (sessionRelays.frameRecordedLocked). All set before the frame is published.
+	streamSeq uint64
+	streamID  string
+	relay     *relayRecord
+	identity  *relayIdentity
+	again     bool
+	afterNak  bool
 }
 
 // relayEdgeInFlight is how many of a session's frames an edge listener's relay holds in flight,
@@ -751,21 +838,34 @@ type relayFrame struct {
 // prompt client no more than its socket holds, however large the session's backlog.
 const relayEdgeInFlight = 16
 
+// sessionReplyInbox names a fresh inbox for relay frames and connection probes
+// (bus.SessionReplySubject), independently of the configured API inbox prefix.
+// A non-edge listener uses _INBOX.<nuid>: its session's unchanged publish grant admits
+// _INBOX.*.<session id>.> (bus.SessionReplies), and its own grant subscribes _INBOX.>.
+// Adding the configured prefix's tokens would put those replies outside the session's grant.
+//
+// An edge listener uses its machine's receipt family and a nuid instead: sessions answer over
+// relay sockets, and the edge grant publishes every machine's receipts and subscribes its own
+// (natsgrant.EdgeRelayReplyPrefix). A nil cfg is a non-edge test's routes without delivery config.
+func (cfg *listenerDeliveryHandlerConfig) sessionReplyInbox() string {
+	if cfg == nil || cfg.edge == nil {
+		return nats.NewInbox()
+	}
+	return natsgrant.EdgeRelayReplyPrefix(cfg.machineID) + "." + nuid.Next()
+}
+
 // startSessionRelays starts the relay of delivery's session consumers and makes it delivery's
 // relay (sessionDelivery.relay). It relays nothing until setOwned(true).
+// bindings is the final holder of the listener's bind evidence, nil for a test that keeps none.
+// It is set before session-cache callbacks are registered and never replaced after that.
 //
-// An edge listener's relay (cfg.edge set) takes its receipts under its own machine's receipt
-// family (natsgrant.EdgeRelayReplyPrefix) and a nuid of its own rather than under a reply inbox:
-// the session of an edge listener answers its frames over its relay socket, whose replica may be
-// another machine's, and the edge's grant publishes every machine's receipts and subscribes only
-// its own machine's, and no reply inbox (natsgrant.Edge). So the replica serving the socket
-// publishes the client's receipt on the owner's subject, which the owner alone reads. Its
-// consumers hold at most relayEdgeInFlight frames in flight; it is started before /v1 opens, so
-// before any consumer is created.
-func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerConfig) (*sessionRelays, error) {
-	inbox := delivery.consumers.NewInbox()
+// Its frames' reply subjects are under an inbox of its own (sessionReplyInbox), which it
+// subscribes on the session consumers' connection. An edge listener's consumers hold at most
+// relayEdgeInFlight frames in flight. The relay starts before /v1 opens and before any consumer
+// is created.
+func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerConfig, bindings *bindEvidenceHolder) (*sessionRelays, error) {
+	inbox := cfg.sessionReplyInbox()
 	if cfg.edge != nil {
-		inbox = natsgrant.EdgeRelayReplyPrefix(cfg.machineID) + "." + nuid.Next()
 		delivery.consumers.SetMaxAckPending(relayEdgeInFlight)
 	}
 	m := &sessionRelays{
@@ -773,6 +873,7 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 		cfg:          cfg,
 		registry:     cfg.registry,
 		sessions:     cfg.sessions,
+		bindings:     bindings,
 		machineID:    cfg.machineID,
 		logger:       cfg.logger,
 		inbox:        inbox,
@@ -795,8 +896,14 @@ func startSessionRelays(delivery *sessionDelivery, cfg listenerDeliveryHandlerCo
 	}
 	m.ctx, m.cancel = context.WithCancelCause(context.Background())
 	m.handOverCtx, m.handOverEnd = context.WithCancelCause(context.Background())
+	m.moves.epoch = m.bindEpoch
+	m.gaps.epoch = m.bindEpoch
 	m.stopChange = cfg.sessions.OnChange(m.onChange)
 	delivery.relay = m
+	delivery.outcomes.follow(m)
+	m.gaps.delivery = delivery
+	delivery.gaps = &m.gaps
+	delivery.moves = &m.moves
 	go m.loop()
 	return m, nil
 }
@@ -809,44 +916,86 @@ func (m *sessionRelays) clk() clock.Clock {
 	return m.clock
 }
 
+// holdsBinding reads the owned boolean without draining the ownership-loss latch.
+func (m *sessionRelays) holdsBinding() bool { return m != nil && m.owned.Load() }
+
 // setOwned records whether this task holds its machine's durable binding. Gaining it starts the
 // relay of every session the cache holds for this machine, each restarted at its ack floor; losing
 // it stops every relay.
+//
+// The change and its notice to the loop are made together under eventsMu, so the loop never reads
+// one without the other. A change from owned to not owned also sets the loss latch
+// (ownershipLost), which a later true leaves set and a repeated false sets no second time: the loop
+// drains it with stopAll before it reads ownership again or starts a gain's relays, so a loss and
+// a gain that reach the loop together still end every relay of the binding that was lost.
+// Neither transition changes the marks' epoch: each actual holder read does (bindEpoch).
 func (m *sessionRelays) setOwned(owned bool) {
-	if m == nil || m.owned.Swap(owned) == owned {
+	if m == nil {
 		return
 	}
-	m.logger.Info("session relays follow the durable binding", slog.Bool("relaying", owned))
 	m.eventsMu.Lock()
+	if m.owned.Swap(owned) == owned {
+		m.eventsMu.Unlock()
+		return
+	}
 	m.ownershipChanged = true
+	if !owned {
+		m.ownershipLost = true
+	} else {
+		m.ownedBind = m.bindings.evidence()
+	}
 	m.eventsMu.Unlock()
+	m.logger.Info("session relays follow the durable binding", slog.Bool("relaying", owned))
 	m.signal()
+}
+
+// bindEpoch snapshots the epoch machine marks and answered-gap marks use: each actual acquisition
+// read that found another process holding the binding advances it (bindEvidenceHolder.holderEpoch).
+// Neither a loss nor completion of a bind changes it.
+func (m *sessionRelays) bindEpoch() uint64 {
+	return m.bindings.holderEpoch()
 }
 
 // registered implements sessionRelay: the session registered, or at the edge claimed a role through
 // this listener, at heard, that registration's or claim's mark (sessionDelivery.mark). A relay that
 // ended starts again; one that waits to retry, or paused on a frame sent before heard, starts again
 // at once (relayRun.wake); and a new epoch restarts it at the ack floor, unless it restarted after
-// heard (relayRun.restartedBefore).
-func (m *sessionRelays) registered(sessionID string, epochChanged bool, heard uint64) {
+// heard (relayRun.restartedBefore). floor is what the registration read of the session's consumer
+// where it found it standing, the zero floor otherwise (relayConsumerFloor), which a relay that
+// goes on takes (apply).
+func (m *sessionRelays) registered(sessionID string, epochChanged bool, heard uint64, floor relayConsumerFloor) {
 	event := relayResume
 	if epochChanged {
 		event |= relayRestart
 	}
-	m.enqueue(sessionID, event, heard)
+	m.enqueue(sessionID, event, heard, floor)
 }
 
-// onChange hears every change to a session's cached entry.
-func (m *sessionRelays) onChange(sessionID string) {
+// onChange hears every change to a session's cached entry, bound or not. A session the cache then
+// holds no record of has departed, which drops its stamped machine mark (relayMoveMarks.departed);
+// a change whose previous entry names consumer delivery on another machine id and whose new entry
+// names this one has moved the session here, which sets a stamped mark, as this process's own
+// registration would (relayMoveMarks.cacheChanged), whichever process of the machine served the
+// registration. An entry the cache first loads, with no previous entry, sets none. While this
+// process holds the binding, the loop is told of the change.
+func (m *sessionRelays) onChange(change session.Change) {
+	if _, err := m.sessions.Get(change.SessionID); err != nil {
+		m.moves.departed(change.SessionID)
+	} else if previous, entry := change.Previous, change.Entry; previous != nil && entry != nil &&
+		previous.Delivery == session.DeliveryConsumer && previous.MachineID != m.machineID && entry.MachineID == m.machineID {
+		m.moves.cacheChanged(change.SessionID)
+	}
 	if m.owned.Load() {
-		m.enqueue(sessionID, relayCheck, 0)
+		m.enqueue(change.SessionID, relayCheck, 0, relayConsumerFloor{})
 	}
 }
 
 // enqueue tells the loop event about sessionID, with heard, the mark of the registration or role
-// claim it is for, or 0. The flags merge with those the loop has not taken yet, and the highest mark
-// stays: a resume's as woke, a restart's as heard (relayNotice).
-func (m *sessionRelays) enqueue(sessionID string, event relayEvent, heard uint64) {
+// claim it is for, or 0, and floor, what a registration read of the session's consumer, or the zero
+// floor. The flags merge with those the loop has not taken yet, the highest mark stays: a resume's
+// as woke, a restart's as heard; and a floor replaces the one the loop has not taken yet, which
+// the zero floor leaves (relayNotice).
+func (m *sessionRelays) enqueue(sessionID string, event relayEvent, heard uint64, floor relayConsumerFloor) {
 	m.eventsMu.Lock()
 	if m.events == nil {
 		m.eventsMu.Unlock()
@@ -859,6 +1008,9 @@ func (m *sessionRelays) enqueue(sessionID string, event relayEvent, heard uint64
 	}
 	if event&relayRestart != 0 {
 		notice.heard = max(notice.heard, heard)
+	}
+	if !floor.created.IsZero() {
+		notice.floor = floor
 	}
 	m.events[sessionID] = notice
 	m.eventsMu.Unlock()
@@ -921,21 +1073,50 @@ func (m *sessionRelays) loop() {
 			continue
 		case <-m.wake:
 		}
+		// The observation build's listener-before-ownership-drain holds here, with no mutex held,
+		// so setOwned's callers run while it holds; every other build passes at once.
+		observeBeforeOwnershipDrain(m.ctx)
+		if m.beforeOwnershipDrain != nil {
+			m.beforeOwnershipDrain()
+		}
 		m.eventsMu.Lock()
-		events, ownershipChanged := m.events, m.ownershipChanged
-		m.ownershipChanged = false
+		events := m.events
 		if events == nil {
-			// stop has begun; the cancellation it makes next ends the loop.
+			// stop has begun; the cancellation it makes next ends the loop, whose stopAll names
+			// the listener's stop as every relay's cause.
 			m.eventsMu.Unlock()
 			continue
 		}
+		ownershipChanged, lost := m.ownershipChanged, m.ownershipLost
+		m.ownershipChanged, m.ownershipLost = false, false
 		m.events = map[string]relayNotice{}
+		registrations := m.registrations
 		m.eventsMu.Unlock()
-		if ownershipChanged {
-			if !m.owned.Load() {
+		m.registering = registrations.take()
+		// The loss latch is drained before ownership is read: every relay of a binding this
+		// process lost ends here, also where a gain followed the loss before this pass, so no
+		// relay of the lost binding runs on beside the gain's. A loss latched while that stopAll
+		// ran is drained the same way before the latest gain starts; the session notices heard
+		// meanwhile, and the change that loss marked, wait for the next pass.
+		var owned bool
+		var gain *bindEvidence
+		for {
+			if lost {
+				ownershipChanged = true
 				m.stopAll(relayCancelBindingLost)
+			}
+			lost, owned, gain = m.takeOwnershipState()
+			if !lost {
+				break
+			}
+		}
+		if ownershipChanged {
+			if !owned {
+				m.stopAll(relayCancelBindingLost)
+				observeLoopPass(false)
 				continue
 			}
+			m.gain, m.gaining = gain, true
 			entries, err := m.sessions.List()
 			if err != nil {
 				m.logger.Warn("session relays could not list the session cache", slog.String("error", err.Error()))
@@ -949,11 +1130,13 @@ func (m *sessionRelays) loop() {
 			}
 			m.listedAt = m.delivery.mark()
 			m.listed = m.listConsumers()
+			observeGainStart(len(events))
 		}
 		for sessionID, notice := range events {
 			m.apply(sessionID, notice)
 		}
-		m.listed = nil
+		m.listed, m.gain, m.gaining = nil, nil, false
+		observeLoopPass(m.owned.Load())
 	}
 }
 
@@ -966,32 +1149,53 @@ func (m *sessionRelays) loop() {
 func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 	event := notice.event
 	run := m.relays[sessionID]
-	if ours, why := m.wanted(sessionID); !ours {
+	if ours, why, revision := m.wanted(sessionID); !ours {
 		if run != nil {
 			run.cancel(why)
 			delete(m.relays, sessionID)
+			// The session is no longer this listener's to relay, so its relay ends: at once where
+			// its run returned already, and at the run's exit otherwise (endRelayOf).
+			m.endRelayOf(run, why)
 		}
+		m.consumerCounts().left(sessionID)
 		m.forgetRepositoryGap(sessionID)
 		// A run of give-backs of a session that leaves ends unlogged: no mark write of it lands here.
 		m.repositoryGapsMu.Lock()
 		delete(m.givenBack, sessionID)
 		m.repositoryGapsMu.Unlock()
+		if m.beforeGapSettle != nil {
+			m.beforeGapSettle(sessionID, why, revision)
+		}
+		// An answered gap mark goes where this pass rejected the entry it stands on, or a later
+		// one; its machine mark stays, since its entry write can still be in flight
+		// (relayMoveMarks).
+		m.gaps.notWanted(sessionID, why, revision)
 		return
 	}
+	// A relay this pass starts was made by the gain the pass applies, by a registration, the one
+	// the notice carries or one under way since the pass took its notices, or by a change of the
+	// cache (startCauseOf); a run that joins its previous run's relay names why it replaced that
+	// run instead (relayFor).
+	_, registering := m.registering[sessionID]
+	cause := startCauseOf(m.gaining, event, registering)
 	switch {
 	case run == nil:
-		m.start(sessionID, nil)
+		m.start(sessionID, nil, cause, "")
 	case run.ended():
 		if event&relayResume != 0 {
-			m.start(sessionID, run.done)
+			m.start(sessionID, run, cause, runReplacedResumedAfterEnd)
 		}
 	case event&relayRestart != 0 && run.restartedBefore(notice.heard):
 		run.cancel(relayCancelNewEpoch)
-		m.start(sessionID, run.done)
+		m.start(sessionID, run, cause, runReplacedNewEpoch)
 	case event&relayResume != 0:
+		// A run that goes on takes the floor a registration read of its consumer: its record
+		// prunes to it in the run's pass (floorOffered). A run that starts in its place drops it
+		// at its start (relayStarted).
+		m.floorOffered(run, notice.floor)
 		if !run.wake(notice.woke) {
 			// The run is returning on its own: a run in its place takes the registration.
-			m.start(sessionID, run.done)
+			m.start(sessionID, run, cause, runReplacedReturning)
 		}
 	}
 }
@@ -1009,33 +1213,50 @@ func (m *sessionRelays) pruneAdmissions(now time.Time) {
 
 // stopAll stops every relay, each cancelled for reason: the listener is stopping, or the machine's
 // durable binding went. Each caller names its own, so the line a stopped run writes says which
-// happened.
+// happened. Each relay ends once (endRelayOf): at once where its run returned already, and at its
+// run's exit otherwise.
 func (m *sessionRelays) stopAll(reason relayCancelReason) {
 	for sessionID, run := range m.relays {
 		run.cancel(reason)
 		delete(m.relays, sessionID)
+		m.consumerCounts().left(sessionID)
+		m.endRelayOf(run, reason)
 	}
+	observeStopAll(reason)
+}
+
+// takeOwnershipState takes and clears the loss latch, and snapshots ownership with its immutable
+// bind evidence under the same lock as setOwned. A loss latched during retirement is drained
+// before the loop starts any relay of this snapshot.
+func (m *sessionRelays) takeOwnershipState() (lost, owned bool, evidence *bindEvidence) {
+	m.eventsMu.Lock()
+	defer m.eventsMu.Unlock()
+	lost = m.ownershipLost
+	m.ownershipLost = false
+	return lost, m.owned.Load(), m.ownedBind
 }
 
 // wanted reports whether this listener relays sessionID: it holds its machine's durable binding,
 // and the session's entry records consumer delivery and names this machine. The reason it
 // answers beside that is why the relay of a session it does not want is cancelled, taken from
 // the very lookup that decided it rather than from a second one, which the session could have
-// changed under; it is relayCancelUnknown for a session this listener does relay.
-func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason) {
+// changed under; it is relayCancelUnknown for a session this listener does relay. The revision is
+// that of the session's newest record the lookup read (session.SessionRegistry.GetRevision), 0
+// where it read none, as for a listener that does not hold the binding.
+func (m *sessionRelays) wanted(sessionID string) (bool, relayCancelReason, uint64) {
 	if !m.owned.Load() {
-		return false, relayCancelBindingLost
+		return false, relayCancelBindingLost, 0
 	}
-	// Get answers nats.ErrKeyNotFound and nothing else: the cache holds no record of the
+	// GetRevision answers nats.ErrKeyNotFound and nothing else: the cache holds no record of the
 	// session, or holds one the bucket's maximum age has passed (session.SessionRegistry.Get).
-	entry, err := m.sessions.Get(sessionID)
+	entry, revision, err := m.sessions.GetRevision(sessionID)
 	if err != nil {
-		return false, relayCancelSessionGone
+		return false, relayCancelSessionGone, revision
 	}
 	if entry.Delivery != session.DeliveryConsumer || entry.MachineID != m.machineID {
-		return false, relayCancelNotOurs
+		return false, relayCancelNotOurs, revision
 	}
-	return true, relayCancelUnknown
+	return true, relayCancelUnknown, revision
 }
 
 // listConsumers reads every session consumer at once (bus.SessionConsumers.ListSessionConsumers)
@@ -1049,6 +1270,10 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 	listed, err := m.delivery.consumers.ListSessionConsumers(ctx)
 	switch {
 	case err == nil:
+		// The list is one of the session consumers' calls, which only a listener that gives
+		// consumer delivery may make, so its answer says this one does (the census store waits on
+		// it).
+		m.delivery.markConsumerGrantHeld()
 		return listed
 	case consumerGrantRefused(err):
 		if !m.listRefusedLogged {
@@ -1062,10 +1287,33 @@ func (m *sessionRelays) listConsumers() map[string]*jetstream.ConsumerInfo {
 }
 
 // start starts a run of sessionID's relay, once the run it replaces, previous, has returned. A run
-// started by the burst of gaining the durable binding takes the session's listed consumer.
-func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
+// started by the burst of gaining the durable binding takes the session's listed consumer and the
+// evidence of the bind that gain came with (sessionRelays.gain).
+//
+// The run joins previous's relay, unless the finisher ended that relay or is about to, and writes
+// its run_replaced record for replaced; otherwise, and where there is no previous run, it starts a
+// new relay with a new id and identity record, which cause made and whose first successful start
+// writes its relay_start record (relayFor, relayStarted). Each run has an id of its own, and its
+// context carries both ids, and the id of the bind whose gain made the relay, to its pulls
+// (bus.WithPullOrigin), which the observation build's pull observer reports. When the run returns,
+// its exit calls the relay finisher with the cause it returned for (runExited), before it takes a
+// wake the loop sent meanwhile, so a registration that starts a run in its place finds the relay
+// ended where that cause ended it.
+func (m *sessionRelays) start(sessionID string, previous *relayRun, cause relayStartCause, replaced runReplacedCause) {
 	ctx, cancel := context.WithCancelCause(m.ctx)
-	run := &relayRun{sessionID: sessionID, cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), listed: m.listed[sessionID], listedAt: m.listedAt}
+	run := &relayRun{sessionID: sessionID, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), listed: m.listed[sessionID], listedAt: m.listedAt, gain: m.gain}
+	record, joined := m.relayFor(sessionID, previous, run, cause)
+	if joined {
+		m.log.runReplaced(sessionID, record.id, run.id, replaced)
+	}
+	origin := bus.PullOrigin{SessionID: sessionID, RelayID: record.id, RunID: run.id}
+	if record.gain != nil {
+		origin.BindID = record.gain.bindID
+	}
+	ctx = bus.WithPullOrigin(ctx, origin)
+	// The observation build records the run as its session's latest here, by the ids ctx carries;
+	// every other build records nothing.
+	observeRunStart(ctx, sessionID, run.done)
 	delete(m.listed, sessionID)
 	m.relays[sessionID] = run
 	m.runs.Go(func() {
@@ -1073,13 +1321,18 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 		// A run replaced is always stopped first, so it returns promptly; the wait keeps two pulls
 		// of one consumer from overlapping.
 		if previous != nil {
-			<-previous
+			<-previous.done
 		}
-		m.relay(ctx, run)
+		cause := m.relay(ctx, run)
+		if ctx.Err() != nil {
+			cause = relayCancelledFor(ctx)
+		}
+		m.runExited(run, cause)
 		if heard, woken := run.exit(); woken && ctx.Err() == nil {
 			// The loop heard a registration while the run returned on its own.
-			m.enqueue(sessionID, relayResume, heard)
+			m.enqueue(sessionID, relayResume, heard, relayConsumerFloor{})
 		}
+		observeRunExit(ctx, cause)
 	})
 }
 
@@ -1115,7 +1368,11 @@ func (m *sessionRelays) start(sessionID string, previous <-chan struct{}) {
 // The pause is logged once an episode: the line is written for the first pause since the session
 // last answered a frame, not for each probe that found it silent again. A pause a registration
 // cut short is logged once an episode too, with the backoff it cut short.
-func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
+//
+// It answers why the run found its session no longer this listener's when its own check of the
+// session (wanted) ended it, and relayCancelUnknown for every other return: the cause of a
+// cancelled run is its context's.
+func (m *sessionRelays) relay(ctx context.Context, run *relayRun) relayCancelReason {
 	defer func() {
 		if run.lost == nil {
 			return
@@ -1123,7 +1380,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 		if ctx.Err() != nil {
 			m.handOver(run, run.lost, relayCancelledFor(ctx))
 		} else {
-			m.forget(run)
+			m.forget(run, relayForgetPullEnd)
 			run.lost.Stop()
 		}
 		run.lost = nil
@@ -1145,7 +1402,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 		}
 		switch outcome {
 		case relayEnded:
-			return
+			return relayCancelUnknown
 		case relayReconnected:
 			retry = relayRetryFirst
 		case relayPaused:
@@ -1162,7 +1419,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 			}
 			goesOn, woken := run.waitPause(ctx, m.clk(), pause, run.pausedOn)
 			if !goesOn {
-				return
+				return relayCancelUnknown
 			}
 			if woken && !resumed {
 				resumed = true
@@ -1173,12 +1430,12 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 			pause = min(pause*2, m.pauseMax)
 		case relayRetry:
 			if !run.waitRetry(ctx, m.clk(), retry) {
-				return
+				return relayCancelUnknown
 			}
 			retry = min(retry*2, relayRetryMax)
 		}
 		afterLoss = reconnected
-		if ours, why := m.wanted(run.sessionID); !ours {
+		if ours, why, _ := m.wanted(run.sessionID); !ours {
 			// A run that holds a lost pull here has lost its session as surely as a cancelled
 			// one: the loop cancels it for the same reason a moment later (apply, stopAll), and a
 			// run that returned with no hand-over would leave every message it holds to its ack
@@ -1187,7 +1444,7 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 				m.handOver(run, run.lost, why)
 				run.lost = nil
 			}
-			return
+			return why
 		}
 	}
 }
@@ -1219,8 +1476,17 @@ func (m *sessionRelays) relay(ctx context.Context, run *relayRun) {
 // consumer as that burst listed it (relayRun.listed): when the restart would keep it unchanged
 // (bus.SessionConsumers.KeepListed), the relay takes no turn and sends no call before it pulls,
 // and its mark is the one taken before that list (relayRun.listedAt).
+//
+// The observation build holds the restart at relay-before-restart, before the start call and
+// before it takes a turn or the session's lock, and at relay-after-restart-before-pull, once the
+// start and its filter's settling are done and the lock is released, before the pull; each waits
+// on the run's context, and a run cancelled while one held it returns relayEnded. Every other
+// build passes both at once.
 func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.SessionConsumerStart, *bus.SessionPull, relayOutcome) {
 	sessionID := run.sessionID
+	if observeRelayBeforeRestart(ctx, sessionID) && ctx.Err() != nil {
+		return bus.SessionConsumerStart{}, nil, relayEnded
+	}
 	if listed := run.listed; listed != nil {
 		run.listed = nil
 		unlock := m.delivery.locks.lock(sessionID)
@@ -1238,6 +1504,11 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 		start, kept, err := m.delivery.consumers.KeepListed(callCtx, sessionID, filter, listed)
 		unlock()
 		if err == nil && kept {
+			m.consumerCounts().started(sessionID, start)
+			m.relayStarted(run, start)
+			if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, true)) && ctx.Err() != nil {
+				return bus.SessionConsumerStart{}, nil, relayEnded
+			}
 			run.restartedAt.Store(run.listedAt)
 			var pull *bus.SessionPull
 			if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, start.Name); err == nil {
@@ -1303,6 +1574,11 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	}
 	unlock()
 	if err == nil {
+		m.consumerCounts().started(sessionID, start)
+		m.relayStarted(run, start)
+		if observeRelayAfterRestart(ctx, sessionID, observedBoundaryOf(start, false)) && ctx.Err() != nil {
+			return bus.SessionConsumerStart{}, nil, relayEnded
+		}
 		run.restartedAt.Store(at)
 		var pull *bus.SessionPull
 		if pull, err = m.delivery.consumers.Pull(callCtx, sessionID, start.Name); err == nil {
@@ -1410,6 +1686,11 @@ func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err
 	case ctx.Err() != nil:
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	case errors.Is(err, bus.ErrSessionConsumerNotFound) || errors.Is(err, bus.ErrNoSessionConsumerName):
+		// A session id that names no consumer is no consumer lost: no registration of it is
+		// taken (refusedInvalidSessionID), so it counts in neither series.
+		if errors.Is(err, bus.ErrSessionConsumerNotFound) {
+			m.consumerCounts().foundNone(ctx, sessionID)
+		}
 		m.logger.Info("session relay paused: the session has no consumer; its next registration creates one", slog.String("session_id", sessionID))
 		return bus.SessionConsumerStart{}, nil, relayEnded
 	case errors.Is(err, bus.ErrRequestLostWithConnection):
@@ -1422,6 +1703,151 @@ func (m *sessionRelays) restartFailed(ctx context.Context, sessionID string, err
 		m.logger.Warn("session relay could not restart the session's consumer; retrying", slog.String("session_id", sessionID), slog.String("error", err.Error()))
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
+}
+
+// The reasons envoy_session_consumer_restarts_total counts a recreation of a session's consumer
+// by, beside metrics.Other for a recreation of none of them: a restart that created a consumer at
+// the start a failed restart left pending, or one that created again a consumer whose next
+// sequence was past the stream's end.
+const (
+	// consumerRestartRedeliver: a relay's restart deleted and created the consumer because messages
+	// it delivered awaited an acknowledgement (bus.SessionConsumerStart.Redeliver), as a paused
+	// relay's restart does; the routine work of every stalled session.
+	consumerRestartRedeliver = "redeliver"
+	// consumerRestartLost: a session whose relay found no consumer had it made again by its next
+	// registration (sessionConsumerCounts.registered).
+	consumerRestartLost = "lost"
+	// consumerRestartRepair: the repair after a registration's entry or a consumer delete made a
+	// consumer the session's entry promised and the stream lacked (repairRegistered).
+	consumerRestartRepair = "repair"
+)
+
+// Every series sessionConsumerCounts writes.
+const (
+	sessionsWithoutConsumerMetric = "envoy_sessions_without_consumer"
+	consumerMissingMetric         = "envoy_session_consumer_missing_total"
+	consumerRestartsMetric        = "envoy_session_consumer_restarts_total"
+)
+
+// sessionConsumerCounts counts the session consumers this listener's relays found missing, and
+// each recreation of a session's consumer, which is no relay start. A session is without its
+// consumer from its relay's restart that found none (restartFailed's
+// bus.ErrSessionConsumerNotFound) until something gives it one again or its relay leaves this
+// listener: its next registration's consumer call (registered), a repair (repaired), a later
+// restart of its relay that finds or makes one (started), or the relay's end here (left). A
+// start that keeps its consumer (the keep of RestartAtFloor, KeepListed) counts no restart. A nil
+// sessionConsumerCounts counts nothing: a test's delivery that reads no count.
+type sessionConsumerCounts struct {
+	without  *metrics.FixedGauge
+	missing  *metrics.FixedCounter
+	restarts *metrics.FixedCounter
+
+	// mu guards lacking: the sessions this listener holds without a consumer, which without
+	// reads as its value.
+	mu      sync.Mutex
+	lacking map[string]struct{}
+}
+
+// newSessionConsumerCounts registers the three series on met, each written at 0 from the start.
+func newSessionConsumerCounts(met *metrics.Registry) *sessionConsumerCounts {
+	return &sessionConsumerCounts{
+		without: met.NewFixedGauge(sessionsWithoutConsumerMetric,
+			"Sessions whose relay on this listener found no consumer and that have not had one since: no registration, repair or relay start has given them one, and their relay has not left this listener"),
+		missing: met.NewFixedCounter(consumerMissingMetric,
+			"Restarts of a session's relay on this listener that found no consumer for the session"),
+		restarts: met.NewFixedCounter(consumerRestartsMetric,
+			"Recreations of a session's consumer, which are not relay starts, by reason: redeliver (a relay's restart with messages awaiting an acknowledgement), lost (a registration made again the consumer its relay found missing), repair (the repair after a registration or a delete made the consumer the entry promised), other",
+			metrics.Label{Name: "reason", Values: []string{consumerRestartRedeliver, consumerRestartLost, consumerRestartRepair}}),
+		lacking: map[string]struct{}{},
+	}
+}
+
+// foundNone counts a restart of sessionID's relay that found no consumer, and holds the session
+// as one without its consumer unless the run ended before the count could be recorded.
+func (c *sessionConsumerCounts) foundNone(ctx context.Context, sessionID string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	if ctx.Err() != nil {
+		c.mu.Unlock()
+		return
+	}
+	c.missing.Inc()
+	c.lacking[sessionID] = struct{}{}
+	c.without.Set(float64(len(c.lacking)))
+	c.mu.Unlock()
+}
+
+// clear ends sessionID's time without its consumer, and reports whether it was without one.
+func (c *sessionConsumerCounts) clear(sessionID string) bool {
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, lacked := c.lacking[sessionID]; !lacked {
+		return false
+	}
+	delete(c.lacking, sessionID)
+	c.without.Set(float64(len(c.lacking)))
+	return true
+}
+
+// registered is a registration's consumer call for sessionID that left the session a consumer,
+// created reporting whether the call created it: one it created for a session whose relay found
+// none is the lost consumer made again.
+func (c *sessionConsumerCounts) registered(sessionID string, created bool) {
+	if c.clear(sessionID) && created {
+		c.restarts.Inc(consumerRestartLost)
+	}
+}
+
+// repaired is a repair that created sessionID's consumer (repairRegistered).
+func (c *sessionConsumerCounts) repaired(sessionID string) {
+	if c == nil {
+		return
+	}
+	c.clear(sessionID)
+	c.restarts.Inc(consumerRestartRepair)
+}
+
+// started is a restart of sessionID's relay that answered start: the session has a consumer, and
+// one the restart created is a recreation, redeliver when it created the consumer again for the
+// messages awaiting an acknowledgement, other otherwise.
+func (c *sessionConsumerCounts) started(sessionID string, start bus.SessionConsumerStart) {
+	if c == nil {
+		return
+	}
+	c.clear(sessionID)
+	switch {
+	case start.Redeliver:
+		c.restarts.Inc(consumerRestartRedeliver)
+	case start.Created:
+		c.restarts.Inc(metrics.Other)
+	}
+}
+
+// left is the end of sessionID's relay on this listener: a session it no longer relays is none of
+// its sessions without a consumer.
+func (c *sessionConsumerCounts) left(sessionID string) { c.clear(sessionID) }
+
+// consumerCounts is the delivery's sessionConsumerCounts, nil for a relay a test built without a
+// delivery.
+func (m *sessionRelays) consumerCounts() *sessionConsumerCounts {
+	if m.delivery == nil {
+		return nil
+	}
+	return m.delivery.consumerCounts
+}
+
+// outcomes is the delivery's deliveryOutcomes, nil for a relay a test built without a delivery or
+// whose delivery counts none.
+func (m *sessionRelays) outcomes() *deliveryOutcomes {
+	if m.delivery == nil {
+		return nil
+	}
+	return m.delivery.outcomes
 }
 
 // relayNATS restarts a NATS session's consumer at its ack floor and publishes each message it pulls
@@ -1470,7 +1896,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// retry wait after it, kept them, so a run that lost its session meanwhile handed them over
 	// (sessionRelays.relay).
 	if run.lost != nil {
-		m.forget(run)
+		m.forget(run, relayForgetPullEnd)
 		run.lost.Stop()
 		run.lost = nil
 	}
@@ -1482,8 +1908,10 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	// restart starts a pull (relayRun.lost, sessionRelays.relay); one that ended for any other
 	// reason of its own - a pause, the session having answered no frame within the receipt wait,
 	// the stream's identity unread, a frame it could not publish, a message too large to relay
-	// that it could not acknowledge - leaves them where they are.
+	// that it could not acknowledge - leaves them where they are. The forget of those frames names
+	// a pause where the run paused (forgetCause), and other for the rest.
 	endedByPull := false
+	forgetCause := relayForgetOther
 	defer func() {
 		// When the pull last heard the server is read before anything below detaches or stops
 		// it: a detach's drain marks the pull heard as it hands over what nats.go still held,
@@ -1533,7 +1961,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				run.lost = pull
 				return
 			}
-			m.forget(run)
+			m.forget(run, forgetCause)
 			pull.Stop()
 			return
 		}
@@ -1564,7 +1992,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 		if deadline, sent, waiting := m.receiptDeadline(run); waiting {
 			c := m.clk()
 			if !c.Now().Before(deadline) {
-				run.pausedOn = sent
+				run.pausedOn, forgetCause = sent, relayForgetPause
 				return relayPaused
 			}
 			next, cancelNext = c.WithDeadline(ctx, deadline)
@@ -1608,11 +2036,13 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				gapReason = relayGapRepositoryWithheld
 			}
 			gap, owed = true, mark
-			m.acknowledgeWithheld(sessionID, msg, verdict.reason)
+			// The relay's refusal of the message, counted once in its relay under the verdict's
+			// reason; acknowledged, the message is settled.
+			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, msg, verdict.reason))
 			continue
 		case frameDrop:
 			m.endGiveBacks(sessionID, verdict)
-			m.acknowledgeWithheld(sessionID, msg, verdict.reason)
+			m.refuse(run, streamID, msg, verdict.reason, m.acknowledgeWithheld(sessionID, msg, verdict.reason))
 			continue
 		}
 		// A role message whose role another session holds, or none does, is copied to the role's
@@ -1853,16 +2283,18 @@ func (m *sessionRelays) edgeWithholds(sessionID string, msg bus.SessionMessage) 
 
 // acknowledgeWithheld acknowledges msg, a frame the edge withholds from sessionID for
 // reason, undelivered, counts it and logs it: the consumer holds it no longer, and nothing else is
-// ever sent for it.
-func (m *sessionRelays) acknowledgeWithheld(sessionID string, msg bus.SessionMessage, reason string) {
+// ever sent for it. It reports whether the acknowledgement was sent; one that was not is logged,
+// and the consumer delivers the message again.
+func (m *sessionRelays) acknowledgeWithheld(sessionID string, msg bus.SessionMessage, reason string) bool {
 	m.repositories.withheld.Inc([2]string{"reason", reason})
 	if err := msg.Ack(); err != nil {
 		m.logger.Warn("edge listener could not acknowledge a frame it withholds; the consumer delivers it again",
 			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("error", err.Error()))
-		return
+		return false
 	}
 	m.logger.Info("edge listener withheld a frame from a session",
 		slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.String("reason", reason))
+	return true
 }
 
 // giveBackWithheld hands msg, a GitHub event the edge withholds from sessionID while no fresh
@@ -1948,6 +2380,12 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 // frame takes its mark (relayFrame.sentMark) before it is published, so a registration heard after
 // the publish always holds a higher one.
 //
+// The frame is recorded in its relay's identity record before the publish, by the stream's
+// identity streamID and msg's stream sequence, so a prompt reply finds it, and a publish that went
+// out counts one copy sent, and a redelivery where it is one (frameRecordedLocked,
+// framePublished), and tells the session's gap mark of the frame, which counts the gap it carries
+// once with the registration answer that told the same gap (gapNotices.frameSent).
+//
 // A frame NATS refuses as past the server's max payload (bus.ErrTooLarge) never went out, so no
 // reply can name it: it is dropped from the frames the relay awaits and marked answered, so the
 // receipt wait passes over it (receiptDeadline), and the error is returned for the caller to
@@ -1955,7 +2393,8 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, gapReason, owed string) error {
 	reply := bus.SessionReplySubject(m.inbox, run.sessionID)
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
-	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed}
+	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, gapMark: owed,
+		streamSeq: msg.StreamSeq, streamID: streamID}
 	m.framesMu.Lock()
 	run.sentSeq++
 	frame.sentSeq = run.sentSeq
@@ -1965,6 +2404,8 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	run.outstanding[token] = frame
 	run.unanswered = append(run.unanswered, frame)
 	m.frames[token] = frame
+	frame.relay = run.relay
+	m.frameRecordedLocked(frame, msg)
 	m.framesMu.Unlock()
 	header := nats.Header{}
 	header.Set(relayHeaderSubject, msg.Subject)
@@ -1984,12 +2425,19 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 		Header:  header,
 		Data:    msg.Data,
 	})
-	if errors.Is(err, bus.ErrTooLarge) {
+	switch {
+	case err == nil:
+		m.gaps.frameSent(run.sessionID, gap)
+		m.framePublished(frame)
+	case errors.Is(err, bus.ErrTooLarge):
 		m.framesMu.Lock()
 		frame.answered = true
 		delete(m.frames, token)
 		delete(run.outstanding, token)
 		m.framesMu.Unlock()
+		m.framePublishFailed(frame)
+	default:
+		m.framePublishFailed(frame)
 	}
 	return err
 }
@@ -2001,16 +2449,21 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 // published. The WARN names the event by the stored message's event_id field alone, and by an
 // empty event_id when that field does not decode.
 //
+// The message is the relay's refusal under too_large, counted once in its relay, and settled once
+// the acknowledgement went out (refuse).
+//
 // It reports false when the acknowledgement could not be sent, which it logs: the caller then
 // restarts at the ack floor, which hands the message back, and the next pass writes the WARN.
 func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, streamID string, refusal error) bool {
 	if err := msg.Ack(); err != nil {
+		m.refuse(run, streamID, msg, refusalTooLarge, false)
 		m.logger.Warn("session relay could not acknowledge a message too large to relay; restarting at the ack floor",
 			slog.String("session_id", run.sessionID),
 			slog.Uint64("stream_seq", msg.StreamSeq),
 			slog.String("error", err.Error()))
 		return false
 	}
+	m.refuse(run, streamID, msg, refusalTooLarge, true)
 	if !m.passed.first(run.sessionID, streamID, msg.StreamSeq) {
 		return true
 	}
@@ -2047,27 +2500,37 @@ func (m *sessionRelays) receiptDeadline(run *relayRun) (time.Time, uint64, bool)
 	return oldest.sentAt.Add(m.receiptWait), oldest.sentMark, true
 }
 
-// forget drops every frame of run still awaiting an answer and returns them by their tokens: a
-// reply to one is ignored from here on. It answers nothing to the server, so each dropped frame's
-// message is delivered again only once its ack wait has passed, or at the next restart at the ack
+// forget drops every frame of run still awaiting an answer and returns them by their tokens.
+// Retained tokens still count receipts and completions, but their replies never ACK or NAK the
+// message after the forget. It answers nothing to the server, so each dropped frame's message is
+// delivered again only once its ack wait has passed, or at the next restart at the ack
 // floor. That is right for a pull that ended for a reason of the run's own (relayNATS), for the
 // frames of a pull that itself ended, lost with its connection or failed, once a restart has
 // started the next pull, or once the run returns still holding the session (relayRun.lost,
 // sessionRelays.relay), and wrong for a run that lost its session, which hands its frames over
 // through release instead (handOver).
 //
+// The token of each dropped frame whose message its relay has not settled is kept (forgotten,
+// forgottenLocked), so a receipt or a completion that arrives after the forget still counts once
+// in the relay's record, and answers the server nothing (onReply). A forget that drops a frame
+// writes its forget record for cause, after it lets framesMu go.
+//
 // It hands back the run's own map rather than a copy of it, since the map is the run's no longer:
-// the common caller throws the result away, and framesMu, the one lock every session's replies
-// wait on, is held over no allocation.
-func (m *sessionRelays) forget(run *relayRun) map[string]*relayFrame {
+// the common caller throws the result away.
+func (m *sessionRelays) forget(run *relayRun, cause relayForgetCause) map[string]*relayFrame {
 	m.framesMu.Lock()
-	defer m.framesMu.Unlock()
 	dropped := run.outstanding
-	for token := range dropped {
+	for token, frame := range dropped {
 		delete(m.frames, token)
+		m.forgottenLocked(token, frame)
 	}
 	run.outstanding = nil
 	run.unanswered = nil
+	record := run.relay
+	m.framesMu.Unlock()
+	if record != nil && len(dropped) > 0 {
+		m.log.forget(record.sessionID, record.id, run.id, cause, dropped)
+	}
 	return dropped
 }
 
@@ -2089,7 +2552,7 @@ func (m *sessionRelays) forget(run *relayRun) map[string]*relayFrame {
 // how many messages it returned, and the naks that failed as one error, so that the run's one
 // hand-over line can say whether the hand-over was whole rather than claiming it was.
 func (m *sessionRelays) release(run *relayRun) (int, error) {
-	dropped := slices.Collect(maps.Values(m.forget(run)))
+	dropped := slices.Collect(maps.Values(m.forget(run, relayForgetHandOver)))
 	// The frames are naked in the order they were sent, which is stream order except for a
 	// message the session naked and the relay sent again. The sequence breaks ties when the
 	// clock has not moved. No nak is sent under framesMu: it is a publish, and the lock answers
@@ -2131,8 +2594,16 @@ func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
 // onReply hears a session's reply to a frame: received marks the frame answered, progress restarts
 // its ack wait, done acks it and nak has the server deliver it again after the delay the message's
 // delivery count earns (relayNakDelayFor); done and nak end the frame. Any of them is the session
-// answering, which puts the run's pause backoff back to its first wait. A reply to a token no
-// frame awaits, or with any other body, is ignored.
+// answering, which puts the run's pause backoff back to its first wait. A reply to a token neither
+// a live frame nor the forgotten-token record holds, or with any other body, is ignored.
+//
+// Each reply counts in the identity record of the frame's relay (replyCountedLocked): the
+// message's first receipt and its first completion count once in the relay, whichever copy the
+// session answers. A reply to a frame a restart forgot (forgotten) counts there too, and moves
+// nothing else: the frame is the run's no longer, and the server delivers its message again. A
+// reply the socket bridge wrote itself for a frame the edge withholds (relayHeaderAnswer) counts
+// as the relay's refusal of the message and as no receipt, completion or nak, and is acknowledged
+// by its body as any reply is.
 //
 // A reply names its frame only by the token of its subject, looked up exactly: NATS gives the
 // handler no sender to check, so the token is the proof that the reply comes from a reader of
@@ -2156,18 +2627,29 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		return
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
+	withheld, reason := relayAnswerOf(msg)
 	switch reply {
-	case relayReplyReceived, relayReplyProgress, relayReplyDone, relayReplyNak:
+	case bus.RelayReplyReceived, bus.RelayReplyProgress, bus.RelayReplyDone, bus.RelayReplyNak:
 	default:
+		m.outcomes().replied(reply, withheld)
 		return
 	}
 	m.framesMu.Lock()
 	frame := m.frames[token]
-	if frame == nil {
-		m.framesMu.Unlock()
-		return
+	live := frame != nil
+	var receipt relayReceipt
+	if live {
+		receipt = relayReceipt{sessionID: frame.run.sessionID, relay: frame.relay, identity: frame.identity}
+	} else {
+		var known bool
+		if receipt, known = m.forgotten[token]; !known {
+			m.outcomes().replied(reply, withheld)
+			m.framesMu.Unlock()
+			return
+		}
 	}
-	if frame.run.sessionID != sessionID {
+	if receipt.sessionID != sessionID {
+		m.outcomes().replied(reply, withheld)
 		now := m.clk().Now()
 		logLine := m.refusedLoggedAt.IsZero() || now.Sub(m.refusedLoggedAt) >= relayRefusedReplyLogEvery
 		held := m.refusedHeld
@@ -2179,13 +2661,19 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		m.framesMu.Unlock()
 		if logLine {
 			m.logger.Warn("session relay refused a reply naming another session than the one its frame was sent to; the frame is unchanged",
-				slog.String("session_id", frame.run.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
+				slog.String("session_id", receipt.sessionID), slog.String("reply_session_id", sessionID), slog.String("reply", reply),
 				slog.Int("held", held))
 		}
 		return
 	}
+	m.outcomes().replied(reply, withheld)
+	m.replyCountedLocked(receipt.relay, receipt.identity, reply, withheld, reason)
+	if !live {
+		m.framesMu.Unlock()
+		return
+	}
 	frame.answered = true
-	if reply == relayReplyDone || reply == relayReplyNak {
+	if reply == bus.RelayReplyDone || reply == bus.RelayReplyNak {
 		delete(m.frames, token)
 		delete(frame.run.outstanding, token)
 	}
@@ -2193,11 +2681,11 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 	m.framesMu.Unlock()
 	var err error
 	switch reply {
-	case relayReplyProgress:
+	case bus.RelayReplyProgress:
 		err = frame.acker.InProgress()
-	case relayReplyDone:
+	case bus.RelayReplyDone:
 		err = frame.acker.Ack()
-	case relayReplyNak:
+	case bus.RelayReplyNak:
 		err = frame.acker.NakWithDelay(relayNakDelayFor(m.nakDelay, frame.delivered))
 		if frame.gapMark != "" {
 			// onReply is the one callback for every session's receipts on this connection's core

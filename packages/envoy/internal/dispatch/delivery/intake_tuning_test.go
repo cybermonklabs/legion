@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // Production's tuning is the values the intakes ran by when each was a package variable a test
@@ -67,6 +68,9 @@ func TestProductionsIntakeTuningIsTheShippedTimersAndNoHook(t *testing.T) {
 	if tuning.log != slog.Default() {
 		t.Error("production's intakes do not log to the default logger")
 	}
+	if tuning.counts != nil {
+		t.Error("production's tuning carries counts of its own: StartIntakes and NewHeldDurable give it the server's")
+	}
 	if newIntakeTuning() == tuning {
 		t.Error("newIntakeTuning returned the same tuning twice, so two intakes would share one")
 	}
@@ -89,6 +93,7 @@ func TestACopiedTuningHoldsEveryFieldOfItsParent(t *testing.T) {
 	retrying := func(*heldDurable, time.Duration) {}
 	settingsWaiting := func(bool) {}
 	fake, callClock := fakeIntakeClock(), fakeIntakeClock()
+	counts := NewIntakeCounts(metrics.New())
 	parent.messageTimeout = 7 * time.Second
 	parent.maxAckPending = 9
 	parent.ackLanding = 23 * time.Second
@@ -98,6 +103,7 @@ func TestACopiedTuningHoldsEveryFieldOfItsParent(t *testing.T) {
 	parent.headWriteMaxDeliveries = 13
 	parent.headWriteRedeliverAfter = 29 * time.Second
 	parent.createDurable = createDurable
+	parent.counts = counts
 	parent.log = logger
 	parent.callWait.Store(int64(17 * time.Millisecond))
 	parent.drainWait.Store(int64(19 * time.Millisecond))
@@ -124,6 +130,7 @@ func TestACopiedTuningHoldsEveryFieldOfItsParent(t *testing.T) {
 			{"headWriteMaxDeliveries", got.headWriteMaxDeliveries, uint64(13)},
 			{"headWriteRedeliverAfter", got.headWriteRedeliverAfter, 29 * time.Second},
 			{"createDurable", reflect.ValueOf(got.createDurable).Pointer(), reflect.ValueOf(createDurable).Pointer()},
+			{"counts", got.counts, counts},
 			{"log", got.log, logger},
 			{"callWait", time.Duration(got.callWait.Load()), 17 * time.Millisecond},
 			{"drainWait", time.Duration(got.drainWait.Load()), 19 * time.Millisecond},
@@ -148,4 +155,27 @@ func TestACopiedTuningHoldsEveryFieldOfItsParent(t *testing.T) {
 	t.Run("a subtest", func(t *testing.T) {
 		holds(t, "a subtest's", tuningFor(t))
 	})
+}
+
+// The head-row bound of production's tuning is headWriteMaxDeliveries in a build that sets no
+// headWriteMaxDeliveriesBuild, as every deployed build, and the count a test build's -X names
+// otherwise (l-v-acks builds Dispatch with 3). A value that is no positive count stops the start.
+func TestTheHeadWriteBoundTakesItsBuildValue(t *testing.T) {
+	t.Parallel()
+	if got := headWriteMaxDeliveriesOf(""); got != headWriteMaxDeliveries {
+		t.Errorf("the bound of a build that sets none = %d, want headWriteMaxDeliveries (%d)", got, headWriteMaxDeliveries)
+	}
+	if got := headWriteMaxDeliveriesOf("3"); got != 3 {
+		t.Errorf("the bound of a build that sets 3 = %d, want 3", got)
+	}
+	for _, build := range []string{"0", "-1", "three", "3s"} {
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("a build that sets the bound to %q started, want it stopped", build)
+				}
+			}()
+			headWriteMaxDeliveriesOf(build)
+		}()
+	}
 }

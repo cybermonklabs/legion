@@ -51,7 +51,7 @@ func TestADurableRecordNamingAnotherOwnersConsumerIsRefused(t *testing.T) {
 			if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Current: name, Start: 1}, 0); err != nil {
 				t.Fatal(err)
 			}
-			sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
 			if sub != nil {
 				t.Cleanup(func() { _ = sub.Unsubscribe() })
 			}
@@ -119,7 +119,7 @@ func TestAPrecreatedDurableCandidateIsAdoptedOnlyAsTheListenerCreatesIt(t *testi
 			if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 				t.Fatal(err)
 			}
-			sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() })
+			sub, err := startListenerSubscription(r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)
 			if sub != nil {
 				t.Cleanup(func() { _ = sub.Unsubscribe() })
 			}
@@ -191,7 +191,7 @@ func TestAnEdgeListenerAdoptsItsOwnDurableCandidateOnly(t *testing.T) {
 			if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 				t.Fatal(err)
 			}
-			current, err := ensureFreshDurable(ctx, r.client, r.durable, bus.StreamSubjects())
+			current, err := ensureFreshDurable(ctx, r.client, r.durable, bus.StreamSubjects(), nil)
 			if tc.adopted {
 				if err != nil || current != name || r.current(t) != name {
 					t.Fatalf("ensureFreshDurable over its own candidate delivering to %s = %q, %v, record current %q; want %s adopted", made.DeliverSubject, current, err, r.current(t), name)
@@ -272,7 +272,7 @@ func TestAPrecreatedDurableCandidateThatWouldNotDeliverIsCorrectedOrRefused(t *t
 					if _, err := r.client.SelectionStore().Write(ctx, consumernames.DurableKey(r.durable), consumernames.Record{Start: 1, Op: op}, 0); err != nil {
 						t.Fatal(err)
 					}
-					sub, err = startListenerSubscription(r.client, r.durable, handler)
+					sub, err = startListenerSubscription(r.client, r.durable, handler, nil)
 					if tc.refused != "" {
 						if !errors.Is(err, errListenerDurableRefused) || !errors.Is(err, consumernames.ErrUnexpectedConsumer) ||
 							!strings.Contains(err.Error(), candidate) || !strings.Contains(err.Error(), tc.refused) {

@@ -1,0 +1,2 @@
+WARNING: "nats stream backup" is deprecated and will be removed in a future release, use "nats backup stream" instead
+

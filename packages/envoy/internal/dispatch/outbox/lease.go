@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
@@ -173,6 +174,9 @@ func New(deps Deps) *Outbox {
 		deps.held = newHeldCopies(clock.Real())
 	}
 	deps.held.register(deps.Metrics)
+	if deps.Publishes != nil {
+		deps.publications = &publicationCounts{counts: deps.Publishes, pending: make(map[string]*bus.LogicalPublish)}
+	}
 	o := &Outbox{
 		deps:        deps,
 		instance:    uuid.New(),
@@ -500,6 +504,7 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	returned := o.holdTime().Now()
 	o.hold.Store(nil)
 	cleared := o.holdTime().Now()
+	o.deps.publications.endHold()
 	deadline := hold.Deadline()
 	stopped, stoppedBy := deadline, deadline
 	if returned.Before(stopped) {

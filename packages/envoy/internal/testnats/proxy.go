@@ -66,6 +66,12 @@ type Proxy struct {
 	withholds []*Withheld
 	// replies holds independently gated server messages, not client publishes.
 	replies []*Withheld
+	// subs records each client SUB subject parsed by clientOperations, in wire order.
+	subs []string
+	// clientEOFs counts client-to-server readers that have finished reading their client side to
+	// EOF or error, and clientEOFCh is closed and replaced on each increment.
+	clientEOFs  int
+	clientEOFCh chan struct{}
 }
 
 // ProxyOption configures a Proxy.
@@ -123,14 +129,15 @@ func startProxy(t testing.TB, server *url.URL, target func() (string, error), op
 	proxied.Host = listener.Addr().String()
 	ctx, stop := context.WithCancel(context.Background())
 	p := &Proxy{
-		listener: listener,
-		target:   target,
-		url:      proxied.String(),
-		clock:    clock.Real(),
-		ctx:      ctx,
-		stop:     stop,
-		conns:    map[net.Conn]struct{}{},
-		atGate:   map[string]bool{},
+		listener:    listener,
+		target:      target,
+		url:         proxied.String(),
+		clock:       clock.Real(),
+		ctx:         ctx,
+		stop:        stop,
+		conns:       map[net.Conn]struct{}{},
+		clientEOFCh: make(chan struct{}),
+		atGate:      map[string]bool{},
 	}
 	for _, option := range options {
 		option(p)
@@ -168,6 +175,53 @@ func (p *Proxy) relaying(serverToClient bool) (time.Duration, []*Withheld) {
 		return p.delay, p.replies
 	}
 	return p.delay, p.withholds
+}
+
+// Subscriptions returns every SUB subject clients have sent through the proxy, in wire order.
+func (p *Proxy) Subscriptions() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.subs)
+}
+
+// ClientEOFs returns how many client-to-server connections have reached EOF or read error.
+func (p *Proxy) ClientEOFs() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.clientEOFs
+}
+
+// WaitClientEOF waits until at least want client-to-server connections have reached EOF or error,
+// or ctx ends. Every byte flushed before Close has been parsed by clientOperations before it returns.
+func (p *Proxy) WaitClientEOF(ctx context.Context, want int) error {
+	for {
+		p.mu.Lock()
+		if p.clientEOFs >= want {
+			p.mu.Unlock()
+			return nil
+		}
+		ch := p.clientEOFCh
+		p.mu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+func (p *Proxy) recordSub(subject string) {
+	p.mu.Lock()
+	p.subs = append(p.subs, subject)
+	p.mu.Unlock()
+}
+
+func (p *Proxy) recordClientEOF() {
+	p.mu.Lock()
+	p.clientEOFs++
+	close(p.clientEOFCh)
+	p.clientEOFCh = make(chan struct{})
+	p.mu.Unlock()
 }
 
 // Cut closes every connection the proxy is relaying and every one it accepts until Restore, as a
@@ -488,9 +542,13 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 	operations := &clientOperations{server: serverToClient}
 	if !serverToClient {
 		reader = src.RemoteAddr().String()
+		operations.onSub = p.recordSub
 	}
 	go func() {
 		defer queue.close()
+		if !serverToClient {
+			defer p.recordClientEOF()
+		}
 		buffer := make([]byte, proxyReadBuffer)
 		for {
 			p.pass(serverToClient, reader)
@@ -549,6 +607,7 @@ func (p *Proxy) relay(dst, src net.Conn, serverToClient bool) {
 // refuses, crosses as it is read from there on.
 type clientOperations struct {
 	server bool
+	onSub  func(subject string)
 	// line is the control line read so far while it can be a message line; skip says the line
 	// being read cannot, so nothing more of it is kept.
 	line []byte
@@ -631,21 +690,15 @@ func (s *clientOperations) split(data []byte, withholds []*Withheld, queue *rela
 func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []byte {
 	before := len(s.line)
 	if !s.skip {
-		message := mayBeMessageLine(s.line, piece)
-		if s.server {
-			var prefix [5]byte
-			n := copy(prefix[:], s.line)
-			n += copy(prefix[n:], piece)
-			message = mayBeOperation(prefix[:n], "MSG") || mayBeOperation(prefix[:n], "HMSG")
-		}
-		if message {
+		if s.mayBeMessage(s.line, piece) || (!s.server && mayBeSubLine(s.line, piece)) {
 			s.line = append(s.line, piece...)
 			s.broken = len(s.line) > maxControlLine
 		} else {
 			s.skip = true
 		}
 	}
-	kept := !s.passed && !s.skip && !s.broken && len(withholds) > 0
+	isMsg := !s.skip && s.mayBeMessage(s.line, nil)
+	kept := !s.passed && isMsg && !s.broken && len(withholds) > 0
 	switch {
 	case kept:
 	case s.passed:
@@ -659,9 +712,24 @@ func (s *clientOperations) readLine(out, piece []byte, withholds []*Withheld) []
 		return out
 	}
 	if !s.skip {
-		subject, size, err := messageLine(s.line)
+		if !s.server {
+			if subject, ok := subSubject(s.line); ok {
+				if s.onSub != nil {
+					s.onSub(subject)
+				}
+				s.line, s.skip, s.passed = s.line[:0], false, false
+				return out
+			}
+		}
+		var (
+			subject [2]int
+			size    int
+			err     error
+		)
 		if s.server {
 			subject, size, err = serverMessageLine(s.line)
+		} else {
+			subject, size, err = messageLine(s.line)
 		}
 		if err != nil {
 			s.broken = true
@@ -714,6 +782,58 @@ func mayBeMessageLine(kept, next []byte) bool {
 	n := copy(head[:], kept)
 	n += copy(head[n:], next)
 	return mayBeOperation(head[:n], "PUB") || mayBeOperation(head[:n], "HPUB")
+}
+
+// mayBeMessage reports whether the control line, of which kept is what was kept so far and next
+// the bytes read after it, can be a message line of the stream it reads: a client's PUB or HPUB
+// (mayBeMessageLine), or, for a server's stream, an MSG or an HMSG.
+func (s *clientOperations) mayBeMessage(kept, next []byte) bool {
+	if !s.server {
+		return mayBeMessageLine(kept, next)
+	}
+	var prefix [len("HMSG ")]byte
+	n := copy(prefix[:], kept)
+	n += copy(prefix[n:], next)
+	return mayBeOperation(prefix[:n], "MSG") || mayBeOperation(prefix[:n], "HMSG")
+}
+
+// mayBeSubLine reports whether a client's control line can be a SUB line.
+func mayBeSubLine(kept, next []byte) bool {
+	var head [len("SUB ")]byte
+	n := copy(head[:], kept)
+	n += copy(head[n:], next)
+	return mayBeOperation(head[:n], "SUB")
+}
+
+// subSubject parses a complete SUB <subject> [queue] <sid> line and returns its subject.
+func subSubject(line []byte) (string, bool) {
+	end := len(line)
+	if end > 0 && line[end-1] == '\n' {
+		end--
+	}
+	if end > 0 && line[end-1] == '\r' {
+		end--
+	}
+	var fields [4][2]int
+	count := 0
+	for i := 0; i < end; {
+		if blank(line[i]) {
+			i++
+			continue
+		}
+		start := i
+		for i < end && !blank(line[i]) {
+			i++
+		}
+		if count < len(fields) {
+			fields[count] = [2]int{start, i}
+		}
+		count++
+	}
+	if (count != 3 && count != 4) || !isOperation(line[fields[0][0]:fields[0][1]], "SUB") {
+		return "", false
+	}
+	return string(line[fields[1][0]:fields[1][1]]), true
 }
 
 // mayBeOperation reports whether line, or the start of it read so far, can name the operation

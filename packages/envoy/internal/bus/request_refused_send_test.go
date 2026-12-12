@@ -38,7 +38,7 @@ func TestARequestRefusedBeforeItsSendWaitsForTheConnectionAndSendsOnce(t *testin
 		{
 			name: "requestConfirmed",
 			call: func(ctx context.Context, client *Client, _ *nats.Conn, subject string, _ *atomic.Int64) (*nats.Msg, error) {
-				return client.requestConfirmed(ctx, subject, []byte("probe"))
+				return client.requestConfirmed(ctx, CallerOther, subject, []byte("probe"))
 			},
 		},
 		{

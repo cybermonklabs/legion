@@ -61,10 +61,11 @@ type Publisher interface {
 }
 
 // CIRecorder records each CI observation of a GitHub delivery into the fold, a run's with Record
-// and a suite's with RecordSuite, as the listener's webhook.CIRecorder does.
+// and a suite's with RecordSuite, as the listener's webhook.CIRecorder does. The processor uses
+// the error alone; the listener counts the fold's decision in its webhook metrics.
 type CIRecorder interface {
-	Record(ctx context.Context, observation contracts.CIObservation) error
-	RecordSuite(ctx context.Context, observation contracts.CIObservation) error
+	Record(ctx context.Context, observation contracts.CIObservation) (cistore.Decision, error)
+	RecordSuite(ctx context.Context, observation contracts.CIObservation) (cistore.Decision, error)
 }
 
 // The processor's metrics (the spec's "Names a reader needs").

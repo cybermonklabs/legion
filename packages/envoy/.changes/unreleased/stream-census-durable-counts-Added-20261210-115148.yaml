@@ -1,0 +1,26 @@
+kind: Added
+body: |-
+  The listener counts each message the notification stream stores once across its listeners: one
+  listener at a time holds the census durable's pin and commits its frontier to the new private
+  bucket `envoy_census`. It serves `envoy_stream_messages_stored_total` and
+  `envoy_stream_messages_uncounted_total`, the recipients and stored-size histograms by family
+  (`envoy_stream_message_recipients`, `envoy_stream_message_size_bytes`) with their 2-minute
+  maximum gauges, `envoy_stream_census_pending`, `envoy_stream_census_list_reads_total`,
+  `envoy_stream_census_resets_total`, and the baseline its counts start at
+  (`envoy_stream_census_baseline_sequence`, `envoy_stream_census_baseline_timestamp_seconds`).
+  Each service durable has one fixed `durable` value. The listener and Dispatch count each
+  acknowledgement they send on their own durables
+  (`envoy_service_durable_acknowledgements_total{durable,outcome}`), Dispatch counts an intake
+  give-up (`envoy_dispatch_intake_give_ups_total`), and the census holder counts the messages each
+  other durable's acknowledgement floor passes into the same bucket
+  (`envoy_service_durable_floor_passed_messages_total`, `envoy_service_durable_uncounted_total`,
+  `envoy_service_durable_ack_floor`, `envoy_service_durable_pending_sequences`). The listener also
+  writes a census record of each registration, relay socket, its process and its stop, numbered
+  within its process lifetime, and serves `envoy_census_record_sequence_issued` beside that
+  lifetime (`envoy_jetstream_api_lifetime_id`, `envoy_jetstream_api_lifetime_start_seconds`).
+  Only listener grants hold the bucket (`natsgrant.Census`): a deployment carries the grant in the
+  hub's static listener authorization and in the NATS auth service, and a listener without it runs
+  no census and serves no census series, with its delivery unchanged.
+time: 2026-12-10T11:51:48Z
+custom:
+    Issue: stream-census-durable-counts

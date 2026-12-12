@@ -133,10 +133,16 @@ var sessionConsumerPublish = []string{
 	"$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
 }
 
+// namesRead is the read of a page of the stream's consumer names that a start's migration of the
+// role lanes off a stream lists its consumers with (bus.StreamConsumerNamesSubject), which
+// ListenerPermissions adds after the session consumers' calls and DispatchPermissions last; the
+// host set, the session's set and the edge set hold none of it.
+const namesRead = "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"
+
 // taskBucketReadPublish are the reads of the Legion daemons' task bucket that ListenerPermissions
-// alone adds after the session consumers' calls (its stream's info, its direct and stored-message
-// gets, its watch's consumer create and delete, and their flow-control replies): no create,
-// update or write of the bucket.
+// alone adds after the read of the stream's consumer names (its stream's info, its direct and
+// stored-message gets, its watch's consumer create and delete, and their flow-control replies): no
+// create, update or write of the bucket.
 var taskBucketReadPublish = []string{
 	"$JS.API.STREAM.INFO.KV_legion_tasks",
 	"$JS.API.DIRECT.GET.KV_legion_tasks.>",
@@ -146,18 +152,35 @@ var taskBucketReadPublish = []string{
 	"$JS.FC.KV_legion_tasks.>",
 }
 
+// censusPublish are the census bucket's calls the listener's census store makes (natsgrant.Census),
+// which ListenerPermissions alone adds after the task bucket's reads: the bucket's KV calls with its
+// create and the keeper's raise, and the purge of its stream that the store's marker pass sends.
+var censusPublish = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_census",
+	"$JS.API.STREAM.CREATE.KV_envoy_census",
+	"$JS.API.STREAM.UPDATE.KV_envoy_census",
+	"$JS.API.DIRECT.GET.KV_envoy_census.>",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_census",
+	"$KV.envoy_census.>",
+	"$JS.API.CONSUMER.CREATE.KV_envoy_census.>",
+	"$JS.API.CONSUMER.DELETE.KV_envoy_census.>",
+	"$JS.FC.KV_envoy_census.>",
+	"$JS.API.STREAM.PURGE.KV_envoy_census",
+}
+
 // selectionBucketPublish are the session consumers' selection bucket's calls, which the fresh
 // consumer naming mode keeps and the operator alone creates: the record store's leader read and
-// key writes (natsgrant.KVRecordStore), which ListenerPermissions adds after the task bucket's
-// reads.
+// key writes (natsgrant.KVRecordStore), which ListenerPermissions adds after the census bucket's
+// calls.
 var selectionBucketPublish = []string{
 	"$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
 	"$KV.envoy_session_consumers.>",
 }
 
 // listenerPublish is the listener's own publish grant: the base grant, then the session consumers'
-// calls, then the task bucket's reads, then the selection bucket's.
-var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, taskBucketReadPublish, selectionBucketPublish)
+// calls, then the read of the stream's consumer names, then the task bucket's reads, then the
+// census bucket's calls, then the selection bucket's.
+var listenerPublish = slices.Concat(listenerBasePublish, sessionConsumerPublish, []string{namesRead}, taskBucketReadPublish, censusPublish, selectionBucketPublish)
 
 // listenerSubscribe is the listener's subscribe grant for example-host-a: reply inboxes, then the
 // role lanes in the machine's queue group and in the one every listener shares.
@@ -376,9 +399,10 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 }
 
 // Dispatch's user is built on the same base grant, so it holds its own durables' per-durable
-// entries and no session consumer's call. Its publish deny is the base grant's with Dispatch's
-// lane taken off, envoy-dispatch publishing every event there and nothing on GitHub's lane, then
-// the listener's resume lane, which only a listener holding the session consumers' calls writes.
+// entries and no session consumer's call, and last the read of the stream's consumer names. Its
+// publish deny is the base grant's with Dispatch's lane taken off, envoy-dispatch publishing every
+// event there and nothing on GitHub's lane, then the listener's resume lane, which only a listener
+// holding the session consumers' calls writes.
 // It publishes the intake processor's coverage ask and subscribes its own machine's answers.
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
@@ -407,6 +431,7 @@ func TestDispatchPermissions(t *testing.T) {
 		"agentstream.*.control",
 		"dispatch.rooms.>",
 		"envoy.intake.coverage.ask",
+		namesRead,
 	)
 	want := core.Permissions{
 		Publish: core.Rules{Allow: dispatchPublish, Deny: []string{"notifications.github.>", "notifications.envoy.resume.>"}},

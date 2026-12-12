@@ -1,0 +1,55 @@
+# A control of h-v-api-audit: runs/h-v-api-audit.yaml with the harness patch
+# controls/h-v-api-audit-tenth-left-out.patch, whose tally leaves every tenth advisory out, so each
+# step's total and the whole run's total fall short. README "The checks of side A".
+checks: [h-v-api-audit]
+driver: listener
+executor: load
+seed: 20261201
+observers: [core]
+harness:
+  controls: [controls/h-v-api-audit-tenth-left-out.patch]
+builds:
+  - program: listener
+    commit: head
+  - program: dispatch
+    commit: head
+programs:
+  - program: listener
+    machine_id: machine-0
+    generations:
+      - instance_id: machine-0-a
+        address: 127.0.0.1:18080
+        inbox_prefix: _INBOX.machine-0-a
+        nats_user: listener-machine-0-a
+  - program: listener
+    machine_id: machine-1
+    generations:
+      - instance_id: machine-1-a
+        address: 127.0.0.1:18081
+        inbox_prefix: _INBOX.machine-1-a
+        nats_user: listener-machine-1-a
+  - program: dispatch
+    mode: server
+    generations:
+      - instance_id: dispatch-a
+        address: 127.0.0.1:18090
+        inbox_prefix: _INBOX.dispatch-a
+        nats_user: dispatch-a
+session_assignment:
+  - machine_id: machine-0
+    share: 0.5
+  - machine_id: machine-1
+    share: 0.5
+observer_server: nats-0
+dispatch: on
+audit:
+  nojs: false
+phases:
+  - name: stepped
+    profile: provisional-measure-2026-12-01
+    steps: [1, 2, 4, 6, 8, 10]
+    ramp: 1m
+    step_duration: 5m
+settle:
+  bound: 2m
+expect_fail: [audit.step-total, audit.whole-total]

@@ -1,0 +1,21 @@
+# The answers of nats-server to two DIRECT.GET requests, as nats.go's typed JetStream context
+# hands each to its ClientTrace.ResponseReceived: the request's subject, the answer's header
+# values by key, and its body. "stored" is a stored message whose body is JSON holding an
+# answer's error object; "missing" is a sequence the stream does not hold. Read by
+# TestDirectGetCountsHeaderErrorsAndNeverParsesStoredData; written, from packages/envoy, by
+# go test -count=1 -run '^TestCaptureDirectGetResponses$' ./internal/bus/ -capture
+server nats-server v2.15.1
+
+answer stored
+subject $JS.API.DIRECT.GET.DIRECT_GET_CAPTURE
+header Nats-Sequence: 1
+header Nats-Stream: DIRECT_GET_CAPTURE
+header Nats-Subject: capture.direct.get
+header Nats-Time-Stamp: 2026-12-10T14:43:26.992474814Z
+body {"type":"io.nats.jetstream.api.v1.stream_msg_get_response","error":{"code":404,"err_code":10037,"description":"no message found"}}
+
+answer missing
+subject $JS.API.DIRECT.GET.DIRECT_GET_CAPTURE
+header Description: Message Not Found
+header Status: 404
+body

@@ -485,8 +485,8 @@ func aDeleteOfAConsumerAlreadyGone(t *testing.T, topo forcedTopology) {
 	r := newForcedRig(t, topo)
 	s := r.pendingSession(t, "ses_forced_delete_absent")
 	r.removeFromOutside(t, forcedName(s.start, s.id))
-	floor, err := r.consumers.Delete(context.Background(), s.id, nil)
-	t.Logf("the delete of the absent consumer answered floor %d, %v", floor, err)
+	deleted, err := r.consumers.Delete(context.Background(), s.id, nil)
+	t.Logf("the delete of the absent consumer answered %+v, %v", deleted, err)
 	other := forcedProcess(t, r.urls)
 	again, err := other.Ensure(context.Background(), s.id, []string{s.agent}, 0)
 	if err != nil {
