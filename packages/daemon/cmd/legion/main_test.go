@@ -92,10 +92,11 @@ const (
 )
 
 // testPrepushListEnv and testPrepushCheckEnv name, to this package's test binary run as `legion`
-// (TestMain), a test's own trusted list and push step, for a push step that runs under what only
-// this binary run as `legion` gives a test: the stand-in shim and the GitHub relay's stand-ins
-// (TestThePrePushCallRecordEndsBeforeThePushStep). Only this test binary reads the variables; the
-// legion binary moves neither path but at link time.
+// (TestMain), a test's own trusted list and push step: the one way a test here gives a run of
+// `legion` a list or a step of its own, since no build of `legion` these tests make links any but
+// noPrepushList and noPrepushCheck (legionLinkFlags). Each is read on its own, so a test that
+// names one of the two gets that one, and the other stays noPrepushList or noPrepushCheck. Only
+// this test binary reads the variables; the legion binary moves neither path but at link time.
 const (
 	testPrepushListEnv  = "LEGION_TEST_PREPUSH_LIST"
 	testPrepushCheckEnv = "LEGION_TEST_PREPUSH_CHECK"
@@ -193,12 +194,15 @@ func TestMain(m *testing.M) {
 			ghRoleStateBase = noRoleState
 		}
 		// No run as `legion` reads the pod's trusted list or runs the image's push step
-		// (noPrepushList, noPrepushCheck); a test that names a list and a step of its own
-		// (testPrepushListEnv, testPrepushCheckEnv) gets those. The legion binary moves neither but
-		// at link time.
+		// (noPrepushList, noPrepushCheck); a test that names a list or a step of its own
+		// (testPrepushListEnv, testPrepushCheckEnv) gets each one it names. The legion binary moves
+		// neither but at link time.
 		prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
-		if list, step := os.Getenv(testPrepushListEnv), os.Getenv(testPrepushCheckEnv); list != "" && step != "" {
-			prepushRepositoriesFile, prepushCheckPath = list, step
+		if list := os.Getenv(testPrepushListEnv); list != "" {
+			prepushRepositoriesFile = list
+		}
+		if step := os.Getenv(testPrepushCheckEnv); step != "" {
+			prepushCheckPath = step
 		}
 		// A test's bounds of the jj step, of its words of ids and of the push's command, low
 		// enough that a push of a few commits reaches them. Only this test binary reads the
@@ -425,9 +429,9 @@ func runWithoutTheOperatorsJJConfig(m *testing.M) int {
 	// The push step's trusted list and script of every in-process test are the paths of no
 	// directory a run as `legion` takes (noPrepushList, noPrepushCheck), so no test reads the pod's
 	// real /var/run/legion/gh/prepush-repositories.txt or runs the image's
-	// /opt/legion/githooks/prepush-check as a child of this process. A test that needs
-	// either sets it itself (TestTheListReaderReadsOnlyTheFixedPath), or builds a `legion` that
-	// links its own (prepushLegion).
+	// /opt/legion/githooks/prepush-check as a child of this process. A test that needs either sets
+	// it itself (TestTheListReaderReadsOnlyTheFixedPath), or names its own to a run of this binary
+	// as `legion` (testPrepushListEnv, testPrepushCheckEnv).
 	prepushRepositoriesFile, prepushCheckPath = noPrepushList, noPrepushCheck
 	return m.Run()
 }

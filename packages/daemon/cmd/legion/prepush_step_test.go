@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
@@ -32,10 +31,10 @@ const prepushRecordEnv = "PREPUSH_TEST_RECORD"
 // for a step that exits nonzero.
 const prepushStandInStatus = 41
 
-// prepushStandIn is the push step a test links in place of /opt/legion/githooks/prepush-check: it
-// writes its argv, $0 first, each word ended by a zero byte, so an empty one is still one; its
-// parent's process id; and its standard input, byte for byte. It then says it ran on standard
-// error and exits prepushStandInStatus.
+// prepushStandIn is the push step a test names in place of /opt/legion/githooks/prepush-check
+// (testPrepushCheckEnv): it writes its argv, $0 first, each word ended by a zero byte, so an empty
+// one is still one; its parent's process id; and its standard input, byte for byte. It then says
+// it ran on standard error and exits prepushStandInStatus.
 var prepushStandIn = `#!/bin/sh
 printf '%s\0' "$0" "$@" >"$` + prepushRecordEnv + `/args"
 echo "$PPID" >"$` + prepushRecordEnv + `/ppid"
@@ -43,23 +42,6 @@ cat >"$` + prepushRecordEnv + `/stdin" || exit 1
 echo "the stand-in ran" >&2
 exit ` + strconv.Itoa(prepushStandInStatus) + `
 `
-
-// prepushLegion is a `legion` built with leakguardtest.LegionLinkFlags and the same role state,
-// TLS stamps and deadline as legionLinkFlags, but with script as the push step it runs and list
-// as the trusted list it reads. Only a build moves these paths (-ldflags -X). The command runs as
-// a process of its own, so the step is that process's child and a signal reaches it as it
-// reaches the hook. The build runs in the checkout's directory of this package, as legionBuild's
-// does (goBuildLegion).
-func prepushLegion(t *testing.T, script, list string) string {
-	t.Helper()
-	binary := filepath.Join(t.TempDir(), "legion")
-	deadline, _ := os.LookupEnv(testDeadlineEnv)
-	ldflags := leakguardtest.LegionLinkFlags(noRoleState, tlsTimeoutStamps, list, script, deadline)
-	if err := goBuildLegion(testcheckout.Dir(t), binary, ldflags); err != nil {
-		t.Fatal(err)
-	}
-	return binary
-}
 
 // After the leak check clears a push that is not local, `legion leak-check pre-push` runs the
 // push step, /opt/legion/githooks/prepush-check, as a child for a destination the trusted list
@@ -94,7 +76,6 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 		}
 	}
 	writeStandIn(t)
-	legion := prepushLegion(t, script, list)
 	bin := prepushBin(t)
 	failingBin := gitOnRemote(t, "echo \"fatal: the stand-in git refuses git remote\" >&2\nexit 1")
 
@@ -228,11 +209,11 @@ func TestTheLeakCheckHandsTheScriptItsLinesAndRef(t *testing.T) {
 			if tc.failingRemote {
 				path = failingBin + string(os.PathListSeparator) + bin
 			}
-			cmd := exec.Command(legion, "leak-check", "pre-push", remote, url)
-			cmd.Dir = r.dir
-			cmd.Env = append(fixtureenv.Home(t.TempDir()),
-				"PATH="+path, "TMPDIR="+tmp, "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ALLOW_PROTOCOL=file",
-				prepushRecordEnv+"="+record)
+			cmd := legionCommand(t, r.dir, map[string]string{
+				"PATH": path, "TMPDIR": tmp, "GIT_ALLOW_PROTOCOL": "file", prepushRecordEnv: record,
+				testPrepushListEnv: list, testPrepushCheckEnv: script,
+			}, "leak-check", "pre-push", remote, url)
+			cmd.Env = append(cmd.Env, fixtureenv.Home(t.TempDir())...)
 			if tc.refuses {
 				cmd.Env = append(cmd.Env, leakguard.RulesFileVar+"="+leakguardtest.WriteRules(t, t.TempDir()))
 			}
@@ -321,7 +302,7 @@ exec `+shellprefix.Literal(fixturegit.CompiledGit(t))+` "$@"
 	return dir
 }
 
-// prepushHoldingStandIn is the push step the signal rows link in place of prepush-check. It traps
+// prepushHoldingStandIn is the push step the signal rows name in place of prepush-check. It traps
 // SIGINT, SIGTERM and SIGHUP as the real step does, writing the signal's name and adding the line
 // `step ended` to the file order of its record directory, and ends with 128 plus the signal, or
 // with 0 where that directory holds a file named exit-zero; then it writes its parent's process
@@ -363,7 +344,6 @@ func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
 	if err := os.WriteFile(list, []byte(hostURL+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	legion := prepushLegion(t, script, list)
 	bin := prepushBin(t)
 	sleep, err := exec.LookPath("sleep")
 	if err != nil {
@@ -378,11 +358,11 @@ func TestASignalToThePrePushHookStopsItsPushStep(t *testing.T) {
 		root := t.TempDir()
 		fixture, repo, line := aPushOfARefusedLine(t, root)
 		fixture.Run(repo, "git", "remote", "add", "origin", hostURL)
-		cmd = exec.Command(legion, "leak-check", "pre-push", "origin", hostURL)
-		cmd.Dir = repo
-		cmd.Env = append(fixtureenv.Home(t.TempDir()),
-			"PATH="+path, "TMPDIR="+t.TempDir(), "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_ALLOW_PROTOCOL=file",
-			prepushRecordEnv+"="+record)
+		cmd = legionCommand(t, repo, map[string]string{
+			"PATH": path, "TMPDIR": t.TempDir(), "GIT_ALLOW_PROTOCOL": "file", prepushRecordEnv: record,
+			testPrepushListEnv: list, testPrepushCheckEnv: script,
+		}, "leak-check", "pre-push", "origin", hostURL)
+		cmd.Env = append(cmd.Env, fixtureenv.Home(t.TempDir())...)
 		cmd.Stdin = strings.NewReader(line)
 		// A file rather than a pipe, so nothing the step left running can hold the wait open.
 		printed, err := os.Create(filepath.Join(t.TempDir(), "printed"))
