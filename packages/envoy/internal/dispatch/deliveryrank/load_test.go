@@ -620,3 +620,38 @@ func TestTheAnswerKeepsItsSequencesBesideTheRevisions(t *testing.T) {
 		t.Fatalf("revisions = %+v, want REV-1 at 1 and REV at 0", answer.Revisions)
 	}
 }
+
+// An issue or a project whose rank inputs never changed has no row in the revision tables, and
+// the decision carries it at revision 0, present beside its sequence: the subject, its parent on
+// the priority chain and its project, none with a row.
+func TestAnInputWithNoRevisionRowReadsRevisionZero(t *testing.T) {
+	db := storetest.Open(t)
+	// Rows written by inserts alone: no update of a rank input runs, so no trigger advances a
+	// revision. The parent is written on the subject's insert.
+	seed(t, db, `insert into projects (key, name, default_assignee) values ('NOR', 'No rows', 'alice');
+		insert into issues (key, project_key, number, title, created_by, rank, priority) values
+		  ('NOR-1', 'NOR', 1, 'parent', '{"kind":"user","id":"alice"}', 'a', 1);
+		insert into issues (key, project_key, number, title, created_by, rank, priority, parent_key) values
+		  ('NOR-2', 'NOR', 2, 'subject', '{"kind":"user","id":"alice"}', 'b', null, 'NOR-1')`)
+	var rows int
+	if err := db.Pool.QueryRow(t.Context(), `select (select count(*) from delivery_rank_issue_revisions)
+		+ (select count(*) from delivery_rank_project_revisions)`).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("revision rows before the read = %d, %v; want none, the case under test", rows, err)
+	}
+	loaded, err := Load(t.Context(), snapshot(t, db), "NOR", nil, []string{"NOR-2"}, nil, nil)
+	if err != nil || loaded.Unread != nil {
+		t.Fatalf("read rank: %v, unread %+v", err, loaded.Unread)
+	}
+	answer := BuildAnswer("NOR", nil, []string{"NOR-2"}, nil, []string{"NOR-2"}, loaded)
+	if answer.Revisions == nil {
+		t.Fatal("the answer carries no revisions")
+	}
+	for _, issue := range []string{"NOR-1", "NOR-2"} {
+		if revision, present := answer.Revisions.Issues[issue]; !present || revision != 0 {
+			t.Errorf("revision of %s = %d, present %t; want 0, present", issue, revision, present)
+		}
+	}
+	if revision, present := answer.Revisions.Projects["NOR"]; !present || revision != 0 {
+		t.Errorf("revision of NOR = %d, present %t; want 0, present", revision, present)
+	}
+}
