@@ -1304,6 +1304,8 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 // reader it holds the kept form of them (docs.KeptText). Asks answers each ask block of it, in
 // document order: its state and answer, read from the ask. Token is the same for both. Blocks is
 // absent unless the request asked for it: ?blocks=true at /api/v1, include=text,blocks at /api/v2.
+// Outline is absent unless the request asked for it too: ?outline=true at /api/v1,
+// include=outline at /api/v2.
 type artifactText struct {
 	// Asks comes first so the fields stand in the sorted order of their keys, as the map the
 	// handler wrote before the body was named did (TestResponseShapes). It is absent for a
@@ -1325,6 +1327,9 @@ type artifactText struct {
 	Unsettled bool                   `json:"unsettled"`
 	Version   *int                   `json:"version"`
 	Blocks    *[]model.ArtifactBlock `json:"blocks,omitempty"`
+	// Outline is each top-level heading of Markdown, read from Markdown itself after its form is
+	// chosen, so its ranges index the markdown this answer holds (documentOutline).
+	Outline *[]outlineHeading `json:"outline,omitempty"`
 }
 
 func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
@@ -1377,9 +1382,11 @@ func readsAsks(r *http.Request) bool {
 }
 
 // artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with
-// the blocks for a request that asked for them with ?blocks=true (documentText).
+// the blocks for a request that asked for them with ?blocks=true and the outline for one that
+// asked for it with ?outline=true (documentText).
 func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactText, error) {
-	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true", !readsAsks(r))
+	query := r.URL.Query()
+	return s.documentText(r.Context(), artifactID, query.Get("blocks") == "true", query.Get("outline") == "true", !readsAsks(r))
 }
 
 // documentText is a document's markdown, with no server-owned attribute on any ask block for a
@@ -1394,12 +1401,14 @@ func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactT
 // instead (artifactRowsV2). The markdown, the token and the blocks come from one rendering of one
 // tree, so a write by another session cannot leave a listing's byte ranges indexing markdown they
 // were not computed over; nil blocks for a read that asked for none, which pays for none of that
-// rendering. At a cut they come from the document's newest version then, in the same form, and the
-// live document is not read (artifactTextAtTheCut). The version is read once the markdown is
-// rendered, by that markdown: no database read holds a room's tree, so the version cannot come from
-// the tree's read, and a version another session writes between the two stores other text, so it
-// is not named over this one.
-func (s *server) documentText(ctx context.Context, artifactID string, withBlocks, kept bool) (artifactText, error) {
+// rendering. The outline, where withOutline asks for it, is read from the markdown answered, in the
+// form the reader reads, so its ranges index the bytes it is served; a read that asked for none
+// pays for no parse. At a cut they come from the document's newest version then, in the same form,
+// and the live document is not read (artifactTextAtTheCut). The version is read once the markdown
+// is rendered, by that markdown: no database read holds a room's tree, so the version cannot come
+// from the tree's read, and a version another session writes between the two stores other text, so
+// it is not named over this one.
+func (s *server) documentText(ctx context.Context, artifactID string, withBlocks, withOutline, kept bool) (artifactText, error) {
 	var text docs.AskedText
 	var blocks *[]model.ArtifactBlock
 	if _, atCut := asof.CutFrom(ctx); atCut {
@@ -1435,8 +1444,17 @@ func (s *server) documentText(ctx context.Context, artifactID string, withBlocks
 	if err != nil {
 		return artifactText{}, err
 	}
+	var outline *[]outlineHeading
+	if withOutline {
+		headings, err := documentOutline(text.Markdown)
+		if err != nil {
+			return artifactText{}, err
+		}
+		outline = &headings
+	}
 	return artifactText{
 		Asks: text.Asks, Markdown: text.Markdown, Token: text.Token, Unsettled: unsettled, Version: version, Blocks: blocks,
+		Outline: outline,
 	}, nil
 }
 

@@ -335,24 +335,34 @@ var pointerLineLead = regexp.MustCompile(`^(see|see (the )?decisions (in|at)|(th
 // paragraph's one reference and its last word, with nothing after it but a full stop and nothing
 // before it but a lead naming the decisions (pointerLineLead). Every other paragraph is a person's
 // prose, which the step keeps: one that cites the document among other words, or that cites a
-// section of it.
+// section of it. It answers the engine's error where the engine reads no syntax of the paragraph.
 //
 // kept for one release: decisions-step
-func isPointerLine(node *pmdoc.Node, documents map[string]bool, origins text.Origins) bool {
+func isPointerLine(node *pmdoc.Node, documents map[string]bool, origins text.Origins) (bool, error) {
 	if node.Type != "paragraph" || len(documents) == 0 {
-		return false
+		return false, nil
 	}
 	markdown, err := blockMarkdown(node)
 	if err != nil {
-		return false
+		return false, nil
 	}
-	cited := text.Extract(markdown, origins)
+	cited, err := text.Extract(markdown, origins)
+	if err != nil {
+		return false, err
+	}
 	if len(cited) != 1 || cited[0].Kind != "artifact" || !documents[text.TargetID(cited[0])] {
-		return false
+		return false, nil
 	}
 	words := strings.Fields(strings.TrimSuffix(strings.TrimSpace(markdown), "."))
-	if len(words) == 0 || len(text.Extract(words[len(words)-1], origins)) != 1 {
-		return false
+	if len(words) == 0 {
+		return false, nil
 	}
-	return pointerLineLead.MatchString(strings.ToLower(strings.Join(words[:len(words)-1], " ")))
+	last, err := text.Extract(words[len(words)-1], origins)
+	if err != nil {
+		return false, err
+	}
+	if len(last) != 1 {
+		return false, nil
+	}
+	return pointerLineLead.MatchString(strings.ToLower(strings.Join(words[:len(words)-1], " "))), nil
 }

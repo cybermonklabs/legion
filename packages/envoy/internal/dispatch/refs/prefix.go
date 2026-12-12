@@ -362,18 +362,21 @@ func messagePrefixCandidates(ctx context.Context, q store.Queryer, who *model.Ac
 // itemCandidate is one ask, comment or message row as a candidate, addressed as the graph
 // addresses it (itemRef), owned by its issue, or by the project document it is written on, and
 // carrying the marks its row's postMarkColumns read. origins are the server's, whose dashboard
-// URLs in body are references (FirstLine). Its error, a delete mark that does not decode, names
-// neither kind nor id: the resolver logs it, kind is the word a reference wrote, and the id starts
-// with the prefix it wrote (ResolvePrefix).
+// URLs in body are references (FirstLine). Its error, a delete mark that does not decode or the
+// engine's error cutting the first line, names neither kind nor id: the resolver logs it, kind is
+// the word a reference wrote, and the id starts with the prefix it wrote (ResolvePrefix).
 func itemCandidate(kind, id string, issueKey *string, project, slug, body string, origins text.Origins, marks postMarks) (Candidate, error) {
+	firstLine, err := FirstLine(body, origins)
+	if err != nil {
+		return Candidate{}, err
+	}
 	candidate := Candidate{
 		Kind:      kind,
 		ID:        id,
 		Ref:       itemRef(kind, issueKey, project, slug, id),
-		FirstLine: FirstLine(body, origins),
+		FirstLine: firstLine,
 		EditedAt:  marks.editedAt,
 	}
-	var err error
 	if candidate.DeletedAt, candidate.DeletedBy, err = marks.deleted(); err != nil {
 		return Candidate{}, fmt.Errorf("decode the delete mark of a candidate: %w", err)
 	}
@@ -414,20 +417,28 @@ func artifactPrefixCandidates(ctx context.Context, q store.Queryer, who *model.A
 		if err := rows.Scan(append(document.targets(), &name)...); err != nil {
 			return nil, fmt.Errorf("scan the documents an id prefix names: %w", err)
 		}
-		found = append(found, artifactCandidate(document, name, origins))
+		candidate, err := artifactCandidate(document, name, origins)
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, candidate)
 	}
 	return found, rows.Err()
 }
 
-func artifactCandidate(document documentParent, name string, origins text.Origins) Candidate {
-	candidate := Candidate{Kind: "artifact", ID: *document.id, FirstLine: FirstLine(name, origins)}
+func artifactCandidate(document documentParent, name string, origins text.Origins) (Candidate, error) {
+	firstLine, err := FirstLine(name, origins)
+	if err != nil {
+		return Candidate{}, err
+	}
+	candidate := Candidate{Kind: "artifact", ID: *document.id, FirstLine: firstLine}
 	if parent := document.parent(); parent != nil {
 		candidate.Ref = parent.Ref
 	}
 	if document.issueKey != nil {
 		candidate.IssueKey = *document.issueKey
 	}
-	return candidate
+	return candidate, nil
 }
 
 // blockPrefixCandidates is the blocks of one version of the document scope names whose id starts
@@ -478,7 +489,11 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 		if err := rows.Scan(append([]any{&blockID, &body}, document.targets()...)...); err != nil {
 			return nil, fmt.Errorf("scan the blocks an id prefix names in one document version: %w", err)
 		}
-		found = append(found, blockCandidate(blockID, body, document, origins))
+		candidate, err := blockCandidate(blockID, body, document, origins)
+		if err != nil {
+			return nil, err
+		}
+		found = append(found, candidate)
 	}
 	return found, rows.Err()
 }
@@ -487,8 +502,12 @@ func blockPrefixCandidates(ctx context.Context, q store.Queryer, who *model.Acto
 // its document's reference and owned by its document's owner, the issue, or else the project
 // document itself. origins are the server's, whose dashboard URLs in body are references
 // (FirstLine).
-func blockCandidate(blockID, body string, document documentParent, origins text.Origins) Candidate {
-	candidate := Candidate{Kind: "block", ID: blockID, FirstLine: FirstLine(body, origins)}
+func blockCandidate(blockID, body string, document documentParent, origins text.Origins) (Candidate, error) {
+	firstLine, err := FirstLine(body, origins)
+	if err != nil {
+		return Candidate{}, err
+	}
+	candidate := Candidate{Kind: "block", ID: blockID, FirstLine: firstLine}
 	if parent := document.parent(); parent != nil {
 		candidate.Ref = BlockRef(parent.Ref, blockID)
 		if document.issueKey != nil {
@@ -497,7 +516,7 @@ func blockCandidate(blockID, body string, document documentParent, origins text.
 			candidate.Document = parent.Ref
 		}
 	}
-	return candidate
+	return candidate, nil
 }
 
 // queryArgs are the arguments of a query this file or target_prefixes.go builds by

@@ -409,7 +409,7 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 		"```\n"+copiedFrom("unclosed", source))
 	insertScopeVersion(t, tx, handbook, 1, ":::ask{#rule}\nWhich?\n:::\n")
 
-	issueAsk := func(id string) text.Ref { return text.Extract("dispatch://ACME-1/ask/"+id, text.Origins{})[0] }
+	issueAsk := func(id string) text.Ref { return mustExtract(t, "dispatch://ACME-1/ask/"+id, text.Origins{})[0] }
 	for doc, want := range map[string]map[string]text.Ref{
 		spec: {
 			"q1":        issueAsk(q1),
@@ -420,7 +420,7 @@ func TestQuestionMapReadsTheLatestVersionsQuestionBlocks(t *testing.T) {
 			"noteblock": issueAsk(source),
 		},
 		record:   nil,
-		handbook: {"rule": text.Extract("dispatch://ACME/artifact/handbook/ask/"+projectQuestion, text.Origins{})[0]},
+		handbook: {"rule": mustExtract(t, "dispatch://ACME/artifact/handbook/ask/"+projectQuestion, text.Origins{})[0]},
 	} {
 		got := readQuestionMap(t, ctx, tx, model.Actor{}, doc)
 		if len(got) != len(want) || (len(want) > 0 && !reflect.DeepEqual(got, want)) {
@@ -452,8 +452,8 @@ func TestQuestionMapReadsABlockIDWrittenQuoted(t *testing.T) {
 
 	got := readQuestionMap(t, ctx, tx, model.Actor{}, spec)
 	want := map[string]text.Ref{
-		"q1":  text.Extract("dispatch://ACME-1/ask/"+shortcut, text.Origins{})[0],
-		"q 2": text.Extract("dispatch://ACME-1/ask/"+quoted, text.Origins{})[0],
+		"q1":  mustExtract(t, "dispatch://ACME-1/ask/"+shortcut, text.Origins{})[0],
+		"q 2": mustExtract(t, "dispatch://ACME-1/ask/"+quoted, text.Origins{})[0],
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("question map of the spec = %#v; want %#v", got, want)
@@ -532,7 +532,7 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 		newDocument = "00000000-0000-4000-8000-0000000000d1"
 	)
 	issueKey := "ACME-1"
-	issueAsk := func(id string) text.Ref { return text.Extract("dispatch://ACME-1/ask/"+id, text.Origins{})[0] }
+	issueAsk := func(id string) text.Ref { return mustExtract(t, "dispatch://ACME-1/ask/"+id, text.Origins{})[0] }
 	for _, row := range []struct {
 		name       string
 		queued     queuedDocument
@@ -622,7 +622,7 @@ func TestAQueuedVersionsCopyResolvesToTheSourceItsLineNames(t *testing.T) {
 	}, record.event)
 
 	ref := func(ask string) text.Ref {
-		return text.Extract("dispatch://"+document.issue+"/ask/"+ask, text.Origins{})[0]
+		return mustExtract(t, "dispatch://"+document.issue+"/ask/"+ask, text.Origins{})[0]
 	}
 	for _, read := range []struct {
 		name string

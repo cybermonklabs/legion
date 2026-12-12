@@ -13,7 +13,7 @@ import (
 
 func TestExtractRecognizesDispatchAndServerReferences(t *testing.T) {
 	body := `dispatch://LEGION-1 dispatch://LEGION-1/spec dispatch://LEGION-1/artifact/design-md@v3 dispatch://LEGION-1/ask/ask-id dispatch://LEGION-1/comment/comment-id dispatch://LEGION-1/message/message-id https://dispatch.example/issues/LEGION-2 https://dispatch.example/issues/LEGION-2/spec https://dispatch.example/issues/LEGION-2/artifacts/design-md?v=3 https://dispatch.example/issues/LEGION-2/asks/ask-two https://dispatch.example/issues/LEGION-2/comments/comment-two https://dispatch.example/issues/LEGION-2/messages/message-two https://example.com/docs`
-	got := Extract(body, NewOrigins("https://dispatch.example"))
+	got := mustExtract(t, body, NewOrigins("https://dispatch.example"))
 	want := []Ref{
 		{Kind: "issue", IssueKey: "LEGION-1", ID: "LEGION-1"},
 		{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"},
@@ -35,7 +35,7 @@ func TestExtractRecognizesDispatchAndServerReferences(t *testing.T) {
 }
 
 func TestExtractPreservesUnrecognizedServerAndExternalURLs(t *testing.T) {
-	got := Extract("https://dispatch.example/not-a-route https://other.example/issues/LEGION-1", NewOrigins("https://dispatch.example"))
+	got := mustExtract(t, "https://dispatch.example/not-a-route https://other.example/issues/LEGION-1", NewOrigins("https://dispatch.example"))
 	want := []Ref{
 		{Kind: "url", ID: "https://dispatch.example/not-a-route"},
 		{Kind: "url", ID: "https://other.example/issues/LEGION-1"},
@@ -46,14 +46,14 @@ func TestExtractPreservesUnrecognizedServerAndExternalURLs(t *testing.T) {
 }
 
 func TestExtractRejectsMalformedDispatchVersion(t *testing.T) {
-	got := Extract("dispatch://LEGION-1/artifact/spec@vnot-a-number", NewOrigins("https://dispatch.example"))
+	got := mustExtract(t, "dispatch://LEGION-1/artifact/spec@vnot-a-number", NewOrigins("https://dispatch.example"))
 	if len(got) != 0 {
 		t.Fatalf("malformed dispatch version produced references %#v", got)
 	}
 }
 
 func TestExtractTrimsMarkdownLinkDelimiter(t *testing.T) {
-	got := Extract("[ask](https://dispatch.example/issues/LEGION-1/asks/abc)", NewOrigins("https://dispatch.example"))
+	got := mustExtract(t, "[ask](https://dispatch.example/issues/LEGION-1/asks/abc)", NewOrigins("https://dispatch.example"))
 	want := []Ref{{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Extract() = %#v; want %#v", got, want)
@@ -61,7 +61,7 @@ func TestExtractTrimsMarkdownLinkDelimiter(t *testing.T) {
 }
 
 func TestExtractTrimsParenthesizedDispatchReference(t *testing.T) {
-	got := Extract("(dispatch://LEGION-1/spec)", NewOrigins("https://dispatch.example"))
+	got := mustExtract(t, "(dispatch://LEGION-1/spec)", NewOrigins("https://dispatch.example"))
 	want := []Ref{{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Extract() = %#v; want %#v", got, want)
@@ -72,7 +72,7 @@ func TestExtractTrimsParenthesizedDispatchReference(t *testing.T) {
 // closing delimiters the grammar trims, so a caller can map a mention to the block around it.
 func TestExtractAtReportsByteOffsets(t *testing.T) {
 	body := "# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](https://dispatch.example/issues/LEGION-1/asks/abc), and https://example.com/docs."
-	got := ExtractAt(body, NewOrigins("https://dispatch.example"))
+	got := mustExtractAt(t, body, NewOrigins("https://dispatch.example"))
 	want := []Located{
 		{Ref: Ref{Kind: "artifact", IssueKey: "LEGION-1", ID: "spec"}, Offset: len("# Café\n\nSee (")},
 		{Ref: Ref{Kind: "ask", IssueKey: "LEGION-1", ID: "abc"}, Offset: len("# Café\n\nSee (dispatch://LEGION-1/spec). Then [ask](")},
@@ -96,15 +96,15 @@ func TestReferenceAtCutsAReferenceAsExtractCutsIt(t *testing.T) {
 		{"See https://example.org/a\u0085b here.", "https://example.org/a\u0085b"},
 		{"See http://[::1]:8766/issues/CORE-1.", "http://[::1]:8766/issues/CORE-1"},
 	} {
-		located := ExtractAt(test.body, NewOrigins(server))
+		located := mustExtractAt(t, test.body, NewOrigins(server))
 		if len(located) != 1 {
 			t.Fatalf("ExtractAt(%q) = %#v, want one reference", test.body, located)
 		}
-		if got := ReferenceAt(test.body, located[0].Offset); got != test.want {
+		if got := mustReferenceAt(t, test.body, located[0].Offset); got != test.want {
 			t.Errorf("ReferenceAt(%q, %d) = %q, want %q", test.body, located[0].Offset, got, test.want)
 		}
 	}
-	if got := ReferenceAt("See CORE-1.", 0); got != "" {
+	if got := mustReferenceAt(t, "See CORE-1.", 0); got != "" {
 		t.Errorf("ReferenceAt where no reference starts = %q, want none", got)
 	}
 }
@@ -130,16 +130,16 @@ func TestReferenceAtIsWhatExtractReadsInTheSharedTextTable(t *testing.T) {
 		if server == "" {
 			server = "https://dispatch.test"
 		}
-		for _, located := range ExtractAt(row.Body, NewOrigins(server)) {
+		for _, located := range mustExtractAt(t, row.Body, NewOrigins(server)) {
 			references++
-			reference := ReferenceAt(row.Body, located.Offset)
+			reference := mustReferenceAt(t, row.Body, located.Offset)
 			if located.Kind == "url" {
 				if reference != located.ID {
 					t.Errorf("ReferenceAt(%q, %d) = %q, want the URL %q", row.Body, located.Offset, reference, located.ID)
 				}
 				continue
 			}
-			if again := ExtractAt(reference, NewOrigins(server)); len(again) != 1 || again[0] != (Located{Ref: located.Ref}) {
+			if again := mustExtractAt(t, reference, NewOrigins(server)); len(again) != 1 || again[0] != (Located{Ref: located.Ref}) {
 				t.Errorf("ReferenceAt(%q, %d) = %q, which reads as %#v, want %#v", row.Body, located.Offset, reference, again, located.Ref)
 			}
 		}
@@ -182,7 +182,7 @@ func TestExtractTerminatesArtifactSlugsAtMarkdownPunctuation(t *testing.T) {
 		{Kind: "artifact", IssueKey: "CORE-2", ID: "design-md"},
 		{Kind: "artifact", IssueKey: "CORE-2", ID: "quoted-md"},
 	}
-	if got := Extract(body, NewOrigins("https://dispatch.example")); !reflect.DeepEqual(got, want) {
+	if got := mustExtract(t, body, NewOrigins("https://dispatch.example")); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Extract() = %#v, want %#v", got, want)
 	}
 }
@@ -226,7 +226,7 @@ func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 			}
 			want := []Ref{}
 			for _, ref := range row.Refs {
-				parsed := Extract(ref, NewOrigins(server))
+				parsed := mustExtract(t, ref, NewOrigins(server))
 				if len(parsed) != 1 || parsed[0].Kind == "url" {
 					t.Fatalf("%s is not a reference: %#v", ref, parsed)
 				}
@@ -235,7 +235,7 @@ func TestExtractMatchesTheSharedTextTable(t *testing.T) {
 				}
 				want = append(want, parsed[0])
 			}
-			located := ExtractAt(row.Body, NewOrigins(server))
+			located := mustExtractAt(t, row.Body, NewOrigins(server))
 			got := []Ref{}
 			for _, ref := range Refs(located) {
 				if ref.Kind != "url" && !slices.Contains(got, ref) {
@@ -268,7 +268,7 @@ func tableRefs(t *testing.T, written []string, server string) []Ref {
 	t.Helper()
 	refs := []Ref{}
 	for _, ref := range written {
-		parsed := Extract(ref, NewOrigins(server))
+		parsed := mustExtract(t, ref, NewOrigins(server))
 		if len(parsed) != 1 || parsed[0].Kind == "url" {
 			t.Fatalf("%s is not a reference: %#v", ref, parsed)
 		}
@@ -389,7 +389,7 @@ func TestExtractReadsADashboardPageBlockFragment(t *testing.T) {
 		{"/issues/CORE-1/artifacts/notes-md?ask=a1#b-ship-it", Ref{Kind: "ask", IssueKey: "CORE-1", ID: "a1"}},
 	}
 	for _, tc := range cases {
-		got := Extract(server+tc.href, NewOrigins(server))
+		got := mustExtract(t, server+tc.href, NewOrigins(server))
 		if len(got) != 1 || got[0] != tc.want {
 			t.Errorf("Extract(%s) = %#v; want %#v", tc.href, got, tc.want)
 		}
@@ -445,7 +445,7 @@ func TestExtractParsesItemBlockReferences(t *testing.T) {
 		{server + "/projects/CORE/documents/handbook-md?ask=" + ask + "#b-b3", []Ref{{Kind: "ask", Project: "CORE", ID: ask, Document: "handbook-md"}}, ask},
 	} {
 		t.Run(test.reference, func(t *testing.T) {
-			got := Extract("See "+test.reference+".", NewOrigins(server))
+			got := mustExtract(t, "See "+test.reference+".", NewOrigins(server))
 			if !reflect.DeepEqual(got, test.want) {
 				t.Fatalf("Extract() = %#v; want %#v", got, test.want)
 			}
@@ -466,10 +466,10 @@ func TestAnItemBlockIDPastTheBoundIsCitedByNoText(t *testing.T) {
 	block := Ref{Kind: "block", Item: "comment", IssueKey: "CORE-1", ID: comment, Block: long}
 	reference := "dispatch://CORE-1/comment/" + comment + "#b-" + long
 	page := server + "/issues/CORE-1/comments/" + comment + "#b-" + long
-	if got := Extract(reference, NewOrigins(server)); len(got) != 0 {
+	if got := mustExtract(t, reference, NewOrigins(server)); len(got) != 0 {
 		t.Errorf("the dispatch:// reference cites %#v; want nothing", got)
 	}
-	if got := Extract(page, NewOrigins(server)); !reflect.DeepEqual(got, []Ref{{Kind: "comment", IssueKey: "CORE-1", ID: comment}}) {
+	if got := mustExtract(t, page, NewOrigins(server)); !reflect.DeepEqual(got, []Ref{{Kind: "comment", IssueKey: "CORE-1", ID: comment}}) {
 		t.Errorf("the comment's page cites %#v; want the comment", got)
 	}
 	for _, request := range []string{reference, page} {
@@ -511,10 +511,10 @@ func TestABlockReferenceIsBoundedByItsWholeTargetID(t *testing.T) {
 				if test.names {
 					want, page = []Ref{block}, block
 				}
-				if got := Extract(document.reference+test.slug+"#b-"+encoded, NewOrigins(server)); !reflect.DeepEqual(got, want) {
+				if got := mustExtract(t, document.reference+test.slug+"#b-"+encoded, NewOrigins(server)); !reflect.DeepEqual(got, want) {
 					t.Errorf("the dispatch:// reference cites %#v; want %#v", got, want)
 				}
-				if got := Extract(document.page+test.slug+"#b-"+encoded, NewOrigins(server)); !reflect.DeepEqual(got, []Ref{page}) {
+				if got := mustExtract(t, document.page+test.slug+"#b-"+encoded, NewOrigins(server)); !reflect.DeepEqual(got, []Ref{page}) {
 					t.Errorf("the dashboard page cites %#v; want %#v", got, page)
 				}
 				for _, request := range []string{document.reference + test.slug + "#b-" + encoded, document.page + test.slug + "#b-" + encoded} {
@@ -556,10 +556,10 @@ func TestABlockIDPastTheBoundIsReadByARequestAndCitedByNoText(t *testing.T) {
 			if test.cited {
 				wantReference, wantPage = []Ref{block}, []Ref{block}
 			}
-			if got := Extract(reference, NewOrigins(server)); !reflect.DeepEqual(got, wantReference) {
+			if got := mustExtract(t, reference, NewOrigins(server)); !reflect.DeepEqual(got, wantReference) {
 				t.Errorf("the dispatch:// text cites %.200v; want %.200v", got, wantReference)
 			}
-			if got := Extract(page, NewOrigins(server)); !reflect.DeepEqual(got, wantPage) {
+			if got := mustExtract(t, page, NewOrigins(server)); !reflect.DeepEqual(got, wantPage) {
 				t.Errorf("the dashboard page cites %.200v; want %.200v", got, wantPage)
 			}
 			for request, want := range map[string]Ref{reference: block, reference + "@v2": pinned, page: block} {
@@ -620,10 +620,10 @@ func TestEveryReferenceIsBoundedByItsTargetID(t *testing.T) {
 		}
 		past := atBound + test.char
 		t.Run(test.name, func(t *testing.T) {
-			if got, want := Extract(test.reference+atBound+test.referenceTail, NewOrigins(server)), []Ref{test.ref(atBound)}; !reflect.DeepEqual(got, want) {
+			if got, want := mustExtract(t, test.reference+atBound+test.referenceTail, NewOrigins(server)), []Ref{test.ref(atBound)}; !reflect.DeepEqual(got, want) {
 				t.Errorf("the dispatch:// reference at the bound cites %.200v; want %.200v", got, want)
 			}
-			if got := Extract(test.reference+past+test.referenceTail, NewOrigins(server)); len(got) != 0 {
+			if got := mustExtract(t, test.reference+past+test.referenceTail, NewOrigins(server)); len(got) != 0 {
 				t.Errorf("the dispatch:// reference one byte past the bound cites %.200v; want nothing", got)
 			}
 			if got, ok := ParseRef(test.reference+past+test.referenceTail, NewOrigins(server)); !ok || got != test.ref(past) {
@@ -632,11 +632,11 @@ func TestEveryReferenceIsBoundedByItsTargetID(t *testing.T) {
 			if test.page == "" {
 				return
 			}
-			if got, want := Extract(test.page+atBound+test.pageTail, NewOrigins(server)), []Ref{test.ref(atBound)}; !reflect.DeepEqual(got, want) {
+			if got, want := mustExtract(t, test.page+atBound+test.pageTail, NewOrigins(server)), []Ref{test.ref(atBound)}; !reflect.DeepEqual(got, want) {
 				t.Errorf("the dashboard page at the bound cites %.200v; want %.200v", got, want)
 			}
 			page := test.page + past + test.pageTail
-			if got, want := Extract(page, NewOrigins(server)), []Ref{{Kind: "url", ID: page}}; !reflect.DeepEqual(got, want) {
+			if got, want := mustExtract(t, page, NewOrigins(server)), []Ref{{Kind: "url", ID: page}}; !reflect.DeepEqual(got, want) {
 				t.Errorf("the dashboard page one byte past the bound cites %.200v; want only its URL", got)
 			}
 			if got, ok := ParseRef(page, NewOrigins(server)); !ok || got != test.ref(past) {
@@ -673,7 +673,7 @@ func TestExtractTrimsALongClosingRunInLinearTime(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			trimmed := cmp.Or(test.reference, test.body)
 			before := trimWork()
-			got := Extract(test.body, NewOrigins(server))
+			got := mustExtract(t, test.body, NewOrigins(server))
 			read := trimWork() - before
 			if read > 3*uint64(len(test.body)) {
 				t.Errorf("Extract() trimmed %d bytes of a %d-byte body; want one pass: two parenthesis counts and one walk back",
@@ -698,7 +698,7 @@ func TestInvalidArtifactReferencesDoNotProduceGraphEdges(t *testing.T) {
 		{Kind: "url", ID: "https://dispatch.example/projects/CORE/documents/design%2Fnotes"},
 		{Kind: "url", ID: "https://dispatch.example/projects/CORE/documents/Design-notes"},
 	}
-	if got := Extract(body, NewOrigins("https://dispatch.example")); !reflect.DeepEqual(got, want) {
+	if got := mustExtract(t, body, NewOrigins("https://dispatch.example")); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Extract() = %#v, want only non-graph URLs", got)
 	}
 }
@@ -714,7 +714,7 @@ func TestExtractParsesProjectDocumentReferences(t *testing.T) {
 		{Kind: "artifact", Project: "CORE", ID: "design-notes"},
 		{Kind: "ask", Project: "CORE", ID: "a2", Document: "design-notes"},
 	}
-	if got := Extract(body, NewOrigins("https://dispatch.example")); !reflect.DeepEqual(got, want) {
+	if got := mustExtract(t, body, NewOrigins("https://dispatch.example")); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Extract() = %#v; want %#v", got, want)
 	}
 }
@@ -727,7 +727,7 @@ func TestExtractParsesComponentReferences(t *testing.T) {
 		{Kind: "component", Project: "CORE", ID: "dispatch-server"},
 		{Kind: "component", Project: "CORE", ID: "web"},
 	}
-	if got := Extract(body, NewOrigins("https://dispatch.example")); !reflect.DeepEqual(got, want) {
+	if got := mustExtract(t, body, NewOrigins("https://dispatch.example")); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Extract() = %#v; want %#v", got, want)
 	}
 }
@@ -747,13 +747,13 @@ func TestExtractParsesAgentArtifactReferences(t *testing.T) {
 		server + "/agents/01a1058e-f14f/artifacts/shot-png",
 		server + "/agents/01a1058e-f14f/artifacts/shot-png?v=3",
 	} {
-		got := Extract(body, NewOrigins(server))
+		got := mustExtract(t, body, NewOrigins(server))
 		if len(got) != 1 || got[0] != want {
 			t.Errorf("Extract(%q) = %#v; want %#v", body, got, want)
 			continue
 		}
 		written := "dispatch://agent/" + got[0].Session + "/artifact/" + got[0].ID
-		if again := Extract(written, NewOrigins(server)); len(again) != 1 || again[0] != want {
+		if again := mustExtract(t, written, NewOrigins(server)); len(again) != 1 || again[0] != want {
 			t.Errorf("Extract(%q), written back from %q, = %#v; want %#v", written, body, again, want)
 		}
 	}
@@ -772,7 +772,7 @@ func TestExtractParsesAgentArtifactReferences(t *testing.T) {
 		server + "/agents/abc/artifacts/shot-png?v=0",
 		server + "/agents/abc/artifacts/shot-png?comment=c1",
 	} {
-		for _, ref := range Extract(body, NewOrigins(server)) {
+		for _, ref := range mustExtract(t, body, NewOrigins(server)) {
 			if ref.Kind != "url" {
 				t.Errorf("Extract(%q) cites %#v; want nothing", body, ref)
 			}
@@ -810,7 +810,7 @@ func TestParseRefReadsTheStoreAddresses(t *testing.T) {
 			if !ok || got != test.want {
 				t.Fatalf("ParseRef(%q) = %#v, %t; want %#v", test.reference, got, ok, test.want)
 			}
-			if cited := Extract("See "+test.reference+".", server); len(cited) != 1 || cited[0] != test.want {
+			if cited := mustExtract(t, "See "+test.reference+".", server); len(cited) != 1 || cited[0] != test.want {
 				t.Fatalf("Extract() of %q cites %#v; want %#v", test.reference, cited, test.want)
 			}
 			if target := TargetID(got); target != test.target {
@@ -836,7 +836,7 @@ func TestParseRefReadsTheStoreAddresses(t *testing.T) {
 		if got, ok := ParseRef(reference, server); ok {
 			t.Errorf("ParseRef(%q) = %#v; want no reference", reference, got)
 		}
-		for _, ref := range Extract("See "+reference+".", server) {
+		for _, ref := range mustExtract(t, "See "+reference+".", server) {
 			if ref.Kind != "url" {
 				t.Errorf("Extract() of %q cites %#v; want nothing", reference, ref)
 			}
@@ -860,7 +860,7 @@ func TestIsPartyNamesTheThreePartyKinds(t *testing.T) {
 		"dispatch://agent/01a1058e-f14f-7684-87eb-3dc885955551/artifact/shot-png": false,
 		"https://example.com/handbook":                                            false,
 	} {
-		found := Extract(reference, NewOrigins(server))
+		found := mustExtract(t, reference, NewOrigins(server))
 		if len(found) != 1 {
 			t.Fatalf("%s is %d references, want one", reference, len(found))
 		}

@@ -935,7 +935,11 @@ func TestDocumentDepsReadLinksAsTheAPIDoes(t *testing.T) {
 			t.Errorf("server URL %q: the document service reads links at %q and the API at %q, want one list", serverURL, docOrigins.Hosts(), apiDeps.Origins.Hosts())
 		}
 		for _, page := range []string{"https://dispatch.example/issues/ABC-1", "https://b.example.test/issues/ABC-1", "https://old.example.test/issues/ABC-1"} {
-			apiRead, documentRead := text.Extract(page, apiDeps.Origins), text.Extract(page, docOrigins)
+			apiRead, apiErr := text.Extract(page, apiDeps.Origins)
+			documentRead, documentErr := text.Extract(page, docOrigins)
+			if apiErr != nil || documentErr != nil {
+				t.Fatalf("server URL %q: read %s: %v, %v", serverURL, page, apiErr, documentErr)
+			}
 			if len(apiRead) != 1 || apiRead[0].Kind != "issue" || len(documentRead) != 1 || documentRead[0].Kind != "issue" {
 				t.Errorf("server URL %q: the API reads %s as %+v and the document service as %+v, want the issue in both", serverURL, page, apiRead, documentRead)
 			}

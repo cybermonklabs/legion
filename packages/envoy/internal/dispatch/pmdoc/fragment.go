@@ -186,14 +186,17 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // No headline holds a byte of a tag, so where the first place the source holds the headline's text
 // takes a byte of one, as it does where a comment holds a copy of the words after it, that is no
 // place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
-func SearchSnippet(headline, source, start, stop string, mode DisplayMode) string {
+//
+// The code a cut keeps whole is the parser's (text.CodeRanges), so a source the Markdown engine
+// reads no syntax tree of answers the engine's error, and no snippet.
+func SearchSnippet(headline, source, start, stop string, mode DisplayMode) (string, error) {
 	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
 		return readDisplayPlaces(markdown, mode, start, stop)
 	})
 }
 
 // searchSnippet is SearchSnippet with read for its display reads, which a test counts.
-func searchSnippet(headline, source, start, stop string, read func(markdown string) displayPlaces) string {
+func searchSnippet(headline, source, start, stop string, read func(markdown string) displayPlaces) (string, error) {
 	plain := strings.NewReplacer(start, "", stop, "").Replace(headline)
 	// tags is every tag the text-search parser reads in source, read once and only where the source
 	// holds a `<`, which opens every tag: for the place of the headline and the widening of its cut.
@@ -227,24 +230,27 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		// fewer matches, or draws code where the headline, its own source here, draws none, or its
 		// tree marks fewer matches than the headline's.
 		if countWords(headline) < SearchSnippetWords {
-			return headline
+			return headline, nil
 		}
 		balanced, kept := balanceCutMarkdown(headline)
 		if balanced == headline || marksFewer(balanced, headline, start, stop) {
-			return headline
+			return headline, nil
 		}
 		if drawn := read(balanced); drawn.drawsCode() || drawn.marks < marks {
 			if held := read(headline); drawn.marks < held.marks || held.drawsOutside(drawn, kept, takenFrom(kept, len(headline))) {
-				return headline
+				return headline, nil
 			}
 		}
-		return balanced
+		return balanced, nil
 	}
 	if countWords(source) <= SearchSnippetWords {
-		return source[:at] + headline + source[end:]
+		return source[:at] + headline + source[end:], nil
 	}
 	setBack := headlineSetBack{headline: headline, start: start, stop: stop, at: at, end: end}
-	code := text.CodeRanges(source)
+	code, err := text.CodeRanges(source)
+	if err != nil {
+		return "", err
+	}
 	// whole is the whole hit, the headline set back in source, and held where its display read
 	// draws code, as places of source, and how many matches its tree marks. readWhole reads them
 	// once: in the code-block branch where the cut starts below its block's first line, and else
@@ -288,7 +294,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 		from, to = widenSnippet(source, at, end, code, tags)
 		snippet := source[from:at] + headline + source[end:to]
 		if from == 0 && to == len(source) {
-			return snippet
+			return snippet, nil
 		}
 		answer, pieces = snippet, setBack.pieces(nil, 0, from, to)
 		if balanced, kept := balanceCutMarkdown(snippet); balanced != snippet && !marksFewer(balanced, snippet, start, stop) {
@@ -302,19 +308,19 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 	// than the source.
 	drawn := read(answer)
 	if !drawn.drawsCode() && drawn.marks >= marks {
-		return answer
+		return answer, nil
 	}
 	readWhole()
 	if drawn.marks >= held.marks && !held.drawsOutside(drawn, pieces, taken) {
-		return answer
+		return answer, nil
 	}
 	if from, to = held.run(source, from, to); from > 0 || to < len(source) {
 		run := source[from:at] + headline + source[end:to]
 		if ran := read(run); ran.marks >= held.marks && !held.drawsOutside(ran, setBack.pieces(nil, 0, from, to), nil) {
-			return run
+			return run, nil
 		}
 	}
-	return whole
+	return whole, nil
 }
 
 // headlineSetBack is a headline set back into its source in place of source[at:end]: the headline

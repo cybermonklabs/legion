@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -14,7 +13,7 @@ import (
 // carries no mark, which is what keeps it a delivering party (api.commentPartiesOf).
 func TestExtractMarksEachOccurrenceOnItsOwn(t *testing.T) {
 	body := "Run `dispatch://role/reviewer` and ask dispatch://role/reviewer about it."
-	located := ExtractAt(body, NewOrigins("https://dispatch.test"))
+	located := mustExtractAt(t, body, NewOrigins("https://dispatch.test"))
 	if len(located) != 2 {
 		t.Fatalf("read %#v, want both occurrences", located)
 	}
@@ -27,9 +26,9 @@ func TestExtractMarksEachOccurrenceOnItsOwn(t *testing.T) {
 // order so a reference's offset can be looked up in them.
 func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {
 	body := "`a` and `b`\n\n```\nfenced `x`\n```\n\n    indented `y`\n\nlast `z`"
-	ranges := codeRanges(body)
+	ranges := mustCodeRanges(t, body)
 	if len(ranges) != 5 {
-		t.Fatalf("codeRanges(%q) = %#v, want five", body, ranges)
+		t.Fatalf("CodeRanges(%q) = %#v, want five", body, ranges)
 	}
 	for index, candidate := range ranges {
 		if candidate.Start >= candidate.End {
@@ -48,33 +47,28 @@ func TestCodeRangesAreOrderedAndDisjoint(t *testing.T) {
 	}
 }
 
-// CodeRanges answers the ranges codeRanges reads, each a block exactly where codeBlocks read one:
-// the fenced and the indented block, and none of the three spans around them.
+// CodeRanges tells the fenced and the indented block from the three spans around them, and each
+// span's opening backticks end where its content begins.
 func TestCodeRangesTellABlockFromASpan(t *testing.T) {
 	body := "`a` and `b`\n\n```\nfenced `x`\n```\n\n    indented `y`\n\nlast `z`"
-	blocks, _, _ := codeBlocks(body)
-	ranges := codeRanges(body)
-	exported := CodeRanges(body)
-	if len(exported) != len(ranges) || len(ranges) != 5 {
-		t.Fatalf("CodeRanges(%q) = %#v, want the five codeRanges reads", body, exported)
+	ranges := mustCodeRanges(t, body)
+	if len(ranges) != 5 {
+		t.Fatalf("CodeRanges(%q) = %#v, want five", body, ranges)
 	}
-	for index, candidate := range ranges {
-		block := slices.ContainsFunc(blocks, func(block CodeRange) bool {
-			return block.Start == candidate.Start && block.End == candidate.End
-		})
-		if want := (CodeRange{Start: candidate.Start, End: candidate.End, Block: block}); exported[index] != want {
-			t.Errorf("CodeRanges(%q)[%d] = %#v, want %#v", body, index, exported[index], want)
-		}
-	}
-	if got := []bool{exported[0].Block, exported[1].Block, exported[2].Block, exported[3].Block, exported[4].Block}; !reflect.DeepEqual(got, []bool{false, false, true, true, false}) {
+	if got := []bool{ranges[0].Block, ranges[1].Block, ranges[2].Block, ranges[3].Block, ranges[4].Block}; !reflect.DeepEqual(got, []bool{false, false, true, true, false}) {
 		t.Errorf("CodeRanges(%q) tells blocks %v, want the fenced and the indented block alone", body, got)
+	}
+	for _, span := range []CodeRange{ranges[0], ranges[1], ranges[4]} {
+		if span.Opener != span.Start+1 {
+			t.Errorf("CodeRanges(%q) places the span %#v with its opener ending at %d, want %d", body, span, span.Opener, span.Start+1)
+		}
 	}
 }
 
 // The Go reader's half of the shared code range table: in each body, whose inline raw HTML or
-// autolinks decide where a code span opens, codeRanges reads the code its row lists, which is what
-// pmdoc.ReadForDisplay and the browser editor's parse draw as code there. The table is generated
-// from `DISPATCH_CODE_RANGES` in `@legion/contracts`, which
+// autolinks decide where a code span opens, CodeRanges reads the code its row lists, which is what
+// the browser editor's parse draws as code there. The table is generated from
+// `DISPATCH_CODE_RANGES` in `@legion/contracts`, which
 // `packages/contracts/src/dispatch-code-ranges.test.ts` holds this file to, and the dashboard's
 // codeRanges walks the same rows (code-ranges.test.ts); the table's doc comment says what each
 // group of rows shows.
@@ -96,27 +90,25 @@ func TestCodeRangesMatchTheSharedCodeTable(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.Name, func(t *testing.T) {
-			if got := codeTexts(row.Body); !reflect.DeepEqual(got, row.Code) {
-				t.Errorf("codeRanges(%q) reads the code %q; want %q", row.Body, got, row.Code)
+			if got := codeTexts(t, row.Body); !reflect.DeepEqual(got, row.Code) {
+				t.Errorf("CodeRanges(%q) reads the code %q; want %q", row.Body, got, row.Code)
 			}
 		})
 	}
 }
 
-// codeTexts is the text of each code range codeRanges reads in body, in order.
-func codeTexts(body string) []string {
+// codeTexts is the text of each code range CodeRanges reads in body, in order.
+func codeTexts(t *testing.T, body string) []string {
 	var texts []string
-	for _, code := range codeRanges(body) {
+	for _, code := range mustCodeRanges(t, body) {
 		texts = append(texts, body[code.Start:code.End])
 	}
 	return texts
 }
 
 // A body near the 1 MiB request cap of openers that close nowhere inside their paragraph, each
-// kind's closer standing past a blank line, is read in one pass: a search for a closer answers
-// every later opener its answer covers, a declaration's passing every quote marker it skips. The
-// bound is generous for a loaded machine; a reader that searched again from every opener takes
-// minutes on these bodies.
+// kind's closer standing past a blank line, is read in one pass. The bound is generous for a
+// loaded machine; a reader that searched again from every opener takes minutes on these bodies.
 func TestCodeRangesReadUnclosedInlineHTMLInLinearTime(t *testing.T) {
 	const size = 1 << 20
 	for _, test := range []struct{ name, unit, tail string }{
@@ -130,10 +122,51 @@ func TestCodeRangesReadUnclosedInlineHTMLInLinearTime(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			body := strings.Repeat(test.unit, size/len(test.unit)) + test.tail
 			start := time.Now()
-			codeRanges(body)
+			mustCodeRanges(t, body)
 			if elapsed := time.Since(start); elapsed > 3*time.Second {
-				t.Errorf("codeRanges() took %s on a %d-byte body; want one pass", elapsed, len(body))
+				t.Errorf("CodeRanges() took %s on a %d-byte body; want one pass", elapsed, len(body))
 			}
 		})
 	}
+}
+
+// mustCodeRanges is CodeRanges(body), failing t where the engine reads no syntax tree.
+func mustCodeRanges(t testing.TB, body string) []CodeRange {
+	t.Helper()
+	ranges, err := CodeRanges(body)
+	if err != nil {
+		t.Fatalf("CodeRanges(%.80q): %v", body, err)
+	}
+	return ranges
+}
+
+// mustExtractAt is ExtractAt(body, origins), failing t where the engine reads no syntax tree.
+func mustExtractAt(t testing.TB, body string, origins Origins) []Located {
+	t.Helper()
+	located, err := ExtractAt(body, origins)
+	if err != nil {
+		t.Fatalf("ExtractAt(%.80q): %v", body, err)
+	}
+	return located
+}
+
+// mustExtract is Extract(body, origins), failing t where the engine reads no syntax tree.
+func mustExtract(t testing.TB, body string, origins Origins) []Ref {
+	t.Helper()
+	refs, err := Extract(body, origins)
+	if err != nil {
+		t.Fatalf("Extract(%.80q): %v", body, err)
+	}
+	return refs
+}
+
+// mustReferenceAt is ReferenceAt(body, offset) cut by body's own syntax, failing t where the
+// engine reads none.
+func mustReferenceAt(t testing.TB, body string, offset int) string {
+	t.Helper()
+	syntax, err := ReadSyntax(body)
+	if err != nil {
+		t.Fatalf("ReadSyntax(%.80q): %v", body, err)
+	}
+	return ReferenceAt(body, offset, syntax)
 }

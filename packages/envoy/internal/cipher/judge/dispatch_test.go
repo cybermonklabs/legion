@@ -84,6 +84,9 @@ func TestIssueReadsTheIssueAndItsSpecWithTheProjectedToken(t *testing.T) {
 	if !issue.HasSpec || issue.Spec != testSpec {
 		t.Errorf("the spec reads has_spec %v, %q; want the document's whole markdown", issue.HasSpec, issue.Spec)
 	}
+	if !slices.Equal(issue.Outline, testSpecOutline()) {
+		t.Errorf("the spec's outline reads %+v; want the outline Dispatch answered, %+v", issue.Outline, testSpecOutline())
+	}
 	calls := stand.got()
 	want := []dispatchCall{
 		{http.MethodGet, "/api/v1/issues/" + testIssue, "Bearer projected-token"},
@@ -180,6 +183,24 @@ func TestAnIssueWithNoSpecDocumentIsNoFailure(t *testing.T) {
 	stand.specStatus = http.StatusInternalServerError
 	if _, err := newDispatchClient(t, stand, "projected-token").Issue(t.Context(), testIssue); err == nil {
 		t.Error("the spec answering 500 read as an issue with no spec; want a failure of the read")
+	}
+}
+
+// TestASpecWithAnEmptyOutlineIsASpecAllTheSame: an outline of no heading is a spec whose extract
+// is the head of the document, never the absence of a spec, and a spec answered with no outline
+// at all, as a Dispatch older than the outline answers it, is a failure of the read and never an
+// issue with no spec.
+func TestASpecWithAnEmptyOutlineIsASpecAllTheSame(t *testing.T) {
+	stand := newDispatch(t, "doing", testSpec)
+	stand.outline = []Heading{}
+	issue, err := newDispatchClient(t, stand, "projected-token").Issue(t.Context(), testIssue)
+	if err != nil || !issue.HasSpec || issue.Spec != testSpec || issue.Outline == nil || len(issue.Outline) != 0 {
+		t.Errorf("an empty outline read as %+v, %v; want the spec with an outline of no heading", issue, err)
+	}
+	older := newDispatch(t, "doing", testSpec)
+	older.outline = nil
+	if issue, err := newDispatchClient(t, older, "projected-token").Issue(t.Context(), testIssue); err == nil {
+		t.Errorf("a spec with no outline read as %+v; want a failure of the read", issue)
 	}
 }
 

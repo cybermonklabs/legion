@@ -210,7 +210,7 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 	for i := range targets {
 		targets[i] = fmt.Sprintf("CORE-%d", i+1)
 	}
-	first := cutOf(largeParts(citingParts(mentions, nil, "A paragraph that cites nothing."), 2001), "")
+	first := cutOf(t, largeParts(citingParts(mentions, nil, "A paragraph that cites nothing."), 2001), "")
 	if first.blocks != 2001 || len(first.excerpts) != mentions {
 		t.Fatalf("version 1 holds %d blocks and cuts %d excerpts, want 2001 and %d", first.blocks, len(first.excerpts), mentions)
 	}
@@ -231,8 +231,8 @@ func TestALargeVersionOwesItsDocumentInOneRowAndItsPassWritesOnlyTheChangedRows(
 		t.Fatalf("after version 1 the route answers %v, want version 1's cut %v", got, want)
 	}
 
-	unchanged := cutOf(largeParts(citingParts(mentions, nil, "A paragraph that cites nothing, edited."), 2001), "")
-	rewritten := cutOf(largeParts(citingParts(mentions, map[int]string{7: "Paragraph 7, rewritten, cites dispatch://CORE-7."},
+	unchanged := cutOf(t, largeParts(citingParts(mentions, nil, "A paragraph that cites nothing, edited."), 2001), "")
+	rewritten := cutOf(t, largeParts(citingParts(mentions, map[int]string{7: "Paragraph 7, rewritten, cites dispatch://CORE-7."},
 		"A paragraph that cites nothing, edited."), 2001), "")
 	// reconciliation and blockIndexPass record version number of document in tx with cut, as the
 	// reconciliation and the block-index pass do, and return how many rows of refs they updated.

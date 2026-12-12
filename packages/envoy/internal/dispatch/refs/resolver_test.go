@@ -150,7 +150,7 @@ func TestMentionsStoreTheWholeIdOfAShortReferenceAndTheKeysThatExist(t *testing.
 	} {
 		source := resolverSource(index + 1)
 		insertPrefixComment(t, tx, source, "ACME-1", test.body)
-		located := NewReader(ctx, tx, prefixAuthor, "comment", source, testOrigins).Mentions(test.body)
+		located := NewReader(ctx, tx, prefixAuthor, "comment", source, testOrigins).mustMentions(t, test.body)
 		if _, err := replaceRefs(ctx, tx, "comment", source, text.Refs(located), nil, false); err != nil {
 			t.Fatalf("index %s: %v", test.name, err)
 		}
@@ -228,7 +228,7 @@ func TestMentionsStoreTheWholeIdOfAProjectDocumentsShortReference(t *testing.T) 
 	} {
 		source := resolverSource(index + 100)
 		insertPrefixComment(t, tx, source, "ACME-1", test.body)
-		located := NewReader(ctx, tx, prefixAuthor, "comment", source, testOrigins).Mentions(test.body)
+		located := NewReader(ctx, tx, prefixAuthor, "comment", source, testOrigins).mustMentions(t, test.body)
 		if _, err := replaceRefs(ctx, tx, "comment", source, text.Refs(located), nil, false); err != nil {
 			t.Fatalf("index %s: %v", test.name, err)
 		}
@@ -299,7 +299,7 @@ func TestQuestionReferencesResolveAgainstTheTextsOwnDocument(t *testing.T) {
 		if test.source != anchored {
 			insertPrefixComment(t, tx, test.source, "ACME-1", test.body)
 		}
-		located := NewReader(ctx, tx, prefixAuthor, "comment", test.source, testOrigins).Mentions(test.body)
+		located := NewReader(ctx, tx, prefixAuthor, "comment", test.source, testOrigins).mustMentions(t, test.body)
 		if _, err := replaceRefs(ctx, tx, "comment", test.source, text.Refs(located), nil, false); err != nil {
 			t.Fatalf("index %s: %v", test.name, err)
 		}
@@ -469,8 +469,8 @@ func TestAFailedResolverLeavesTheWriteStoringTheTextAsWritten(t *testing.T) {
 	logged := &countingHandler{}
 	logtest.SetDefault(t, logged)
 
-	located := NewReader(ctx, failingQueryer{}, prefixAuthor, "comment", source, testOrigins).Mentions(body)
-	if want := text.ExtractAt(body, testOrigins); !reflect.DeepEqual(located, want) {
+	located := NewReader(ctx, failingQueryer{}, prefixAuthor, "comment", source, testOrigins).mustMentions(t, body)
+	if want := mustExtractAt(t, body, testOrigins); !reflect.DeepEqual(located, want) {
 		t.Errorf("a failed resolver read %#v; want the text as written, %#v", located, want)
 	}
 	if _, err := replaceRefs(ctx, tx, "comment", source, text.Refs(located), nil, true); err != nil {
@@ -636,7 +636,7 @@ func loggedErrors(t *testing.T, q store.Queryer, body string) []error {
 	recorder := &logtest.Recorder{}
 	restore := logtest.Swap(t, recorder)
 	defer restore()
-	NewReader(context.Background(), q, prefixAuthor, "comment", resolverSource(1), testOrigins).Mentions(body)
+	NewReader(context.Background(), q, prefixAuthor, "comment", resolverSource(1), testOrigins).mustMentions(t, body)
 	var logged []error
 	for _, record := range recorder.Records() {
 		record.Attrs(func(attr slog.Attr) bool {
@@ -695,7 +695,7 @@ func TestAnAmbiguousShortIDReadsAsWrittenAndLogsNothing(t *testing.T) {
 	shared, lone := resolverAmbiguous[:8], resolverAsk[:8]
 	body := "See dispatch://ACME-1/ask/" + shared + ", dispatch://ACME-1/ask/" + lone + " and dispatch://ACME-1/ask/deadbeef."
 	var read []string
-	for _, mention := range NewReader(ctx, tx, prefixAuthor, "comment", resolverSource(1), testOrigins).Mentions(body) {
+	for _, mention := range NewReader(ctx, tx, prefixAuthor, "comment", resolverSource(1), testOrigins).mustMentions(t, body) {
 		read = append(read, mention.Kind+"/"+mention.ID)
 	}
 	if want := []string{"ask/" + shared, "ask/" + resolverAsk, "ask/deadbeef"}; !slices.Equal(read, want) {
@@ -748,11 +748,11 @@ func TestAResolverResolvesEachPrefixOnce(t *testing.T) {
 	cite := "dispatch://ACME-1/ask/" + resolverAsk[:8]
 	reads := 0
 	resolve := NewReader(ctx, countingQueryer{Queryer: tx, reads: &reads}, prefixAuthor, "comment", resolverSource(1), testOrigins)
-	if located := resolve.Mentions("See " + cite + "."); len(located) != 1 || located[0].ID != resolverAsk {
+	if located := resolve.mustMentions(t, "See "+cite+"."); len(located) != 1 || located[0].ID != resolverAsk {
 		t.Fatalf("the first text read %#v; want the whole id of %s", located, resolverAsk)
 	}
 	once := reads
-	if located := resolve.Mentions("See " + cite + " and " + cite + " again."); len(located) != 2 {
+	if located := resolve.mustMentions(t, "See "+cite+" and "+cite+" again."); len(located) != 2 {
 		t.Fatalf("the second text read %#v; want two references", located)
 	}
 	if reads != once {

@@ -74,11 +74,14 @@ const artifactIncludeText = "include=text adds to each document its canonical ma
 	"answer the same token. include=blocks adds its blocks; " +
 	"include=text,blocks " +
 	"reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown " +
-	"they index. A file or an image carries neither."
+	"they index. include=outline adds the text as include=text does and outline, each top-level heading of that " +
+	"markdown in document order as the editor's parser reads it: its level, 1 to 6, its words, with no Markdown of " +
+	"their own, and from and to, the UTF-8 byte range of the heading in the markdown served; markdown with no " +
+	"top-level heading carries the empty list. A file or an image carries none of them."
 
 // artifactIncludeRead is the read class of each /api/v2 read of documents that takes include=
 // (artifactIncludeText).
-var artifactIncludeRead = readNoHistoryNoted("include=text or blocks reads live document text or blocks. " + docsCompactionNote)
+var artifactIncludeRead = readNoHistoryNoted("include=text, blocks or outline reads live document text or blocks. " + docsCompactionNote)
 
 // artifactSlugText is what the description of an issue's artifact list says of slug=, which
 // answers for the /api/v1 read by slug (J7); a project's list, which holds several owners, says
@@ -249,16 +252,21 @@ type artifactV2 struct {
 	// Blocks are a document's blocks, with include=blocks: from the tree Markdown was rendered
 	// from where include names text too.
 	Blocks *[]model.ArtifactBlock `json:"blocks,omitempty"`
+	// Outline is each top-level heading of Markdown, with include=outline, which carries the text it
+	// indexes as include=text does (artifactText.Outline).
+	Outline *[]outlineHeading `json:"outline,omitempty"`
 }
 
 // artifactV2Include is what include= adds to each document row.
 type artifactV2Include struct {
-	text, blocks bool
+	text, blocks, outline bool
 }
 
-// artifactIncludeOf reads include's members.
+// artifactIncludeOf reads include's members. outline reads the text too, since its ranges index
+// the markdown of the row that carries it.
 func artifactIncludeOf(include []string) artifactV2Include {
-	return artifactV2Include{text: slices.Contains(include, "text"), blocks: slices.Contains(include, "blocks")}
+	outline := slices.Contains(include, "outline")
+	return artifactV2Include{text: outline || slices.Contains(include, "text"), blocks: slices.Contains(include, "blocks"), outline: outline}
 }
 
 // newArtifactV2 is artifact as a row, read with its versions and its approval
@@ -297,12 +305,12 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 		switch {
 		case include.text:
 			// kept for one release: stored-ask-state
-			text, err := s.documentText(ctx, row.ID, include.blocks, !readsAsks(r))
+			text, err := s.documentText(ctx, row.ID, include.blocks, include.outline, !readsAsks(r))
 			if err != nil {
 				return nil, err
 			}
 			row.Markdown, row.Token, row.Version, row.Unsettled, row.Blocks = &text.Markdown, &text.Token, text.Version, &text.Unsettled, text.Blocks
-			row.Asks = text.Asks
+			row.Asks, row.Outline = text.Asks, text.Outline
 		case include.blocks:
 			blocks, err := s.documentBlocks(ctx, row.ID)
 			if err != nil {
@@ -331,7 +339,7 @@ func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts 
 
 // artifactReadV2Query is GET /api/v2/artifacts/{id}'s query.
 type artifactReadV2Query struct {
-	Include []string `query:"include,comma" enum:"text,blocks"`
+	Include []string `query:"include,comma" enum:"text,blocks,outline"`
 }
 
 // artifactListV2Query is GET /api/v2/issues/{key}/artifacts's query.
@@ -339,9 +347,10 @@ type artifactListV2Query struct {
 	pageQuery
 	// Slug keeps the artifacts at this slug and the documents of this exact file name.
 	Slug string `query:"slug"`
-	// Include adds each document's text (text) and its blocks (blocks), each of which renders
-	// each listed row whole, so a page that names one holds at most includedPageMax (renders).
-	Include []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
+	// Include adds each document's text (text), its blocks (blocks) and its outline with its text
+	// (outline), each of which renders each listed row whole, so a page that names one holds at
+	// most includedPageMax (renders).
+	Include []string `query:"include,comma" enum:"text,blocks,outline" renders:"text,blocks,outline"`
 }
 
 // projectArtifactsV2Query is GET /api/v2/projects/{key}/artifacts's query.
@@ -350,9 +359,10 @@ type projectArtifactsV2Query struct {
 	// Issue is none for the project's own artifacts, which no issue holds, or one issue's key.
 	Issue queryFilter[string] `query:"issue"`
 	Slug  string              `query:"slug"`
-	// Include adds each document's text (text) and its blocks (blocks), each of which renders
-	// each listed row whole, so a page that names one holds at most includedPageMax (renders).
-	Include []string `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
+	// Include adds each document's text (text), its blocks (blocks) and its outline with its text
+	// (outline), each of which renders each listed row whole, so a page that names one holds at
+	// most includedPageMax (renders).
+	Include []string `query:"include,comma" enum:"text,blocks,outline" renders:"text,blocks,outline"`
 }
 
 // agentArtifactsV2Query is GET /api/v2/agents/{session_id}/artifacts's query.

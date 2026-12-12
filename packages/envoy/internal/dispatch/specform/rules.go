@@ -512,11 +512,14 @@ func referenceBreaks(c Context, people [][]string, line string, address bool) []
 	return found
 }
 
+// referenceForms reads line, the words a spec form reads off a document's tree and no Markdown, so
+// its references are read as a value's are (text.LocateValue): no code and no link of Markdown
+// stands in them, and nothing is parsed.
 func referenceForms(c Context, people [][]string, line string, address bool) []span {
 	var links []span
 	references := newCovered(line)
-	for _, located := range text.ExtractAt(line, c.Origins) {
-		raw := text.ReferenceAt(line, located.Offset)
+	for _, located := range text.LocateValue(line, c.Origins) {
+		raw := text.ReferenceAt(line, located.Offset, text.Syntax{})
 		references.mark(span{start: located.Offset, end: located.Offset + len(raw)})
 		if located.Kind != "url" {
 			links = append(links, span{located.Offset, located.Offset + len(raw), recordBreak(byLink, raw, located.Ref)})

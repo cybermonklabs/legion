@@ -287,7 +287,7 @@ func (c olderRead) assertIndexesVersion2(t *testing.T) {
 		t.Fatalf("read version 2's writer: %v", err)
 	}
 	mentions := refs.NewReader(ctx, c.database.Pool, record.Writer, "artifact", c.document, c.writer.origins)
-	cut := refs.MentionExcerpts(c.markdown, c.blocks, mentions.Mentions(c.markdown), c.writer.origins)[olderReadCORE2]
+	cut := mustMentionExcerpts(t, mentions, c.markdown, c.blocks, c.writer.origins)[olderReadCORE2]
 	if cut.Text == "" || !strings.Contains(cut.Text, newerReadWords) {
 		t.Fatalf("version 2 cuts %+v for the mention of CORE-2, want its paragraph", cut)
 	}

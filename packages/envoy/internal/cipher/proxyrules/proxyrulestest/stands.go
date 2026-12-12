@@ -605,6 +605,18 @@ type DispatchIssue struct {
 	// Spec is the markdown of the issue's spec document, and "" is an issue holding no such
 	// document: the text route answers 404 for it, as Dispatch answers an issue with no spec.
 	Spec string
+	// Outline is Spec's top-level headings as Dispatch's parser reads them, which the text route
+	// answers to a read that asks for them with ?outline=true, and nil an outline of no heading.
+	// The stand reads no Markdown, so a fixture states each heading where its Spec writes it.
+	Outline []DispatchHeading
+}
+
+// DispatchHeading is one top-level heading of a spec document as the text route's outline
+// answers it: its level, its words, and the UTF-8 byte range of the heading in the markdown.
+type DispatchHeading struct {
+	Level    int
+	Words    string
+	From, To int
 }
 
 // DispatchAsk is one ask a DispatchStand holds, as the judge's third read answers it.
@@ -644,8 +656,9 @@ type DispatchOptions struct {
 // refusal rather than an issue.
 //
 // Each answer carries the fields of the real one that a reader of those routes reads — key,
-// title and status of api.getIssue's issue, the markdown of api.getArtifactText's document, and
-// the id, issue, state, question, options and answer of api.getAsk's ask — and none of the
+// title and status of api.getIssue's issue, the markdown and, with ?outline=true, the outline of
+// api.getArtifactText's document, and the id, issue, state, question, options and answer of
+// api.getAsk's ask — and none of the
 // artifacts, children, open asks, progress, replies, edits and followers those reads also
 // answer: a caller that needs one of those is reading a route this stand does not stand in for.
 type DispatchStand struct {
@@ -696,10 +709,19 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 	case kind == dispatchSpecRoute && issue.Spec == "":
 		dispatchError(w, http.StatusNotFound, "ARTIFACT_NOT_FOUND", "issue "+name+" holds no spec document")
 	case kind == dispatchSpecRoute:
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		answer := map[string]any{
 			"markdown": issue.Spec, "version": 1, "token": "sha256:the-stand-in-document-token",
-		})
+		}
+		// The outline is carried only to a read that asks for it, as Dispatch answers one.
+		if query, err := url.ParseQuery(seen.Query); err == nil && query.Get("outline") == "true" {
+			outline := make([]map[string]any, 0, len(issue.Outline))
+			for _, heading := range issue.Outline {
+				outline = append(outline, map[string]any{"level": heading.Level, "words": heading.Words, "from": heading.From, "to": heading.To})
+			}
+			answer["outline"] = outline
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(answer)
 	default:
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{

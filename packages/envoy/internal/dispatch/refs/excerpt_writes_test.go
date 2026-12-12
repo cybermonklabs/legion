@@ -191,13 +191,13 @@ type cutText struct {
 
 // cutOf is the text of parts, each a block (documentOf), and then outside, a paragraph no block
 // holds, where it is not empty.
-func cutOf(parts []part, outside string) cutText {
+func cutOf(t testing.TB, parts []part, outside string) cutText {
 	markdown, blocks := documentOf(parts)
 	if outside != "" {
 		markdown += "\n\n" + outside
 	}
-	located := text.ExtractAt(markdown, testOrigins)
-	return cutText{markdown: markdown, located: located, excerpts: MentionExcerpts(markdown, blocks, located, testOrigins), blocks: len(blocks)}
+	located := mustExtractAt(t, markdown, testOrigins)
+	return cutText{markdown: markdown, located: located, excerpts: mustMentionExcerpts(t, markdown, blocks, located, testOrigins), blocks: len(blocks)}
 }
 
 // citingParts is count paragraphs, the i-th citing issue CORE-i alone in a block of its own
@@ -445,10 +445,10 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 		current, _ = createReferenceArtifact(t, tx, "", "CORE", "current")
 	})
 	const outside = "And dispatch://CORE-3, which sits in no block."
-	first := cutOf(citingParts(2, nil, "A paragraph that cites nothing."), outside)
+	first := cutOf(t, citingParts(2, nil, "A paragraph that cites nothing."), outside)
 	// Version 2 rewrites the block of CORE-2 alone: CORE-1 keeps its block's cut, and CORE-3, in
 	// no block, keeps none.
-	second := cutOf(citingParts(2, map[int]string{2: "Paragraph 2, rewritten, cites dispatch://CORE-2."}, "A paragraph that cites nothing."), outside)
+	second := cutOf(t, citingParts(2, map[int]string{2: "Paragraph 2, rewritten, cites dispatch://CORE-2."}, "A paragraph that cites nothing."), outside)
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		writeVersion(t, tx, current, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, current, 1, first.excerpts) })
 	})
@@ -531,7 +531,7 @@ func TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves(t *testing.T) {
 
 	// A document whose rows a version too large to cut owed, before any drain records them.
 	var owed string
-	large := cutOf(largeParts(citingParts(2, nil, "A paragraph that cites nothing."), 2001), outside)
+	large := cutOf(t, largeParts(citingParts(2, nil, "A paragraph that cites nothing."), 2001), outside)
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		owed, _ = createReferenceArtifact(t, tx, "", "CORE", "owed")
 		writeVersion(t, tx, owed, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, owed, 1, first.excerpts) })
@@ -579,7 +579,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 		measured, _ = createReferenceArtifact(t, tx, "", "CORE", "measured")
 		twin, _ = createReferenceArtifact(t, tx, "", "CORE", "twin")
 	})
-	first := cutOf(citingParts(mentions, nil, "A paragraph that cites nothing."), "")
+	first := cutOf(t, citingParts(mentions, nil, "A paragraph that cites nothing."), "")
 	if len(first.excerpts) != mentions {
 		t.Fatalf("version 1 cuts %d excerpts, want one for each of its %d mentions", len(first.excerpts), mentions)
 	}
@@ -588,7 +588,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 		writeVersion(t, tx, twin, 1, first, func(b *store.WriteBatch) { mainQueueRecordExcerpts(b, twin, 1, first.excerpts) })
 	})
 
-	second := cutOf(citingParts(mentions, nil, "A paragraph that cites nothing, edited."), "")
+	second := cutOf(t, citingParts(mentions, nil, "A paragraph that cites nothing, edited."), "")
 	var mains int64
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		mains = writeVersion(t, tx, twin, 2, second, func(b *store.WriteBatch) { mainQueueRecordExcerpts(b, twin, 2, second.excerpts) })
@@ -609,7 +609,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	requireFreshness(t, database.Pool, "version 2", measured, 2)
 
 	rewritten := map[int]string{7: "Paragraph 7, rewritten, cites dispatch://CORE-7."}
-	third := cutOf(citingParts(mentions, rewritten, "A paragraph that cites nothing, edited."), "")
+	third := cutOf(t, citingParts(mentions, rewritten, "A paragraph that cites nothing, edited."), "")
 	before = after
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		updates = writeVersion(t, tx, measured, 3, third, func(b *store.WriteBatch) { QueueRecordExcerpts(b, measured, 3, third.excerpts) })
@@ -624,7 +624,7 @@ func TestAVersionWritesOnlyTheMentionRowsWhoseExcerptChanges(t *testing.T) {
 	requireUntouched(t, "version 3", before, after, "CORE-7")
 	requireFreshness(t, database.Pool, "version 3", measured, 3)
 
-	large := cutOf(largeParts(citingParts(mentions, rewritten, "A paragraph that cites nothing, edited."), 2001), "")
+	large := cutOf(t, largeParts(citingParts(mentions, rewritten, "A paragraph that cites nothing, edited."), 2001), "")
 	if large.blocks != 2001 || len(large.excerpts) != mentions {
 		t.Fatalf("the large version holds %d blocks and cuts %d excerpts, want 2001 and %d", large.blocks, len(large.excerpts), mentions)
 	}
@@ -1117,8 +1117,8 @@ func TestTheFreshnessIsOneRowPerDocument(t *testing.T) {
 		kept, _ = createReferenceArtifact(t, tx, "", "CORE", "kept")
 		mains, _ = createReferenceArtifact(t, tx, "", "CORE", "mains")
 	})
-	first := cutOf(citingParts(3, nil, "A paragraph that cites nothing."), "")
-	second := cutOf(citingParts(3, map[int]string{2: "Paragraph 2, rewritten, cites dispatch://CORE-2."}, "A paragraph that cites nothing."), "")
+	first := cutOf(t, citingParts(3, nil, "A paragraph that cites nothing."), "")
+	second := cutOf(t, citingParts(3, map[int]string{2: "Paragraph 2, rewritten, cites dispatch://CORE-2."}, "A paragraph that cites nothing."), "")
 	for _, document := range []string{checked, removed, kept} {
 		writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 			writeVersion(t, tx, document, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 1, first.excerpts) })

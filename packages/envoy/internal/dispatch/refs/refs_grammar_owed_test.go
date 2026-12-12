@@ -62,7 +62,7 @@ func TestAWriteLeavesNothingOwed(t *testing.T) {
 		t.Fatalf("the comment's own write owes %v, want the comment alone", owed)
 	}
 
-	located := NewReader(ctx, tx, prefixAuthor, "comment", comment, testOrigins).Mentions("Blocked on CORE-1.")
+	located := NewReader(ctx, tx, prefixAuthor, "comment", comment, testOrigins).mustMentions(t, "Blocked on CORE-1.")
 	if _, err := replaceRefs(ctx, tx, "comment", comment, text.Refs(located), nil, false); err != nil {
 		t.Fatalf("index the comment: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestADocumentVersionLeavesItsScopeOwed(t *testing.T) {
 	// The version records no author, so its writer is nobody, as the version's own write reads it.
 	reader := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins)
 	replacement, err := PlanReplace(ctx, tx, "artifact", document,
-		text.Refs(reader.Mentions("Blocked on CORE-1.")), &versionAt)
+		text.Refs(reader.mustMentions(t, "Blocked on CORE-1.")), &versionAt)
 	if err != nil {
 		t.Fatalf("plan the version's references: %v", err)
 	}

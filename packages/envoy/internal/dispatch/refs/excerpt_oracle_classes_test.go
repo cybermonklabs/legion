@@ -66,7 +66,7 @@ func (o *excerptOracle) blindReplay(s excerptSide, document string) {
 	ctx := context.Background()
 	latest := o.latest(s.database, document)
 	read := o.cut(s.database, document, o.databases[s.database].texts[document])
-	excerpts := MentionExcerpts(read.markdown, nil, read.located, testOrigins)
+	excerpts := mustMentionExcerpts(o.t, read.markdown, nil, read.located, testOrigins)
 	step := fmt.Sprintf("%s's replay of version %d of %s with no blocks", s.name, latest, o.name(document))
 	writeInTx(o.t, ctx, s.database.Pool, func(tx pgx.Tx) {
 		replacement, err := PlanReplace(ctx, tx, "artifact", document, text.Refs(read.located), nil)

@@ -150,21 +150,24 @@ func askPartsSum(parts []itemblocks.Block) string {
 // the nodes the answerer may see. Both share what does not depend on the writer, so the question
 // and the parts resolve a bare key and a `#id` alike and the database answers once per kind for
 // those.
-func askPartPairs(parts []itemblocks.Block, ids []string, r, answered *Reader) []blockPair {
+func askPartPairs(parts []itemblocks.Block, ids []string, r, answered *Reader) ([]blockPair, error) {
 	var pairs []blockPair
 	for index, part := range parts {
 		reader := r
 		if part.Type == AskAnswerPart {
 			reader = answered
 		}
-		located := reader.Mentions(part.Text)
+		located, err := reader.Mentions(part.Text)
+		if err != nil {
+			return nil, err
+		}
 		if len(located) == 0 {
 			continue
 		}
 		node := []model.ArtifactBlock{{ID: ids[index], From: 0, To: len(part.Text)}}
 		pairs = append(pairs, blockPairs(node, located, nil)...)
 	}
-	return pairs
+	return pairs, nil
 }
 
 // PlanAskParts plans the parts the ask holds, written at `at` (the created_at of the insert, the
@@ -253,7 +256,7 @@ func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Read
 			ids, counter := itemblocks.Align(stored, next, counter, []string{AskAnswerPart})
 			return ids, counter, nil
 		},
-		pairs: func(next []itemblocks.Block, ids []string) []blockPair {
+		pairs: func(next []itemblocks.Block, ids []string) ([]blockPair, error) {
 			return askPartPairs(next, ids, r, answered)
 		},
 	}, nil
@@ -338,7 +341,11 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 	}
 	// The question's edges were read beside the parts' links when the ask's index was read
 	// (ItemIndex.HeldRefs), so its reconciliation is planned against them with no read of its own.
-	found := text.Refs(resolve.Mentions(ask.Question))
+	located, err := resolve.Mentions(ask.Question)
+	if err != nil {
+		return ItemRepair{}, err
+	}
+	found := text.Refs(located)
 	if held, read := index.HeldRefs(); read {
 		repair.refs = PlanReplaceFrom(held, string(ItemAsk), askID, found, &writtenAt)
 	} else if repair.refs, err = PlanReplace(ctx, q, string(ItemAsk), askID, found, &writtenAt); err != nil {

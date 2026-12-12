@@ -70,6 +70,14 @@ func New(config Config) (*Engine, error) {
 	}, nil
 }
 
+// shared is the process's one engine, made on its first use (Shared).
+var shared = sync.OnceValues(func() (*Engine, error) { return New(Config{}) })
+
+// Shared is the process's one engine, under the default limits: every reader and writer of
+// Markdown in the process runs in its isolates, so the process holds one pool of them, however
+// many packages read through it. pmdoc installs the block schema on it.
+func Shared() (*Engine, error) { return shared() }
+
 // Install installs a block schema, the JSON of pmdoc's schema/blocks.json, into every isolate:
 // one installs it now, which refuses a schema the engine cannot build with, and each other before
 // its next call.
@@ -77,9 +85,32 @@ func (e *Engine) Install(blockSchemaJSON []byte) error {
 	if !json.Valid(blockSchemaJSON) {
 		return errors.New("mdengine: the block schema is not JSON")
 	}
-	schema := append([]byte(nil), blockSchemaJSON...)
 	e.installing.Lock()
 	defer e.installing.Unlock()
+	return e.installLocked(append([]byte(nil), blockSchemaJSON...))
+}
+
+// InstallIfNone installs blockSchemaJSON as Install does where no block schema is installed yet,
+// and does nothing where one is: a reader that reads with no typed-block step needs a built engine
+// and no schema of its own, and must not replace the schema a document reader installed. The test
+// and the install are one step, so no Install falls between them.
+func (e *Engine) InstallIfNone(blockSchemaJSON []byte) error {
+	if !json.Valid(blockSchemaJSON) {
+		return errors.New("mdengine: the block schema is not JSON")
+	}
+	e.installing.Lock()
+	defer e.installing.Unlock()
+	e.mu.Lock()
+	installed := e.schema != nil
+	e.mu.Unlock()
+	if installed {
+		return nil
+	}
+	return e.installLocked(append([]byte(nil), blockSchemaJSON...))
+}
+
+// installLocked is Install of schema, a copy the engine keeps, under e.installing.
+func (e *Engine) installLocked(schema []byte) error {
 	inst, err := e.acquire(context.Background())
 	if err != nil {
 		return err

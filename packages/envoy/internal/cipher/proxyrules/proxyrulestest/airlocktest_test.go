@@ -22,6 +22,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -411,7 +412,8 @@ func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 	service := newService(t, ServiceOptions{Plain: true})
 	service.AnswerWith(NewDispatchStand(DispatchOptions{
 		Issues: []DispatchIssue{
-			{Key: "ACME-1353", Title: "The broker's model judge", Status: "in_progress", Spec: "## Summary\n\nOne model decides."},
+			{Key: "ACME-1353", Title: "The broker's model judge", Status: "in_progress", Spec: "## Summary\n\nOne model decides.",
+				Outline: []DispatchHeading{{Level: 2, Words: "Summary", From: 0, To: len("## Summary")}}},
 			{Key: "ACME-1200", Title: "The local stack", Status: "done"},
 		},
 		Asks: []DispatchAsk{{
@@ -435,6 +437,9 @@ func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 	}
 	if !issue.HasSpec || !strings.Contains(issue.Spec, "One model decides.") {
 		t.Errorf("the spec read is %q (held: %v); want the fixture's markdown", issue.Spec, issue.HasSpec)
+	}
+	if want := []judge.Heading{{Level: 2, Words: "Summary", From: 0, To: len("## Summary")}}; !slices.Equal(issue.Outline, want) {
+		t.Errorf("the spec's outline reads %+v; want the fixture's %+v", issue.Outline, want)
 	}
 
 	done, err := reader.Issue(t.Context(), "ACME-1200")

@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -132,6 +133,10 @@ type dispatchStandIn struct {
 	// ask the JSON bodies it answers with when that status is 200.
 	issueStatus, specStatus, askStatus int
 	issue, spec, ask                   map[string]any
+	// outline is the spec's top-level headings, which the spec read carries only to a request that
+	// asks for them with ?outline=true, as Dispatch answers one, and nil none at all, as a Dispatch
+	// older than the outline answers.
+	outline []Heading
 	// askRaw, when it is not empty, is written as the ask read's whole 200 body in place of
 	// ask, which is how a test drives an answer that is no JSON object.
 	askRaw string
@@ -152,19 +157,34 @@ type dispatchStandIn struct {
 }
 
 // newDispatch is a Dispatch holding one open issue with a spec document, and the ask on it that
-// testApprover answered.
+// testApprover answered. The stand-in reads no Markdown: it carries testSpecOutline, the outline
+// Dispatch's parser reads in testSpec, so testSpec is the one spec it takes.
 func newDispatch(t *testing.T, status, markdown string) *dispatchStandIn {
 	t.Helper()
+	if markdown != testSpec {
+		t.Fatalf("the Dispatch stand-in carries the outline of testSpec alone; a test of another spec sets its outline itself")
+	}
 	d := &dispatchStandIn{
 		issueStatus: http.StatusOK, specStatus: http.StatusOK, askStatus: http.StatusOK,
 		issue: map[string]any{"key": testIssue, "title": "The broker's model judge", "status": status,
 			"project": "INFRA", "number": 1353},
-		spec: map[string]any{"markdown": markdown, "version": 12, "token": "sha256:standin"},
-		ask:  answeredAsk(),
+		spec:    map[string]any{"markdown": markdown, "version": 12, "token": "sha256:standin"},
+		outline: testSpecOutline(),
+		ask:     answeredAsk(),
 	}
 	d.server = httptest.NewServer(http.HandlerFunc(d.serve))
 	t.Cleanup(d.server.Close)
 	return d
+}
+
+// specAnswer is the spec read's body: spec, and outline for a request that asked for it where the
+// stand-in holds one. It is a copy, so the answer of one request never changes another's.
+func (d *dispatchStandIn) specAnswer(withOutline bool) map[string]any {
+	answer := maps.Clone(d.spec)
+	if withOutline && d.outline != nil {
+		answer["outline"] = slices.Clone(d.outline)
+	}
+	return answer
 }
 
 // askField sets one field of the ask this stand-in answers with, and askAnswerField one field of
@@ -188,7 +208,7 @@ func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	ask := false
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/artifacts/spec/text"):
-		status, body = d.specStatus, d.spec
+		status, body = d.specStatus, d.specAnswer(r.URL.Query().Get("outline") == "true")
 	case strings.HasPrefix(r.URL.Path, "/api/v1/asks/"):
 		status, body, raw = d.askStatus, d.ask, d.askRaw
 		ask = true
@@ -925,3 +945,16 @@ People wait.
 
 Checks live elsewhere.
 `
+
+// testSpecOutline is the outline Dispatch's parser reads in testSpec: its four level-2 headings,
+// each placed where testSpec writes its line. A fixture states the outline, since nothing in this
+// package reads Markdown.
+func testSpecOutline() []Heading {
+	outline := make([]Heading, 0, 4)
+	for _, words := range []string{"Summary", "Problem", "Requirements", "Verification"} {
+		line := "## " + words
+		from := strings.Index(testSpec, line)
+		outline = append(outline, Heading{Level: 2, Words: words, From: from, To: from + len(line)})
+	}
+	return outline
+}

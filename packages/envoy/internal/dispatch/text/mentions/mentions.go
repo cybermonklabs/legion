@@ -50,21 +50,36 @@ type Prefix struct {
 // numeric character reference to whitespace (`&#32;`, as stored markdown writes the space at a
 // mark's edge), or after one of ( [ " ' * _ > ` ~ |. A key is an uppercase project key of 2 to 10
 // characters, `-` and a number from 1 up, ending as keyEnds says. A `#id` is `#` and the longest
-// run of the block-id characters [A-Za-z0-9_-], read as questionRef reads it. There is no
-// markdown parse here, so a candidate in code is read, as a reference in code is, and is marked
-// as written there (text.Located.InCode) by the one reading of the body's code contexts text.ExtractSpans
-// makes.
+// run of the block-id characters [A-Za-z0-9_-], read as questionRef reads it. A candidate in code
+// is read, as a reference in code is, and is marked as written there (text.Located.InCode) by the
+// one syntax tree of the body this reads (text.ReadSyntax), which the references' marks come from
+// too. A body that writes neither a reference nor a candidate is not parsed. It answers the
+// engine's error where the engine reads no syntax tree of body.
 func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, error) {
 	spans := text.ReferenceSpans(body)
-	located, code := text.ExtractSpans(body, origins, spans, true)
+	var (
+		candidates []bareMention
+		keys       []string
+		hasID      bool
+	)
+	if r != nil {
+		candidates, keys, hasID = bareCandidates(body, spans)
+	}
+	located := []text.Located{}
+	var syntax text.Syntax
+	if len(spans) > 0 || len(candidates) > 0 {
+		var err error
+		if syntax, err = text.ReadSyntax(body); err != nil {
+			return nil, err
+		}
+		located = text.ExtractSpans(body, origins, spans, syntax)
+	}
 	if r == nil {
 		return located, nil
 	}
 	if err := resolvePrefixes(located, r); err != nil {
 		return nil, err
 	}
-
-	candidates, keys, hasID := bareCandidates(body, spans)
 	if len(candidates) == 0 {
 		return located, nil
 	}
@@ -90,7 +105,7 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 				resolved = append(resolved, text.Located{
 					Ref:    text.Ref{Kind: "issue", IssueKey: item.key, ID: item.key},
 					Offset: item.offset,
-					InCode: text.InCode(code, item.offset),
+					InCode: text.InCode(syntax.Code, item.offset),
 				})
 			}
 			continue
@@ -99,7 +114,7 @@ func Mentions(body string, origins text.Origins, r Resolver) ([]text.Located, er
 			resolved = append(resolved, text.Located{
 				Ref:    ref,
 				Offset: item.offset,
-				InCode: text.InCode(code, item.offset),
+				InCode: text.InCode(syntax.Code, item.offset),
 			})
 		}
 	}

@@ -338,7 +338,10 @@ func replaceInTx(ctx context.Context, pool Pool, fromKind, fromID string, origin
 	if err != nil {
 		return false, fmt.Errorf("read the author of %s %s: %w", fromKind, fromID, err)
 	}
-	located := NewReader(ctx, tx, writer, fromKind, fromID, origins).Mentions(body)
+	located, err := NewReader(ctx, tx, writer, fromKind, fromID, origins).Mentions(body)
+	if err != nil {
+		return false, err
+	}
 	if _, err := replaceRefs(ctx, tx, fromKind, fromID, text.Refs(located), nil, false); err != nil {
 		return false, err
 	}
@@ -860,7 +863,10 @@ func planReindex(ctx context.Context, tx pgx.Tx, kind, id, body string, origins 
 		return reindexPlan{}, fmt.Errorf("read the author of %s %s: %w", kind, id, err)
 	}
 	resolve := NewReader(ctx, tx, writer, kind, id, origins)
-	located := resolve.Mentions(body)
+	located, err := resolve.Mentions(body)
+	if err != nil {
+		return reindexPlan{}, err
+	}
 	switch itemKind := ItemKind(kind); itemKind {
 	case ItemComment, ItemMessage:
 		index, err := ReadItemIndex(ctx, tx, itemKind, id)
@@ -948,7 +954,10 @@ func (p reindexPlan) queue(b *store.WriteBatch) {
 // which is what the write that removed it already indexed.
 func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins text.Origins) (bool, error) {
 	unlocked, _, found, err := SourceText(ctx, pool, kind, id)
-	if err != nil || !found || !HoldsQuestionCandidate(unlocked, origins) {
+	if err != nil || !found {
+		return false, err
+	}
+	if holds, err := HoldsQuestionCandidate(unlocked, origins); err != nil || !holds {
 		return false, err
 	}
 	read, err := sourceRead(kind, id)
@@ -967,8 +976,8 @@ func ReindexScopeSource(ctx context.Context, pool Pool, kind, id string, origins
 	if err != nil || !found {
 		return false, err
 	}
-	if !HoldsQuestionCandidate(body, origins) {
-		return false, nil
+	if holds, err := HoldsQuestionCandidate(body, origins); err != nil || !holds {
+		return false, err
 	}
 	plan, err := planReindex(ctx, tx, kind, id, body, origins, author, writtenAt, true)
 	if err != nil {
@@ -995,12 +1004,15 @@ func SourceText(ctx context.Context, q store.Queryer, kind, id string) (body str
 // mentions.Mentions asks a resolver for that map only when the body holds such a candidate, so a
 // resolver that answers nothing and records the question tells which bodies are worth a re-index
 // when a document's question blocks move, and no second reading of the grammar can drift from it.
-func HoldsQuestionCandidate(body string, origins text.Origins) bool {
+// The probe resolves nothing and fails nothing, so the one error it answers is the Markdown
+// engine's, where the engine reads no syntax tree of body: a body whose `#id`s the grammar could
+// not read is no body known to hold none.
+func HoldsQuestionCandidate(body string, origins text.Origins) (bool, error) {
 	probe := &questionProbe{}
-	// A probe that resolves nothing fails nothing: mentions.Mentions returns an error only from the
-	// resolver, and this one answers every call.
-	_, _ = mentions.Mentions(body, origins, probe)
-	return probe.asked
+	if _, err := mentions.Mentions(body, origins, probe); err != nil {
+		return false, err
+	}
+	return probe.asked, nil
 }
 
 // questionProbe is the mentions.Resolver HoldsQuestionCandidate reads a body with: it resolves no

@@ -106,7 +106,10 @@ func (s *server) queueLoggedEventOn(
 func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
 	document := refs.PendingAskDocument(ask)
-	located := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document).Mentions(ask.Question)
+	located, err := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document).Mentions(ask.Question)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
 	replacement, changes, err := planFoundReferences(ctx, tx, "ask", ask.ID, text.Refs(located), nil)
 	if err != nil {
 		return model.ReferenceChanges{}, err
@@ -129,8 +132,16 @@ func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *d
 // question block.
 func (s *server) queueEditedReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, fromKind, fromID, previous, body string) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
-	found := text.Refs(refs.NewReader(ctx, tx, writer, fromKind, fromID, s.deps.Origins).Mentions(body))
-	replacement, changes, err := planFoundReferences(ctx, tx, fromKind, fromID, found, refs.EditedTargets(previous, body, s.deps.Origins, found))
+	located, err := refs.NewReader(ctx, tx, writer, fromKind, fromID, s.deps.Origins).Mentions(body)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
+	found := text.Refs(located)
+	edited, err := refs.EditedTargets(previous, body, s.deps.Origins, found)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
+	replacement, changes, err := planFoundReferences(ctx, tx, fromKind, fromID, found, edited)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -199,7 +210,7 @@ func (s *server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, ledge
 func (s *server) planEditedItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
-	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, nil, at, true, carried, func(found []text.Ref) []refs.Target {
+	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, nil, at, true, carried, func(found []text.Ref) ([]refs.Target, error) {
 		return refs.EditedTargets(previous, body, s.deps.Origins, found)
 	})
 }
@@ -236,7 +247,7 @@ func (s *server) planItemWrite(
 	at time.Time,
 	cites bool,
 	carried *refs.CarriedEdit,
-	edited func(found []text.Ref) []refs.Target,
+	edited func(found []text.Ref) ([]refs.Target, error),
 ) (model.ReferenceChanges, docs.WriteStep, error) {
 	index, err := refs.ReadItemIndex(ctx, tx, kind, itemID)
 	if err != nil {
@@ -248,7 +259,9 @@ func (s *server) planItemWrite(
 	}
 	var located []text.Located
 	if cites {
-		located = refs.NewReaderInScope(ctx, tx, writer, string(kind), itemID, s.deps.Origins, document).Mentions(body)
+		if located, err = refs.NewReaderInScope(ctx, tx, writer, string(kind), itemID, s.deps.Origins, document).Mentions(body); err != nil {
+			return model.ReferenceChanges{}, nil, err
+		}
 	}
 	indexing, err := refs.PlanItemIndex(index, kind, itemID, body, s.deps.Origins, at, located, carried)
 	if err != nil {
@@ -260,7 +273,11 @@ func (s *server) planItemWrite(
 		found := text.Refs(located)
 		moved := indexing.Moved()
 		if edited != nil {
-			moved = slices.Concat(moved, edited(found))
+			editedTargets, err := edited(found)
+			if err != nil {
+				return model.ReferenceChanges{}, nil, err
+			}
+			moved = slices.Concat(moved, editedTargets)
 		}
 		if replacement, changes, err = planFoundReferences(ctx, tx, string(kind), itemID, found, moved); err != nil {
 			return model.ReferenceChanges{}, nil, err

@@ -26,25 +26,26 @@ const BlockExcerptRunes = 480
 // more than whitespace (contracts.FirstNonEmptyLine), cut to firstLineRunes runes with `…` as
 // contracts.OneLineSummary cuts it, but where no reference crosses the cut; origins are the
 // server's, whose dashboard URLs are references (mentions.HeadRefs). It is an Inbox row's subject
-// and its reply's first line, and an id prefix candidate's first line.
-func FirstLine(body string, origins text.Origins) string {
+// and its reply's first line, and an id prefix candidate's first line. It answers the engine's
+// error where the engine reads no syntax of the line.
+func FirstLine(body string, origins text.Origins) (string, error) {
 	return FirstLineWithin(body, origins, firstLineRunes)
 }
 
 // FirstLineWithin is FirstLine cut to runes runes in place of firstLineRunes, for a surface whose
 // own design gives its first line more room: a person's page shows 240 (api/person_nodes.go).
-func FirstLineWithin(body string, origins text.Origins, runes int) string {
+func FirstLineWithin(body string, origins text.Origins, runes int) (string, error) {
 	return mentions.HeadRefs(contracts.FirstNonEmptyLine(body), runes, "…", origins)
 }
 
 // itemExcerpt is the head of an item's text shown beside an edge (Edges): its first excerptRunes
 // runes, cut where no reference crosses the cut.
-func itemExcerpt(body string, origins text.Origins) string {
+func itemExcerpt(body string, origins text.Origins) (string, error) {
 	return mentions.HeadRefs(body, excerptRunes, "", origins)
 }
 
 // BlockExcerpt is a block's markdown as a mention it holds shows it and as the block's row stores
 // it: its first BlockExcerptRunes runes, cut where no reference crosses the cut.
-func BlockExcerpt(markdown string, origins text.Origins) string {
+func BlockExcerpt(markdown string, origins text.Origins) (string, error) {
 	return mentions.HeadRefs(markdown, BlockExcerptRunes, "", origins)
 }

@@ -21,12 +21,12 @@ func TestADashboardURLOfEitherOriginIsAReference(t *testing.T) {
 		{"dispatch://ABC-1", []string{"https://a.example.test/issues/ABC-1", "https://b.example.test/issues/ABC-1"}},
 		{"dispatch://ABC-1/spec#b-x", []string{"https://a.example.test/issues/ABC-1/spec#b-x", "https://b.example.test/issues/ABC-1/spec#b-x"}},
 	} {
-		want := text.Extract(tc.dispatch, twoOrigins)
+		want := mustExtract(t, tc.dispatch, twoOrigins)
 		if len(want) != 1 || want[0].Kind == "url" {
 			t.Fatalf("Extract(%q) = %+v, want one reference", tc.dispatch, want)
 		}
 		for _, page := range tc.pages {
-			if got := text.Extract("see "+page+" now", twoOrigins); !reflect.DeepEqual(got, want) {
+			if got := mustExtract(t, "see "+page+" now", twoOrigins); !reflect.DeepEqual(got, want) {
 				t.Errorf("Extract(%q) = %+v, want %+v, as %s reads", page, got, want, tc.dispatch)
 			}
 			if got, ok := text.ParseRef(page, twoOrigins); !ok || !reflect.DeepEqual(got, want[0]) {
@@ -58,7 +58,7 @@ func TestAHeadCutKeepsALinkAtAServedOrFormerAddressWhole(t *testing.T) {
 		if reference {
 			want = "see…"
 		}
-		if got := HeadRefs(value, limit, "…", origins); got != want {
+		if got := mustHeadRefs(t, value, limit, "…", origins); got != want {
 			t.Errorf("HeadRefs(%q, %d) = %q, want %q", value, limit, got, want)
 		}
 	}

@@ -300,9 +300,9 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	// The Decisions page's two forms read as the issue, never as the artifact.
 	const server = "https://dispatch.test"
 	for _, form := range []string{"dispatch://CORE-1/decisions", server + "/issues/CORE-1/decisions"} {
-		refs := text.Extract(form, text.NewOrigins(server))
-		if len(refs) != 1 || refs[0].Kind != "issue" || refs[0].IssueKey != "CORE-1" || refs[0].ID != "CORE-1" {
-			t.Fatalf("%s reads as %#v, want the issue CORE-1 (Ref{Kind:\"issue\"})", form, refs)
+		refs, err := text.Extract(form, text.NewOrigins(server))
+		if err != nil || len(refs) != 1 || refs[0].Kind != "issue" || refs[0].IssueKey != "CORE-1" || refs[0].ID != "CORE-1" {
+			t.Fatalf("%s reads as %#v (%v), want the issue CORE-1 (Ref{Kind:\"issue\"})", form, refs, err)
 		}
 	}
 	var hrefs []struct {

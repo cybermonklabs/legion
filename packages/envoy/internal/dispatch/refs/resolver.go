@@ -149,16 +149,17 @@ func writerOf(raw []byte) (model.Actor, error) {
 // not exist is (CountedChanges). What it does not do is save a write: a query that fails inside
 // the write's own transaction aborts that transaction, so the write fails at its next statement
 // whatever this answers.
-func (r *Reader) Mentions(body string) []text.Located {
+//
+// The one error it answers is the Markdown engine's, where the engine reads no syntax tree of
+// body (text.ReadSyntax): which references a text writes, and which of them it writes in code,
+// are facts of that tree, so a text the engine did not read is indexed by no caller. A write
+// refuses with the error, and an index pass leaves the text for its next pass.
+func (r *Reader) Mentions(body string) ([]text.Located, error) {
 	located, err := mentions.Mentions(body, r.origins, r)
 	if err != nil {
-		// Unreachable: r answers every failure as nothing resolved and returns none. A build
-		// that gives it a reason to fail must still not fail the write, so the text is indexed
-		// as the grammar alone reads it.
-		r.failed("resolve the references of a text", err)
-		return text.ExtractAt(body, r.origins)
+		return nil, fmt.Errorf("read the references of the %s %s: %w", r.kind, r.id, err)
 	}
-	return located
+	return located, nil
 }
 
 // Issues reports which of keys names an issue that exists, so a bare key is stored as a

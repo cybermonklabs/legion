@@ -959,7 +959,11 @@ func (s *server) readMyReplyRows(
 		row.Project = &projectKey
 		row.ReadThrough = &readThrough
 		row.Version = &version
-		row.Subject = refs.FirstLine(subject, s.deps.Origins)
+		subjectLine, err := refs.FirstLine(subject, s.deps.Origins)
+		if err != nil {
+			return nil, fmt.Errorf("cut my reply's subject: %w", err)
+		}
+		row.Subject = subjectLine
 		if replyID != nil {
 			row.Reply.ID = *replyID
 		}
@@ -981,7 +985,11 @@ func (s *server) readMyReplyRows(
 			}
 			row.Anchor = &value
 		}
-		row.Reply.FirstLine = refs.FirstLine(body, s.deps.Origins)
+		replyLine, err := refs.FirstLine(body, s.deps.Origins)
+		if err != nil {
+			return nil, fmt.Errorf("cut my reply's first line: %w", err)
+		}
+		row.Reply.FirstLine = replyLine
 		read = append(read, row)
 	}
 	if err := rows.Err(); err != nil {
@@ -1043,7 +1051,11 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []displaymodel.MyReply
 		if ask.Answer.Text != nil && *ask.Answer.Text != "" {
 			line = append(line, *ask.Answer.Text)
 		}
-		reply.FirstLine = refs.FirstLine(strings.Join(line, " - "), origins)
+		answerLine, err := refs.FirstLine(strings.Join(line, " - "), origins)
+		if err != nil {
+			return fmt.Errorf("cut the answer of my reply: %w", err)
+		}
+		reply.FirstLine = answerLine
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)

@@ -3446,7 +3446,15 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		if !pairFree {
 			setBackInto = ""
 		}
-		snippet := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
+		snippet, err := pmdoc.SearchSnippet(headlineText, setBackInto, start, stop, mode)
+		if err != nil {
+			// The cut keeps the parser's code whole, so a source the Markdown engine read no
+			// syntax tree of is shown as ts_headline's headline as it stands, as a source the
+			// headline cannot be set back into is, and the rest of the answer stands.
+			slog.Warn("dispatch: search snippet shown as its headline: the Markdown engine read no syntax of the hit",
+				"kind", result.Kind, "id", result.ID, "error", err)
+			snippet = headlineText
+		}
 		result.Snippet = markSnippet(snippet, start, stop)
 		// A snippet's tree is no stored tree and is never primed from the table or stored in it:
 		// it is one query's own headline, cut and marked for this search alone

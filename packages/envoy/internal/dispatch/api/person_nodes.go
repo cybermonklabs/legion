@@ -362,7 +362,9 @@ func (s *server) readPersonNodes(ctx context.Context, caller, credential model.A
 			return personNodes{}, false, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
-		row.Title = refs.FirstLineWithin(body, s.deps.Origins, personNodeTitleRunes)
+		if row.Title, err = refs.FirstLineWithin(body, s.deps.Origins, personNodeTitleRunes); err != nil {
+			return personNodes{}, false, err
+		}
 		row.CreatedAt = row.CreatedAt.UTC()
 		if editedAt != nil {
 			edited := editedAt.UTC()

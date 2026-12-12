@@ -43,17 +43,25 @@ var refsSources = KindsOf("artifact", string(ItemAsk), string(ItemComment), stri
 // source writes shows the head of its text as its excerpt (Edges, itemExcerpt), cut against the
 // server's origins, so when the edit moves that head, the panel of every target the source
 // still cites changes although its edge stays: those targets are named too. An edit that keeps
-// the head moves none.
-func EditedTargets(previous, body string, origins text.Origins, found []text.Ref) []Target {
-	if itemExcerpt(previous, origins) == itemExcerpt(body, origins) {
-		return nil
+// the head moves none. It answers the engine's error where the engine cuts no head.
+func EditedTargets(previous, body string, origins text.Origins, found []text.Ref) ([]Target, error) {
+	before, err := itemExcerpt(previous, origins)
+	if err != nil {
+		return nil, err
+	}
+	after, err := itemExcerpt(body, origins)
+	if err != nil {
+		return nil, err
+	}
+	if before == after {
+		return nil, nil
 	}
 	kinds, ids := refTargets(found)
 	targets := make([]Target, len(kinds))
 	for index := range kinds {
 		targets[index] = Target{Kind: kinds[index], ID: ids[index]}
 	}
-	return targets
+	return targets, nil
 }
 
 // replaceRefs reconciles the Dispatch references written by one source with found: targets no

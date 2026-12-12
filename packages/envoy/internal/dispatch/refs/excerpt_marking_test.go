@@ -370,8 +370,8 @@ func TestTheMarkingOwesWhatMainOwesAndReadsNoRefsScan(t *testing.T) {
 	// Version writes between two batches.
 	a := markedDocument{id: markedID(12), state: excerptState{latest: 2}}
 	b := markedDocument{id: markedID(13), state: excerptState{latest: 2}}
-	aText := cutOf(citingParts(1, nil, "A paragraph that cites nothing."), "")
-	bText := cutOf(citingParts(2, nil, "A paragraph that cites nothing."), "")
+	aText := cutOf(t, citingParts(1, nil, "A paragraph that cites nothing."), "")
+	bText := cutOf(t, citingParts(2, nil, "A paragraph that cites nothing."), "")
 	for target, excerpt := range aText.excerpts {
 		a.state.rows = append(a.state.rows, excerptRow{target.ID, stamped(1, excerpt)})
 	}
@@ -444,8 +444,8 @@ func TestASecondOweWritesNoOwedRowAndStillWakes(t *testing.T) {
 		document, _ = createReferenceArtifact(t, tx, "", "CORE", "large")
 	})
 	const mentions = 3
-	first := cutOf(citingParts(mentions, nil, "A paragraph that cites nothing."), "")
-	large := cutOf(largeParts(citingParts(mentions, nil, "A paragraph that cites nothing, edited."), 2001), "")
+	first := cutOf(t, citingParts(mentions, nil, "A paragraph that cites nothing."), "")
+	large := cutOf(t, largeParts(citingParts(mentions, nil, "A paragraph that cites nothing, edited."), 2001), "")
 	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) {
 		writeVersion(t, tx, document, 1, first, func(b *store.WriteBatch) { QueueRecordExcerpts(b, document, 1, first.excerpts) })
 	})

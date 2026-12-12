@@ -1839,7 +1839,7 @@ func TestReferencesSinceWithholdsEveryMentionAboveAnOpenLowerEvent(t *testing.T)
 	mention := func(tx pgx.Tx, issueKey string, comment model.Comment) int64 {
 		t.Helper()
 		commentID := comment.ID
-		found := text.Refs(refs.NewReader(ctx, tx, comment.Author, "comment", commentID, text.Origins{}).Mentions("Now see " + targetRef))
+		found := text.Refs(mustMentions(t, refs.NewReader(ctx, tx, comment.Author, "comment", commentID, text.Origins{}), "Now see "+targetRef))
 		replacement, _, err := planFoundReferences(ctx, tx, "comment", commentID, found, nil)
 		if err != nil {
 			t.Fatalf("plan comment %s's references: %v", commentID, err)

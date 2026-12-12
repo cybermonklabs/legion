@@ -73,6 +73,52 @@ test("a fenced code block says whether its fence was closed, and an indented one
   expect(fences).toEqual([{ closed: true }, undefined, { closed: false }]);
 });
 
+test("a fenced code block carries its fence lines and their widths, a closing one where it is closed", async () => {
+  const markdown = "```mermaid\ngraph\n```\n\n> ```\n> q\n> ```\n\n~~~~ js \nopen";
+  const lines = (await syntaxOf(markdown))
+    .filter((node) => node.type === "code")
+    .map((node) => node.facts?.fenceLines);
+  expect(lines).toEqual([
+    { closing: { end: 20, start: 17, width: 3 }, opening: { end: 10, start: 0, width: 3 } },
+    // A quote's prefix stands before each line.
+    { closing: { end: 37, start: 34, width: 3 }, opening: { end: 27, start: 24, width: 3 } },
+    // The info string and the whitespace after it stand in the opening line.
+    { opening: { end: 47, start: 39, width: 4 } },
+  ]);
+  expect(markdown.slice(34, 37)).toBe("```");
+  expect(markdown.slice(39, 47)).toBe("~~~~ js ");
+});
+
+test("a container directive carries its fence lines, a closing one where a fence of its own closes it", async () => {
+  const markdown = ':::callout{kind="note"}  \nwords\n:::\n\n::::outer\n:::inner\nx\n:::\n::::\n\n:::open\ny';
+  const { parseSyntax } = await createHeadlessProof({});
+  const directives = nodesOf(parseSyntax(markdown))
+    .filter((node) => node.type === "containerDirective")
+    .map((node) => node.facts?.directive);
+  expect(directives).toEqual([
+    { closing: { end: 35, start: 32 }, opening: { end: 25, start: 0 } },
+    { closing: { end: 66, start: 62 }, opening: { end: 46, start: 37 } },
+    // The inner directive's fence closes it, and the outer one's longer fence closes the outer.
+    { closing: { end: 61, start: 58 }, opening: { end: 55, start: 47 } },
+    { opening: { end: 75, start: 68 } },
+  ]);
+  expect(markdown.slice(0, 25)).toBe(':::callout{kind="note"}  ');
+  expect(markdown.slice(62, 66)).toBe("::::");
+  expect(markdown.slice(68, 75)).toBe(":::open");
+});
+
+test("a footnote definition and a footnote call carry where their label stands", async () => {
+  const markdown = "a[^n] b\n\n[^n]: note";
+  const labels = (await syntaxOf(markdown))
+    .filter((node) => node.type === "footnoteReference" || node.type === "footnoteDefinition")
+    .map((node) => [node.type, node.facts?.label]);
+  expect(labels).toEqual([
+    ["footnoteReference", { end: 5, start: 1 }],
+    ["footnoteDefinition", { end: 13, start: 9 }],
+  ]);
+  expect(markdown.slice(9, 13)).toBe("[^n]");
+});
+
 test("a code span carries where its opening backticks end and its closing ones start", async () => {
   const markdown = "a ``b ` c`` d and `e`";
   const spans = (await syntaxOf(markdown))

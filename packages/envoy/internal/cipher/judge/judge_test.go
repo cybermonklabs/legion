@@ -172,6 +172,18 @@ func TestTheChecksBeforeTheModel(t *testing.T) {
 			dispatch:   func(d *dispatchStandIn) { d.issueStatus = http.StatusInternalServerError },
 		},
 		{
+			name: "a spec read from a Dispatch older than the outline", want: checkDispatch, readsDispatch: true,
+			wantDetail: "issue " + testIssue + " could not be read: dispatch answered the spec of issue " + testIssue + " with no outline",
+			dispatch:   func(d *dispatchStandIn) { d.outline = nil },
+		},
+		{
+			name: "a spec whose outline does not index it", want: checkDispatch, readsDispatch: true,
+			wantDetail: "issue " + testIssue + " could not be read: dispatch answered the spec of issue " + testIssue + " with an outline that does not index it",
+			dispatch: func(d *dispatchStandIn) {
+				d.outline = []Heading{{Level: 2, Words: "Summary", From: 0, To: len(testSpec) + 1}}
+			},
+		},
+		{
 			name: "an ask read that failed", want: checkDispatch, readsDispatch: true,
 			wantDetail: "ask " + testAsk + " could not be read",
 			request:    func(p *requests.PendingRequest) { *p = citedPending() },

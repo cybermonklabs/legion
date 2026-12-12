@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Dispatch's document text reads carry the outline of the markdown they answer to a reader that
+  asks for it: `?outline=true` on `GET /api/v1/artifacts/{id}/text`,
+  `GET /api/v1/issues/{key}/artifacts/{slug}/text` and
+  `GET /api/v1/projects/{key}/artifacts/{slug}/text`, and `include=outline` on the `/api/v2`
+  document reads. Each entry is one top-level heading as the editor's parser reads it: its level,
+  its words and its UTF-8 byte range in the markdown of the same answer; markdown with no
+  top-level heading carries the empty list. The broker's model judge now cuts a spec's Summary
+  and Requirements sections at those ranges and reads no Markdown itself, so a `## ` line in a
+  fenced block, an HTML block or a list item no longer starts or ends a section, and a heading
+  underlined with `-`, indented by up to three spaces or written with emphasis now does. A spec
+  answered with no outline, as a Dispatch older than this release answers it, hands the request
+  to its person as a failed spec read does. Deploy the Dispatch server before the broker.
+time: 2026-12-12T12:00:00Z
+custom:
+    Issue: spec-text-outline

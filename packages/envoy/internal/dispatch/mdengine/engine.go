@@ -171,8 +171,9 @@ type WriteResult struct {
 }
 
 // SyntaxNode is a node of the mdast tree a read's remark plugins left. From and To are its place in
-// byte offsets, both -1 where it has none. The other fields are the node's own where it has them;
-// Value is set for code, inlineCode, html and yaml alone.
+// byte offsets, both -1 where it has none. The other fields are the node's own where it has them:
+// Value is the characters of a text, a code block, a code span, raw HTML or front matter, and Data
+// the facts of the syntax the parse recorded on it that mdast's own fields do not keep.
 type SyntaxNode struct {
 	Type       string             `json:"type"`
 	From       int                `json:"from"`
@@ -186,17 +187,101 @@ type SyntaxNode struct {
 	Lang       *string            `json:"lang,omitempty"`
 	Meta       *string            `json:"meta,omitempty"`
 	URL        *string            `json:"url,omitempty"`
+	Alt        *string            `json:"alt,omitempty"`
+	Title      *string            `json:"title,omitempty"`
 	Name       *string            `json:"name,omitempty"`
 	Attributes map[string]*string `json:"attributes,omitempty"`
 	Label      *string            `json:"label,omitempty"`
 	Identifier *string            `json:"identifier,omitempty"`
 	Align      []*string          `json:"align,omitempty"`
 	Value      *string            `json:"value,omitempty"`
+	Data       *SyntaxFacts       `json:"data,omitempty"`
 	// The facts of a typed block's container directive: TypedOpening says its opening line is
 	// `:::name{…}`, the form the document service writes, and Closed that a fence of its own
 	// closes it. pmdoc's ParseTypedDirectiveOpen, VersionSource and RenderingOutline read them.
 	TypedOpening bool `json:"typedOpening,omitempty"`
 	Closed       bool `json:"closed,omitempty"`
+}
+
+// SyntaxFacts are the facts of the syntax a parse records on a node from the tokens it read
+// (packages/proof-editor/src/syntax-facts.ts), each place in byte offsets: Resource on a link or a
+// picture written with an address, Fence and FenceLines on a fenced code block, CodeSpan on a code
+// span, Marker on a list item, Directive on a container directive, Label on a footnote definition
+// and a footnote reference (its `[^label]`), and QuotePrefixes on the root.
+type SyntaxFacts struct {
+	Resource      *ResourceFacts     `json:"resource,omitempty"`
+	Fence         *FenceFacts        `json:"fence,omitempty"`
+	FenceLines    *FenceLinesFacts   `json:"fenceLines,omitempty"`
+	CodeSpan      *CodeSpanFacts     `json:"codeSpan,omitempty"`
+	Marker        *ListMarkerFacts   `json:"marker,omitempty"`
+	Directive     *DirectiveFacts    `json:"directive,omitempty"`
+	Label         *SyntaxSpan        `json:"label,omitempty"`
+	QuotePrefixes []QuotePrefixFacts `json:"quotePrefixes,omitempty"`
+}
+
+// ResourceFacts place an inline link's or picture's syntax: LabelEnd is the `]` its words end at,
+// and Destination its address, without the angle brackets it may stand in.
+type ResourceFacts struct {
+	LabelEnd    int        `json:"labelEnd"`
+	Destination SyntaxSpan `json:"destination"`
+}
+
+// SyntaxSpan is a place [Start, End) in byte offsets.
+type SyntaxSpan struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+}
+
+// FenceFacts say whether a fenced code block's fence was closed.
+type FenceFacts struct {
+	Closed bool `json:"closed"`
+}
+
+// FenceLinesFacts place a fenced code block's fence lines: Opening, and Closing where a fence of
+// its own closes the block.
+type FenceLinesFacts struct {
+	Opening FenceLineFacts  `json:"opening"`
+	Closing *FenceLineFacts `json:"closing,omitempty"`
+}
+
+// FenceLineFacts place one fence line: Start at its first backtick or tilde, End at the end of
+// the line's content (its info string and the whitespace after it included, its line ending not),
+// and Width the length of its run.
+type FenceLineFacts struct {
+	Start int `json:"start"`
+	End   int `json:"end"`
+	Width int `json:"width"`
+}
+
+// CodeSpanFacts place a code span's backticks: OpenerEnd past its opening run, and CloserStart at
+// its closing one.
+type CodeSpanFacts struct {
+	OpenerEnd   int `json:"openerEnd"`
+	CloserStart int `json:"closerStart"`
+}
+
+// ListMarkerFacts place a list item's marker: Start at its first character, End past the bullet
+// or the `.` or `)`, and ContentStart past the spaces or tabs after it that its content column
+// counts.
+type ListMarkerFacts struct {
+	Start        int `json:"start"`
+	End          int `json:"end"`
+	ContentStart int `json:"contentStart"`
+}
+
+// DirectiveFacts place a container directive's fence lines, each from its first colon to the end
+// of its line's content: Opening, and Closing where a fence of its own closes the directive.
+type DirectiveFacts struct {
+	Opening SyntaxSpan  `json:"opening"`
+	Closing *SyntaxSpan `json:"closing,omitempty"`
+}
+
+// QuotePrefixFacts place one line's prefix of one block quote: Start at its `>`, MarkerEnd past
+// it, and End past the space or tab after it that the prefix takes.
+type QuotePrefixFacts struct {
+	Start     int `json:"start"`
+	MarkerEnd int `json:"markerEnd"`
+	End       int `json:"end"`
 }
 
 // Refusal is a strict read's refusal of its Markdown, in the reader's words, with the 1-based line

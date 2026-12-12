@@ -50,7 +50,7 @@ func renderTypedTree(t *testing.T, tree *pmdoc.Node) typedVersion {
 	if err != nil {
 		t.Fatalf("render the version: %v", err)
 	}
-	version := typedVersion{markdown: rendered, tree: tree, located: text.ExtractAt(rendered, testOrigins)}
+	version := typedVersion{markdown: rendered, tree: tree, located: mustExtractAt(t, rendered, testOrigins)}
 	for _, offset := range offsets {
 		version.blocks = append(version.blocks, model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To})
 	}

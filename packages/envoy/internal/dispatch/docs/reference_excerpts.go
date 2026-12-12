@@ -138,8 +138,11 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := write(ctx, tx, decisions.Queue); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), decisions.Moved(), nil, false)
+	located, err := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(markdown)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, decisions.Moved(), nil, false)
 	return changes, decisions.Stated(), err
 }
 
@@ -231,7 +234,10 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	located := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(markdown)
+	located, err := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins).Mentions(markdown)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
 	tree = versionTree(s.logger, artifactID, markdown, blocks, tree)
 	pointers := blockPointers(blocks, tree)
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, tree, pointers, typedSources(ctx, tx, artifactID, tree, settled))
@@ -253,7 +259,11 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, refs.MentionExcerpts(markdown, blocks, located, s.origins), won)
+	excerpts, err := refs.MentionExcerpts(markdown, blocks, located, s.origins)
+	if err != nil {
+		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
+	}
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, won)
 	return changes, stated, err
 }
 
@@ -301,8 +311,11 @@ func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifac
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
-	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
-	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, reader.Mentions(markdown), nil, nil, false)
+	located, err := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins).Mentions(markdown)
+	if err != nil {
+		return model.ReferenceChanges{}, err
+	}
+	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, nil, nil, false)
 }
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
@@ -602,7 +615,11 @@ func planAskPartIndex(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.
 // tx (planReplacementOver).
 func planAskQuestionAfterParts(ctx context.Context, tx pgx.Tx, r *refs.Reader, ask model.Ask, at time.Time, index refs.ItemIndex) (refs.Replacement, error) {
 	held, read := index.HeldRefs()
-	replacement, err := planReplacementOver(ctx, tx, "ask", ask.ID, text.Refs(r.Mentions(ask.Question)), &at, held, read)
+	located, err := r.Mentions(ask.Question)
+	if err != nil {
+		return refs.Replacement{}, err
+	}
+	replacement, err := planReplacementOver(ctx, tx, "ask", ask.ID, text.Refs(located), &at, held, read)
 	if err != nil {
 		return refs.Replacement{}, fmt.Errorf("index ask %s: %w", ask.ID, err)
 	}
@@ -668,15 +685,27 @@ func planAskPartsCounted(
 // planAskReferences is planReplaceCounted for ask askID, whose references are the ones its
 // question cites, read with the whole grammar through r (refs.Reader.Mentions).
 func planAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, question string) (model.ReferenceChanges, WriteStep, error) {
-	return planReplaceCounted(ctx, tx, "ask", askID, text.Refs(r.Mentions(question)), nil, nil)
+	located, err := r.Mentions(question)
+	if err != nil {
+		return model.ReferenceChanges{}, nil, err
+	}
+	return planReplaceCounted(ctx, tx, "ask", askID, text.Refs(located), nil, nil)
 }
 
 // planEditedAskReferences is planAskReferences for an edit of the ask's question from previous:
 // it also counts every target the question still cites when the edit moves the head of its text,
 // which each of the ask's edges shows, cut against r's deployment (refs.EditedTargets).
 func planEditedAskReferences(ctx context.Context, tx pgx.Tx, r *refs.Reader, askID, previous, question string) (model.ReferenceChanges, WriteStep, error) {
-	found := text.Refs(r.Mentions(question))
-	return planReplaceCounted(ctx, tx, "ask", askID, found, nil, refs.EditedTargets(previous, question, r.Origins(), found))
+	located, err := r.Mentions(question)
+	if err != nil {
+		return model.ReferenceChanges{}, nil, err
+	}
+	found := text.Refs(located)
+	edited, err := refs.EditedTargets(previous, question, r.Origins(), found)
+	if err != nil {
+		return model.ReferenceChanges{}, nil, err
+	}
+	return planReplaceCounted(ctx, tx, "ask", askID, found, nil, edited)
 }
 
 // ExcerptsOwedChannel is the Postgres notification channel every artifact mention left owed an
@@ -951,8 +980,16 @@ func (s *Service) reconcileReferenceExcerpts(ctx context.Context, retryBase time
 				deferDocument(document)
 				continue
 			}
-			reader := refs.NewReader(ctx, s.store.Pool, record.Writer, "artifact", document.FromID, s.origins)
-			excerpts = refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), s.origins)
+			located, err := refs.NewReader(ctx, s.store.Pool, record.Writer, "artifact", document.FromID, s.origins).Mentions(markdown)
+			if err == nil {
+				excerpts, err = refs.MentionExcerpts(markdown, blocks, located, s.origins)
+			}
+			if err != nil {
+				s.log().Error("dispatch: reference excerpt reconciliation deferred a document whose mentions the Markdown engine did not read",
+					"artifact", document.FromID, "version", document.Version, "error", LoggedError(err))
+				deferDocument(document)
+				continue
+			}
 			// With no stored state there is no cut; an empty read is one (textWithBlocksAndState).
 			if hasState {
 				cut = &markdown

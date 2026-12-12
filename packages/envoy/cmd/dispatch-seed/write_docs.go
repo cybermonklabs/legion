@@ -102,7 +102,10 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	}
 
 	latest := indexed[len(indexed)-1]
-	located := text.ExtractAt(latest.markdown, seedOrigins)
+	located, err := text.ExtractAt(latest.markdown, seedOrigins)
+	if err != nil {
+		return fmt.Errorf("read the mentions of the latest version: %w", err)
+	}
 	for offset, rendered := range indexed {
 		number := firstIndexed + offset
 		var citations []text.Located
@@ -153,7 +156,10 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 	// and no reference_excerpt_owed (excerptOwed), that of the releases between the two
 	// migrations, which deletes no owed row (recordExcerptsBeforeOwed). They are queued after the
 	// reconciliation, whose rows the update reads (refs.QueueRecordExcerpts).
-	excerpts := refs.MentionExcerpts(latest.markdown, latest.blocks, located, seedOrigins)
+	excerpts, err := refs.MentionExcerpts(latest.markdown, latest.blocks, located, seedOrigins)
+	if err != nil {
+		return fmt.Errorf("cut the mentions' excerpts: %w", err)
+	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		replacement.SettlingForms().Queue(b)
 		switch {

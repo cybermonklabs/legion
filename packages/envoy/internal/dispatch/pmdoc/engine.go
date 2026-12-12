@@ -16,21 +16,17 @@ import (
 // every writing of a tree as Markdown goes through engineRead and engineWrite; the tree model, the
 // Yjs code and the tree edits stay in Go.
 
-// theEngine is the process's engine, made on its first use.
-var theEngine = sync.OnceValues(func() (*mdengine.Engine, error) {
-	return mdengine.New(mdengine.Config{})
-})
-
 var (
 	engineSchemaMu sync.Mutex
 	// engineSchema is the manifest whose block schema the engine holds.
 	engineSchema *compiledManifest
 )
 
-// engine returns the process's engine with the installed manifest's block schema in it: a call
-// after the manifest changed (an install, or a test's schema hook) installs the new schema first.
+// engine returns the process's one engine (mdengine.Shared) with the installed manifest's block
+// schema in it: a call after the manifest changed (an install, or a test's schema hook) installs
+// the new schema first.
 func engine() (*mdengine.Engine, error) {
-	e, err := theEngine()
+	e, err := mdengine.Shared()
 	if err != nil {
 		return nil, err
 	}

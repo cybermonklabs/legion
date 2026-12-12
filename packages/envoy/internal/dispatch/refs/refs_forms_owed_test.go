@@ -189,11 +189,11 @@ func indexDocumentVersion(t *testing.T, tx pgx.Tx, document string, number int, 
 	`, document, number, markdown, versionAt); err != nil {
 		t.Fatalf("write version %d of %s: %v", number, document, err)
 	}
-	located := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins).Mentions(markdown)
+	located := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins).mustMentions(t, markdown)
 	if _, _, _, err := IndexBlocks(ctx, tx, document, number, versionAt, markdown, blocks, located, nil, testOrigins, TypedFacts{}); err != nil {
 		t.Fatalf("index the blocks of version %d of %s: %v", number, document, err)
 	}
-	replaceDocumentVersion(t, tx, document, number, versionAt, located, MentionExcerpts(markdown, blocks, located, testOrigins), true)
+	replaceDocumentVersion(t, tx, document, number, versionAt, located, mustMentionExcerpts(t, markdown, blocks, located, testOrigins), true)
 }
 
 // replaceDocumentVersion reconciles a document version's references as docs' version write does
@@ -244,7 +244,7 @@ func writeAskText(t *testing.T, tx pgx.Tx, reader *Reader, ask model.Ask, at tim
 	if questionFirst {
 		dated = nil
 	}
-	question, err := PlanReplace(ctx, tx, "ask", ask.ID, text.Refs(reader.Mentions(ask.Question)), dated)
+	question, err := PlanReplace(ctx, tx, "ask", ask.ID, text.Refs(reader.mustMentions(t, ask.Question)), dated)
 	if err != nil {
 		t.Fatalf("plan the question of ask %s: %v", ask.ID, err)
 	}
@@ -361,7 +361,7 @@ func TestAVersionThatLeavesItsBlocksToTheBlockIndexStaysOwed(t *testing.T) {
 	`, document, markdown, versionAt); err != nil {
 		t.Fatalf("write version 1: %v", err)
 	}
-	located := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins).Mentions(markdown)
+	located := NewReader(ctx, tx, model.Actor{}, "artifact", document, testOrigins).mustMentions(t, markdown)
 
 	replaceDocumentVersion(t, tx, document, 1, versionAt, located, nil, false)
 

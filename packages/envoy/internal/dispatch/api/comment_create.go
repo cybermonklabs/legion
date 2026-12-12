@@ -925,7 +925,11 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 	// key and a short id do change what a resolving read answers - a `#id` would not, the
 	// comment having no id yet, so the document its `#id`s resolve against is nothing - but
 	// none of them changes who the body names, which is all this read is for.
-	bodyParties := text.ExtractAt(input.Body, s.deps.Origins)
+	bodyParties, err := text.ExtractAt(input.Body, s.deps.Origins)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	delivery, mentionTargets, err := validateCommentMentions(input, bodyParties)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

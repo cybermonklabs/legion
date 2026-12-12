@@ -1035,8 +1035,13 @@ func indexTheArchive(t *testing.T, database *store.Store) {
 		if err != nil {
 			t.Fatalf("begin the index of version %d: %v", version.number, err)
 		}
+		located, err := text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL))
+		if err != nil {
+			_ = tx.Rollback(ctx)
+			t.Fatalf("read the mentions of version %d: %v", version.number, err)
+		}
 		_, won, write, err := refs.IndexBlocks(ctx, tx, version.artifact, version.number, version.at, version.markdown,
-			blocks, text.ExtractAt(version.markdown, text.NewOrigins(sizedServerURL)), nil, text.NewOrigins(sizedServerURL), refs.TypedFacts{})
+			blocks, located, nil, text.NewOrigins(sizedServerURL), refs.TypedFacts{})
 		if err == nil && !won {
 			err = fmt.Errorf("the pass lost the revision fence, so it wrote nothing")
 		}

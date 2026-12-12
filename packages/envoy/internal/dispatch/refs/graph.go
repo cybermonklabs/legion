@@ -458,7 +458,9 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 			}
 			edge.Block = &block.GraphNode
 		}
-		edge.Excerpt = excerptOf(node, query.Origins)
+		if edge.Excerpt, err = excerptOf(node, query.Origins); err != nil {
+			return nil, err
+		}
 		edges = append(edges, edge)
 	}
 	return edges, nil
@@ -467,16 +469,24 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 // excerptOf is the excerpt an edge at node shows: its name under origins, the server's
 // (resolvedNode.name), a block's stored excerpt with its block id and the head of any other
 // node's own text, and nil for a node that has no text.
-func excerptOf(node resolvedNode, origins text.Origins) *model.GraphExcerpt {
+func excerptOf(node resolvedNode, origins text.Origins) (*model.GraphExcerpt, error) {
 	switch {
 	case node.BlockID != "":
 		// A block's stored excerpt is already cut by BlockExcerpt, the excerpt a document's
 		// mention shows.
-		return &model.GraphExcerpt{BlockID: node.BlockID, Text: node.name(origins)}
+		name, err := node.name(origins)
+		if err != nil {
+			return nil, err
+		}
+		return &model.GraphExcerpt{BlockID: node.BlockID, Text: name}, nil
 	case node.text != "":
-		return &model.GraphExcerpt{Text: node.name(origins)}
+		name, err := node.name(origins)
+		if err != nil {
+			return nil, err
+		}
+		return &model.GraphExcerpt{Text: name}, nil
 	}
-	return nil
+	return nil, nil
 }
 
 // readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
@@ -747,7 +757,11 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 	}
 	nodes := make(map[Target]ExcerptedNode, len(resolved))
 	for key, node := range resolved {
-		nodes[Target{Kind: key[0], ID: key[1]}] = ExcerptedNode{Node: node.GraphNode, Excerpt: excerptOf(node, origins)}
+		excerpt, err := excerptOf(node, origins)
+		if err != nil {
+			return nil, err
+		}
+		nodes[Target{Kind: key[0], ID: key[1]}] = ExcerptedNode{Node: node.GraphNode, Excerpt: excerpt}
 	}
 	return nodes, nil
 }
@@ -817,8 +831,12 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 	}
 	names := make(map[Target]TargetName, len(nodes))
 	for key, node := range nodes {
+		named, err := node.name(origins)
+		if err != nil {
+			return nil, err
+		}
 		name := TargetName{
-			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
+			Name: named, EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
@@ -866,8 +884,12 @@ func TargetNodes(ctx context.Context, q store.Queryer, who model.Actor, targets 
 	}
 	resolved := make(map[Target]TargetNode, len(nodes))
 	for key, node := range nodes {
+		name, err := node.name(origins)
+		if err != nil {
+			return nil, err
+		}
 		resolved[Target{Kind: key[0], ID: key[1]}] = TargetNode{
-			Ref: node.Ref, IssueKey: node.IssueKey, Project: node.Project, Name: node.name(origins), DeletedAt: node.DeletedAt,
+			Ref: node.Ref, IssueKey: node.IssueKey, Project: node.Project, Name: name, DeletedAt: node.DeletedAt,
 		}
 	}
 	return resolved, nil
@@ -971,13 +993,14 @@ type resolvedNode struct {
 // runes, cut where no reference crosses the cut (itemExcerpt; origins are the server's, whose
 // dashboard URLs are references). A block's text is its stored excerpt, already cut by
 // BlockExcerpt. A finding's is its whole text, read from the store, which holds no excerpt of it,
-// so it is cut here, at the read, as BlockExcerpt cuts a block's stored excerpt.
-func (n resolvedNode) name(origins text.Origins) string {
+// so it is cut here, at the read, as BlockExcerpt cuts a block's stored excerpt. It answers the
+// engine's error where the engine cuts no head.
+func (n resolvedNode) name(origins text.Origins) (string, error) {
 	switch {
 	case n.Kind == graphstore.KindLensBlock:
 		return BlockExcerpt(n.text, origins)
 	case n.BlockID != "":
-		return n.text
+		return n.text, nil
 	}
 	return itemExcerpt(n.text, origins)
 }

@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The moment forms of the excerpt backoff's reads are the server's own work, as the form they
@@ -219,7 +218,7 @@ func TestANewItemPlanBoundToAnItemIsThePlanOfThatItem(t *testing.T) {
 	createReferenceIssue(t, tx, "CORE-1", "CORE")
 
 	const body = "The first paragraph cites dispatch://CORE-2.\n\nThe second paragraph cites nothing."
-	located := text.ExtractAt(body, testOrigins)
+	located := mustExtractAt(t, body, testOrigins)
 	plan, err := PlanNewItemIndex(ItemComment, body, testOrigins, located)
 	if err != nil {
 		t.Fatalf("plan the body for a new item: %v", err)

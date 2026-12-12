@@ -130,8 +130,8 @@ type Located struct {
 	Ref
 	Offset int
 	// InCode says the reference sits in a code context - a fenced code block, an indented code
-	// block or a code span, the three codeRanges reads - where it names nobody: a party
-	// reference there is delivered to no one and joins no party set
+	// block or a code span, as the parser reads the body (ReadSyntax) - where it names nobody: a
+	// party reference there is delivered to no one and joins no party set
 	// (api.commentPartiesOf), while the reference itself is read and indexed as every other
 	// one is.
 	InCode bool
@@ -142,9 +142,14 @@ type Located struct {
 // external link. It reads what text cites, which the graph indexes, so a reference past the bounds
 // the index keys (InBound) names nothing there: a `dispatch://` one is dropped, a dashboard page
 // whose block is past them names its document (pageInBound), and one whose document or item is past
-// them is the URL it is, as one that names no page is.
-func Extract(body string, origins Origins) []Ref {
-	return Refs(ExtractAt(body, origins))
+// them is the URL it is, as one that names no page is. It answers the engine's error where the
+// engine reads no syntax tree of body (ReadSyntax).
+func Extract(body string, origins Origins) ([]Ref, error) {
+	located, err := ExtractAt(body, origins)
+	if err != nil {
+		return nil, err
+	}
+	return Refs(located), nil
 }
 
 // Refs is the references of located, without their offsets.
@@ -157,9 +162,18 @@ func Refs(located []Located) []Ref {
 }
 
 // ExtractAt is Extract with each reference's byte offset into body, so a caller can find the
-// block a mention sits in. Trailing punctuation the grammar trims never moves the start.
-func ExtractAt(body string, origins Origins) []Located {
-	return extractAt(body, origins, true)
+// block a mention sits in, and whether body writes it in code. Trailing punctuation the grammar
+// trims never moves the start. A body that writes no reference is not parsed.
+func ExtractAt(body string, origins Origins) ([]Located, error) {
+	spans := referencePattern.FindAllStringIndex(body, -1)
+	if len(spans) == 0 {
+		return []Located{}, nil
+	}
+	syntax, err := ReadSyntax(body)
+	if err != nil {
+		return nil, err
+	}
+	return ExtractSpans(body, origins, spans, syntax), nil
 }
 
 // ParseRef reads value, the one reference a request names - an API route's `?to=` or `?from=`, or
@@ -168,42 +182,53 @@ func ExtractAt(body string, origins Origins) []Located {
 // whatever the length of its id, is read by its own reference (a block no index keys is simply
 // no node). value names a reference when it starts with one and holds no other, as Extract would
 // find it in text; an external URL or a dashboard URL that names no page is none. It answers a
-// Ref and never the code fact: a request parameter is no markdown, and the one reference it
-// names starts at its first byte, which every code context would have taken for a fence, an
-// indent or a backtick.
+// Ref and never the code fact, and parses nothing: a request parameter is no Markdown, and the one
+// reference it names starts at its first byte, which no link's address and no code context does.
 func ParseRef(value string, origins Origins) (Ref, bool) {
-	located := extractAt(value, origins, false)
+	located := locateSpans(value, origins, referencePattern.FindAllStringIndex(value, -1), false, Syntax{})
 	if len(located) != 1 || located[0].Offset != 0 || located[0].Kind == "url" {
 		return Ref{}, false
 	}
 	return located[0].Ref, true
 }
 
-// extractAt is ExtractAt, holding what each reference names to the bounds the index keys when
-// bounded (Extract's reading of text, InBound) and not when not (ParseRef's of a request).
-func extractAt(body string, origins Origins, bounded bool) []Located {
-	located, _ := ExtractSpans(body, origins, referencePattern.FindAllStringIndex(body, -1), bounded)
-	return located
+// ValueRefs is the references value writes, where value is no Markdown - a typed block's
+// attribute value, such as a `shaped` pointer - read as Extract reads text, held to the bounds the
+// index keys, with no code context and no link, since a value has neither. It parses nothing.
+func ValueRefs(value string, origins Origins) []Ref {
+	return Refs(LocateValue(value, origins))
 }
 
-// ExtractSpans is extractAt over spans, body's reference spans (referencePattern) already found,
-// so a reader that walks the gaps between them as well - mentions.Mentions, reading what a text writes
-// bare - scans body for them once. It reads body's code contexts once here too (codeRanges),
-// marking each reference that sits in one, and hands them back for that same reader to mark what
-// it finds in the gaps: no consumer reads them a second time.
-func ExtractSpans(body string, origins Origins, spans [][]int, bounded bool) ([]Located, []CodeRange) {
+// LocateValue is ValueRefs with each reference's byte offset into value: what a reader of text
+// that is no Markdown - the words a spec form reads off a document's tree - takes the places of
+// references from. No reference of it is in code. It parses nothing.
+func LocateValue(value string, origins Origins) []Located {
+	return locateSpans(value, origins, referencePattern.FindAllStringIndex(value, -1), true, Syntax{})
+}
+
+// ExtractSpans is ExtractAt over spans, body's reference spans (referencePattern) already found,
+// and syntax, body's syntax (ReadSyntax), so a reader that walks the gaps between the spans as
+// well - mentions.Mentions, reading what a text writes bare - scans body for them once and parses
+// it once, and marks what it finds in the gaps by the same code contexts.
+func ExtractSpans(body string, origins Origins, spans [][]int, syntax Syntax) []Located {
+	return locateSpans(body, origins, spans, true, syntax)
+}
+
+// locateSpans is the references spans write in body, each cut as syntax places it
+// (SpanReference), held to the bounds the index keys when bounded (Extract's reading of text,
+// InBound) and not when not (ParseRef's of a request), and marked where syntax places it in code.
+func locateSpans(body string, origins Origins, spans [][]int, bounded bool, syntax Syntax) []Located {
 	refs := []Located{}
-	code := codeRanges(body)
 	for _, span := range spans {
-		raw := SpanReference(body, span[0], span[1])
+		raw := SpanReference(body, span[0], span[1], syntax)
 		if raw == "" {
 			continue
 		}
 		if ref, ok := LocateSpan(raw, origins, bounded); ok {
-			refs = append(refs, Located{Ref: ref, Offset: span[0], InCode: InCode(code, span[0])})
+			refs = append(refs, Located{Ref: ref, Offset: span[0], InCode: InCode(syntax.Code, span[0])})
 		}
 	}
-	return refs, code
+	return refs
 }
 
 // LocateSpan is what raw, one reference span as SpanReference leaves it, names as Extract reads
@@ -245,24 +270,37 @@ func pageInBound(ref Ref) (Ref, bool) {
 }
 
 // SpanReference is the reference body writes at [start, end), one reference span
-// (referencePattern), as text reads it. A span that stands as an inline link's or a picture's
-// address - it starts right after the `](` of `[words](` or `![caption](` - ends at the link's
-// own `)`, the first in it that no `(` in it opened, as CommonMark reads a link's address
-// (linkAddress): a word written straight after the link, `[@Bob](dispatch://agent/abc)hello`,
+// (referencePattern), as text reads it, given syntax, body's syntax (ReadSyntax). A span that
+// starts where the parser read a link's or a picture's address ends where that address ends
+// (Syntax.AddressEnd): a word written straight after the link, `[@Bob](dispatch://agent/abc)hello`,
 // is the link's next word to every renderer, never more of its address. What is left of a span
 // is trimmed as any span is (trimReference), so `[w](dispatch://CORE-1.)` reads CORE-1 as
-// `(see dispatch://CORE-1.)` does. Every reader of a span reads it here: Extract and mentions.Mentions,
-// the head cuts (mentions.HeadRefs' cutReferences) and the address spans pmdoc keeps whole (DispatchSpans). Its twin
-// is `spanReference` in @legion/contracts' `reference-spans.ts`.
-func SpanReference(body string, start, end int) string {
+// `(see dispatch://CORE-1.)` does. Every reader of a span in Markdown reads it here: Extract and
+// mentions.Mentions, and the head cuts (mentions.HeadRefs' cutReferences).
+func SpanReference(body string, start, end int, syntax Syntax) string {
 	raw := body[start:end]
-	if strings.HasSuffix(body[:start], "](") {
-		raw = linkAddress(raw)
+	if addressEnd, ok := syntax.AddressEnd(start); ok && addressEnd < end {
+		raw = body[start:addressEnd]
 	}
 	return trimReference(raw)
 }
 
-func linkAddress(raw string) string {
+// valueReference is the reference value, a text's characters and no Markdown, writes at [start,
+// end), one reference span (referencePattern), as DispatchSpans reads it: a span right after `](`
+// ends at the first `)` in it that no `(` in it opened, as the browser editor's engine reads a
+// text's address it keeps whole (`spanReference` in @legion/contracts' `reference-spans.ts`), and
+// what is left is trimmed as any span is (trimReference).
+func valueReference(value string, start, end int) string {
+	raw := value[start:end]
+	if strings.HasSuffix(value[:start], "](") {
+		raw = closedAddress(raw)
+	}
+	return trimReference(raw)
+}
+
+// closedAddress is raw up to its first `)` that no `(` before it in raw opened, or all of it where
+// every `)` closes one.
+func closedAddress(raw string) string {
 	depth := 0
 	for at := range len(raw) {
 		switch raw[at] {
@@ -323,23 +361,23 @@ var trimmedBytes atomic.Uint64
 func trimWork() uint64 { return trimmedBytes.Load() }
 
 // ReferenceAt is the reference that starts at offset of body, cut as Extract cuts one: the span of
-// the reference grammar there (referencePattern), cut where a link's address ends and less what
-// trails it in prose (SpanReference). offset is a Located.Offset of body. Where no reference
-// starts at offset, it is empty.
-func ReferenceAt(body string, offset int) string {
+// the reference grammar there (referencePattern), cut where syntax, body's syntax (ReadSyntax),
+// places a link's address's end and less what trails it in prose (SpanReference). offset is a
+// Located.Offset of body. Where no reference starts at offset, it is empty.
+func ReferenceAt(body string, offset int, syntax Syntax) string {
 	span := referencePattern.FindStringIndex(body[offset:])
 	if span == nil || span[0] != 0 {
 		return ""
 	}
-	return SpanReference(body, offset, offset+span[1])
+	return SpanReference(body, offset, offset+span[1], syntax)
 }
 
-// DispatchSpans is where each `dispatch://` address stands in value, as text reads one: each
-// reference span (referencePattern) that starts with `dispatch://`, from its first byte to the end
-// of what SpanReference leaves of it, in order, whether or not the address names anything. It is
-// the span pmdoc keeps an address whole over, so no email or URL autolink starts inside it. Its
-// twin is `referenceSpans(text, "dispatch://")` in @legion/contracts, the span the browser
-// editor's engine keeps whole, read by the same rule.
+// DispatchSpans is where each `dispatch://` address stands in value, a text's characters and no
+// Markdown: each reference span (referencePattern) that starts with `dispatch://`, from its first
+// byte to the end of what valueReference leaves of it, in order, whether or not the address names
+// anything. It is the span pmdoc keeps an address whole over, so no email or URL autolink starts
+// inside it. Its twin is `referenceSpans(text, "dispatch://")` in @legion/contracts, the span the
+// browser editor's engine keeps whole, read by the same rule.
 func DispatchSpans(value string) [][2]int {
 	if !strings.Contains(value, "dispatch://") {
 		return nil
@@ -347,7 +385,7 @@ func DispatchSpans(value string) [][2]int {
 	var spans [][2]int
 	for _, span := range referencePattern.FindAllStringIndex(value, -1) {
 		if strings.HasPrefix(value[span[0]:span[1]], "dispatch://") {
-			spans = append(spans, [2]int{span[0], span[0] + len(SpanReference(value, span[0], span[1]))})
+			spans = append(spans, [2]int{span[0], span[0] + len(valueReference(value, span[0], span[1]))})
 		}
 	}
 	return spans
@@ -635,7 +673,7 @@ func FormatBlockRef(ref Ref) (string, bool) {
 // issue's primary document spelled `artifact/spec`, anything trailing the reference, and a block
 // of a comment or a message.
 func CanonicalBlockRef(value string) (Ref, bool) {
-	located := ExtractAt(value, Origins{})
+	located := locateSpans(value, Origins{}, referencePattern.FindAllStringIndex(value, -1), true, Syntax{})
 	if len(located) != 1 || located[0].Offset != 0 || located[0].Kind != "block" {
 		return Ref{}, false
 	}

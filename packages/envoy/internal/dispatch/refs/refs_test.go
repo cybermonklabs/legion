@@ -100,7 +100,7 @@ func TestReplaceWritesRefKeysAndSkipsExternalURLs(t *testing.T) {
 	defer tx.Rollback(ctx)
 
 	body := "see dispatch://CORE/artifact/design-notes and dispatch://OPS-2/artifact/spec and https://example.com"
-	if _, err := replaceRefs(ctx, tx, "comment", "c1", text.Extract(body, text.NewOrigins("https://dispatch.example")), nil, true); err != nil {
+	if _, err := replaceRefs(ctx, tx, "comment", "c1", mustExtract(t, body, text.NewOrigins("https://dispatch.example")), nil, true); err != nil {
 		t.Fatalf("replace references: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -147,7 +147,7 @@ func TestReplaceWritesRefKeysAndSkipsExternalURLs(t *testing.T) {
 		t.Fatalf("begin clear transaction: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := replaceRefs(ctx, tx, "comment", "c1", text.Extract("", text.NewOrigins("https://dispatch.example")), nil, true); err != nil {
+	if _, err := replaceRefs(ctx, tx, "comment", "c1", mustExtract(t, "", text.NewOrigins("https://dispatch.example")), nil, true); err != nil {
 		t.Fatalf("clear references: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -183,7 +183,7 @@ func TestABlockTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 		t.Run(owner, func(t *testing.T) {
 			const server = "https://dispatch.example"
 			markdown := "See dispatch://" + owner + "/artifact/" + random(t, text.MaxTargetBytes-len(owner+"/#x")) + "#b-x.\n"
-			located := text.ExtractAt(markdown, text.NewOrigins(server))
+			located := mustExtractAt(t, markdown, text.NewOrigins(server))
 			if len(located) != 1 || located[0].Kind != "block" {
 				t.Fatalf("the reference at the bound parsed as %#v, want one block", located)
 			}
@@ -195,7 +195,7 @@ func TestABlockTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(ctx)
-			if _, err := replaceRefs(ctx, tx, "comment", "00000000-0000-4000-8000-000000000000", text.Extract(markdown, text.NewOrigins(server)), nil, true); err != nil {
+			if _, err := replaceRefs(ctx, tx, "comment", "00000000-0000-4000-8000-000000000000", mustExtract(t, markdown, text.NewOrigins(server)), nil, true); err != nil {
 				t.Fatalf("write the reference at the bound from a comment: %v", err)
 			}
 			createReferenceProject(t, tx, "ACME")
@@ -261,7 +261,7 @@ func TestEveryTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 	for _, reference := range references {
 		markdown += "See " + reference + ".\n"
 	}
-	located := text.ExtractAt(markdown, text.NewOrigins(server))
+	located := mustExtractAt(t, markdown, text.NewOrigins(server))
 	if len(located) != len(references) {
 		t.Fatalf("%d references at the bound parsed as %d", len(references), len(located))
 	}
@@ -277,7 +277,7 @@ func TestEveryTargetAtTheGrammarsBoundIsStoredWhole(t *testing.T) {
 	defer tx.Rollback(ctx)
 	createReferenceProject(t, tx, "ACME")
 	citer, _ := createReferenceArtifact(t, tx, "", "ACME", "citer")
-	if _, err := replaceRefs(ctx, tx, "artifact", citer, text.Extract(markdown, text.NewOrigins(server)), nil, true); err != nil {
+	if _, err := replaceRefs(ctx, tx, "artifact", citer, mustExtract(t, markdown, text.NewOrigins(server)), nil, true); err != nil {
 		t.Fatalf("write the references at the bound from a document: %v", err)
 	}
 	citingBlock := random(t, text.MaxBlockIDBytes)
@@ -358,7 +358,7 @@ func TestEveryTargetIDIsTheNodeIDTheGraphStores(t *testing.T) {
 			if !ok || target.Kind != test.kind || target.ID != test.node {
 				t.Fatalf("%s parsed as %#v (%t), whose target is %#v; want a %s at %q", test.reference, ref, ok, target, test.kind, test.node)
 			}
-			if _, err := replaceRefs(ctx, tx, "comment", from, text.Extract("See "+test.reference+".", text.NewOrigins(server)), nil, true); err != nil {
+			if _, err := replaceRefs(ctx, tx, "comment", from, mustExtract(t, "See "+test.reference+".", text.NewOrigins(server)), nil, true); err != nil {
 				t.Fatalf("write the reference: %v", err)
 			}
 			var stored []string
@@ -415,7 +415,7 @@ func replaceAndStamp(t *testing.T, database *store.Store, fromKind, fromID, body
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := replaceRefs(ctx, tx, fromKind, fromID, text.Extract(body, text.NewOrigins("https://dispatch.example")), insertedAt, true); err != nil {
+	if _, err := replaceRefs(ctx, tx, fromKind, fromID, mustExtract(t, body, text.NewOrigins("https://dispatch.example")), insertedAt, true); err != nil {
 		t.Fatalf("replace references: %v", err)
 	}
 	if err := Stamp(ctx, tx, fromKind, fromID, eventID); err != nil {
@@ -485,7 +485,7 @@ func TestReplaceCreatesANewEdgeAtItsWritesNowWhenGivenNoMoment(t *testing.T) {
 		if err := tx.QueryRow(ctx, `select now()`).Scan(&now); err != nil {
 			t.Fatalf("read the write's now(): %v", err)
 		}
-		if _, err := replaceRefs(ctx, tx, "comment", "c1", text.Extract(body, text.NewOrigins("https://dispatch.example")), nil, true); err != nil {
+		if _, err := replaceRefs(ctx, tx, "comment", "c1", mustExtract(t, body, text.NewOrigins("https://dispatch.example")), nil, true); err != nil {
 			t.Fatalf("replace references: %v", err)
 		}
 		if err := Stamp(ctx, tx, "comment", "c1", eventID); err != nil {

@@ -99,7 +99,9 @@ func PlanItemIfOwed(ctx context.Context, q store.Queryer, kind ItemKind, itemID 
 		if err != nil {
 			return ItemRepair{}, fmt.Errorf("read the author of %s %s: %w", kind, itemID, err)
 		}
-		located = NewReader(ctx, q, writer, string(kind), itemID, origins).Mentions(body)
+		if located, err = NewReader(ctx, q, writer, string(kind), itemID, origins).Mentions(body); err != nil {
+			return ItemRepair{}, err
+		}
 	}
 	index, err := ReadItemIndex(ctx, q, kind, itemID)
 	if err != nil {

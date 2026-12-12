@@ -532,10 +532,18 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 		}
 	}
 	slices.SortFunc(members, func(left, right Member) int { return strings.Compare(left.RefKey, right.RefKey) })
+	links, err := related(out, nodes, origins)
+	if err != nil {
+		return References{}, err
+	}
+	linkedFrom, err := related(in, nodes, origins)
+	if err != nil {
+		return References{}, err
+	}
 	return References{
 		Members:    members,
-		Links:      related(out, nodes, origins),
-		LinkedFrom: related(in, nodes, origins),
+		Links:      links,
+		LinkedFrom: linkedFrom,
 	}, nil
 }
 
@@ -567,7 +575,7 @@ func readLinkRows(ctx context.Context, q store.Queryer, statement string, args [
 // address, which the statement grouped by (oneRowPerNode). Such rows are one link, holding the
 // kinds of both, each once and in order, and the lower of their vias, by kind and then id. It is
 // never nil.
-func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Origins) []model.ReferenceLink {
+func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Origins) ([]model.ReferenceLink, error) {
 	list := make([]model.ReferenceLink, 0, len(rows))
 	listed := make(map[[2]string]int, len(rows))
 	for _, row := range rows {
@@ -587,10 +595,14 @@ func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Orig
 			continue
 		}
 		listed[key] = len(list)
-		list = append(list, model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: row.kinds, Via: row.via})
+		name, err := node.name(origins)
+		if err != nil {
+			return nil, err
+		}
+		list = append(list, model.ReferenceLink{Node: node.GraphNode, Name: name, Kinds: row.kinds, Via: row.via})
 	}
 	slices.SortFunc(list, func(left, right model.ReferenceLink) int {
 		return cmp.Or(strings.Compare(left.Node.Kind, right.Node.Kind), strings.Compare(left.Node.ID, right.Node.ID))
 	})
-	return list
+	return list, nil
 }

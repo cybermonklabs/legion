@@ -510,7 +510,8 @@ function utf8Width(text: string, index: number): number {
   return 3;
 }
 
-/** The fields of an mdast node a syntax node carries where the node has them. */
+/** The fields of an mdast node a syntax node carries where the node has them, its `value` among
+ *  them: a text's, a code block's, a code span's, raw HTML's or front matter's characters. */
 const SYNTAX_FIELDS = [
   "depth",
   "ordered",
@@ -520,15 +521,29 @@ const SYNTAX_FIELDS = [
   "lang",
   "meta",
   "url",
+  "alt",
+  "title",
   "name",
   "attributes",
   "label",
   "identifier",
   "align",
+  "value",
 ] as const;
 
-/** The node types whose `value` a syntax node carries. */
-const VALUE_TYPES: Record<string, true> = { code: true, inlineCode: true, html: true, yaml: true };
+/** The facts of the syntax a parse records in a node's `data` (./syntax-facts.ts), which a syntax
+ *  node carries in its own `data`. Every number in one is a UTF-16 offset into the parsed text,
+ *  as a node's position is, and the syntax node carries it as a UTF-8 byte offset. */
+const SYNTAX_FACTS = [
+  "resource",
+  "fence",
+  "fenceLines",
+  "codeSpan",
+  "marker",
+  "directive",
+  "label",
+  "quotePrefixes",
+] as const;
 
 /** What one read records while it parses. */
 class ReadTrace {
@@ -596,11 +611,30 @@ class ReadTrace {
     for (const field of SYNTAX_FIELDS) {
       if (node[field] !== undefined) syntax[field] = node[field];
     }
-    if (VALUE_TYPES[node.type] === true && node.value !== undefined) syntax.value = node.value;
+    const data = node.data as Record<string, unknown> | undefined;
+    if (data !== undefined) {
+      const facts: Record<string, unknown> = {};
+      for (const fact of SYNTAX_FACTS) {
+        if (data[fact] !== undefined) facts[fact] = this.#inBytes(data[fact]);
+      }
+      if (Object.keys(facts).length > 0) syntax.data = facts;
+    }
     if (node.children !== undefined) {
       syntax.children = node.children.map((child) => this.#syntaxOf(child));
     }
     return syntax;
+  }
+
+  /** A fact of the syntax with each of its offsets in UTF-8 bytes (SYNTAX_FACTS). */
+  #inBytes(fact: unknown): unknown {
+    if (typeof fact === "number") return this.#bytes(fact);
+    if (Array.isArray(fact)) return fact.map((item) => this.#inBytes(item));
+    if (fact !== null && typeof fact === "object") {
+      return Object.fromEntries(
+        Object.entries(fact).map(([key, value]) => [key, this.#inBytes(value)])
+      );
+    }
+    return fact;
   }
 
   /** Each block of the document built from an mdast node carrying a position, in document order.

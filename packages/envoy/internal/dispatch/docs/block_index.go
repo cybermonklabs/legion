@@ -1156,7 +1156,14 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 		if err != nil {
 			return err
 		}
-		if !found || !refs.HoldsQuestionCandidate(body, s.origins) {
+		if !found {
+			continue
+		}
+		holds, err := refs.HoldsQuestionCandidate(body, s.origins)
+		if err != nil {
+			return fmt.Errorf("read the %s %s for a question block: %w", source.Kind, source.ID, err)
+		}
+		if !holds {
 			continue
 		}
 		if err := oweDocumentIndex(ctx, s.store.Pool, source.ID, s.markingRule); err != nil {

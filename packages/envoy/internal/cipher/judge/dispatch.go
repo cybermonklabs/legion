@@ -60,17 +60,22 @@ type Dispatch struct {
 type Issue struct {
 	// Key, Title and Status are the issue as Dispatch shows it.
 	Key, Title, Status string
-	// Spec is the whole markdown of the issue's spec document, and HasSpec whether Dispatch
-	// holds one at all. An issue with no spec document is judged on its key, title and
-	// status, and the data object in front of the model says the spec is absent (D14).
+	// Spec is the whole markdown of the issue's spec document, Outline its top-level headings as
+	// Dispatch's parser read them (Heading), and HasSpec whether Dispatch holds the document at
+	// all. An issue with no spec document is judged on its key, title and status, and the data
+	// object in front of the model says the spec is absent (D14).
 	Spec    string
+	Outline []Heading
 	HasSpec bool
 }
 
 // Issue reads one issue and its spec document. The issue itself must be there: a 404 is
 // ErrNoIssue and every other answer that is not 200 is an error, since a judge that cannot tell
 // whether the issue is open decides nothing. The spec document need not be: a 404, and an answer
-// that is no document, leave HasSpec false and are no error at all.
+// that is no document, leave HasSpec false and are no error at all. A spec answered with no
+// outline, from a Dispatch older than the outline, or with an outline that cannot index its
+// markdown (checkOutline), is an error: the judge never takes it for an absent spec and never
+// reads the markdown's headings itself.
 //
 // Both calls carry the token Account reads, which is asked for before the first of them: a
 // deployment whose token cannot be read makes no call at all, and a token file that holds
@@ -96,13 +101,19 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 	issue := Issue{Key: row.Key, Title: row.Title, Status: row.Status}
 
 	var doc struct {
-		Markdown string `json:"markdown"`
+		Markdown string     `json:"markdown"`
+		Outline  *[]Heading `json:"outline"`
 	}
-	switch status, err := d.get(ctx, base+"/artifacts/spec/text", token, &doc); {
+	switch status, err := d.get(ctx, base+"/artifacts/spec/text?outline=true", token, &doc); {
 	case err != nil:
 		return Issue{}, err
+	case status == http.StatusOK && doc.Outline == nil:
+		return Issue{}, fmt.Errorf("dispatch answered the spec of issue %s with no outline, as a server older than the outline does", key)
 	case status == http.StatusOK:
-		issue.Spec, issue.HasSpec = doc.Markdown, true
+		if err := checkOutline(doc.Markdown, *doc.Outline); err != nil {
+			return Issue{}, fmt.Errorf("dispatch answered the spec of issue %s with an outline that does not index it: %w", key, err)
+		}
+		issue.Spec, issue.Outline, issue.HasSpec = doc.Markdown, *doc.Outline, true
 	case status == http.StatusNotFound, status == http.StatusBadRequest:
 		// The issue holds no document under that name (404), or what it holds is no
 		// document at all or names more than one (400, the route's NOT_DOCUMENT and

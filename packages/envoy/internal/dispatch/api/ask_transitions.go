@@ -277,7 +277,10 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	approveOnly := approveOnlyRequest(r)
 	var named []string
 	if input.Text != nil && !approveOnly {
-		named = answerPartiesOf(*input.Text, s.deps.Origins)
+		if named, err = answerPartiesOf(*input.Text, s.deps.Origins); err != nil {
+			s.writeHandlerError(w, r, err)
+			return model.Ask{}, false
+		}
 	}
 	transition := answerTransition(actor, input.Selected, input.Text, answerOptions{
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
@@ -385,11 +388,16 @@ func approvalAnswerRefusal(ask model.Ask, actor model.Actor) error {
 // person is not told. Unlike a comment, an answer is refused for nothing it names: a reference
 // whose route model.ParseRoute cannot read names nobody, and the routes take no cap, as an ask's
 // followers take none. Nil for a text that names no agent and no role. recordAnswer reads none
-// for an answer an approve-only token makes (approveOnlyRequest).
-func answerPartiesOf(answer string, origins text.Origins) []string {
+// for an answer an approve-only token makes (approveOnlyRequest). It answers the Markdown
+// engine's error where the engine reads no syntax tree of the text, which refuses the answer.
+func answerPartiesOf(answer string, origins text.Origins) ([]string, error) {
+	located, err := text.ExtractAt(answer, origins)
+	if err != nil {
+		return nil, err
+	}
 	var parties commentParties
-	readBodyParties(&parties, map[string]struct{}{}, text.ExtractAt(answer, origins))
-	return parties.targets
+	readBodyParties(&parties, map[string]struct{}{}, located)
+	return parties.targets, nil
 }
 
 // resolveAskInput is the body of POST /api/v1/asks/{id}/resolve.

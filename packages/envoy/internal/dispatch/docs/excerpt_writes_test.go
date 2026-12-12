@@ -193,7 +193,7 @@ func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *
 		t.Fatalf("read indexed version %d of %s: %v", version, artifactID, err)
 	}
 	reader := refs.NewReader(ctx, database.Pool, record.Writer, "artifact", artifactID, service.origins)
-	want := refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), service.origins)
+	want := mustMentionExcerpts(t, reader, markdown, blocks, service.origins)
 	got := readStoredRefs(t, database, artifactID)
 	if len(got) != len(want) {
 		t.Fatalf("document %s has %d refs rows, want %d from MentionExcerpts", artifactID, len(got), len(want))

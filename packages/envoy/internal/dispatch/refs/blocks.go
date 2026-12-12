@@ -527,7 +527,10 @@ func PlanBlocks(ctx context.Context, q store.Queryer, index BlockIndex, rule int
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
 	nodes, fits := indexing.indexedNodes(version.Blocks)
-	texts := indexing.planBlockTexts(index, version.Markdown, version.Origins, nodes, fits, now)
+	texts, err := indexing.planBlockTexts(index, version.Markdown, version.Origins, nodes, fits, now)
+	if err != nil {
+		return BlockIndexing{}, err
+	}
 	if err := indexing.planTextSince(ctx, q, index); err != nil {
 		return BlockIndexing{}, err
 	}
@@ -581,7 +584,7 @@ func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.Arti
 // version changed, with their types, sums, excerpts (BlockExcerpt, around the dashboard URLs of
 // origins) and texts, and the blocks it deleted, and answers what the later steps read of them
 // (blockTexts). now is the transaction's now(), the time a row the pass inserts is dated by.
-func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) blockTexts {
+func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) (blockTexts, error) {
 	stored, refKey := maps.Clone(index.blocks), b.refKey
 	b.firstIndexing = len(stored) == 0
 	// The blocks whose text this version changed (new, changed or restored), and those it
@@ -624,7 +627,10 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 			joined = previous.joined
 		}
 		held[block.ID] = storedBlock{sum: hexSum, joined: joined, node: namedNode(refKey, block.ID, fits[position])}
-		excerpt := BlockExcerpt(body, origins)
+		excerpt, err := BlockExcerpt(body, origins)
+		if err != nil {
+			return blockTexts{}, err
+		}
 		if storedAt, other := respellable[block.ID]; other {
 			b.candidates = append(b.candidates, respellCandidate{block: block, body: body, sum: hexSum, excerpt: excerpt, storedAt: storedAt})
 			delete(respellable, block.ID)
@@ -646,7 +652,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 	for _, id := range b.ids {
 		changed[id] = struct{}{}
 	}
-	return blockTexts{held: held, respellable: respellable, nodeless: nodeless, written: written, changed: changed}
+	return blockTexts{held: held, respellable: respellable, nodeless: nodeless, written: written, changed: changed}, nil
 }
 
 // KeepUnchangedVersion gives node, a block of a document whose block index is owed as

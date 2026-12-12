@@ -147,7 +147,11 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				answerJSON, resolutionJSON, ask.CreatedAt, blockID, blockArtifact, nodeKind, nodeAddress); err != nil {
 				return fmt.Errorf("ask %s: %w", ask.ID, err)
 			}
-			mentions.add(ask.ID, text.Refs(text.ExtractAt(row.question, seedOrigins)), ask.CreatedAt)
+			questionRefs, err := text.ExtractAt(row.question, seedOrigins)
+			if err != nil {
+				return fmt.Errorf("read the mentions of ask %s: %w", ask.ID, err)
+			}
+			mentions.add(ask.ID, text.Refs(questionRefs), ask.CreatedAt)
 			if index < r.sizes.AskFollowers {
 				// The follower row names the ask's node, written above, and the node states the
 				// relation the row projects, as a follow marks a new row of an ask whose node the
@@ -468,7 +472,11 @@ func indexAskParts(ctx context.Context, tx pgx.Tx, ask model.Ask, at time.Time) 
 	if err != nil {
 		return err
 	}
-	found := text.Refs(reader.Mentions(ask.Question))
+	located, err := reader.Mentions(ask.Question)
+	if err != nil {
+		return err
+	}
+	found := text.Refs(located)
 	held, _ := partIndex.HeldRefs()
 	questionRefs := refs.PlanReplaceFrom(held, "ask", ask.ID, found, &at).SettlingForms()
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
@@ -618,8 +626,12 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 				// stored body second is the order the write and the edit ran in, and it leaves
 				// the dropped block with a null position.
 				longer := body + "\n\n" + r.plan.vocabulary.phrase(r.random, 12) + "."
+				before, err := text.ExtractAt(longer, seedOrigins)
+				if err != nil {
+					return fmt.Errorf("read the mentions of comment %s before its edit: %w", comment.ID, err)
+				}
 				if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, longer, seedOrigins,
-					comment.CreatedAt, text.ExtractAt(longer, seedOrigins), nil); err != nil {
+					comment.CreatedAt, before, nil); err != nil {
 					return fmt.Errorf("index comment %s before its edit: %w", comment.ID, err)
 				}
 			}
@@ -627,7 +639,10 @@ func (r *seedRun) writeComments(ctx context.Context) error {
 			if comment.Edited {
 				at = comment.CreatedAt.Add(time.Hour)
 			}
-			located := text.ExtractAt(body, seedOrigins)
+			located, err := text.ExtractAt(body, seedOrigins)
+			if err != nil {
+				return fmt.Errorf("read the mentions of comment %s: %w", comment.ID, err)
+			}
 			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, comment.ID, body, seedOrigins, at,
 				located, nil); err != nil {
 				return fmt.Errorf("index comment %s: %w", comment.ID, err)
@@ -754,12 +769,19 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 			}
 			if message.Reindexed {
 				longer := body + "\n\n" + r.plan.vocabulary.phrase(r.random, 12) + "."
+				before, err := text.ExtractAt(longer, seedOrigins)
+				if err != nil {
+					return fmt.Errorf("read the mentions of message %s under the older parser: %w", message.ID, err)
+				}
 				if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, longer, seedOrigins,
-					message.CreatedAt, text.ExtractAt(longer, seedOrigins), nil); err != nil {
+					message.CreatedAt, before, nil); err != nil {
 					return fmt.Errorf("index message %s under the older parser: %w", message.ID, err)
 				}
 			}
-			located := text.ExtractAt(body, seedOrigins)
+			located, err := text.ExtractAt(body, seedOrigins)
+			if err != nil {
+				return fmt.Errorf("read the mentions of message %s: %w", message.ID, err)
+			}
 			if _, err := refs.IndexItem(ctx, tx, refs.ItemMessage, message.ID, body, seedOrigins,
 				message.CreatedAt, located, nil); err != nil {
 				return fmt.Errorf("index message %s: %w", message.ID, err)

@@ -616,13 +616,18 @@ type artifactTextQuery struct {
 	// version, every one of them rendered from the one tree, so no write by another session
 	// splits a listing. Any other value carries no blocks.
 	Blocks bool `query:"blocks"`
+	// Outline, `true`, carries the markdown's top-level headings, each with its level, its words
+	// and its byte range in the markdown answered (documentOutline). Any other value carries none.
+	Outline bool `query:"outline"`
 }
 
-// artifactTextAsOfQuery is GET /api/v1/artifacts/{id}/text's query: artifactTextQuery's key and
+// artifactTextAsOfQuery is GET /api/v1/artifacts/{id}/text's query: artifactTextQuery's keys and
 // as_of.
 type artifactTextAsOfQuery struct {
 	// Blocks is artifactTextQuery's Blocks.
 	Blocks bool `query:"blocks"`
+	// Outline is artifactTextQuery's Outline.
+	Outline bool `query:"outline"`
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`
 }

@@ -173,7 +173,7 @@ func TestADrainOfACommentWaitsForItsOwnerLock(t *testing.T) {
 			if err != nil {
 				t.Fatalf("read the comment's block index: %v", err)
 			}
-			located := text.ExtractAt(drainer.editedBody, testOrigins)
+			located := mustExtractAt(t, drainer.editedBody, testOrigins)
 			indexing, err := PlanItemIndex(index.Edited(), ItemComment, comment, drainer.editedBody, testOrigins, editedAt, located, nil)
 			if err != nil {
 				t.Fatalf("plan the edited comment's blocks: %v", err)

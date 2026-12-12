@@ -644,7 +644,7 @@ func (r *Runner) issue(ctx context.Context, p requests.PendingRequest, data *Dat
 	}
 	data.Issue = &IssueData{
 		Key: issue.Key, Title: issue.Title, Status: issue.Status,
-		Spec: specExtract(issue.Spec), SpecPresent: issue.HasSpec, Found: true,
+		Spec: specExtract(issue.Spec, issue.Outline), SpecPresent: issue.HasSpec, Found: true,
 	}
 	return true, ""
 }

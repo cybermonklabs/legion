@@ -232,7 +232,11 @@ func artifactShortIDCandidates(ctx context.Context, q store.Queryer, who *model.
 			return fmt.Errorf("scan the documents that %d short ids name: %w", len(ids), err)
 		}
 		short := ids[ordinal-1]
-		found[short] = append(found[short], artifactCandidate(document, name, origins))
+		candidate, err := artifactCandidate(document, name, origins)
+		if err != nil {
+			return err
+		}
+		found[short] = append(found[short], candidate)
 	}
 	return rows.Err()
 }
@@ -304,7 +308,11 @@ func blockShortIDCandidates(ctx context.Context, q store.Queryer, who *model.Act
 			return fmt.Errorf("scan the blocks that %d short ids name: %w", len(ids), err)
 		}
 		short := ids[ordinal-1]
-		found[short] = append(found[short], blockCandidate(blockID, body, document, origins))
+		candidate, err := blockCandidate(blockID, body, document, origins)
+		if err != nil {
+			return err
+		}
+		found[short] = append(found[short], candidate)
 	}
 	return rows.Err()
 }

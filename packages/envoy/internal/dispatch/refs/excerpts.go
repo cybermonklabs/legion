@@ -29,8 +29,9 @@ type Execer interface {
 // (uniqueBlocks), and writes the mention from the innermost node holding it, if any. Such a block
 // still gives the excerpt, so its excerpt_block_id can name a block the graph does not hold.
 // located is Mentions of markdown, the one reading a version's index takes, and origins the
-// server's, whose dashboard URLs the excerpt is cut around (BlockExcerpt).
-func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []text.Located, origins text.Origins) map[Target]model.GraphExcerpt {
+// server's, whose dashboard URLs the excerpt is cut around (BlockExcerpt). It answers the engine's
+// error where the engine cuts no excerpt.
+func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []text.Located, origins text.Origins) (map[Target]model.GraphExcerpt, error) {
 	starts := make([]int, len(located))
 	for i, mention := range located {
 		starts[i] = mention.Offset
@@ -49,12 +50,13 @@ func MentionExcerpts(markdown string, blocks []model.ArtifactBlock, located []te
 			continue
 		}
 		block := blocks[holders[i]]
-		excerpts[target] = model.GraphExcerpt{
-			BlockID: block.ID,
-			Text:    BlockExcerpt(markdown[block.From:block.To], origins),
+		excerpt, err := BlockExcerpt(markdown[block.From:block.To], origins)
+		if err != nil {
+			return nil, err
 		}
+		excerpts[target] = model.GraphExcerpt{BlockID: block.ID, Text: excerpt}
 	}
-	return excerpts
+	return excerpts, nil
 }
 
 // RecordExcerpts stores, on the mentions the document fromID writes, the excerpt excerpts holds

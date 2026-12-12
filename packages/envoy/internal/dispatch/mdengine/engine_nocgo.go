@@ -16,8 +16,14 @@ type Engine struct{}
 // New answers ErrUnavailable: a build without cgo holds no V8.
 func New(Config) (*Engine, error) { return nil, ErrUnavailable }
 
+// Shared answers ErrUnavailable: a build without cgo holds no V8.
+func Shared() (*Engine, error) { return nil, ErrUnavailable }
+
 // Install answers ErrUnavailable.
 func (*Engine) Install([]byte) error { return ErrUnavailable }
+
+// InstallIfNone answers ErrUnavailable.
+func (*Engine) InstallIfNone([]byte) error { return ErrUnavailable }
 
 // Read answers ErrUnavailable.
 func (*Engine) Read(context.Context, string, ReadPolicy, bool) (ReadResult, error) {

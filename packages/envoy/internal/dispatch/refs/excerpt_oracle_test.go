@@ -524,13 +524,13 @@ func (o *excerptOracle) history(database *store.Store, document string) *excerpt
 // is cut from its blocks (MentionExcerpts).
 func (o *excerptOracle) cut(database *store.Store, document string, txt oracleText) cutText {
 	markdown, blocks := txt.rendered()
-	located := NewReader(context.Background(), database.Pool, model.Actor{}, "artifact", document, testOrigins).Mentions(markdown)
+	located := NewReader(context.Background(), database.Pool, model.Actor{}, "artifact", document, testOrigins).mustMentions(o.t, markdown)
 	for _, ref := range text.Refs(located) {
 		if target, ok := TargetOf(ref); ok {
 			o.targets[target] = true
 		}
 	}
-	return cutText{markdown: markdown, located: located, excerpts: MentionExcerpts(markdown, blocks, located, testOrigins), blocks: len(blocks)}
+	return cutText{markdown: markdown, located: located, excerpts: mustMentionExcerpts(o.t, markdown, blocks, located, testOrigins), blocks: len(blocks)}
 }
 
 // latest is the number of document's latest version on database.

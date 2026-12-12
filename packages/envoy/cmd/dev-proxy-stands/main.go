@@ -264,12 +264,22 @@ granted in the place of the person who decides it today.
 - Every verdict is recorded against the request, with what the model was asked and answered.
 `
 
+// standInSpecHeading is the level-2 heading of standInSpec whose words are words, placed where
+// standInSpec writes its line: the outline Dispatch's parser reads in it, which the stand answers
+// beside the markdown, since the stand reads no Markdown itself.
+func standInSpecHeading(words string) proxyrulestest.DispatchHeading {
+	line := "## " + words
+	from := strings.Index(standInSpec, line)
+	return proxyrulestest.DispatchHeading{Level: 2, Words: words, From: from, To: from + len(line)}
+}
+
 // standInIssues is the fixture the dispatch stand answers from. The done issue carries no spec
 // document, which is the other answer a spec read gives: an issue is judged on what Dispatch
 // holds of it, and an issue with no spec is one of them.
 func standInIssues() []proxyrulestest.DispatchIssue {
 	return []proxyrulestest.DispatchIssue{
-		{Key: standInOpenIssue, Title: "The secrets broker's model judge", Status: "in_progress", Spec: standInSpec},
+		{Key: standInOpenIssue, Title: "The secrets broker's model judge", Status: "in_progress", Spec: standInSpec,
+			Outline: []proxyrulestest.DispatchHeading{standInSpecHeading("Summary"), standInSpecHeading("Requirements")}},
 		{Key: standInDoneIssue, Title: "The airlock's own local stack", Status: "done"},
 	}
 }

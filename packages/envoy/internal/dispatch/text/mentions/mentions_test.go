@@ -305,7 +305,7 @@ func TestMentionsWithoutAResolverIsExtractAt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Mentions() error: %v", err)
 	}
-	if want := text.ExtractAt(body, text.NewOrigins("https://dispatch.test")); !reflect.DeepEqual(got, want) {
+	if want := mustExtractAt(t, body, text.NewOrigins("https://dispatch.test")); !reflect.DeepEqual(got, want) {
 		t.Fatalf("Mentions() = %#v; want ExtractAt() = %#v", got, want)
 	}
 }

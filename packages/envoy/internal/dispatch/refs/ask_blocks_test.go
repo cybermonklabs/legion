@@ -571,7 +571,7 @@ func TestAnAskWriteReadsItsQuestionsOnce(t *testing.T) {
 
 	tx.queries = nil
 	reader := NewReader(ctx, tx, ask.Author, "ask", ask.ID, testOrigins)
-	replacement, err := PlanReplace(ctx, tx, "ask", ask.ID, text.Refs(reader.Mentions(ask.Question)), nil)
+	replacement, err := PlanReplace(ctx, tx, "ask", ask.ID, text.Refs(reader.mustMentions(t, ask.Question)), nil)
 	if err != nil {
 		t.Fatalf("plan the ask's question: %v", err)
 	}
