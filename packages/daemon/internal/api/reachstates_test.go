@@ -256,15 +256,15 @@ func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
 			token := claim.Token("LEGION-209-" + string(role))
 			for _, state := range all {
 				t.Run(door.op.name+" over a "+string(role)+" that is "+string(state), func(t *testing.T) {
-					recorder := httptest.NewRecorder()
-					if refusalServer().refuseHeldSuspension(recorder, refusalRequest(), token, state, role, door.op, nil) {
-						t.Fatal("the refusal reported true, want the false every caller returns as its own answer")
-					}
+					refusal := makeHeldSuspensionRefusal(token, state, role, door.op, nil)
 					wantCode := claimUnsettled
 					if state == supervise.StateWorking {
 						wantCode = claimInATurn
 					}
-					message := refused(t, recorder, http.StatusConflict, wantCode)
+					if refusal == nil || refusal.Status != http.StatusConflict || refusal.Code != wantCode {
+						t.Fatalf("refusal = %+v, want status %d and code %s", refusal, http.StatusConflict, wantCode)
+					}
+					message := refusal.Message
 
 					clauses := strings.SplitN(sentenceNaming(t, message, startsAgainName(role)), ", and ", 2)
 					if len(clauses) != 2 {
@@ -346,12 +346,9 @@ func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			recorder := httptest.NewRecorder()
-			refusalServer().refuseHeldSuspension(recorder, refusalRequest(), row.token, row.state, row.role, row.op, nil)
-			var failure Failure
-			decodeInto(t, recorder, &failure)
-			if failure.Error != row.want {
-				t.Errorf("refusal = %q, want %q", failure.Error, row.want)
+			refusal := makeHeldSuspensionRefusal(row.token, row.state, row.role, row.op, nil)
+			if refusal == nil || refusal.Message != row.want {
+				t.Errorf("refusal = %+v, want message %q", refusal, row.want)
 			}
 		})
 	}

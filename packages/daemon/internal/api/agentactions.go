@@ -287,15 +287,17 @@ func holdRefusal(err error) bool {
 // hold it may not be.
 func (s *server) refuseHold(w http.ResponseWriter, r *http.Request, token claim.Token, op agentAction, by supervise.SuspendSource,
 	err error, outcome string) {
+	s.writeRecoveryRefusal(w, r, s.holdRefusal(token, op, by, err, outcome))
+}
+
+func (s *server) holdRefusal(token claim.Token, op agentAction, by supervise.SuspendSource, err error, outcome string) *Refusal {
 	code, heldBy, lifts, held := holdSentences(token, err)
 	if !held {
 		s.logFailure("api: a refusal of a hold that no answer of the agent door decides", "claim", token, "error", err)
-		s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf(
-			"%s by %s of %s met a refusal this daemon has no answer for: %v", op.name, callerName(by), token, err))
-		return
+		return &Refusal{Status: http.StatusInternalServerError, sentenceOnly: true, Message: fmt.Sprintf(
+			"%s by %s of %s met a refusal this daemon has no answer for: %v", op.name, callerName(by), token, err)}
 	}
-	s.writeFailure(w, r, http.StatusConflict, code, fmt.Sprintf(
-		"%s is %s, so %s by %s %s. %s", token, heldBy, op.name, callerName(by), outcome, lifts))
+	return recoveryConflict(code, "%s is %s, so %s by %s %s. %s", token, heldBy, op.name, callerName(by), outcome, lifts)
 }
 
 // holdSentences is how the refusals of a suspension a caller may not get past name it, from the

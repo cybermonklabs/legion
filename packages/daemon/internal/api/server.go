@@ -526,6 +526,19 @@ type server struct {
 // secret its registration was issued; and the operator's spawn surface, authenticated by the
 // operator bearer.
 func NewServer(bind string, port int, opts Options) *http.Server {
+	s := newServer(opts)
+	mux := http.NewServeMux()
+	for _, route := range s.routes() {
+		mux.HandleFunc(route.pattern, route.handler)
+	}
+	return &http.Server{
+		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
+		Handler:           statingContract{handler: trackTransactions(noteRequesters(mux))},
+		ReadHeaderTimeout: readHeaderTimeout,
+	}
+}
+
+func newServer(opts Options) *server {
 	serving := opts.Serving
 	if serving == nil {
 		serving = func(recorded ghrepo.Repository) ghrepo.Repository { return recorded }
@@ -631,15 +644,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		s.decisions = NewRouteDecisions()
 	}
 
-	mux := http.NewServeMux()
-	for _, route := range s.routes() {
-		mux.HandleFunc(route.pattern, route.handler)
-	}
-	return &http.Server{
-		Addr:              net.JoinHostPort(bind, strconv.Itoa(port)),
-		Handler:           statingContract{handler: trackTransactions(noteRequesters(mux))},
-		ReadHeaderTimeout: readHeaderTimeout,
-	}
+	return s
 }
 
 // daemonContractHeader is the response header this daemon states its own contract in
@@ -800,7 +805,11 @@ func (s *server) readyz(w http.ResponseWriter, r *http.Request) {
 // returned function, which it does once the decision is made, the claim is recorded as decided by
 // a route (RouteDecisions). A route that decides other claims too records each of them (begin).
 func (s *server) decision(r *http.Request, token claim.Token) (context.Context, context.CancelFunc) {
-	ctx, cancel := context.WithCancel(context.WithoutCancel(r.Context()))
+	return s.decisionContext(r.Context(), token)
+}
+
+func (s *server) decisionContext(parent context.Context, token claim.Token) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(context.WithoutCancel(parent))
 	stop := context.AfterFunc(s.drained, cancel)
 	ended := s.decisions.begin([]claim.Token{token})
 	return ctx, func() {
@@ -868,10 +877,14 @@ func (s *server) logFailure(msg string, args ...any) {
 // Warn leaves it where a reader can filter it on their own terms. The daemon's own stop is the
 // other way such a call is cut short, and logFailure owns that branch.
 func (s *server) logRequestFailure(r *http.Request, err error, msg string, args ...any) {
+	s.logContextFailure(r.Context(), err, msg, args...)
+}
+
+func (s *server) logContextFailure(ctx context.Context, err error, msg string, args ...any) {
 	args = append(args, "error", err)
 	// The request's own error, not any context error: an inner deadline that passes as the client
 	// hangs up is the daemon's own, and stays an error however the request itself ended.
-	if ended := r.Context().Err(); ended != nil && errors.Is(err, ended) {
+	if ended := ctx.Err(); ended != nil && errors.Is(err, ended) {
 		s.log.Warn(msg, args...)
 		return
 	}
@@ -936,19 +949,28 @@ func (s *server) refusedWhilePaused(w http.ResponseWriter, r *http.Request, requ
 // agent's resume or retry meaning the project's learns which operation that is. logArgs name what
 // the request was about in the log line.
 func (s *server) refusedForPause(w http.ResponseWriter, r *http.Request, request, of, why string, logArgs ...any) bool {
-	if s.pause == nil {
+	body := s.pauseRefusal(r.Context(), request, of, why, logArgs...)
+	if body == nil {
 		return false
+	}
+	s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, *body)
+	return true
+}
+
+func (s *server) pauseRefusal(ctx context.Context, request, of, why string, logArgs ...any) *PauseFailure {
+	if s.pause == nil {
+		return nil
 	}
 	id, paused := s.pause.Paused()
 	if !paused {
-		return false
+		return nil
 	}
 	body := PauseFailure{Failure: Failure{Code: projectPaused}}
 	named := fmt.Sprintf("pause %d", id)
-	standing, found, err := s.pause.OpenPause(r.Context())
+	standing, found, err := s.pause.OpenPause(ctx)
 	switch {
 	case err != nil:
-		s.logRequestFailure(r, err, "api: read the open pause for a refusal", "pause", id)
+		s.logContextFailure(ctx, err, "api: read the open pause for a refusal", "pause", id)
 	case found:
 		view := pauseViewOf(standing)
 		body.Pause, named = &view, describePause(standing)
@@ -956,8 +978,7 @@ func (s *server) refusedForPause(w http.ResponseWriter, r *http.Request, request
 	body.Error = fmt.Sprintf("%s of %s refused: the project is paused (%s), and %s; nothing of %s changed. %s",
 		request, of, named, why, of, pauseLifts)
 	s.log.Info("api: refused a request: the project is paused", append([]any{"request", request, "pause", id}, logArgs...)...)
-	s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, body)
-	return true
+	return &body
 }
 
 // pauseLifts is the sentence every PROJECT_PAUSED refusal ends with (refusedForPause): what lifts
