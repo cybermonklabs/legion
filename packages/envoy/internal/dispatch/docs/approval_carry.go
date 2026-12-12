@@ -674,7 +674,7 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	// the row; a review read from a row that names no kind is a person's.
 	kind := cmp.Or(review.Kind, ReviewKindPerson)
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, func(_ model.ArtifactReview, event model.Event) {
+		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, nil, func(_ model.ArtifactReview, event model.Event) {
 			sink(event)
 		})
 	}); err != nil {

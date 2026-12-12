@@ -175,6 +175,11 @@ var storeWriteCallSites = map[string]string{
 	// sentinel (QueueNodes, then QueueCaused at NoEvent). api's
 	// TestEveryObjectNodeWriterTakesTheStoreLockOrder drives it through its hook.
 	"api/fixture_message_import.go#writeFixtureMessage": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	// The fixture import of a standalone question or approval request: under the owner's lock, the
+	// ask's node, then its row, then its ask.opened event and the facts the node write stated under
+	// that event (QueueNodes, then QueueCaused at LatestEvent). api's
+	// TestEveryObjectNodeWriterTakesTheStoreLockOrder drives it through its hook.
+	"api/fixture_ask_import.go#writeFixtureAsk": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// The removal of an untouched document, under the issue's owner lock it holds from the start:
 	// Write of the node the document's create would have written, for a document an earlier build
 	// made with none, then the document's node stated gone in a node write it holds for its cause

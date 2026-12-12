@@ -448,6 +448,23 @@
 // decoding. The hook returns 201 with the stored message, source and target identities,
 // allocation and create lists, source and stored body digests and unresolved references.
 //
+// POST /api/v1/asks/_test/import imports one mapped standalone question or approval request as a
+// historical record. Its strict body names exactly one owner (issue or artifact), ask {source_id,
+// id, kind, author, created_at, source_question, source_sha256, state} with optional options,
+// multiple, urgency, anchor, edited_at, asked_of/asked_of_by/asked_of_at, answer, answer_history,
+// resolution and approval metadata, and the whole preassigned ids map. Block asks (block_id != nil)
+// are refused here and belong to POST /api/v1/artifacts/_test/import.
+//
+// Source question text and any supplied answer text, resolution reason or review reason are checked
+// against their fixed SHA-256 digests before deriving mapped references from the whole map. The
+// ask's node, row, author follow, parts, references (dated at historical source times, never now())
+// and ask.opened event are written first; for answered or resolved asks, creation is flushed inside
+// the same transaction before settling the source lifecycle state through asks.Recorded,
+// Ledger.PlanSettle and asks.Settled.Queue, appending supplied answer history as ask.answered
+// events and recording real artifact_reviews through QueueReview for answered approval requests.
+// Nothing is published to the outbox or live subscribers and no artifact version is added. Both
+// test-hook switches and authentication are required before body decoding.
+//
 // GET /api/v1/artifacts/_test/rooms reads the current process.
 //
 // It returns {"rooms": [artifact id, ...]} for the rooms this process holds.

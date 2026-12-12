@@ -1,0 +1,47 @@
+{
+  "properties": {
+    "act": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ActorAct"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "selected": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "source_sha256": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "source_text": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "user": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "user",
+    "at"
+  ],
+  "type": "object"
+}

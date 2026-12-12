@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -96,14 +97,14 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 // the default logger as it is when the batch runs. A caller joined to a service's transaction
 // queues through its ledger instead (Ledger.QueueReview), whose warning goes to that service's.
 func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
+	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
 }
 
 // QueueReview is the package's QueueReview for a caller joined to this ledger's transaction, its
 // warning going to the logger of the service that joined it (Join), or where the default points
 // for a ledger of no service.
 func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
+	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, l.importReviewAt, written)
 }
 
 // queueReview is QueueReview with its warning going to logger, which it resolves (logTo) inside
@@ -116,7 +117,7 @@ func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifac
 // (migration 20261130181700) gives such a row its carry by the rule that reads that release's
 // carries. A review of this release is a carry only where its own carry says so, whatever its
 // reason's words, so its insert never takes the default.
-func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, written func(model.ArtifactReview, model.Event)) error {
+func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, createdAt *time.Time, written func(model.ArtifactReview, model.Event)) error {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
 		return fmt.Errorf("encode review actor: %w", err)
@@ -129,9 +130,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 	var review model.ArtifactReview
 	var event model.Event
 	b.Queue("", `
-		insert into artifact_reviews (id, artifact_id, version, state, kind, carries_version, actor, reason, ask_id)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-		returning `+ReviewColumns, id, artifact.ID, version, state, kind, carriesVersion, actorJSON, reason, askID).QueryRow(func(row pgx.Row) error {
+		insert into artifact_reviews (id, artifact_id, version, state, kind, carries_version, actor, reason, ask_id, created_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce($10::timestamptz, now()))
+		returning `+ReviewColumns, id, artifact.ID, version, state, kind, carriesVersion, actorJSON, reason, askID, createdAt).QueryRow(func(row pgx.Row) error {
 		scanned, err := ScanReview(row)
 		if err != nil {
 			return fmt.Errorf("insert artifact review: %w", err)

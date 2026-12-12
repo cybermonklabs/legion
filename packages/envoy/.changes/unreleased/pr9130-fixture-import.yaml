@@ -18,7 +18,13 @@ body: |-
   Imported comment and message reference rows use source creation times from their first insert,
   so a historical citation cannot count as a later action on a suggestion. Ordinary creation,
   edits, deletes and delivery replies retain their reference clocks.
-  Ordinary issue, comment and message creation accept no fixture provenance overrides.
+  A fixture ask-import hook imports mapped standalone questions and approval requests under their
+  preassigned UUIDs with source authors, creation times, options, edit/handoff metadata, source
+  lifecycle state (open, answered, or resolved/retracted/withdrawn/declined), supplied answer
+  history, and real artifact_reviews standing through QueueReview in one transaction, verifying
+  source digests before deriving references, using historical reference timestamps, adding no
+  document version and publishing no deliveries.
+  Ordinary issue, comment, message, ask and approval creation accept no fixture provenance overrides.
   All fixture hooks require both test-hook switches.
 time: 2026-12-12T04:13:43Z
 custom:

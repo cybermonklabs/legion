@@ -217,6 +217,12 @@ var itemRowLockTable = []itemRowLockCase{
 		ready:    readyFixtureMessage,
 	},
 	{
+		name:     "the fixture ask import",
+		file:     "internal/dispatch/api/fixture_ask_import.go",
+		function: "writeFixtureAsk",
+		ready:    readyFixtureAsk,
+	},
+	{
 		name:     "the anchor-block backfill",
 		file:     "internal/dispatch/docs/anchor_blocks.go",
 		function: "backfillAnchorBlock",
@@ -884,6 +890,28 @@ func readyFixtureMessage(t *testing.T) lockedItemWrite {
 			}
 			if stored := fixture.messageBody(t, input.Message.ID); stored != *input.Message.SourceBody {
 				t.Fatalf("the imported message's stored body = %q, want %q", stored, *input.Message.SourceBody)
+			}
+		})
+}
+
+// readyFixtureAsk drives POST /api/v1/asks/_test/import, on a server with both test-hook
+// switches on, which inserts the standalone ask row under the owner's lock its own transaction
+// takes first (writeFixtureAsk, requireOpenOwnerStatus).
+func readyFixtureAsk(t *testing.T) lockedItemWrite {
+	t.Helper()
+	fixture := newItemRowFixture(t, testServerOptions{testHooks: true, documentTestHooks: true}, "Fixture ask", "A spec.\n")
+	input := fixtureAskBody(fixture.issueKey, "The historical question the held lock delays.")
+	return fixture.routeWrite(t, "the historical ask it inserts",
+		func(handler http.Handler) *httptest.ResponseRecorder {
+			return dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/_test/import", input, "alice")
+		},
+		func(t *testing.T, answer *httptest.ResponseRecorder) {
+			if answer.Code != http.StatusCreated {
+				t.Fatalf("import the ask once the lock was released: status=%d body=%s",
+					answer.Code, answer.Body.String())
+			}
+			if stored := fixture.askQuestion(t, input.Ask.ID); stored != *input.Ask.SourceQuestion {
+				t.Fatalf("the imported ask's stored question = %q, want %q", stored, *input.Ask.SourceQuestion)
 			}
 		})
 }

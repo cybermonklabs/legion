@@ -161,6 +161,7 @@ var askOpeningWriterCensus = map[string]string{
 	"openAsk":         "internal/dispatch/api/asks.go",
 	"createAskBlock":  "internal/dispatch/docs/ask_blocks.go",
 	"writeAsks":       "cmd/dispatch-seed/write_items.go",
+	"writeFixtureAsk": "internal/dispatch/api/fixture_ask_import.go",
 }
 
 // askOpeningChangeCensus is every function that builds a change of an ask's answer state that can
@@ -175,6 +176,8 @@ var askOpeningChangeCensus = map[string]string{
 	"asks.Reopened: WriteRestoredAsks":   "internal/dispatch/docs/ask_row.go",
 	"asks.Restored: restoreRetractedAsk": "internal/dispatch/docs/ask_blocks.go",
 	"asks.Recorded: applyCaughtUpEvent":  "internal/dispatch/docs/decision_step_catch_up.go",
+	"asks.Recorded: decideImportedAsks":  "internal/dispatch/docs/fixture_import.go",
+	"asks.Recorded: writeFixtureAsk":     "internal/dispatch/api/fixture_ask_import.go",
 }
 
 // askOpeningChanges names each function of sources outside the asks package that builds a change

@@ -1,0 +1,32 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "dispatch_words": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "source_reason": {
+      "type": "string"
+    },
+    "source_sha256": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "actor",
+    "at"
+  ],
+  "type": "object"
+}

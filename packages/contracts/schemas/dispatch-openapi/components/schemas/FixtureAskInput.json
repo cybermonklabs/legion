@@ -1,0 +1,33 @@
+{
+  "properties": {
+    "artifact": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "ask": {
+      "$ref": "#/components/schemas/FixtureAskRecord"
+    },
+    "ids": {
+      "items": {
+        "$ref": "#/components/schemas/FixtureImportIdentity"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "issue": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "ask",
+    "ids"
+  ],
+  "type": "object"
+}

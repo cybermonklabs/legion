@@ -1,0 +1,42 @@
+{
+  "properties": {
+    "approved": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/AskApprovalApproved"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "documents": {
+      "items": {
+        "$ref": "#/components/schemas/AskApprovalDocument"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "handed_back_reply_id": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reviews": {
+      "items": {
+        "$ref": "#/components/schemas/FixtureAskReview"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "documents"
+  ],
+  "type": "object"
+}

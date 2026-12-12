@@ -576,7 +576,7 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		appended = append(appended, answeredEvents...)
 		askID = &answered.ID
 	}
-	review, reviewEvents, err := s.queueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID)
+	review, reviewEvents, err := s.queueApprovalReviews(documentCtx, tx, ledger, artifact, request, reviewed, state, actor, reason, askID, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -594,6 +594,12 @@ func (s *server) recordReview(w http.ResponseWriter, r *http.Request, actor mode
 		s.storeDisplayTrees(r.Context(), artifact.ID, *reason)
 	}
 	WriteJSON(w, http.StatusCreated, *review)
+}
+
+// fixtureReviewWrite is private to the authenticated fixture ask importer. Ordinary callers pass
+// nil and keep SpecForm judgment and Postgres now() timestamps.
+type fixtureReviewWrite struct {
+	At time.Time
 }
 
 // queueApprovalReviews queues state on every document a review of document covers
@@ -622,10 +628,20 @@ func (s *server) queueApprovalReviews(
 	actor model.Actor,
 	reason *string,
 	askID *string,
+	fixture *fixtureReviewWrite,
 ) (*model.ArtifactReview, []*model.Event, error) {
-	documents, err := s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state)
-	if err != nil {
-		return nil, nil, err
+	var documents []model.AskApprovalDocument
+	var err error
+	if fixture != nil {
+		documents = []model.AskApprovalDocument{document}
+		if request != nil {
+			documents = slices.Clone(request.Documents)
+		}
+	} else {
+		documents, err = s.deps.SpecForm.approvalDocuments(ctx, tx, request, document, state)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
 	named := new(model.ArtifactReview)
 	appended := make([]*model.Event, 0, len(documents))
@@ -641,7 +657,18 @@ func (s *server) queueApprovalReviews(
 			review = new(model.ArtifactReview)
 		}
 		reviewEvent := new(model.Event)
+		var reviewAt *time.Time
+		if fixture != nil {
+			at := fixture.At
+			reviewAt = &at
+		}
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			if reviewAt != nil {
+				if err := ledger.SetImportReviewTime(reviewAt); err != nil {
+					return err
+				}
+				defer func() { _ = ledger.SetImportReviewTime(nil) }()
+			}
 			return ledger.QueueReview(b, s.deps.Events, reviewed, document.Version, state, docs.ReviewKindPerson,
 				actor, reason, askID, func(written model.ArtifactReview, event model.Event) {
 					*review, *reviewEvent = written, event

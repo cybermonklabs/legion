@@ -58,9 +58,16 @@ func fixtureMessageDrives(t *testing.T) []graphcensus.StoreDrive {
 	// server started has ended, before the database closes under it.
 	t.Cleanup(api.Register(mux, t.Context(), deps).Wait)
 	hooked := &writersRig{database: database, documents: documents, handler: mux}
-	const source, copied = "4b0c9f52-7e1d-4c47-9a35-3f1e0d6a2b81", "a7e5d3c1-2b4f-4a69-8c0e-6f9d1b3e5a72"
-	const body = "A message another Dispatch sent, copied as its record."
+	const (
+		source, copied       = "4b0c9f52-7e1d-4c47-9a35-3f1e0d6a2b81", "a7e5d3c1-2b4f-4a69-8c0e-6f9d1b3e5a72"
+		askSource, askCopied = "6c1d8e43-9a2f-4b58-8c14-2e3f4a5b6c7d", "b8f6e4d2-3c5a-4b70-9d1f-7a8e2c4f6b83"
+	)
+	const (
+		body     = "A message another Dispatch sent, copied as its record."
+		question = "A standalone question another Dispatch opened, copied as its record."
+	)
 	digest := sha256.Sum256([]byte(body))
+	askDigest := sha256.Sum256([]byte(question))
 	var issue string
 	return []graphcensus.StoreDrive{{
 		Name: "api/fixture_message_import.go#writeFixtureMessage", Database: database,
@@ -86,5 +93,23 @@ func fixtureMessageDrives(t *testing.T) []graphcensus.StoreDrive {
 		// The message's visibility, state and project, at the sentinel, which the term message
 		// counts as it counts an ordinary message's.
 		Counts: objectNodeCounted(graphstore.KindMessage),
+	}, {
+		Name: "api/fixture_ask_import.go#writeFixtureAsk", Database: database,
+		Sites: []string{"api/fixture_ask_import.go#writeFixtureAsk"},
+		Drive: func(t *testing.T) {
+			hooked.request(t, http.MethodPost, "/api/v1/asks/_test/import", map[string]any{
+				"issue": issue,
+				"ask": map[string]any{
+					"source_id": askSource, "id": askCopied, "kind": "question",
+					"author":     map[string]any{"kind": "session", "id": "ses_fixture_asker"},
+					"created_at": "2026-03-04T09:31:00.123456Z", "source_question": question,
+					"source_sha256": hex.EncodeToString(askDigest[:]), "state": "open",
+				},
+				"ids": []map[string]any{{"kind": "ask", "source": askSource, "target": askCopied}},
+			}, "alice", http.StatusCreated)
+		},
+		// The ask's visibility, state, project, authored_by, session node and follow, caused by
+		// ask.opened, which the same terms count as an ordinary openAsk.
+		Counts: merged(sessionNodeCounted, objectNodeCounted(graphstore.KindAsk), askAuthorCounted, followCounted),
 	}}
 }

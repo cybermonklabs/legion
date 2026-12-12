@@ -349,6 +349,12 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 		{name: "fixture import's decided block ask", site: "docs/fixture_import.go#decideImportedAsks asks.Recorded",
 			route:  "POST /api/v1/artifacts/_test/import and POST /api/v2/_test/artifacts/import, mounted only with the test hooks",
 			reason: "the import records the answer or resolution another Dispatch recorded for a block ask, in the name of who decided it there; it is no write of the person who calls the hook"},
+		{name: "fixture ask import creation", site: "api/fixture_ask_import.go#writeFixtureAsk insert asks",
+			route:  "POST /api/v1/asks/_test/import and POST /api/v2/_test/asks/import, mounted only with the test hooks",
+			reason: "the hook stores another Dispatch's ask as the record of its source author's write; it is no write of the person who calls the hook"},
+		{name: "fixture ask import state", site: "api/fixture_ask_import.go#writeFixtureAsk asks.Recorded",
+			route:  "POST /api/v1/asks/_test/import and POST /api/v2/_test/asks/import, mounted only with the test hooks",
+			reason: "the hook records the answer or resolution another Dispatch recorded for a standalone ask or approval request, in the name of who decided it there; it is no write of the person who calls the hook"},
 	}
 	for _, seed := range []struct{ name, site string }{
 		{"seed's ask", "cmd/dispatch-seed/write_items.go#writeAsks insert asks"},

@@ -624,6 +624,9 @@ var indexPasses = map[string]string{
 	// The fixture import of a historical issue message: its node before its row, in its issue's
 	// project, made by its source's author at its source's time, and caused by no event.
 	"api/fixture_message_import.go#writeFixtureMessage": "the message the import stores, with its source's author and creation time",
+	// The fixture import of a standalone question or approval request: its node before its row,
+	// author follow and optional recorded answer state, caused by the events it appended.
+	"api/fixture_ask_import.go#writeFixtureAsk": "the ask the import stores, with its source's author, creation time and recorded state, and the events it appended",
 	// The nodes of the reasoning kinds - a lens, its findings, a risk and a
 	// constraint - written with their tuples and their author in one store write (graphstore.Write)
 	// from the request alone: they have no projection row, so there is no side of one to read. It

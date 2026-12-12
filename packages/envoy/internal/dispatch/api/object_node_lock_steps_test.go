@@ -69,6 +69,7 @@ func TestEveryObjectNodeWriterTakesTheStoreLockOrder(t *testing.T) {
 		rig.broadcastCopy(),
 		rig.sessionReply(),
 		rig.fixtureMessageCreate(),
+		rig.fixtureAskCreate(),
 		rig.documentRemoval(),
 		rig.lensedDocumentRemoval(),
 	} {
@@ -131,6 +132,24 @@ func (r *storeWriterRig) fixtureMessageCreate() storeWriter {
 			input := fixtureMessageBody(r.issue, "A mapped message the lock steps hold.")
 			return storeWriterRun{write: func() error {
 				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/messages/_test/import", input, "alice"), http.StatusCreated)
+			}}
+		},
+	}
+}
+
+// fixtureAskCreate is the fixture import of a standalone question (writeFixtureAsk), through its
+// hook: the issue's owner lock (requireOpenOwnerStatus), then the ask's node, its row, its
+// ask.opened event and the facts the node write stated under that event, as an ordinary ask's
+// create takes them. Each run imports an ask of its own, under fresh source and copy ids.
+func (r *storeWriterRig) fixtureAskCreate() storeWriter {
+	return storeWriter{
+		name: "writeFixtureAsk on an issue",
+		steps: append([]storeStep{ownerLockStep(store.IssueOwner(r.issue))},
+			objectNodeSteps("the ask", "asks", "insert into asks (")...),
+		ready: func(t *testing.T, _ context.Context) storeWriterRun {
+			input := fixtureAskBody(r.issue, "A mapped ask the lock steps hold.")
+			return storeWriterRun{write: func() error {
+				return statusOrError(dispatchRequest(t, r.call, http.MethodPost, "/api/v1/asks/_test/import", input, "alice"), http.StatusCreated)
 			}}
 		},
 	}
