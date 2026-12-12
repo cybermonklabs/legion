@@ -11,4 +11,5 @@ go_test(
     name = "wait_test",
     srcs = ["wait_test.go"],
     embed = [":wait"],
+    tags = ["x86_64"],
 )

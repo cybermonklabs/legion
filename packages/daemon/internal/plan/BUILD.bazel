@@ -39,6 +39,7 @@ go_test(
     ],
     data = ["//packages/contracts:fixtures/whole-plan-refusals.json"],  # keep
     embed = [":plan"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/phase",

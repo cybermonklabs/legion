@@ -68,6 +68,7 @@ bun_script_test(
         exclude = ["dist/**"],
     ) + _GO_READS,
     script = "check:go",
+    tags = ["x86_64"],
 )
 
 # The entries and the scripts every typecheck that runs gen-api.ts reads: it assembles the

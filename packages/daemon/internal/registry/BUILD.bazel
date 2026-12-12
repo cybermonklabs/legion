@@ -11,5 +11,6 @@ go_test(
     name = "registry_test",
     srcs = ["registry_test.go"],
     embed = [":registry"],
+    tags = ["x86_64"],
     deps = ["//packages/daemon/internal/testwait"],
 )

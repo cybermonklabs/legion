@@ -18,5 +18,6 @@ go_test(
         "role_profile_test.go",
     ],
     embed = [":claudelaunch"],
+    tags = ["x86_64"],
     deps = ["//packages/daemon/internal/claim"],
 )

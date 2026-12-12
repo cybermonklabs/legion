@@ -11,4 +11,5 @@ go_test(
     name = "envlisting_test",
     srcs = ["envlisting_test.go"],
     embed = [":envlisting"],
+    tags = ["x86_64"],
 )

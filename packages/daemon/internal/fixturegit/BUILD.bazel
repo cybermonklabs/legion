@@ -29,5 +29,6 @@ go_test(
     name = "fixturegit_test",
     srcs = ["pinned_test.go"],
     embed = [":fixturegit"],
+    tags = ["x86_64"],
     deps = ["//packages/daemon/internal/fixtureenv"],
 )

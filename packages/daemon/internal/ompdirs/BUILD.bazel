@@ -11,4 +11,5 @@ go_test(
     name = "ompdirs_test",
     srcs = ["ompdirs_test.go"],
     embed = [":ompdirs"],
+    tags = ["x86_64"],
 )

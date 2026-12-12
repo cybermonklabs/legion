@@ -120,6 +120,7 @@ go_test(
         "//packages/contracts:files_fixtures_daemon_api_any",  # keep
     ],
     embed = [":config"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",

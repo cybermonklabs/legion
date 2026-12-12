@@ -10,5 +10,6 @@ go_library(
 go_test(
     name = "publishfixture_test",
     srcs = ["publishfixture_test.go"],
+    tags = ["x86_64"],
     deps = [":publishfixture"],
 )

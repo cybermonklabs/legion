@@ -347,6 +347,7 @@ harness_test(
         "run-step.sh",
         ":common_scripts",
     ],
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): cluster.sh's thirteen parts (fakes
@@ -377,6 +378,7 @@ harness_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],
 )
 
@@ -394,6 +396,7 @@ harness_test(
     ) + glob(["routes-*.txt"]) + [":common_scripts"],
     parts = "--parts",
     shard_count = 4,
+    tags = ["x86_64"],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): vm/sample.sh, the VM sampler's
@@ -403,6 +406,7 @@ harness_test(
     name = "sample_test",
     src = "vm/sample.test.sh",
     data = ["vm/sample.sh"],
+    tags = ["x86_64"],
 )
 
 # Files .github/scripts/check-ci-images.sh reads image references out of, for the step targets of

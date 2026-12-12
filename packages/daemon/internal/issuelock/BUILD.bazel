@@ -11,4 +11,5 @@ go_test(
     name = "issuelock_test",
     srcs = ["issuelock_test.go"],
     embed = [":issuelock"],
+    tags = ["x86_64"],
 )

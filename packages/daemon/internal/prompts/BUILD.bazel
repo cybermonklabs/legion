@@ -51,6 +51,7 @@ go_test(
         "//packages/pi-legion:tree",  # keep
     ],
     embed = [":prompts"],
+    tags = ["x86_64"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/promptrefs",
