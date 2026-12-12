@@ -54,7 +54,7 @@ const (
 	// MaxListenerLogGroupName is the most characters a WebhookListener's logGroupName holds: each
 	// alarm's description names the log group, and with a name this long the longest of them,
 	// reconnect-hooks-stalled's, still fits MaxAlarmDescription.
-	MaxListenerLogGroupName = 100
+	MaxListenerLogGroupName = 512
 	// MaxAlarmDescription is the most characters CloudWatch takes in an alarm's description
 	// (PutMetricAlarm's AlarmDescription, 0 to 1024).
 	MaxAlarmDescription = 1024
