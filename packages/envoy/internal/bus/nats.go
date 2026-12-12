@@ -525,7 +525,8 @@ func WithStartClock(c clock.Clock) ConnectOption {
 // the forward's Wait for the stream's acknowledgement, which ends at the window's deadline on c
 // (PendingForward.Wait); the back-off between two attempts of a recovery (recoverUntilHealthy);
 // the re-read of a connection a send waits for (reconnectRecheck); the ConnLockWait grace for a
-// connection-state read whose context ends (readWithin); Drain's deadline and its
+// connection-state read whose context ends (readWithin); the gap between judgements' rereads of
+// the deployed subjects and their timestamps and transport-age checks; Drain's deadline and its
 // deliveries' share of it; the period of each connection's life check (lifeCheckEvery); renewal
 // of a service credential's token by its keeper (natscred.WithClock); and, with
 // WithConnectInBackground, the second between two reads of the first connection's refusals of the
@@ -590,15 +591,18 @@ func WithDrainTimeout(d time.Duration) DialOption {
 	return func(o *connectOpts) { o.drainTimeout = d }
 }
 
-// WithRequestWait has nats.go wait d for the answer to each JetStream request it runs for the
-// client, in place of the bus's ten seconds: the nats.MaxWait of the client's JetStream contexts,
+// WithRequestWait sets the default wait for the client's legacy JetStream requests to d, in place
+// of the bus's ten seconds: the nats.MaxWait of the client's JetStream contexts,
 // the one its constructor opens (install), the one each ensure of an owning client's stream opens
 // after a connection event (ensureStreamOn) and the one a replacement connection opens
 // (ensureConnWithContext), the MaxWait RequestTimeout gives the stream message reads of a KV
 // handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), and the
 // MaxWait of the marker read a KV handle's GetLatest makes on a key Get found none of
-// (newestMarker), all of which take it through jetStreamWait. Outside jetStreamWait it also bounds
-// five waits of the client's own code, in place of their constants: each core flush the client
+// (newestMarker), all of which take it through jetStreamWait. Explicit per-send resentWriteWait
+// contexts override that MaxWait for bucket and stream creates and stream updates.
+// Those sends keep RequestTimeout or a shorter positive WithResentWriteWait.
+// Outside jetStreamWait it also bounds five waits of the client's own code, in place of their
+// constants: each core flush the client
 // makes for its own subscriptions (flushWithinRequestWait, in place of flushWait; openRoleLane and
 // SessionConsumers.SubscribeReplies), each later read of the deployed stream's subjects
 // (followRead, in place of streamSubjectsRead), each read of them a judgement makes again and how
@@ -999,9 +1003,9 @@ type Client struct {
 	// subjectsRereading is the read of the deployed subjects a judgement has in flight
 	// (startRereadLocked: a fresh judgement's, subjectsReadSince, or a publish transport's,
 	// rereadForTransport), closed when it ends, and nil while none is; subjectsRereadSeq is that
-	// read's number among the client's reads (subjectsReadSeq), subjectsRereadStarted is when it
-	// started, and subjectsRereadAt is when the last such read ended, zero before the first. All
-	// four are under subjectsRereadMu.
+	// read's number among the client's reads (subjectsReadSeq), zero before the first reread.
+	// subjectsRereadStarted is when it started, and subjectsRereadAt is when the last such read
+	// ended, both on the client's clock (WithClock). All four are under subjectsRereadMu.
 	subjectsRereadMu      sync.Mutex
 	subjectsRereading     chan struct{}
 	subjectsRereadSeq     uint64
@@ -3454,6 +3458,7 @@ func (a SubjectsAsk) Uncaptured(ctx context.Context, topic string) bool {
 // the stream (subjectsRefused). A read that another started after asked - a periodic read, an
 // ensure's, another judgement's - serves too.
 func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsRead {
+	clk := c.ownClock()
 	for {
 		if kept := c.deployedSubjects.Load(); kept != nil && kept.seq > asked {
 			return kept
@@ -3470,15 +3475,18 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 				c.subjectsRereadMu.Unlock()
 				return nil
 			}
-			if gap = streamSubjectsRereadGap - time.Since(c.subjectsRereadAt); gap <= 0 {
+			if seq != 0 {
+				gap = streamSubjectsRereadGap - clk.Now().Sub(c.subjectsRereadAt)
+			}
+			if gap <= 0 {
 				reading, seq = c.startRereadLocked(conn)
 			}
 		}
 		c.subjectsRereadMu.Unlock()
 		if reading == nil {
-			wait := time.NewTimer(gap)
+			wait := clk.NewTimer(gap)
 			select {
-			case <-wait.C:
+			case <-wait.C():
 			case <-ctx.Done():
 				wait.Stop()
 				return nil
@@ -3507,12 +3515,13 @@ func (c *Client) subjectsReadSince(ctx context.Context, asked uint64) *subjectsR
 func (c *Client) startRereadLocked(conn *nats.Conn) (chan struct{}, uint64) {
 	reading := make(chan struct{})
 	seq := c.subjectsReadSeq.Add(1)
-	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, time.Now()
+	clk := c.ownClock()
+	c.subjectsRereading, c.subjectsRereadSeq, c.subjectsRereadStarted = reading, seq, clk.Now()
 	go func() {
 		c.readDeployedSubjectsAs(context.Background(), conn, c.subjectsRereadWait(), seq)
 		c.subjectsRereadMu.Lock()
 		c.subjectsRereading = nil
-		c.subjectsRereadAt = time.Now()
+		c.subjectsRereadAt = clk.Now()
 		c.subjectsRereadMu.Unlock()
 		close(reading)
 	}()
@@ -3528,7 +3537,8 @@ func (c *Client) subjectsRereadWait() time.Duration {
 }
 
 // SubjectsRereadEnded is when the last read of the deployed subjects that a judgement started
-// (startRereadLocked) ended, zero before the first: the moment streamSubjectsRereadGap runs from.
+// (startRereadLocked) ended, on the client's clock (WithClock). It is zero before the first reread
+// and can also be zero after a read on a fake at time.Time{}. The gap runs from this moment.
 // It is a seam for tests, which time a stream subject they add inside that gap from it rather than
 // from a moment they noticed after the read, which is later than its end; nothing else calls it.
 func (c *Client) SubjectsRereadEnded() time.Time {

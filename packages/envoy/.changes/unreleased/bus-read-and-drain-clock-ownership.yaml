@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
   Bus connection-state and payload-limit reads use their client's `WithClock` for the connection-lock grace.
-  The default remains 100 ms on the real clock.
+  Judgements of deployed stream subjects also use that clock for the reread gap and its timestamps.
+  Defaults remain 100 ms and 250 ms on the real clock.
   Tests can set `WithDrainTimeout` on a client's first and replacement connections, or on `Dial`'s connection, without changing the bus's outer drain deadline.
   Omitted and nonpositive values keep nats.go's 30-second drain timeout.
   Production settings are unchanged.

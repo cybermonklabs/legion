@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -107,27 +108,30 @@ func streamInfoReads(t *testing.T, client *Client, uri string) func() int {
 }
 
 // judgeAtOnce has n goroutines judge topic at the same moment, each under an ask of its own taken
-// before any of them is released (AskDeployedSubjects), and returns each answer of Uncaptured and
-// how long the burst took, from its release to its last answer.
-func judgeAtOnce(client *Client, topic string, n int) ([]bool, time.Duration) {
+// before any of them is released (AskDeployedSubjects), and returns a channel for their answers.
+// ctx bounds every judgement, and the caller may move its clock while the burst waits.
+func judgeAtOnce(ctx context.Context, client *Client, topic string, n int) <-chan []bool {
 	release := make(chan struct{})
 	answers := make([]bool, n)
+	done := make(chan []bool, 1)
 	var wg sync.WaitGroup
 	for i := range n {
 		ask := client.AskDeployedSubjects()
 		wg.Go(func() {
 			<-release
-			answers[i] = ask.Uncaptured(context.Background(), topic)
+			answers[i] = ask.Uncaptured(ctx, topic)
 		})
 	}
-	began := time.Now()
 	close(release)
-	wg.Wait()
-	return answers, time.Since(began)
+	go func() {
+		wg.Wait()
+		done <- answers
+	}()
+	return done
 }
 
 // lastReread is when the client's last read of the subjects again started
-// (subjectsRereadStarted) and when the last one ended (subjectsRereadAt).
+// (subjectsRereadStarted) and when the last one ended (subjectsRereadAt), on its WithClock clock.
 func lastReread(client *Client) (started, ended time.Time) {
 	client.subjectsRereadMu.Lock()
 	defer client.subjectsRereadMu.Unlock()
@@ -149,10 +153,13 @@ func TestABurstOfUncapturedJudgementsReadsTheDeployedSubjectsOncePerGap(t *testi
 	if StreamCaptures(uncaptured) {
 		t.Fatalf("this build compiles a subject capturing %s; the row needs a topic no stream captures", uncaptured)
 	}
-	client, _, uri := freshSubjectsClient(t)
+	ctx := testwait.Context(t)
+	fake := movedAtTheGiveUp(t, clocktest.New(time.Time{}))
+	uri := testnats.URL(t)
+	client, _ := freshSubjectsClientVia(t, uri, uri, answered(t, WithClock(fake))...)
 	reads := streamInfoReads(t, client, uri)
 
-	answers, _ := judgeAtOnce(client, captured, burst)
+	answers := testwait.Receive(t, "the captured burst's judgements", judgeAtOnce(ctx, client, captured, burst))
 	if slices.Contains(answers, true) {
 		t.Fatalf("judgements of %s answered %v, want none uncaptured", captured, answers)
 	}
@@ -160,17 +167,26 @@ func TestABurstOfUncapturedJudgementsReadsTheDeployedSubjectsOncePerGap(t *testi
 		t.Fatalf("%d judgements of %s, which the stream captures, sent %d reads of the stream's subjects, want none", burst, captured, n)
 	}
 
-	answers, took := judgeAtOnce(client, uncaptured, burst)
+	// The first reread starts without moving the fake, even at its zero moment.
+	answers = testwait.Receive(t, "the first uncaptured burst's judgements", judgeAtOnce(ctx, client, uncaptured, burst))
 	if slices.Contains(answers, false) {
 		t.Fatalf("judgements of %s answered %v, want all uncaptured", uncaptured, answers)
 	}
 	if n := reads(); n != 1 {
-		t.Fatalf("%d judgements of %s at once, in %s, sent %d reads of the stream's subjects, want 1", burst, uncaptured, took.Round(time.Microsecond), n)
+		t.Fatalf("%d judgements of %s at once sent %d reads of the stream's subjects, want 1", burst, uncaptured, n)
 	}
 	_, ended := lastReread(client)
-	t.Logf("%d judgements of %s at once took %s and sent one read of the stream's subjects", burst, uncaptured, took.Round(time.Microsecond))
 
-	answers, took = judgeAtOnce(client, uncaptured, burst)
+	waiting := judgeAtOnce(ctx, client, uncaptured, burst)
+	gapEnd := ended.Add(streamSubjectsRereadGap)
+	fake.AwaitArmedCountAt(t, "every judgement's reread gap", gapEnd, burst)
+	standJustBefore(t, fake, gapEnd, "the shared reread gap")
+	requireNothingYet(t, waiting, "the burst asked inside the gap")
+	if n := reads(); n != 0 {
+		t.Fatalf("%d judgements of %s asked inside the gap sent %d reads before the gap ended, want none", burst, uncaptured, n)
+	}
+	fake.Set(gapEnd)
+	answers = testwait.Receive(t, "the burst's judgements once the gap ends", waiting)
 	if slices.Contains(answers, false) {
 		t.Fatalf("judgements of %s asked inside the gap answered %v, want all uncaptured", uncaptured, answers)
 	}
@@ -178,10 +194,9 @@ func TestABurstOfUncapturedJudgementsReadsTheDeployedSubjectsOncePerGap(t *testi
 		t.Fatalf("%d judgements of %s asked inside %s of the last read sent %d reads, want 1, which they share", burst, uncaptured, streamSubjectsRereadGap, n)
 	}
 	started, _ := lastReread(client)
-	if gap := started.Sub(ended); gap < streamSubjectsRereadGap {
-		t.Fatalf("the read the judgements asked inside the gap waited for started %s after the last one ended, under %s", gap, streamSubjectsRereadGap)
+	if gap := started.Sub(ended); gap != streamSubjectsRereadGap {
+		t.Fatalf("the shared read started %s after the last one ended, want %s on the client's clock", gap, streamSubjectsRereadGap)
 	}
-	t.Logf("%d judgements asked inside the gap took %s and shared one read, started %s after the last one ended", burst, took.Round(time.Microsecond), started.Sub(ended).Round(time.Microsecond))
 }
 
 // A judgement of a topic only a subject added since the client last read the stream's subjects
@@ -320,9 +335,10 @@ func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 	if conn == nil {
 		t.Fatal("the client is not connected")
 	}
+	ctx := testwait.Context(t)
 	previous := client.deployedSubjects.Load()
 	beforeR1 := client.subjectsReadSeq.Load()
-	if !client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead) {
+	if !client.readDeployedSubjects(ctx, conn, streamSubjectsRead) {
 		t.Fatal("the first read of the stream's subjects was refused")
 	}
 	r1 := client.deployedSubjects.Load()
@@ -337,7 +353,7 @@ func TestASubjectsReadThatStartsAfterTheKeptOneReplacesIt(t *testing.T) {
 
 	addNewerSubject(t, js)
 	beforeR2 := client.subjectsReadSeq.Load()
-	if !client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead) {
+	if !client.readDeployedSubjects(ctx, conn, streamSubjectsRead) {
 		t.Fatal("the second read of the stream's subjects was refused")
 	}
 	r2 := client.deployedSubjects.Load()
@@ -532,23 +548,45 @@ func TestAnEnsureKeepsItsSubjectsOverAReadAnsweredBeforeItsUpdate(t *testing.T) 
 	cfg := parseConnectOptions([]ConnectOption(nil)).streamConfig()
 	cfg.Subjects = append(slices.Clone(streamCarriedSubjects), newerSubject)
 	client.streamConfig = &cfg
-	var r *subjectsRead
+	ctx := testwait.Context(t)
+	type interleavedRead struct {
+		previous *subjectsRead
+		before   uint64
+		readable bool
+		kept     *subjectsRead
+	}
+	read := make(chan interleavedRead, 1)
 	interleaved := &interleavedJetStream{JetStreamContext: client.JS(), beforeUpdate: func() {
-		if !client.readDeployedSubjects(context.Background(), conn, streamSubjectsRead) {
-			t.Fatal("the read inside the ensure was refused")
-		}
-		r = client.deployedSubjects.Load()
+		previous := client.deployedSubjects.Load()
+		before := client.subjectsReadSeq.Load()
+		readable := client.readDeployedSubjects(ctx, conn, streamSubjectsRead)
+		read <- interleavedRead{previous: previous, before: before, readable: readable, kept: client.deployedSubjects.Load()}
 	}}
-	if err := client.ensureStream(t.Context(), interleaved, capsAnUnsetStream, atStart); err != nil {
+	if err := client.ensureStream(ctx, interleaved, capsAnUnsetStream, atStart); err != nil {
 		t.Fatalf("ensure the stream with notifications.x.>: %v", err)
 	}
-	if r == nil {
+	var result interleavedRead
+	select {
+	case result = <-read:
+	default:
 		t.Fatal("the ensure sent no update; the row needs one that adds notifications.x.>")
+	}
+	if !result.readable {
+		t.Fatal("the read inside the ensure was refused")
+	}
+	r := result.kept
+	// A true return only rules out a permission refusal; require the interleaved read's snapshot.
+	if r == nil || r == result.previous || r.seq <= result.before {
+		t.Fatalf("the read inside the ensure kept no new subject snapshot after read %d: previous %+v, kept %+v",
+			result.before, result.previous, r)
 	}
 	if slices.Contains(r.subjects, newerSubject) {
 		t.Fatalf("the read inside the ensure kept %v, with notifications.x.> before the ensure's update added it", r.subjects)
 	}
 	kept := client.deployedSubjects.Load()
+	if kept == nil {
+		t.Fatal("after the ensure that added notifications.x.> ended, the client keeps no subject snapshot")
+	}
 	if kept == r || !slices.Contains(kept.subjects, newerSubject) {
 		t.Fatalf("after the ensure that added notifications.x.> ended, the client keeps %v (read %d), the read answered before the ensure's update, not the subjects the ensure left",
 			kept.subjects, kept.seq)

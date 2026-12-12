@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -31,9 +32,9 @@ import (
 // client reads the deployed subjects every 100 ms (newNotDeployedRig), or every refresh a row gives
 // (newNotDeployedRigReading), beside the reads a judgement makes: each period on the refresh's own
 // clock (bus.WithStreamSubjectsRefreshClock), which the rig leaves real, not on the client's clock,
-// which it holds (bus.WithClock), and each read within a wait of nats.go's; the rig waits for each
-// such read it needs through the shared wait (awaitDeployedCapture). The client's JetStream
-// requests and each read of the subjects wait to the shared give-up (answeredRequests); its own
+// which it holds (bus.WithClock) except for witnessed reread-gap moves. Each read keeps nats.go's
+// wait, and the rig waits for it through the shared wait (awaitDeployedCapture). The client's
+// JetStream requests and subject reads wait to the shared give-up (answeredRequests); its own
 // timers, its start's hang guard (startGuardAtGiveUp) among them, its bound on an acknowledgement
 // and the rig's routes are held to the give-up (heldToTheGiveUp), and a row that keeps a role's
 // message holds the delivery configuration's clock there too, so the keep's window
@@ -45,9 +46,10 @@ import (
 // it measures the window.
 type notDeployedRig struct {
 	*senderLimitRig
-	js       natsgo.JetStreamContext
-	received *natsgo.Subscription
-	conn     *natsgo.Conn
+	clientClock *clocktest.Fake
+	js          natsgo.JetStreamContext
+	received    *natsgo.Subscription
+	conn        *natsgo.Conn
 }
 
 func newNotDeployedRig(t *testing.T) *notDeployedRig {
@@ -60,13 +62,14 @@ func newNotDeployedRig(t *testing.T) *notDeployedRig {
 func newNotDeployedRigReading(t *testing.T, refresh time.Duration) *notDeployedRig {
 	t.Helper()
 	url := testnats.URL(t)
+	clientClock := heldToTheGiveUp(t)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1), answeredRequests(t), startGuardAtGiveUp(t), bus.WithStreamSubjectsRefresh(refresh),
-		bus.WithClock(heldToTheGiveUp(t)), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
+		bus.WithClock(clientClock), bus.WithPublishAcknowledgementClock(heldToTheGiveUp(t)))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	rig := &notDeployedRig{senderLimitRig: newSenderLimitRigOn(t, client, url)}
+	rig := &notDeployedRig{senderLimitRig: newSenderLimitRigOn(t, client, url), clientClock: clientClock}
 	rig.deps.clock = heldToTheGiveUp(t)
 	rig.limit(1, 1)
 	rig.conn = testnats.Connect(t, url)
@@ -75,6 +78,23 @@ func newNotDeployedRigReading(t *testing.T, refresh time.Duration) *notDeployedR
 		t.Fatalf("open JetStream: %v", err)
 	}
 	return rig
+}
+
+// answerAfterRereadGap moves only the client's clock when pending waits for another judgement's
+// reread gap. A periodic read may answer the judgement first, so it waits for the answer or an arm.
+// pending's recorder is buffered and only this test goroutine takes it (pendingAnswer.answer).
+func (rig *notDeployedRig) answerAfterRereadGap(t *testing.T, pending pendingAnswer) limitedAnswer {
+	t.Helper()
+	gapEnd := rig.harness.client.SubjectsRereadEnded().Add(rollRereadGap)
+	testwait.Until(t, "the publish to answer or arm its subject reread gap", func() ([]time.Time, bool) {
+		armed := rig.clientClock.Armed()
+		return armed, len(pending.answered) != 0 || slices.ContainsFunc(armed, gapEnd.Equal)
+	})
+	if len(pending.answered) == 0 {
+		rig.clientClock.AwaitArmedAt(t, "the publish's subject reread gap", gapEnd)
+		rig.clientClock.Set(gapEnd)
+	}
+	return pending.answer(t)
 }
 
 // narrow narrows the stream as the quiesce does and waits until the listener's client has read
@@ -655,6 +675,7 @@ func TestAKeepNoJetStreamAnswersDuringANarrowingNoFreshReadConfirmsAnswers503And
 // nothing. A topic no stream captures, which this build does not store either, keeps its 400.
 func TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing(t *testing.T) {
 	t.Parallel()
+	ctx := testwait.Context(t)
 	const (
 		topic  = "notifications.team.t"
 		adhoc  = "notifications.lxspec.probe"
@@ -669,7 +690,8 @@ func TestAPublishWhileTheDeployedStreamLacksATeamTopicAnswers503AndStoresNothing
 	rig.requireNothingSent(t, baseline)
 
 	// Step 2, the control: a topic no stream captures and this build does not store keeps its 400.
-	adhocAnswer := rig.publishFrom(t, sender, adhoc, nil)
+	pending := rig.start(rig.publishRequestFrom(t, sender, adhoc, nil).WithContext(ctx))
+	adhocAnswer := rig.answerAfterRereadGap(t, pending)
 	adhocAnswer.requireStatus(t, "a publish to a topic no stream captures", http.StatusBadRequest)
 	if !strings.HasPrefix(adhocAnswer.Error, "no stream subject captures "+adhoc) {
 		t.Fatalf("a publish to a topic no stream captures: error %q, want it to open with %q", adhocAnswer.Error, "no stream subject captures "+adhoc)
@@ -766,6 +788,7 @@ func TestARoleSendWhileTheDeployedStreamLacksItsHoldersAgentSubjectAnswers504And
 // (bus.Client.PublishAckOn), finds the topic captured, and is stored once and answered 200.
 func TestAPublishTheHeldSubjectsWouldRefuseIsStoredOnceAFreshReadCapturesItsTopic(t *testing.T) {
 	t.Parallel()
+	ctx := testwait.Context(t)
 	const (
 		topic  = "notifications.team.fresh"
 		adhoc  = "notifications.lxspec.fresh-read"
@@ -774,7 +797,7 @@ func TestAPublishTheHeldSubjectsWouldRefuseIsStoredOnceAFreshReadCapturesItsTopi
 	rig := newNotDeployedRigReading(t, time.Hour)
 	client := rig.harness.client
 	original := bustest.NarrowStream(t, rig.js, nil)
-	if !client.AskDeployedSubjects().Uncaptured(t.Context(), adhoc) {
+	if !client.AskDeployedSubjects().Uncaptured(ctx, adhoc) {
 		t.Fatalf("UNKNOWN: the read made for %s found it captured; the client must hold the narrowed list", adhoc)
 	}
 	if client.DeployedStreamCaptures(topic) {
@@ -785,6 +808,7 @@ func TestAPublishTheHeldSubjectsWouldRefuseIsStoredOnceAFreshReadCapturesItsTopi
 		t.Fatalf("UNKNOWN: the client read the restored stream before the publish, so the publish judges nothing stale")
 	}
 
-	rig.publishFrom(t, sender, topic, nil).requireStatus(t, "a publish the client's held list does not capture", http.StatusOK)
+	pending := rig.start(rig.publishRequestFrom(t, sender, topic, nil).WithContext(ctx))
+	rig.answerAfterRereadGap(t, pending).requireStatus(t, "a publish the client's held list does not capture", http.StatusOK)
 	rig.requireStoredOnce(t, topic)
 }

@@ -12,6 +12,11 @@ The grace stays 100 ms and is independent of an already-ended context.
 A connection-only call captures its owning client's clock before the read starts, or the real clock if no client owns it.
 A test that needs an unanswered read to end moves that clock only after the grace timer is armed.
 A test that releases a held read and needs its answer keeps the clock held until the read answers.
+`WithClock` also runs the 250 ms gap between judgements' rereads of the deployed stream's subjects (`streamSubjectsRereadGap`).
+The reread's start and end timestamps and both transport-age checks use that same clock.
+A test witnesses each gap timer before moving its fake.
+A completed reread at a zero-valued fake time still starts the gap.
+The periodic subjects refresh keeps its independent `WithStreamSubjectsRefreshClock`.
 `WithReconnectErrClock` is not a clock with timers: it takes a function that reads the present, `time.Now` by default.
 The throttle of the warning that a failed reconnect attempt logs, and the stall that `HookStall` reports, read that function, so a test gives it the `Now` of a moment it holds (`reconnectErrClock` in the bus's tests) and advances that moment, with no timer to fire.
 

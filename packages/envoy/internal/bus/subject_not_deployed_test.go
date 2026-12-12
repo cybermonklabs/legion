@@ -169,10 +169,9 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 	// once, one goroutine for each publish function and topic. Each waits for a read of the
 	// deployed subjects that started after its publish asked (undeployedOnFreshRead,
 	// subjectsReadSince), and refusals asked before a read started share that read, as judgements
-	// under SubjectsAsk.Uncaptured do. One after another, each would wait out
-	// streamSubjectsRereadGap on the wall clock behind the last one's read: the periodic read
-	// (followDeployedSubjects), which would serve them too, arms its period on the fake
-	// (WithStreamSubjectsRefreshClock), and step 1 does not move it.
+	// under SubjectsAsk.Uncaptured do. Later asks wait for streamSubjectsRereadGap on the
+	// client's fake behind the last read. Step 1 moves only witnessed gap timers, not the
+	// periodic refresh or a publish's bound.
 	var refusals sync.WaitGroup
 	for _, publish := range publishes {
 		for _, topic := range []string{agentTopic, "notifications.team.t", ExceptionTopicPrefix + agentTopic, handoffTopic, keptLane} {
@@ -195,7 +194,28 @@ func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *t
 			})
 		}
 	}
-	refusals.Wait()
+	refused := make(chan struct{})
+	go func() {
+		refusals.Wait()
+		close(refused)
+	}()
+	testwait.Until(t, "every publish to finish its fresh-read refusal", func() ([]time.Time, bool) {
+		select {
+		case <-refused:
+			return nil, true
+		default:
+		}
+		_, ended := lastReread(client)
+		gapEnd := ended.Add(streamSubjectsRereadGap)
+		armed := fake.Armed()
+		for _, at := range armed {
+			if at.Equal(gapEnd) {
+				fake.Set(at)
+				break
+			}
+		}
+		return armed, false
+	})
 
 	// Step 2: flush any accidental write before checking that the stream stored nothing.
 	if err := client.Connection().FlushWithContext(testnats.Context(t)); err != nil {
