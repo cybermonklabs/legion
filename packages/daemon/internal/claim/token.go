@@ -80,7 +80,7 @@ func ProjectOfKey(key string) string {
 // It is the one rule every write of an outbox row by key takes (internal/daemon's projectRecords
 // and workflowRuntime.enqueueRoleHolders; internal/store's queuesRoleHolders, EnqueueRoleHolders
 // and insertOutboxRow), and the rule the outbox's run reads from the other side (record's
-// dueRowsSQL, whose `split_part(outbox.issue, '-', 1)` is the same part). A row keyed otherwise is
+// dueRowsSQL, whose generated `outbox.project` is the same part). A row keyed otherwise is
 // run only by the daemon whose project its key names, against that daemon's own claims, so a daemon
 // that writes it writes into another project's work.
 //

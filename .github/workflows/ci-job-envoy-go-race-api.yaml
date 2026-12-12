@@ -115,9 +115,13 @@ jobs:
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
       # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun
-      # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go), and fails without it.
+      # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go); api_test's with-tools.sh
+      # puts the declared Bun ahead of this one on PATH.
       - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
+      # No step runs `bun install`: api_test is a with_tools_test, whose with-tools.sh publishes the
+      # declared install, @bun_checkout, into the checkout before the test, and refuses a
+      # node_modules that differs from it, as a plain install's can (bazel/tools/bun-checkout.sh).
+      # No other step of this job reads node_modules.
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back

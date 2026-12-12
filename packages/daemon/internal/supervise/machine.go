@@ -880,7 +880,8 @@ type Claim struct {
 	// ProviderErrorRun is how many turns of this claim ended in a provider error in a row, and 0
 	// for a claim whose last turn ended with none. A refused turn a prompt ran is counted from that
 	// prompt's result (promptResulted), and a refused turn that ran no prompt of the daemon's from
-	// its report (unpromptedTurnEnded), in the one run; a clean prompt result and a clean report,
+	// its report (unpromptedTurnEnded), in the one run, unless the clean report of a later turn
+	// arrived before that report (cleanTurnAfter); a clean prompt result and a clean report,
 	// prompted or not, each end it (turnOutcome). At providerErrorRunTold the run is handed once
 	// to Deps.ProviderErrorRunReached, and not again until the run is back at zero: a turn with no
 	// error, a compaction that compacted the session (compactEnded) or a forgotten session
@@ -1744,10 +1745,10 @@ type Deps struct {
 	// (IssueTurnEnded, internal/daemon's sendHeldTasks). Nil holds nothing.
 	ProjectReleaseHolds func() bool
 	// TaskConfirmed is told of each claim whose pending delivery a turn has just confirmed: the
-	// agent took the work the daemon gave it. The workflow decides what a root still owes its
-	// architect from that (admission's ReconcileAwaiting), so without it a root whose wait was
-	// held by an untaken task would wait for the next tick. Nil tells no one. It is called inside
-	// the machine's decision, so it returns at once.
+	// agent took the work the daemon gave it. Admission owes a pass on that, and the owed pass
+	// decides what a root still owes its architect (admission's ReconcileAwaiting) within one
+	// rest, so without it a root whose wait was held by an untaken task would wait for the next
+	// tick. Nil tells no one. It is called inside the machine's decision, so it returns at once.
 	TaskConfirmed func(c Claim)
 	// StartAtRefused is told of each task whose start of the working copy at its issue's branch the
 	// shim refused (Delivery.StartAt, runtime.ErrStartAtRefused), with the shim's words: the daemon

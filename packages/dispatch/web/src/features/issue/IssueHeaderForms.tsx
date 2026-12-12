@@ -41,8 +41,8 @@ interface HeaderFormProps {
   onCancel: () => void;
   /** Closes the editor after a save that was sent or queued. */
   onSaved: () => void;
-  /** The form, for the hand-off of the editor's opener once a save closes it
-   *  (`useSavedEditorHandOff`). */
+  /** The form, for the hand-off of the editor's opener once the reader closes it
+   *  (`useEditorHandOff`). */
   ref?: Ref<HTMLFormElement>;
   /** Whether the header's issue write is out, which holds Save. */
   saving: boolean;
@@ -61,40 +61,53 @@ function useFocusOnOpen() {
 }
 
 /**
- * The focus of an editor of Details that its own save closes. Save route or Save parent, or Enter
- * in the editor's field, closes the editor, and the close draws the control that opened it again
- * in its place: that control takes the focus where it was inside the form as it left, or after a
- * press of the reader's in the form, where Safari's pointer press of Save leaves it: on the page's
- * main element, the nearest element above the form that takes a mouse focus
- * (`useFormFocusHandOff`). So a keyboard reader goes on from the row they saved rather than from
- * the page. A focus that the reader has moved out of the editor by then stays where it is. Only a
- * save hands it on: the editor notes it (`saved`) as its save closes it, and each editor starts
- * with none noted, so its Cancel and its Escape leave the focus where the close drops it. Answers
- * the ref of the form, the ref of the control that opens the editor, and the editor's `onSaved`.
+ * The focus of an editor of Details that the reader closes. Save route or Save parent, Enter in
+ * the editor's field, its Cancel, or Escape in its field closes the editor, and the close draws
+ * the control that opened it again in its place: that control takes the focus where it was inside
+ * the form as it left, or after a press of the reader's in the form, where Safari's pointer press
+ * of Save or Cancel leaves it: on the page's main element, the nearest element above the form
+ * that takes a mouse focus (`useFormFocusHandOff`). So a keyboard reader goes on from the row they
+ * saved or left rather than from the page's body. A focus that the reader has moved out of the
+ * editor by then stays where it is. Only the reader's own close hands it on: the editor notes it
+ * (`pressed`) as its save or its cancel closes it, and each editor starts with none noted, so
+ * Details closing the editor with it hands nothing on. Cancel and Escape hand the focus on too.
+ * Answers the ref of the form, the ref of the control that opens the editor, and the editor's
+ * `onCancel` and `onSaved`.
  */
-function useSavedEditorHandOff(onEditingChange: (editing: boolean) => void): {
+function useEditorHandOff(
+  onEditingChange: (editing: boolean) => void,
+  onCancel: () => void
+): {
   formRef: Ref<HTMLFormElement>;
+  onCancel: () => void;
   onSaved: () => void;
   opener: Ref<HTMLButtonElement>;
 } {
   const opener = useRef<HTMLButtonElement>(null);
-  const saved = useRef(false);
+  const pressed = useRef(false);
   // The opener is read once the close is drawn, which is when it is on the page again.
-  const formLeft = useFormFocusHandOff(() => (saved.current ? opener.current : null));
-  // Each editor starts with no save noted, so an earlier editor's save hands on none of this
+  const formLeft = useFormFocusHandOff(() => (pressed.current ? opener.current : null));
+  // Each editor starts with no close noted, so an earlier editor's close hands on none of this
   // one's closes. The ref is the same in every render, so React sets it once for each form.
   const formRef = useCallback(
     (form: HTMLFormElement | null) => {
-      if (form !== null) saved.current = false;
+      if (form !== null) pressed.current = false;
       return formLeft(form);
     },
     [formLeft]
   );
-  const onSaved = () => {
-    saved.current = true;
-    onEditingChange(false);
+  return {
+    formRef,
+    onCancel: () => {
+      pressed.current = true;
+      onCancel();
+    },
+    onSaved: () => {
+      pressed.current = true;
+      onEditingChange(false);
+    },
+    opener,
   };
-  return { formRef, onSaved, opener };
 }
 
 /**
@@ -230,7 +243,7 @@ export function IssueRouteDetails({
 }: DetailsEditorProps): ReactNode {
   const { drafts, isClosed } = form;
   const agentText = useAgentText();
-  const handOff = useSavedEditorHandOff(onEditingChange);
+  const handOff = useEditorHandOff(onEditingChange, form.onCancel);
   // A `session:` route is an agent: its button names it as `AgentName` does, with the agent's own
   // live link beside it. A role route is its address.
   const routeSession = sessionOfAddress(drafts.route);
@@ -258,7 +271,12 @@ export function IssueRouteDetails({
   return (
     <>
       {editing ? (
-        <IssueRouteForm {...form} onSaved={handOff.onSaved} ref={handOff.formRef} />
+        <IssueRouteForm
+          {...form}
+          onCancel={handOff.onCancel}
+          onSaved={handOff.onSaved}
+          ref={handOff.formRef}
+        />
       ) : routeSession === undefined ? (
         routeButton(drafts.route === "" ? "No route" : drafts.route)
       ) : (
@@ -289,11 +307,12 @@ export function IssueParentDetails({
   project,
   ...form
 }: DetailsEditorProps & { parent: string | null; project: string }): ReactNode {
-  const handOff = useSavedEditorHandOff(onEditingChange);
+  const handOff = useEditorHandOff(onEditingChange, form.onCancel);
   if (editing) {
     return (
       <IssueParentForm
         {...form}
+        onCancel={handOff.onCancel}
         onSaved={handOff.onSaved}
         project={project}
         ref={handOff.formRef}

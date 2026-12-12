@@ -100,6 +100,8 @@ function dropStrandedCaret(): void {
 }
 
 export interface PaneSelectionOptions {
+  /** Whether the reader's answer has been recorded, even before the Inbox read removes it. */
+  answerRecorded: (id: string) => boolean;
   /** The asks a bulk snooze of the bar's is deferring; none while none is out. */
   bulkSnoozing: ReadonlySet<string>;
   /** Every row the list could hold before its five fields narrow it (`Inbox`'s `candidates`). */
@@ -244,6 +246,7 @@ export interface PaneSelection {
  * is no selection and nothing is written.
  */
 export function usePaneSelection({
+  answerRecorded,
   bulkSnoozing,
   candidates,
   columns,
@@ -922,6 +925,9 @@ export function usePaneSelection({
       return;
     }
     if (focusTo.current?.acted.has(left) === true) return;
+    // A recorded answer can close the reading view before its row leaves the list. Only
+    // the Inbox's write hand-off places focus then; this return would focus the stale row.
+    if (answerRecorded(left)) return;
     const row = rowElement(left);
     if (row === null) {
       focusUndrawnRow(left);

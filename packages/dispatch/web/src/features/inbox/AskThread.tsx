@@ -358,7 +358,7 @@ export function AskReplyComposer({
   // Keyed by the ask, so the form's own send outlives the composer that started it and any
   // composer for the ask sees it in flight.
   const mutationKey = ["ask-reply", ask.id];
-  const ownSending = useSending(mutationKey).sending;
+  const { sending: ownSending, sendingNow } = useSending(mutationKey);
   // A Quote reply's words go at the end of the draft, and the cursor waits on the empty line
   // under them once the field holds them (`useQuotePlacement`): one handed over while this box
   // is mounted wakes it, and one that opened the box (`AskThreadDisclosure`) is taken as it
@@ -456,6 +456,7 @@ export function AskReplyComposer({
   const sending = ownSending || inboxHold?.pending === true || submit.keptPending;
   const writing = ownSending || inboxHold?.writing === true || submit.keptPending;
   const held = useHeldThroughAnswer(sending);
+  const replyHeld = () => held || sendingNow();
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
   const refusal = emptyDraftRefusal(draft.text);
@@ -464,7 +465,7 @@ export function AskReplyComposer({
   // send holds the box (`AskAnswerArea`), and Reply says the upload is what holds it, so neither
   // way in sends a reply the picture would miss, or a second reply while the first is out.
   const sendReply = () => {
-    if (refusal !== null || held || uploading) return;
+    if (refusal !== null || replyHeld() || uploading) return;
     submit.mutate({
       ask,
       inboxSend: inInbox,
@@ -512,6 +513,14 @@ export function AskReplyComposer({
             labelClassName={
               tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
             }
+            onDrop={(event) => {
+              if (replyHeld()) event.preventDefault();
+              else props.onDrop?.(event);
+            }}
+            onPaste={(event) => {
+              if (replyHeld()) event.preventDefault();
+              else props.onPaste?.(event);
+            }}
             writing={dispatchWritingBox("ask-thread-reply", "comment")}
           />
         )}
@@ -536,7 +545,13 @@ export function AskReplyComposer({
           />
         )
       ) : (
-        <QueryError message={replyRefusal(submit)} onRetry={submit.retry} retrying={sending} />
+        <QueryError
+          message={replyRefusal(submit)}
+          onRetry={() => {
+            if (!replyHeld()) submit.retry();
+          }}
+          retrying={sending}
+        />
       )}
     </form>
   );

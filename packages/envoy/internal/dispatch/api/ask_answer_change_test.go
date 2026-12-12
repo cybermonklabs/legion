@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -258,5 +260,56 @@ func TestAnswerAskChangeStillRequiresTheReviewedQuestionRevision(t *testing.T) {
 		"expected_answer_at": timestampValue(first.Answer.At),
 	}, "alice"); stale.Code != http.StatusConflict || !strings.Contains(stale.Body.String(), `"code":"ASK_EDITED"`) {
 		t.Fatalf("change with stale question revision: status=%d body=%s", stale.Code, stale.Body.String())
+	}
+}
+
+// An answer's time is its transaction's now(), which the transition reads in the statement that
+// reads the ask's row (readTransitionAsk): the time the answer's response carries is the
+// created_at of the ask.answered event it appended, whose column defaults to that now(), and the
+// time of the answer the ask's row stores. A change of the answer takes the now() of its own
+// transaction.
+func TestAnAnswersTimeIsItsEventsCreatedAtAndTheTimeItsRowStores(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	issue := createInteractionIssue(t, handler, "TEST", "The time of an answer", "A spec")
+	ask := createChangeableAsk(t, handler, issue.Key)
+	first := answerAskForChange(t, handler, ask.ID, "alice", "Ship", nil)
+	if first.Answer == nil {
+		t.Fatal("first answer is missing")
+	}
+	firstAt := timestampValue(first.Answer.At)
+	changed := answerAskForChange(t, handler, ask.ID, "alice", "Hold", &firstAt)
+	if changed.Answer == nil {
+		t.Fatal("changed answer is missing")
+	}
+
+	rows, err := database.Pool.Query(t.Context(), `
+		select created_at from events where type = 'ask.answered' and payload->>'id' = $1 order by id
+	`, ask.ID)
+	if err != nil {
+		t.Fatalf("read the ask.answered events: %v", err)
+	}
+	created, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil {
+		t.Fatalf("read the ask.answered events' created_at: %v", err)
+	}
+	answers := []*model.AskAnswer{first.Answer, changed.Answer}
+	if len(created) != len(answers) {
+		t.Fatalf("ask.answered events = %d, want %d", len(created), len(answers))
+	}
+	for index, answer := range answers {
+		if !answer.At.Equal(created[index]) {
+			t.Errorf("answer %d answered at %s, and its ask.answered event's created_at is %s", index+1,
+				answer.At.Format(time.RFC3339Nano), created[index].Format(time.RFC3339Nano))
+		}
+	}
+	var stored time.Time
+	if err := database.Pool.QueryRow(t.Context(), `select (answer->>'at')::timestamptz from asks where id = $1`, ask.ID).
+		Scan(&stored); err != nil {
+		t.Fatalf("read the stored answer's time: %v", err)
+	}
+	if !changed.Answer.At.Equal(stored) {
+		t.Errorf("the change answered at %s, and the ask's row stores its answer at %s",
+			changed.Answer.At.Format(time.RFC3339Nano), stored.Format(time.RFC3339Nano))
 	}
 }

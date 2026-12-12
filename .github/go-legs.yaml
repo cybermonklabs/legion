@@ -308,6 +308,7 @@ packages/envoy:
       - going/goingtest
       - internal/buildversion
       - internal/bus/bustest
+      - internal/listenertest
       - oplimit
       - internal/dpopproof
       - internal/fixtureenv
@@ -333,6 +334,7 @@ packages/envoy:
       - subjectforms
       - testnatsimages
       - testnatsinprocess
+      - testnatsstream
       - testnatscallout
       - internal/alonetest
       - internal/clock

@@ -7,6 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
+import { pressHeld } from "../../__tests__/held-press";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
@@ -338,6 +339,49 @@ test("a resolved ask's thread takes a reply on that ask, whichever way it was re
     } finally {
       view.unmount();
     }
+  }
+});
+
+test.each([
+  ["Reply keeps the focus while the reply is sent", "button", "{Enter}"],
+  [
+    "a modified Enter in the Reply box keeps the focus in the box while the reply is sent",
+    "textbox",
+    "{Control>}{Enter}{/Control}",
+  ],
+] as const)("%s", async (_title, role, press) => {
+  const user = userEvent.setup();
+  const body = "Still worth a look.";
+  const answer = Promise.withResolvers<Comment>();
+  const sent: CreateCommentInput[] = [];
+  answerIssueComments().mockImplementation((_issueKey, input) => {
+    sent.push(input);
+    return answer.promise;
+  });
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const thread = { data: { ...read, replies: [] } } as unknown as AskThreadQuery;
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AskThread ask={answeredAsk} order="oldest" thread={thread} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await user.click(view.getByRole("textbox", { name: "Reply" }));
+    await user.paste(body);
+    await pressHeld(user, view.getByRole(role, { name: "Reply" }), {
+      name: "Reply",
+      press,
+      sent: () => sent.length,
+    });
+    expect(view.getByRole("button", { name: "Replying…" })).toBeInTheDocument();
+  } finally {
+    await act(async () => answer.resolve({ ...reply, body }));
+    view.unmount();
+    queryClient.clear();
   }
 });
 

@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/agent_tokens.go
++++ b/packages/envoy/internal/dispatch/api/agent_tokens.go
+@@ -225,6 +225,9 @@
+ 	if !ok {
+ 		return
+ 	}
++	scopes = slices.DeleteFunc(scopes, func(scope string) bool {
++		return scope == model.ScopeIssueCreate
++	})
+ 	tx, err := s.begin(r.Context())
+ 	if err != nil {
+ 		s.writeHandlerError(w, r, err)
