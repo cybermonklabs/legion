@@ -131,7 +131,8 @@ export function encodeRoleLeaseRead(read: RoleLeaseRead): string {
 }
 
 /** The JSON object `text` holds, or undefined for text `readNativeJson` refuses or a value that is
- *  no object. */
+ *  no object. Its fields are read by destructuring: claude-envoy compiles this module with
+ *  `noPropertyAccessFromIndexSignature`, which refuses a dotted read of an index signature. */
 function readObject(text: string): Record<string, unknown> | undefined {
   let value: unknown;
   try {
@@ -181,14 +182,16 @@ function isClientInstanceId(value: unknown): value is string {
  */
 export function decodeRoleReceiptRequest(text: string): RoleReceiptRequest | undefined {
   const fields = readObject(text);
-  if (fields === undefined || fields.protocol !== ROLE_RECEIPT_REQUEST_PROTOCOL) return undefined;
-  const { role, project } = fields;
+  if (fields === undefined) return undefined;
+  const { protocol, role, project } = fields;
+  if (protocol !== ROLE_RECEIPT_REQUEST_PROTOCOL) return undefined;
   if (typeof role !== "string" || typeof project !== "string" || !isRoleMailbox(project, role)) {
     return undefined;
   }
-  const receiptSeq = sequence(fields.receipt_seq);
-  const generation = sequence(fields.holder_generation);
-  const epoch = sequence(fields.holder_epoch);
+  const { receipt_seq: rawSeq, holder_generation: rawGeneration, holder_epoch: rawEpoch } = fields;
+  const receiptSeq = sequence(rawSeq);
+  const generation = sequence(rawGeneration);
+  const epoch = sequence(rawEpoch);
   if (receiptSeq === undefined || receiptSeq < 1n || generation === undefined) return undefined;
   if (epoch === undefined) return undefined;
   const request: RoleReceiptRequest = {
@@ -211,17 +214,18 @@ export function decodeRoleReceiptRequest(text: string): RoleReceiptRequest | und
  */
 export function decodeRoleLeaseRead(text: string): RoleLeaseRead | undefined {
   const fields = readObject(text);
-  if (fields === undefined || fields.protocol !== ROLE_LEASE_READ_PROTOCOL) return undefined;
-  const { role, lease } = fields;
+  if (fields === undefined) return undefined;
+  const { protocol, role, lease } = fields;
+  if (protocol !== ROLE_LEASE_READ_PROTOCOL) return undefined;
   if (typeof role !== "string" || !isRoleMailbox(NO_PROJECT, role)) return undefined;
   if (!isWord(ROLE_LEASE_KINDS, lease)) return undefined;
   let read: RoleLeaseRead;
   if (lease === "no_lease") {
     read = { lease, role };
   } else {
-    const generation = sequence(fields.holder_generation);
-    const epoch = sequence(fields.holder_epoch);
-    const side = fields.serving_side;
+    const { holder_generation: rawGeneration, holder_epoch: rawEpoch, serving_side: side } = fields;
+    const generation = sequence(rawGeneration);
+    const epoch = sequence(rawEpoch);
     if (generation === undefined || epoch === undefined || !isWord(ROLE_SERVING_SIDES, side)) {
       return undefined;
     }
@@ -229,11 +233,12 @@ export function decodeRoleLeaseRead(text: string): RoleLeaseRead | undefined {
     if (lease === "vacant") {
       read = { lease, role, ...pair };
     } else {
-      const { holder, holder_state: state, client_instance_id: id } = fields;
+      const { holder, holder_state: state } = fields;
+      const { client_instance_id: id, instance_missing: missing } = fields;
       if (typeof holder !== "string" || !isEnvoySessionId(holder)) return undefined;
       if (!isWord(ROLE_HOLDER_STATES, state)) return undefined;
       let instance: RoleLeaseInstance;
-      if (fields.instance_missing === true) instance = { instance_missing: true };
+      if (missing === true) instance = { instance_missing: true };
       else if (isClientInstanceId(id)) instance = { client_instance_id: id };
       else return undefined;
       read = { lease, role, holder, ...instance, holder_state: state, ...pair };
