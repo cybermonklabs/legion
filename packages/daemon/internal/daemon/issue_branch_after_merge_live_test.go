@@ -36,6 +36,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -47,11 +48,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // afterMergePlan is the plan each arm's issue is given: one task a, the implementer then the
@@ -368,13 +371,20 @@ func (l *issueBranchAfterMergeLive) startTask() *stepClaimant {
 }
 
 // workspace is the implementer's workspace of issue: a colocated jj clone of origin, made by the
-// real jj under an environment of the test's own (fixturegit.Isolated), in a directory of its own.
+// real jj under an environment of the test's own (fixturegit.Isolated), at the canonical location
+// workspace.Location gives the issue in its own temporary state directory.
 func (l *issueBranchAfterMergeLive) workspace(issue string) string {
 	l.t.Helper()
-	parent := l.t.TempDir()
-	workspace := filepath.Join(parent, strings.ToLower(issue))
-	l.fixture.Run(parent, "jj", "git", "clone", "--colocate", l.origin.Dir(), workspace)
-	return workspace
+	state := l.t.TempDir()
+	located, err := workspace.Location(state, ghrepo.MustParse(liveRepo), issue)
+	if err != nil {
+		l.t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(located.Dir), 0o755); err != nil {
+		l.t.Fatal(err)
+	}
+	l.fixture.Run(state, "jj", "git", "clone", "--colocate", l.origin.Dir(), located.Dir)
+	return located.Dir
 }
 
 // standOnMergedHead stands workspace on head, the merged head of issue's pull request, as the
