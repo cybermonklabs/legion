@@ -7,6 +7,17 @@ Stable proofs compare the requested groups with their own terminal native eviden
 Missing groups, labels, terminal results or run/head identity refuse the proof; reused passes remain distinct from execution in this job.
 The same artifact's `test-results.jsonl` records each BEP result's label, run, shard, attempt, status and `execution`: `executed`, `reused-local` (`cachedLocally`) or `reused-remote` (`executionInfo.cachedRemotely`).
 The retained `test.log` and `test.xml` of a reused result describe the earlier execution, not work done by this job.
+Only an event with a `testResult` payload is a result: an `aborted` event under a result id, which Bazel writes for a result it announced and did not post, gets no line in `test-results.jsonl`.
+For a selected test with no result in the BEP file for a configuration (its run cut short by the job's time limit or a cancel), the files it wrote in that invocation are kept under the artifact's `unfinished/<mnemonic>/`, where `<mnemonic>` names the configuration's output directory (such as `aarch64-fastbuild`), at the path its `testlogs/` directory would take, as partial output, and no status, `test.xml` or result is made for it.
+`unfinished/` covers only a selected test with no result at all in that configuration or its output directory.
+Once any shard, run or attempt of the test has a result there, `unfinished/` gets nothing for it: the partial files of its other shards, runs or attempts are kept only where they lie in the directory of a result's `test.log`, which `testlogs/` keeps.
+Unfinished collection reads the test's directory under `<localExecRoot>/bazel-out/<mnemonic>/testlogs/` and keeps only regular files modified strictly after that BEP invocation's start, not the job's start.
+It skips symbolic-link source directories and linked ancestors below the trusted `localExecRoot`, as well as linked files and nested linked directories.
+Finished-result copying uses `cp -RL`, so it follows symbolic links.
+An absent source directory or one with no new files creates no unfinished output.
+A listing or copy error fails the retention step and names the source directory, while retaining the eligible readable files it can copy; a failed collection prints no successful file count for that directory.
+The retention step reads only the complete JSON-object prefix of a cut or malformed BEP file, keeps the results and files that prefix names, then fails with the offending line number.
+The separate executed-only Go conversion still requires a complete BEP file.
 Only Go results executed in this invocation become test2json `*.jsonl` files under `$RUNNER_TEMP/go-test-events/`, beside `cpu/` in the CPU record jobs.
 Each test's `Elapsed` is its own logged duration, while the package terminal's `Elapsed` is that result's BEP `testAttemptDurationMillis` divided by 1000.
 Bazel events have no `Time`: the log is converted after execution, so a timestamp would describe conversion, not the test.

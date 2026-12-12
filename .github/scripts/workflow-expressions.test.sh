@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Retained expression/matrix reader regressions and real ci.yaml workflow-field behaviors
-# (concurrency, scope step refusals/admission, specialized outputs, and base/MIGRATION_BASE handoff)
-# evaluated directly through workflow_expressions.py over actual .github/workflows/ci.yaml.
+# Workflow expression/matrix regressions, real ci.yaml workflow-field behaviors, and the
+# bazel-test action's retention step, evaluated or executed from the actual YAML files.
 set -euo pipefail
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir" <<'PY'
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -168,6 +168,362 @@ def clean_git_env(home_dir):
         "GIT_COMMITTER_EMAIL": "test@example.invalid",
     })
     return env
+
+
+class BazelTestRetention(unittest.TestCase):
+    """Run the action's real collector against fixture files in Bazel's execroot layout."""
+
+    @classmethod
+    def setUpClass(cls):
+        action_path = REPO / ".github/actions/bazel-test/action.yml"
+        action_bytes = action_path.read_bytes()
+        action = yaml.safe_load(action_bytes)
+        cls.step = next(step for step in action["runs"]["steps"]
+                        if step.get("name") == "Keep each target's test.xml, test.log and outputs beside the BEP file")
+        cls.invocations = 0
+        print(f"retention source: {action_path} sha256={hashlib.sha256(action_bytes).hexdigest()}", flush=True)
+        print(f"retention shell sha256={hashlib.sha256(cls.step['run'].encode()).hexdigest()}", flush=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        print(f"retention collector invocations: {cls.invocations}", flush=True)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="bazel-retention-")
+        self.addCleanup(temporary.cleanup)
+        self.tmp = Path(temporary.name)
+        self.runner = self.tmp / "runner"
+        self.out = self.runner / "bazel-test/demo-demo-1"
+        self.root = self.tmp / "output-base/execroot/_main"
+        self.fast = self.root / "bazel-out/fixture-fastbuild/testlogs/pkg"
+        self.second = self.root / "bazel-out/fixture-second/testlogs/pkg"
+        self.finished_files = {
+            "pkg/done_test/test.log": b"done log\n",
+            "pkg/done_test/test.xml": b"<testsuites/>\n",
+            "pkg/split_test/test.log": b"split done log\n",
+            "pkg/split_test/test.xml": b"<testsuites/>\n",
+        }
+        for path, data in self.finished_files.items():
+            self.put(self.fast.parent / path, data)
+        self.unfinished_files = {
+            "fixture-fastbuild/pkg/cut_test/test.log": b"partial log\n",
+            "fixture-fastbuild/pkg/cut_test/test.outputs/part.txt": b"partial output\n",
+            "fixture-second/pkg/cut_test/test.log": b"second partial log\n",
+            "fixture-second/pkg/split_test/test.log": b"split partial log\n",
+        }
+        for path, data in self.unfinished_files.items():
+            mnemonic, relative = path.split("/", 1)
+            self.put(self.root / "bazel-out" / mnemonic / "testlogs" / relative, data)
+        self.put(self.root / "bazel-out/fixture-exec/testlogs/pkg/cut_test/test.log", b"decoy log\n")
+        self.put(self.fast / "other_test/test.log", b"other log\n")
+        self.put(self.fast / "stale_test/test.log", b"earlier log\n", mtime_ns=1797018000000000000)
+        (self.fast / "empty_test").mkdir()
+        self.selected = [f"//pkg:{name}" for name in
+                         ("done_test", "cut_test", "split_test", "stale_test", "absent_test", "empty_test")]
+        self.events = [
+            {"id": {"started": {}}, "started": {"startTimeMillis": "1797018954260", "command": "test"}},
+            {"id": {"workspace": {}}, "workspaceInfo": {"localExecRoot": str(self.root)}},
+            *[{"id": {"configuration": {"id": identity}}, "configuration": {"mnemonic": mnemonic}}
+              for identity, mnemonic in (("target", "fixture-fastbuild"), ("second", "fixture-second"),
+                                         ("exec", "fixture-exec"))],
+        ]
+        for name, configurations in (("done_test", ["target"]), ("cut_test", ["target", "second"]),
+                                     ("split_test", ["target", "second"]), ("stale_test", ["target"]),
+                                     ("absent_test", ["target"]), ("empty_test", ["target"]),
+                                     ("other_test", ["target"])):
+            self.events.append(self.configured(f"//pkg:{name}", configurations))
+        self.results = [self.result(f"//pkg:{name}", "target", self.fast / name)
+                        for name in ("done_test", "split_test")]
+        self.expected_executions = ["executed", "executed"]
+        self.events.extend(self.results)
+        self.events.append({
+            "id": {"testResult": {"label": "//pkg:cut_test", "run": 1, "shard": 1, "attempt": 1,
+                                  "configuration": {"id": "target"}}},
+            "aborted": {"reason": "INCOMPLETE", "description": "the build stopped before the test ended"},
+        })
+
+    def put(self, path, data, *, mtime_ns=1797018964000000000):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        os.utime(path, ns=(mtime_ns, mtime_ns))
+
+    def configured(self, label, configurations):
+        return {
+            "id": {"targetConfigured": {"label": label}},
+            "configured": {"targetKind": "sh_test rule", "testSize": "MEDIUM"},
+            "children": [{"targetCompleted": {"label": label, "configuration": {"id": identity}}}
+                         for identity in configurations],
+        }
+
+    def result(self, label, configuration, directory=None, **payload):
+        identity = {"label": label, "run": 1, "shard": 1, "attempt": 1}
+        if configuration is not None:
+            identity["configuration"] = {"id": configuration}
+        result = {"status": "PASSED", **payload}
+        if directory is not None:
+            result["testActionOutput"] = [{"name": name, "uri": (directory / name).as_uri()}
+                                        for name in ("test.log", "test.xml")]
+        return {"id": {"testResult": identity}, "testResult": result}
+
+    def collect(self, command="test", *, suffix="", final_newline=True, write_bep=True, write_targets=True):
+        self.out.mkdir(parents=True, exist_ok=True)
+        if write_targets:
+            (self.out / "targets.txt").write_text("".join(label + "\n" for label in self.selected))
+        if write_bep:
+            text = "\n".join(json.dumps(event) for event in self.events)
+            (self.out / "bep.json").write_text(text + ("\n" if final_newline else "") + suffix)
+        evaluator = Evaluator({"runner": {"temp": str(self.runner)},
+                               "inputs": {"job": "demo", "unit": "demo", "leg": "1"},
+                               "steps": {"run": {"outputs": {"command": command}}}})
+        env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "RUNNER_TEMP": str(self.runner),
+               **evaluated_env(self.step, evaluator), "OUT": str(self.out)}
+        proc = subprocess.run(["bash", "--noprofile", "--norc", "-c", self.step["run"]],
+                              cwd=self.tmp, env=env, capture_output=True, text=True)
+        type(self).invocations += 1
+        print(f"retention collector {type(self).invocations}: {self.id()} command={command} exit={proc.returncode}",
+              flush=True)
+        return proc
+
+    def tree(self, root):
+        entries = {}
+        if root.exists():
+            for directory, dirs, files in os.walk(root, followlinks=False):
+                for name in dirs + files:
+                    path = Path(directory) / name
+                    entries[path.relative_to(root).as_posix()] = (
+                        ("symlink", os.readlink(path)) if path.is_symlink()
+                        else None if path.is_dir() else path.read_bytes())
+        return entries
+
+    def expected_tree(self, files):
+        entries = dict(files)
+        for name in files:
+            for parent in Path(name).parents:
+                if parent != Path("."):
+                    entries[parent.as_posix()] = None
+        return entries
+
+    def assert_results(self):
+        rows = [json.loads(line) for line in (self.out / "test-results.jsonl").read_text().splitlines()]
+        self.assertEqual(rows, [
+            {"id": event["id"]["testResult"], "status": event["testResult"]["status"], "execution": execution}
+            for event, execution in zip(self.results, self.expected_executions, strict=True)
+        ])
+
+    def assert_retained_prefix(self):
+        self.assert_results()
+        self.assertEqual(self.tree(self.out / "testlogs"), self.expected_tree(self.finished_files))
+        self.assertEqual(self.tree(self.out / "unfinished"), self.expected_tree(self.unfinished_files))
+        self.assertEqual(self.tree(self.runner / "go-test-events"),
+                         self.expected_tree({f"bazel/{self.out.name}/bep.json": (self.out / "bep.json").read_bytes()}))
+
+    def test_selected_partial_files_stay_apart_by_configuration(self):
+        proc = self.collect()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual([(self.out / f"unfinished/{mnemonic}/pkg/cut_test/test.log").read_bytes()
+                          for mnemonic in ("fixture-fastbuild", "fixture-second")],
+                         [b"partial log\n", b"second partial log\n"])
+        self.assertEqual(((self.out / "testlogs/pkg/split_test/test.log").read_bytes(),
+                          (self.out / "unfinished/fixture-second/pkg/split_test/test.log").read_bytes(),
+                          self.tree(self.out / "unfinished/fixture-fastbuild/pkg/split_test")),
+                         (b"split done log\n", b"split partial log\n", {}))
+        self.assertIn("//pkg:absent_test has no result", proc.stdout)
+        self.assertIn("no testlogs directory", proc.stdout)
+        for name in ("stale_test", "empty_test"):
+            self.assertIn(f"this invocation wrote no file under {self.fast / name}", proc.stdout)
+        self.assert_retained_prefix()
+
+    def test_build_keeps_finished_files_without_unfinished_discovery(self):
+        proc = self.collect("build")
+        self.assertEqual((proc.returncode, self.tree(self.out / "unfinished")), (0, {}), proc.stderr)
+        self.assert_results()
+        self.assertEqual(self.tree(self.out / "testlogs"), self.expected_tree(self.finished_files))
+        self.assertFalse((self.runner / "go-test-events").exists())
+
+    def test_cut_malformed_or_nonobject_stream_keeps_only_complete_prefix(self):
+        late = self.result("//pkg:late_test", "target")
+        late_text = json.dumps(late) + "\n"
+        for name, suffix in (
+            ("truncated", '{"id":{"progress":{"opaqueCount":9}},"children":[{"progress"'),
+            ("malformed", "not json\n" + late_text),
+            ("array", "[]\n" + late_text),
+            ("scalar", "null\n" + late_text),
+        ):
+            with self.subTest(stream=name):
+                self.runner = self.tmp / name
+                self.out = self.runner / "bazel-test" / name
+                proc = self.collect(suffix=suffix)
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn(f"line {len(self.events) + 1} of the ", proc.stderr)
+                self.assertIn(f"keeps only what the {len(self.events)} lines before it name", proc.stderr)
+                self.assert_retained_prefix()
+
+    def test_complete_final_object_needs_no_newline(self):
+        self.events.pop()  # End with a real result, not the aborted event.
+        proc = self.collect(final_newline=False)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assert_retained_prefix()
+
+    def test_source_directory_and_each_ancestor_below_execroot_are_not_followed(self):
+        relative = Path("bazel-out/fixture-fastbuild/testlogs/pkg/linked_test")
+        components = list(reversed(relative.parents))[1:] + [relative]
+        for index, component in enumerate(components):
+            with self.subTest(link=component.as_posix()):
+                root = self.tmp / f"execroot-{index}"
+                link_target = self.tmp / f"link-target-{index}"
+                self.put(link_target / relative.relative_to(component) / "test.log", b"linked fixture marker\n")
+                link = root / component
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(link_target, target_is_directory=True)
+                self.events = [
+                    {"started": {"startTimeMillis": "1797018954260"}},
+                    {"workspaceInfo": {"localExecRoot": str(root)}},
+                    {"id": {"configuration": {"id": "target"}}, "configuration": {"mnemonic": "fixture-fastbuild"}},
+                    self.configured("//pkg:linked_test", ["target"]),
+                ]
+                self.selected = ["//pkg:linked_test"]
+                self.out = self.runner / "bazel-test" / f"link-{index}"
+                proc = self.collect()
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(self.tree(self.out), self.expected_tree({
+                    "bep.json": (self.out / "bep.json").read_bytes(),
+                    "targets.txt": b"//pkg:linked_test\n", "test-results.jsonl": b"",
+                }))
+
+    def test_unfinished_walk_omits_linked_files_and_nested_linked_directories(self):
+        link_target = self.tmp / "link-target"
+        self.put(link_target / "marker", b"linked fixture bytes\n")
+        (self.fast / "cut_test/linked.log").symlink_to(link_target / "marker")
+        (self.fast / "cut_test/test.outputs/linked-directory").symlink_to(link_target, target_is_directory=True)
+        (self.fast / "cut_test/dangling.log").symlink_to(link_target / "missing")
+        relative = "fixture-fastbuild/pkg/cut_test/test.outputs/new data.bin"
+        self.unfinished_files[relative] = b"\x00partial\r\n\xff"
+        self.put(self.fast / "cut_test/test.outputs/new data.bin", self.unfinished_files[relative])
+        proc = self.collect()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assert_retained_prefix()
+
+    def test_trusted_execroot_alias_still_keeps_ordinary_output(self):
+        alias = self.tmp / "trusted-execroot"
+        alias.symlink_to(self.root, target_is_directory=True)
+        self.events[1]["workspaceInfo"]["localExecRoot"] = str(alias)
+        proc = self.collect()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assert_retained_prefix()
+
+    def test_real_copy_conflicts_fail_without_success_counts_and_keep_available_bytes(self):
+        for kind, relative in (("nested", "test.outputs"), ("source-directory", "")):
+            with self.subTest(conflict=kind):
+                self.out = self.runner / "bazel-test" / f"copy-{kind}"
+                destination = self.out / "unfinished/fixture-fastbuild/pkg/cut_test"
+                conflict = destination / relative
+                self.put(conflict, b"existing destination file\n")
+                proc = self.collect()
+                self.assertEqual(proc.returncode, 1, proc.stderr)
+                self.assertIn(f"files under {self.fast / 'cut_test'} could not all be copied", proc.stderr)
+                self.assertNotIn("//pkg:cut_test has no result in fixture-fastbuild in the BEP file: kept ",
+                                 proc.stdout)
+                expected = {path: data for path, data in self.unfinished_files.items()
+                            if not path.startswith("fixture-fastbuild/")}
+                expected[f"fixture-fastbuild/pkg/cut_test{('/' + relative) if relative else ''}"] = (
+                    b"existing destination file\n")
+                if relative:
+                    expected["fixture-fastbuild/pkg/cut_test/test.log"] = b"partial log\n"
+                self.assertEqual(self.tree(self.out / "unfinished"), self.expected_tree(expected))
+                self.assert_results()
+                self.assertEqual(self.tree(self.out / "testlogs"), self.expected_tree(self.finished_files))
+
+    def test_results_suppress_alias_mnemonics_wildcards_and_other_shards(self):
+        self.results[0]["testResult"]["cachedLocally"] = True
+        self.results[1]["testResult"]["executionInfo"] = {"cachedRemotely": True}
+        self.events.extend([
+            {"id": {"configuration": {"id": "alias"}}, "configuration": {"mnemonic": "fixture-fastbuild"}},
+            self.configured("//pkg:alias_test", ["alias", "second"]),
+            self.configured("//pkg:wildcard_test", ["target", "second"]),
+        ])
+        self.selected.extend(["//pkg:alias_test", "//pkg:wildcard_test"])
+        for directory in (self.fast, self.second):
+            for name in ("alias_test", "wildcard_test"):
+                self.put(directory / name / "test.log", b"suppression candidate\n")
+        shard = self.result("//pkg:cut_test", "second")
+        shard["id"]["testResult"].update(run=2, shard=5, attempt=3)
+        extra = [self.result("//pkg:alias_test", "target"),
+                 self.result("//pkg:wildcard_test", None), shard]
+        self.results.extend(extra)
+        self.expected_executions = ["reused-local", "reused-remote", "executed", "executed", "executed"]
+        self.events.extend(extra)
+        self.unfinished_files = {path: data for path, data in self.unfinished_files.items()
+                                 if path != "fixture-second/pkg/cut_test/test.log"}
+        self.unfinished_files["fixture-second/pkg/alias_test/test.log"] = b"suppression candidate\n"
+        proc = self.collect()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assert_retained_prefix()
+
+    def test_label_paths_and_mnemonics_keep_only_valid_selected_test_output(self):
+        self.events = self.events[:5]
+        self.selected = ["@//pkg:cut_test", "//:root_test", "@@ext+//nested/pkg:dir/test",
+                         "//pkg:../escape", "//../outside:bad_test", "@@..//pkg:bad_test",
+                         "//pkg:bad_config", "//pkg:non_test", "//pkg:unconfigured_test"]
+        valid = {
+            "fixture-fastbuild/pkg/cut_test/test.log": b"partial log\n",
+            "fixture-fastbuild/pkg/cut_test/test.outputs/part.txt": b"partial output\n",
+            "fixture-fastbuild/root_test/test.log": b"root label\n",
+            "fixture-fastbuild/external/ext+/nested/pkg/dir/test/test.log": b"external label\n",
+        }
+        self.put(self.fast.parent / "root_test/test.log", b"root label\n")
+        self.put(self.fast.parent / "external/ext+/nested/pkg/dir/test/test.log", b"external label\n")
+        self.put(self.fast.parent / "escape/test.log", b"invalid label name decoy\n")
+        self.put(self.fast.parent.parent / "outside/bad_test/test.log", b"invalid label package decoy\n")
+        self.put(self.fast / "bad_test/test.log", b"invalid external repository decoy\n")
+        self.put(self.root / "fixture-fastbuild/testlogs/pkg/bad_config/test.log", b"invalid mnemonic decoy\n")
+        self.put(self.fast / "non_test/test.log", b"not a test\n")
+        self.put(self.fast / "unconfigured_test/test.log", b"no configured event\n")
+        self.events.append({"id": {"configuration": {"id": "bad"}},
+                            "configuration": {"mnemonic": "../fixture-fastbuild"}})
+        for label in ("@@//pkg:cut_test", "//:root_test", "@@ext+//nested/pkg:dir/test",
+                      "//pkg:../escape", "//../outside:bad_test", "@@..//pkg:bad_test"):
+            self.events.append(self.configured(label, ["target"]))
+        self.events.append(self.configured("//pkg:bad_config", ["bad"]))
+        non_test = self.configured("//pkg:non_test", ["target"])
+        del non_test["configured"]["testSize"]
+        self.events.append(non_test)
+        proc = self.collect()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.tree(self.out / "unfinished"), self.expected_tree(valid))
+        self.assertEqual((self.out / "test-results.jsonl").read_bytes(), b"")
+        self.assertFalse((self.out / "testlogs").exists())
+        self.assertEqual({path.name for path in self.out.iterdir()},
+                         {"bep.json", "targets.txt", "test-results.jsonl", "unfinished"})
+
+    def test_freshness_is_strict_and_relative_to_each_invocation(self):
+        self.put(self.fast / "cut_test/exact-start", b"not newer\n", mtime_ns=1797018954260000000)
+        self.put(self.fast / "cut_test/one-nanosecond-later", b"newer\n", mtime_ns=1797018954260000001)
+        self.unfinished_files["fixture-fastbuild/pkg/cut_test/one-nanosecond-later"] = b"newer\n"
+        proc = self.collect()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assert_retained_prefix()
+        self.out = self.runner / "bazel-test/later-invocation"
+        self.events[0]["started"]["startTimeMillis"] = "1797018974260"
+        proc = self.collect()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(self.tree(self.out / "unfinished"), {})
+        self.assert_results()
+
+    def test_missing_discovery_evidence_does_not_manufacture_unfinished_results(self):
+        original = self.events
+        for missing in ("started", "workspaceInfo", "configuration", "targets", "bep"):
+            with self.subTest(missing=missing):
+                self.events = [event for event in original
+                               if missing not in event and missing not in event.get("id", {})]
+                self.out = self.runner / "bazel-test" / f"missing-{missing}"
+                proc = self.collect(write_bep=missing != "bep", write_targets=missing != "targets")
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(self.tree(self.out / "unfinished"), {})
+                if missing == "bep":
+                    self.assertFalse((self.out / "test-results.jsonl").exists())
+                else:
+                    self.assert_results()
+                    self.assertEqual(self.tree(self.out / "testlogs"), self.expected_tree(self.finished_files))
 
 
 class Expressions(unittest.TestCase):
