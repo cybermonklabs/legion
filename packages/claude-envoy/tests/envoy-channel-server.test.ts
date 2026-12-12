@@ -2066,9 +2066,9 @@ test("drops a malformed targeted frame that has no reply address", async () => {
   expect(replies).toEqual([])
 })
 
-/** The variables a pod's broker trade reads beside DISPATCH_URL, which `isolatePaneEnvironment`
- *  leaves alone: each test that sets one restores the process's own value after it. They are
- *  cipher-client's own list, less the home directories every process keeps. */
+/** The variables this test clears and restores for its synthetic broker trade, including selectors
+ *  also cleared by `isolatePaneEnvironment`: cipher-client's list plus DISPATCH_TOKEN_BROKER, less
+ *  the home directories every process keeps. */
 const brokerVariables = [
   "DISPATCH_TOKEN_BROKER",
   ...BROKER_VARIABLES.filter((name) => name !== "HOME" && name !== "XDG_STATE_HOME"),

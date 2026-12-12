@@ -3,16 +3,21 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 
-// Every variable an in-process resolver reads that a Legion pane or the caller's own session
-// carries: sessionDispatchSettings (DISPATCH_URL; DISPATCH_TOKEN_FILE ahead of DISPATCH_TOKEN), the
-// Envoy credentials (ENVOY_TOKEN_FILE ahead of ENVOY_TOKEN), and what picks the envoy.json both read
-// (CLAUDE_CONFIG_DIR, then ENVOY_CONFIG_FILE, then XDG_CONFIG_HOME). A fixture that sets only the
-// plain token would still send the pane's real one, and a file pointer that does not resolve fails
-// the client outright.
+// The Dispatch URL and credential selectors a fixture can inherit from a Legion pane or the caller's
+// session: broker selection ahead of bearer credentials, DISPATCH_TOKEN_FILE ahead of DISPATCH_TOKEN,
+// and ENVOY_TOKEN_FILE ahead of ENVOY_TOKEN. Also isolate what picks the envoy.json both clients read
+// (CLAUDE_CONFIG_DIR, then ENVOY_CONFIG_FILE, then XDG_CONFIG_HOME). A fixture that sets only a plain
+// token could otherwise select the caller's broker or token file; a file pointer that does not
+// resolve fails the client outright.
 const paneVariables = [
   "DISPATCH_URL",
   "DISPATCH_TOKEN",
   "DISPATCH_TOKEN_FILE",
+  "DISPATCH_TOKEN_BROKER",
+  "DISPATCH_TOKEN_BROKER_READ",
+  "DISPATCH_TOKEN_BROKER_AS_OF",
+  "DISPATCH_BROKER_TOKEN_FILE",
+  "DISPATCH_BROKER_DPOP_KEY_FILE",
   "ENVOY_TOKEN",
   "ENVOY_TOKEN_FILE",
   "CLAUDE_CONFIG_DIR",
