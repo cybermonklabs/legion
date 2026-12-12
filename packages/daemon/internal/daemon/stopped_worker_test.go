@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -508,8 +509,8 @@ func TestAFreedSlotGoesPastTheStoppedIssueToTheNextInLine(t *testing.T) {
 	// A failed read below must not leave the lock held: the pool's close at cleanup waits for
 	// this connection.
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	if err := intake.SerializeFacts(context.Background(), lock); err != nil {
-		t.Fatalf("take the lock every fact applies under, which holds the daemon's passes: %v", err)
+	if err := testpg.TakeExclusive(context.Background(), lock); err != nil {
+		t.Fatalf("take the project barrier exclusive, which holds the daemon's passes: %v", err)
 	}
 	theOperatorStops(t, d, stoppedTester)
 	finish(t, pool, record.NewStore(), other)
@@ -600,10 +601,11 @@ func holdFacts(t *testing.T, pool *store.Pool) *factHold {
 		t.Fatalf("open the pool the fact lock is held on: %v", err)
 	}
 	counted := store.NewPool(raw)
+	counted.UseProject(testpg.Project)
 	t.Cleanup(counted.Close)
 	hold := &factHold{pool: counted}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), counted, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `select (classid::bigint << 32) | objid::bigint from pg_locks

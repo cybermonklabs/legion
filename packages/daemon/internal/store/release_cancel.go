@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // This file is the cancel of an idle release that did not finish (CancelIssueRelease), the cancel a
@@ -258,10 +258,7 @@ func (s *Store) cancelIssueRelease(ctx context.Context, project, issue string, w
 		return ReleaseCancelled{}, err
 	}
 	var cancelled ReleaseCancelled
-	err := Transact(pg.InClass(ctx, pg.ClassFacts), s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	err := TransactScoped(pg.InClass(ctx, pg.ClassFacts), s.pool, "cancel issue release", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		cancelled = ReleaseCancelled{}
 		var first, wake, last, recorded int64
 		var suspended []string

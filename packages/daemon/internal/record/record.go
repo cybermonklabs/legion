@@ -4432,7 +4432,7 @@ type Store interface {
 	// each withdrawal of shown, matched by its defect and its time: the withdrawals a version of
 	// close-wait.md that Dispatch took said, so the next version does not say them again. A
 	// withdrawal the wait gained since that version was rendered stays. The caller holds the lock
-	// the workflow writes the wait under (treelifecycle.Serialize), so no write of it falls between
+	// the workflow writes the wait under (the project barrier), so no write of it falls between
 	// this read and this write.
 	ClearWaitWithdrawals(ctx context.Context, tx pgx.Tx, issue string, shown []WaitWithdrawal) error
 	// WithdrawDefect ends the open reported defect or request id of issue with reason, at at. It

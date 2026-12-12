@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -104,7 +105,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 				// Admission's first-phase transition settles the plan and starts its first step.
 				// The canonical merge fixture then stands that task at its merge.
 				if err := store.Transact(pg.InClass(engine.OpenFact(ctx), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-					if err := intake.SerializeFacts(ctx, tx); err != nil {
+					if err := testpg.TakeExclusive(ctx, tx); err != nil {
 						return err
 					}
 					issue, err := records.Issue(ctx, tx, key)
@@ -169,7 +170,7 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 			if tc.nextChange {
 				// The close judge's transition opens the next generation, not a seeded counter.
 				if err := store.Transact(pg.InClass(engine.OpenFact(ctx), pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-					if err := intake.SerializeFacts(ctx, tx); err != nil {
+					if err := testpg.TakeExclusive(ctx, tx); err != nil {
 						return err
 					}
 					issue, err := records.Issue(ctx, tx, key)

@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -314,10 +314,7 @@ func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxR
 	}
 	observed := cmp.Or(notice.ResendOf, row.ID)
 	recorded, reported := false, false
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if err = treelifecycle.Serialize(ctx, tx); err != nil {
-			return err
-		}
+	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), r.pool, "record a no-reader notice", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) (err error) {
 		if reported, err = r.records.Processed(ctx, tx, reholdMarks, mark); err != nil || reported {
 			return err
 		}

@@ -98,9 +98,9 @@ import (
 //
 // It is the machine that asks, because the machine owns the pending delivery: it holds its own
 // lock and asks this in a short read-only transaction of its own, as rootHears is asked. A send
-// that dropped an item then queues the reconcile in a second transaction, serialized with every
-// fact (intake.SerializeFacts), as rootTask's write is, since every writer of that row takes the
-// fact lock so that none queues a second beside one still to run; it takes no lock of the daemon's.
+// that dropped an item then queues the reconcile in a second transaction, under the project barrier
+// held exclusive, as rootTask's write is, since every writer of that row takes the barrier so that
+// none queues a second beside one still to run; it takes no lock of the daemon's.
 func (w *workflowRuntime) designNews(ctx context.Context, c supervise.Claim, d supervise.Delivery) (string, []byte, error) {
 	if len(d.News) == 0 {
 		return d.Task, d.News, nil

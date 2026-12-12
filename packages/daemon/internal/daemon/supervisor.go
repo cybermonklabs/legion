@@ -611,7 +611,7 @@ func (s *supervisor) supervised() []*supervise.Machine {
 // for the readers that must not wait on a Create: every read of a claim through the outbox's
 // supervisedClaim, the engine's reads of a step's agent and of its agents' totals (stepAgent,
 // readTotals), and the pump's read of a launch's profile (keepFinal). Create holds mu across the
-// store's AdmitClaim, which waits on the fact lock (intake.SerializeFacts), so a reader holding
+// store's AdmitClaim, which waits on the project barrier (store.TransactScoped), so a reader holding
 // that lock and waiting on mu would wait on a Create that waits on it, which nothing in
 // PostgreSQL can see or break. A reader outside a fact's transaction would wait out the Create's
 // store write. A claim whose Create has not added its machine yet is not found, as it was not

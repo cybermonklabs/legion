@@ -2,21 +2,21 @@ package store
 
 import (
 	"context"
-	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 )
 
-// Pool keeps the fact turn beside the daemon's Postgres pool.
+// Pool keeps the fact gate (FactGate) beside the daemon's Postgres pool.
 type Pool struct {
-	pg       *pg.Pool
-	factTurn chan struct{}
+	pg   *pg.Pool
+	gate factGate
 }
 
-func wrapPool(p *pg.Pool) *Pool { return &Pool{pg: p, factTurn: make(chan struct{}, 1)} }
+func wrapPool(p *pg.Pool) *Pool { return &Pool{pg: p} }
 
 // NewPool wraps a pgx pool with the daemon's guard and argument rule.
 func NewPool(raw *pgxpool.Pool) *Pool { return wrapPool(pg.Wrap(raw)) }
@@ -27,28 +27,12 @@ func (p *Pool) PG() *pg.Pool { return p.pg }
 // PG returns the Postgres layer underlying the store.
 func (s *Store) PG() *pg.Pool { return s.pool.pg }
 
-// FactTurn waits for this pool's turn to apply a fact, which it gives to one caller at a time and
-// in the order they asked, and returns the release that hands it to the next; it returns ctx's
-// error, holding nothing, once ctx ends first. intake.ApplyFact takes it before it asks for a
-// connection and hands it on at its COMMIT. Facts apply one at a time anyway, each holding the
-// fact lock (intake.SerializeFacts, a transaction-scoped advisory lock) until it commits, so the
-// turn moves their wait out of the pool at a small cost: a fact that follows another at once now
-// begins its transaction after the other's COMMIT rather than beside it, about two round trips to
-// the server (the BEGIN and the lock) more per back-to-back fact. Without the turn, every fact
-// waiting on the lock held a connection while it waited, and a burst of facts larger than the pool
-// held every connection, so any other read of the pool queued behind the whole burst. With it, at
-// most one fact applied through ApplyFact on each pool waits on the lock: a second daemon process
-// on the same database holds a pool and a turn of its own, and so at most one more. The turn is
-// also taken by listing reconciliation, so its admission pass reports before another fact begins.
-// Other transactions that take the fact lock still hold a connection while waiting on it.
-func (p *Pool) FactTurn(ctx context.Context) (func(), error) {
-	select {
-	case p.factTurn <- struct{}{}:
-		return sync.OnceFunc(func() { <-p.factTurn }), nil
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	}
-}
+// UseProject sets the project whose barrier and tree keys the pool's transactions take
+// (pg.Pool.UseProject). The daemon calls it once at boot, before any transaction.
+func (p *Pool) UseProject(project string) { p.pg.UseProject(project) }
+
+// Project is the project UseProject set, or "".
+func (p *Pool) Project() string { return p.pg.Project() }
 
 func (p *Pool) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error) {
 	return p.pg.BeginRaw(ctx, options)

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -57,7 +58,7 @@ const designChangesAttempts = 3
 //     next reconcile asks the history again, nothing being told from the unread row while that
 //     one is pending (readNewsRecorded). So every read this row makes ends within its bounded
 //     attempts, and a merger held for the news is released then (mergerWaitsForTheDesignGate).
-//  4. In one transaction under the fact lock (intake.SerializeFacts), it settles each owed member
+//  4. In one transaction under the project barrier held exclusive, it settles each owed member
 //     (settleNews).
 //  5. In that same transaction, it settles the tree root's architect row, and queues the root
 //     architect's news-only start when that row is owed.
@@ -811,14 +812,11 @@ func (w *workflowRuntime) queueOwedDesignNews(ctx context.Context) error {
 }
 
 // queueDesignNews queues the reconcile of each of trees' news (record.QueueDesignNews), in one
-// transaction serialized with every fact (intake.SerializeFacts), which every writer of that row
+// transaction under the project barrier held exclusive, as every fact runs, which every writer of that row
 // takes so that none queues a second beside one still to run. The lanes are woken as it commits.
 func (w *workflowRuntime) queueDesignNews(ctx context.Context, trees []string) error {
 	now := time.Now().UTC()
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("serialize the queue with every fact: %w", err)
-		}
+	if err := store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), w.pool, "queue design news", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, tree := range trees {
 			if err := record.QueueDesignNews(ctx, w.records, tx, tree, now); err != nil {
 				return err

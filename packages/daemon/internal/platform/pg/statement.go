@@ -69,9 +69,6 @@ type Statement struct {
 	send sender
 	// err is a refusal the constructor found, which the transaction returns before it sends anything.
 	err error
-	// fact is whether the statement takes the fact lock (Lock(KeyApplyFact)), which a transaction
-	// sends only when its connection counts in facts, as TakeLock does (errFactLockClass).
-	fact bool
 }
 
 // sender sends a statement's text with its arguments: on q, as Exec, Query or QueryRow, or onto b,
@@ -170,7 +167,7 @@ func Lock(key Key, params ...any) Statement {
 	if err != nil {
 		return Statement{kind: KindLock, err: err}
 	}
-	return Statement{kind: KindLock, send: textSender(sql, params), fact: key == KeyApplyFact}
+	return Statement{kind: KindLock, send: textSender(sql, params)}
 }
 
 // LockEach takes the registry's per-row lock for key, with args bound in its statement.
@@ -275,7 +272,6 @@ func (b *Batch) Queue(s Statement) {
 		return
 	}
 	b.write = b.write || s.kind == KindWrite
-	b.fact = b.fact || s.fact
 	s.send(context.Background(), opQueue, nil, &b.queued)
 }
 

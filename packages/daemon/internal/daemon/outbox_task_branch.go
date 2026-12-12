@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -109,7 +110,7 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 func (r *outbox) writeJoinConflicts(ctx context.Context, row record.OutboxRow, joined record.PlanTask, conflicts []string) error {
 	var generation uint64
 	var written bool
-	if err := serializedTx(ctx, r.pool, "serialize the write with every fact", func(ctx context.Context, tx pgx.Tx) error {
+	if err := serializedTx(ctx, r.pool, "write a task's join conflicts", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		issue, err := r.records.Issue(ctx, tx, joined.Issue)
 		if err != nil {
 			return err

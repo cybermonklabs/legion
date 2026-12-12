@@ -23,11 +23,13 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
@@ -68,7 +70,7 @@ func newWindowRig(t *testing.T, during func(rig *taskBranchRig), tasks ...planne
 // GitHub's goroutine, so a failure is reported, not fatal.
 func asAFact(t *testing.T, rig *taskBranchRig, what string, write func(ctx context.Context, tx pgx.Tx) error) {
 	t.Helper()
-	if err := serializedTx(context.Background(), rig.pool, "take the fact lock", write); err != nil {
+	if err := serializedTx(context.Background(), rig.pool, "take the barrier", treelock.Exclusive(), write); err != nil {
 		t.Errorf("%s: %v", what, err)
 	}
 }
@@ -236,8 +238,8 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 			t.Errorf("begin the later version's fact: %v", err)
 			return
 		}
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			t.Errorf("take the fact lock: %v", err)
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			t.Errorf("take the project barrier: %v", err)
 		}
 		if err := laterVersionDropsC(ctx, rig, tx); err != nil {
 			t.Errorf("give the later version that drops c from d's needs: %v", err)

@@ -63,6 +63,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -596,6 +597,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		return err
 	}
+	// Every write the daemon runs under the project barrier names this project's barrier
+	// (treelock.Take), and `fact_scope: serial` makes every one of them take it exclusive.
+	st.Pool().UseProject(cfg.Project)
+	treelock.UseSerial(cfg.FactScope == config.FactScopeSerial)
 	// The project's hold is the first thing after the open, before the claims check, the
 	// migrations and the boot's record: a live daemon of the project on this database is waited for
 	// and then refused by name (takeProjectHold), before this boot reads or writes the store. A stop
@@ -4773,20 +4778,16 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 	s.wake(row.Issue, row.Kind)
 }
 
-// serializedTx runs write in one Transact under the lock every fact applies under
-// (intake.SerializeFacts), so no fact applies with a copy of a record read before write wrote it
-// or read it: the backfill's writes (fillRepositories, nameRepositories), the rename pass's
-// (renamePass.write), the refresher's read of the live records (refreshLive) and the write of a
-// task's join conflicts (writeJoinConflicts). write runs on the transaction's context, where its
-// commit hooks register (pg.OnCommit). A lock not taken is the error what names, wrapping the
-// lock's own.
-func serializedTx(ctx context.Context, pool *store.Pool, what string, write func(ctx context.Context, tx pgx.Tx) error) error {
-	return store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
-			return fmt.Errorf("%s: %w", what, err)
-		}
-		return write(ctx, tx)
-	})
+// serializedTx runs write in one transaction under scope's barrier and keys (store.TransactScoped),
+// so no fact applies with a copy of a record read before write wrote it or read it: the
+// backfill's writes (fillRepositories, nameRepositories), the rename pass's (renamePass.write),
+// the refresher's read of the live records (refreshLive) and the write of a task's join conflicts
+// (writeJoinConflicts), each of which passes treelock.Exclusive. write runs on the transaction's
+// context, where its commit hooks register (pg.OnCommit). The refresher's subscription update runs
+// outside this transaction and after it, in its commit hook (hearRecorded): a stream call made
+// inside a transaction holds a connection idle while JetStream answers.
+func serializedTx(ctx context.Context, pool *store.Pool, what string, scope treelock.Scope, write func(ctx context.Context, tx pgx.Tx) error) error {
+	return store.TransactScoped(pg.InClass(ctx, pg.ClassFacts), pool, what, scope, write)
 }
 
 // State is the project's state through tx, and the project's claims it read through tx to build

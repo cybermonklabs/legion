@@ -23,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/lockwaittest"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -2135,7 +2136,7 @@ func TestAFactWhoseContextEndsWhileItWaitsForItsTurnTakesNoConnection(t *testing
 	raw := migratedPool(t)
 	pool := store.NewPool(raw)
 	ctx := context.Background()
-	held, err := pool.FactTurn(ctx)
+	held, err := pool.FactGate(ctx, true)
 	if err != nil {
 		t.Fatalf("take the pool's turn: %v", err)
 	}
@@ -2148,7 +2149,7 @@ func TestAFactWhoseContextEndsWhileItWaitsForItsTurnTakesNoConnection(t *testing
 	waiting, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
 	defer cancel()
 	_, err = ApplyFact(waiting, pool, "test", "turn-ends", DispatchConsumerPosition{AckFloorStream: 1}, handler)
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "wait for the pool's turn to apply fact test/turn-ends") {
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "wait for the pool's fact gate") {
 		t.Fatalf("ApplyFact while another holds the turn = %v, want the wait for the turn ended by its context", err)
 	}
 	if got := raw.Stat().AcquireCount(); got != acquired || ran {
