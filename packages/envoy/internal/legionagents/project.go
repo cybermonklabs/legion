@@ -37,8 +37,9 @@ func ValidateProject(project string) error {
 	return nil
 }
 
-// PutProject records project's answering record and answers it as stored. A project token or an
-// updated_at that is not an RFC 3339 UTC time is refused with ErrInvalid and nothing written.
+// PutProject records project's answering record under ctx and the store's per-call bound
+// (WithReadWait), and answers it as stored. A project token or an updated_at that is not an
+// RFC 3339 UTC time is refused with ErrInvalid and nothing written.
 func (s *Store) PutProject(ctx context.Context, project string, record Project) (Project, error) {
 	if err := ValidateProject(project); err != nil {
 		return Project{}, err
@@ -53,7 +54,9 @@ func (s *Store) PutProject(ctx context.Context, project string, record Project) 
 	if err := ctx.Err(); err != nil {
 		return Project{}, fmt.Errorf("write legion project %s: %w", project, err)
 	}
-	if _, err := s.bucket().Put(projectKey(project), value); err != nil {
+	callCtx, cancel := context.WithTimeout(ctx, s.readWait)
+	defer cancel()
+	if _, err := s.bucket().PutWithin(callCtx, projectKey(project), value); err != nil {
 		return Project{}, fmt.Errorf("write legion project key %s: %w", projectKey(project), err)
 	}
 	return record, nil
