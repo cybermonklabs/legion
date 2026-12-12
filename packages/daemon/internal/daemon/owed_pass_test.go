@@ -793,9 +793,10 @@ func TestAnOwedPassIsAppliedAfterTheRestOnTheWholeDaemon(t *testing.T) {
 	}
 }
 
-// Confirming an architect's task owes a pass even though the confirmation was stored outside
-// the fact transaction. The daemon's timer, not the confirmation, runs that pass.
-func TestTaskConfirmationOwesThePassThatStartsThePersonWait(t *testing.T) {
+// Confirming an architect's task owes a pass even though the supervisor stored the confirmation
+// outside the fact transaction. The confirmation runs no pass of its own; the owed-pass timer runs
+// it, and the root waits on the person within one owed-pass rest of the confirmation.
+func TestATaskConfirmationOwesItsPass(t *testing.T) {
 	t.Parallel()
 	const root, token = "LEGION-208", "legion-legion-legion-208-architect"
 	r := &admissionStateRig{stateRig: newStateRig(t)}
@@ -839,27 +840,45 @@ func TestTaskConfirmationOwesThePassThatStartsThePersonWait(t *testing.T) {
 	if _, err := r.pool.Exec(t.Context(), `update pending_task_deliveries set confirmed_at = now() where claim_token = $1`, token); err != nil {
 		t.Fatal(err)
 	}
+	owedNow := func() uint64 {
+		timer.mu.Lock()
+		defer timer.mu.Unlock()
+		return timer.owed
+	}
+	owedBefore := owedNow()
+	confirmedAt := clock.Now()
 	r.applyUnsettled(t, "supervise", "confirmation", intake.TaskConfirmed{Issue: root, Role: claim.RoleArchitect, Generation: 1})
 	if got := readIssue(t, r.pool, root); got.Phase != phase.Admitted {
 		t.Fatalf("root phase at confirmation = %s, want admitted until the owed pass", got.Phase)
 	}
-	if lines := linesOf(t, logged, loadPassMsg); len(lines) != 1 || lines[0]["fact"] != "intake.ControllerTick" {
-		t.Fatalf("passes at confirmation = %v, want only the earlier tick", lines)
+	for _, line := range linesOf(t, logged, loadPassMsg) {
+		if line["fact"] == "intake.TaskConfirmed" {
+			t.Fatalf("the confirmation ran a pass of its own: %v", line)
+		}
 	}
-	due := owedPassStart.Add(owedPassRest)
-	testwait.Until(t, "the confirmation's owed pass timer", func() ([]time.Time, bool) {
+	if got := owedNow(); got != owedBefore+1 {
+		t.Fatalf("owed count after the confirmation = %d, want %d", got, owedBefore+1)
+	}
+	due, owed := timer.due()
+	if !owed {
+		t.Fatal("the confirmation left no pass owed")
+	}
+	deadline := confirmedAt.Add(due.rest)
+	testwait.Until(t, "the owed-pass timer to arm", func() ([]time.Time, bool) {
 		armed := clock.Armed()
-		return armed, len(armed) == 1 && armed[0].Equal(due)
+		return armed, len(armed) == 1
 	})
-	clock.Set(due)
-	testwait.Eventually(t, "the root to wait on the person", func() bool {
+	clock.Set(deadline)
+	// The fake clock stands at the deadline: a pass armed later never fires, so a bounded real wait
+	// tells an owed pass at the deadline from one delayed past it.
+	testwait.WithinPolling(t, 10*time.Second, 25*time.Millisecond, "the root to wait on the person by the owed-pass deadline", func() bool {
 		return readIssue(t, r.pool, root).Phase == phase.AwaitingPerson
 	})
 	passes := testwait.Until(t, "the owed pass line", func() ([]map[string]any, bool) {
 		lines := linesOf(t, logged, loadPassMsg)
 		return lines, len(lines) == 2
 	})
-	if passes[1]["fact"] != "intake.OwedPass" {
+	if passes[1]["fact"] != "intake.OwedPass" || passes[1]["owed"] != true {
 		t.Fatalf("second pass = %v, want the timer's owed pass", passes[1])
 	}
 }
