@@ -1,0 +1,7 @@
+{"before":"- [ ] One\n- [ ] Two","start":"- [ ] One\n- [ ] Two\n","after":"- [ ] One\n- \n- [ ] Two\n","items":[["One",null,1,false],["",null,1,null],["Two",null,1,false]]}
+{"before":"- [x] One\n- [ ] Two","start":"- [x] One\n- [ ] Two\n","after":"- [x] One\n- \n- [ ] Two\n","items":[["One",null,1,true],["",null,1,null],["Two",null,1,false]]}
+{"before":"- [ ] One\nlazy\n- [ ] Two","start":"- [ ] One lazy\n- [ ] Two\n","after":"- [ ] One\n- [ ] &#32;lazy\n- [ ] Two\n","items":[["One",null,1,false],[" lazy",null,1,false],["Two",null,1,false]]}
+{"before":"- [ ] One\n  more\n- [ ] Two","start":"- [ ] One more\n- [ ] Two\n","after":"- [ ] One\n- [ ] &#32;more\n- [ ] Two\n","items":[["One",null,1,false],[" more",null,1,false],["Two",null,1,false]]}
+{"before":"- [ ] One\n  - Kid\n- [ ] Two","start":"- [ ] One\n  - Kid\n- [ ] Two\n","after":"- [ ] One\n- - Kid\n- [ ] Two\n","items":[["One",null,1,false],["",null,1,null],["Kid","",2,null],["Two",null,1,false]]}
+{"before":"- [x] One\n\n  More\n- [ ] Two","start":"- [x] One\n\n  More\n- [ ] Two\n","after":"- [x] One\n- More\n- [ ] Two\n","items":[["One",null,1,true],["More",null,1,null],["Two",null,1,false]]}
+{"before":"- [ ] One","start":"- [ ] One\n","after":"- [ ] One\n- \n","items":[["One",null,1,false],["",null,1,null]]}

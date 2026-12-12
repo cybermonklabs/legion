@@ -76,18 +76,19 @@ Each step must exit 0; the first that does not ends the run.
 Steps 1 to 4 end the run at the first failure; steps 5 and 6 run every row.
 
 1. `install-head`, `contracts`.
-2. Four control clients, each `bun run build:web` with `textarea-list-keys.ts` changed, then restored, the build moved to `web/dist-<name>`:
+2. Five control clients, each `bun run build:web` with helper changes that are restored afterward, the build moved to `web/dist-<name>`:
    - `nopaste`: without the two lines `"insertFromPaste",` and `"insertFromPasteAsQuotation",`;
    - `nodrop`: without the line that keeps a drop's data (`dropping = { data, value: field.value }`);
    - `blank`: replaced by `textarea-list-tab.ts` of `50d32843f4c13983c0836f815f4b9cf5de7b706f`;
    - `r14`: replaced by `textarea-list-tab.ts` of `16fbb6d4e759aac7ab7208ad640914d0c5a5217a`.
+   - `marker-padding`: all non-test `textarea-list-*.ts` helper modules from `634779c1727272e71e6ad8b5a02d2ace7c88df21`, before marker-line tab expansion.
 
    Each passage must be in the file exactly once; each control commit is fetched by its SHA (`fetch-control-<name>`).
-   Then `helper-restored` (`git diff --exit-code` of the helper), `web-build` and `harness-server` (the dispatch-e2e server).
+   Then `helper-restored` (`git diff --exit-code` of every helper module), `web-build` and `harness-server` (the dispatch-e2e server).
 3. `initdb`, `pg-start`: a PostgreSQL of the run's own at `127.0.0.1:5433`, its data and socket under `$RUNNER_TEMP/pg`, with `pg_textsearch` preloaded, from `/usr/lib/postgresql/18/bin`.
-4. The files of `browser-probes/` copied into `packages/dispatch/e2e/` (the run stops where one would replace a file of the checkout): `tester-r17-probe.e2e.ts`, last round's probes, and `tester-kept-task-red.e2e.ts`, the tester's five kept-task cases, both as they were written.
-5. Rows that must pass, against the tested tree's client: the 30 groups of `browser-groups.json` and `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`).
-6. The 11 control rows of `browser-controls.json`, each against its control client (`DISPATCH_E2E_SERVER_WEB_DIST`): `expect` 0 must pass and 1 must fail.
+4. The files of `browser-probes/` copied into `packages/dispatch/e2e/` (the run stops where one would replace a file of the checkout): `tester-r17-probe.e2e.ts`, last round's probes; `tester-kept-task-red.e2e.ts`, the tester's five kept-task cases, as they were written; and `marker-padding.e2e.ts`, which drives Enter and Tab on marker lines whose padding or block indent holds tabs.
+5. Rows that must pass, against the tested tree's client: the 30 groups of `browser-groups.json`, `kept-task-cases` (`e2e/tester-kept-task-red.e2e.ts`) and `marker-padding-cases` (`e2e/marker-padding.e2e.ts`).
+6. The 15 control rows of `browser-controls.json`, each against its control client (`DISPATCH_E2E_SERVER_WEB_DIST`): `expect` 0 must pass and 1 must fail. The marker-padding client must still continue a bullet list but must fail the Enter-code, Tab-code and Enter-quote block-preservation assertions.
 
 Each row (`row-<label>`) is one spec file, with the grep after `::` in its entry, run by `bunx playwright test --workers=1 --retries=0 --reporter=line` on a database of its own.
 Whether a row held is decided by `row_verdict` of `scripts/e2e/lib/dispatch-browser-rows-job.py` in the tools checkout, the application's browser-rows driver.
@@ -110,6 +111,7 @@ Each step must answer as stated; the first that does not ends the run.
 | `paths` | `control-paths` | `10a030c2fe2187d7296169074bd14dbc889ad15a` | `^[a-z]+/two-markers(-empty)?$` | `Zed` failing along paste, drop and composition |
 | `blank` | `control-blank` | `50d32843f4c13983c0836f815f4b9cf5de7b706f` | `^[a-z]+/two-markers(-empty)?$` | `" Zed"` failing along paste, drop, insert-text and composition |
 | `r14` | `control-r14` | `16fbb6d4e759aac7ab7208ad640914d0c5a5217a` | `^[a-z]+/(two-markers-child\|tester-two-markers-nested\|blank-empty-child)$` | a failing case in each of the three bullet texts |
+| `marker-padding` | `control-marker-padding` | `634779c1727272e71e6ad8b5a02d2ace7c88df21` | the two Verification v37 tab-after-marker texts | a failing gate, and a failing key-stage comparison for Enter at `1:line-end` and Tab at `2:words-start` |
 | `kept-task` | `control-kept-task` | `d464bd5699b536581dc8c89cd71acc308f0cc784` | `^task/(empty-line-blank-box\|empty-box-no-space(-unchecked\|-nested\|-quoted)?)$` | a failing gate, and in each of the five texts an Enter case whose new item above the kept box fails after typing along all five paths |
 
 A failing case is one whose class is `differs`, `path-differs`, `taken-differs` or `render-error`.
@@ -188,8 +190,8 @@ These scripts keep its steps and controls, fetch every commit by SHA from GitHub
 | browser: the web job's client archive, `harness-server` | `web-build-<control>`, `helper-restored`, `web-build`, `harness-server` |
 | browser: `initdb`, `pg-start` | the same |
 | browser: the probe file written from the payload | `browser-probes/tester-r17-probe.e2e.ts`, byte for byte |
-| browser: the 30 groups, judged by exit 0 | the same 30 (`browser-groups.json`), judged by `row_verdict`; `kept-task-cases` added |
-| browser: the 11 control rows, judged by exit 0 or not | the same 11 (`browser-controls.json`), judged by `row_verdict` |
+| browser: the 30 groups, judged by exit 0 | the same 30 (`browser-groups.json`), judged by `row_verdict`; `kept-task-cases` and `marker-padding-cases` added |
+| browser: the 11 control rows, judged by exit 0 or not | the same 11 (`browser-controls.json`), judged by `row_verdict`, plus four marker-padding control rows |
 | compare: `checkout-control*`, `install-control*`, `control*-expected-failure`, `control*-proof` for 4dfd60d8, 10a030c2, 50d32843 and 16fbb6d4 | the same steps, texts and proofs (`lib/compare_proofs.py`), the typed comparisons read at the key's caret |
 | — | compare: `fixtures`, and the kept-task control at d464bd56 |
 | compare: `compare` with `SHARDS=4` | `compare` with `SHARDS=<shards>` (default 4), over the whole set or `--texts` |

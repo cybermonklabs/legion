@@ -34,6 +34,8 @@ CONTROLS = [
     ('r14', 'control-r14', '16fbb6d4e759aac7ab7208ad640914d0c5a5217a', '^[a-z]+/(two-markers-child|tester-two-markers-nested|blank-empty-child)$'),
     ('kept-task', 'control-kept-task', 'd464bd5699b536581dc8c89cd71acc308f0cc784',
      '^task/(empty-line-blank-box|empty-box-no-space(-unchecked|-nested|-quoted)?)$'),
+    ('marker-padding', 'control-marker-padding', '634779c1727272e71e6ad8b5a02d2ace7c88df21',
+     '^(numbered/dimensions/tab-after-nested-marker/newline-widens-indented-code|bullet/dimensions/tab-after-nested-marker/tab-sinks-indented-code)$'),
 ]
 
 

@@ -4,14 +4,13 @@
 At the checkout under test (/work/src, JOB_HEAD merged with JOB_MERGE_WITH where that is set):
 
 1. the install and Dispatch's contracts;
-2. four control clients, each Dispatch's web build with textarea-list-keys.ts changed and then
-   restored: nopaste and nodrop each without one exact passage of it, blank and r14 each with
-   textarea-list-tab.ts of a control commit in its place; then a check that the helper is as it
-   was, the web build of the checkout itself and the dispatch-e2e server;
+2. five control clients: nopaste and nodrop omit their respective input paths; blank and r14 use
+   an earlier helper; marker-padding uses the pre-fix helper modules. Restore the modules after
+   each build, then build the checkout's own client and dispatch-e2e server;
 3. a PostgreSQL of the run's own, its data and socket under $RUNNER_TEMP/pg, at 127.0.0.1:5433;
 4. the probe files of browser-probes/ copied into packages/dispatch/e2e/;
-5. each group of browser-groups.json, and the tester's kept-task cases
-   (browser-probes/tester-kept-task-red.e2e.ts), against the checkout's own client: each must pass;
+5. each group of browser-groups.json, the tester's kept-task cases and marker-padding cases
+   against the checkout's own client: each must pass;
 6. each control row of browser-controls.json against its control client: `expect` 0 must pass
    and 1 must fail.
 
@@ -43,14 +42,20 @@ import job as jobs  # noqa: E402
 
 GROUPS = json.loads((HERE / 'browser-groups.json').read_text())
 KEPT_TASK = {'label': 'kept-task-cases', 'entry': 'e2e/tester-kept-task-red.e2e.ts'}
+MARKER_PADDING = {'label': 'marker-padding-cases', 'entry': 'e2e/marker-padding.e2e.ts'}
 CONTROL_ROWS = json.loads((HERE / 'browser-controls.json').read_text())
 HELPER = 'packages/dispatch/web/src/features/conversation/textarea-list-keys.ts'
 CONTROL_FILE = 'packages/dispatch/web/src/features/conversation/textarea-list-tab.ts'
+HELPER_DIR = 'packages/dispatch/web/src/features/conversation'
+# The application commit before the marker-padding fix: its textarea-list helper modules make the
+# marker-padding control client.
+MARKER_PADDING_CONTROL = '634779c1727272e71e6ad8b5a02d2ace7c88df21'
 CONTROL_CLIENTS = [
     ('nopaste', 'without', '  "insertFromPaste",\n  "insertFromPasteAsQuotation",\n'),
     ('nodrop', 'without', '        if (data && !leftAlone(event, field)) dropping = { data, value: field.value };\n'),
     ('blank', 'commit', '50d32843f4c13983c0836f815f4b9cf5de7b706f'),
     ('r14', 'commit', '16fbb6d4e759aac7ab7208ad640914d0c5a5217a'),
+    ('marker-padding', 'helpers', MARKER_PADDING_CONTROL),
 ]
 PG_BIN = Path('/usr/lib/postgresql/18/bin')
 PG_URL = 'postgres://legion_test@127.0.0.1:5433/'
@@ -64,24 +69,34 @@ def rows_program():
     return module
 
 
+def helper_modules():
+    """The textarea-list helper's source modules in the checkout, its tests and fixtures left out."""
+    return sorted(path.relative_to(jobs.SRC).as_posix() for path in (jobs.SRC / HELPER_DIR).glob('textarea-list-*.ts')
+                  if not path.name.endswith(('.test.ts', '-fixture.ts')))
+
+
 def build_control_clients(job, dispatch):
-    helper = jobs.SRC / HELPER
-    original = helper.read_bytes()
+    modules = helper_modules()
+    originals = {path: (jobs.SRC / path).read_bytes() for path in modules}
     for name, how, what in CONTROL_CLIENTS:
         if how == 'commit':
-            control = job.file_at('fetch-control-' + name, what, CONTROL_FILE)
+            controls = {HELPER: job.file_at('fetch-control-' + name, what, CONTROL_FILE)}
+        elif how == 'helpers':
+            controls = job.files_at('fetch-control-' + name, what, modules)
         else:
             passage = what.encode()
-            if original.count(passage) != 1:
+            if originals[HELPER].count(passage) != 1:
                 raise jobs.Failure('control client ' + name + ': its passage is not in ' + HELPER + ' exactly once')
-            control = original.replace(passage, b'')
-        helper.write_bytes(control)
+            controls = {HELPER: originals[HELPER].replace(passage, b'')}
         try:
+            for path, control in controls.items():
+                (jobs.SRC / path).write_bytes(control)
             job.run('web-build-' + name, ['bun', 'run', 'build:web'], dispatch)
         finally:
-            helper.write_bytes(original)
+            for path, original in originals.items():
+                (jobs.SRC / path).write_bytes(original)
         shutil.move(str(dispatch / 'web/dist'), str(dispatch / ('web/dist-' + name)))
-    job.run('helper-restored', ['git', 'diff', '--exit-code', '--', HELPER], jobs.SRC)
+    job.run('helper-restored', ['git', 'diff', '--exit-code', '--', *modules], jobs.SRC)
 
 
 def copy_probes(job, dispatch):
@@ -148,7 +163,7 @@ def body(job):
                          'start'], pg_dir)
     copy_probes(job, dispatch)
     job.state['rows'] = {}
-    failed = [group['label'] for group in GROUPS + [KEPT_TASK]
+    failed = [group['label'] for group in GROUPS + [KEPT_TASK, MARKER_PADDING]
               if not run_row(job, verdicts, server, dispatch, group['label'], group['entry'], 'pass')]
     wrong = [row['label'] for row in CONTROL_ROWS
              if not run_row(job, verdicts, server, dispatch, row['label'], row['entry'], 'pass' if row['expect'] == 0 else 'fail', row['dist'])]

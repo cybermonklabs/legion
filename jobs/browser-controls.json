@@ -64,5 +64,29 @@
     "entry": "e2e/textarea-list-continue.e2e.ts::comment: the newline key at the end of an item.s words that a blank line and a sublist follow",
     "dist": "dist-r14",
     "expect": 1
+  },
+  {
+    "label": "control-marker-padding-continue",
+    "entry": "e2e/textarea-list-continue.e2e.ts::comment: bullet list continues on the newline key, with native undo and sent Markdown$",
+    "dist": "dist-marker-padding",
+    "expect": 0
+  },
+  {
+    "label": "control-marker-padding-enter-code",
+    "entry": "e2e/marker-padding.e2e.ts::marker padding preserves blocks: Enter, nested indented code$",
+    "dist": "dist-marker-padding",
+    "expect": 1
+  },
+  {
+    "label": "control-marker-padding-tab-code",
+    "entry": "e2e/marker-padding.e2e.ts::marker padding preserves blocks: Tab, nested indented code$",
+    "dist": "dist-marker-padding",
+    "expect": 1
+  },
+  {
+    "label": "control-marker-padding-enter-quote",
+    "entry": "e2e/marker-padding.e2e.ts::marker padding preserves blocks: Enter, quote before code$",
+    "dist": "dist-marker-padding",
+    "expect": 1
   }
 ]

@@ -1,0 +1,1784 @@
+// Compares a textarea's list keys (textarea-list-tab.ts) with the Proof editor's over the generated
+// set (cases.ts). Two steps, each run with bun from <root>/packages/proof-editor:
+//
+//   bun run.ts collect --root <checkout> --out <dir> [--shard i/n] [--texts <regex>]
+//   bun run.ts compare --root <checkout> --out <dir> (--stand-in | --go) [--partial] [--list n] [--match <regex>]
+//
+// collect presses each case's key in both boxes, then, where the key changed both boxes, puts each
+// word shape in along each typing path, and writes records-i-of-n.jsonl, and the editor's
+// documents, each once, documents-i-of-n.json, with each one's own items and blocks and
+// getMarkdown() beside it, states-i-of-n.json; shard 1 also holds the validation readings and each
+// text's starting document. The Go step renders each documents file into renderings-i-of-n.json
+// (run-job.sh).
+// compare reads every shard in the directory, checks that they hold the whole generated set once
+// (else the gate fails, or with --partial reads PARTIAL), and writes compare-<mode>/:
+// results.jsonl, summary.txt and differs.txt. README.md says more.
+import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import {
+  type CaseSpec,
+  dimensionMatrix,
+  type ItemPlaces,
+  itemPlaces,
+  type Key,
+  type MdNode,
+  offsetOf,
+  r7Offset,
+  placeLabel,
+  planSet,
+  type TextSpec,
+  withPlaceholders,
+} from "./cases.ts";
+import {
+  asTasks,
+  type Block,
+  blocksAsTasks,
+  definitionsOf,
+  type GfmItem,
+  checkedHtmlBlocks,
+  type HtmlReading,
+  joinLinksSplitAtBreaks,
+  keyCaretAt,
+  type Leaf,
+  listBlocks,
+  listItems,
+  markdownLeaves,
+  personCaret,
+  sameBlocks,
+  sameItems,
+} from "./items.ts";
+import {
+  editorBlocks,
+  type EditorItem,
+  editorItems,
+  editorPlaceOf,
+  type Helper,
+  loadEditor,
+  loadHelper,
+  type MarksEditor,
+  type PmView,
+} from "./editor.ts";
+import {
+  CLASSES,
+  type Compared,
+  classify,
+  EDITOR_DEFECT,
+  FAILING,
+  HELD_NO_OP,
+  NAMED,
+  NO_OP_CHANGED,
+  pathsDiffering,
+} from "./named.ts";
+import { boxEmptySinkColumns, NO_OP_KINDS, type NoOpKind, noOpOf, plainMoveAt, type ReadBackRefusal, readBackRefusalAt } from "./noop.ts";
+import {
+  holdsShapesAndPaths,
+  openTyping,
+  shapesAt,
+  TYPING_PATHS,
+  type TypingListener,
+  type TypingPath,
+  type TypedWords,
+  type TypingTarget,
+  newItemAbove,
+  typedStage,
+  WORD_SHAPES,
+} from "./typing.ts";
+
+const usage = `usage:
+  bun run.ts collect --root <checkout> --out <dir> [--shard i/n] [--texts <regex>]
+  bun run.ts compare --root <checkout> --out <dir> (--stand-in | --go) [--partial] [--list n] [--match <regex>]`;
+
+function fail(message: string): never {
+  console.error(message);
+  process.exit(2);
+}
+
+interface Args {
+  readonly command: "collect" | "compare";
+  readonly list: number;
+  /** compare lists on the console only the distinct cases whose `<text id> <key> <scope>` this
+   *  matches. */
+  readonly match: RegExp | undefined;
+  readonly mode: "go" | "stand-in";
+  /** compare reads a run that holds part of the set: its gate reads PARTIAL, never PASS. */
+  readonly partial: boolean;
+  readonly out: string;
+  readonly root: string;
+  readonly shard: { readonly index: number; readonly count: number };
+  /** collect presses the keys only in the texts whose id this matches. */
+  readonly texts: RegExp | undefined;
+}
+
+function parseArgs(argv: readonly string[]): Args {
+  const [command, ...rest] = argv;
+  const values = new Map<string, string>();
+  const switches = new Set<string>();
+  for (let index = 0; index < rest.length; index++) {
+    const arg = rest[index];
+    if (!arg.startsWith("--")) fail(`unexpected argument ${arg}\n${usage}`);
+    const name = arg.slice(2);
+    if (name === "go" || name === "stand-in" || name === "partial") {
+      switches.add(name);
+      continue;
+    }
+    const value = rest[++index];
+    if (value === undefined) fail(`--${name} needs a value\n${usage}`);
+    values.set(name, value);
+  }
+  const root = values.get("root");
+  const out = values.get("out");
+  if ((command !== "collect" && command !== "compare") || root === undefined || out === undefined)
+    fail(usage);
+  const shardFlag = values.get("shard") ?? "1/1";
+  const shard = /^(\d+)\/(\d+)$/.exec(shardFlag);
+  if (shard === null || Number(shard[1]) < 1 || Number(shard[1]) > Number(shard[2]))
+    fail(`--shard takes i/n with 1 <= i <= n, not ${shardFlag}`);
+  if (command === "compare" && Number(switches.has("go")) + Number(switches.has("stand-in")) !== 1)
+    fail(`compare takes one of --go and --stand-in\n${usage}`);
+  const texts = values.get("texts");
+  return {
+    command,
+    list: Number(values.get("list") ?? 40),
+    match: values.has("match") ? new RegExp(values.get("match") ?? "") : undefined,
+    mode: switches.has("go") ? "go" : "stand-in",
+    partial: switches.has("partial"),
+    out: resolve(out),
+    root: resolve(root),
+    shard: { count: Number(shard[2]), index: Number(shard[1]) },
+    texts: texts === undefined ? undefined : new RegExp(texts),
+  };
+}
+
+interface Readers {
+  /** The repository's reader, for the validation readings and the reading as parsed. */
+  readonly gfmItems: (markdown: string) => readonly GfmItem[];
+  /** GFM's tree of a text (task items, strikethrough, autolink literals, tables, footnotes), with
+   *  positions, as the editor's Markdown is GFM. */
+  readonly parse: (text: string) => MdNode;
+  /** The list items of a text in that tree, their words with their marks (`listItems`). */
+  readonly items: (markdown: string) => readonly GfmItem[];
+  /** The blocks of a text outside its items' first paragraphs (`listBlocks`). */
+  readonly blocks: (markdown: string) => readonly Block[];
+  /** Each item's first paragraph as leaves, in document order. */
+  readonly leaves: (markdown: string) => readonly (readonly Leaf[])[];
+  /** Whether a name is one of HTML's character references (the checkout's
+   *  `decodeNamedCharacterReference`), for R7's units. */
+  readonly isReference: (name: string) => boolean;
+}
+
+/** The checkout's readers: `gfmItems`, and the `fromMarkdown` and GFM extensions, resolved from
+ *  `gfmItems`'s directory, and `decodeNamedCharacterReference`, resolved from the directory of
+ *  that `fromMarkdown`, whose own dependency it is (a checkout need not declare it itself). The
+ *  checkout is named at run time (--root), so its modules cannot be imported statically. */
+async function loadReaders(root: string): Promise<Readers> {
+  const tests = join(root, "packages", "dispatch", "web", "src", "__tests__");
+  const { gfmItems } = await import(join(tests, "markdown-list-items.ts"));
+  const parser = Bun.resolveSync("mdast-util-from-markdown", tests);
+  const { fromMarkdown } = await import(parser);
+  const { gfm } = await import(Bun.resolveSync("micromark-extension-gfm", tests));
+  const { gfmFromMarkdown } = await import(Bun.resolveSync("mdast-util-gfm", tests));
+  const { decodeNamedCharacterReference } = await import(
+    Bun.resolveSync("decode-named-character-reference", dirname(parser))
+  );
+  const parse = (text: string): MdNode =>
+    fromMarkdown(text, { extensions: [gfm()], mdastExtensions: [gfmFromMarkdown()] });
+  return {
+    blocks: (markdown) => listBlocks(markdown, parse(markdown)),
+    gfmItems,
+    isReference: (name) => decodeNamedCharacterReference(name) !== false,
+    items: (markdown) => listItems(markdown, parse(markdown)),
+    leaves: (markdown) => {
+      const tree = parse(markdown);
+      const definitions = definitionsOf(tree);
+      const out: Leaf[][] = [];
+      const visit = (node: MdNode) => {
+        if (node.type === "listItem") {
+          const first = node.children?.[0];
+          out.push(first?.type === "paragraph" ? markdownLeaves(markdown, first.children ?? [], definitions) : []);
+        }
+        for (const child of node.children ?? []) visit(child);
+      };
+      visit(tree);
+      return out;
+    },
+    parse,
+  };
+}
+
+/** Why the editor's items of a text do not stand for `expected`, its items as the textarea reads
+ *  them, or undefined when they do: their count, words with their marks, parents, depths and
+ *  boxes; the blocks outside the items' first paragraphs (`expectedBlocks` beside the editor's
+ *  `blocks`); and each item's paragraph taking the inline size GFM's words of it take, so that the
+ *  places of its marker line map into it. With `emptyTasks`, a box-only line's item has an empty
+ *  paragraph. `linkSplit` says the items read alike only with each link a hard break splits read
+ *  as one (`joinLinksSplitAtBreaks`), as Dispatch's tree holds them; the text's cases are then
+ *  compared through that reading. */
+function baselineDiffers(
+  expected: readonly GfmItem[],
+  expectedBlocks: readonly Block[],
+  items: readonly ItemPlaces[],
+  editor: readonly EditorItem[],
+  blocks: readonly Block[],
+  emptyTasks: boolean
+): { readonly reason: string | undefined; readonly linkSplit: boolean } {
+  const editorItemList = editor.map((each) => each.item);
+  const linkSplit =
+    !sameItems(expected, editorItemList) &&
+    sameItems(joinLinksSplitAtBreaks(expected), joinLinksSplitAtBreaks(editorItemList));
+  const differs = (reason: string) => ({ linkSplit, reason });
+  if (!linkSplit && !sameItems(expected, editorItemList)) return differs("items differ");
+  if (!sameBlocks(expectedBlocks, blocks)) return differs("blocks differ");
+  if (items.length !== expected.length) return differs("item places and the items read differ in count");
+  for (const [index, item] of items.entries()) {
+    const own = editor[index];
+    const size = emptyTasks && item.box !== undefined ? 0 : item.paragraphSize;
+    if (own.paragraphStart === undefined) return differs(`item ${index + 1} opens with no paragraph`);
+    if (own.paragraphSize !== size)
+      return differs(`item ${index + 1}'s paragraph takes ${own.paragraphSize} places, GFM's words of it ${size}`);
+  }
+  return { linkSplit, reason: undefined };
+}
+
+interface TextareaPress {
+  readonly range: readonly [number, number];
+  readonly taken: boolean;
+  /** The helper took the key with an edit that changes nothing: for Tab and Shift+Tab an empty
+   *  range and replacement, as `textareaListKey` reads one; for the newline key an edit that
+   *  leaves the text as it was. */
+  readonly noChange: boolean;
+  /** The text right after the key. */
+  readonly text: string;
+  /** For Enter and a caret Tab or Shift+Tab, the caret the key left, where the words are put in. */
+  readonly caretAfterKey: number | undefined;
+  /** The caret, or the ends of the selection, as the key left them: Enter's edit's caret, or the
+   *  one after the browser's newline; where the Tab edit maps them, or where they were where the
+   *  helper returns none. */
+  readonly selectionAfterKey: readonly [number, number];
+  /** For Enter and a caret Tab or Shift+Tab whose key changed both the textarea's text and the
+   *  editor's document (`typedStage`), `text` with the word shapes of that caret (`shapesAt`) put
+   *  in there along each path (`TYPING_PATHS`), each from `text` and the caret afresh; undefined
+   *  for any other case. */
+  readonly typed: readonly TypedWords[] | undefined;
+  /** For Enter on a kept-box line, `Zed` typed at the end of the new item above the kept caret
+   *  along each path (`newItemAbove`), a second typed stage; undefined for any other case. */
+  readonly newItem?: { readonly caret: number; readonly typed: readonly TypedWords[] };
+}
+
+/** The textarea's key without the words typed after it. */
+type TextareaKey = Omit<TextareaPress, "typed">;
+
+/** The textarea's key, applying the helper's edit as the probes do: Enter's edit, or the browser's
+ *  own newline where the helper returns none; Tab's and Shift+Tab's edit, or nothing. For Enter
+ *  and a caret Tab or Shift+Tab, the caret the key left, where words typed after it go in: Enter's
+ *  edit's caret, or the one after the browser's newline; the Tab edit's mapped caret, as
+ *  `textareaListKey` puts the caret back, or the same place where the helper returns nothing. A
+ *  selection is not typed after, since typing would replace it. */
+function textareaKey(helper: Helper, text: string, items: readonly ItemPlaces[], spec: CaseSpec): TextareaKey {
+  const from = offsetOf(items, spec.from);
+  if (spec.key === "Enter") {
+    const edit = helper.listNewlineEdit(text, from);
+    const after =
+      edit === undefined
+        ? `${text.slice(0, from)}\n${text.slice(from)}`
+        : text.slice(0, edit.start) + edit.text + text.slice(edit.end);
+    const caret = edit === undefined ? from + 1 : edit.caret;
+    return {
+      caretAfterKey: caret,
+      noChange: edit !== undefined && after === text,
+      range: [from, from],
+      selectionAfterKey: [caret, caret],
+      taken: edit !== undefined,
+      text: after,
+    };
+  }
+  const to = spec.to === undefined ? from : offsetOf(items, spec.to);
+  const outdent = spec.key === "Shift-Tab";
+  const edit =
+    spec.to === undefined
+      ? helper.listTabEdit(text, from, outdent)
+      : helper.listSelectionTabEdit(text, from, to, outdent);
+  const after =
+    edit === undefined ? text : text.slice(0, edit.start) + edit.replacement + text.slice(edit.end);
+  const selectionAfterKey = edit === undefined ? ([from, to] as const) : ([edit.map(from), edit.map(to)] as const);
+  return {
+    caretAfterKey: spec.to === undefined ? selectionAfterKey[0] : undefined,
+    noChange: edit !== undefined && edit.start === edit.end && edit.replacement === "",
+    range: [from, to],
+    selectionAfterKey,
+    taken: edit !== undefined,
+    text: after,
+  };
+}
+
+interface ValidationRecord {
+  readonly type: "validation";
+  readonly source: string;
+  readonly before: string;
+  /** The Markdown the browser stored before the key and after it. */
+  readonly start: string;
+  readonly after: string;
+  /** Whether the caret stood after the first item's words on its marker line. */
+  readonly placed: boolean;
+  readonly taken: boolean;
+  /** The editor's documents before the key and after it (`DocumentStore`). */
+  readonly startDoc: number;
+  readonly doc: number;
+}
+
+interface Baseline {
+  readonly baseline: "ok" | "baseline-differs";
+  readonly reason: string | undefined;
+  /** The items read alike only with each link a hard break splits read as one link, as Dispatch's
+   *  tree holds them (`joinLinksSplitAtBreaks`, `baselineDiffers`). */
+  readonly linkSplit?: boolean;
+  /** The editor's starting items and blocks, read from its document. */
+  readonly editorItems: readonly GfmItem[];
+  readonly editorBlocks: readonly Block[];
+  /** The editor's HTML-only paragraphs, read against the text and the editor's stored Markdown
+   *  (`checkedHtmlBlocks`, plan v98 item 31). */
+  readonly html?: HtmlReading;
+}
+
+interface TextRecord {
+  readonly type: "text";
+  readonly textId: string;
+  readonly kind: TextSpec["kind"];
+  readonly shape: string;
+  readonly text: string;
+  /** What the editor loads: `text` with a placeholder after each box-only line's box, emptied in
+   *  the editor before any key. */
+  readonly seed: string;
+  readonly cases: number;
+  readonly gfm: readonly GfmItem[];
+  /** The text's items and blocks as the textarea reads them (`asTasks`, `blocksAsTasks`), which
+   *  the editor's starting items and blocks are checked against. */
+  readonly expected: readonly GfmItem[];
+  readonly expectedBlocks: readonly Block[];
+  readonly current: Baseline;
+  /** For a text with a box-only line, the editor over the text as it parses it, the box being
+   *  its paragraph's text, checked against `gfm`: the comparison as it stood before box-only
+   *  lines were empty tasks. */
+  readonly asParsed: Baseline | undefined;
+  /** The editor's untouched document (`DocumentStore`). */
+  readonly startDoc: number;
+  /** The checkout's listener the textarea's typing ran (`TypingListener`). */
+  readonly typingListener: TypingListener;
+}
+
+/** What a document of the editor's holds: its own items and blocks, and its `getMarkdown()`. */
+interface EditorState {
+  readonly docItems: readonly GfmItem[];
+  readonly docBlocks: readonly Block[];
+  readonly standIn: string;
+}
+
+/** A shard's documents of the editor's, each once, however many presses gave it: `documents`
+ *  (`doc.toJSON()`) for Go to render, and beside each its `EditorState`. A record names a document
+ *  by its index in both. */
+interface DocumentStore {
+  readonly documents: unknown[];
+  readonly states: EditorState[];
+  keep(view: PmView, handle: MarksEditor["handle"]): number;
+}
+
+function documentStore(): DocumentStore {
+  const documents: unknown[] = [];
+  const states: EditorState[] = [];
+  const known = new Map<string, number>();
+  const keep = (view: PmView, handle: MarksEditor["handle"]) => {
+    const json = view.state.doc.toJSON();
+    const key = JSON.stringify(json);
+    const index = known.get(key);
+    if (index !== undefined) return index;
+    known.set(key, documents.length);
+    states.push({
+      docBlocks: editorBlocks(view.state.doc),
+      docItems: editorItems(view.state.doc).map((item) => item.item),
+      standIn: handle.getMarkdown(),
+    });
+    return documents.push(json) - 1;
+  };
+  return { documents, keep, states };
+}
+
+interface EditorPress {
+  /** The document right before the key and right after it (`DocumentStore`): equal documents
+   *  share an index, so the key changed the document where the two differ. */
+  readonly before: number;
+  readonly doc: number;
+  readonly selection: readonly [number, number];
+  readonly taken: boolean;
+  /** For Enter and a caret Tab or Shift+Tab whose key changed the textarea's text and this
+   *  document (`typedStage`), the document after each word shape is put in along each path at the
+   *  caret the key left, each from the editor's state right after the key; undefined otherwise. */
+  readonly typed: readonly EditorTypedWords[] | undefined;
+  /** For Enter on a kept-box line whose key changed both boxes, `Zed` put in along each path at
+   *  the end of the first paragraph of the item at the kept box's index after the key, the new
+   *  item above it, each from the editor's state right after the key. */
+  readonly newItem?: { readonly selection: number; readonly typed: readonly EditorTypedWords[] };
+}
+
+interface EditorTypedWords {
+  readonly words: string;
+  readonly paths: readonly { readonly path: TypingPath; readonly doc: number }[];
+}
+
+interface CaseRecord {
+  readonly type: "case";
+  readonly id: number;
+  readonly textId: string;
+  readonly kind: TextSpec["kind"];
+  readonly shape: string;
+  readonly text: string;
+  readonly key: Key;
+  readonly scope: CaseSpec["scope"];
+  readonly place: string;
+  readonly textarea: TextareaPress;
+  readonly editor: EditorPress;
+  /** For a text with a box-only line, the same press in the editor over the text as it parses it
+   *  (`TextRecord.asParsed`). */
+  readonly editorAsParsed: EditorPress | undefined;
+  /** Whether Enter's caret, or an end of a Tab or Shift+Tab selection, stood inside a construct the
+   *  editor holds as one unit, so that R7 reads it at its nearer edge in both boxes (`r7Offset`).
+   *  Never for a Tab or Shift+Tab caret, which R7 keeps inside the words. */
+  readonly r7Edge: boolean;
+}
+
+type CollectedRecord = ValidationRecord | TextRecord | CaseRecord;
+
+const validationFiles = ["enter-blank-stored.jsonl", "enter-task-stored.jsonl"];
+
+async function collect(args: Args) {
+  const started = performance.now();
+  const { index: shard, count: shards } = args.shard;
+  const readers = await loadReaders(args.root);
+  const { editor, helper } = await loadEditor(args.root);
+  const typing = await openTyping(Bun.resolveSync("happy-dom", join(args.root, "packages", "proof-editor")), helper);
+  const { documents, keep, states } = documentStore();
+  const records: CollectedRecord[] = [];
+
+  // Case ids run over the whole set, so they are the same whatever --texts and --shard pick.
+  const set = planSet((text) => itemPlaces(text, readers.parse(text), readers.isReference));
+  const total = set.total;
+  const plans = set.plans.map(({ cases, items, spec }) => ({
+    boxOnly: items.some((item) => item.box !== undefined),
+    cases,
+    gfm: readers.gfmItems(spec.text),
+    items,
+    seed: withPlaceholders(spec.text, items),
+    spec,
+  }));
+  const chosen = plans.filter((plan) => args.texts === undefined || args.texts.test(plan.spec.id));
+
+  // The validation readings: the editor's Enter after the first item's words on its marker line,
+  // no typing.
+  if (shard === 1) {
+    for (const file of validationFiles) {
+      const lines = readFileSync(join(import.meta.dir, "validation", file), "utf8").trim().split("\n");
+      for (const [index, line] of lines.entries()) {
+        const reading: { before: string; start: string; after: string } = JSON.parse(line);
+        const items = itemPlaces(reading.before, readers.parse(reading.before), readers.isReference);
+        await editor.open(reading.before, ({ view, handle }) => {
+          const startDoc = keep(view, handle);
+          const own = editorItems(view.state.doc);
+          const placed =
+            own[0]?.paragraphStart !== undefined && own[0].item[0].startsWith(items[0].firstLine);
+          const at = editorPlaceOf(reading.before, items, own, { item: 0, name: "line-end" }, "Enter", "caret", false);
+          editor.select(view, at, at);
+          const taken = editor.pressKey(view, "Enter").defaultPrevented;
+          records.push({
+            after: reading.after,
+            before: reading.before,
+            doc: keep(view, handle),
+            placed,
+            source: `${file}:${index + 1}`,
+            start: reading.start,
+            startDoc,
+            taken,
+            type: "validation",
+          });
+        });
+      }
+    }
+  }
+
+  // Each text's starting items in the editor, beside the textarea's reading of the text; for a
+  // text with a box-only line, also the editor over the text as it parses it, beside GFM's.
+  const start = async (
+    seed: string,
+    expected: readonly GfmItem[],
+    expectedBlocks: readonly Block[],
+    items: readonly ItemPlaces[],
+    emptyTasks: boolean
+  ) => {
+    let result: { baseline: Baseline; doc: number } | undefined;
+    await editor.open(seed, ({ view, handle }) => {
+      const own = editorItems(view.state.doc);
+      const readBlocks = (markdown: string) =>
+        emptyTasks ? blocksAsTasks(readers.blocks(markdown)) : readers.blocks(markdown);
+      const markdown = handle.getMarkdown();
+      const { blocks, reading: html } = checkedHtmlBlocks(editorBlocks(view.state.doc), expectedBlocks, readBlocks(markdown), markdown, own.map((item) => item.item));
+      const { linkSplit, reason } = baselineDiffers(expected, expectedBlocks, items, own, blocks, emptyTasks);
+      result = {
+        baseline: {
+          baseline: reason === undefined ? "ok" : "baseline-differs",
+          editorBlocks: blocks,
+          html,
+          editorItems: own.map((each) => each.item),
+          linkSplit,
+          reason,
+        },
+        doc: emptyTasks && shard === 1 ? keep(view, handle) : -1,
+      };
+    });
+    if (result === undefined) throw new Error(`the editor never ran over ${JSON.stringify(seed)}`);
+    return result;
+  };
+  const baselines = new Map<string, { current: Baseline; asParsed: Baseline | undefined }>();
+  for (const plan of chosen) {
+    // The textarea's reading: GFM with marks, box-only lines as empty tasks.
+    const expected = asTasks(readers.items(plan.spec.text));
+    const expectedBlocks = blocksAsTasks(readers.blocks(plan.spec.text));
+    const current = await start(plan.seed, expected, expectedBlocks, plan.items, true);
+    const asParsed = plan.boxOnly
+      ? (await start(plan.spec.text, plan.gfm, readers.blocks(plan.spec.text), plan.items, false)).baseline
+      : undefined;
+    baselines.set(plan.spec.id, { asParsed, current: current.baseline });
+    if (shard !== 1) continue;
+    records.push({
+      asParsed,
+      cases: plan.cases.length,
+      current: current.baseline,
+      expected,
+      expectedBlocks,
+      gfm: plan.gfm,
+      kind: plan.spec.kind,
+      seed: plan.seed,
+      shape: plan.spec.shape,
+      startDoc: current.doc,
+      text: plan.spec.text,
+      textId: plan.spec.id,
+      type: "text",
+      typingListener: typing.listener,
+    });
+  }
+
+  // Each case in a fresh editor, as a person's press meets the document they opened. The document
+  // is kept right before the key and right after it, so that the store's indices tell whether the
+  // key changed it (`typedStage`). Each word shape `shapesAfter` gives for those two documents
+  // (`shapesAt`) and each path then starts from the editor's state right after the key, put back
+  // whole (`updateState`), so that every one meets the same document, selection and plugin states,
+  // as a fresh editor's press would give.
+  const press = async (
+    seed: string,
+    text: string,
+    items: readonly ItemPlaces[],
+    each: CaseSpec,
+    emptyTasks: boolean,
+    shapesAfter: (before: number, doc: number) => readonly string[] | undefined,
+    newItemAt: number | undefined
+  ) => {
+    let result: EditorPress | undefined;
+    await editor.open(seed, ({ view, handle }) => {
+      const own = editorItems(view.state.doc);
+      const from = editorPlaceOf(text, items, own, each.from, each.key, each.scope, emptyTasks);
+      const to =
+        each.to === undefined ? from : editorPlaceOf(text, items, own, each.to, each.key, each.scope, emptyTasks);
+      editor.select(view, from, to);
+      const before = keep(view, handle);
+      const taken = editor.pressKey(view, each.key).defaultPrevented;
+      const doc = keep(view, handle);
+      const afterKey = view.state;
+      const typedFrom = (words: string, at?: number) => ({
+        paths: TYPING_PATHS.map((path) => {
+          view.updateState(afterKey);
+          if (at !== undefined) editor.select(view, at, at);
+          editor.put(view, path, words);
+          return { doc: keep(view, handle), path };
+        }),
+        words,
+      });
+      const typed = shapesAfter(before, doc)?.map((words) => typedFrom(words));
+      const slot = newItemAt === undefined ? undefined : editorItems(afterKey.doc)[newItemAt];
+      const newItem =
+        typed === undefined || slot?.paragraphStart === undefined
+          ? undefined
+          : { selection: slot.paragraphStart + slot.paragraphSize, typed: [typedFrom("Zed", slot.paragraphStart + slot.paragraphSize)] };
+      result = { before, doc, newItem, selection: [from, to], taken, typed };
+    });
+    if (result === undefined) throw new Error(`the editor never ran over ${JSON.stringify(seed)}`);
+    return result;
+  };
+  let pressed = 0;
+  for (const { boxOnly, spec, items, cases, seed } of chosen) {
+    const baseline = baselines.get(spec.id);
+    if (baseline?.current.baseline !== "ok") continue;
+    for (const each of cases) {
+      if (each.id % shards !== shard - 1) continue;
+      const key = textareaKey(helper, spec.text, items, each);
+      const caret = key.caretAfterKey;
+      const above = newItemAbove(spec.text, items, each, key, readers.parse);
+      // The word shapes go in only where the key changed both the textarea's text and the
+      // editor's document; the editor over the text as it parses it types the same ones there.
+      const pressedEditor = await press(
+        seed,
+        spec.text,
+        items,
+        each,
+        true,
+        (before, doc) =>
+          caret !== undefined && typedStage(spec.text, key.text, { before, doc })
+            ? shapesAt(helper, key.text, caret)
+            : undefined,
+        above?.item
+      );
+      const shapes = pressedEditor.typed?.map((typed) => typed.words);
+      const textarea: TextareaPress = {
+        ...key,
+        newItem:
+          above === undefined || shapes === undefined
+            ? undefined
+            : { caret: above.caret, typed: [{ paths: typing.type(key.text, above.caret, "Zed"), words: "Zed" }] },
+        typed:
+          caret === undefined
+            ? undefined
+            : shapes?.map((words) => ({ paths: typing.type(key.text, caret, words), words })),
+      };
+      records.push({
+        editor: pressedEditor,
+        editorAsParsed:
+          boxOnly && baseline.asParsed?.baseline === "ok"
+            ? await press(spec.text, spec.text, items, each, false, () => shapes, above?.item)
+            : undefined,
+        id: each.id,
+        key: each.key,
+        kind: spec.kind,
+        place: placeLabel(each),
+        r7Edge: [each.from, each.to].some(
+          (place) =>
+            place !== undefined && r7Offset(spec.text, items, place, each.key, each.scope) !== offsetOf(items, place)
+        ),
+        scope: each.scope,
+        shape: spec.shape,
+        text: spec.text,
+        textarea,
+        textId: spec.id,
+        type: "case",
+      });
+      pressed++;
+    }
+  }
+
+  mkdirSync(args.out, { recursive: true });
+  const name = `${shard}-of-${shards}`;
+  writeFileSync(
+    join(args.out, `records-${name}.jsonl`),
+    `${records.map((record) => JSON.stringify(record)).join("\n")}\n`
+  );
+  writeFileSync(join(args.out, `documents-${name}.json`), JSON.stringify(documents));
+  writeFileSync(join(args.out, `states-${name}.json`), JSON.stringify(states));
+  // The input model runs even for a baseline-differs text: no skipped key loses its witness.
+  const witnesses = chosen.flatMap((plan) =>
+    plan.cases.flatMap((spec) => {
+      if (spec.id % shards !== shard - 1) return [];
+      const refusal = readBackRefusalAt(plan.spec.text, readers.parse, plan.items, spec);
+      return refusal === undefined ? [] : [{
+        ...refusal,
+        input: plan.spec.text,
+        plainMove: plainMoveAt(plan.spec.text, readers.parse, plan.items, spec),
+        spec,
+      }];
+    })
+  );
+  writeFileSync(join(args.out, `read-back-witnesses-${name}.jsonl`), witnesses.map((witness) => `${JSON.stringify(witness)}\n`).join(""));
+  if (shard === 1) {
+    const byId = new Map(plans.map((plan) => [plan.spec.id, plan]));
+    const cells = [
+      ...dimensionMatrix().cells,
+      ...plans.filter((plan) => plan.spec.id.includes("/tab-after-nested-marker/")).map((plan) => ({
+        kind: plan.spec.kind,
+        shape: plan.spec.id.split("/").at(-1) ?? plan.spec.shape,
+        dimension: "tab-after-nested-marker",
+        textId: plan.spec.id,
+        reused: false,
+      })),
+    ];
+    const matrix = cells.map((cell) => {
+      const plan = byId.get(cell.textId);
+      if (plan === undefined) throw new Error(`dimension cell has no text: ${cell.textId}`);
+      return { ...cell, text: plan.spec.text, cases: plan.cases.length, ids: plan.cases.map((spec) => spec.id) };
+    });
+    writeFileSync(join(args.out, "dimension-matrix.json"), JSON.stringify(matrix));
+  }
+  console.log(`input-model read-back refusals in shard ${shard}/${shards}: ${witnesses.length}; case ids 0–${total - 1}, dimension cases 99134–${total - 1}`);
+  await typing.close();
+  const seconds = ((performance.now() - started) / 1000).toFixed(1);
+  console.log(
+    `shard ${shard}/${shards}: pressed ${pressed} of the set's ${total} cases (${chosen.length} of ${plans.length} texts), ${documents.length} distinct documents, in ${seconds} s -> ${args.out}`
+  );
+}
+
+type Rendering = { readonly markdown: string; readonly error?: undefined } | { readonly error: string; readonly markdown?: undefined };
+
+/** A document of the editor's as the comparison reads it: its rendering (Go's, or the stand-in's
+ *  `getMarkdown()`) and its own items and blocks (`EditorState`). */
+interface EditorAt {
+  readonly rendering: Rendering;
+  readonly state: EditorState;
+}
+
+/** The readers a case's comparisons use, each text read once per case (`readingOf` in
+ *  `compare`): GFM with marks and box-only lines as empty tasks (`read`, `readBlocks`), and the
+ *  reading as parsed (`gfmItems`, `plainBlocks`). */
+interface Reading {
+  readonly gfmItems: (text: string) => readonly GfmItem[];
+  readonly plainBlocks: (text: string) => readonly Block[];
+  readonly read: (text: string) => readonly GfmItem[];
+  readonly readBlocks: (text: string) => readonly Block[];
+}
+
+/** A comparison's class: `same`, a named difference or a failing class (`CLASSES`, named.ts). */
+type Class = string;
+
+/** One comparison of the two boxes' items and blocks: right after the key, or after one word shape
+ *  is put in along one path at the caret the key left (`typing`). The items and blocks of both
+ *  boxes are kept where the comparison is not `same`, now or as parsed. */
+interface Comparison {
+  readonly class: Class;
+  /** The class as the comparison stood before box-only lines were empty tasks: the editor over
+   *  the text as it parses it, and both boxes read by plain `gfmItems`. */
+  readonly classAsParsed: Class | "baseline-differs";
+  /** After typing: the word shape, the path, and the textarea's caret after it. */
+  readonly typing?: { readonly words: string; readonly path: TypingPath; readonly caret: number; readonly target: TypingTarget };
+  readonly textarea: {
+    readonly text: string;
+    readonly items?: readonly GfmItem[];
+    readonly blocks?: readonly Block[];
+  };
+  /** For the typed stage of a caret Tab or Shift+Tab, the person's caret (`personCaret`). */
+  readonly personCaret?: Compared["personCaret"];
+  readonly editor: {
+    readonly markdown: string | undefined;
+    readonly error: string | undefined;
+    readonly items?: readonly GfmItem[] | null;
+    readonly blocks?: readonly Block[] | null;
+    /** Whether the rendering reads as the editor's own list items and blocks, read from its
+     *  document (no writer's change). */
+    readonly renderingReadsAsDocument: boolean;
+  };
+  /** The editor's rendering over the text as it parses it, for a text with a box-only line. */
+  readonly editorAsParsed: { readonly markdown: string | undefined } | undefined;
+}
+
+/** A case: its comparison right after the key (for Enter, at the key), and for Enter and a caret
+ *  Tab or Shift+Tab one comparison per word shape and path after typing (`typed`). */
+interface Result {
+  readonly id: number;
+  readonly textId: string;
+  readonly kind: string;
+  readonly shape: string;
+  readonly text: string;
+  readonly key: Key;
+  readonly scope: CaseSpec["scope"];
+  readonly place: string;
+  readonly textarea: Pick<TextareaPress, "range" | "taken" | "noChange" | "caretAfterKey">;
+  readonly editor: { readonly selection: readonly [number, number]; readonly taken: boolean };
+  readonly editorAsParsed: { readonly taken: boolean } | undefined;
+  readonly afterKey: Comparison;
+  readonly typed: readonly Comparison[];
+  /** Enter's caret or a selection end stood inside a construct the editor holds as one unit (R7;
+   *  `CaseRecord`). */
+  readonly r7Edge: boolean;
+  /** Where the modelled no-change condition holds on the text the key met (`noOpOf`): its kind,
+   *  whether the editor's document changed, and for a read-back refusal its plain-move evidence. */
+  readonly noOp:
+    | { readonly kind: NoOpKind; readonly editorChanged: boolean; readonly readBack: (ReadBackRefusal & { readonly input: string; readonly spec: CaseSpec; readonly plainMove: string }) | undefined }
+    | undefined;
+  /** The box took the key and kept its text and caret or selection. Where the model says act,
+   *  such a refusal is compared with the editor, never held. */
+  readonly boxKept: boolean;
+}
+
+/** A case record with each document it names read (`EditorAt`): right before the key and right
+ *  after it, and after each word shape and path, in the editor and in the editor over the text as
+ *  it parses it. */
+type ReadCase = CaseRecord & {
+  readonly before: EditorAt;
+  readonly at: EditorAt;
+  readonly asParsedAt: EditorAt | undefined;
+  readonly editorTyped: readonly TypedAt[] | undefined;
+  readonly asParsedTyped: readonly TypedAt[] | undefined;
+  readonly editorNewItem: readonly TypedAt[] | undefined;
+  readonly asParsedNewItem: readonly TypedAt[] | undefined;
+};
+interface TypedAt {
+  readonly words: string;
+  readonly paths: readonly { readonly path: TypingPath; readonly at: EditorAt }[];
+}
+
+/** Each shard's records in `out`, with each document they name read: its rendering, Go's from
+ *  renderings-i-of-n.json or the stand-in's `getMarkdown()` from states-i-of-n.json, and its own
+ *  items and blocks from states-i-of-n.json. A document's reading is one object, however many
+ *  records name it. */
+function readShards(out: string, mode: Args["mode"]) {
+  const names = readdirSync(out)
+    .map((file) => /^records-(\d+)-of-(\d+)\.jsonl$/.exec(file)?.[2])
+    .filter((count) => count !== undefined);
+  const counts = new Set(names);
+  if (counts.size !== 1)
+    fail(`want the records of one sharding in ${out}, found ${[...counts].join(", ") || "none"}`);
+  const shards = Number(names[0]);
+  const validations: (ValidationRecord & { rendering: Rendering; startRendering: Rendering })[] = [];
+  const texts: (TextRecord & { startRendering: Rendering; startState: EditorState })[] = [];
+  const cases: ReadCase[] = [];
+  for (let shard = 1; shard <= shards; shard++) {
+    const name = `${shard}-of-${shards}`;
+    const readShard = (file: string) => {
+      try {
+        return readFileSync(join(out, file), "utf8");
+      } catch {
+        return fail(`${out} has no ${file}: every shard of ${shards} must be collected (and rendered, for --go)`);
+      }
+    };
+    const lines = readShard(`records-${name}.jsonl`).trim().split("\n");
+    const states: EditorState[] = JSON.parse(readShard(`states-${name}.json`));
+    const go: { markdown: string; error?: string }[] | undefined =
+      mode === "go" ? JSON.parse(readShard(`renderings-${name}.json`)) : undefined;
+    const read: EditorAt[] = [];
+    const at = (doc: number): EditorAt => {
+      const known = read[doc];
+      if (known !== undefined) return known;
+      const state = states[doc];
+      if (state === undefined) fail(`states-${name}.json has no document ${doc}`);
+      let rendering: Rendering = { markdown: state.standIn };
+      if (go !== undefined) {
+        const rendered = go[doc];
+        if (rendered === undefined) fail(`renderings-${name}.json has no document ${doc}`);
+        rendering = rendered.error ? { error: rendered.error } : { markdown: rendered.markdown };
+      }
+      read[doc] = { rendering, state };
+      return read[doc];
+    };
+    const typedAt = (typed: readonly EditorTypedWords[] | undefined) =>
+      typed?.map(({ words, paths }) => ({
+        paths: paths.map(({ path, doc }) => ({ at: at(doc), path })),
+        words,
+      }));
+    for (const line of lines) {
+      const record: CollectedRecord = JSON.parse(line);
+      if (record.type === "validation")
+        validations.push({
+          ...record,
+          rendering: at(record.doc).rendering,
+          startRendering: at(record.startDoc).rendering,
+        });
+      else if (record.type === "text") texts.push({ ...record, startRendering: at(record.startDoc).rendering, startState: at(record.startDoc).state });
+      else
+        cases.push({
+          ...record,
+          asParsedAt: record.editorAsParsed === undefined ? undefined : at(record.editorAsParsed.doc),
+          asParsedNewItem: typedAt(record.editorAsParsed?.newItem?.typed),
+          asParsedTyped: typedAt(record.editorAsParsed?.typed),
+          at: at(record.editor.doc),
+          before: at(record.editor.before),
+          editorNewItem: typedAt(record.editor.newItem?.typed),
+          editorTyped: typedAt(record.editor.typed),
+        });
+    }
+  }
+  cases.sort((left, right) => left.id - right.id);
+  return { cases, texts, validations };
+}
+
+async function compare(args: Args) {
+  const readers = await loadReaders(args.root);
+  const { gfmItems } = readers;
+  const { cases, texts: collectedTexts, validations } = readShards(args.out, args.mode);
+  // Collection can check only getMarkdown(). Check the selected writer's round trip again here,
+  // so a Go rendering that changes HTML cannot pass by the stand-in's earlier baseline.
+  const texts = collectedTexts.map((text) => {
+    const stored = text.startRendering.error === undefined ? blocksAsTasks(readers.blocks(text.startRendering.markdown)) : null;
+    const checked = checkedHtmlBlocks(text.startState.docBlocks, text.expectedBlocks, stored, text.startRendering.markdown, text.startState.docItems);
+    const failed = checked.reading.notHtmlOnly + checked.reading.valueDiffers + checked.reading.roundTripDiffers > 0;
+    return {
+      ...text,
+      current: {
+        ...text.current,
+        baseline: failed ? "baseline-differs" as const : text.current.baseline,
+        editorBlocks: checked.blocks,
+        html: checked.reading,
+        reason: failed ? "checked HTML paragraph reading failed" : text.current.reason,
+      },
+    };
+  });
+  const report: string[] = [];
+  const say = (line = "") => report.push(line);
+  const show = (rendering: Rendering) =>
+    rendering.error === undefined ? JSON.stringify(rendering.markdown) : `error ${JSON.stringify(rendering.error)}`;
+  const yes = (value: boolean) => (value ? "yes" : "NO ");
+  const writer = args.mode === "go" ? "pmdoc.Render" : "handle.getMarkdown() (stand-in)";
+
+  // The validation readings first.
+  say(`VALIDATION (${writer}): the editor's Enter after the first item's words on its marker line,`);
+  say(`no typing, against the Markdown a browser stored. "items" compares gfmItems as read, "squashed"`);
+  say(`after each white space run is one space; "start" compares the untouched document's rendering`);
+  say(`with the Markdown the browser stored before the key.`);
+  const tally = { exact: 0, items: 0, squashed: 0, start: 0 };
+  for (const [index, reading] of validations.entries()) {
+    const markdown = reading.rendering.markdown;
+    const exact = markdown === reading.after;
+    const items =
+      markdown !== undefined && JSON.stringify(gfmItems(markdown)) === JSON.stringify(gfmItems(reading.after));
+    const squashedSame = markdown !== undefined && sameItems(gfmItems(markdown), gfmItems(reading.after));
+    const start = reading.startRendering.markdown === reading.start;
+    tally.exact += Number(exact);
+    tally.items += Number(items);
+    tally.squashed += Number(squashedSame);
+    tally.start += Number(start);
+    say(
+      `${String(index + 1).padStart(2)} ${reading.source.padEnd(28)} exact ${yes(exact)} items ${yes(items)} squashed ${yes(squashedSame)} start ${yes(start)} editor took Enter ${yes(reading.taken)}${reading.placed ? "" : " CARET NOT AFTER THE FIRST ITEM'S WORDS"}`
+    );
+    say(`     before          ${JSON.stringify(reading.before)}`);
+    if (!exact) {
+      say(`     browser stored  ${JSON.stringify(reading.after)}`);
+      say(`     rendered        ${show(reading.rendering)}`);
+      if (!squashedSame) {
+        say(`     browser items   ${JSON.stringify(gfmItems(reading.after))}`);
+        say(`     rendered items  ${markdown === undefined ? "-" : JSON.stringify(gfmItems(markdown))}`);
+      }
+    }
+    if (!start) {
+      say(`     stored start    ${JSON.stringify(reading.start)}`);
+      say(`     rendered start  ${show(reading.startRendering)}`);
+    }
+  }
+  say(
+    `validation: ${validations.length} readings; exact ${tally.exact}, items ${tally.items}, squashed ${tally.squashed}, start exact ${tally.start}`
+  );
+  say();
+
+  // The texts: the editor's starting items and blocks beside the textarea's reading, and how that
+  // reading takes the writer's rendering of the untouched document.
+  const read = (markdown: string) => asTasks(readers.items(markdown));
+  const readBlocks = (markdown: string) => blocksAsTasks(readers.blocks(markdown));
+  const shapeOrder = [...new Set(texts.map((text) => text.shape))];
+  say(`TEXTS: ${texts.length}`);
+  for (const text of texts) {
+    if (text.current.baseline !== "ok") {
+      say(`baseline-differs ${text.textId} (${text.current.reason}): ${JSON.stringify(text.seed)}`);
+      say(`  expected ${JSON.stringify(text.expected)} blocks ${JSON.stringify(text.expectedBlocks)}`);
+      say(`  editor   ${JSON.stringify(text.current.editorItems)} blocks ${JSON.stringify(text.current.editorBlocks)}`);
+    }
+    if (text.asParsed !== undefined && text.asParsed.baseline !== "ok")
+      say(`as parsed, baseline-differs ${text.textId} (${text.asParsed.reason}): no earlier class for its cases`);
+    const start = text.startRendering;
+    if (
+      start.error !== undefined ||
+      !sameItems(read(start.markdown), text.expected) ||
+      !sameBlocks(readBlocks(start.markdown), text.expectedBlocks)
+    )
+      say(`the untouched document's rendering reads otherwise: ${text.textId} ${JSON.stringify(text.text)} -> ${show(start)}`);
+  }
+  const skipped = texts.filter((text) => text.current.baseline !== "ok");
+  say(
+    `baseline-differs: ${skipped.length} texts, whose ${skipped.reduce((sum, text) => sum + text.cases, 0)} cases are not compared`
+  );
+  const placeholderTexts = texts.filter((text) => text.asParsed !== undefined);
+  say(
+    `texts with a box-only line, whose editor is seeded with placeholders: ${placeholderTexts.length} (${placeholderTexts.map((text) => text.textId).join(", ")})`
+  );
+  say();
+
+  const asParsedFailed = new Set(
+    texts.filter((text) => text.asParsed !== undefined && text.asParsed.baseline !== "ok").map((text) => text.textId)
+  );
+  const linkSplitTexts = new Set(texts.filter((text) => text.current.linkSplit).map((text) => text.textId));
+  // Plan v98 item 31's checked HTML reading, tallied over every comparison it met.
+  const WRITER_EJECTION_CARRIER = "LINUX-3425";
+  const htmlTally = { admitted: 0, carried: 0, comparisons: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 };
+  const htmlCaseIds = new Set<number>();
+  const htmlTextIds = new Set<string>();
+  const countHtml = (html: HtmlReading, record: ReadCase) => {
+    if (html.admitted + html.notHtmlOnly + html.valueDiffers + html.roundTripDiffers === 0) return;
+    htmlTally.comparisons++;
+    htmlCaseIds.add(record.id);
+    htmlTextIds.add(record.textId);
+    htmlTally.admitted += html.admitted;
+    htmlTally.carried += html.carried;
+    htmlTally.notHtmlOnly += html.notHtmlOnly;
+    htmlTally.valueDiffers += html.valueDiffers;
+    htmlTally.roundTripDiffers += html.roundTripDiffers;
+  };
+  const htmlTexts = texts.filter((text) => text.current.html !== undefined && Object.values(text.current.html).some((count) => count > 0));
+  const baselineHtml = (key: keyof HtmlReading) => htmlTexts.reduce((sum, text) => sum + (text.current.html?.[key] ?? 0), 0);
+  say(
+    `HTML reading (plan v98 item 31) at the baseline: ${htmlTexts.length} texts with an editor paragraph facing a GFM HTML block or holding HTML alone; ${baselineHtml("admitted")} paragraphs read as GFM's HTML block, ${baselineHtml("notHtmlOnly")} hold words or marks besides HTML, ${baselineHtml("valueDiffers")} differ from GFM's value, ${baselineHtml("roundTripDiffers")} change in the editor's stored Markdown`
+  );
+  for (const text of texts.filter((text) => text.current.linkSplit))
+    say(`link split at a hard break: ${text.textId}, ${text.cases} cases, compared with each link a hard break splits read as one link, as Dispatch's tree holds it (marks on text only, a hard break unmarked)`);
+  // The tree of each text the keys met, for where the key's caret stands among its marks.
+  const trees = new Map<string, MdNode>();
+  const treeOf = (text: string) => {
+    const tree = trees.get(text) ?? readers.parse(text);
+    trees.set(text, tree);
+    return tree;
+  };
+  const keyCaretOf = (record: ReadCase) =>
+    record.key === "Enter" ? keyCaretAt(record.text, treeOf(record.text), record.textarea.range[0]) : undefined;
+  /** For the typed stage of a caret Tab or Shift+Tab: the person's caret (`personCaret`). No rule
+   *  moves a caret Tab or Shift+Tab kept, so it is kept wherever the box left it as the person put it. */
+  const personCaretOf = (record: ReadCase, typedCaret: number) =>
+    personCaret({
+      after: record.textarea.text,
+      afterCaret: typedCaret,
+      caret: record.textarea.range[0],
+      isReference: readers.isReference,
+      text: record.text,
+      tree: treeOf(record.text),
+    });
+  /** The readers a case's comparisons use, each text read once per case: its comparisons meet
+   *  the same texts again and again (one rendering for several paths, one text for several). */
+  const readingOf = (linkSplit: boolean): Reading => {
+    const memo = <T>(reader: (text: string) => T) => {
+      const known = new Map<string, T>();
+      return (text: string): T => {
+        const value = known.get(text) ?? reader(text);
+        known.set(text, value);
+        return value;
+      };
+    };
+    const normalized = (reader: (text: string) => readonly GfmItem[]) =>
+      (text: string) => linkSplit ? joinLinksSplitAtBreaks(reader(text)) : reader(text);
+    return { gfmItems: memo(normalized(gfmItems)), plainBlocks: memo(readers.blocks), read: memo(normalized(read)), readBlocks: memo(readBlocks) };
+  };
+  /** The two boxes compared at one stage of a case: the textarea's text, and the editor's
+   *  document (`at`: its rendering, its own items and blocks), and the editor's over the text as
+   *  it parses it. Whether each box took the key is the key's, at any stage. An Enter case's tests
+   *  also see the two boxes right after the key (`atKey`). */
+  const judge = (
+    record: ReadCase,
+    reading: Reading,
+    stage: {
+      readonly afterTyping: boolean;
+      readonly typedAt: number | undefined;
+      readonly beforeTyping: Compared["beforeTyping"];
+      readonly personCaret?: Compared["personCaret"];
+      readonly typing?: Compared["typing"];
+      /** Right after the key: R2's or R7's condition for a key that changes nothing, where it
+       *  holds (`Compared.noOp`). */
+      readonly noOp?: Compared["noOp"];
+      readonly refusedMove?: boolean;
+      /** Right after a Tab: R2's sink column into a box-only empty item (`Compared.boxEmptySink`). */
+      readonly boxEmptySink?: Compared["boxEmptySink"];
+      /** Whether this path differs as the editor over the text as it parses it reads it. */
+      readonly pathDiffersAsParsed?: boolean;
+    },
+    textareaText: string,
+    at: EditorAt,
+    asParsedAt: EditorAt | undefined
+  ): Comparison => {
+    const { read: readItems, readBlocks: readOwnBlocks } = reading;
+    const { rendering, state } = at;
+    const normalize = (items: readonly GfmItem[]) =>
+      linkSplitTexts.has(record.textId) ? joinLinksSplitAtBreaks(items) : items;
+    const docItems = normalize(state.docItems);
+    const textareaItems = readItems(textareaText);
+    const textareaBlocks = readOwnBlocks(textareaText);
+    const document = checkedHtmlBlocks(state.docBlocks, textareaBlocks, rendering.error === undefined ? readOwnBlocks(rendering.markdown) : null, rendering.markdown, state.docItems);
+    countHtml(document.reading, record);
+    const items = rendering.error === undefined ? readItems(rendering.markdown) : null;
+    const blocks = rendering.error === undefined ? readOwnBlocks(rendering.markdown) : null;
+    const atKeyOf = (editorAtKey: EditorAt | undefined) =>
+      record.key !== "Enter" || editorAtKey?.rendering.markdown === undefined
+        ? undefined
+        : {
+            editorDocItems: normalize(editorAtKey.state.docItems),
+            editorMarkdown: editorAtKey.rendering.markdown,
+            textareaText: record.textarea.text,
+          };
+    const { pathDiffersAsParsed, typing, ...rest } = stage;
+    const compared = {
+      ...rest,
+      beforeKey: record.text,
+      docItems,
+      key: record.key,
+      keyCaret: keyCaretOf(record),
+      leaves: readers.leaves,
+      parse: readers.parse,
+      scope: record.scope,
+      shape: record.shape,
+      textareaText,
+    };
+    const current = classify(
+      {
+        ...compared,
+        htmlReading: document.reading,
+        atKey: atKeyOf(record.at),
+        read: readItems,
+        readBlocks: readOwnBlocks,
+        textareaBlocks,
+        textareaItems,
+        typing,
+      },
+      { blocks, document: { blocks: document.blocks, items: docItems }, items, markdown: rendering.markdown },
+      record.textarea.taken,
+      record.editor.taken
+    );
+    // Before: plain gfmItems and blocks on both sides, and the editor over the text as it parses it,
+    // with that editor's own document.
+    const beforeAt = asParsedAt ?? at;
+    const before = beforeAt.rendering;
+    const asParsedDocument = checkedHtmlBlocks(beforeAt.state.docBlocks, reading.plainBlocks(textareaText), before.error === undefined ? reading.plainBlocks(before.markdown) : null, before.markdown, beforeAt.state.docItems);
+    const beforeDocument = { blocks: asParsedDocument.blocks, items: normalize(beforeAt.state.docItems) };
+    const classAsParsed = asParsedFailed.has(record.textId)
+      ? "baseline-differs"
+      : classify(
+          {
+            ...compared,
+            htmlReading: asParsedDocument.reading,
+            atKey: atKeyOf(record.asParsedAt ?? record.at),
+            read: reading.gfmItems,
+            readBlocks: reading.plainBlocks,
+            textareaBlocks: reading.plainBlocks(textareaText),
+            textareaItems: reading.gfmItems(textareaText),
+            typing: typing && { ...typing, pathDiffers: pathDiffersAsParsed ?? typing.pathDiffers },
+          },
+          before.error === undefined
+            ? {
+                blocks: reading.plainBlocks(before.markdown),
+                document: beforeDocument,
+                items: reading.gfmItems(before.markdown),
+                markdown: before.markdown,
+              }
+            : { blocks: null, document: beforeDocument, items: null, markdown: undefined },
+          record.textarea.taken,
+          (record.editorAsParsed ?? record.editor).taken
+        );
+    const kept = current !== "same" || classAsParsed !== "same";
+    return {
+      class: current,
+      classAsParsed,
+      editor: {
+        error: rendering.error,
+        markdown: rendering.markdown,
+        renderingReadsAsDocument:
+          items !== null && blocks !== null && sameItems(items, state.docItems) &&
+          sameBlocks(blocks, checkedHtmlBlocks(state.docBlocks, blocks, blocks).blocks),
+        ...(kept ? { blocks, items } : {}),
+        ...(document.reading.carried > 0 && current === EDITOR_DEFECT ? { carrier: WRITER_EJECTION_CARRIER } : {}),
+      },
+      editorAsParsed: asParsedAt === undefined ? undefined : { markdown: asParsedAt.rendering.markdown },
+      personCaret: stage.personCaret,
+      textarea: { text: textareaText, ...(kept ? { blocks: textareaBlocks, items: textareaItems } : {}) },
+    };
+  };
+  /** A case's comparisons after typing: each word shape along each path, the textarea's text that
+   *  path gave beside the editor's document that path gave. Where textarea paths disagree but the
+   *  editor results read alike, both paths are `path-differs` (`pathsDiffering`). A path the editor
+   *  has no document for is not compared; the coverage counts it. */
+  const typedOf = (record: ReadCase, reading: Reading, target: TypingTarget): Comparison[] => {
+    const stage =
+      target === "key-caret"
+        ? { asParsed: record.asParsedTyped, caret: record.textarea.caretAfterKey, editor: record.editorTyped, typed: record.textarea.typed }
+        : { asParsed: record.asParsedNewItem, caret: record.textarea.newItem?.caret, editor: record.editorNewItem, typed: record.textarea.newItem?.typed };
+    const { caret, typed } = stage;
+    if (typed === undefined || caret === undefined) return [];
+    const beforeTyping = { caret, text: record.textarea.text };
+    const personCaret = record.key === "Enter" ? undefined : personCaretOf(record, caret);
+    return typed.flatMap(({ words, paths }) => {
+      const editorPaths = stage.editor?.find((each) => each.words === words)?.paths;
+      const asParsedPaths = stage.asParsed?.find((each) => each.words === words)?.paths;
+      const joined = paths.flatMap((each) => {
+        const at = editorPaths?.find((one) => one.path === each.path)?.at;
+        const asParsedAt = asParsedPaths?.find((one) => one.path === each.path)?.at;
+        return at === undefined ? [] : [{ ...each, asParsedAt, at }];
+      });
+      const differing = pathsDiffering(
+        joined.map(({ at, path, text }) => ({ markdown: at.rendering.markdown, path, text })),
+        reading.read,
+        reading.readBlocks
+      );
+      const differingAsParsed = pathsDiffering(
+        joined.map(({ asParsedAt, at, path, text }) => ({ markdown: (asParsedAt ?? at).rendering.markdown, path, text })),
+        reading.gfmItems,
+        reading.plainBlocks
+      );
+      return joined.map(({ asParsedAt, at, caret: pathCaret, path, text }) => {
+        // The typed `Zed` in this path's text, which every word shape holds once.
+        const zed = text.indexOf("Zed");
+        const comparison = judge(
+          record,
+          reading,
+          {
+            afterTyping: true,
+            beforeTyping,
+            pathDiffersAsParsed: differingAsParsed.has(path),
+            personCaret,
+            typedAt: zed === -1 ? undefined : zed,
+            typing: { path, pathDiffers: differing.has(path), words },
+          },
+          text,
+          at,
+          asParsedAt
+        );
+        return { ...comparison, typing: { caret: pathCaret, path, target, words } };
+      });
+    });
+  };
+  // Each case's places in the set, read again with the checkout's parser, for R2's and R7's
+  // conditions for a key that changes nothing (`noOpOf`): from the editor's own items right before
+  // and right after its key, and from the text the key met.
+  const planned = new Map(
+    planSet((text) => itemPlaces(text, readers.parse(text), readers.isReference)).plans.flatMap((plan) =>
+      plan.cases.map((each) => [each.id, { items: plan.items, spec: each }] as const)
+    )
+  );
+  const results: Result[] = cases.map((record) => {
+    const reading = readingOf(linkSplitTexts.has(record.textId));
+    const plan = planned.get(record.id);
+    const kind =
+      plan === undefined
+        ? undefined
+        : noOpOf(record.text, readers.parse, plan.items, plan.spec, {
+            after: record.at.state.docItems,
+            before: record.before.state.docItems,
+            taken: record.editor.taken,
+          });
+    const readBack =
+      plan === undefined || kind !== "read-back-refusal" ? undefined : readBackRefusalAt(record.text, readers.parse, plan.items, plan.spec);
+    // Held: the box took the key and left its text and its caret or selection as they were.
+    const [start, end] = record.textarea.selectionAfterKey;
+    const kept =
+      record.textarea.taken &&
+      record.textarea.text === record.text &&
+      start === record.textarea.range[0] &&
+      end === record.textarea.range[1];
+    return {
+      afterKey: judge(
+        record,
+        reading,
+        {
+          afterTyping: false,
+          beforeTyping: undefined,
+          noOp: kind === undefined ? undefined : { kept, kind },
+          refusedMove: kind === undefined && record.key !== "Enter" && kept && record.editor.doc !== record.editor.before,
+          boxEmptySink: plan === undefined ? undefined : boxEmptySinkColumns(record.text, readers.parse, plan.items, plan.spec),
+          typedAt: undefined,
+        },
+        record.textarea.text,
+        record.at,
+        record.asParsedAt
+      ),
+      boxKept: kept,
+      editor: { selection: record.editor.selection, taken: record.editor.taken },
+      editorAsParsed: record.editorAsParsed === undefined ? undefined : { taken: record.editorAsParsed.taken },
+      id: record.id,
+      key: record.key,
+      kind: record.kind,
+      noOp: kind === undefined ? undefined : {
+        editorChanged: record.editor.doc !== record.editor.before,
+        kind,
+        readBack: readBack === undefined || plan === undefined ? undefined : {
+          ...readBack,
+          input: record.text,
+          spec: plan.spec,
+          plainMove: plainMoveAt(record.text, readers.parse, plan.items, plan.spec),
+        },
+      },
+      place: record.place,
+      r7Edge: record.r7Edge,
+      scope: record.scope,
+      shape: record.shape,
+      text: record.text,
+      textarea: {
+        caretAfterKey: record.textarea.caretAfterKey,
+        noChange: record.textarea.noChange,
+        range: record.textarea.range,
+        taken: record.textarea.taken,
+      },
+      textId: record.textId,
+      typed: [...typedOf(record, reading, "key-caret"), ...typedOf(record, reading, "new-item")],
+    };
+  });
+  const dir = join(args.out, `compare-${args.mode}`);
+  mkdirSync(dir, { recursive: true });
+  // One line per case, and one for each text whose cases were not compared, written a line at a
+  // time: a whole run's lines are too many for one string.
+  const resultsFile = openSync(join(dir, "results.jsonl"), "w");
+  for (const text of skipped)
+    writeSync(
+      resultsFile,
+      `${JSON.stringify({
+        class: "baseline-differs",
+        editorBlocks: text.current.editorBlocks,
+        editorItems: text.current.editorItems,
+        expected: text.expected,
+        expectedBlocks: text.expectedBlocks,
+        kind: text.kind,
+        reason: text.current.reason,
+        seed: text.seed,
+        shape: text.shape,
+        text: text.text,
+        textId: text.textId,
+      })}\n`
+    );
+  for (const result of results) writeSync(resultsFile, `${JSON.stringify(result)}\n`);
+  closeSync(resultsFile);
+  // Every refusal of this run with the model's own evidence, so a widened set keeps its witnesses.
+  writeFileSync(
+    join(dir, "read-back-witnesses.jsonl"),
+    results
+      .flatMap((result) => (result.noOp?.readBack === undefined ? [] : [JSON.stringify({ id: result.id, place: result.place, textId: result.textId, ...result.noOp.readBack })]))
+      .map((line) => `${line}\n`)
+      .join("")
+  );
+
+  // Each case right after its key (an Enter case's at the key), and each Enter case and caret Tab
+  // and Shift+Tab after typing: one comparison per word shape and path (`typing`).
+  type View = { readonly result: Result; readonly comparison: Comparison };
+  const afterKey: View[] = results.map((result) => ({ comparison: result.afterKey, result }));
+  const afterTyping: View[] = results.flatMap((result) => result.typed.map((comparison) => ({ comparison, result })));
+  const column = (value: string | number, width = 14) => String(value).padStart(width);
+  const widths = CLASSES.map((name) => Math.max(14, name.length + 2));
+  const classColumns = CLASSES.map((name, index) => column(name, widths[index])).join("");
+  const countColumns = (counts: readonly number[]) => counts.map((value, index) => column(value, widths[index])).join("");
+  say(
+    `CASES: ${results.length} compared (${writer}); rows without ", typed" are right after the key, rows with it after typing, one comparison per word shape and path`
+  );
+  // `r7-edge` counts, beside the classes and not among them, the comparisons whose Enter caret or
+  // selection end stood inside a construct the editor holds as one unit (R7), which reads it at
+  // its nearer edge.
+  say(`${"key".padEnd(24)}${classColumns}${column("total")}${column("r7-edge")}`);
+  const row = (label: string, views: readonly View[]) => {
+    const values = CLASSES.map((verdict) => views.filter((view) => view.comparison.class === verdict).length);
+    const r7 = views.filter((view) => view.result.r7Edge).length;
+    say(`${label.padEnd(24)}${countColumns(values)}${column(views.length)}${column(r7)}`);
+  };
+  const labels = ["Enter caret", "Enter mid-line", "Tab caret", "Tab selection", "Shift-Tab caret", "Shift-Tab selection"];
+  for (const label of labels) row(label, afterKey.filter((view) => `${view.result.key} ${view.result.scope}` === label));
+  row("total", afterKey);
+  for (const label of ["Enter caret", "Enter mid-line", "Tab caret", "Shift-Tab caret"])
+    row(`${label}, typed`, afterTyping.filter((view) => view.comparison.typing?.target === "key-caret" && `${view.result.key} ${view.result.scope}` === label));
+  for (const label of ["Enter caret", "Enter mid-line"])
+    row(`${label}, new item`, afterTyping.filter((view) => view.comparison.typing?.target === "new-item" && `${view.result.key} ${view.result.scope}` === label));
+  row("total, typed", afterTyping);
+  const all = [...afterKey, ...afterTyping];
+  const r7Failing = all.filter((view) => view.result.r7Edge && FAILING.includes(view.comparison.class)).length;
+  say(`r7-edge comparisons (Enter's caret or a selection end at a unit's nearer edge) of a failing class: ${r7Failing}`);
+  const unread = all.filter((view) => view.comparison.editor.error === undefined && !view.comparison.editor.renderingReadsAsDocument);
+  say(`comparisons whose rendering GFM reads otherwise than the editor's own list items and blocks: ${unread.length}`);
+  say(
+    `HTML reading (plan v98 item 31) of the editor's documents: ${htmlTextIds.size} texts, ${htmlCaseIds.size} cases, ${htmlTally.comparisons} comparisons met it; ${htmlTally.admitted} paragraphs read as GFM's HTML block, ${htmlTally.notHtmlOnly} hold words or marks besides HTML, ${htmlTally.valueDiffers} differ from GFM's value, ${htmlTally.roundTripDiffers} change in the editor's stored Markdown`
+  );
+  say(
+    `HTML writer ejection: ${htmlTally.carried} admitted document paragraphs with the exact empty-task writer loss, counted as editor-defect where the document agrees, carrier ${WRITER_EJECTION_CARRIER}`
+  );
+  // What reading box-only lines as empty tasks changes: the editor's seed for a text with one,
+  // and the reading of both boxes wherever one appears.
+  // Only the texts with a box-only line: elsewhere the reading as parsed (plain `gfmItems`) also
+  // drops the words under marks, which says nothing about box-only lines.
+  const changed = all.filter(
+    (view) => view.result.editorAsParsed !== undefined && view.comparison.classAsParsed !== view.comparison.class
+  );
+  const transitions = new Map<string, number>();
+  for (const view of changed) {
+    const step = `${view.comparison.classAsParsed} -> ${view.comparison.class}`;
+    transitions.set(step, (transitions.get(step) ?? 0) + 1);
+  }
+  const changedTyped = changed.filter((view) => view.comparison.typing !== undefined).length;
+  say(
+    `box-only lines as empty tasks: ${results.filter((result) => result.editorAsParsed !== undefined).length} cases on texts seeded with placeholders; ${changed.length} comparisons (${changed.length - changedTyped} right after the key, ${changedTyped} after typing) change class from the reading as parsed (${[...transitions].map(([step, count]) => `${step} ${count}`).join(", ") || "none"})`
+  );
+  say(`named differences (named.ts), which pass the gate, in R7's order:`);
+  for (const named of NAMED) say(`  (${named.number}) ${named.id}: ${named.reason}`);
+  say();
+  // R7's named differences, each count on its own line: every comparison of that class, right
+  // after the key and after typing.
+  for (const named of NAMED) {
+    const views = all.filter((view) => view.comparison.class === named.id);
+    const typed = views.filter((view) => view.comparison.typing !== undefined).length;
+    const where =
+      named.id === "typed-in-delimiters"
+        ? `; ${views.filter((view) => view.comparison.personCaret?.where === "inside").length} inside a delimiter run, ${views.filter((view) => view.comparison.personCaret?.where === "unit").length} inside a unit, ${views.filter((view) => view.comparison.personCaret?.where !== "inside" && view.comparison.personCaret?.where !== "unit").length} at the edge of a run the typed words turn`
+        : "";
+    say(`(${named.number}) ${named.id}: ${views.length} (${views.length - typed} right after the key, ${typed} after typing${where})`);
+  }
+  // The editor's stored Markdown losing what the textarea keeps, counted apart: neither failing nor
+  // named.
+  const lost = all.filter((view) => view.comparison.class === EDITOR_DEFECT);
+  const lostTyped = lost.filter((view) => view.comparison.typing !== undefined).length;
+  say(
+    `${EDITOR_DEFECT} (counted apart, does not fail the gate): ${lost.length} (${lost.length - lostTyped} right after the key, ${lostTyped} after typing) comparisons where the editor's stored Markdown loses words or items the textarea keeps: the textarea reads as the editor's own document and the stored Markdown otherwise, or the textarea holds the typed \`Zed\` and the stored Markdown none`
+  );
+  // The modelled no-change keys: held where the box kept text and caret, failing where it changed
+  // them. A box refusal where the model says act is compared with the editor instead.
+  const byKind = (list: readonly Result[]) =>
+    NO_OP_KINDS.map((kind) => `${list.filter((result) => result.noOp?.kind === kind).length} ${kind}`).join(", ");
+  const byReason = (list: readonly Result[]) =>
+    ["outside-block-changed", "moved-item-not-preserved"]
+      .map((reason) => `${list.filter((result) => result.noOp?.readBack?.reason === reason).length} ${reason}`)
+      .join(", ");
+  const held = results.filter((result) => result.afterKey.class === HELD_NO_OP);
+  const heldMoved = held.filter((result) => result.noOp?.editorChanged === true);
+  say(
+    `${HELD_NO_OP} (counted apart, does not fail the gate): ${held.length} cases right after the key (${byKind(held)}; read-back: ${byReason(held)}), where the model's no-change condition holds on the text the key met and the box took the key and kept its text and caret, nothing typed after; ${heldMoved.length} of them where the editor's document changed:`
+  );
+  for (const result of heldMoved)
+    say(
+      `  [${result.textId}] ${result.key} ${result.scope} at ${result.place} (${result.noOp?.kind}${result.noOp?.readBack === undefined ? "" : ` ${result.noOp.readBack.reason} ${result.noOp.readBack.unit}`}): text ${JSON.stringify(result.text)}, editor ${JSON.stringify(result.afterKey.editor.markdown ?? result.afterKey.editor.error)}`
+    );
+  const broken = results.filter((result) => result.afterKey.class === NO_OP_CHANGED);
+  say(`${NO_OP_CHANGED} (fails the gate): ${broken.length} cases right after the key (${byKind(broken)}; read-back: ${byReason(broken)}), where that condition holds and the box changed its text or caret, or did not take the key`);
+  const unjustified = results.filter((result) => result.noOp === undefined && result.boxKept);
+  const unjustifiedPassing = unjustified.filter((result) => !FAILING.includes(result.afterKey.class));
+  say(
+    `box refusals where the model says the key acts (compared with the editor): ${unjustified.length} cases, ${unjustified.length - unjustifiedPassing.length} of a failing class; ${unjustifiedPassing.length} not failing:`
+  );
+  for (const result of unjustifiedPassing)
+    say(`  [${result.textId}] ${result.key} ${result.scope} at ${result.place}: ${result.afterKey.class}`);
+  say();
+  // The typing: which listener of the checkout's the textarea ran, then the classes of the typed
+  // comparisons per word shape and path, per word shape, and per path, counted in one pass.
+  const rulePlaces = results.filter((result) => result.typed.some((comparison) => comparison.typing?.words !== "Zed")).length;
+  say(
+    `typing: the textarea ran the checkout's ${texts[0]?.typingListener ?? "(no text recorded)"} listener; ${WORD_SHAPES.length} word shapes (${WORD_SHAPES.map((words) => JSON.stringify(words)).join(", ")}) where the typing rule rewrites words, the outer item of a line of two markers (${rulePlaces} typed cases), and \`Zed\` alone at every other caret (${results.filter((result) => result.typed.length > 0).length - rulePlaces} typed cases), each along ${TYPING_PATHS.length} paths (${TYPING_PATHS.join(", ")}) at the caret each Enter and each caret Tab or Shift+Tab left`
+  );
+  const tallies = new Map<string, number[]>();
+  const bump = (label: string, verdict: Class) => {
+    const counts = tallies.get(label) ?? CLASSES.map(() => 0);
+    counts[CLASSES.indexOf(verdict)]++;
+    tallies.set(label, counts);
+  };
+  const wordsLabel = (words: string) => JSON.stringify(words).padEnd(14);
+  for (const { comparison } of afterTyping) {
+    if (comparison.typing === undefined) continue;
+    const { words, path, target } = comparison.typing;
+    if (target === "new-item") {
+      bump(`new item ${path}`, comparison.class);
+      continue;
+    }
+    bump(`${wordsLabel(words)}${path}`, comparison.class);
+    bump(`${wordsLabel(words)}(every path)`, comparison.class);
+    bump(`${"(every word shape)".padEnd(12)} ${path}`, comparison.class);
+  }
+  const tallyRow = (label: string) => {
+    const counts = tallies.get(label) ?? CLASSES.map(() => 0);
+    say(`${label.padEnd(32)}${countColumns(counts)}${column(counts.reduce((sum, count) => sum + count, 0))}`);
+  };
+  say(`typed comparisons per word shape and path, by class:`);
+  say(`${`${"words".padEnd(14)}path`.padEnd(32)}${classColumns}${column("total")}`);
+  for (const words of WORD_SHAPES) for (const path of TYPING_PATHS) tallyRow(`${wordsLabel(words)}${path}`);
+  say(`per word shape, every path:`);
+  for (const words of WORD_SHAPES) tallyRow(`${wordsLabel(words)}(every path)`);
+  say(`per path, every word shape:`);
+  for (const path of TYPING_PATHS) tallyRow(`${"(every word shape)".padEnd(12)} ${path}`);
+  say(`new-item target, Zed along every path:`);
+  for (const path of TYPING_PATHS) tallyRow(`new item ${path}`);
+  // Per path, how often its text or Markdown is another than one insertText's of the same words.
+  const other = new Map<TypingPath, { textarea: number; editor: number }>();
+  for (const result of results) {
+    for (const comparison of result.typed) {
+      const { typing } = comparison;
+      if (typing === undefined) continue;
+      const one = result.typed.find((each) => each.typing?.words === typing.words && each.typing.target === typing.target && each.typing.path === "insert-text");
+      const counts = other.get(typing.path) ?? { editor: 0, textarea: 0 };
+      counts.textarea += Number(comparison.textarea.text !== one?.textarea.text);
+      counts.editor += Number(comparison.editor.markdown !== one?.editor.markdown);
+      other.set(typing.path, counts);
+    }
+  }
+  for (const path of TYPING_PATHS) {
+    const counts = other.get(path) ?? { editor: 0, textarea: 0 };
+    say(
+      `  ${path.padEnd(12)} another text than one insertText of the same words in ${counts.textarea} typed comparisons; in the editor, another Markdown in ${counts.editor}`
+    );
+  }
+  say(
+    `  path-differs: ${afterTyping.filter((view) => view.comparison.class === "path-differs").length} typed comparisons, whose textarea text differs from another path's while the editor results read alike`
+  );
+  say();
+
+  const kinds = ["bullet", "numbered", "task", "mixed"];
+  const perShape: readonly (readonly [string, Class, readonly View[]])[] = [
+    ["differs per shape, right after the key:", "differs", afterKey],
+    ["differs per shape, after typing:", "differs", afterTyping],
+    ["path-differs per shape, after typing:", "path-differs", afterTyping],
+  ];
+  for (const [title, verdict, views] of perShape) {
+    say(title);
+    say(`${"shape".padEnd(24)}${kinds.map((kind) => column(kind)).join("")}${column("total")}`);
+    for (const shape of shapeOrder) {
+      const byKind = kinds.map(
+        (kind) =>
+          views.filter((view) => view.comparison.class === verdict && view.result.shape === shape && view.result.kind === kind).length
+      );
+      say(`${shape.padEnd(24)}${byKind.map((count) => column(count)).join("")}${column(byKind.reduce((a, b) => a + b, 0))}`);
+    }
+    say();
+  }
+
+  // Distinct cases: one text, key and scope, and after typing one word shape, with the same two
+  // results, whichever places and paths gave them, grouped by shape.
+  type Entry = { readonly first: View; readonly places: Set<string>; readonly paths: Set<TypingPath> };
+  const distinct = (views: readonly View[], verdict: Class) => {
+    const groups = new Map<string, Map<string, Entry>>();
+    for (const view of views) {
+      const { result, comparison } = view;
+      if (comparison.class !== verdict) continue;
+      const shape = groups.get(result.shape) ?? new Map<string, Entry>();
+      groups.set(result.shape, shape);
+      const key = JSON.stringify([
+        result.textId,
+        result.key,
+        result.scope,
+        comparison.typing?.words ?? null,
+        comparison.typing?.target ?? null,
+        comparison.textarea.text,
+        comparison.editor.markdown ?? comparison.editor.error,
+      ]);
+      const entry = shape.get(key) ?? { first: view, paths: new Set(), places: new Set() };
+      entry.places.add(result.place);
+      if (comparison.typing !== undefined) entry.paths.add(comparison.typing.path);
+      shape.set(key, entry);
+    }
+    return shapeOrder.flatMap((shape) => {
+      const entries = groups.get(shape);
+      return entries === undefined ? [] : [[shape, [...entries.values()]] as const];
+    });
+  };
+  // The console names a distinct case's first few places; differs.txt names them all.
+  const describe = (entry: Entry, shownPlaces?: number) => {
+    const { result, comparison } = entry.first;
+    const { typing } = comparison;
+    const places = [...entry.places];
+    const shownCount = shownPlaces ?? places.length;
+    const shown = (markdown: string | undefined, error: string | undefined) =>
+      markdown === undefined ? `error ${error}` : JSON.stringify(markdown);
+    const { afterKey: atKey } = result;
+    return [
+      `[${result.textId}] ${result.key} ${result.scope}${typing === undefined ? "" : `, typed ${JSON.stringify(typing.words)}${typing.target === "new-item" ? " at the new item above" : ""} by ${[...entry.paths].join(", ")},`} at ${places[0]}${places.length > 1 ? ` (also ${places.slice(1, shownCount).join(", ")}${places.length > shownCount ? `, and ${places.length - shownCount} more` : ""})` : ""}${result.r7Edge ? " [r7-edge]" : ""}`,
+      `  text            ${JSON.stringify(result.text)}`,
+      // After typing, the two boxes right after the key too.
+      ...(typing === undefined
+        ? []
+        : [
+            `  textarea key    ${JSON.stringify(atKey.textarea.text)}`,
+            `  editor key      ${shown(atKey.editor.markdown, atKey.editor.error)}`,
+          ]),
+      `  textarea        ${JSON.stringify(comparison.textarea.text)}  took the key: ${result.textarea.taken}${result.textarea.noChange ? " (no change)" : ""}`,
+      `  editor          ${shown(comparison.editor.markdown, comparison.editor.error)}  took the key: ${result.editor.taken}`,
+      // Where the paths disagree, each path's text and Markdown for these words.
+      ...(comparison.class === "path-differs" && typing !== undefined
+        ? result.typed
+            .filter((each) => each.typing?.words === typing.words && each.typing.target === typing.target)
+            .map(
+              (each) =>
+                `  path ${String(each.typing?.path).padEnd(12)}textarea ${JSON.stringify(each.textarea.text)}  editor ${shown(each.editor.markdown, each.editor.error)}`
+            )
+        : []),
+      `  textarea items  ${JSON.stringify(comparison.textarea.items)}`,
+      `  editor items    ${JSON.stringify(comparison.editor.items)}`,
+      ...((comparison.textarea.blocks?.length ?? 0) > 0 || (comparison.editor.blocks?.length ?? 0) > 0
+        ? [
+            `  textarea blocks ${JSON.stringify(comparison.textarea.blocks)}`,
+            `  editor blocks   ${JSON.stringify(comparison.editor.blocks)}`,
+          ]
+        : []),
+      `  as parsed       ${comparison.classAsParsed}${typing === undefined ? "" : `; right after the key: ${atKey.class}`}`,
+    ];
+  };
+  const listedHere = (entry: Entry) =>
+    args.match === undefined ||
+    args.match.test(`${entry.first.result.textId} ${entry.first.result.key} ${entry.first.result.scope}`);
+  const file: string[] = [];
+  for (const [stage, views] of [["", afterKey], [" after typing", afterTyping]] as const) {
+    let listed = 0;
+    for (const verdict of CLASSES.filter((name) => name !== "same")) {
+      const grouped = distinct(views, verdict);
+      const count = grouped.reduce((sum, [, entries]) => sum + entries.length, 0);
+      const named = NAMED.find((difference) => difference.id === verdict);
+      file.push(`# ${verdict}${stage}: ${count} distinct${named === undefined ? "" : `; named: ${named.reason}`}`, "");
+      // The console lists the classes that fail the gate.
+      const fails = FAILING.includes(verdict);
+      if (fails) {
+        const matching = grouped.reduce((sum, [, entries]) => sum + entries.filter(listedHere).length, 0);
+        const room = Math.max(0, args.list - listed);
+        say(
+          `DISTINCT ${verdict.toUpperCase()}${stage.toUpperCase()}: ${count}${args.match === undefined ? "" : `, ${matching} of them matching ${args.match}`}${matching > room ? `, ${room} listed here (all in differs.txt)` : ""}`
+        );
+      }
+      for (const [shape, entries] of grouped) {
+        file.push(`## ${shape}: ${entries.length}`, "");
+        const shown = fails ? entries.filter(listedHere) : [];
+        if (shown.length > 0 && listed < args.list) say(`## ${shape}: ${shown.length} distinct`);
+        for (const entry of entries) file.push(...describe(entry), "");
+        for (const entry of shown) {
+          if (listed >= args.list) break;
+          report.push(...describe(entry, 6));
+          listed++;
+        }
+      }
+    }
+    say();
+  }
+
+  // The gate: a case fails it when any of its comparisons (right after the key, or after any word
+  // shape along any path) is of a failing class, and so does each case of a text whose starting
+  // items differ, which is not compared.
+  const failed = results.filter((result) =>
+    [result.afterKey, ...result.typed].some((comparison) => FAILING.includes(comparison.class))
+  ).length;
+  const uncompared = skipped.reduce((sum, text) => sum + text.cases, 0);
+  if (uncompared > 0)
+    say(`the gate counts the ${uncompared} cases of the ${skipped.length} baseline-differs texts as unnamed differing cases`);
+  const unnamed = failed + uncompared;
+  // And it passes only on the whole generated set, each case once (`coverage`).
+  const covered = coverage(readers, await loadHelper(args.root), texts, cases);
+  say(covered.line);
+  const modelled = results.filter((result) => result.noOp !== undefined);
+  say(
+    `NO-OP: ${modelled.length} cases where the model says the key changes nothing (${byKind(modelled)}; read-back: ${byReason(modelled)}); ${held.length} ${HELD_NO_OP}, ${broken.length} ${NO_OP_CHANGED}; ${unjustified.length} box refusals where the model says act, ${unjustifiedPassing.length} of them not failing`
+  );
+  let gate: string;
+  let status: number;
+  if (covered.errors.length > 0 || (!args.partial && covered.missing.length > 0)) {
+    gate = `GATE: FAIL (${unnamed} unnamed differing cases; coverage: ${[...covered.errors, ...(args.partial ? [] : covered.missing)].join("; ")})`;
+    status = 1;
+  } else if (args.partial) {
+    gate = `GATE: PARTIAL (${covered.missing.join("; ") || "no case missing, but --partial never passes"}; ${unnamed} unnamed differing cases among those compared)`;
+    status = unnamed > 0 ? 1 : 3;
+  } else if (unnamed > 0) {
+    gate = `GATE: FAIL (${unnamed} unnamed differing cases)`;
+    status = 1;
+  } else {
+    gate = "GATE: PASS";
+    status = 0;
+  }
+  say(gate);
+  writeFileSync(join(dir, "differs.txt"), `${file.join("\n")}\n`);
+  writeFileSync(join(dir, "summary.txt"), `${report.join("\n")}\n`);
+  console.log(report.join("\n"));
+  console.log(`\nwrote ${dir}/results.jsonl, summary.txt, differs.txt`);
+  if (status !== 0) process.exit(status);
+}
+
+/** The key families every text's cases hold: a caret Enter, Tab and Shift+Tab; and, where the
+ *  text has two items or more, Tab and Shift+Tab over a selection. */
+const FAMILIES = ["Enter caret", "Tab caret", "Shift-Tab caret"];
+const SELECTION_FAMILIES = ["Tab selection", "Shift-Tab selection"];
+
+/** Whether the shards' records (`texts`, `cases`) hold the generated set, read with this
+ *  checkout's parser, once: every text's record, each once, and every case of each text whose
+ *  starting items matched, each once, with no case or text the set does not hold, and each text
+ *  holding every key family (`FAMILIES`, and `SELECTION_FAMILIES` where two of its items have
+ *  places); and each case typed after (Enter, a caret Tab or Shift+Tab whose key changed both the
+ *  textarea's text and the editor's document, `typedStage`, read again from the record's texts and
+ *  document indices) holding its caret's word shapes (`shapesAt`, read with this checkout's typing
+ *  rule: every shape where the rule rewrites words, `Zed` alone elsewhere), each along every path
+ *  once, in the textarea and in each editor, and no other case holding any
+ *  (`holdsShapesAndPaths`). `errors` are records no run of the set could write (duplicates,
+ *  strangers, a text whose case count or families differ from the set's, a typed case with other
+ *  shapes or paths, typing after a key that changed nothing); `missing` is what a run of part of
+ *  the set leaves out. */
+function coverage(
+  readers: Readers,
+  helper: Helper,
+  texts: readonly { readonly textId: string; readonly cases: number; readonly current: Baseline }[],
+  cases: readonly Pick<CaseRecord, "id" | "textId" | "textarea" | "editor" | "editorAsParsed">[]
+): { readonly errors: string[]; readonly missing: string[]; readonly line: string } {
+  const set = planSet((text) => itemPlaces(text, readers.parse(text), readers.isReference));
+  const total = set.total;
+  const plans = set.plans.map(({ cases, items, spec }) => ({ items, spec, specs: cases }));
+  const errors: string[] = [];
+  const owner = new Map<number, string>();
+  for (const { spec, specs, items } of plans) {
+    for (const each of specs) owner.set(each.id, spec.id);
+    const families = new Set(specs.map((each) => `${each.key} ${each.scope}`));
+    const placed = items.filter((item) => item.places.size > 0).length;
+    const wanted = [...FAMILIES, ...(placed > 1 ? SELECTION_FAMILIES : [])];
+    const lacking = wanted.filter((family) => !families.has(family));
+    if (lacking.length > 0) errors.push(`${spec.id} has no ${lacking.join(", ")} case`);
+  }
+  const recorded = new Map<string, number>();
+  for (const text of texts) recorded.set(text.textId, (recorded.get(text.textId) ?? 0) + 1);
+  const byId = new Map(plans.map((plan) => [plan.spec.id, plan]));
+  for (const [textId, count] of recorded) {
+    const plan = byId.get(textId);
+    if (plan === undefined) errors.push(`text ${textId} is not in the set`);
+    else if (count > 1) errors.push(`text ${textId} recorded ${count} times`);
+  }
+  for (const text of texts) {
+    const plan = byId.get(text.textId);
+    if (plan !== undefined && plan.specs.length !== text.cases)
+      errors.push(`text ${text.textId} recorded with ${text.cases} cases, the set has ${plan.specs.length}`);
+  }
+  const seen = new Map<number, number>();
+  for (const each of cases) seen.set(each.id, (seen.get(each.id) ?? 0) + 1);
+  const duplicates = [...seen].filter(([, count]) => count > 1).length;
+  if (duplicates > 0) errors.push(`${duplicates} cases recorded more than once`);
+  const strangers = cases.filter((each) => owner.get(each.id) !== each.textId).length;
+  if (strangers > 0) errors.push(`${strangers} case records name no case of the set`);
+  if (cases.length === 0) errors.push("no case compared");
+  const specById = new Map(plans.flatMap((plan) => plan.specs.map((each) => [each.id, each] as const)));
+  let typedComparisons = 0;
+  let rulePlaces = 0;
+  let otherPlaces = 0;
+  let untyped = 0;
+  let newItemCases = 0;
+  let newItemComparisons = 0;
+  const badNewItem = cases.filter((each) => {
+    const spec = specById.get(each.id);
+    const plan = spec === undefined ? undefined : byId.get(spec.textId);
+    if (spec === undefined || plan === undefined) return false;
+    const sides = [each.textarea.newItem, each.editor.newItem, ...(each.editorAsParsed === undefined ? [] : [each.editorAsParsed.newItem])];
+    const eligible =
+      newItemAbove(plan.spec.text, plan.items, spec, each.textarea, readers.parse) !== undefined &&
+      typedStage(plan.spec.text, each.textarea.text, each.editor);
+    if (!eligible) return sides.some((side) => side !== undefined);
+    if (!sides.every((side) => side !== undefined && holdsShapesAndPaths(side.typed, ["Zed"]))) return true;
+    newItemCases++;
+    newItemComparisons += TYPING_PATHS.length;
+    return false;
+  }).length;
+  if (badNewItem > 0)
+    errors.push(`${badNewItem} Enter cases on a kept-box line lack the new-item stage in a box, or other cases hold one`);
+  const badTyping = cases.filter((each) => {
+    const spec = specById.get(each.id);
+    // A stranger is counted above.
+    if (spec === undefined) return false;
+    const { caretAfterKey } = each.textarea;
+    const sides = [each.textarea.typed, each.editor.typed, ...(each.editorAsParsed === undefined ? [] : [each.editorAsParsed.typed])];
+    if (spec.key !== "Enter" && spec.to !== undefined)
+      return caretAfterKey !== undefined || sides.some((side) => side !== undefined);
+    if (caretAfterKey === undefined) return true;
+    const text = byId.get(spec.textId)?.spec.text;
+    if (text === undefined || !typedStage(text, each.textarea.text, each.editor)) {
+      untyped++;
+      return sides.some((side) => side !== undefined);
+    }
+    const shapes = shapesAt(helper, each.textarea.text, caretAfterKey);
+    if (!sides.every((side) => side !== undefined && holdsShapesAndPaths(side, shapes))) return true;
+    typedComparisons += shapes.length * TYPING_PATHS.length;
+    if (shapes.length > 1) rulePlaces++;
+    else otherPlaces++;
+    return false;
+  }).length;
+  if (badTyping > 0)
+    errors.push(`${badTyping} cases lack a typed caret, hold other word shapes or paths than their caret's, or hold typing where none belongs`);
+  // A text whose starting items differ is pressed nowhere, and the gate counts its cases apart.
+  const pressable = plans.filter((plan) => texts.some((text) => text.textId === plan.spec.id && text.current.baseline === "ok"));
+  const missingTexts = plans.filter((plan) => !recorded.has(plan.spec.id)).length;
+  const missingCases = pressable.reduce((sum, plan) => sum + plan.specs.filter((each) => !seen.has(each.id)).length, 0);
+  const missing = [
+    ...(missingTexts > 0 ? [`${missingTexts} of the set's ${plans.length} texts not recorded`] : []),
+    ...(missingCases > 0 ? [`${missingCases} cases of recorded texts not pressed`] : []),
+  ];
+  const line = `COVERAGE: ${seen.size} of the set's ${total} cases, ${recorded.size} of its ${plans.length} texts${
+    errors.length + missing.length === 0 ? ", each once" : `; ${[...errors, ...missing].join("; ")}`
+  }; ${typedComparisons} typed comparisons: the ${WORD_SHAPES.length} word shapes where the typing rule rewrites words, the outer item of a line of two markers (${rulePlaces} typed cases), \`Zed\` alone at every other caret (${otherPlaces} typed cases), each along each of the ${TYPING_PATHS.length} paths${badTyping === 0 ? ", each once" : ""}; new-item stage: ${newItemCases} Enter cases on a kept-box line, ${newItemComparisons} comparisons, \`Zed\` at the end of the new item above along each of the ${TYPING_PATHS.length} paths${badNewItem === 0 ? ", each once" : ""}; ${untyped} Enter and caret Tab or Shift+Tab cases not typed after, their key having changed the textarea's text or the editor's document not at all`;
+  return { errors, line, missing };
+}
+
+const args = parseArgs(process.argv.slice(2));
+if (args.command === "collect") await collect(args);
+else await compare(args);

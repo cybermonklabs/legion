@@ -1,0 +1,8 @@
+{"before":"1. One\n\n   More of one\n2. Two","start":"1. One\n\n   More of one\n2. Two\n","after":"1. One\n2. More of one\n3. Two\n","items":[["One",null,1,null],["More of one",null,1,null],["Two",null,1,null]]}
+{"before":"- One\n\n  - Kid\n- Two","start":"- One\n\n  - Kid\n- Two\n","after":"- One\n- - Kid\n- Two\n","items":[["One",null,1,null],["",null,1,null],["Kid","",2,null],["Two",null,1,null]]}
+{"before":"- [ ] One\n\n  More\n- [ ] Two","start":"- [ ] One\n\n  More\n- [ ] Two\n","after":"- [ ] One\n- More\n- [ ] Two\n","items":[["One",null,1,false],["More",null,1,null],["Two",null,1,false]]}
+{"before":"9. Nine\n\n   More\n10. Ten","start":"9. Nine\n\n   More\n10. Ten\n","after":"9. Nine\n10. More\n11. Ten\n","items":[["Nine",null,1,null],["More",null,1,null],["Ten",null,1,null]]}
+{"before":"> - One\n>\n>   More\n> - Two","start":"> - One\n>\n>   More\n> - Two\n","after":"> - One\n> - More\n> - Two\n","items":[["One",null,1,null],["More",null,1,null],["Two",null,1,null]]}
+{"before":"- One\n\n\n  More\n- Two","start":"- One\n\n  More\n- Two\n","after":"- One\n- More\n- Two\n","items":[["One",null,1,null],["More",null,1,null],["Two",null,1,null]]}
+{"before":"- One\n  - Kid\n\n  More\n- Two","start":"- One\n\n  - Kid\n\n  More\n- Two\n","after":"- One\n- - Kid\n\n  More\n- Two\n","items":[["One",null,1,null],["",null,1,null],["Kid","",2,null],["Two",null,1,null]]}
+{"before":"1. One\n   two\n\n   More\n2. Two","start":"1. One two\n\n   More\n2. Two\n","after":"1. One\n2. &#32;two\n\n   More\n3. Two\n","items":[["One",null,1,null],[" two",null,1,null],["Two",null,1,null]]}

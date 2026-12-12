@@ -109,8 +109,29 @@ def kept_task(out):
     print('NEGATIVE_CONTROL_KEPT_TASK: at d464bd56 the new item above the kept box fails after typing along all five paths in '
           + ', '.join(sorted(KEPT_TASK_TEXTS)))
 
+MARKER_PADDING_CASES = {
+    ('numbered/dimensions/tab-after-nested-marker/newline-widens-indented-code', 'Enter', '1:line-end'),
+    ('bullet/dimensions/tab-after-nested-marker/tab-sinks-indented-code', 'Tab', '2:words-start'),
+}
 
-PROOFS = {'negative': negative, 'paths': paths, 'blank': blank, 'r14': r14, 'kept-task': kept_task}
+
+def marker_padding(out):
+    gates = [line for line in (out / 'compare-go/summary.txt').read_text().splitlines() if line.startswith('GATE: ')]
+    require(gates and gates[-1].startswith('GATE: FAIL'), ('marker-padding control at 634779c1 reached no failing gate', gates))
+    failed = set()
+    for line in lines(out):
+        row = json.loads(line)
+        case = (row.get('textId'), row.get('key'), row.get('place'))
+        if case in MARKER_PADDING_CASES and (row.get('afterKey') or {}).get('class') in FAILING:
+            failed.add(case)
+    missing = sorted(MARKER_PADDING_CASES - failed)
+    require(not missing, ('marker-padding control at 634779c1 did not fail Verification v37 cases', missing))
+    print('NEGATIVE_CONTROL_MARKER_PADDING: at 634779c1 both Verification v37 control cases fail right after the key')
+
+
+
+PROOFS = {'negative': negative, 'paths': paths, 'blank': blank, 'r14': r14, 'kept-task': kept_task,
+          'marker-padding': marker_padding}
 
 if __name__ == '__main__':
     if len(sys.argv) != 3 or sys.argv[1] not in PROOFS:

@@ -1,0 +1,1435 @@
+// The generated set: the texts, where each item's places stand in a text, and the key presses.
+// Pure data and arithmetic; run.ts reads the texts with the checkout's own Markdown parser.
+import {
+  inlineOffset,
+  inlineSize,
+  type MdNode,
+  markdownLeaves,
+  type SourceLeaf,
+  type Unit,
+  unitEdge,
+  unitsOf,
+} from "./items.ts";
+
+export type Kind = "bullet" | "numbered" | "task" | "mixed";
+
+export interface TextSpec {
+  readonly id: string;
+  readonly kind: Kind;
+  readonly shape: string;
+  readonly text: string;
+  /** The inline construct the text's construct item holds, as written in `text`: every offset of
+   *  that item's first line is a caret place, and selections end inside the construct. */
+  readonly construct?: string;
+}
+
+/** One line of a text before it is written in a kind: an item at a depth (1 is top level), empty
+ *  or not, and an empty one bare (no space after its marker), its words led by `lead` and followed
+ *  by `extra`; a lazy line at column 0, a line at the previous item's content column, a blank
+ *  line, or a paragraph at the content column of the last item of `depth`. */
+type Line =
+  | {
+      readonly item: number;
+      readonly empty?: boolean;
+      readonly bare?: boolean;
+      readonly lead?: string;
+      readonly extra?: string;
+    }
+  | { readonly lazy: string }
+  | { readonly indented: string }
+  | { readonly blank: true }
+  | { readonly para: string; readonly depth: number };
+
+/** Each item's own word, in document order, so an item is found by its words. */
+const WORDS = ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot"];
+
+/** Writes `lines` as `kind` writes a list: `- ` items, `1.`-numbered items counting per list,
+ *  or tasks whose boxes alternate unchecked and checked. An empty item is written as the
+ *  textarea's newline key writes one: its marker, and a task's box, then a space (`- `, `2. `,
+ *  `- [x] `); a bare one leaves the space off (`-`, `2.`, `- [x]`). Each line goes in `quotes`
+ *  quotes. */
+function write(
+  kind: Exclude<Kind, "mixed">,
+  lines: readonly Line[],
+  quotes = 0,
+  options: { readonly tabs?: boolean; readonly padded?: boolean; readonly bare?: boolean; readonly wider?: boolean } = {}
+): string {
+  const counters: number[] = [];
+  const contentColumns: number[] = [];
+  let word = 0;
+  let item = 0;
+  let lastDepth = 0;
+  const out: string[] = [];
+  // Tab stops count from the line's start, so a quote's `> ` shifts where each tab lands.
+  const quoteWidth = 2 * quotes;
+  const tabsTo = (column: number) => (column === 0 ? 0 : Math.ceil((column + quoteWidth) / 4));
+  const indentAt = (column: number) => (options.tabs ? "\t".repeat(tabsTo(column)) : " ".repeat(column));
+  for (const line of lines) {
+    if ("item" in line) {
+      const depth = line.item;
+      counters.length = depth;
+      counters[depth - 1] = (counters[depth - 1] ?? 0) + 1;
+      const requested = depth === 1 ? 0 : contentColumns[depth - 2];
+      const indentation = indentAt(requested);
+      const indent = options.tabs && requested > 0 ? tabsTo(requested) * 4 - quoteWidth : requested;
+      const token = kind === "numbered" ? `${counters[depth - 1] + (options.wider && depth === 1 ? 8 : 0)}.` : "-";
+      const box = kind === "task" ? (item % 2 === 1 ? "[x]" : "[ ]") : "";
+      const words = line.empty
+        ? ""
+        : [line.lead ?? "", WORDS[word++], line.extra ?? ""].filter((part) => part !== "").join(" ");
+      const content = [box, words].filter((part) => part !== "").join(" ");
+      const padding = options.padded ? "   " : " ";
+      const bare = line.empty && (options.bare || line.bare);
+      const space = line.empty && !bare ? padding : "";
+      out.push(`${indentation}${token}${content === "" ? "" : `${padding}${content}`}${space}`);
+      contentColumns.length = depth;
+      contentColumns[depth - 1] = indent + token.length + (line.empty ? 1 : (options.padded ? 3 : 1));
+      lastDepth = depth;
+      item++;
+    } else if ("lazy" in line) {
+      out.push(line.lazy);
+    } else if ("indented" in line) {
+      out.push(`${indentAt(contentColumns[lastDepth - 1])}${line.indented}`);
+    } else if ("blank" in line) {
+      out.push("");
+    } else {
+      out.push(`${indentAt(contentColumns[line.depth - 1])}${line.para}`);
+    }
+  }
+  const prefix = "> ".repeat(quotes);
+  return out.map((text) => (text === "" ? prefix.trimEnd() : prefix + text)).join("\n");
+}
+
+const flat: Line[] = [{ item: 1 }, { item: 1 }, { item: 1 }];
+const depths: Line[] = [{ item: 1 }, { item: 2 }, { item: 3 }, { item: 1 }];
+
+/** Each shape of every kind, in the order the texts are generated. */
+const SHAPES: readonly (readonly [shape: string, lines: readonly Line[], quotes?: number])[] = [
+  ["flat", flat],
+  ["depths", depths],
+  ["child-sibling", [{ item: 1 }, { item: 2 }, { item: 1 }]],
+  ["empty-first", [{ item: 1, empty: true }, { item: 1 }, { item: 1 }]],
+  ["empty-middle", [{ item: 1 }, { item: 1, empty: true }, { item: 1 }]],
+  ["empty-last", [{ item: 1 }, { item: 1 }, { item: 1, empty: true }]],
+  // An empty item in a sublist: in its middle, last in it, and last in a sublist at depth 3. An
+  // empty item right after an item's words one level up would be no item at all: CommonMark reads
+  // its `-` there as a setext underline, and an empty item cannot interrupt a paragraph.
+  [
+    "empty-child-middle",
+    [{ item: 1 }, { item: 2 }, { item: 2, empty: true }, { item: 2 }, { item: 1 }],
+  ],
+  ["empty-child-last", [{ item: 1 }, { item: 2 }, { item: 2, empty: true }, { item: 1 }]],
+  [
+    "empty-depth-3",
+    [{ item: 1 }, { item: 2 }, { item: 3 }, { item: 3, empty: true }, { item: 1 }],
+  ],
+  // An empty item with no space after its marker, as a person may leave one.
+  ["empty-bare", [{ item: 1 }, { bare: true, empty: true, item: 1 }, { item: 1 }]],
+  [
+    "continued",
+    [{ item: 1 }, { lazy: "Lazy" }, { item: 1 }, { indented: "Indented" }, { item: 1 }],
+  ],
+  [
+    "blank-paragraph",
+    [{ item: 1 }, { blank: true }, { para: "Para", depth: 1 }, { item: 1 }, { item: 1 }],
+  ],
+  ["blank-child", [{ item: 1 }, { blank: true }, { item: 2 }, { item: 1 }, { item: 1 }]],
+  ["loose", [{ item: 1 }, { blank: true }, { item: 1 }, { blank: true }, { item: 1 }]],
+  ["quote-flat", flat, 1],
+  ["quote-depths", depths, 1],
+];
+
+/** The inline constructs an item's words hold in the `inline-*` shapes, and what goes after the
+ *  list for one (a reference link's definition). */
+const CONSTRUCTS: readonly (readonly [id: string, markdown: string, after?: string])[] = [
+  ["strong", "**Bold text**"],
+  ["emphasis", "*em text*"],
+  ["strikethrough", "~~del text~~"],
+  ["link", "[link text](https://example.com)"],
+  // The three forms of a reference link, each with its definition after the list.
+  ["reference-full", "[ref text][r]", "[r]: https://example.com"],
+  ["reference-collapsed", "[ref text][]", "[ref text]: https://example.com"],
+  ["reference-shortcut", "[ref text]", "[ref text]: https://example.com"],
+  ["autolink", "<https://example.com/a>"],
+  ["bare-url", "https://example.com/path"],
+  ["code", "`code text`"],
+  ["picture", "![alt text](https://example.com/p.png)"],
+  ["html", "<kbd>Ctrl</kbd>"],
+  ["escape", "a\\*b"],
+  // A named and a numeric character reference, each one character in the editor.
+  ["char-ref", "a&amp;b&#42;c"],
+  // A space outside each edge of the mark: `** Bold**` is no mark.
+  ["mark-edges", "x **Bold** y"],
+  // Unicode whitespace that is no Markdown blank: CommonMark keeps U+00A0 and U+3000 as words,
+  // and GFM's marks cannot open right before them or close right after them.
+  ["nbsp", "Alpha\u00A0Bravo"],
+  ["ideographic-space", "Alpha\u3000Bravo"],
+  ["trailing-nbsp", "Alpha\u00A0"],
+  ["strong-nbsp", "**Bold\u00A0text**"],
+  ["emphasis-ideographic", "*em\u3000text*"],
+  ["strikethrough-nbsp", "~~del\u00A0text~~"],
+  // U+FEFF, which micromark reads as whitespace beside a mark although it is no Zs character.
+  ["strong-bom", "**Bold\uFEFFtext**"],
+];
+
+/** The constructs that also lead an item's words in the `inline-lead-*` shapes: each mark and a
+ *  full reference link, whose opening delimiters stand at the start of the item's words. */
+const LEADS = ["strong", "emphasis", "strikethrough", "link", "reference-full", "code"];
+
+export const DIMENSIONS = [
+  "space-indent", "tab-indent", "padded-marker", "bare-marker",
+  "fenced-code", "indented-code", "unclosed-code",
+  "html-1", "html-2", "html-3", "html-4", "html-5", "html-6", "html-7",
+  "quotes", "gaining-digit",
+] as const;
+export type Dimension = (typeof DIMENSIONS)[number];
+export interface DimensionCell {
+  readonly kind: Exclude<Kind, "mixed">;
+  readonly shape: string;
+  readonly dimension: Dimension;
+  readonly textId: string;
+  readonly reused: boolean;
+}
+
+/** Each cell is a whole original shape, not a single caret example. Baseline space indents,
+ *  quotes and bare empties already have texts; every missing cell is appended in its own group. */
+export function dimensionMatrix(): { readonly cells: DimensionCell[]; readonly texts: TextSpec[] } {
+  const cells: DimensionCell[] = [];
+  const texts: TextSpec[] = [];
+  for (const kind of ["bullet", "numbered", "task"] as const) {
+    for (const [shape, original, quotes = 0] of SHAPES) {
+      for (const dimension of DIMENSIONS) {
+        const reused = dimension === "space-indent" || (dimension === "quotes" && quotes > 0) ||
+          (dimension === "bare-marker" && shape === "empty-bare");
+        const id = reused ? `${kind}/${shape}` : `${kind}/dimensions/${shape}/${dimension}`;
+        cells.push({ kind, shape, dimension, textId: id, reused });
+        if (reused) continue;
+        let lines = [...original];
+        if (dimension === "bare-marker" && !lines.some((line) => "item" in line && line.empty))
+          lines.push({ item: 1, empty: true });
+        if (dimension === "tab-indent" && !lines.some((line) => ("item" in line && line.item > 1) || "indented" in line || "para" in line)) {
+          const at = lines.findIndex((line) => "item" in line && !line.empty);
+          lines.splice(at + 1, 0, { indented: "Tabward" });
+        }
+        let text = write(kind, lines, dimension === "quotes" ? Math.max(1, quotes) : quotes, {
+          bare: dimension === "bare-marker",
+          padded: dimension === "padded-marker",
+          tabs: dimension === "tab-indent",
+          wider: dimension === "gaining-digit" && kind === "numbered",
+        });
+        const blocks: Partial<Record<Dimension, readonly string[]>> = {
+          "fenced-code": ["```", "literal", "```"],
+          "indented-code": ["    literal"],
+          "unclosed-code": ["~~~", "literal"],
+          "html-1": ["<pre>", "literal", "</pre>"],
+          "html-2": ["<!--", "literal", "-->"],
+          "html-3": ["<?probe", "literal", "?>"],
+          "html-4": ["<!DECLARATION", "literal", ">"],
+          "html-5": ["<![CDATA[", "literal", "]]>"],
+          "html-6": ["<div>", "literal", "</div>"],
+          "html-7": ["<custom>", "literal", "</custom>"],
+        };
+        const block = blocks[dimension] ?? (dimension === "gaining-digit" && kind !== "numbered" ? ["9. Width"] : undefined);
+        if (block !== undefined) {
+          const source = text.split("\n");
+          const last = source.findLastIndex((line) => /^(?:> )*[ \t]*(?:-|\d+[.)])(?:[ \t]|$)/.test(line));
+          const marker = /^(?<quotes>(?:> )*)(?<indent> *)(?<token>-|\d+[.)])[ \t]/.exec(source[last]);
+          if (marker?.groups === undefined) throw new Error(`${id}: no last item for the dimension block`);
+          const lead = marker.groups.quotes + " ".repeat(marker.groups.indent.length + marker.groups.token.length + 1);
+          source.splice(last + 1, 0, marker.groups.quotes.trimEnd(), ...block.map((line) => lead + line));
+          text = source.join("\n");
+        }
+        texts.push({ id, kind, shape: `dimensions-${shape}-${dimension}`, text });
+      }
+    }
+  }
+  return { cells, texts };
+}
+
+/** A tab right after a non-empty nested `-` marker, before later code, a fence or HTML of that
+ *  item: the newline key on a `9.` parent that widens to `10.` moves the nested marker, and Tab on
+ *  `a` moves it under `z`. The later block stands at the nested item's content column, which the
+ *  tab puts on the next tab stop, so a move that keeps the tab as a tab can change that column.
+ *  `numbered/…/newline-widens-indented-code` and `bullet/…/tab-sinks-indented-code` are the two
+ *  confirmed product cases byte for byte. */
+export function tabAfterNestedMarkerTexts(): TextSpec[] {
+  const width = (text: string) => [...text].reduce((column, each) => (each === "\t" ? column + 4 - (column % 4) : column + 1), 0);
+  const indent = (column: number) => "\t".repeat(Math.floor(column / 4)) + " ".repeat(column % 4);
+  const texts: TextSpec[] = [];
+  for (const kind of ["bullet", "numbered", "task"] as const) {
+    const top = (n: number, words: string) => (kind === "numbered" ? `${n}. ${words}` : kind === "task" ? `- [ ] ${words}` : `- ${words}`);
+    const nested = "-";
+    const box = kind === "task" ? "[ ] " : "";
+    for (const [layout, lines] of [
+      ["newline-widens", [top(9, "a")]],
+      ["tab-sinks", [top(1, "z"), top(2, "a")]],
+    ] as const) {
+      const parent = lines[lines.length - 1];
+      const lead = " ".repeat(parent.indexOf(" ") + 1) + (layout === "tab-sinks" ? `${nested} ` : "");
+      const markerLine = `${lead}${nested}\t${box}b`;
+      const content = width(`${lead}${nested}\t`);
+      for (const [block, blockLines] of [
+        ["indented-code", [`${indent(content)}    code`]],
+        ["fenced-code", [`${indent(content)}\`\`\``, `${indent(content)}code`, `${indent(content)}\`\`\``]],
+        ["html-6", [`${indent(content)}<div>`, `${indent(content)}code`, `${indent(content)}</div>`]],
+      ] as const) {
+        const id = `${kind}/dimensions/tab-after-nested-marker/${layout}-${block}`;
+        texts.push({ id, kind, shape: "dimensions-tab-after-nested-marker", text: [...lines, markerLine, "", ...blockLines].join("\n") });
+      }
+    }
+  }
+  // Same-line indented code after the nested marker (plan v104 item 32): its block content starts
+  // four columns past the content column, which cuts the second tab of `-\t\t`, while the tab of
+  // `-\t    \t` lies wholly past that boundary and is the code's own byte.
+  for (const [id, text] of [
+    ["numbered/dimensions/tab-after-nested-marker/newline-widens-same-line-code-cut-tab", "9. a\n   -\t\tcode"],
+    ["numbered/dimensions/tab-after-nested-marker/newline-widens-same-line-code-whole-tab", "9. a\n   -\t    \tcode"],
+    ["bullet/dimensions/tab-after-nested-marker/tab-sinks-same-line-code-cut-tab", "- z\n- a\n   -\t\tcode"],
+    ["bullet/dimensions/tab-after-nested-marker/tab-sinks-same-line-code-whole-tab", "- z\n- a\n  -\t    \tcode"],
+    // A quote in the chain (plan v106 item 32): its `>` and padding are structure too.
+    ["numbered/dimensions/tab-after-nested-marker/newline-widens-quote-code", "9. a\n   >\t    code"],
+    ["bullet/dimensions/tab-after-nested-marker/tab-sinks-quote-code", "- z\n- a\n  >\t    code"],
+    ["numbered/dimensions/tab-after-nested-marker/newline-widens-quote-marker", "9. a\n   > -\tb"],
+    ["bullet/dimensions/tab-after-nested-marker/tab-sinks-quote-marker", "- z\n- a\n  > -\tb"],
+    ["numbered/dimensions/tab-after-nested-marker/newline-widens-quote-fence-blank", "9. a\n   > ```\n   > x\n   >\t\n   > ```"],
+    ["bullet/dimensions/tab-after-nested-marker/tab-sinks-quote-fence-blank", "- z\n- a\n   > ```\n   > x\n   >\t\n   > ```"],
+    ["numbered/dimensions/tab-after-nested-marker/newline-widens-same-line-code-tab-spaces", "9. a\n   -\t    code"],
+    ["bullet/dimensions/tab-after-nested-marker/tab-sinks-same-line-code-tab-spaces", "- z\n- a\n  -\t    code"],
+  ] as const) {
+    texts.push({ id, kind: id.split("/")[0] as Kind, shape: "dimensions-tab-after-nested-marker", text });
+  }
+  return texts;
+}
+
+/** Every text of the set, each with a stable id. */
+export function generateTexts(): TextSpec[] {
+  const texts: TextSpec[] = [];
+  for (const kind of ["bullet", "numbered", "task"] as const) {
+    for (const [shape, lines, quotes] of SHAPES) {
+      texts.push({ id: `${kind}/${shape}`, kind, shape, text: write(kind, lines, quotes) });
+    }
+  }
+  texts.push({ id: "numbered/wider-number", kind: "numbered", shape: "wider-number", text: "8. Alpha\n9. Bravo" });
+  texts.push({
+    id: "mixed/mixed",
+    kind: "mixed",
+    shape: "mixed",
+    text: "- Alpha\n  1. Bravo\n  - [ ] Charlie\n- Delta",
+  });
+  // A line that holds two markers: an item whose first child is a list on its own marker line.
+  texts.push({ id: "bullet/two-markers", kind: "bullet", shape: "two-markers", text: "- Alpha\n- - Bravo\n- Charlie" });
+  texts.push({ id: "numbered/two-markers", kind: "numbered", shape: "two-markers", text: "1. - Bravo\n2. Charlie" });
+  texts.push({ id: "mixed/two-markers", kind: "mixed", shape: "two-markers", text: "- 1. Bravo\n- Charlie" });
+  texts.push({
+    id: "bullet/two-markers-empty",
+    kind: "bullet",
+    shape: "two-markers-empty",
+    text: "- Alpha\n- - \n- Charlie",
+  });
+  // Each inline construct in each kind, in an item at depth 1 and at depth 2, each with a child
+  // list under it and an item after it: after the item's first word, and for each of `LEADS`
+  // also leading the item's words.
+  const placings = [
+    ["inline", (construct: string) => ({ extra: construct })],
+    ["inline-lead", (construct: string) => ({ lead: construct })],
+  ] as const;
+  for (const [prefix, place] of placings) {
+    for (const [id, construct, after] of CONSTRUCTS) {
+      if (prefix === "inline-lead" && !LEADS.includes(id)) continue;
+      for (const kind of ["bullet", "numbered", "task"] as const) {
+        const depths: readonly (readonly [string, readonly Line[]])[] = [
+          ["depth-1", [{ ...place(construct), item: 1 }, { item: 2 }, { item: 1 }]],
+          ["depth-2", [{ item: 1 }, { ...place(construct), item: 2 }, { item: 3 }, { item: 2 }, { item: 1 }]],
+        ];
+        for (const [depth, lines] of depths) {
+          const text = write(kind, lines) + (after === undefined ? "" : `\n\n${after}`);
+          texts.push({ construct, id: `${kind}/${prefix}-${id}/${depth}`, kind, shape: `${prefix}-${id}`, text });
+        }
+      }
+    }
+  }
+  // A line of two markers with lines under it, which words put into its outer item must leave
+  // where they read: a child of the inner item, an item after the inner one in the outer item's
+  // sublist, a numbered pair and a pair inside a quote.
+  texts.push({
+    id: "bullet/two-markers-child",
+    kind: "bullet",
+    shape: "two-markers-child",
+    text: "- Alpha\n- - Bravo\n    - Kid\n- Charlie",
+  });
+  texts.push({
+    id: "bullet/two-markers-after",
+    kind: "bullet",
+    shape: "two-markers-after",
+    text: "- Alpha\n- - Bravo\n  - Second\n- Charlie",
+  });
+  texts.push({
+    id: "numbered/two-markers-child",
+    kind: "numbered",
+    shape: "two-markers-child",
+    text: "1. Alpha\n2. 1. Bravo\n      1. Kid\n   2. Second\n3. Charlie",
+  });
+  texts.push({
+    id: "task/two-markers-child",
+    kind: "task",
+    shape: "two-markers-child",
+    text: "- [ ] Alpha\n- - [ ] Bravo\n    - [x] Kid\n  - [ ] Second\n- [ ] Charlie",
+  });
+  texts.push({
+    id: "bullet/two-markers-quoted",
+    kind: "bullet",
+    shape: "two-markers-quoted",
+    text: "> - Alpha\n> - - Bravo\n>     - Kid\n>   - Second\n> - Charlie",
+  });
+  // A line of two markers indented under an item's words, where a key that empties its outer
+  // item leaves a bare marker right after those words (the bullet text is the tester's
+  // `bullet/tester-two-markers-nested`, below).
+  texts.push({
+    id: "numbered/two-markers-indented",
+    kind: "numbered",
+    shape: "two-markers-indented",
+    text: "1. Alpha\n   1. 1. Bravo\n   2. Charlie\n2. Delta",
+  });
+  // An item whose words a blank line and a sublist follow, where the sublist's first item cannot
+  // interrupt a paragraph: an empty item, or one numbered other than 1.
+  for (const [id, kind, text] of [
+    ["bullet/blank-empty-child", "bullet", "- Alpha\n- Echo\n\n  - \n- Charlie"],
+    ["bullet/blank-later-child", "bullet", "- Alpha\n- Echo\n\n  2. Kid\n- Charlie"],
+    ["numbered/blank-later-child", "numbered", "9. Echo\n\n   2. Kid\n10. Charlie"],
+    ["task/blank-later-child", "task", "- [ ] Alpha\n- [x] Echo\n\n  2. Kid\n- [ ] Charlie"],
+    ["bullet/blank-empty-child-quoted", "bullet", "> - Echo\n>\n>   - \n> - Charlie"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // The tester's texts of lines with two markers and more: inside a quote, nested under an
+  // item's words, with a child under the inner item, three markers on one line, a task as the
+  // inner item, the line first in the list, and a numbered pair.
+  for (const [id, kind, text] of [
+    ["bullet/tester-two-markers-quoted", "bullet", "> - Alpha\n> - - Bravo\n> - Charlie"],
+    ["bullet/tester-two-markers-nested", "bullet", "- Alpha\n  - - Bravo\n  - Charlie\n- Delta"],
+    ["bullet/tester-two-markers-child", "bullet", "- Alpha\n- - Bravo\n    - Charlie\n- Delta"],
+    ["bullet/tester-three-markers", "bullet", "- Alpha\n- - - Bravo\n- Charlie"],
+    ["mixed/tester-two-markers-task", "mixed", "- Alpha\n- - [ ] Bravo\n- Charlie"],
+    ["bullet/tester-two-markers-first", "bullet", "- - Bravo\n- Charlie"],
+    ["numbered/tester-two-markers-ordered", "numbered", "1. Alpha\n2. 1. Bravo\n3. Charlie"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // An item whose words a blank line and a sublist follow, the sublist further right than the
+  // item's content column or with a child of its own, and a paragraph after it in the item.
+  for (const [id, kind, text] of [
+    ["bullet/blank-child-para", "bullet", "- Alpha\n- Echo\n\n    - \n\n  Para\n- Charlie"],
+    ["task/blank-child-para", "task", "- [ ] Alpha\n- [ ] Echo\n\n    - [ ] \n\n  Para\n- [ ] Charlie"],
+    ["bullet/blank-deep-child", "bullet", "-  Echo\n\n      2. Kid\n         - Deep\n-  Charlie"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // A link whose words, or whose destination, go on past the end of the marker line, so the
+  // caret at that line's end stands at the end of the link's words or inside its destination: a
+  // later line of words, nothing but a line break, Unicode whitespace on both sides of the break,
+  // a hard break, a full reference, a title on the next line, and a destination on the next line.
+  for (const [id, kind, text] of [
+    ["bullet/link-end-line", "bullet", "- Alpha\n- [Bold\n  text](https://x.y)\n- Charlie"],
+    ["numbered/link-end-line", "numbered", "1. Alpha\n2. [Bold\n   text](https://x.y)\n3. Charlie"],
+    ["task/link-end-line", "task", "- [ ] Alpha\n- [x] [Bold\n  text](https://x.y)\n- [ ] Charlie"],
+    ["bullet/link-end-blank", "bullet", "- Alpha\n- [Bold\n](https://x.y)\n- Charlie"],
+    ["bullet/link-end-nbsp", "bullet", "- Alpha\n- [Bold\u00a0\n  \u00a0more](https://x.y)\n- Charlie"],
+    ["bullet/link-end-hard-break", "bullet", "- Alpha\n- [Bold\\\n  text](https://x.y)\n- Charlie"],
+    ["bullet/reference-end-line", "bullet", "- Alpha\n- [Bold\n  text][r]\n- Charlie\n\n[r]: https://x.y"],
+    ["bullet/link-destination-title", "bullet", "- Alpha\n- [Docs](https://x.y\n  \"Guide\")\n- Charlie"],
+    ["bullet/link-destination-next", "bullet", "- Alpha\n- [Docs](\n  https://x.y)\n- Charlie"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // A full reference link whose words go on past the end of the marker line with nothing but the
+  // line break, as `bullet/link-end-blank` for a link.
+  texts.push({
+    id: "bullet/reference-end-blank",
+    kind: "bullet",
+    shape: "reference-end-blank",
+    text: "- Alpha\n- [Bold\n][r]\n- Charlie\n\n[r]: https://x.y",
+  });
+  // Words that open a block where Enter puts them first in a new item's content: block syntax
+  // inside the marker line's words, the construct, where every column is a caret place, and a
+  // line that goes on with the marker line's paragraph, which Enter at that line's end moves into
+  // the new item. In bullet, numbered and task lists, in a quote and in a nested item; `#Bravo`
+  // and `1 Bravo` open no block. The break of stars is spaced: words typed inside `***` after a
+  // Tab case would make emphasis in the box, which has nothing to do with the newline key.
+  for (const [id, kind, text, construct] of [
+    ["bullet/block-dash", "bullet", "- Alpha - Bravo\n- Charlie", "- Bravo"],
+    ["bullet/block-star", "bullet", "- Alpha * Bravo\n- Charlie", "* Bravo"],
+    ["bullet/block-plus", "bullet", "- Alpha + Bravo\n- Charlie", "+ Bravo"],
+    ["bullet/block-break", "bullet", "- Alpha ---\n- Charlie", "---"],
+    ["bullet/block-stars", "bullet", "- Alpha * * *\n- Charlie", "* * *"],
+    ["bullet/block-heading", "bullet", "- Alpha # Bravo\n- Charlie", "# Bravo"],
+    ["bullet/block-heading-3", "bullet", "- Alpha ### Bravo\n- Charlie", "### Bravo"],
+    ["bullet/block-quote", "bullet", "- Alpha > Bravo\n- Charlie", "> Bravo"],
+    ["bullet/block-ordered", "bullet", "- Alpha 1. Bravo\n- Charlie", "1. Bravo"],
+    ["bullet/block-ordered-paren", "bullet", "- Alpha 3) Bravo\n- Charlie", "3) Bravo"],
+    ["bullet/block-fence", "bullet", "- Alpha ```js\n- Charlie", "```js"],
+    ["bullet/block-tilde-fence", "bullet", "- Alpha ~~~ Bravo\n- Charlie", "~~~ Bravo"],
+    ["bullet/block-box", "bullet", "- Alpha [ ] Bravo\n- Charlie", "[ ] Bravo"],
+    ["bullet/block-box-checked", "bullet", "- Alpha [x] Bravo\n- Charlie", "[x] Bravo"],
+    ["bullet/block-html", "bullet", "- Alpha <div> Bravo\n- Charlie", "<div> Bravo"],
+    ["bullet/block-directive", "bullet", "- Alpha :::note Bravo\n- Charlie", ":::note Bravo"],
+    ["bullet/block-none", "bullet", "- Alpha #Bravo 1 Charlie\n- Delta", "#Bravo 1 Charlie"],
+    ["numbered/block-dash", "numbered", "1. Alpha - Bravo\n2. Charlie", "- Bravo"],
+    ["numbered/block-ordered", "numbered", "1. Alpha 1. Bravo\n2. Charlie", "1. Bravo"],
+    ["task/block-dash", "task", "- [ ] Alpha - Bravo\n- [x] Charlie", "- Bravo"],
+    ["task/block-heading", "task", "- [ ] Alpha # Bravo\n- [x] Charlie", "# Bravo"],
+    ["bullet/block-dash-quoted", "bullet", "> - Alpha - Bravo\n> - Charlie", "- Bravo"],
+    ["bullet/block-dash-nested", "bullet", "- Alpha\n  - Bravo - Charlie\n- Delta", "- Charlie"],
+  ] as const) {
+    texts.push({ construct, id, kind, shape: id.split("/")[1], text });
+  }
+  for (const [id, kind, text] of [
+    ["bullet/block-continued", "bullet", "- Alpha\n  2. Bravo\n- Charlie"],
+    ["numbered/block-continued", "numbered", "1. Alpha\n   2. Bravo\n2. Charlie"],
+    ["task/block-continued", "task", "- [ ] Alpha\n  2. Bravo\n- [x] Charlie"],
+    ["bullet/block-continued-quoted", "bullet", "> - Alpha\n>   2. Bravo\n> - Charlie"],
+    ["bullet/block-continued-nested", "bullet", "- Alpha\n  - Bravo\n    3) Charlie\n- Delta"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // A line that goes on with the marker line's paragraph four or more columns past the content
+  // column of the item Enter at that line's end starts, which would read as indented code there:
+  // indented with spaces and with tabs, in a bullet and a numbered list, and after a number that
+  // grows a digit.
+  for (const [id, kind, text] of [
+    ["bullet/block-continued-code", "bullet", "- Alpha\n      2. Bravo\n- Charlie"],
+    ["bullet/block-continued-code-tab", "bullet", "- Alpha\n\t\t2. Bravo\n- Charlie"],
+    ["numbered/block-continued-code", "numbered", "1. Alpha\n       2. Bravo\n2. Charlie"],
+    ["numbered/block-continued-code-tab", "numbered", "1. Alpha\n   \t   2. Bravo\n2. Charlie"],
+    ["numbered/block-continued-code-wider", "numbered", "9. Alpha\n       Bravo\n10. Charlie"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // A code span that opens with three backticks inside the marker line's words and closes on a
+  // later line, which Enter before it or inside it puts first in the new item's words, where the
+  // three backticks would open fenced code: in bullet, numbered and task lists, with a single
+  // backtick in its code (which a fence of one backtick would close) and in a quote. Then the
+  // line after the marker line opening with such a span that closes on that same line, which
+  // opens no fence and goes on with the paragraph Enter at the marker line's end splits.
+  for (const [id, kind, text, construct] of [
+    ["bullet/codespan-split", "bullet", "- Alpha ```js\n  Bravo```\n- Charlie", "```js"],
+    ["numbered/codespan-split", "numbered", "1. Alpha ```js\n   Bravo```\n2. Charlie", "```js"],
+    ["task/codespan-split", "task", "- [ ] Alpha ```js\n  Bravo```\n- [x] Charlie", "```js"],
+    ["bullet/codespan-split-tick", "bullet", "- Alpha ```js\n  `b` Bravo```\n- Charlie", "```js"],
+    ["bullet/codespan-split-quoted", "bullet", "> - Alpha ```js\n>   Bravo```\n> - Charlie", "```js"],
+  ] as const) {
+    texts.push({ construct, id, kind, shape: id.split("/")[1], text });
+  }
+  texts.push({
+    id: "bullet/codespan-continued",
+    kind: "bullet",
+    shape: "codespan-continued",
+    text: "- Alpha\n  ```js``` Bravo\n  Delta\n- Charlie",
+  });
+  // Such a span whose code holds runs of both one and two backticks, which no shorter fence
+  // passes over, so Enter puts it on the new item's first line: in a bullet list, and in a
+  // numbered list whose next number grows a digit, with a line after the span.
+  for (const [id, kind, text, construct] of [
+    ["bullet/codespan-split-ticks", "bullet", "- Alpha ```js\n  `b` ``c`` Bravo```\n- Charlie", "```js"],
+    [
+      "numbered/codespan-split-ticks-wider",
+      "numbered",
+      "9. Alpha ```js\n   `b` ``c`` Bravo```\n   Delta\n10. Charlie",
+      "```js",
+    ],
+  ] as const) {
+    texts.push({ construct, id, kind, shape: id.split("/")[1], text });
+  }
+  // The tester's texts of a link, a picture or a bare address whose words or destination go on
+  // past the end of the marker line: a link inside strong, emphasis inside a link, a picture, a
+  // destination in angle brackets on the next line, a title on the next line, a collapsed
+  // reference, the link as the inner item of a line of two markers, in a nested task and in a
+  // quote, a code span inside the link, an escaped backslash at the end of the link's first line,
+  // a bare address that ends in a backslash, and a hard break of two spaces inside the link.
+  for (const [id, kind, text] of [
+    ["bullet/tester17-link-strong-end", "bullet", "- Alpha\n- **[Bold\n  text](https://x.y)**\n- Charlie"],
+    ["bullet/tester17-link-em-inside", "bullet", "- Alpha\n- [*Bold\n  text*](https://x.y)\n- Charlie"],
+    ["bullet/tester17-picture-end-line", "bullet", "- Alpha\n- ![alt\n  text](https://x.y/p.png)\n- Charlie"],
+    ["bullet/tester17-link-angle-destination", "bullet", "- Alpha\n- [Docs](\n  <https://x.y>)\n- Charlie"],
+    ["bullet/tester17-link-title-next", "bullet", "- Alpha\n- [Docs](https://x.y\n  'Guide')\n- Charlie"],
+    ["bullet/tester17-reference-collapsed-end", "bullet", "- Alpha\n- [Bold\n  text][]\n- Charlie\n\n[Bold text]: https://x.y"],
+    ["bullet/tester17-link-two-markers", "bullet", "- Alpha\n- - [Bold\n    text](https://x.y)\n- Charlie"],
+    ["task/tester17-link-task-nested", "task", "- [ ] Alpha\n  - [ ] [Bold\n    text](https://x.y)\n- [ ] Charlie"],
+    ["bullet/tester17-link-quoted", "bullet", "> - Alpha\n> - [Bold\n>   text](https://x.y)\n> - Charlie"],
+    ["numbered/tester17-link-code-inside", "numbered", "1. Alpha\n2. [`co\n   de`](https://x.y)\n3. Charlie"],
+    ["bullet/tester17-link-escaped-backslash-end", "bullet", "- Alpha\n- [Bold\\\\\n  text](https://x.y)\n- Charlie"],
+    ["bullet/tester17-bare-url-backslash-end", "bullet", "- Alpha\n- https://x.y/a\\\n  more\n- Charlie"],
+    ["bullet/tester17-link-spaces-hard-break", "bullet", "- Alpha\n- [Bold  \n  text](https://x.y)\n- Charlie"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // A line of an item's words after their first that looks like a list marker that cannot
+  // interrupt a paragraph, which CommonMark reads as more of those words: a bare `+`, `*`, `1.`
+  // under a bullet item, `2.`, or `1)` under `1.`, in bullet, numbered and task lists, in a quote
+  // and under a sublist's item. Then, for each kind, an empty `+` item at column 0, which leaves the
+  // item and starts a list of its own, and one at a sublist's column under its item, which starts
+  // an item in the outer item: these two are items, written as the box's newline key writes an
+  // empty item, its marker and a space (a bare marker there is `empty-bare`'s case).
+  for (const [id, kind, text] of [
+    ["bullet/lazy-marker-plus", "bullet", "- Alpha\n  +\n- Charlie"],
+    ["bullet/lazy-marker-star", "bullet", "- Alpha\n  *\n- Charlie"],
+    ["bullet/lazy-marker-one", "bullet", "- Alpha\n  1.\n- Charlie"],
+    ["bullet/lazy-marker-ordered", "bullet", "- Alpha\n  2.\n- Charlie"],
+    ["bullet/lazy-marker-quoted", "bullet", "> - Alpha\n>   +\n> - Charlie"],
+    ["bullet/lazy-marker-nested", "bullet", "- Alpha\n  - Bravo\n    +\n- Charlie"],
+    ["numbered/lazy-marker-plus", "numbered", "1. Alpha\n   +\n2. Charlie"],
+    ["numbered/lazy-marker-ordered", "numbered", "1. Alpha\n   2.\n2. Charlie"],
+    ["numbered/lazy-marker-paren", "numbered", "1. Alpha\n   1)\n2. Charlie"],
+    ["task/lazy-marker-plus", "task", "- [ ] Alpha\n  +\n- [x] Charlie"],
+    ["task/lazy-marker-ordered", "task", "- [ ] Alpha\n  2.\n- [x] Charlie"],
+    ["bullet/lazy-marker-column-0", "bullet", "- Alpha\n+ \n- Charlie"],
+    ["numbered/lazy-marker-column-0", "numbered", "1. Alpha\n+ \n2. Charlie"],
+    ["task/lazy-marker-column-0", "task", "- [ ] Alpha\n+ \n- [x] Charlie"],
+    ["bullet/lazy-marker-nested-column", "bullet", "- Alpha\n  - Bravo\n  + \n- Charlie"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // Plain lines that continue an item's first paragraph, where the keys act as in the item: a lazy
+  // line at column 0 under an item Tab can move, in bullet, numbered and task lists; two lines,
+  // one indented and one lazy; indented and lazy in a quote; under a sublist's item that Tab and
+  // Shift+Tab can both move, indented in each kind and lazy; and a mark across the line break:
+  // strong over the words of both lines, closed on an indented and on a lazy line, and a link
+  // that starts inside the marker line's words and whose words go on, with words after it.
+  for (const [id, kind, text] of [
+    ["bullet/cont-lazy", "bullet", "- Alpha\n- Bravo\nLazy\n- Charlie"],
+    ["numbered/cont-lazy", "numbered", "1. Alpha\n2. Bravo\nLazy\n3. Charlie"],
+    ["task/cont-lazy", "task", "- [ ] Alpha\n- [x] Bravo\nLazy\n- [ ] Charlie"],
+    ["bullet/cont-two-lines", "bullet", "- Alpha\n- Bravo\n  Indented\nLazy\n- Charlie"],
+    ["bullet/cont-quoted", "bullet", "> - Alpha\n> - Bravo\n>   Indented\n> - Charlie"],
+    ["bullet/cont-quoted-lazy", "bullet", "> - Alpha\n> - Bravo\n> Lazy\n> - Charlie"],
+    ["bullet/cont-nested", "bullet", "- Alpha\n  - Bravo\n  - Charlie\n    Indented\n- Delta"],
+    ["numbered/cont-nested", "numbered", "1. Alpha\n   1. Bravo\n   2. Charlie\n      Indented\n2. Delta"],
+    ["task/cont-nested", "task", "- [ ] Alpha\n  - [x] Bravo\n  - [ ] Charlie\n    Indented\n- [x] Delta"],
+    ["bullet/cont-nested-lazy", "bullet", "- Alpha\n  - Bravo\n  - Charlie\nLazy\n- Delta"],
+    ["bullet/cont-strong", "bullet", "- Alpha\n- **Bravo\n  Indented**\n- Charlie"],
+    ["bullet/cont-strong-lazy", "bullet", "- Alpha\n- **Bravo\nLazy**\n- Charlie"],
+    ["bullet/cont-link", "bullet", "- Alpha\n- Bravo [link\n  text](https://x.y) Indented\n- Charlie"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // A line that holds only the item's own marker under the item's words: its bullet, `*`, `+` or
+  // `-` (which CommonMark reads as a heading underline under the words), in a task list too, and
+  // `1.` in a numbered list. CommonMark and the editor read it as words of the item above, and
+  // the box as the empty item Tab writes there (difference (2)); Tab on the item after it in a
+  // numbered list puts that item after the empty one, numbered 2, which CommonMark reads as
+  // words of the item above too until words are typed in the empty item.
+  for (const [id, kind, text] of [
+    ["bullet/own-marker-star", "bullet", "* Alpha\n  *\n* Charlie"],
+    ["bullet/own-marker-plus", "bullet", "+ Alpha\n  +\n+ Charlie"],
+    ["numbered/own-marker-one", "numbered", "1. Alpha\n   1.\n2. Charlie"],
+    ["bullet/own-marker-dash", "bullet", "- Alpha\n  -\n- Charlie"],
+    ["task/own-marker-dash", "task", "- [ ] Alpha\n  -\n- [x] Charlie"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // An item whose marker line holds nothing but its marker, and in a task its box, with a block on
+  // the lines under it (`empty-line-`), whose shape is the id's part after the slash: two lines of
+  // a paragraph (`paragraph`), a sublist, fenced code, a quote and a heading, and an empty item
+  // with a paragraph after a blank line, which CommonMark reads as no part of the item (`blank`).
+  // The item stands in Alpha's sublist right after Alpha: Tab puts it right under Alpha's words,
+  // Shift+Tab on Alpha makes it Alpha's first child there, and Shift+Tab on it lifts it to Zero's
+  // level. Each in a list of `-`, `*`, `+`, `1.`, `1)` and task items. Then the same shapes at the
+  // first level in a `-` list, where Tab puts the item under Zero's words, and the empty item with
+  // a paragraph after a blank line where Tab puts it after Zero's sublist (`top-blank-kid`).
+  const emptyLineLists: readonly (readonly [
+    kind: Kind,
+    name: string,
+    mark: (n: number) => string,
+    box: (n: number) => string,
+  ])[] = [
+    ["bullet", "dash", () => "-", () => ""],
+    ["bullet", "star", () => "*", () => ""],
+    ["bullet", "plus", () => "+", () => ""],
+    ["numbered", "dot", (n) => `${n}.`, () => ""],
+    ["numbered", "paren", (n) => `${n})`, () => ""],
+    ["task", "box", () => "-", (n) => (n % 2 === 1 ? "[ ] " : "[x] ")],
+  ];
+  const emptyLineBlocks: readonly (readonly [shape: string, lines: (kid: string) => readonly string[]])[] = [
+    ["paragraph", () => ["more", "even"]],
+    ["sublist", (kid) => [`${kid}kid`]],
+    ["fence", () => ["```", "x", "```"]],
+    ["quote", () => ["> q"]],
+    ["heading", () => ["# h"]],
+    ["blank", () => ["", "more"]],
+  ];
+  for (const [kind, name, mark, box] of emptyLineLists) {
+    for (const [shape, lines] of emptyLineBlocks) {
+      const zeroColumn = " ".repeat(mark(1).length + 1);
+      const itemColumn = zeroColumn + " ".repeat(mark(2).length + 1);
+      const text = [
+        `${mark(1)} ${box(1)}Zero`,
+        `${zeroColumn}${mark(1)} ${box(1)}Alpha`,
+        `${zeroColumn}${mark(2)} ${box(2)}`,
+        ...lines(`${mark(1)} ${box(1)}`).map((line) => (line === "" ? "" : `${itemColumn}${line}`)),
+        `${mark(2)} ${box(2)}Bravo`,
+      ].join("\n");
+      const id = `${kind}/empty-line-${shape}-${name}`;
+      texts.push({ id, kind, shape: id.split("/")[1], text });
+    }
+  }
+  for (const [id, text] of [
+    ["bullet/empty-line-top-paragraph", "- Zero\n- \n  more\n  even\n- Bravo"],
+    ["bullet/empty-line-top-sublist", "- Zero\n- \n  - kid\n- Bravo"],
+    ["bullet/empty-line-top-fence", "- Zero\n- \n  ```\n  x\n  ```\n- Bravo"],
+    ["bullet/empty-line-top-quote", "- Zero\n- \n  > q\n- Bravo"],
+    ["bullet/empty-line-top-heading", "- Zero\n- \n  # h\n- Bravo"],
+    ["bullet/empty-line-top-blank", "- Zero\n- \n\n  more\n- Bravo"],
+    ["bullet/empty-line-top-blank-kid", "- Zero\n  - Kid\n- \n\n  more\n- Bravo"],
+  ] as const) {
+    texts.push({ id, kind: "bullet", shape: id.split("/")[1], text });
+  }
+  // A later fenced block can open further in than its content or closing fence. A list or quote
+  // likewise can have later lines further left. A list key must keep those lines in the same
+  // block, rather than shifting every line by the opening line's indent.
+  for (const [id, kind, text] of [
+    ["bullet/lift-fence-outdented-content", "bullet", "- Alpha\n  - Bravo\n  -\n\n    ```\n  x\n    ```"],
+    ["bullet/lift-fence-outdented-close", "bullet", "- Alpha\n  - Bravo\n  -\n\n    ```\n  x\n  ```"],
+    ["bullet/lift-fence-outdented-quoted", "bullet", "> - Alpha\n>   - Bravo\n>   -\n>\n>     ```\n>   x\n>     ```"],
+    ["numbered/lift-fence-outdented-content", "numbered", "1. Alpha\n   1. Bravo\n   2.\n\n     ```\n   x\n     ```"],
+    ["bullet/lift-list-outdented-sibling", "bullet", "- Alpha\n  - Bravo\n  -\n\n    * Charlie\n  * Delta"],
+    ["bullet/lift-quote-outdented-line", "bullet", "- Alpha\n  - Bravo\n  -\n\n    > Quote\n  > Reply"],
+    ["task/empty-box-no-space", "task", "- [x]\n\n  more"],
+    ["task/empty-box-no-space-unchecked", "task", "- [ ]\n\n  more"],
+    ["task/empty-box-no-space-nested", "task", "- [ ] Zero\n  - [x]\n\n    more\n- [ ] Bravo"],
+    ["task/empty-box-no-space-quoted", "task", "> - [x]\n>\n>   more"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // Shapes of the newline key on a later line of an item's words (`nl-later-`), whose shape is the
+  // id's part after the slash. Enter at the end of a later line whose next line stands four or
+  // more columns past the new item's content column, which the new item's first line would read
+  // as code (`code-line`). A code span of three backticks whose code holds runs of one and two
+  // backticks and goes on past a later line, which Enter in that line's words splits, with those
+  // backtick runs on a line after the caret's (`code-ticks`, in a quote too). A code span of three
+  // backticks with a later line inside it, where Enter at that line's start would leave the
+  // closing delimiter first on it (`code-start`, and padded with spaces, `code-padded`). A later
+  // line whose hard break Enter at the next line's start removes, which leaves `-`, `==`, `#` or
+  // `***` alone on the line under a paragraph's line (`setext`, `setext-equals`, `heading`,
+  // `break`). Words that open with `#` or `---` right after the marker, every column of which is a
+  // caret place (`marker-heading`, `marker-break`), where Enter after those characters leaves them
+  // alone after the marker.
+  for (const [id, kind, text] of [
+    ["bullet/nl-later-code-line", "bullet", "- Alpha\n  more\n      2. Bravo\n- Charlie"],
+    ["bullet/nl-later-code-ticks", "bullet", "- Alpha ```js\n  Bravo\n  `b` ``c`` Delta```\n- Charlie"],
+    [
+      "bullet/nl-later-code-ticks-quoted",
+      "bullet",
+      "> - Alpha ```js\n>   Bravo\n>   `b` ``c`` Delta```\n> - Charlie",
+    ],
+    ["bullet/nl-later-code-start", "bullet", "- Alpha ```js\n  Bravo\n  Delta```\n- Charlie"],
+    ["bullet/nl-later-code-padded", "bullet", "- Alpha ``` js\n  Bravo ```\n- Charlie"],
+    ["bullet/nl-later-setext", "bullet", "- Alpha\n  -\\\n  Bravo\n- Charlie"],
+    ["bullet/nl-later-setext-equals", "bullet", "- Alpha\n  ==\\\n  Bravo\n- Charlie"],
+    ["bullet/nl-later-heading", "bullet", "- Alpha\n  #\\\n  Bravo\n- Charlie"],
+    ["bullet/nl-later-break", "bullet", "- Alpha\n  ***\\\n  Bravo\n- Charlie"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  for (const [id, kind, text, construct] of [
+    ["bullet/nl-later-marker-heading", "bullet", "- Alpha\n- #Bravo\n- Charlie", "#Bravo"],
+    ["bullet/nl-later-marker-break", "bullet", "- Alpha\n- ---Bravo\n- Charlie", "---Bravo"],
+    ["numbered/nl-later-marker-heading", "numbered", "1. Alpha\n2. #Bravo\n3. Charlie", "#Bravo"],
+  ] as const) {
+    texts.push({ construct, id, kind, shape: id.split("/")[1], text });
+  }
+  // A heading or a quote on an item's marker line (`marker-`), whose shape is the id's part after
+  // the slash, each with an item before and after it: a heading of level 1 and of level 2, a quote,
+  // a quote whose paragraph goes on to a second quoted line, the heading and the quote in a
+  // numbered list, and the heading in a sublist's item. GFM reads that line as part of the heading
+  // or the quote, so it is no list item line (`ItemPlaces.itemLine`): the keys act there as outside
+  // a list, and the places stand on Alpha's and Charlie's lines only. The heading, or the quote and
+  // its paragraph, is compared as a block of the item.
+  for (const [id, kind, text] of [
+    ["bullet/marker-heading", "bullet", "- Alpha\n- # Bravo Delta\n- Charlie"],
+    ["bullet/marker-heading-2", "bullet", "- Alpha\n- ## Bravo Delta\n- Charlie"],
+    ["bullet/marker-quote", "bullet", "- Alpha\n- > Bravo Delta\n- Charlie"],
+    ["bullet/marker-quote-lines", "bullet", "- Alpha\n- > Bravo\n  > Delta\n- Charlie"],
+    ["numbered/marker-heading", "numbered", "1. Alpha\n2. # Bravo Delta\n3. Charlie"],
+    ["numbered/marker-quote", "numbered", "1. Alpha\n2. > Bravo Delta\n3. Charlie"],
+    ["bullet/marker-heading-nested", "bullet", "- Alpha\n  - # Bravo Delta\n- Charlie"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // A GFM table inside a list item, right under the item's words, which it interrupts: a header
+  // line, a delimiter row and a body line, in a bullet and a numbered list. A table row is no list
+  // item line, so the carets are on Alpha's and Foxtrot's lines only, and the table is compared as
+  // a block of Alpha's item.
+  for (const [id, kind, text] of [
+    ["bullet/table-in-item", "bullet", "- Alpha\n  | Bravo | Charlie |\n  | --- | --- |\n  | Delta | Echo |\n- Foxtrot"],
+    ["numbered/table-in-item", "numbered", "1. Alpha\n   | Bravo | Charlie |\n   | --- | --- |\n   | Delta | Echo |\n2. Foxtrot"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // An item of the outer list written two spaces in, after an empty item and a blank line, and a
+  // paragraph after a blank line at the same indent, which CommonMark reads after the list: Tab
+  // or Shift+Tab on the empty item must leave both where CommonMark read them. Two spaces in,
+  // one and three, in a numbered list and in a quote.
+  for (const [id, kind, text] of [
+    ["bullet/indented-sibling-2", "bullet", "- Alpha\n-\n\n  - Bravo\n\n  Para"],
+    ["bullet/indented-sibling-1", "bullet", "- Alpha\n-\n\n - Bravo\n\n Para"],
+    ["bullet/indented-sibling-3", "bullet", "- Alpha\n-\n\n   - Bravo\n\n   Para"],
+    ["numbered/indented-sibling-2", "numbered", "1. Alpha\n2.\n\n  3. Bravo\n\n  Para"],
+    ["bullet/indented-sibling-quoted", "bullet", "> - Alpha\n> -\n>\n>   - Bravo\n>\n>   Para"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // Indented code after a list that a plain move on the empty item before it takes into the
+  // item above, so the read-back refuses the newline key and Tab (R7 and R2, spec v65): an empty
+  // item and then code six columns in, and a bare item after a blank and then code four in.
+  for (const [id, kind, text] of [
+    ["bullet/code-after-empty", "bullet", "- Alpha\n- \n\n      code"],
+    ["bullet/code-after-bare", "bullet", "- Alpha\n\n-\n\n    - x"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // The reviewer's two paragraph read-back cases, appended so earlier marker-line case ids stay stable.
+  // Each Tab on the empty item changes an outside paragraph's container/words.
+  for (const [id, text] of [
+    ["bullet/readback-review-paragraph-list", "- a\n-\n\n  para\n    - x"],
+    ["bullet/readback-review-quote-lazy", "> - p\n>   - a\n>   -\n>\n>     para\n    - x"],
+  ] as const) {
+    texts.push({ id, kind: "bullet", shape: id.split("/")[1], text });
+  }
+  // Plan v77's reviewer plain moves, quote boundaries and an adopted-break refusal control.
+  // planSet appends their cases after both phases of all earlier texts.
+  for (const [id, kind, text] of [
+    ["bullet/readback-review-table", "bullet", "- a\n- b\n\n  | c | d |\n  | - | - |\nx | y"],
+    ["mixed/readback-review-ordered-parent-block", "mixed", "- Alpha\n  1. Bravo\n\n  para"],
+    ["bullet/readback-review-quote-empty", "bullet", "- Alpha\n> - "],
+    ["bullet/readback-review-empty-sibling", "bullet", "- Alpha\n\n  - \n\n  - Charlie"],
+    ["bullet/readback-review-nested-quote-empty", "bullet", "> - Alpha\n> > - \n> > Para"],
+    ["task/readback-review-quoted-empty-task", "task", "> - [ ] Alpha\n> > - [ ] "],
+    ["mixed/readback-adopted-break-setext", "mixed", "- Alpha\n  1. Bravo\n  ---"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // Plan v78 item 21's plain moves: padded empty sub-items, whose content column is one past the
+  // marker; lines of only spaces in fenced code, which move with their code; and a line of only
+  // spaces outside code, which stays. Last, the numbered padded empty sub-item with a sibling, which
+  // starts at 1 so that GFM reads Charlie as an item. planSet appends their cases after v77's.
+  for (const [id, kind, text] of [
+    ["bullet/readback-v78-padded-empty-para", "bullet", "- Alpha\n  -    \n\n    Para"],
+    ["bullet/readback-v78-padded-empty-code", "bullet", "- Alpha\n  -  \n\n      code"],
+    ["numbered/readback-v78-padded-empty-para", "numbered", "1. Alpha\n   1.   \n\n      Para"],
+    ["bullet/readback-v78-padded-empty-sibling", "bullet", "- Alpha\n  -    \n  - Charlie"],
+    [
+      "mixed/readback-v78-code-blank-adopted",
+      "mixed",
+      "1. Step\n   - sub\n\n   ```py\n   def f():\n       x = 1\n       \n       return x\n   ```",
+    ],
+    ["mixed/readback-v78-code-blank-ten", "mixed", "- Zero\n\n  10. Alpha\n\n  11. Bravo\n\n      ```\n      x\n          \n      ```"],
+    ["bullet/readback-v78-code-blank-sink", "bullet", "- a\n- b\n\n  ```\n  x\n      \n  ```"],
+    ["mixed/readback-v78-blank-outside-code", "mixed", "1. Zero\n2. a\n   - b\n    \n   para"],
+    ["numbered/readback-v78-padded-empty-sibling", "numbered", "1. Alpha\n   1.   \n   1. Charlie"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // Spec v71's tab-padded empty items, after every v78 case in planSet: the tab can put typed
+  // words past the empty item's content column and leave its child as a sibling (difference (4)).
+  // A two-digit marker is the negative boundary: its tab and empty content both reach column 4.
+  for (const [id, kind, text] of [
+    ["bullet/empty-tab-sibling", "bullet", "- Alpha\n  -\t\n  - Charlie"],
+    ["numbered/empty-tab-sibling", "numbered", "1. Alpha\n   1.\t\n   1. Charlie"],
+    ["mixed/empty-tab-equal-column", "mixed", "9. Alpha\n10.\t\n    - Charlie"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // Plan v82 item 22, after every earlier case: the mapped caret after the first padding tab with
+  // a space or tab after it, and matched fenced code whose structural columns move but whose
+  // content bytes do not: a partial tab, a full tab, and a numbered 9-to-10 newline split.
+  for (const [id, kind, text] of [
+    ["bullet/v82-empty-tab-space", "bullet", "- Alpha\n  -\t \n  - Charlie"],
+    ["numbered/v82-empty-tab-space", "numbered", "1. Alpha\n   1.\t \n   1. Charlie"],
+    ["bullet/v82-empty-tab-tab", "bullet", "- Alpha\n  -\t\t\n  - Charlie"],
+    ["numbered/v82-empty-tab-tab", "numbered", "1. Alpha\n   1.\t\t\n   1. Charlie"],
+    ["bullet/v82-code-partial-tab", "bullet", "- Alpha\n- Bravo\n\n  ```\n  x\n\t\n  ```"],
+    ["bullet/v82-code-full-tab", "bullet", "- Alpha\n- Bravo\n\n  ```\n  x\n  \t\n  ```"],
+    ["numbered/v82-newline-code-spaces", "numbered", "9. Alpha\n   ```\n   x\n       \n   ```"],
+    ["numbered/v82-newline-code-partial-tab", "numbered", "9. Alpha\n   ```\n   x\n\t\n   ```"],
+    ["numbered/v82-newline-code-full-tab", "numbered", "9. Alpha\n   ```\n   x\n   \t\n   ```"],
+  ] as const) {
+    texts.push({ id, kind, shape: id.split("/")[1], text });
+  }
+  // Plan v83 item 22, after every earlier case: a tab inside the indent of a moved non-literal line
+  // is only columns, so Tab on b keeps b's paragraph and b's child where CommonMark read them.
+  for (const [id, text] of [
+    ["bullet/v83-tab-indent-paragraph", "- a\n- b\n\n  \tcode"],
+    ["bullet/v83-tab-indent-child", "- a\n- b\n  \t- c"],
+  ] as const) {
+    texts.push({ id, kind: "bullet", shape: id.split("/")[1], text });
+  }
+  // Code boundaries, after every earlier case: a tab inside indented code's four-column indent is
+  // structure, so a lift, a sink, a second code line and a nested child's code keep their code;
+  // b's content column inside a tab, where the boundary is a column, not a node offset; a closing
+  // fence indented with a tab, which is structure; an unclosed fence whose last line only looks
+  // like a fence; and that closing fence under a numbered item the newline key splits to `10.`.
+  // Plan v85: a fenced line with a tab in a nested item's indent, sunk and lifted; an item that
+  // ends in an unclosed fence before a sibling, in both fence kinds and lifted; and the reviewer's
+  // fence shapes for the newline key, a fence under nested items and a fenced line with a tab,
+  // under `9.` (to `10.`), `99.` (to `100.`) and a `9.` nested under `- x`, after a blank line,
+  // since a list that starts at 9 cannot interrupt a paragraph. The last six are the real helper's
+  // Enter, with no plain-move claim. Plan v87 (item 19) leaves out the reviewer's HTML shape under
+  // those three numbers and plan v86's Tab over `  <TAB><pre>`: GFM reads an HTML block where the
+  // editor holds a paragraph, so the documents differ before any key and no key there can be
+  // judged. The production unit rows and the tester's browser cases cover them; the Tab over
+  // `  <TAB><pre>` keeps its direct fixtures in fixtures.ts.
+  for (const [id, text] of [
+    ["bullet/code-boundary-lift", "- a\n  - b\n\n    \tcode"],
+    ["bullet/code-boundary-sink", "- a\n- b\n\n  \t  code"],
+    ["bullet/code-boundary-lift-more", "- a\n  - b\n\n        code\n    \t  more"],
+    ["bullet/code-boundary-nested", "- a\n- b\n  - c\n\n    \tcode"],
+    ["bullet/code-boundary-tab-container", "- a\n- b\n\n\t  \tcode"],
+    ["bullet/code-boundary-tab-inside", "- a\n- b\n\n  \t\tcode"],
+    ["bullet/fence-close-tab", "- a\n- b\n\n  ```\n  x\n  \t```"],
+    ["bullet/fence-unclosed-tab", "- a\n- b\n\n  ```\n  x\n  \t  ```"],
+    ["numbered/fence-close-newline", "9. Alpha\n\n   ```\n   x\n   \t```"],
+    ["bullet/fence-nested-sink", "- a\n- b\n  - c\n    ```\n  \tx\n    ```"],
+    ["bullet/fence-nested-lift", "- a\n  - b\n    - c\n      ```\n     \tx\n      ```"],
+    ["bullet/fence-open-sibling", "- a\n- b\n  ```\n  x\n  y\n- c"],
+    ["bullet/fence-open-sibling-tilde", "- a\n- b\n  ~~~\n  x\n  y\n- c"],
+    ["bullet/fence-open-sibling-lift", "- a\n  - b\n    ```\n    x\n- c"],
+    ["mixed/newline-nested-fence", "9. a\n\t- c\n\t\t- d\n\n\t\t  ```\n\t\t  x\n\t\t  ```"],
+    ["numbered/newline-fence-tab", "9. a\n     ```\n   \tx\n     ```"],
+    ["mixed/newline-99-nested-fence", "99. a\n\t- c\n\t\t- d\n\n\t\t  ```\n\t\t  x\n\t\t  ```"],
+    ["numbered/newline-99-fence-tab", "99. a\n     ```\n   \tx\n     ```"],
+    ["mixed/newline-nested-9-nested-fence", "- x\n\n  9. a\n\t  - c\n\t\t  - d\n\n\t\t    ```\n\t\t    x\n\t\t    ```"],
+    ["mixed/newline-nested-9-fence-tab", "- x\n\n  9. a\n       ```\n     \tx\n       ```"],
+  ] as const) {
+    texts.push({ id, kind: id.split("/")[0] as Kind, shape: id.split("/")[1], text });
+  }
+  texts.push(...dimensionMatrix().texts, ...tabAfterNestedMarkerTexts());
+  return texts;
+}
+
+/** A place on a line that continues an item's first paragraph, the n-th such line after the marker
+ *  line (1 for the line right after it): `start`, after the line's quotes and indent; `middle`, half
+ *  way into the line's first word (its first run of two or more letters or digits); `end`, the
+ *  line's end. */
+export type ContPlaceName = `cont-${number}-${"start" | "middle" | "end"}`;
+
+/** A named place, `col-<n>`, the offset `n` columns into the item's marker line, or a place on a
+ *  line that continues the item's first paragraph (`ContPlaceName`). A place stands only on a list
+ *  item line, a line of the item's own paragraph or its marker line (spec v49): a line that GFM
+ *  reads as part of a heading, a quote, a table or code is none, also on an item's marker line
+ *  (`ItemPlaces.itemLine`), so a caret in a table row is no place, as a caret on a line outside a
+ *  list is none. */
+export type PlaceName =
+  | "line-start"
+  | "in-marker"
+  | "words-start"
+  | "word-middle"
+  | "line-end"
+  | `col-${number}`
+  | ContPlaceName;
+
+/** Where an item stands in a text, as offsets. */
+export interface ItemPlaces {
+  /** The item's marker. */
+  readonly markerAt: number;
+  readonly lineStart: number;
+  /** The end of the marker line, before its newline. */
+  readonly lineEnd: number;
+  /** Where GFM's words of the item's first paragraph start (after a task's box), or the end of
+   *  the marker line for an item with no paragraph on that line. On a box-only line it stands at
+   *  the box, the words GFM reads there. */
+  readonly wordsStart: number;
+  /** The item's words on its marker line. */
+  readonly firstLine: string;
+  /** For a box-only line (`- [ ]`, `- [x]`, maybe with spaces after the box), the textarea's empty
+   *  task, whether its box is checked; undefined for any other item. GFM reads such a line as an
+   *  item whose words are the box, and the textarea helper as an empty item. */
+  readonly box: boolean | undefined;
+  /** The leaves of the item's first paragraph where it starts on the marker line, which an offset
+   *  of that line maps into (`editorPlace`), and the inline size they take in the editor. */
+  readonly leaves: readonly SourceLeaf[];
+  readonly paragraphSize: number;
+  /** An item whose first child is a list that starts on its own marker line (`- - Bravo`): that
+   *  line's words and end are the inner item's, so this item's places are only its line start
+   *  and inside its marker, and Enter at the line's end is the inner item's. */
+  readonly sharesLine: boolean;
+  /** Whether the marker line is a list item line: false where the item's first block starts on
+   *  that line and GFM reads it as a heading, a quote, a table or code (`- # Bravo`, `- > Bravo`),
+   *  whose line is part of that block, not of the item's paragraph (spec v49). There the keys act
+   *  as outside a list, so the item has no places and no Enter case. A block around the list, as
+   *  the quote of `> - Alpha`, is none of the item's; and a heading that a bare `-` on the next
+   *  line underlines (`- Alpha` over `  -`) keeps the box's reading, difference (2): its marker line
+   *  is a list item line, and the `-` line has the places of a line that continues the words. */
+  readonly itemLine: boolean;
+  /** The constructs of the item's first paragraph that the editor holds as one unit (R7), where
+   *  a caret or a selection end inside one stands at its nearer edge (`unitEdge`). */
+  readonly units: readonly Unit[];
+  /** Each place the set presses a key at on the marker line, in the order of `PLACE_ORDER`; a
+   *  place at the offset of one before it in `KEEP_ORDER` is left out, so each offset is pressed
+   *  at once. */
+  readonly places: ReadonlyMap<PlaceName, number>;
+  /** Each place on the lines that continue the item's first paragraph past its marker line, line
+   *  by line, each line's `start`, `middle` and `end` (`ContPlaceName`), and on the bare `-` line
+   *  under words that GFM reads as its heading's underline (`itemLine`); a place at the offset of
+   *  one before it on its line (in the order start, end, middle) is left out. The editor holds
+   *  each line break of the paragraph as one character, the soft break, and the next line's
+   *  quotes and indent as nothing, so these map into the paragraph as its other words do
+   *  (`editorPlace`, `inlineOffset`). */
+  readonly contPlaces: ReadonlyMap<ContPlaceName, number>;
+}
+
+export const PLACE_ORDER: readonly PlaceName[] = [
+  "line-start",
+  "in-marker",
+  "words-start",
+  "word-middle",
+  "line-end",
+];
+/** Which of two places at one offset is kept: an empty `-` item's place after its marker is its
+ *  words' start, not a place inside its marker. */
+const KEEP_ORDER: readonly PlaceName[] = [
+  "line-start",
+  "words-start",
+  "line-end",
+  "in-marker",
+  "word-middle",
+];
+/** The blocks (GFM's node types) whose lines are no list item lines, an item's marker line
+ *  included where the item's first block is one of them: a heading, a quote, a table and code,
+ *  indented or fenced (spec v49). */
+const OTHER_BLOCKS: readonly string[] = ["heading", "blockquote", "table", "code"];
+
+export type { MdNode } from "./items.ts";
+
+/** Each list item of `tree`, parsed from `text`, in document order (the order `gfmItems` reads
+ *  them in), with its places. The start of a line that holds two markers is the outer item's
+ *  place, not the inner one's. `isReference` says whether a name is one of HTML's character
+ *  references, for the items' units (`unitsOf`). */
+export function itemPlaces(text: string, tree: MdNode, isReference: (name: string) => boolean): ItemPlaces[] {
+  const items: ItemPlaces[] = [];
+  const visit = (node: MdNode) => {
+    if (node.type === "listItem") {
+      const own = placesOf(text, node, isReference);
+      const outer = items[items.length - 1];
+      if (outer?.sharesLine && outer.lineStart === own.lineStart) {
+        const places = new Map(own.places);
+        places.delete("line-start");
+        items.push({ ...own, places });
+      } else items.push(own);
+    }
+    for (const child of node.children ?? []) visit(child);
+  };
+  visit(tree);
+  return items;
+}
+
+function placesOf(text: string, item: MdNode, isReference: (name: string) => boolean): ItemPlaces {
+  const markerAt = item.position?.start.offset;
+  if (markerAt === undefined) throw new Error(`list item with no position in ${JSON.stringify(text)}`);
+  const lineStart = text.lastIndexOf("\n", markerAt - 1) + 1;
+  const newline = text.indexOf("\n", markerAt);
+  const lineEnd = newline === -1 ? text.length : newline;
+  const first = item.children?.[0];
+  // A task's paragraph keeps the box's offset as its start when its first inline is a mark
+  // (`- [ ] **Bold**`), so its words start where its first inline does.
+  const paragraphStart =
+    first?.type === "paragraph" ? (first.children?.[0]?.position?.start.offset ?? first.position?.start.offset) : undefined;
+  const wordsStart =
+    paragraphStart !== undefined && paragraphStart <= lineEnd ? paragraphStart : lineEnd;
+  // The words end before the spaces that end the line, such as those after an empty item's marker
+  // or box.
+  const firstLine = text.slice(wordsStart, lineEnd).replace(/[ \t]+$/, "");
+  // A box-only line: a first paragraph that is the box alone and ends on the marker line, in one of
+  // the editor's own box spellings, `[ ]` or `[x]`; a lone `[X]` is words in the editor too.
+  const boxOnly = /^\[([ x])\]$/.exec(firstLine);
+  const paragraphEnd = first?.position?.end?.offset;
+  const box =
+    boxOnly !== null && paragraphEnd !== undefined && paragraphEnd <= lineEnd
+      ? boxOnly[1] !== " "
+      : undefined;
+  const firstWord = /^\S*/.exec(firstLine)?.[0] ?? "";
+  const sharesLine = first?.type === "list" && (first.position?.start.offset ?? lineEnd + 1) <= lineEnd;
+  const onLine = first?.type === "paragraph" && paragraphStart !== undefined && paragraphStart <= lineEnd;
+  // A first paragraph that opens on a later line, after a marker line that holds nothing but the
+  // marker and a task's box, is the item's words in the editor as one on the marker line: its lines
+  // take the places of lines that continue a paragraph (`contPlaces`), counted from the marker line.
+  const opensLater = first?.type === "paragraph" && paragraphStart !== undefined && paragraphStart > lineEnd;
+  // GFM starts a task's paragraph right after its box, so with the words on the next line its
+  // first text takes that line's indent, which holds no character of the words.
+  const leaves = (onLine || opensLater ? markdownLeaves(text, first?.children ?? [], new Map()) : []).map(
+    (leaf, index) => {
+      const skip = opensLater && index === 0 && leaf.kind === "text" ? (/^[ \t>]*/.exec(leaf.source)?.[0].length ?? 0) : 0;
+      return skip === 0 ? leaf : { ...leaf, source: leaf.source.slice(skip), start: leaf.start + skip };
+    }
+  );
+  const units = onLine || opensLater ? unitsOf(text, first?.children ?? [], isReference) : [];
+  // A marker line that GFM reads as part of the item's first block, a heading, a quote, a table or
+  // code, is no list item line (spec v49): it has no places. A block around the list, such as the
+  // quote of `> - Alpha`, is no block of the item and takes none. A heading that a bare `-` on the
+  // next line underlines (`- Alpha` over `  -`) keeps the box's reading (difference (2)): the
+  // words are the item's paragraph and keep the marker line's places, and the `-` line, the empty
+  // item the box reads there, takes the places of a line that continues the item's words.
+  const firstAt = first?.position?.start.offset;
+  const firstEnd = first?.position?.end?.offset;
+  const underlined =
+    first?.type === "heading" &&
+    firstAt !== undefined &&
+    firstEnd !== undefined &&
+    text[firstAt] !== "#" &&
+    /\n(?:[ \t]*>[ \t]?)*[ \t]*-[ \t]*$/.test(text.slice(firstAt, firstEnd));
+  const itemLine =
+    underlined || !(first !== undefined && firstAt !== undefined && firstAt <= lineEnd && OTHER_BLOCKS.includes(first.type));
+  const offsets: Record<string, number | undefined> = itemLine
+    ? {
+        "line-start": lineStart,
+        "in-marker": markerAt + 1,
+        "words-start": sharesLine ? undefined : wordsStart,
+        "word-middle":
+          !sharesLine && firstWord.length >= 2 ? wordsStart + Math.floor(firstWord.length / 2) : undefined,
+        "line-end": sharesLine ? undefined : lineEnd,
+      }
+    : {};
+  const kept = new Set<PlaceName>();
+  const seen = new Set<number>();
+  for (const name of KEEP_ORDER) {
+    const offset = offsets[name];
+    if (offset === undefined || seen.has(offset)) continue;
+    seen.add(offset);
+    kept.add(name);
+  }
+  const places = new Map<PlaceName, number>();
+  for (const name of PLACE_ORDER) {
+    const offset = offsets[name];
+    if (kept.has(name) && offset !== undefined) places.set(name, offset);
+  }
+  // Each line after the marker line that the first paragraph goes on over, indented or lazy at
+  // column 0, or the bare `-` that underlines the words as a heading: its words start after its
+  // quotes and indent, and it ends at its line's end.
+  const contPlaces = new Map<ContPlaceName, number>();
+  if ((onLine || opensLater || underlined) && paragraphEnd !== undefined) {
+    for (let line = 1, end = lineEnd; end < paragraphEnd; line++) {
+      const start = end + 1;
+      const next = text.indexOf("\n", start);
+      end = next === -1 ? text.length : next;
+      const words = start + (/^(?:[ \t]*>[ \t]?)*[ \t]*/.exec(text.slice(start, end))?.[0].length ?? 0);
+      const word = /[\p{L}\p{N}]{2,}/u.exec(text.slice(words, end));
+      const at: Record<"start" | "middle" | "end", number | undefined> = {
+        end,
+        middle: word === null ? undefined : words + word.index + Math.floor(word[0].length / 2),
+        start: words,
+      };
+      // A place at the offset of one before it on the line, in the order start, end, middle, is
+      // pressed once, under that one's name.
+      const seenOnLine = new Set<number>();
+      for (const where of ["start", "end", "middle"] as const) {
+        const offset = at[where];
+        if (offset === undefined || seenOnLine.has(offset)) at[where] = undefined;
+        else seenOnLine.add(offset);
+      }
+      for (const where of ["start", "middle", "end"] as const) {
+        const offset = at[where];
+        if (offset !== undefined) contPlaces.set(`cont-${line}-${where}`, offset);
+      }
+    }
+  }
+  const paragraphSize = inlineSize(leaves);
+  return {
+    box,
+    contPlaces,
+    firstLine,
+    itemLine,
+    leaves,
+    lineEnd,
+    lineStart,
+    markerAt,
+    paragraphSize,
+    places,
+    sharesLine,
+    units,
+    wordsStart,
+  };
+}
+
+/** The word put after each box-only line's box in the editor's seed, and deleted in the editor
+ *  before any key, so that each such item is an empty task item. */
+export const PLACEHOLDER = "Qqq";
+
+/** `text` with ` Qqq` after each box-only line's box: what the editor loads where it stands in for
+ *  the textarea's empty tasks. */
+export function withPlaceholders(text: string, items: readonly ItemPlaces[]): string {
+  let seed = text;
+  for (const item of [...items].reverse()) {
+    if (item.box === undefined) continue;
+    const at = item.wordsStart + item.firstLine.length;
+    seed = `${seed.slice(0, at)} ${PLACEHOLDER}${seed.slice(at)}`;
+  }
+  return seed;
+}
+
+/** The editor's place for an offset of the text, given where the item's first paragraph's
+ *  content starts in the document: the editor has no place in a line's start, an indent, a quote
+ *  prefix, a marker or a task box, so each is the start of the paragraph; an offset in the words
+ *  of the marker line, or of a line that continues the paragraph, stands where `inlineOffset`
+ *  puts it among the paragraph's characters and inline nodes: each line break of the paragraph,
+ *  with the next line's quotes and indent, is one character, the soft break; an offset in a
+ *  mark's delimiters or a link's address stands at the edge of its words, one inside a picture or
+ *  an HTML tag before it, and one in the spaces after the words at their end. With `emptyTasks`,
+ *  the editor's item for a box-only line is an empty task, whose empty paragraph has one place,
+ *  where every place of the line maps; without it, the editor holds the box as the paragraph's
+ *  text. */
+export function editorPlace(
+  item: ItemPlaces,
+  paragraphStart: number,
+  offset: number,
+  emptyTasks: boolean
+): number {
+  if ((emptyTasks && item.box !== undefined) || offset <= item.wordsStart) return paragraphStart;
+  return paragraphStart + inlineOffset(item.leaves, offset);
+}
+
+export type Key = "Enter" | "Tab" | "Shift-Tab";
+
+export interface Place {
+  readonly item: number;
+  readonly name: PlaceName;
+}
+
+export interface CaseSpec {
+  /** The case's index in the whole set, the same in every shard. */
+  readonly id: number;
+  readonly textId: string;
+  readonly key: Key;
+  /** A caret, a selection, or Enter's caret anywhere on a line of an item's words but its end
+   *  (`mid-line`): on the marker line, or on a line that continues the item's first paragraph. */
+  readonly scope: "caret" | "selection" | "mid-line";
+  readonly from: Place;
+  readonly to?: Place;
+}
+
+const SELECTION_STARTS: readonly PlaceName[] = ["line-start", "in-marker", "words-start", "word-middle"];
+
+/** The cases of one text on its items' marker lines, whose items stand at `items`, numbered on
+ *  from `first`: Enter at the end of each item's marker line (but an item whose line holds an
+ *  inner item's marker, or whose line is no list item line, `ItemPlaces.itemLine`), and at each of
+ *  its other places before that end; Tab and Shift+Tab with a caret at each place of each item.
+ *  The construct item of a text with a construct (`TextSpec.construct`) has every offset of its
+ *  marker line as a place (`col-<n>`), and its selections are those with an end inside the
+ *  construct (`constructSelections`); any other text has every selection from a start place of
+ *  item i to any place of item j, i < j. The places on the lines that continue an item's first
+ *  paragraph have their own cases (`contCasesFor`). */
+export function casesFor(text: TextSpec, items: readonly ItemPlaces[], first: number): CaseSpec[] {
+  const cases: CaseSpec[] = [];
+  const add = (spec: Omit<CaseSpec, "id" | "textId">) =>
+    cases.push({ id: first + cases.length, textId: text.id, ...spec });
+  const construct = constructOf(text, items);
+  const placesOfItem = (item: number): PlaceName[] =>
+    item === construct?.item ? columns(items[item]) : [...items[item].places.keys()];
+  for (let item = 0; item < items.length; item++) {
+    if (!items[item].sharesLine && items[item].itemLine) add({ from: { item, name: "line-end" }, key: "Enter", scope: "caret" });
+  }
+  for (let item = 0; item < items.length; item++) {
+    for (const name of placesOfItem(item)) {
+      if (offsetOf(items, { item, name }) !== items[item].lineEnd)
+        add({ from: { item, name }, key: "Enter", scope: "mid-line" });
+    }
+  }
+  for (const key of ["Tab", "Shift-Tab"] as const) {
+    for (let item = 0; item < items.length; item++) {
+      for (const name of placesOfItem(item)) add({ from: { item, name }, key, scope: "caret" });
+    }
+  }
+  for (const key of ["Tab", "Shift-Tab"] as const) {
+    if (construct !== undefined) {
+      for (const [from, to] of constructSelections(items, construct)) {
+        // An end at the construct's start can meet a start at the item's words' start.
+        if (offsetOf(items, from) !== offsetOf(items, to)) add({ from, key, scope: "selection", to });
+      }
+      continue;
+    }
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        for (const start of SELECTION_STARTS) {
+          if (!items[i].places.has(start)) continue;
+          for (const end of items[j].places.keys()) {
+            add({ from: { item: i, name: start }, key, scope: "selection", to: { item: j, name: end } });
+          }
+        }
+      }
+    }
+  }
+  return cases;
+}
+
+/** The cases of one text at the places on the lines that continue its items' first paragraphs
+ *  (`ItemPlaces.contPlaces`), numbered on from `first`: Enter at each such place, a `caret` case
+ *  at a line's end and a `mid-line` case elsewhere, as on a marker line; Tab and Shift+Tab with a
+ *  caret at each; and Tab and Shift+Tab over every selection that ends at one, from a start place
+ *  on the marker line of the same item or of an item before it. A list item line is the item's
+ *  marker line or a line that continues its paragraph, and the keys act there as in the item. */
+export function contCasesFor(text: TextSpec, items: readonly ItemPlaces[], first: number): CaseSpec[] {
+  const cases: CaseSpec[] = [];
+  const add = (spec: Omit<CaseSpec, "id" | "textId">) =>
+    cases.push({ id: first + cases.length, textId: text.id, ...spec });
+  for (let item = 0; item < items.length; item++) {
+    for (const name of items[item].contPlaces.keys())
+      add({ from: { item, name }, key: "Enter", scope: name.endsWith("-end") ? "caret" : "mid-line" });
+  }
+  for (const key of ["Tab", "Shift-Tab"] as const) {
+    for (let item = 0; item < items.length; item++) {
+      for (const name of items[item].contPlaces.keys()) add({ from: { item, name }, key, scope: "caret" });
+    }
+  }
+  for (const key of ["Tab", "Shift-Tab"] as const) {
+    for (let j = 0; j < items.length; j++) {
+      for (const end of items[j].contPlaces.keys()) {
+        for (let i = 0; i <= j; i++) {
+          for (const start of SELECTION_STARTS) {
+            if (items[i].places.has(start))
+              add({ from: { item: i, name: start }, key, scope: "selection", to: { item: j, name: end } });
+          }
+        }
+      }
+    }
+  }
+  return cases;
+}
+
+/** A text of the set, with its items' places and its cases. */
+export interface TextPlan {
+  readonly spec: TextSpec;
+  readonly items: readonly ItemPlaces[];
+  readonly cases: readonly CaseSpec[];
+}
+
+/** The whole set (`generateTexts`), each text with its items' places and cases. The original
+ *  texts keep their two phases: marker-line cases, then continuation-line cases. Plan v77's appended
+ *  texts run both phases afterwards, plan v78's after those, then spec v71's tab texts, plan
+ *  v82's, plan v83's and the code-boundary texts, preserving every earlier case id, continuation
+ *  ids too. */
+export function planSet(placesOfText: (text: string) => ItemPlaces[]): {
+  readonly plans: TextPlan[];
+  readonly total: number;
+} {
+  let total = 0;
+  const phases = [casesFor, contCasesFor];
+  const plans = generateTexts().map((spec) => ({ cases: [] as CaseSpec[], items: placesOfText(spec.text), spec }));
+  const v77 = plans.findIndex(({ spec }) => spec.id === "bullet/readback-review-table");
+  const v78 = plans.findIndex(({ spec }) => spec.id === "bullet/readback-v78-padded-empty-para");
+  const tabs = plans.findIndex(({ spec }) => spec.id === "bullet/empty-tab-sibling");
+  const v82 = plans.findIndex(({ spec }) => spec.id === "bullet/v82-empty-tab-space");
+  const v83 = plans.findIndex(({ spec }) => spec.id === "bullet/v83-tab-indent-paragraph");
+  const codeBoundary = plans.findIndex(({ spec }) => spec.id === "bullet/code-boundary-lift");
+  const dimensions = plans.findIndex(({ spec }) => spec.id.startsWith("bullet/dimensions/"));
+  if ([v77, v78, tabs, v82, v83, codeBoundary, dimensions].includes(-1)) throw new Error("the first text of an appended group is missing");
+  const starts = [0, v77, v78, tabs, v82, v83, codeBoundary, dimensions, plans.length];
+  for (const group of starts.slice(1).map((end, index) => plans.slice(starts[index], end))) {
+    for (const casesOf of phases) {
+      for (const plan of group) {
+        const more = casesOf(plan.spec, plan.items, total);
+        total += more.length;
+        plan.cases.push(...more);
+      }
+    }
+  }
+  return { plans, total };
+}
+
+/** Where a text's construct stands: the item whose marker line holds it, and its offsets. */
+interface Construct {
+  readonly item: number;
+  readonly start: number;
+  readonly end: number;
+}
+
+function constructOf(text: TextSpec, items: readonly ItemPlaces[]): Construct | undefined {
+  if (text.construct === undefined) return undefined;
+  const start = text.text.indexOf(text.construct);
+  const item = items.findIndex((each) => each.wordsStart <= start && start < each.lineEnd);
+  if (start === -1 || item === -1) throw new Error(`no item holds ${text.construct} in ${JSON.stringify(text.text)}`);
+  return { end: start + text.construct.length, item, start };
+}
+
+/** Every offset of the item's marker line, its start to its end, as a place. */
+function columns(item: ItemPlaces): PlaceName[] {
+  return Array.from({ length: item.lineEnd - item.lineStart + 1 }, (_, column) => `col-${column}` as const);
+}
+
+/** The selections with an end at the construct's start or inside it (an offset before its end,
+ *  before its first opening delimiter included): from each such offset to the middle of each
+ *  later item's first word (its words' start where it has none); from each earlier item's words'
+ *  start to each such offset; and within the construct's item, from its words' start to each such
+ *  offset and from each to the end of its line. */
+function constructSelections(items: readonly ItemPlaces[], construct: Construct): (readonly [Place, Place])[] {
+  const own = items[construct.item];
+  const inside = Array.from(
+    { length: construct.end - construct.start },
+    (_, index): Place => ({ item: construct.item, name: `col-${construct.start + index - own.lineStart}` })
+  );
+  const middle = (item: number): Place => {
+    const { places } = items[item];
+    const name = (["word-middle", "words-start", "line-start"] as const).find((each) => places.has(each));
+    return { item, name: name ?? "line-start" };
+  };
+  const start = (item: number): Place => ({
+    item,
+    name: items[item].places.has("words-start") ? "words-start" : "line-start",
+  });
+  const selections: (readonly [Place, Place])[] = [];
+  for (const end of inside) {
+    for (let later = construct.item + 1; later < items.length; later++) selections.push([end, middle(later)]);
+  }
+  for (let earlier = 0; earlier < construct.item; earlier++) {
+    for (const end of inside) selections.push([start(earlier), end]);
+  }
+  for (const end of inside) {
+    selections.push([start(construct.item), end]);
+    selections.push([end, { item: construct.item, name: "line-end" }]);
+  }
+  return selections;
+}
+
+/** The offset of `place`. Enter's place, the end of the marker line, is always there, even where
+ *  an empty item's words start at the same offset; `col-<n>` is `n` columns into the line; a
+ *  `cont-` place stands on a line that continues the item's first paragraph. */
+export function offsetOf(items: readonly ItemPlaces[], place: Place): number {
+  const item = items[place.item];
+  const offset =
+    place.name === "line-end"
+      ? item.lineEnd
+      : place.name.startsWith("col-")
+        ? item.lineStart + Number(place.name.slice(4))
+        : place.name.startsWith("cont-")
+          ? item.contPlaces.get(place.name as ContPlaceName)
+          : item.places.get(place.name);
+  if (offset === undefined) throw new Error(`no place ${place.name} for item ${place.item}`);
+  return offset;
+}
+
+/** The offset of `place` of `text` where R7 puts it for `key` and `scope`. For Enter, inside a
+ *  construct the editor holds as one unit, at that construct's nearer edge (`unitEdge`), and at
+ *  its start where it goes on past the end of the caret's line (the marker line, or the line that
+ *  continues the item's paragraph). For an end of a Tab or Shift+Tab selection, where the keys
+ *  read it to decide which items move: inside such a construct at its nearer edge, its start
+ *  where both are as near (the helper's `selectionTabEdit` reads it there too). For a Tab or
+ *  Shift+Tab caret, the place's own offset: R7 (spec v32) keeps a caret inside the words.
+ *  `editorPlace` then maps the offset to the editor's nearest place: one in a mark's delimiters to
+ *  the edge of its marked words, and one before the item's words to the start of its first
+ *  paragraph. */
+export function r7Offset(
+  text: string,
+  items: readonly ItemPlaces[],
+  place: Place,
+  key: Key,
+  scope: CaseSpec["scope"]
+): number {
+  const offset = offsetOf(items, place);
+  const item = items[place.item];
+  if (key === "Enter") {
+    const newline = text.indexOf("\n", offset);
+    return unitEdge(text, item.units, offset, newline === -1 ? text.length : newline);
+  }
+  return scope === "selection" ? unitEdge(text, item.units, offset) : offset;
+}
+
+export function placeLabel(spec: Pick<CaseSpec, "from" | "to">): string {
+  const one = (place: Place) => `${place.item + 1}:${place.name}`;
+  return spec.to === undefined ? one(spec.from) : `${one(spec.from)}..${one(spec.to)}`;
+}

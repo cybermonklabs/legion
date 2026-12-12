@@ -149,6 +149,16 @@ class Job:
         return subprocess.run(['git', '--git-dir', str(store), 'show', commit + ':' + path], cwd=WORK, check=True,
                               capture_output=True).stdout
 
+    def files_at(self, step, commit, paths):
+        """Step `step` fetches `commit` once by its SHA; returns each of `paths` with its bytes there."""
+        first, *rest = paths
+        files = {first: self.file_at(step, commit, first)}
+        store = WORK / 'cache/commits.git'
+        for path in rest:
+            files[path] = subprocess.run(['git', '--git-dir', str(store), 'show', commit + ':' + path], cwd=WORK,
+                                         check=True, capture_output=True).stdout
+        return files
+
     def setup_env(self):
         for directory in ['tmp', 'cache']:
             (WORK / directory).mkdir(parents=True, exist_ok=True)
