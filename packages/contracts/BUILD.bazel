@@ -673,7 +673,8 @@ filegroup(
     ],
 )
 
-# The producer-written stored role notices: //packages/envoy/internal/bus writes and holds them,
+# The producer-written stored role notices: //packages/envoy/internal/bus writes and holds the
+# daemon and expiry notices, //packages/envoy/cmd/listener the session's dead letters,
 # listenerwire's round trip reads them, and the daemon's stored-notice readers read them.
 # keep
 filegroup(
@@ -682,6 +683,7 @@ filegroup(
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/intake:__pkg__",
+        "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/internal/bus:__pkg__",
         "//packages/envoy/listenerwire:__pkg__",
     ],

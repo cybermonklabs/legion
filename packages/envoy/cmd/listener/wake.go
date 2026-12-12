@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/rolenotice"
 )
 
 // The kinds of wake report, as the daemon's decoder reads them
@@ -293,15 +294,15 @@ func sweptRoleWakeID(role string, now time.Time) string {
 // publishSweptRoleWake publishes role's wake report from the sweep (raiseKeptRoleWake), dated now,
 // the listener's clock: one attempt, bounded by wakeReportAttemptBound on clk and by lifetime,
 // under the message id and the dedupe key of the interval now falls in (sweptRoleWakeID), and an
-// event id made from that key (keyedEventID), so the stream stores one report for a role in each
-// interval across every listener. A listener whose report the stream already held logs it as
-// already stored and not as published, so a count of published lines is a count of stored
-// reports. A report that did not reach the stream is logged and not retried: the next sweep raises
-// it again while no live session holds the role and its kept lane still holds a copy that wakes it
-// (raiseKeptRoleWake, keptLaneWakesItsRole). A report the bus refuses before it sends anything,
-// because the deployed stream does not capture bus.LegionWakeTopic, as a read of its subjects made
-// for the publish confirms (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck), is such a
-// report.
+// event id made from that key (rolenotice.KeyedEventID), so the stream stores one report for a
+// role in each interval across every listener. A listener whose report the stream already held
+// logs it as already stored and not as published, so a count of published lines is a count of
+// stored reports. A report that did not reach the stream is logged and not retried: the next sweep
+// raises it again while no live session holds the role and its kept lane still holds a copy that
+// wakes it (raiseKeptRoleWake, keptLaneWakesItsRole). A report the bus refuses before it sends
+// anything, because the deployed stream does not capture bus.LegionWakeTopic, as a read of its
+// subjects made for the publish confirms (bus.ErrSubjectNotDeployed, bus.Client.PublishStoredAck),
+// is such a report.
 func publishSweptRoleWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, role string, now time.Time) {
 	if client == nil {
 		return
@@ -321,7 +322,7 @@ var errWakeReportNotBuilt = errors.New("the wake report could not be built")
 // lifetime. It uses key as both the message ID and envelope dedupe key. The two success lines
 // distinguish a new report from one JetStream already holds.
 func storeKeyedWake(lifetime context.Context, clk clock.Clock, client *bus.Client, logger *logging.Logger, report wakeReport, key string) error {
-	item, ok := wakeReportEnvelope(logger, report, keyedEventID(key), key)
+	item, ok := wakeReportEnvelope(logger, report, rolenotice.KeyedEventID(key), key)
 	if !ok {
 		return errWakeReportNotBuilt
 	}

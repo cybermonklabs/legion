@@ -202,8 +202,8 @@ type KeptRoleCursor struct {
 	// "key_conflict", "lost" or "recipient_refused". The optional "_unconfirmed" suffix, after any
 	// of them, means an earlier forward may have reached a holder, and a listener that takes the
 	// claim over keeps it. A reason a listener does not know falls back to expiry without the
-	// suffix, and decodes as every other body does. See keptRoleDrop.claimReason and
-	// keptCopyClaimOf in cmd/listener/role_keep.go.
+	// suffix, and decodes as every other body does. See claimReason and keptCopyClaimOf in
+	// cmd/listener/role_keep.go.
 	//
 	// An empty value is a forward's claim where Claiming names a copy, and no claim at all where
 	// it is 0, and it is left out of the body then, so those bodies are written exactly as before

@@ -334,10 +334,11 @@ type KeptCopyExpiry struct {
 	KeepFor string `json:"keep_for,omitempty"`
 	// FinalReason is why the copy ended for good, where its writer names one:
 	// KeptExpiryFinalReasonExpired, KeptExpiryFinalReasonLost or
-	// KeptExpiryFinalReasonRecipientRefused. The listener writes none, so a notice without one is
-	// the listener's, for any of the ends this type's doc names. It is an open string: a reader
-	// keeps a value it does not know verbatim and decodes the notice as before, and the empty value
-	// is left out.
+	// KeptExpiryFinalReasonRecipientRefused. The listener names one only where its walk takes over
+	// a claim of a loss or a refusal that another writer made, and then names that loss or refusal
+	// (cmd/listener's keptCopyFinalReason); for its own ends, any of those this type's doc names, it
+	// names none. It is an open string: a reader keeps a value it does not know verbatim and decodes
+	// the notice as before, and the empty value is left out.
 	FinalReason string `json:"final_reason,omitempty"`
 	// ReadState is what the writer knows of whether the copy's message was read before it ended:
 	// KeptExpiryReadStateUnknown where it cannot tell, as for a message it imported or recovered,
