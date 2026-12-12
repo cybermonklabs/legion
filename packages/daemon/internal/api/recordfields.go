@@ -67,6 +67,8 @@ var ClaimRecordFields = []RecordFieldDecision{
 	{Field: "Generation", Column: ColumnOperator, Keys: []string{"generation"},
 		Reason: "the run the claim was made for; an agent reads its issue's own `generation`, and `servingGeneration` for the run the claim serves"},
 	{Field: "TreeEpoch", Column: ColumnWithheld, Reason: BookkeepingReason},
+	{Field: "WakePlace", Column: ColumnWithheld,
+		Reason: "the pacing position a stopped launch keeps for the daemon's own restore; its wait is read from the wake queue, not from this record"},
 	{Field: "Session", Column: ColumnAgents, Keys: []string{"session"},
 		Reason: "the session its agent registered, which is how a seat is addressed and how a transcript is found"},
 	{Field: "SessionFile", Column: ColumnOperator, Keys: []string{"sessionFile"},

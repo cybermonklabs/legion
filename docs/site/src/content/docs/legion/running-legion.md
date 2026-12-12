@@ -1190,22 +1190,24 @@ What each part is for:
   out in one turn, so the queues change the order of a wave and never its rate. An issue's numeric
   priority gives no wake a preference.
 
-  When the controller or operator suspends or stops a waiting launch, its machine keeps the queue
-  and join sequence. It keeps the original join time and turn. A resume, retry or fresh session
+  When the controller or operator suspends or stops a waiting launch, the claim keeps the queue,
+  the original join's boot ID, sequence and time, and its turn counter. A resume, retry or fresh session
   returns its next launch before later joins of that queue. A kept first-queue place survives
   clearing a charged death. A current first-queue reason, including sign-off, promotes a kept
   second-queue place.
   A let-out that wins the race with the suspension or stop spends the place.
 
-  The place is memory-only and ends at the next let-out or ready agent. A daemon restart restores
-  launches in owed-work order instead. The operator's direct retry of a launch that still waits
-  runs immediately, without a paced turn.
+  The claim stores the place until its next let-out, an unpaced launch run or a ready agent, so it
+  survives a daemon restart: after one it returns ahead of places that later boots joined in its
+  queue, and other launches are restored in the order of their owed work. The operator's direct
+  retry of a launch that still waits runs immediately, without a paced turn.
 
   A first-queue wake runs within `k + 2 + floor(k/3)` turns of its latest entry into that queue.
   Count from its join, a later message or sign-off mark, or the return of its kept place. The bound holds
   while it stays there until its let-out. `k` counts first-queue let-outs ahead of it in that
   interval, including returned kept places. An older kept place can delay a newer one. `joinedAt`
-  and `turnsWaited` count from the original join.
+  names the original join. `turnsWaited` counts from that join within one daemon boot, or from the
+  kept place's return after a restart.
 
   The pacing reads no rank. Where shared effective delivery rank orders a queue, the saved
   sequence orders only launches of equal rank in that queue. A launch of higher effective delivery
@@ -1226,7 +1228,7 @@ What each part is for:
   For a returned kept place, these four fields describe the wait at its return, not its original join.
 
   A kept place's return can release immediately yet report `waited=true` and `waitedFor` from the original join, without those four fields.
-  `joinedAt` and `turnsWaited` still describe the original join.
+  `joinedAt` still names the original join; after a daemon restart, `turnsWaited` counts from the return.
 
   A waiting launch an operator runs before its turn names a negative `laterThanDue`.
   A `catch-up` that waited names the same wait fields, its work starting when the outbox publishes it.

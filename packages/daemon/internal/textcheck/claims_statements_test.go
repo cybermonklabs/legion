@@ -7,10 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -153,55 +149,15 @@ func TestEveryStatementThatReadsClaimsIsInTheInventory(t *testing.T) {
 	}
 }
 
-// TestNoClaimStatementReadsTheWholeProject refuses full-project inventory entries and identifiers.
+// TestNoClaimStatementReadsTheWholeProject refuses every whole-project kind in the inventory. The
+// claims walk's own rules refuse a declaration or a call of the whole-project readers
+// (inventoryFailures, TestEveryStatementThatReadsClaimsIsInTheInventory).
 func TestNoClaimStatementReadsTheWholeProject(t *testing.T) {
 	for key, line := range readInventory(t, filepath.Join(*claimsRoot, claimsInventory)) {
 		if line.kind == "project" || line.kind == "project-page" || line.kind == "boot-database" {
 			t.Errorf("unexpected whole-project claim read %s (%s)", key, line.kind)
 		}
 	}
-	root, err := testcheckout.Path(*claimsRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	names, err := forbiddenClaimIdentifiers(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, name := range names {
-		t.Error(name)
-	}
-}
-
-func forbiddenClaimIdentifiers(root string) ([]string, error) {
-	var found []string
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if entry.IsDir() {
-			if path != root && (strings.HasPrefix(entry.Name(), ".") || entry.Name() == "testdata") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-			return nil
-		}
-		fset := token.NewFileSet()
-		file, err := parser.ParseFile(fset, path, nil, parser.SkipObjectResolution)
-		if err != nil {
-			return err
-		}
-		ast.Inspect(file, func(node ast.Node) bool {
-			if id, ok := node.(*ast.Ident); ok && (id.Name == "EveryClaimOfProject" || id.Name == "EveryClaimOfProjectTx") {
-				found = append(found, fmt.Sprintf("%s: forbidden identifier %s", fset.Position(id.Pos()), id.Name))
-			}
-			return true
-		})
-		return nil
-	})
-	return found, err
 }
 
 // inventoryFailures is each way result breaks inventory and the rules of the walk. The rules read a
@@ -329,23 +285,6 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 		if !strings.Contains(failures, wanted) {
 			t.Errorf("the rules do not report %q:\n%s", wanted, failures)
 		}
-	}
-}
-
-func TestForbiddenClaimIdentifiersFindsDeclarationsAndSkipsTests(t *testing.T) {
-	root := t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "source.go"), []byte("package p\nfunc EveryClaimOfProject() {}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "fixture_test.go"), []byte("package p\nfunc EveryClaimOfProjectTx() {}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	names, err := forbiddenClaimIdentifiers(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(names) != 1 || !strings.Contains(names[0], "EveryClaimOfProject") || strings.Contains(names[0], "EveryClaimOfProjectTx") {
-		t.Fatalf("forbidden identifiers = %v, want only the production declaration", names)
 	}
 }
 

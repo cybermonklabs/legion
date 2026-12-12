@@ -1457,16 +1457,16 @@ func TestARetireLookRowRetiresOnlyThatLooksTask(t *testing.T) {
 		})
 	}
 
-	t.Run("no claim of the role on this daemon finishes the row", func(t *testing.T) {
+	t.Run("no claim of the role in the store finishes the row", func(t *testing.T) {
 		r := newLookRetirement(t)
 		enqueueOutbox(t, r.pool, r.records, r.row(true))
 		if err := r.runner.RunOnce(r.ctx); err != nil {
 			t.Fatalf("run once: %v", err)
 		}
 		if left := outboxRows(t, r.pool); left != 0 {
-			t.Fatalf("outbox rows after the retirement of a claim this daemon does not hold = %d, want the row finished", left)
+			t.Fatalf("outbox rows after the retirement of a claim the store does not hold = %d, want the row finished", left)
 		}
-		if !strings.Contains(r.logged.String(), "this daemon supervises no claim of the check's role") {
+		if !strings.Contains(r.logged.String(), "the store holds no claim of the check's role") {
 			t.Fatalf("the log = %q, want the row finished because no claim is held", r.logged.String())
 		}
 		r.noSecretLogged()

@@ -3931,8 +3931,14 @@ func (m *Machine) unlock() {
 	}
 }
 
+// evictableLocked is whether the machine may leave the supervisor: retired, owing no write, saving
+// nothing, owing no reread and running no goroutine. The caller holds mu.
+func (m *Machine) evictableLocked() bool {
+	return m.claim.State == StateRetired && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0
+}
+
 func (m *Machine) quiescentLocked() func(*Machine) {
-	if !m.evicted.Load() && m.claim.State == StateRetired && m.owedWrite == nil && !m.unsaved && m.rereadOwed == "" && m.goroutines == 0 {
+	if !m.evicted.Load() && m.evictableLocked() {
 		return m.onQuiescent
 	}
 	return nil
@@ -3968,7 +3974,7 @@ func (m *Machine) Evict() bool {
 	if m.evicted.Load() {
 		return true
 	}
-	if m.claim.State != StateRetired || m.owedWrite != nil || m.unsaved || m.rereadOwed != "" || m.goroutines != 0 {
+	if !m.evictableLocked() {
 		return false
 	}
 	m.evicted.Store(true)

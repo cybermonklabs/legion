@@ -127,8 +127,8 @@ func sameClaim(t *testing.T, got, want supervise.Claim) {
 
 // everyStoredClaim reads every claim the store holds, of every project, with its pending delivery,
 // in token order, as the boot reads each claim (claimSelect, scanClaim): what a test reads back
-// after it writes. The daemon itself never reads every row of claims (EveryClaimOfProject and the
-// keyed reads beside it), so this read lives in the tests alone.
+// after it writes. The daemon itself never reads every row of claims, nor every claim of a project
+// (projectClaimsForTest), so this read lives in the tests alone.
 func everyStoredClaim(ctx context.Context, s *Store) ([]supervise.Claim, error) {
 	return ReadOnly(ctx, s.pool, "read every stored claim", func(ctx context.Context, tx pgx.Tx) ([]supervise.Claim, error) {
 		return queryClaims(ctx, tx, claimSelect+" order by c.token")
@@ -1365,7 +1365,7 @@ func TestClaimByBootTokenHashFindsTheClaimCarryingIt(t *testing.T) {
 }
 
 // The read of one claim after a refused claim write (ReadClaim) answers the row as a daemon start
-// reads it (EveryClaimOfProject): the claim with its pending delivery where it holds one, the
+// reads it (LiveClaims, claimSelect): the claim with its pending delivery where it holds one, the
 // claim alone where it holds none, and no row, with no error, for a token no claim carries.
 func TestReadClaimAnswersTheRowAndItsDelivery(t *testing.T) {
 	t.Parallel()

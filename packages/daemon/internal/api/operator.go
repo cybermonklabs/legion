@@ -565,10 +565,9 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 // each, so no worker is left on a tree volume that is being deleted. The close reserves the tree's
 // cleanup first, so no claim of the tree can bind or launch meanwhile; after every claim stopped,
 // the store's reserved cleanup has the runtime release the tree (Options.Releaser) and confirms
-// it. A release failure leaves the reservation durable for the same close to resume; a claim the
-// daemon supervises no machine for cannot be stopped that way, since the stop route answers 404 for
-// it, until the daemon restarts and builds a machine for every stored claim; the 500 says so for
-// that claim. Nothing retries either for the operator.
+// it. A release failure leaves the reservation durable for the same close to resume; a claim
+// MachineOf finds no machine for, which builds one for every claim the store holds, is one the
+// store no longer holds, and the 500 names it. Nothing retries either for the operator.
 func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 	token := claim.Token(r.PathValue("token"))
 	root, release, ok := s.operatorMachine(w, r, token)
