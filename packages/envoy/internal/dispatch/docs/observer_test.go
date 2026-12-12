@@ -11,6 +11,7 @@ import (
 )
 
 func TestLedgerObservesOnlySuccessfullyCommittedEvents(t *testing.T) {
+	t.Parallel()
 	for _, rollback := range []bool{false, true} {
 		t.Run(map[bool]string{false: "committed", true: "rolled_back"}[rollback], func(t *testing.T) {
 			service, artifactID := newTestService(t)
