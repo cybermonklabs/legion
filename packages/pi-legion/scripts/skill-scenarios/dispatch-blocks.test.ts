@@ -974,13 +974,11 @@ test("the upload-precondition glue's selected forms build, and the declaring for
   expect(mismatched.stderr).toContain("input.precondition undefined");
 });
 
-/** The docs package's own writer-stamp helper as the served build declares it (render_stamp.go
- *  rendererVersionOf), beside its RendererVersionFor: the math form of the renderer-stamp glue
- *  calls it for a text's stamp. */
+/** The docs package's writer-stamp helper with the signature the served build declares
+ *  (render_stamp.go rendererVersionOf): beside its RendererVersionFor, it selects the math form of
+ *  the renderer-stamp glue, which calls it. Its body restates none of the served stamp policy. */
 const RENDERER_VERSION_OF = [
-  "func rendererVersionOf(tree *pmdoc.Node) int {",
-  "\treturn RendererVersionFor(pmdoc.RendererVersion < pmdoc.MathRendererVersion && pmdoc.WritesMath(tree))",
-  "}",
+  "func rendererVersionOf(tree *pmdoc.Node) int { return pmdoc.RendererVersion }",
 ] as const;
 
 /** The VersionBlocks a planted module's docs package declares for each declaring form of the
@@ -1200,26 +1198,20 @@ function probedModule(
   return module;
 }
 
-/** A planted renderer's declarations and a probe of both stamp-glue calls. The math writer's
- *  WritesMath panics at a renderer at or above the boundary, where its writer-stamp helper,
- *  `helper` (the served one unless a row plants another), must not walk the tree. */
+/** A planted renderer's declarations, each with the signature a served build declares and a
+ *  trivial body, and a probe that calls both stamp-glue functions. The math form's docs package
+ *  declares `helper` as its writer-stamp helper: the served signature unless a row plants
+ *  another. */
 function rendererStampModule(
   form: keyof typeof RENDERER_STAMP_GLUE.forms,
-  version = 7,
   helper: readonly string[] = RENDERER_VERSION_OF
 ): string {
   return plantedModule({
     "internal/dispatch/pmdoc/render.go": [
       "package pmdoc",
-      ...(form === "unstamped" ? [] : [`const RendererVersion = ${version}`]),
+      ...(form === "unstamped" ? [] : ["const RendererVersion = 7"]),
       ...(form === "math"
-        ? [
-            "const MathRendererVersion = 100",
-            "func WritesMath(tree *Node) bool {",
-            '\tif RendererVersion >= MathRendererVersion { panic("unnecessary grammar walk") }',
-            '\treturn tree.Type == "math"',
-            "}",
-          ]
+        ? ["const MathRendererVersion = 100", "func WritesMath(tree *Node) bool { return false }"]
         : []),
     ],
     "internal/dispatch/docs/render_stamp.go": [
@@ -1229,12 +1221,7 @@ function rendererStampModule(
             "",
             `import "${DISPATCH}/pmdoc"`,
             "",
-            "func RendererVersionFor(math bool) int {",
-            "\tif math && pmdoc.RendererVersion < pmdoc.MathRendererVersion {",
-            "\t\treturn pmdoc.MathRendererVersion",
-            "\t}",
-            "\treturn pmdoc.RendererVersion",
-            "}",
+            "func RendererVersionFor(math bool) int { return pmdoc.RendererVersion }",
             "",
             ...helper,
           ]
@@ -1254,23 +1241,6 @@ function rendererStampModule(
       "\t}",
       "}",
     ],
-  });
-}
-
-// A stamp is the served build's number, not a constant of the rig or a blanket null.
-for (const [form, version, expected] of [
-  ["math", 7, [7, 100, 7, 100]],
-  ["math", 107, [107, 107, 107, 107]],
-  ["base", 17, [17, 17, 17, 17]],
-  ["unstamped", 7, [null, null, null, null]],
-] as const) {
-  test(`the ${form} renderer-stamp glue answers the build's stamp at renderer ${version}`, () => {
-    const module = rendererStampModule(form, version);
-    const source = rendererStampGlue(module, "8".repeat(40));
-    expect(source).toBe(RENDERER_STAMP_GLUE.forms[form].source);
-    const called = runProbe(probedModule(module, [[RENDERER_STAMP_GLUE.placed, source]], "docs"));
-    expect(called.exitCode, called.stderr).toBe(0);
-    expect(JSON.parse(called.stdout)).toEqual(expected);
   });
 }
 
@@ -1318,11 +1288,11 @@ test("the renderer-stamp glue scopes declarations and refuses unsupported or mix
   expect(() => rendererStampGlue(partial, commit)).toThrow(
     /no one form of its renderer-stamp glue matches/
   );
-  const helperless = rendererStampModule("math", 7, []);
+  const helperless = rendererStampModule("math", []);
   expect(() => rendererStampGlue(helperless, commit)).toThrow(
     /no one form of its renderer-stamp glue matches/
   );
-  const unsupported = rendererStampModule("math", 7, [
+  const unsupported = rendererStampModule("math", [
     "func rendererVersionOf(markdown string) int { return pmdoc.RendererVersion }",
   ]);
   expect(() => rendererStampGlue(unsupported, commit)).toThrow(

@@ -31,14 +31,12 @@ declare module "mdast" {
   interface PhrasingContentMap {
     math_inline: MathLiteral;
     dispatchMathBrace: Literal & { type: "dispatchMathBrace" };
-    dispatchMathDigit: Literal & { type: "dispatchMathDigit" };
-    dispatchFlankedLetter: Literal & { type: "dispatchFlankedLetter" };
+    dispatchNumericReference: Literal & { type: "dispatchNumericReference" };
   }
   interface RootContentMap {
     math_block: MathLiteral;
     dispatchMathBrace: Literal & { type: "dispatchMathBrace" };
-    dispatchMathDigit: Literal & { type: "dispatchMathDigit" };
-    dispatchFlankedLetter: Literal & { type: "dispatchFlankedLetter" };
+    dispatchNumericReference: Literal & { type: "dispatchNumericReference" };
   }
 }
 
@@ -1673,9 +1671,9 @@ function writeMathBoundaries(
  * Writes only the serializer's mdast, never the live document. A formula's closing `$` right
  * before an ASCII digit closes nothing (`closingDollar`), so the digit that opens a text right
  * after a formula, beside it in one parent and so with no mark syntax between them, goes into a
- * `dispatchMathDigit` node, which writes it as a numeric character reference, as pmdoc's writer
- * does (escape.go's `afterFormula`). Every other digit keeps its bytes, a price's among them. Each
- * parent's children are read once, and a parent that gives up no digit keeps its array.
+ * `dispatchNumericReference` node, which writes it as a numeric character reference, as pmdoc's
+ * writer does (escape.go's `afterFormula`). Every other digit keeps its bytes, a price's among
+ * them. Each parent's children are read once, and a parent that gives up no digit keeps its array.
  */
 function writeDigitsAfterFormulas(node: MathWriteNode): void {
   const children = node.children;
@@ -1693,7 +1691,7 @@ function writeDigitsAfterFormulas(node: MathWriteNode): void {
       continue;
     }
     written ??= children.slice(0, index);
-    written.push({ type: "dispatchMathDigit", value: value.charAt(0) });
+    written.push({ type: "dispatchNumericReference", value: value.charAt(0) });
     if (value.length > 1) written.push({ type: "text", value: value.slice(1) });
   }
   if (written !== undefined) node.children = written;
@@ -2472,14 +2470,13 @@ export function remarkMath(this: Processor, { enabled = true } = {}): Transforme
   data.toMarkdownExtensions.push({
     handlers: {
       dispatchMathBrace: Object.assign(() => "\\}", { peek: () => "\\" }),
-      // The digit right after a formula (`writeDigitsAfterFormulas`), as pmdoc's numericEntity
-      // writes it.
-      dispatchMathDigit: Object.assign((node: Literal) => `&#${node.value.charCodeAt(0)};`, {
-        peek: () => "&",
-      }),
-      dispatchFlankedLetter: Object.assign((node: Literal) => `&#${node.value.codePointAt(0)};`, {
-        peek: () => "&",
-      }),
+      // A character the writer must reference, as pmdoc's numericEntity writes it: the digit right
+      // after a formula (`writeDigitsAfterFormulas`) and the letter beside a fused delimiter run
+      // (`flankFusedRuns`). It names the code point, so an astral letter is one reference.
+      dispatchNumericReference: Object.assign(
+        (node: Literal) => `&#${node.value.codePointAt(0)};`,
+        { peek: () => "&" }
+      ),
       // Each reader reads U+0000 as U+FFFD (CommonMark §2.3), so both formula writers write a
       // source's U+0000 as U+FFFD, as pmdoc's nulsWrittenTree does after the canonical form.
       math_inline: (node, _parent, state) => {

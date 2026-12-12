@@ -2,8 +2,9 @@
  * Flanks fused delimiter runs in the writer's tree of a document holding a formula, after math's
  * digit pass, never in the live document. Adjacent attention nodes with the same marker fuse their
  * closer and opener into one run. mdast judges those delimiters separately, missing a letter beside
- * punctuation across that run. Reference the letter as Go's numericEntity does, so both ends are
- * punctuation and both readers keep the marks. A tree with no formula keeps the base writer's bytes.
+ * punctuation across that run. Reference the letter as Go's numericEntity does, in math's
+ * `dispatchNumericReference` node, so both ends are punctuation and both readers keep the marks.
+ * A tree with no formula keeps the base writer's bytes.
  */
 import type { State } from "mdast-util-to-markdown";
 import {
@@ -90,8 +91,7 @@ function writtenEdge(
     case "proofMark":
     case "dispatchMark":
       return { character: last ? ">" : "<" };
-    case "dispatchMathDigit":
-    case "dispatchFlankedLetter":
+    case "dispatchNumericReference":
       return { character: last ? ";" : "&" };
     case "dispatchMathBrace":
       return { character: last ? "}" : "\\" };
@@ -113,7 +113,7 @@ function referenceLetter(edge: WrittenEdge, last: boolean): void {
   const text = children[index];
   const value = text.value ?? "";
   text.value = last ? value.slice(0, -edge.character.length) : value.slice(edge.character.length);
-  const reference: WriteNode = { type: "dispatchFlankedLetter", value: edge.character };
+  const reference: WriteNode = { type: "dispatchNumericReference", value: edge.character };
   if (text.value === "") children.splice(index, 1, reference);
   else children.splice(last ? index + 1 : index, 0, reference);
 }
