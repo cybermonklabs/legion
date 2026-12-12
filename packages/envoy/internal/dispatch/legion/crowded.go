@@ -78,14 +78,14 @@ type waitingCounts struct {
 	projects map[string]int
 	keyed    map[*natsgo.Msg]string
 	calling  map[string]bool
-	filling  map[string]bool
+	filling  map[string]int
 }
 
 // newWaitingCounts is a subscription's counts before any of its messages is keyed or any call or
 // fill is queued.
 func newWaitingCounts() waitingCounts {
 	return waitingCounts{projects: map[string]int{}, keyed: map[*natsgo.Msg]string{}, calling: map[string]bool{},
-		filling: map[string]bool{}}
+		filling: map[string]int{}}
 }
 
 // finished counts msg down among the messages that wait on its project's runner, where messageKey

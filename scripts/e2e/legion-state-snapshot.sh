@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
-# The live rig of checks k1, k2 and k5 of the Verification document of Dispatch's Legion state
+# The live rig of checks k1, k2, k5 and k6 of the Verification document of Dispatch's Legion state
 # snapshot: Dispatch records a Legion project from its daemon's first state message with no typed
 # setting, logs a message it cannot record yet and catches up at the next whole read, and answers
 # not configured for a project whose daemon publishes nothing (k1); reads a daemon that moved with
-# no write, by snapshot (k2); and keeps every move of a project whose address was typed across the
+# no write, by snapshot (k2); keeps every move of a project whose address was typed across the
 # release of Dispatch and the release of the daemon, retires that address, and states what PUT and
-# DELETE of /legion/daemon override (k5). Two more stages are the implementer's evidence: a
-# Dispatch of the base commit takes a snapshot part a newer Dispatch asked for without losing a move
-# (earlierDispatch), and reads an address this release retired after a rollback (rollback).
+# DELETE of /legion/daemon override (k5); and keeps every move of a project more than 16 of whose
+# messages passed the most it keeps waiting on the project's runner, a project whose typed address
+# a held snapshot read retires and one it records over the bus (k6). Two more stages are the
+# implementer's evidence: a Dispatch of the base commit takes a snapshot part a newer Dispatch asked
+# for without losing a move (earlierDispatch), and reads an address this release retired after a
+# rollback (rollback).
 #
 # The driver (packages/daemon/internal/daemon/legion_state_snapshot_live_test.go, built with `-tags
 # e2e`) boots the real Dispatch server (envoy-dispatch) and a real Envoy listener of each build on
@@ -37,8 +40,10 @@
 # of the base commit (TESTP's board answers 404 LEGION_NOT_CONFIGURED and its log holds the drop of
 # a state message of a project with no Legion setting), k2 with a setting that names the daemon's
 # old port on Dispatch of the base commit (the whole read fails at the old port and the board does
-# not show the move), and k5 with TESTR's setting deleted before the Dispatch upgrade on the base
-# build (the move made while TESTR's daemon is on the base build is missing from the rows). Each
+# not show the move), k5 with TESTR's setting deleted before the Dispatch upgrade on the base
+# build (the move made while TESTR's daemon is on the base build is missing from the rows), and k6
+# with Dispatch and TESTU's daemon of the base commit and TESTU's address typed, run until that
+# Dispatch logs a message of TESTU past its waiting cap (the rows miss moves past the cap). Each
 # control's subtest passes only where the check's assertion fails as the control predicts, and the
 # script prints the `CONTROL <check>` line naming the failure the driver saw.
 #
@@ -47,9 +52,9 @@
 # (transcript.log), the driver's output (proof.log), one transcript of each stage (<check>-<name>.txt:
 # every HTTP answer it read, the legion_observations rows of each project in order, and the lines of
 # Dispatch's log it judged), each Dispatch's log (dispatch-<label>.log), each listener's
-# (listener-<build>.log), each daemon's (daemon-<project>[-<build>].log), the base driver's process
-# (host-TESTR-base.log) and the nats-server's. The run's last line is `legion state snapshot[
-# negative controls] e2e: PASS|FAIL …`.
+# (listener-<build>.log), each daemon's (daemon-<project>[-<build>].log), each base driver's
+# process (host-<project>-base.log) and the nats-server's. The run's last line is `legion state
+# snapshot[ negative controls] e2e: PASS|FAIL …`.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -103,6 +108,7 @@ subtests=(
   k5/KeepsEveryMoveAcrossBothUpgrades
   rollback/AnEarlierDispatchReadsARetiredAddress
   earlierDispatch/TakesASnapshotWithoutLosingAMove
+  k6/KeepsEveryMoveBeyondTheWaitingCap
 )
 if [ "$controls" = true ]; then
   label='legion state snapshot negative controls'
@@ -114,6 +120,7 @@ if [ "$controls" = true ]; then
     k1/BaseDispatchDropsAProjectWithNoSetting
     k2/BaseDispatchReadsTheOldPort
     k5/BaseBuildLosesAMoveOnceTheSettingIsDeleted
+    k6/BaseBuildLosesMovesPastTheCap
   )
 fi
 
@@ -231,7 +238,7 @@ for subtest in "${subtests[@]}"; do
   esac
 done
 if [ "$controls" = true ]; then
-  for check_id in k1 k2 k5; do
+  for check_id in k1 k2 k5 k6; do
     if line=$(grep -m1 "^CONTROL $check_id " "$evidence/proof.log"); then
       note "$line"
     else
