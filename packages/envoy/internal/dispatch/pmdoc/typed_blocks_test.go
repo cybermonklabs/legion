@@ -454,7 +454,8 @@ func TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged(t *
 			// The write gate (refuseUncreatable) judges Update as it judges a parse: no write gives a
 			// document that holds no count one outside the bound.
 			blank := crdt.New()
-			err = blank.TransactE(func(txn *crdt.Transaction) error { return Update(txn, blank.GetXmlFragment("prosemirror"), live) })
+			blankFragment := blank.GetXmlFragment("prosemirror")
+			err = blank.TransactE(func(txn *crdt.Transaction) error { return Update(txn, blankFragment, live) })
 			if row.Minutes < 1 || row.Minutes > contracts.MinutesAttributeMax {
 				refused(t, "the Update of duration "+row.Written+" into a document holding none", err)
 			} else if err != nil {
