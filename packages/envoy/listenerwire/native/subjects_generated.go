@@ -5,9 +5,10 @@ package native
 
 import "regexp"
 
-// The prefixes and literal subjects of the native families, the catch-up and reply prefixes, and
-// the KV buckets. Generated from ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT,
-// AGENT_INPUT_CUT_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
+// The prefixes and literal subjects of the native families, the catch-up and reply prefixes, the
+// sync token and subject of the context records, and the KV buckets. Generated from
+// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix  = "notifications.envoy.mailbox.session."
 	RoleMailboxPrefix     = "notifications.envoy.mailbox.role."
@@ -16,6 +17,9 @@ const (
 	AuthorityRecordPrefix = "notifications.envoy.authority.repository."
 	AuthorityPassSubject  = "notifications.envoy.authority.pass"
 	ContextPrefix         = "notifications.envoy.context."
+	ContextSyncToken      = "sync"
+	ContextSyncSubject    = "notifications.envoy.context.sync"
+	RetirePrefix          = "notifications.envoy.retire."
 	CopyFencePrefix       = "notifications.envoy.fanout.owner."
 	DeadLetterPrefix      = "notifications.envoy.deadletter."
 	CatchupPrefix         = "envoy.catchup.v1."
@@ -25,6 +29,7 @@ const (
 	PresenceBucket        = "envoy_presence"
 	PositionsBucket       = "envoy_session_positions"
 	TransfersBucket       = "envoy_transfers"
+	ContextRecordsBucket  = "envoy_context_records"
 )
 
 // kvStreamPrefix and the bucket's name name the stream behind a KV bucket, and a JetStream direct

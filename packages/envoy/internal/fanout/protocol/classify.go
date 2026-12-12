@@ -125,6 +125,8 @@ var classRows = []classRow{
 	}},
 	{native.AuthorityPassSubject, classOnly(ClassAuthorityPass)},
 	{native.CopyFencePrefix + ">", classOnly(ClassOwnRecord)},
+	// A partition owner's retirement requests, which catch-up reads and fan-out never copies.
+	{native.RetirePrefix + ">", classOnly(ClassOwnRecord)},
 	{native.DeadLetterPrefix + ">", classOnly(ClassServiceRecord)},
 	{native.AgentInputCutSubject, classOnly(ClassCutBarrier)},
 	// The keys of fan-out's state and liveness buckets, and the move tool's transfer keys, which

@@ -17,6 +17,9 @@ import {
   ENVOY_CATCHUP_VERB_MAX_BYTES,
   ENVOY_CATCHUP_VERB_PATTERN,
   ENVOY_CONTEXT_PREFIX,
+  ENVOY_CONTEXT_RECORDS_BUCKET,
+  ENVOY_CONTEXT_SYNC_SUBJECT,
+  ENVOY_CONTEXT_SYNC_TOKEN,
   ENVOY_COPY_FENCE_PREFIX,
   ENVOY_DAEMON_INBOX_PREFIX,
   ENVOY_DEAD_LETTER_PREFIX,
@@ -24,6 +27,7 @@ import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_POSITIONS_BUCKET,
   ENVOY_PRESENCE_BUCKET,
+  ENVOY_RETIRE_PREFIX,
   ENVOY_ROLE_MAILBOX_PREFIX,
   ENVOY_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_ID_PATTERN,
@@ -57,9 +61,10 @@ package native
 
 import "regexp"
 
-// The prefixes and literal subjects of the native families, the catch-up and reply prefixes, and
-// the KV buckets. Generated from ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT,
-// AGENT_INPUT_CUT_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
+// The prefixes and literal subjects of the native families, the catch-up and reply prefixes, the
+// sync token and subject of the context records, and the KV buckets. Generated from
+// ENVOY_*_PREFIX, ENVOY_AUTHORITY_PASS_SUBJECT, AGENT_INPUT_CUT_SUBJECT, ENVOY_CONTEXT_SYNC_TOKEN,
+// ENVOY_CONTEXT_SYNC_SUBJECT and ENVOY_*_BUCKET in packages/contracts.
 const (
 	SessionMailboxPrefix = ${JSON.stringify(ENVOY_SESSION_MAILBOX_PREFIX)}
 	RoleMailboxPrefix = ${JSON.stringify(ENVOY_ROLE_MAILBOX_PREFIX)}
@@ -68,6 +73,9 @@ const (
 	AuthorityRecordPrefix = ${JSON.stringify(ENVOY_AUTHORITY_RECORD_PREFIX)}
 	AuthorityPassSubject = ${JSON.stringify(ENVOY_AUTHORITY_PASS_SUBJECT)}
 	ContextPrefix = ${JSON.stringify(ENVOY_CONTEXT_PREFIX)}
+	ContextSyncToken = ${JSON.stringify(ENVOY_CONTEXT_SYNC_TOKEN)}
+	ContextSyncSubject = ${JSON.stringify(ENVOY_CONTEXT_SYNC_SUBJECT)}
+	RetirePrefix = ${JSON.stringify(ENVOY_RETIRE_PREFIX)}
 	CopyFencePrefix = ${JSON.stringify(ENVOY_COPY_FENCE_PREFIX)}
 	DeadLetterPrefix = ${JSON.stringify(ENVOY_DEAD_LETTER_PREFIX)}
 	CatchupPrefix = ${JSON.stringify(ENVOY_CATCHUP_PREFIX)}
@@ -77,6 +85,7 @@ const (
 	PresenceBucket = ${JSON.stringify(ENVOY_PRESENCE_BUCKET)}
 	PositionsBucket = ${JSON.stringify(ENVOY_POSITIONS_BUCKET)}
 	TransfersBucket = ${JSON.stringify(ENVOY_TRANSFERS_BUCKET)}
+	ContextRecordsBucket = ${JSON.stringify(ENVOY_CONTEXT_RECORDS_BUCKET)}
 )
 
 // kvStreamPrefix and the bucket's name name the stream behind a KV bucket, and a JetStream direct

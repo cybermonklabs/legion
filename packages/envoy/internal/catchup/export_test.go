@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 // Hooks are the points a test of this package watches or holds a replica's work at (hooks), each
@@ -44,24 +45,37 @@ type Hooks struct {
 	NoticePublishing func(ctx context.Context, subject string)
 	// RetentionTTL is the session copy TTL the retention rule reads, zero for 72 hours.
 	RetentionTTL time.Duration
+	// VisibilityFreshness is how long before the newest message of ENVOY_NOTIFICATIONS a pass
+	// record may have been stored for the visibility it names to decide a scope, zero for 60
+	// seconds.
+	VisibilityFreshness time.Duration
 }
 
 // SetHooks gives cfg the hooks h, which the service New makes of cfg calls.
 func SetHooks(cfg *Config, h Hooks) {
 	cfg.hooks = hooks{
-		started:          h.Started,
-		captured:         h.Captured,
-		framed:           h.Framed,
-		answering:        h.Answering,
-		answered:         h.Answered,
-		readWaits:        h.ReadWaits,
-		readRechecking:   h.ReadRechecking,
-		readSettled:      h.ReadSettled,
-		readHears:        h.ReadHears,
-		recordWriting:    h.RecordWriting,
-		noticePublishing: h.NoticePublishing,
-		retentionTTL:     h.RetentionTTL,
+		started:             h.Started,
+		captured:            h.Captured,
+		framed:              h.Framed,
+		answering:           h.Answering,
+		answered:            h.Answered,
+		readWaits:           h.ReadWaits,
+		readRechecking:      h.ReadRechecking,
+		readSettled:         h.ReadSettled,
+		readHears:           h.ReadHears,
+		recordWriting:       h.RecordWriting,
+		noticePublishing:    h.NoticePublishing,
+		retentionTTL:        h.RetentionTTL,
+		visibilityFreshness: h.VisibilityFreshness,
 	}
+}
+
+// ScopePermits is the scope decision the service makes of a copy or a stored subject of
+// originProject on originSubject, whose project's visibility is originVisibility, for a context
+// whose scope is scope, readOnly, approveOnly and projects: the one call the merged view, the stored
+// read and the oldest-owed age each make (contextScope.permits).
+func ScopePermits(scope string, readOnly, approveOnly bool, projects []string, originProject, originSubject string, originVisibility native.ProjectVisibility) bool {
+	return contextScope{scope: scope, readOnly: readOnly, approveOnly: approveOnly, projects: projects}.permits(originProject, originSubject, originVisibility)
 }
 
 // ReadSettle is how long a waiting read waits, after a read that followed its setup or a
