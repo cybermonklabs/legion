@@ -122,8 +122,10 @@ test("the cold new-page entry reveals ThreadRecord text and controls together", 
         within(body).queryByRole("button", { name: "More actions" }) !== null,
     });
   }
+  const address = new URL(threadsAt(first.id), "https://dispatch.example");
+  address.searchParams.set("issue_page", "new");
   const view = render(
-    <MemoryRouter initialEntries={[`${threadsAt(first.id)}?issue_page=new`]}>
+    <MemoryRouter initialEntries={[`${address.pathname}${address.search}`]}>
       <AppProviders client={client}>
         <Profiler id="cold-thread-entry" onRender={observe}>
           <div data-cold-thread-proof="">
