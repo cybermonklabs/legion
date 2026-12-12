@@ -719,11 +719,16 @@ Retain the complete evidence directory before expiry for parser-only offline rea
 
 The reader requires the named targets and rows, complete writer shard coverage, and executed race results with no skipped test.
 It reads `configured-plan/configured-plan.json` and its digest-bound label files.
+On a pull-request run, `GITHUB_SHA` is GitHub's test merge of the pull request's head into its base, not the head, and CI stamps that merge commit on the configured plan (its `head`, beside `ci_base_sha`) and on each leg's `invocation.json`.
+The reader binds the plan and each invocation to that merge commit once it proves the commit.
+Online mode keeps GitHub's record of the commit (`repos/<repo>/commits/<sha>`) in `merge-commit.json`, and that record must name the plan's `head` with exactly two parents: the plan's `ci_base_sha`, then the run's `head_sha`.
+The run, its jobs, its artifacts and the forced-order manifest bind to the run's `head_sha`.
+The reader reads only pull-request runs; on any other event `GITHUB_SHA` is the head itself.
 It binds each selected leg to its own successful producer job, that job's attempt and interval, and the leg's artifact and native Bazel invocation times.
 Every producer job of a proof belongs to the run's current attempt; only `changes`, whose configured plan a later attempt of the same run reuses, may belong to an earlier one.
 A rerun of failed jobs alone leaves the legs that passed at their earlier attempt, so the proof then needs those producer jobs rerun with the failed ones, or the whole run rerun.
 The runner records each forced-order invocation in `writer-hold-forced-order.json` of the forced-order leg's own `go-test-events-<check-run-id>/` artifact.
-That manifest binds the head, run and attempt to the actual argv, child exit code, UTC start and completion times, and event-file SHA256.
+That manifest binds the pull request's head, the run and the attempt to the actual argv, child exit code, UTC start and completion times, and event-file SHA256.
 Each invocation owns exactly one flat `forced-order-XXXXXX.jsonl` file, with its original basename.
 The reader checks each invocation against the forced-order leg's step and every Go event against its invocation's time window.
 A missing, duplicate, mixed, failed, skipped or cached result exits nonzero.
@@ -754,7 +759,7 @@ An offline exit 0 reports `mode: "parser-only"`, `state: "parser-passed"` and `l
 It does not establish live CI proof.
 Offline mode expects the layout written by online mode:
 
-- `run.json`, the run's latest jobs in `jobs.json`, and `artifacts.json`;
+- `run.json`, the run's latest jobs in `jobs.json`, `artifacts.json`, and `merge-commit.json`, GitHub's record of the run's test merge commit;
 - `configured-plan/`, containing `configured-plan.json` and its digest-bound label files;
 - each selected leg's `bazel-bep-envoy-infra-hold-<unit>-<leg>/` artifact;
 - the forced-order leg's `go-test-events-<check-run-id>/` artifact, with its forced-order manifest, when the mode requires it.
