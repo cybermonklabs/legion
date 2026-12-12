@@ -405,8 +405,9 @@
 // PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point} arms a pause for the next live write
 // on this process.
 //
-// The after-first-append point pauses with the document lock held. The after-commit point pauses
-// before publication.
+// The after-first-append point pauses with the document lock held. The before-own-read point
+// pauses after all statements, then reads typed nodes, ancestors and facts_version in the write's
+// own transaction and logs them before before-commit. The after-commit point pauses before publication.
 //
 // This PUT returns 204 if armed, 409 PAUSE_ARMED if already armed, or 400 PAUSE_POINT_INPUT for
 // another point.
@@ -423,6 +424,13 @@
 //
 // This DELETE releases any waiting write and returns {"parked": bool} to say whether a write had
 // reached the pause.
+//
+// PUT /api/v1/artifacts/{id}/_test/deferred-write-faults/{fault} arms one deferred-write fault:
+// drop-authored-pass, omit-ancestors, keep-removed, keep-gone-pointers, omit-node-type, omit-rank,
+// omit-ancestor-rank or wrong-rank. The last deliberately claims completeness with a bad rank.
+// reconcile-stray-serves instead arms the next reconciliation to state a serves not in the version,
+// including its block_refs row. Each fault is consumed once. The route returns 204 when armed,
+// 409 FAULT_ARMED if the reached write already holds one, or 400 FAULT_INPUT for another name.
 //
 // POST /api/v1/live/_test/disconnect closes each open live socket with code 1012 (restart).
 //

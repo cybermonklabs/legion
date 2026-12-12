@@ -89,14 +89,12 @@ var readEventPage = `
 // higher rule yet and whose blocks this build's store last stated at a version other than the one
 // the document stands at, and answers how many it marked.
 //
-// A document is marked where store_version, the version whose blocks this build's index pass last
-// stated in the store (refs' BlockIndexing.queueStand, its one writer), is not the document's
-// version, a null on either side included. The release before this one moves version and never
-// store_version, so a document it indexed after this build's store stated it is marked, and so is
-// one it created, whose store_version is null, and one whose version a write owes an index still
-// (null): whatever that version drops, moves or rewords, which may leave no row naming no node,
-// this build's pass over it states. A document this build wrote and indexed stands at the
-// store_version that pass wrote, and is not marked again.
+// A document is marked where store_version is not its indexed version, a null on either side
+// included. At rule 2, a paid document whose facts_version differs from that version is marked
+// too: store_version alone says nothing about complete canonical facts. The earlier build can
+// advance store_version while writing none of the new facts. A complete pass records the actual
+// facts_version atomically, and a later nonnull payment invalidates that claim through the
+// installed trigger. The mark's timestamp is kept when a lower-rule mark is raised.
 //
 // The mark is the one the backfill sets (graphcensus's markStaleBatch) and oweDocumentIndex keeps:
 // store_owed_at, which the release before this one neither reads nor clears, with the rule that
@@ -117,7 +115,7 @@ var markVersionedDocuments = `
 		select b.artifact_id from document_block_versions b
 		where b.artifact_id = any($1::uuid[])
 		  and ` + refs.OwedMarkAbsent("b", "$2::integer") + `
-		  and not coalesce(b.store_version = b.version, false)
+		  and (not coalesce(b.store_version = b.version, false) or $2::integer >= 2 and b.facts_version is distinct from b.version)
 		order by b.artifact_id
 		for no key update of b
 	),

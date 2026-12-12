@@ -58,14 +58,8 @@ func backfillBlocks(ctx context.Context, database *store.Store, rule int) (KindB
 			break
 		}
 		after = rows[len(rows)-1].address
-		writable := make([]blockRow, 0, len(rows))
-		for _, row := range rows {
-			if _, parties := graphstore.SessionScope(row.project, row.session); partiesRefused(parties) {
-				done.Skipped++
-				continue
-			}
-			writable = append(writable, row)
-		}
+		writable, skipped := writableBlockRows(rows)
+		done.Skipped += skipped
 		written, tuples, err := writeBlockBatch(ctx, database, writable, rule)
 		if err != nil {
 			return done, err
@@ -96,6 +90,21 @@ func backfillBlocks(ctx context.Context, database *store.Store, rule int) (KindB
 	}
 	done.Complete = done.Remaining == 0
 	return done, nil
+}
+
+// writableBlockRows is the rows of a batch the backfill writes, and how many it skips: a row whose
+// document is between a party graphstore.PartiesValue refuses (partiesRefused).
+func writableBlockRows(rows []blockRow) ([]blockRow, int64) {
+	writable := make([]blockRow, 0, len(rows))
+	var skipped int64
+	for _, row := range rows {
+		if _, parties := graphstore.SessionScope(row.project, row.session); partiesRefused(parties) {
+			skipped++
+			continue
+		}
+		writable = append(writable, row)
+	}
+	return writable, skipped
 }
 
 // readBlockRows reads one batch of the blocks naming no node (BlockRowsStatement), by their node
@@ -299,14 +308,39 @@ func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRo
 // BlockBatchMarkStatement is writeBlockBatch's mark of the documents $1, the documents of a block
 // batch whose rows it named the nodes of, owed this release's block index at the marking rule $2
 // (refs.BlockIndexMarkingRule). Every such document is marked, whatever mark it holds: a mark
-// standing there is dated again, and keeps the higher of its rule and $2, so a mark of a higher
-// rule stays that rule's to drain. Where no mark stands the row takes $2, whatever rule a mark
-// cleared before left on it, since the rule is read only where a mark stands (refs.OwedRuleKept).
+// standing there keeps the time it holds, as every other mark of a debt keeps it (docs'
+// oweDocumentIndexStatement, refs.RebuildMarkStatement), so the store census dates the debt from
+// the mark that began it, and keeps the higher of its rule and $2, so a mark of a higher rule
+// stays that rule's to drain. Where no mark stands the row takes the time of this batch and $2,
+// whatever rule a mark cleared before left on it, since the rule is read only where a mark stands
+// (refs.OwedRuleKept).
 var BlockBatchMarkStatement = `
-	update document_block_versions set store_owed_at = now(),
+	update document_block_versions set store_owed_at = coalesce(store_owed_at, now()),
 		store_owed_rule = ` + refs.OwedRuleKept("", "$2::integer") + `
 	where artifact_id = any($1::uuid[])
 `
+
+// BlockBatchForTest runs one batch of the block backfill at the marking rule rule, as the
+// backfill's first batch runs (backfillBlocks): it reads the first rows that name no node
+// (readBlockRows) and writes those it would write (writeBlockBatch), marking each document it
+// wrote a block of (BlockBatchMarkStatement). It answers the address of each node it named on
+// its row.
+func BlockBatchForTest(ctx context.Context, database *store.Store, rule int) ([]string, error) {
+	rows, err := readBlockRows(ctx, database, "")
+	if err != nil {
+		return nil, err
+	}
+	writable, _ := writableBlockRows(rows)
+	written, _, err := writeBlockBatch(ctx, database, writable, rule)
+	if err != nil {
+		return nil, err
+	}
+	addresses := make([]string, 0, len(written))
+	for _, row := range written {
+		addresses = append(addresses, row.address)
+	}
+	return addresses, nil
+}
 
 // heldBlockRows reads again, under the locks lockBlockDocuments took, which rows of the batch
 // are still there, still name no node and are rows of a document that is not retired, locks each

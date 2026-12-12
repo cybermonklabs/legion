@@ -4,8 +4,10 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -97,6 +99,14 @@ type projection struct {
 	// row-side difference. Empty for a kind every writer of whose rows deletes a row in the write
 	// that ends its node.
 	rowOwed string
+	// nodeLeftOut and rowLeftOut, where they are set, are the two sides' left-out expressions of a
+	// kind that holds a block to its rows, over node.id on the node side and over row.document_id,
+	// a fifth column its rows read beside the four above, on the row side, that answer the id of
+	// the block's document where it still owes its block index and null where it does not
+	// (blockNodeOwed, blockRowOwed). A difference either answers a document for is no difference:
+	// the census leaves it out and counts it apart (KindReport.LeftOut), which refuses nothing,
+	// and dates that document's debt (StoreReport.Overdue). Empty for every other kind.
+	nodeLeftOut, rowLeftOut string
 	// emptyAgrees says a kind that holds no row, no present node and no unmarked row is no refusal:
 	// one of the tie kinds, a decision's, a reading's and an answered or
 	// followed ask's, which a deployment holds none of until an agent writes a decision or a
@@ -136,6 +146,11 @@ type KindReport struct {
 	EmptyAgrees bool
 	// MayBeEmpty is the kind's projection.mayBeEmpty: zero rows of it refuse nothing.
 	MayBeEmpty bool
+	// CountsLeftOut says the kind leaves out its differences in a document that still owes its
+	// block index (projection.nodeLeftOut, projection.rowLeftOut), and LeftOut is how many it left
+	// out in both directions, none of them a difference.
+	CountsLeftOut bool
+	LeftOut       int64
 }
 
 // Empty reports whether the kind read no row, no present node and no unmarked row, and so holds
@@ -191,6 +206,26 @@ type StoreReport struct {
 	// any other snapshot, it could name a tuple a write committed after the census's snapshot was
 	// taken, which none of the census's counts saw.
 	ReadSeq int64
+	// OwedDocuments is how many documents are not retired (refs.DocumentRetired) and still owe
+	// their block index in the census's snapshot (document_block_versions.version null): the
+	// documents whose differences of the block and block_ref kinds the census leaves out
+	// (KindReport.LeftOut). It refuses nothing, and neither does any count left out: once the
+	// block-index reconciliation indexes such a document, it owes nothing and the census reads
+	// each of its blocks again.
+	OwedDocuments int64
+	// LeftOutDocuments is each document, by id and in id order, of which the census left out at
+	// least one difference (KindReport.LeftOut): each one still owes its block index.
+	LeftOutDocuments []string
+	// OwedBound is the age past which a document's block-index debt is a difference (StoreCensus's
+	// owedBound), and Overdue each document of LeftOutDocuments whose debt is older than it at the
+	// census's snapshot, oldest first, with its owed age (readOverdue).
+	// Each such debt is a difference (Differences): a debt the reconciliation has not paid in
+	// twenty of its intervals is one a fault keeps owed, and the census would leave out every
+	// difference of that document for as long as it stays owed. A document of which nothing is
+	// left out is never named, however old its debt: one that holds no markdown version stays
+	// owed for ever, and holds no block.
+	OwedBound time.Duration
+	Overdue   []OwedDebt
 }
 
 // StoreOnlyReport is one tuple kind no table projects: how many relations of it the store states
@@ -230,13 +265,25 @@ func (r *StoreReport) Rows() int64 {
 	return rows
 }
 
-// Differences is how many disagreements the census read over every kind and both directions.
+// Differences is how many disagreements the census read over every kind and both directions,
+// and how many documents' block-index debts it found older than its bound (Overdue), each of
+// which is a difference too.
 func (r *StoreReport) Differences() int64 {
-	var found int64
+	found := int64(len(r.Overdue))
 	for _, kind := range r.Kinds {
 		found += kind.RowDifferences + kind.NodeDifferences
 	}
 	return found
+}
+
+// LeftOut is how many differences the census left out over every kind, each in a document that
+// still owes its block index (KindReport.LeftOut). It refuses nothing.
+func (r *StoreReport) LeftOut() int64 {
+	var left int64
+	for _, kind := range r.Kinds {
+		left += kind.LeftOut
+	}
+	return left
 }
 
 // Unpopulated is every kind the census checked no row of, in the order it read them, but a kind
@@ -253,8 +300,9 @@ func (r *StoreReport) Unpopulated() []string {
 }
 
 // Refused reports whether the census refuses. It passes only where it checked more than zero
-// rows of every kind it covers and found no difference in either direction (R19), and where every
-// far end of a kind no table projects resolves. A total over the kinds is no such proof: two
+// rows of every kind it covers and found no difference in either direction and no block-index
+// debt older than its bound (Overdue), and where every far end of a kind no table projects
+// resolves. A total over the kinds is no such proof: two
 // empty sides of one kind agree, and one kind's rows say nothing about another's, so a census
 // whose comments carried every row would pass while it proved nothing of the blocks, the roles or
 // the sessions. One of the tie kinds is one exception: no row, no node and no
@@ -303,15 +351,32 @@ func (r *StoreReport) Refused() bool {
 // declined is the restore's test of which returns it declines (ReturnDeclined), which the
 // dangling-citation counter reads its returning set through: nil where the caller has none, and
 // then a census whose restore owes a return of the main shape ends in ErrNoReturnDeclined.
-func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined) (*StoreReport, error) {
-	return storeCensus(ctx, databaseURL, sizing, declined, nil)
+//
+// owedBound is the age past which a document's block-index debt is itself a difference
+// (readOverdue). This package cannot read docs, so the caller passes it, as it passes declined:
+// docs.BlockIndexOwedBound, twenty of the block-index reconciliation's intervals, in every caller
+// but a test that holds the census to a bound of its own.
+func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, owedBound time.Duration) (*StoreReport, error) {
+	return storeCensus(ctx, databaseURL, sizing, declined, owedBound, censusHooks{})
 }
 
-// storeCensus is StoreCensus with afterKind, which runs once each kind has been read and before
-// anything after it is, on the census's own context, and whose error ends the census. Only a
-// test passes one: it is how a test commits a write between two of the census's reads and asks
-// whether the reads after it still answer the snapshot the first one took. Nil runs nothing.
-func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, afterKind func(ctx context.Context, kind string) error) (*StoreReport, error) {
+// censusHooks are what a test changes of one census, each of which the zero value leaves as every
+// census reads it. afterKind runs once each kind has been read and before anything after it is,
+// on the census's own context, and its error ends the census: it is how a test commits a write
+// between two of the census's reads and asks whether the reads after it still answer the snapshot
+// the first one took; nil runs nothing. owedSince and owedDocuments are what the census dates the
+// block-index debts of the documents that owe their block index by and of (owedDating), and
+// ruleOff, where it is not nil, receives every kind read again in the same snapshot with the rule
+// of the owed documents off: no difference left out (StoreCensusForTest).
+type censusHooks struct {
+	afterKind     func(ctx context.Context, kind string) error
+	owedSince     string
+	owedDocuments []string
+	ruleOff       *[]KindReport
+}
+
+// storeCensus is StoreCensus with hooks, which only a test sets (censusHooks).
+func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, owedBound time.Duration, hooks censusHooks) (*StoreReport, error) {
 	conn, err := store.Connect(ctx, databaseURL, applicationName)
 	if err != nil {
 		return nil, err
@@ -328,7 +393,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
 		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
 	}
-	report := &StoreReport{}
+	report := &StoreReport{OwedBound: owedBound}
 	// The store is looked up before any kind is read, so a database this build's migrations have
 	// not reached answers that rather than failing at the first statement that names a table or a
 	// column one of them adds.
@@ -339,12 +404,25 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 	if !report.Absent {
 		// The highest seq is one probe of graph_tuples' primary key from its end, and reading it
 		// in this transaction is what makes it the sequence of the snapshot the kinds are read in
-		// (ReadSeq).
-		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&report.ReadSeq); err != nil {
-			return nil, fmt.Errorf("read the census's read sequence: %w", err)
+		// (ReadSeq). The documents that owe their block index are read in the same snapshot, as
+		// the kinds whose differences in those documents the census leaves out are.
+		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0),
+			(select count(*) from document_block_versions b
+			 where b.version is null and not `+refs.DocumentRetired("b.artifact_id")+`) from graph_tuples`).
+			Scan(&report.ReadSeq, &report.OwedDocuments); err != nil {
+			return nil, fmt.Errorf("read the census's read sequence and the documents that owe their block index: %w", err)
 		}
-		if report.Kinds, err = censusOfKinds(ctx, tx, afterKind); err != nil {
+		if report.Kinds, report.LeftOutDocuments, err = censusOfKinds(ctx, tx, projections, hooks.afterKind); err != nil {
 			return nil, err
+		}
+		since, documents := hooks.owedDating(report.LeftOutDocuments)
+		if report.Overdue, err = readOverdue(ctx, tx, documents, owedBound, since); err != nil {
+			return nil, err
+		}
+		if hooks.ruleOff != nil {
+			if *hooks.ruleOff, _, err = censusOfKinds(ctx, tx, withoutLeftOut(projections), nil); err != nil {
+				return nil, err
+			}
 		}
 		if report.StoreOnly, err = readStoreOnly(ctx, tx); err != nil {
 			return nil, err
@@ -580,15 +658,18 @@ func readStoreOnly(ctx context.Context, tx pgx.Tx) ([]StoreOnlyReport, error) {
 	})
 }
 
-// censusOfKinds reads every kind of projections in order, running afterKind after each.
-func censusOfKinds(ctx context.Context, tx pgx.Tx, afterKind func(ctx context.Context, kind string) error) ([]KindReport, error) {
+// censusOfKinds reads every kind of projected in order (projections, or a copy of them with no
+// difference left out, withoutLeftOut), running afterKind after each (censusOfKind). Beside the
+// kinds it answers each document, by id and in id order, of which a kind left out a difference.
+func censusOfKinds(ctx context.Context, tx pgx.Tx, projected []projection, afterKind func(ctx context.Context, kind string) error) ([]KindReport, []string, error) {
 	var kinds []KindReport
+	var leftOutIn []string
 	// A kind's names are read before the first kind that binds them and kept for every kind after
 	// it that binds the same ones, as the page kind binds the role kind's. The stored authors are
 	// read before the first kind whose names read them and kept for every kind after it.
 	read := map[string][]string{}
 	var authors *storedWriters
-	for _, held := range projections {
+	for _, held := range projected {
 		var args []any
 		if held.names != "" {
 			names, done := read[held.names]
@@ -598,44 +679,50 @@ func censusOfKinds(ctx context.Context, tx pgx.Tx, afterKind func(ctx context.Co
 					if authors == nil {
 						var err error
 						if authors, err = readStoredAuthors(ctx, tx); err != nil {
-							return nil, err
+							return nil, nil, err
 						}
 					}
 					bound = []any{authors.kinds, authors.ids, authors.ats}
 				}
 				var err error
 				if names, err = readNames(ctx, tx, held.name, held.names, bound); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				read[held.names] = names
 			}
 			args = []any{names}
 		}
-		kind, err := censusOfKind(ctx, tx, held, args)
+		kind, documents, err := censusOfKind(ctx, tx, held, args)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		kinds = append(kinds, kind)
+		leftOutIn = append(leftOutIn, documents...)
 		if afterKind != nil {
 			if err := afterKind(ctx, held.name); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
-	return kinds, nil
+	slices.Sort(leftOutIn)
+	return kinds, slices.Compact(leftOutIn), nil
 }
 
 // censusOfKind reads one kind: how many rows and present nodes there are, and the differences in
-// each direction with the first reportedDifferences of them. args are what the kind's rows bind,
-// none but for a kind that binds its names (projection.names).
+// each direction with the first reportedDifferences of them, and how many differences it left
+// out (projection.nodeLeftOut, projection.rowLeftOut), and answers beside it the documents it left
+// them out of. args are what the kind's rows bind, none but for a kind that binds its names
+// (projection.names).
 //
-// The four counts are four scalar subqueries of one statement rather than four round trips, so
-// a census costs one read a kind here and not four. Each subquery is the statement it was on its
-// own, so each is planned and streamed exactly as before.
-func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (KindReport, error) {
+// The counts are scalar subqueries of one statement rather than a round trip each, so a census
+// costs one read a kind here. Each subquery is the statement it was on its own, so each is
+// planned and streamed exactly as before; each direction's differences are read in one pass that
+// counts those it holds and those it leaves out, and names the documents it left them out of
+// (foundCounts).
+func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (KindReport, []string, error) {
 	kind := KindReport{Kind: held.name, NodeKind: held.nodeKind, Table: held.table, Note: held.note,
 		Triples: held.tuples != "", CountsUnmarked: held.unmarked != "", EmptyAgrees: held.emptyAgrees,
-		MayBeEmpty: held.mayBeEmpty}
+		MayBeEmpty: held.mayBeEmpty, CountsLeftOut: held.nodeLeftOut != "" || held.rowLeftOut != ""}
 	read := sidesOf(held)
 	// pastBound and unmarked are each a scalar `select count(*)`, so each is read directly rather
 	// than wrapped in a count of its own row; a kind without the class reads zero.
@@ -646,34 +733,37 @@ func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (
 	if unmarked == "" {
 		unmarked = "select 0"
 	}
+	var rowsFound, nodesFound foundSide
 	if err := tx.QueryRow(ctx, `select
 		(select count(*) from (`+held.rows+`) rows_read),
 		(select count(*) from (`+read.nodes+`) nodes_read),
-		(select count(*) from (`+read.rowsFound+`) rows_found),
-		(select count(*) from (`+read.nodesFound+`) nodes_found),
+		(`+foundCounts(read.rowsFound)+`),
+		(`+foundCounts(read.nodesFound)+`),
 		(`+pastBound+`),
 		(`+unmarked+`)`, args...,
-	).Scan(&kind.Rows, &kind.Nodes, &kind.RowDifferences, &kind.NodeDifferences, &kind.PastBound, &kind.Unmarked); err != nil {
-		return KindReport{}, fmt.Errorf("census of %s: %w", held.name, err)
+	).Scan(&kind.Rows, &kind.Nodes, &rowsFound, &nodesFound, &kind.PastBound, &kind.Unmarked); err != nil {
+		return KindReport{}, nil, fmt.Errorf("census of %s: %w", held.name, err)
 	}
+	kind.RowDifferences, kind.NodeDifferences = rowsFound.Held, nodesFound.Held
+	kind.LeftOut = rowsFound.LeftOut + nodesFound.LeftOut
 	var err error
 	if kind.RowDifferences > 0 {
 		kind.ReportedRows, err = readDifferences(ctx, tx, held.name, read.rowsFound, args)
 		if err != nil {
-			return KindReport{}, err
+			return KindReport{}, nil, err
 		}
 	}
 	if kind.NodeDifferences > 0 {
 		kind.ReportedNodes, err = readDifferences(ctx, tx, held.name, read.nodesFound, args)
 		if err != nil {
-			return KindReport{}, err
+			return KindReport{}, nil, err
 		}
 	}
-	return kind, nil
+	return kind, slices.Concat(rowsFound.Documents, nodesFound.Documents), nil
 }
 
 // kindSides are the reads censusOfKind counts of one kind besides its rows: its node side, and the
-// differences in each direction, each of those two a select of (cause, at).
+// differences in each direction, each of those two a select of (cause, difference_at, left_out).
 type kindSides struct{ nodes, rowsFound, nodesFound string }
 
 // sidesOf is held's reads: of a kind held triple by triple its tuples and the rows and tuples
@@ -700,10 +790,11 @@ func presentNodes(held projection) string {
 
 // rowDifferences reads the row side against the store: every row that names no node, names one
 // the store does not hold, names one it holds gone, or disagrees with its node's digest, but a row
-// whose deletion is owed by a writer that has not run yet (projection.rowOwed). The gone test is
-// its own cause rather than a missing node, because a row projecting a node the store has ended is
-// a different defect from a row projecting nothing, and it is the one test of a node's state
-// here: a row may project a node at any other state.
+// whose deletion is owed by a writer that has not run yet (projection.rowOwed), each with whether
+// the kind leaves it out (projection.rowLeftOut). The gone test is its own cause rather than a
+// missing node, because a row projecting a node the store has ended is a different defect from a
+// row projecting nothing, and it is the one test of a node's state here: a row may project a node
+// at any other state.
 func rowDifferences(held projection) string {
 	return `
 		select case
@@ -713,32 +804,33 @@ func rowDifferences(held projection) string {
 				then 'the row names a node the store holds ' || node.state
 			else 'the row and its node disagree: the row digests ' || row.digest
 			     || ' and the node ' || coalesce(present.digest, '(none)')
-		end,
-		row.row_label
+		end as cause,
+		row.row_label as difference_at, ` + leftOutColumn(held.rowLeftOut) + `
 		from (` + held.rows + `) row (row_label, node_kind, node_address, digest)
 		left join graph_nodes node on node.kind = row.node_kind and node.id = row.node_address
 		left join (` + presentNodes(held) + `) present (kind, id, digest, state)
 			on present.kind = row.node_kind and present.id = row.node_address
 		where (row.node_kind is null or row.node_address is null or node.kind is null
 		   or node.state = '` + graphstore.StateGone + `'
-		   or row.digest is distinct from present.digest)` + rowNotOwed(held) + `
-		order by 2, 1`
+		   or row.digest is distinct from present.digest)` + rowNotOwed(held)
 }
 
 // nodeDifferences reads the store against the row side: every node of the kind not gone that no
 // row projects, named with the state it is at, so a live one reads as `a live node no row
-// projects`, but a node whose row is owed by a writer that has not run yet (projection.owed). The
-// two sides meet in one sorted pass, never in a join. Postgres plans a join of them from each
-// side's estimated rows. Where the statistics count no row of a side that holds thousands (a table
-// a bulk write has just filled, before autovacuum reads it again), the planner reads one side once
-// for each row of the other. The census of a document of 2,002 blocks took 3.9 s that way in a
-// build Job and 0.08 s in one pass; on CI's runner a test that takes that census stalled for 20
-// minutes.
+// projects`, but a node whose row is owed by a writer that has not run yet (projection.owed), each
+// with whether the kind leaves it out (projection.nodeLeftOut). The two sides meet in one sorted
+// pass, never in a join. Postgres plans a join of them from each side's estimated rows. Where the
+// statistics count no row of a side that holds thousands (a table a bulk write has just filled,
+// before autovacuum reads it again), the planner reads one side once for each row of the other.
+// The census of a document of 2,002 blocks took 3.9 s that way in a build Job and 0.08 s in one
+// pass; on CI's runner a test that takes that census stalled for 20 minutes. The left-out
+// predicate is a column and not a filter, a scalar subquery the planner reads once for each node
+// no row projects, and it reads no document_blocks row.
 func nodeDifferences(held projection) string {
 	return `
 		select case when node.state ~ '^[aeiou]' then 'an ' else 'a ' end || node.state
-		       || ' node no row projects',
-		       node.kind || ' ' || node.id
+		       || ' node no row projects' as cause,
+		       node.kind || ' ' || node.id as difference_at, ` + leftOutColumn(held.nodeLeftOut) + `
 		from (
 			select side.row_side, side.kind, side.id, side.state,
 			       bool_or(side.row_side) over (partition by side.id) as projected
@@ -751,8 +843,7 @@ func nodeDifferences(held projection) string {
 				where row.node_kind = '` + held.nodeKind + `'
 			) side (row_side, kind, id, state)
 		) node
-		where not node.row_side and not node.projected` + notOwed(held) + `
-		order by 2`
+		where not node.row_side and not node.projected` + notOwed(held)
 }
 
 // notOwed is the clause a node-side read of held appends to leave out a node whose row is owed
@@ -784,7 +875,8 @@ func rowNotOwed(held projection) string {
 // tripleRowDifferences reads the rows of a kind held triple by triple against the store: every
 // row that names no node, names one the store does not hold or holds gone, or states a triple no
 // tuple of the kind states now, each at the row and the triple it states, but a row whose deletion
-// is owed by a writer that has not run yet (projection.rowOwed).
+// is owed by a writer that has not run yet (projection.rowOwed), each with whether the kind leaves
+// it out (projection.rowLeftOut).
 func tripleRowDifferences(held projection) string {
 	return `
 		select case
@@ -793,8 +885,8 @@ func tripleRowDifferences(held projection) string {
 			when node.state = '` + graphstore.StateGone + `'
 				then 'the row names a node the store holds ' || node.state
 			else 'a row no tuple states'
-		end,
-		row.row_label || ' ' || row.kind || ' -> ' || row.to_kind || ' ' || row.to_id
+		end as cause,
+		row.row_label || ' ' || row.kind || ' -> ' || row.to_kind || ' ' || row.to_id as difference_at, ` + leftOutColumn(held.rowLeftOut) + `
 		from (` + held.rows + `) row (row_label, node_kind, node_address, kind, to_kind, to_id)
 		left join graph_nodes node on node.kind = row.node_kind and node.id = row.node_address
 		where (row.node_kind is null or row.node_address is null or node.kind is null
@@ -802,27 +894,33 @@ func tripleRowDifferences(held projection) string {
 		   or not exists (
 			select 1 from (` + held.tuples + `) stated (from_kind, from_id, kind, to_kind, to_id)
 			where stated.from_kind = row.node_kind and stated.from_id = row.node_address
-			  and stated.kind = row.kind and stated.to_kind = row.to_kind and stated.to_id = row.to_id))` + rowNotOwed(held) + `
-		order by 2, 1`
+			  and stated.kind = row.kind and stated.to_kind = row.to_kind and stated.to_id = row.to_id))` + rowNotOwed(held)
 }
 
 // tupleDifferences reads the store's tuples of a kind held triple by triple against its rows:
 // every tuple no row states the triple of, at from_kind:from_id kind -> to_kind:to_id, but a tuple
-// of a node whose row is owed by a writer that has not run yet (projection.owed).
+// of a node whose row is owed by a writer that has not run yet (projection.owed), each with
+// whether the kind leaves it out (projection.nodeLeftOut).
 func tupleDifferences(held projection) string {
 	return `
-		select 'a tuple no row projects',
-		       node.kind || ':' || node.id || ' ' || node.tie || ' -> ' || node.to_kind || ':' || node.to_id
+		select 'a tuple no row projects' as cause,
+		       node.kind || ':' || node.id || ' ' || node.tie || ' -> ' || node.to_kind || ':' || node.to_id as difference_at,
+		       ` + leftOutColumn(held.nodeLeftOut) + `
 		from (` + held.tuples + `) node (kind, id, tie, to_kind, to_id)
 		where not exists (
 			select 1 from (` + held.rows + `) row (row_label, node_kind, node_address, kind, to_kind, to_id)
 			where row.node_kind = node.kind and row.node_address = node.id
-			  and row.kind = node.tie and row.to_kind = node.to_kind and row.to_id = node.to_id)` + notOwed(held) + `
-		order by 2`
+			  and row.kind = node.tie and row.to_kind = node.to_kind and row.to_id = node.to_id)` + notOwed(held)
 }
 
+// readDifferences reads the first reportedDifferences of the differences sql reads that the kind
+// does not leave out (its left_out column null), in the order of the row or node each is at and
+// then of its cause.
 func readDifferences(ctx context.Context, tx pgx.Tx, kind, sql string, args []any) ([]Difference, error) {
-	rows, err := tx.Query(ctx, sql+` limit `+strconv.Itoa(reportedDifferences), args...)
+	rows, err := tx.Query(ctx, `select found.cause, found.difference_at from (`+sql+`) found
+		where found.left_out is null
+		order by found.difference_at, found.cause
+		limit `+strconv.Itoa(reportedDifferences), args...)
 	if err != nil {
 		return nil, fmt.Errorf("read the differences of %s: %w", kind, err)
 	}
@@ -842,8 +940,11 @@ func readDifferences(ctx context.Context, tx pgx.Tx, kind, sql string, args []an
 // the store-only kinds, the dangling-citation counter and the collision census, and the sizing
 // after them, ending with the verdict. A kind held triple by triple prints the store's tuple count
 // and its rows' triple count, and the differences as the rows no tuple states and the tuples no row
-// projects; a store-only kind prints the far ends it leaves out as left_out. It prints counts,
-// digests, kinds and the addresses of rows and nodes; no body, no actor and no value of an
+// projects; a kind that leaves out its differences in a document that still owes its block index
+// prints how many it left out, and the report how many such documents there are and, as a
+// difference of its own, each of those whose debt is older than the bound, with its owed age; a
+// store-only kind prints the far ends it leaves out as left_out. It prints counts, digests, kinds,
+// times and the addresses of rows, nodes and documents; no body, no actor and no value of an
 // attribute leaves the database.
 func (r *StoreReport) Write(w io.Writer) { r.write(w, false) }
 
@@ -880,6 +981,10 @@ func (r *StoreReport) write(w io.Writer, verbose bool) {
 		}
 		writeDifferences(w, kind.Kind, kind.RowDifferences, kind.ReportedRows)
 		writeDifferences(w, kind.Kind, kind.NodeDifferences, kind.ReportedNodes)
+		if kind.CountsLeftOut {
+			fmt.Fprintf(w, "census: store kind=%s left_out_while_owed=%s (differences in a document that still owes its block index, which the block-index reconciliation indexes; they refuse nothing)\n",
+				kind.Kind, pgmigrate.Thousands(kind.LeftOut))
+		}
 	}
 	for _, kind := range r.StoreOnly {
 		fmt.Fprintf(w, "census: store-only kind=%s tuples=%s unresolved=%s left_out=%s\n",
@@ -897,6 +1002,9 @@ func (r *StoreReport) write(w io.Writer, verbose bool) {
 		fmt.Fprintf(w, "census: project incomplete %s\n", row)
 	}
 	if !r.Absent {
+		writeOverdue(w, r.OwedBound, r.Overdue)
+		fmt.Fprintf(w, "census: store documents_owing_block_index=%s differences_left_out=%s owed_past_bound=%s bound_seconds=%.0f\n",
+			pgmigrate.Thousands(r.OwedDocuments), pgmigrate.Thousands(r.LeftOut()), pgmigrate.Thousands(int64(len(r.Overdue))), r.OwedBound.Seconds())
 		// read_seq is printed whole, without Thousands' separators: it is no count but a position
 		// in graph_tuples, and a reader holds it against graph_tuples.seq as a statement writes it.
 		fmt.Fprintf(w, "census: store rows_checked=%s differences=%s read_seq=%d\n",

@@ -245,6 +245,14 @@ It commits outside the request key's `BeforeCommit` hook, so maintenance cannot 
 `docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder` drives the payment's owner, graph-open, fence, node, projection and tuple steps.
 `api#TestEveryApiStoreWriterTakesTheStoreLockOrder` also checks the payment's complete first plan through the edit and upload routes, before either writes its next version.
 
+The deferred accepting pass and complete rendered block-index pass share `refs.planBlockFacts`.
+Their `node_type` and integer sibling-rank values use the existing held write, so `QueueNodes` declares their tuple from-ends before a multi-batch drain's first graph open.
+The accepting pass writes no block projection rows.
+Its `facts_version` claim is metadata in the same transaction; the rendered setter runs after the winning revision fence.
+The additive `20261212234652_document_block_facts` migration adds the nullable column without rewriting existing rows, invalidates claims at any binary's nonnull payment and makes every binary's version-insert function keep rule-2 debt.
+The existing bounded stale-document backfill covers paid missing-facts rows and null-index-version/no-mark rows, rechecking under owner and document locks.
+No graph-table migration, queue, seal or runtime activation is added.
+
 Prior-lock writers register their complete plan on the batch that takes their first row lock.
 `Retarget` enables the tracked transaction, preserving an existing writer, and declares the near node and both far ends before `NodeRowLockSQL`.
 For `has_kind`, the near node is also the lens row the pointer check locks; multi-lens writes retain ascending lens-id row order.

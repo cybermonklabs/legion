@@ -172,6 +172,15 @@ var graphLaterMigrationRows = []graphMigrationExpectation{
 		Required: []string{"delivery_run_jobs"},
 		Target:   "delivery_run_jobs",
 	},
+	// ALTER TABLE and CREATE TRIGGER touch document_block_versions; the function bodies run
+	// only on later application writes, so this migration writes no version or graph row.
+	{
+		Name:     "20261212234652_document_block_facts.up.sql",
+		Mode:     "transactional",
+		Allowed:  []string{"document_block_versions"},
+		Required: []string{"document_block_versions"},
+		First:    []string{"document_block_versions"},
+	},
 }
 
 func graphMigrationExpectations() (map[string]graphMigrationExpectation, error) {

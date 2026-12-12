@@ -85,13 +85,16 @@ var projections = []projection{{
 		" the row's document and the block its parent_block_id names, or the document where it names none, against" +
 		" the in_document and part_of tuples the node states now, a block with no part_of telling itself from one" +
 		" the document holds directly and a part_of to an ask's node read as the ask's block in the node's own document",
+	// The row's document is read beside its four columns (document_id), which the row side's
+	// left-out predicate reads (blockRowOwed), whatever node the row names or names none.
 	rows: `
 		select 'block ' || d.node_id, d.node_kind, d.node_address,
 		       md5(d.node_id || '|' || ` + statedLinks(
 		`'`+refs.TupleInDocument+`>artifact:' || a.ref_key`,
 		`'`+graphstore.TuplePartOf+`>' || case when d.parent_block_id is null then 'artifact:' || a.ref_key
 		      else '`+refs.BlockNodeKind+`:' || a.ref_key || '#' || d.parent_block_id end`,
-	) + `)
+	) + `),
+		       d.artifact_id as document_id
 		from document_blocks d
 		join artifacts a on a.id = d.artifact_id
 		where octet_length(d.node_id) <= ` + addressBound,
@@ -102,8 +105,8 @@ var projections = []projection{{
 		from graph_nodes n where n.kind = '` + refs.BlockNodeKind + `' and not ` + graphstore.FindingIDSQL("n.id"),
 	pastBound: `
 		select count(*) from document_blocks d where octet_length(d.node_id) > ` + addressBound,
-	owed:    typedNodeOwed,
-	rowOwed: typedRowOwed,
+	nodeLeftOut: blockNodeOwed,
+	rowLeftOut:  blockRowOwed,
 }, {
 	name:     "block_ref",
 	nodeKind: refs.BlockNodeKind,
@@ -119,10 +122,11 @@ var projections = []projection{{
 	// binary embeds. A row marked with an ask's node is the ask's shaped, which hangs on that node
 	// and not on the block (refs.TypedFacts.pairs), and a decision's shaped, from_ask and
 	// decided_by are ties held triple by triple by kinds of their own: none of them is a link of
-	// the block this kind holds rows to.
+	// the block this kind holds rows to. The row's document is read beside its four columns
+	// (document_id), as the block kind's is.
 	rows: `
 		select 'block_ref ' || r.from_node || ' ' || r.kind || ' -> ' || r.to_kind || ' ' || r.to_id,
-		       r.node_kind, r.node_address, md5(r.from_node || '|' || named.links)
+		       r.node_kind, r.node_address, md5(r.from_node || '|' || named.links), r.artifact_id as document_id
 		from block_refs r
 		join (
 			select b.from_node,
@@ -152,7 +156,8 @@ var projections = []projection{{
 		select count(*) from block_refs r
 		where (octet_length(r.from_node) > ` + addressBound + ` or octet_length(r.to_id) > ` + addressBound + `)
 		  and r.kind in (` + blockRefKinds + `) and r.node_kind is distinct from '` + graphstore.KindAsk + `'`,
-	rowOwed: typedRowOwed,
+	nodeLeftOut: blockNodeOwed,
+	rowLeftOut:  blockRowOwed,
 }, {
 	name:     graphstore.KindInteraction,
 	nodeKind: graphstore.KindInteraction,

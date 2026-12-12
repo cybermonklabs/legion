@@ -10,32 +10,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// markStaleDocuments marks, a batch at a time, every document another release indexed after this
-// release's store last stated its blocks and that holds no mark of the marking rule rule or a
-// higher one yet, and answers the documents it marked (StaleDocumentsStatement, markStaleBatch).
-// The release before this one, indexing a version of a document the store has stated, deletes
-// the rows of the blocks and the links that version drops and states no node gone and retracts
-// no tuple; it leaves store_version, which only this release's index pass writes, below
-// the version it wrote (migration 20261116221539). That, and whether the document is retired, is
-// the whole of what this reads: the two versions the document's row records, and no row of either
-// side of a projection, so no document is chosen by reading its blocks against its tuples. The
-// reconciliation's index pass over the marked document's latest version then states each such
-// block gone and retracts each such link, as its render decides (refs.IndexBlocks).
-//
-// A document the store has never stated (store_version null) is no document of this pass: the
-// store holds nothing of it for a deletion to strand, and its rows name no node, which the block
-// pass reaches. A document whose version is null is owed an index already, and the pass that
-// indexes it finds the store stale by the same two versions. A second run finds nothing a first
-// one marked, and nothing once the reconciliation has indexed the documents it marked, since that
-// pass sets store_version to the version it indexed.
-//
-// A retired document (refs.DocumentRetired) is no document of this pass either: it takes no new
-// version (docs' retiredWriteRefusal) and keeps its rows as they stood when it was retired, so a
-// mark would owe it an index that the block index's owed pass is to leave undone for it. The
-// selection leaves it out (StaleDocumentsStatement). The mark itself does
-// not read it again (StaleBatchMarkStatement): a mark writes no row of the document's blocks or
-// links, so a document retired between the selection and the mark may take one, as any writer
-// that only marks may mark a retired document.
+// markStaleDocuments uses the existing bounded document walk for stale store projections and,
+// at rule 2, missing complete facts. A null index version with no mark must also be marked:
+// an earlier build can pay that version but cannot pay rule 2's complete-facts debt.
+// The batch rechecks under owner and document locks, so either old-payment race order keeps
+// the newer-rule mark. Retirement filtering stays on the walk as before.
 func markStaleDocuments(ctx context.Context, database *store.Store, rule int) ([]string, error) {
 	var marked []string
 	after := "00000000-0000-0000-0000-000000000000"
@@ -69,13 +48,10 @@ func markStaleDocuments(ctx context.Context, database *store.Store, rule int) ([
 // mark of a lower rule is read as no mark (refs.OwedMarkAbsent), so markStaleBatch raises it to
 // $3.
 //
-// It reads the debt marks (refs.OwedMarkAbsent), so it is one of the statements that decide what
-// this build marks (docs' markingStatements). The retirement clause moves only retired documents,
-// which take no new version, out of what it selects, so the marking rule stays, with its digest
-// recorded anew (docs' markingStatementDigests).
+// Rule 2 includes missing-facts rows and existing null-index-version rows with no mark.
 var StaleDocumentsStatement = `
 	select artifact_id::text from document_block_versions
-	where store_version < version and ` + refs.OwedMarkAbsent("", "$3::integer") + `
+	where (store_version < version or $3::integer >= 2 and (version is null or facts_version is distinct from version)) and ` + refs.OwedMarkAbsent("", "$3::integer") + `
 	  and artifact_id > $1::uuid and not ` + refs.DocumentRetired(`document_block_versions.artifact_id`) + `
 	order by artifact_id
 	limit $2
@@ -115,7 +91,7 @@ func markStaleBatch(ctx context.Context, database *store.Store, batch []string, 
 // time, and a document that holds no mark takes $2 and now. It answers the documents it marked.
 var StaleBatchMarkStatement = `
 	update document_block_versions set store_owed_at = coalesce(store_owed_at, now()), store_owed_rule = $2::integer
-	where artifact_id = any($1::uuid[]) and store_version < version
+	where artifact_id = any($1::uuid[]) and (store_version < version or $2::integer >= 2 and (version is null or facts_version is distinct from version))
 	  and ` + refs.OwedMarkAbsent("", "$2::integer") + `
 	returning artifact_id::text
 `

@@ -254,3 +254,5 @@ trigger	store/migrations/20261211023100_refs_forms_result_relay_trigger.up.sql	r
 sql	store/storetest/send_request_key_column.go	SendRequestKeyColumnInsert	insert into messages#1	W138	`SendRequestKeyColumnInsert` (`store/storetest/send_request_key_column.go:32-34`
 sql	textversions/textversionstest/textversionstest.go	InsertIssue	insert into artifacts#1	W138	`InsertIssue` (`textversions/textversionstest/textversionstest.go:210-234`
 sql	textversions/textversionstest/textversionstest.go	InsertIssue	insert into issues#1	W138	`InsertIssue` (`textversions/textversionstest/textversionstest.go:210-234`
+sql	refs/block_facts.go	CompleteFactsStatement	update document_block_versions#1	W143	`CompleteFactsStatement` (`refs/block_facts.go`)
+trigger	store/migrations/20261212234652_document_block_facts.up.sql	document_block_versions_owe	insert into document_block_versions#1	W143	`document_block_versions_owe` (`store/migrations/20261212234652_document_block_facts.up.sql`)

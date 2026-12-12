@@ -61,7 +61,7 @@
     "x-test-hook": true
   },
   "put": {
-    "description": "Test hook: park the document's next live write at a point (after-first-append, after-commit).",
+    "description": "Test hook: park the document's next live write at a point (after-first-append, before-own-read, before-commit, after-commit). A write released from before-own-read reads its typed blocks' rows inside its own transaction and logs them before it goes on.",
     "operationId": "putApiV1ArtifactsByIdTestLiveWritePausesByPoint",
     "parameters": [
       {

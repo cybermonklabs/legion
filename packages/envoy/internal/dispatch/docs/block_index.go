@@ -41,6 +41,13 @@ const (
 	BlockIndexReconcileInterval = 30 * time.Second
 )
 
+// BlockIndexOwedBound is the age past which the store census names a document's block-index debt
+// as a difference (graphcensus.StoreCensus): twenty of the reconciliation's intervals. It bounds
+// what the census reports, not how fast the reconciliation drains: a debt older than it is one the
+// reconciliation has not paid in twenty of its ticks. It is declared here, beside the interval it
+// is counted in. Deployed callers pass it, since graphcensus cannot import docs.
+const BlockIndexOwedBound = 20 * BlockIndexReconcileInterval
+
 // BlockIndexLease names the lease one block-index tick runs under. The index it writes is the
 // same whichever process writes it, so two processes indexing the same batch is work done twice
 // for one result. It is exported for the memory harness, which takes this lease itself for the
@@ -1354,6 +1361,9 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 			return false, false, err
 		}
 	}
+	if unreadable != nil || !hasState {
+		queued = context.WithValue(queued, incompleteBlockFacts{}, true)
+	}
 	published, err := s.indexStoredVersion(queued, tx, owner, document.id, version, versionAt, markdown, blocks, nil)
 	if err != nil {
 		return false, false, err
@@ -1404,6 +1414,20 @@ func (s *Service) indexStoredVersion(ctx context.Context, tx pgx.Tx, owner artif
 	_, stated, err := s.indexRenderedVersion(ctx, tx, artifactID, version, versionAt, markdown, blocks, tree, nil, &publicationSeq)
 	if err != nil {
 		return model.Event{}, err
+	}
+	stray, strayRow, err := s.hooks.strayServesForTest(ctx, tx, s.logger, artifactID, version, versionAt, blocks)
+	if err != nil {
+		return model.Event{}, err
+	}
+	stated.Tuples = append(stated.Tuples, stray...)
+	if len(stray) != 0 {
+		if err := write(ctx, tx, func(b *store.WriteBatch) error {
+			graphstore.RegisterWrite(b, graphstore.Uncaused{Tuples: stray})
+			strayRow(b)
+			return nil
+		}); err != nil {
+			return model.Event{}, err
+		}
 	}
 	// The index's writes precede the read of what they leave unstamped. Sealing the queue also
 	// makes the publication batch below run at once, before the caller commits.

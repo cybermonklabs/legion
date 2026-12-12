@@ -2661,6 +2661,8 @@ The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
 On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's own passes, the block-index tick's object pass and the decisions step's phase 1, to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
 Through the previous build it adds a decision, a reading and an ask's `shaped` to a spec this build wrote holding each (`twobuild_typed_nodes_test.go`): beside a build that creates none of them, it reads that the version holds none of their typed facts and holds this build's passes, once that build stops, to stating every one; beside one that creates them, it holds that build's own write to stating them.
+Beside the previous build it indexes a document this build wrote above the block-index bound (`TestAnEarlierBuildDatesADeferredVersionsPairsAsAFirstIndexing`): the accepting write states requirement, check and plan-task nodes without block rows, so the earlier build still dates its first indexing from the document's own reference rows.
+The same test compares each version with a twin written and reconciled by the earlier binary, in both directions, excluding only the two new value kinds `node_type` and `rank`, which are checked separately against canonical render positions.
 Beside the previous release it holds the stored priority membership (`TestTwoBuildsKeepThePriorityMembersEqualToTheWalk` in `twobuild_priority_members_test.go`): after each write of that release to `priority_tuples` or to an issue's parent, the census of `priority_members` reads no difference from the walk and two processes of this tree, one reading the table and one walking, answer `GET /api/v1/priorities` byte for byte alike, and a boot fill that runs while that release writes leaves the census at zero differences.
 The test does not require the fill's batches to overlap the previous release's writes: it logs how many of those writes landed before the fill could begin, while it ran and after it finished.
 Beside the previous release it holds what each issue resolves by its chain (`TestTwoBuildsKeepTheIssueResolvedEqualToTheWalk` in `twobuild_issue_resolved_test.go`): after each write of that release to an issue's parent, priority or repository or to an issue's component attachment, the census of `issue_resolved` reads no difference from the walks, two processes of this tree, one reading the table and one walking, answer the project's listing byte for byte alike, and that release's own listing answers the same issues; a boot fill that runs while that release writes leaves the census at zero differences.
@@ -5667,6 +5669,7 @@ It is one `repeatable read, read only` transaction on a connection of its own, s
 It records the read sequence that snapshot saw, the highest `graph_tuples.seq` it holds, or 0 for a store that holds no tuple, as R29 of the parent change has a query, a census and an approval each record the read sequence they read.
 It reads that sequence inside its own transaction, so the sequence names the commit every count it prints answers, and not the end of the log when the census finishes.
 The summary line after the kinds prints it last, `census: store rows_checked=<rows> differences=<differences> read_seq=<seq>`, in plain digits where the counts carry thousands separators, since it is a position to hold against `graph_tuples.seq` and not a count.
+Its difference count also includes each document whose uninterrupted block-index debt is past the ten-minute bound.
 
 For each projected kind it counts every node whose `state` is not `gone` against the projection rows, in both directions, and reports each difference by its cause and by the row it was found at.
 A node at `proposed`, `settled` or `overtaken` is a node a row projects as one at `live` is (cybermonklabs/legion#4193), so a move between those values reads as no lost node.
@@ -5684,6 +5687,14 @@ The kinds are:
   Those kinds are `mentions` and the name of every `block[]` attribute node the store holds, at any state (`refs.BlockRefKindsSQL`), but a decision's `shaped`, `from_ask` and `decided_by`, read inside the census's own snapshot rather than from the schema the process installed: a build older than the store installs no attribute above its version, and an attribute node stated `gone` is installed by none, while the `block_refs` rows of that kind stand until their documents are indexed again.
   A tuple of any other kind out of a block — its `in_document` and `part_of`, or one another writer states of it, such as a requirement's `constrained_by` — is in neither side of `block_ref`.
   A block whose address is past the store's address bound (`graphstore.MaxAddressBytes`, which `refs.MaxBlockNodeBytes` is), and a `block_refs` row whose far end is past it, are no node and no tuple of the store by design, and both sides leave those rows out.
+
+  - While a document still owes its block index, both block kinds omit and count its differences: `left_out_while_owed`, and the summary's `documents_owing_block_index`, `differences_left_out` and `owed_past_bound`.
+    A debt is itself a difference only where the census omitted a difference of that document and the debt is older than twenty reconciliation intervals, ten minutes (`docs.BlockIndexOwedBound`).
+    Its age runs from the earlier of the standing `store_owed_at` mark and the first markdown version above the latest `document_indexed_versions` entry, or the first markdown version when none was indexed.
+    Later versions and later marks do not reset that age.
+    The fallback is the latest markdown version, or the artifact's creation time where no markdown version exists; a document holding no markdown version has no block difference to omit and is never named overdue.
+    Retired documents are not excused by debt marks.
+    After reconciliation, the census checks both kinds normally, so an unrelated rowless node is found rather than hidden.
 
 - `interaction` against `going_requests` and `frame` against `going_events`, a run of the command bar and its frames (cybermonklabs/legion#4193).
   A run's digest is the row's `author`, `project`, `words`, `created_at` and `ends_at`, the `source` `going_requests`, which no column of the row holds and the row side states as that constant, and the author `graphstore.AuthorOf` reads off `author`, against the node's `made_by`, project, `words`, `made_at`, `ends_at` and `source` and its current `authored_by`.
@@ -5891,6 +5902,18 @@ The mark is `document_block_versions.store_owed_at`, a column migration `2026111
 A process of the release before this one, during a roll or after a rollback, reads a null `version` as its own debt: it indexes the document, writes the rows and states nothing in the store, and the document would be owed nothing again.
 It never reads or clears `store_owed_at`, so this release's reconciliation, which lists a document holding it as it lists one whose `version` is null, still reaches the document and states every parent (`TestABackfillWhoseMarkThePreviousReleaseDrainedStillReachesEveryParent`).
 The batch that names a document's block nodes writes the mark in its own transaction, so a run stopped after any batch leaves every document of its committed batches marked (`TestABackfillKilledAfterOneBatchLeavesThatBatchsDocumentsOwed`).
+A standing mark keeps its original time and the greater marking rule (`graphcensus.BlockBatchMarkStatement`).
+Rule 2 also marks paid rows missing complete facts and existing null-index-version rows with no mark, through the same bounded stale-document walk and owner-before-fence locking.
+Migration `20261212234652_document_block_facts` adds nullable `document_block_versions.facts_version`, without rewriting rows.
+The deferred accepting pass and the complete rendered pass record this claim in their own transaction, including valid empty and zero-typed versions; the rendered setter runs after its winning fence.
+A missing, failed, unreadable or partial pass records no claim.
+Metadata-only marks preserve it, but every build's nonnull payment fence clears it and retains a rule-2 mark until complete work restates it.
+The installed version-insert function clears a superseded claim and keeps the higher rule and the original mark time, including for a rollback writer.
+The accepting and rendered paths share `refs.planBlockFacts`: `node_type` is the render's block type and `rank` is its zero-based ordinal among the complete sibling domain, represented as a decimal integer value.
+Read a rank as an integer, not as lexically sorted text.
+Omitted siblings still count, and removed or retyped coverage retracts stale values.
+The room path keeps its legacy supertags, membership and placement; accepting facts write no `document_blocks` or `block_refs` row.
+The marking-rule digest retains rule 1's pin and pins rule 2's complete producer and installed-function sources using the same named, whitespace-folded SHA-256 algorithm.
 So `census --store` reads a difference on every backfilled block until that reconciliation has drained the mark, at twenty documents a tick;
 `TestTheBlockParentCensusReachesZeroAfterTheBackfill` is that whole route end to end.
 
@@ -7963,7 +7986,39 @@ The test logs the head, each route's answer and each assertion; one command runs
 go test -timeout 30m ./cmd/dispatch -run '^TestTheRoutesPayAnOwedVersionBeforeTheyWrite$' -count=1 -v
 ```
 
-Three suites build only under a tag, and the commands above run none of them.
+`TestADeferredVersionWritesItsTypedNodesInItsOwnCommit` runs the native deferred-write proof and its controls at the deployed 2,000-block bound.
+Each arm holds both the block-index and forms-drain leases and keeps settlement an hour away.
+The write parks at `before-own-read` and `before-commit`; its own read and a separate connection prove transaction ownership, and the committed read must match.
+It checks the requirement, check and plan task, every required ancestor, canonical membership and `part_of`, `serves`, node type and sibling rank, no accepting block rows, and atomic `facts_version`.
+It reconciles each version and compares whole node rows and current relation values, then removes the requirement and check after their real pointer routes wrote `constrained_by` and `prevented_by`.
+It checks restored and retyped rowless blocks through the real edit and settlement paths, and four overdue documents, including the two with browser text ahead so an OV1 payment cannot pay their debt.
+All fourteen original controls remain, including the unrelated rowless node, exact omitted-difference counts, overdue age sources and the backfill's standing mark time.
+Added controls omit type, rank or ancestor rank, shift a rank while claiming completeness, and omit the zero-typed complete pass.
+The independent interval-containment oracle counts all siblings, not only those the producer covers.
+`internal/dispatch/docs` additionally checks lost and misordered fences, rollback, empty versions, old-payment race orders, metadata SET lists, false conflict-WHERE, window clear, equal-time re-mark and adopted marks.
+Both accepting and complete-maintenance claims also require the planner to cover every required typed block and ancestor from the unfiltered rendering.
+A block or ancestor omitted by a legacy identifier/address bound leaves `facts_version` null and remains eligible for the existing missing-facts backfill; it does not turn a supported legacy write into a refusal.
+A genuinely empty or zero-typed rendering still records its complete claim, even when ordinary block addresses do not fit.
+
+```sh
+go test -timeout 30m ./cmd/dispatch -run '^TestADeferredVersionWritesItsTypedNodesInItsOwnCommit$' -count=1 -v
+go test -timeout 30m ./internal/dispatch/docs -run '^(TestCompleteFactsClaimsFollowTheWinningFence|TestTheFactsBackfillKeepsBothOldPaymentRaceOrders|TestFalseFenceAndWindowClearPreserveCompleteFacts|TestEveryMarkingSetListPreservesActualFactsAndAnAdoptedMark|TestEqualTimePaymentAndRemarkKeepTheLaterStatement|TestPaymentClearAndRuleFloorControlsAreObserved|TestTheMarkingRuleNamesTheStatementsItMarksWith)$' -count=1 -v
+```
+
+`TestAnEarlierBuildDatesADeferredVersionsPairsAsAFirstIndexing` also drives the actual earlier binary through reconciliation of a deferred write, a same-version `rebuild-refs` and payment, and a newer-version write after rollback.
+Those old payments clear the claim while keeping this build's newer-rule mark; a later complete pass restores the claim and canonical facts.
+The three relation-dating controls remain; additional controls retain the claim through an old payment and state a noncanonical rank.
+For this proof, `EARLIER_BUILD_SHA` is DV1's merge base with main while its pull request is open, or the parent of DV1's merge on main afterward, never a moving release selector.
+Record that commit with the result.
+
+```sh
+bash scripts/build-dispatch-build.sh --commit "$EARLIER_BUILD_SHA" --out "$TMPDIR/dispatch-earlier-native"
+DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-earlier-native" go test -tags twobuild -timeout 30m ./cmd/dispatch -run '^TestAnEarlierBuildDatesADeferredVersionsPairsAsAFirstIndexing$' -count=1 -v
+```
+
+Both native proofs require their own database on `DISPATCH_TEST_DATABASE_URL` or `LEGION_TEST_PG_DSN` and fail rather than skip when neither is supplied.
+The release-based and same-build two-build jobs supplement, rather than replace, the immutable native earlier-build proof.
+Three suites build only under a tag, and the commands above run none of them but the earlier-build case.
 A claim about two processes, or two builds, on one database needs evidence from them.
 Each needs `DISPATCH_TEST_DATABASE_URL`.
 

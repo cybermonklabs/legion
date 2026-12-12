@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -419,11 +420,22 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // rule 1 marks that are not retired stay the same, and a mark either build writes is one the other
 // build drains the same way: a build of either text beside the other reads rule 1's cursors,
 // horizons and marks rightly. The digest moved from
-// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to the one below,
+// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to
 // 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a: the statements of the digest
 // before with the filter (refs.DocumentRetired) added to those three, and nothing else.
+//
+// It was re-recorded once more when the backfill's mark (graphcensus.BlockBatchMarkStatement) came
+// to keep the time a standing mark holds, `store_owed_at = coalesce(store_owed_at, now())` in
+// place of `store_owed_at = now()`, as the version write's, rebuild-refs's, the roll's and the
+// stale-document mark already keep it, so the store census dates a debt from the mark that began
+// it. The statement marks the same documents as before, every document of its batch, at the same
+// rule (refs.OwedRuleKept): only the time on a mark that already stands differs, and no statement
+// of the marking rule reads that time or orders by it. So it moves no document in or out of what
+// a pass of rule 1 owes, rule 1 stays, and the digest below holds the kept time with everything
+// 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a held.
 var markingStatementDigests = map[int]string{
-	1: "6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a",
+	1: "764e2bdd7518ab1e7b7ded0505b3768129f6378d6e126ef550e7d0d53e6154d5",
+	2: "8587c1f0ed460f34c180b4816941dc06249ff78168c9dc3524c680c4c96cda6d",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks
@@ -462,6 +474,17 @@ type namedStatement struct{ name, sql string }
 // without sending it. No copy of their text or fake successful transaction is used.
 func markingStatements(t *testing.T) []namedStatement {
 	t.Helper()
+	if refs.BlockIndexMarkingRule >= 2 {
+		var statements []namedStatement
+		for _, path := range markingRuleTwoSources {
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read marking-rule source %s: %v", path, err)
+			}
+			statements = append(statements, namedStatement{path, string(body)})
+		}
+		return statements
+	}
 	ctx := context.Background()
 	statements := []namedStatement{
 		{"docs.readEventPage", readEventPage},
@@ -503,6 +526,29 @@ func markingStatements(t *testing.T) []namedStatement {
 		namedStatement{"refs.OwedMarkListed", refs.OwedMarkListed("b", "$1::integer")},
 		namedStatement{"refs.RevisionFenceStatement", refs.RevisionFenceStatement},
 	)
+}
+
+// Rule 2 also pins the producers and installed functions, not just their marking SQL:
+// otherwise changing what constitutes complete facts would not change the rule's digest.
+var markingRuleTwoSources = []string{
+	"block_index_roll.go",
+	"block_index.go",
+	"reference_excerpts.go",
+	"../refs/block_stand.go",
+	"../refs/rebuild.go",
+	"../refs/comment_nodes.go",
+	"../refs/block_facts.go",
+	"../refs/authored_nodes.go",
+	"../refs/blocks.go",
+	"../refs/block_nodes.go",
+	"../refs/decision_nodes.go",
+	"../refs/typed_facts.go",
+	"../graphcensus/backfill_blocks.go",
+	"../graphcensus/backfill_marks.go",
+	"../graphstore/write.go",
+	"../graphstore/arms.go",
+	"../graphstore/append.go",
+	"../store/migrations/20261212234652_document_block_facts.up.sql",
 }
 
 // errRecorded is what the stand-ins that record a statement answer in place of running it.
