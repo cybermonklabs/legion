@@ -192,10 +192,10 @@ func uploadDocumentVersionErr(service *Service, artifactID, markdown string) err
 			insert into artifact_versions (artifact_id, number, markdown, authors)
 			select $1, max(number) + 1, $2, '[{"kind":"user","id":"alice"}]' from artifact_versions where artifact_id = $1
 			returning number
-		`, artifactID, written).Scan(&number); err != nil {
+		`, artifactID, written.Markdown).Scan(&number); err != nil {
 			return err
 		}
-		_, write, err := service.IndexDocumentReferences(ctx, artifactID, number, written)
+		_, write, err := service.IndexDocumentReferences(ctx, artifactID, number, written.Markdown)
 		if err != nil {
 			return err
 		}

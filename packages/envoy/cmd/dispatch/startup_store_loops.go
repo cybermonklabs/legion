@@ -15,7 +15,7 @@ func (startup *startupState) startStoreLoops() {
 	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
 	settlementResumptionLeases, searchTermStatsLeases := leases.settlementResumption, leases.searchTermStats
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
-	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
+	blockIndexLeases, refsDrainsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsDrains, leases.issueAskRepair
 	embeddingProjectKeyFillLeases, searchItemsFillLeases := leases.embeddingProjectKeyFill, leases.searchItemsFill
 	textTreeFillLeases := leases.textTreeFill
 	// The block schema the store holds, read again each time a supertag write announces itself.
@@ -163,16 +163,21 @@ func (startup *startupState) startStoreLoops() {
 	// rebuild-refs marks - and each comment, ask and issue message citing a block (`#b-`) that such
 	// a build indexed without the block grammar.
 	go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
-	// The reference forms drain: each comment, ask, issue message and document a build that
+	// The reference drains: each comment, ask, issue message and document a build that
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
-	// (refs_forms_owed), each one the release before settled that reads an issue's Decisions
-	// page as no more than its document (refs_decisions_forms_owed, and refs_decisions_forms_seed_owed
-	// for the text stored before it), and each one an older build indexed without the
-	// reference forms of the store's node kinds (refs_store_forms_owed) or of a check result
-	// (refs_result_forms_owed). A loop of its own under a lease of its own, on the block index's
-	// interval: a period a process of the previous release served under the block index's lease
-	// would otherwise drain none of it, and a document's row is settled only by this build's own index.
-	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
+	// (refs_forms_owed), each one the release before the Decisions page's reading settled that
+	// reads an issue's Decisions page as no more than its document (refs_decisions_forms_owed,
+	// and refs_decisions_forms_seed_owed for the text stored before it), each one an older build
+	// indexed without the reference forms of the store's node kinds (refs_store_forms_owed) or of a
+	// check result (refs_result_forms_owed), and each source a build that predates the one-source
+	// rule indexed with the rule before it (refs_one_source_owed). One loop under one lease
+	// (docs.RefsDrainsLease) runs a pass of each queue, on the block index's interval, and before
+	// the one-source queue's a batch of the walk that seeds that queue with the text stored before
+	// its triggers (store.WalkRefsOneSourceSeed, migration 20261203001010) while that walk is not
+	// done, so the boot waits for none of it: a period a process of a previous release served
+	// under that release's own lease would otherwise drain none of the queues that release does
+	// not know, and a document's row is settled only by this build's own index of the document.
+	go documentService.RunRefsFormsReconciliation(ctx, refsDrainsLeases)
 	// The decisions step's tick, for as long as the process runs: the backfill while a row the
 	// release before wrote stands unmarked, the catch-up of what a process of another build
 	// writes while one lives, and, once the fleet is this one build, the restore of the answered

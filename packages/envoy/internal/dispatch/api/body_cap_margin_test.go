@@ -3,7 +3,7 @@ package api
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // What bounds an anchored comment is its document's margin budgets, not any bound on the length
@@ -26,16 +26,16 @@ func TestAnchoredCommentOfManyBlocksReachesTheMarginWhole(t *testing.T) {
 		"anchor": map[string]any{"artifact": "spec", "quote": "quick brown fox"},
 	}, "alice")
 	if comment.Body != body {
-		t.Fatalf("the comment written back is %d units, want the %d sent", itemblocks.Units16(comment.Body), itemblocks.Units16(body))
+		t.Fatalf("the comment written back is %d units, want the %d sent", text.Units16(comment.Body), text.Units16(body))
 	}
 
 	projection := loadMarkProjection(t, database, issue.PrimaryArtifactID, comment.ID)
-	text, ok := projection["text"].(string)
+	margin, ok := projection["text"].(string)
 	if !ok {
 		t.Fatalf("the margin record of the anchored comment = %#v, want its text", projection)
 	}
-	if text != body {
+	if margin != body {
 		t.Fatalf("the margin record holds %d UTF-16 units, want the body of %d sent whole; a margin holding a summary instead would spend less of its 256 KiB record budget than the bounds allow",
-			itemblocks.Units16(text), itemblocks.Units16(body))
+			text.Units16(margin), text.Units16(body))
 	}
 }

@@ -4119,12 +4119,10 @@ func trimTextEnd(textblock *pmdoc.Node, units int) {
 		if last.Type != "text" {
 			break
 		}
-		for ; units > 0 && last.Text != ""; units-- {
+		for units > 0 && last.Text != "" {
 			char, size := utf8.DecodeLastRuneInString(last.Text)
 			last.Text = last.Text[:len(last.Text)-size]
-			if char > 0xFFFF {
-				units--
-			}
+			units -= text.RuneUnits16(char)
 		}
 		if last.Text == "" {
 			children = children[:len(children)-1]
@@ -4141,12 +4139,10 @@ func trimTextStart(textblock *pmdoc.Node, units int) {
 		if first.Type != "text" {
 			break
 		}
-		for ; units > 0 && first.Text != ""; units-- {
+		for units > 0 && first.Text != "" {
 			char, size := utf8.DecodeRuneInString(first.Text)
 			first.Text = first.Text[size:]
-			if char > 0xFFFF {
-				units--
-			}
+			units -= text.RuneUnits16(char)
 		}
 		if first.Text == "" {
 			children = children[1:]

@@ -71,7 +71,7 @@ func shapedTargets(entry decisionEntry) []string {
 }
 
 // shapedLink is entry's link to the spec node target.
-func shapedLink(t *testing.T, entry decisionEntry, target string) model.DecisionLink {
+func shapedLink(t *testing.T, entry decisionEntry, target string) decisionLinkRead {
 	t.Helper()
 	for _, link := range entry.Shaped {
 		if link.To.ID == target {
@@ -79,12 +79,12 @@ func shapedLink(t *testing.T, entry decisionEntry, target string) model.Decision
 		}
 	}
 	t.Fatalf("the entry %s answers no link to %s; it answers %v", entryKey(entry), target, shapedTargets(entry))
-	return model.DecisionLink{}
+	return decisionLinkRead{}
 }
 
 // decisionMemberLink is the link to the spec node target of the decision at ref in the read's old
 // decisions member.
-func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) model.DecisionLink {
+func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) decisionLinkRead {
 	t.Helper()
 	for _, decision := range read.Decisions {
 		if decision.Ref != ref {
@@ -98,7 +98,7 @@ func decisionMemberLink(t *testing.T, read issueDecisions, ref, target string) m
 		t.Fatalf("the decisions member's %s answers no link to %s; it answers %s", ref, target, asJSON(t, decision.Links))
 	}
 	t.Fatalf("the decisions member answers no decision %s; it answers %s", ref, asJSON(t, read.Decisions))
-	return model.DecisionLink{}
+	return decisionLinkRead{}
 }
 
 // agentUploadAs uploads content as the issue's document name through the agent's session,
@@ -309,7 +309,7 @@ func TestTheDecisionsReadAnswersEveryDecisionInOrder(t *testing.T) {
 	if err != nil || !stated {
 		t.Fatalf("read the answered ask's answer off its node: stated %t, %v", stated, err)
 	}
-	if ask.Question == nil || *ask.Question != question || question != "Which transport?" || !reflect.DeepEqual(ask.Options, wantOptions) ||
+	if ask.Question == nil || *ask.Question != question || question != "Which transport?" || !reflect.DeepEqual(ask.Options, askOptionReads(wantOptions)) ||
 		ask.Answer == nil || *ask.Answer != storedAnswer || storedAnswer != viewAnswer {
 		t.Errorf("the answered ask's entry = %s, want the question %q as the store holds it, the options %+v the fixture wrote and the answer %q",
 			asJSON(t, ask), question, wantOptions, storedAnswer)

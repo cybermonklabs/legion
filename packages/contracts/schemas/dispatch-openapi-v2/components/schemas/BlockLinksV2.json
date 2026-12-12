@@ -2,7 +2,7 @@
   "additionalProperties": false,
   "properties": {
     "from": {
-      "$ref": "#/components/schemas/GraphNode"
+      "$ref": "#/components/schemas/GraphNodeRead"
     },
     "items": {
       "items": {
@@ -20,7 +20,7 @@
       "type": "integer"
     },
     "to": {
-      "$ref": "#/components/schemas/GraphNode"
+      "$ref": "#/components/schemas/GraphNodeRead"
     },
     "total": {
       "type": "integer"

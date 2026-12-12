@@ -76,12 +76,12 @@ func TestResponseShapes(t *testing.T) {
 	// approvalRequestResponseBefore is POST /api/v1/artifacts/{id}/approval-requests's own
 	// handler struct, kept here as the field order the named type must marshal in.
 	type approvalRequestResponseBefore struct {
-		Ask            *shapedAsk           `json:"ask"`
-		ArtifactID     string               `json:"artifact_id"`
-		Version        int                  `json:"version"`
-		Approval       artifactApprovalRead `json:"approval"`
-		Coverage       []string             `json:"coverage"`
-		CoverageUnread bool                 `json:"coverage_unread,omitempty"`
+		Ask            *shapedAsk                            `json:"ask"`
+		ArtifactID     string                                `json:"artifact_id"`
+		Version        int                                   `json:"version"`
+		Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
+		Coverage       []string                              `json:"coverage"`
+		CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
 	}
 
 	for _, shape := range []struct {
@@ -127,7 +127,7 @@ func TestResponseShapes(t *testing.T) {
 		{
 			// unsettled is a member of the text read, false for a text a version holds.
 			name:   "artifactText",
-			named:  artifactText{Asks: []model.TextAsk{}, Markdown: "# Spec", Token: "tok-1", Version: new(7)},
+			named:  artifactText{Asks: []displaymodel.TextAskWithTrees{}, Markdown: "# Spec", Token: "tok-1", Version: new(7)},
 			before: map[string]any{"asks": []model.TextAsk{}, "markdown": "# Spec", "version": new(7), "token": "tok-1", "unsettled": false},
 		},
 		{
@@ -194,7 +194,7 @@ func TestResponseShapes(t *testing.T) {
 		},
 		{
 			name:  "ApprovalGateLine (primary document alone)",
-			named: model.ApprovalGateLine{ArtifactID: &artifact.ID, Approval: &approval},
+			named: displaymodel.ApprovalGateLine{ArtifactID: &artifact.ID, Approval: &displaymodel.ArtifactApprovalWithTree{ArtifactApproval: approval}},
 			before: struct {
 				ArtifactID string                 `json:"artifact_id"`
 				Approval   model.ArtifactApproval `json:"approval"`
@@ -202,20 +202,20 @@ func TestResponseShapes(t *testing.T) {
 		},
 		{
 			name:   "ApprovalGateLine (missing Verification document)",
-			named:  model.ApprovalGateLine{Step: model.GatedStepCriteria},
+			named:  displaymodel.ApprovalGateLine{Step: model.GatedStepCriteria},
 			before: json.RawMessage(`{"step":"criteria","artifact_id":null,"approval":null}`),
 		},
 		{
 			name: "approvalRequestResponse",
 			named: approvalRequestResponse{
 				Ask: &shapedAskRow, ArtifactID: "art-1", Version: 7,
-				Approval:       artifactApprovalRead{ArtifactApproval: approval},
+				Approval:       displaymodel.ArtifactApprovalWithTree{ArtifactApproval: approval},
 				Coverage:       []string{"a requirement with no check"},
 				CoverageUnread: true,
 			},
 			before: approvalRequestResponseBefore{
 				Ask: &shapedAskRow, ArtifactID: "art-1", Version: 7,
-				Approval:       artifactApprovalRead{ArtifactApproval: approval},
+				Approval:       displaymodel.ArtifactApprovalWithTree{ArtifactApproval: approval},
 				Coverage:       []string{"a requirement with no check"},
 				CoverageUnread: true,
 			},

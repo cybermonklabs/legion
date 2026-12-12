@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -22,11 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The three routes of an answer: the POST that asks a question, the stream that carries the
@@ -147,12 +148,12 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	}
 	// Counted as search counts its own query, after trimming, so a question this route accepts
 	// is one the answerer can send whole.
-	if length := itemblocks.Units16(words); length > contracts.GoingWordsMax {
+	if length := text.Units16(words); length > contracts.GoingWordsMax {
 		capExceeded(w, r, "words", length, contracts.GoingWordsMax)
 		return
 	}
 	project := strings.TrimSpace(input.Project)
-	if project != "" && !projectKeyPattern.MatchString(project) {
+	if project != "" && !dispatchwire.IsProjectKey(project) {
 		writeError(w, r, apicode.InvalidProject, projectKeyProblem("project", project))
 		return
 	}

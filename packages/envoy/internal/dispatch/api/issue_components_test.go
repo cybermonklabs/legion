@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -151,7 +152,7 @@ func TestArchitectureTreeCountsAttachedWork(t *testing.T) {
 	if unattached.Components.Mode != "inherit" || len(unattached.Components.IDs) != 0 || unattached.Components.InheritedFrom != nil {
 		t.Fatalf("unattached components = %+v, want inherit with nothing", unattached.Components)
 	}
-	listed := decodeBody[[]model.IssueSummary](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice"))
+	listed := decodeBody[[]displaymodel.IssueSummary](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice"))
 	summaries := map[string]model.IssueComponents{}
 	for _, summary := range listed {
 		summaries[summary.Key] = summary.Components

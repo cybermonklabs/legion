@@ -808,9 +808,10 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			sessions = append(sessions, row.Session.ID)
 		}
 	}
+	var gates map[string][]displaymodel.ApprovalGateLine
 	if len(issueKeys) != 0 || len(sessions) != 0 {
 		var batch pgx.Batch
-		gates := queueApprovalGates(ctx, &batch, issueKeys)
+		gates = queueApprovalGates(ctx, &batch, issueKeys)
 		titles := delivery.QueueSessionTitles(&batch, sessions)
 		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 			return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
@@ -829,13 +830,26 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		return displaymodel.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	response.Rows = append(response.Rows, rows...)
-	// Each row's subject carries the reading of its own line, for the caller that asked for the
-	// trees. The Inbox draws that line through the one renderer every body is drawn with
-	// (web/src/features/inbox/ThreadTitle.tsx), so the reading goes out beside it and no browser
-	// parses it. A subject is read in the mode of the text it was cut from (texttrees.ModeOfKind),
-	// an Agent row's being an agent's comment. A subject is the thread root's first line cut by
-	// refs.FirstLine, which no writer stores a tree of, so each is read where it stands
-	// (shapeBuilt), neither asked of the table nor stored in it.
+	// The rows of one issue share its gate, so each gate's reasons are registered once; the rows
+	// hold the same approvals, which resolve fills.
+	reader := s.readDisplayTrees(ctx, read.trees)
+	for _, gate := range gates {
+		registerApprovalGateTrees(reader, gate)
+	}
+	reader.resolve()
+	// Each row's subject and the first line of the reply under it carry the reading of their own
+	// line, for the caller that asked for the trees. The Inbox draws both through the one
+	// renderer every body is drawn with (web/src/features/inbox/ThreadTitle.tsx), so the reading
+	// goes out beside each and no browser parses it. Both are read in the mode of the text they
+	// were cut from (texttrees.ModeOfKind). The subject is the thread root's first line: an ask's
+	// question, read in the latest mode as every ask's text is, or a post's body, read in the
+	// body mode, an Agent row's root being an agent's comment. The reply is the newest write
+	// somebody else made, which is either the ask's own answer (answerReplyRows, kind answer),
+	// read in the latest mode too, or a post of the thread, read in the body mode: a message
+	// under a message row and a comment under every other, an ask's thread holding comments and
+	// an Agent row's reply being an agent's comment. Both are cuts - the subject by
+	// refs.FirstLine, the line of the reply's own text - which no writer stores a tree of, so
+	// each is read where it stands (shapeBuilt), neither asked of the table nor stored in it.
 	shapeBuilt(read.trees, func(reader *displayTreeReader) {
 		for index := range response.Rows {
 			row := &response.Rows[index]
@@ -843,7 +857,15 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			if kind == myReplyKindAgent {
 				kind = "comment"
 			}
+			line := "comment"
+			switch {
+			case row.Reply.Kind == "answer":
+				line = "answer"
+			case kind == "message":
+				line = "message"
+			}
 			reader.textIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject)
+			reader.textIn(texttrees.ModeOfKind(line), &row.Reply.FirstLineTree, row.Reply.FirstLine)
 		}
 	})
 	return response, nil
@@ -997,11 +1019,11 @@ func (s *server) readMyReplyRows(
 // answerReplyRows sets the reply of each row of read that answered names, a row whose newest write
 // by somebody else is its ask's answer, from that answer as the ask's node holds it
 // (asks.ReadAnswer), as every read of an answer reads it (R3): kind answer, the answerer as its
-// author, and the answer's options and then its text, joined by " - ", as its first line, cut as
-// the page cuts every other first line (refs.FirstLine), so no reference is cut in half. A row
-// whose ask holds no answer as its node holds it keeps the reply the page's statement read for it,
-// a reply with no author and no line. It is a statement of its own, over the asks of those rows
-// alone, rather than a lateral of the page's: the node's facts are read through one text
+// author, and the answer's one line (model.AskAnswer.Line) as its first line, cut as the page cuts
+// every other first line (refs.FirstLine), so no reference is cut in half. A row whose ask holds
+// no answer as its node holds it keeps the reply the page's statement read for it, a reply with
+// no author and no line. It is a statement of its own, over the asks of those rows alone, rather
+// than a lateral of the page's: the node's facts are read through one text
 // (asks.NodeAnswerTuples), whose relations and values no one index orders, and the page's plan is
 // held to sorting nothing (TestMyRepliesQueriesReadTheirStatesIndex). It runs in the page's
 // transaction, so it reads the snapshot the page read.
@@ -1036,14 +1058,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []displaymodel.MyReply
 		reply := &read[rowOf[id]].Reply
 		reply.Kind = "answer"
 		reply.Author = model.Actor{Kind: "user", ID: ask.Answer.User}
-		var line []string
-		if selected := strings.Join(ask.Answer.Selected, ", "); selected != "" {
-			line = append(line, selected)
-		}
-		if ask.Answer.Text != nil && *ask.Answer.Text != "" {
-			line = append(line, *ask.Answer.Text)
-		}
-		reply.FirstLine = refs.FirstLine(strings.Join(line, " - "), origins)
+		reply.FirstLine = refs.FirstLine(ask.Answer.Line(), origins)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)

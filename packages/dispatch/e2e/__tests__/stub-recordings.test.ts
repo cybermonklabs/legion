@@ -137,6 +137,24 @@ interface TreePair {
   field: string;
 }
 
+/** The pairs whose text the server reads a tree of on some of the records their schema shapes
+ *  and not on the rest, each with what tells those records apart: the demand below is made of
+ *  such a record alone, and the rest answer the text with no tree because there is none to read.
+ *
+ *  A priority's history states every change to the priority in acts of one shape, and the only
+ *  act whose `value` is a stored text is the one stating its description: every other states a
+ *  title, an owner, a rank, a state, a visibility or an issue, none of which any writer stores a
+ *  tree of (`model.PriorityAct`'s own words, `api/priorities.go`'s `shapePriorityActs`, and
+ *  `descriptionAct` of `api/display_trees_routes_test.go`, which holds the Go rows to the same
+ *  line).
+ *
+ *  Each is a narrowing of one pair's demand and never of another's, and the canary below holds
+ *  every one of them to a pair the walk demands, so a condition on a pair the contract no longer
+ *  declares fails here rather than narrowing nothing in silence. */
+const TREED_WHERE: Readonly<Record<string, Record<string, unknown>>> = {
+  "PriorityAct.value": { properties: { field: { const: "description" } }, required: ["field"] },
+};
+
 /** The document again, with one demand added at every schema that declares such a pair - a
  *  property whose name is another property's with `_tree` on the end: a body that answers the
  *  text must answer its tree beside it, and that tree must hold content. A text the server
@@ -144,7 +162,8 @@ interface TreePair {
  *  non-empty string alone, and a field that is absent or null demands nothing. The content is
  *  demanded because the contract's tree schema takes `{"type":"doc"}`, the empty document a row
  *  draws as nothing: a tree that holds no node answers a text that holds one with nothing, which
- *  is the row reading its own parse under another name.
+ *  is the row reading its own parse under another name. A pair `TREED_WHERE` holds a condition
+ *  for demands its tree of the records that condition names and of no other.
  *
  *  A list of texts declares its trees as a list beside it, `_trees` on the end - an answer's
  *  chosen labels and `selected_trees` - one tree for each text at its own index. A body that
@@ -188,14 +207,16 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
     const kinds = Object.hasOwn(TREE_PAIR_KINDS, pair) ? TREE_PAIR_KINDS[pair] : undefined;
     // The kinds are read where the member names one: a member that names no kind, or a schema
     // that stopped declaring one, is demanded the tree as any other pair's member is.
-    demands.push({
-      if: {
-        properties: {
-          [field]: one ? { type: "string", minLength: 1 } : { type: "array", minItems: 1 },
-          ...(kinds === undefined ? {} : { kind: { enum: kinds } }),
-        },
-        required: [field],
+    const holdsText = {
+      properties: {
+        [field]: one ? { type: "string", minLength: 1 } : { type: "array", minItems: 1 },
+        ...(kinds === undefined ? {} : { kind: { enum: kinds } }),
       },
+      required: [field],
+    };
+    const where = TREED_WHERE[pair];
+    demands.push({
+      if: where === undefined ? holdsText : { allOf: [holdsText, where] },
       // `then` here is JSON Schema's own keyword beside `if`, and this object is handed to ajv
       // rather than awaited: the rule guards against an object a `await` would mistake for a
       // promise, which nothing here does.
@@ -409,9 +430,10 @@ function checkGithubRead(entry: Har["log"]["entries"][number], url: URL, where: 
  *  at all for any other type (`packages/envoy/internal/dispatch/api/event_trees.go`'s
  *  `eventPayloadTexts`). A recording is read for every field instead, because a payload that
  *  gains a text the server answers no tree for is the drift this is here to refuse. Run over the
- *  132 recordings committed today, that wider reading demands a tree in six places - the body of
- *  a `comment.created`, a `message.created` and a `message.answered`, and an `ask.opened`'s
- *  question and its two option labels - and every one of them is answered, so it is kept as it
+ *  174 recordings committed today, that wider reading demands a tree in thirteen places - the
+ *  body of a `comment.created`, a `message.created` and a `message.answered`, an `ask.opened`'s
+ *  question, its three option labels and two of its option descriptions, and an `ask.answered`'s
+ *  question and its three option labels - and every one of them is answered, so it is kept as it
  *  stands rather than narrowed to the families that file names.
  *
  *  A member holding a list of texts - an answer's `selected` - is no string, and demands nothing
@@ -718,6 +740,13 @@ describe("every committed recording answers the display tree of every stored tex
     expect(demandedPairs.map(({ schema, field }) => `${schema}.${field}`).sort()).toEqual([
       ...TREE_PAIRS,
     ]);
+  });
+
+  // A condition that named a pair the contract no longer declares would narrow nothing, and the
+  // text it excuses would go on being demanded of every record or of none with nothing said.
+  test("every condition on a demand names a pair the contract declares", () => {
+    const pairs = new Set(demandedPairs.map(({ schema, field }) => `${schema}.${field}`));
+    expect(Object.keys(TREED_WHERE).filter((pair) => !pairs.has(pair))).toEqual([]);
   });
 
   // The event branch of `checkTrees` is reached through `isEventList`, and that is derived from the

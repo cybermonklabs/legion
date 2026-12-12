@@ -49,6 +49,7 @@ go_library(
         "list_spacing.go",
         "logged_error.go",
         "manifest.go",
+        "markdown_reads.go",
         "markers.go",
         "marks.go",
         "multiblock.go",
@@ -159,6 +160,7 @@ go_test(
         "email_readback_test.go",
         "engine_answers_test.go",
         "escape_test.go",
+        "fence_cases_test.go",
         "fenced_code_test.go",
         "final_resorts_test.go",
         "find_marks_bench_test.go",
@@ -240,6 +242,7 @@ go_test(
         "typed_nesting_test.go",
         "typed_splice_test.go",
         "uncovered_blocks_test.go",
+        "units16_cases_test.go",
         "update_test.go",
         "update_text_equality_test.go",
         "valid_document_test.go",
@@ -265,6 +268,8 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/minutes-attribute-values.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/cases/units16.json",  # keep
     ],
     embed = [":pmdoc"],
     embedsrcs = ["schema/editor-node-names.json"],

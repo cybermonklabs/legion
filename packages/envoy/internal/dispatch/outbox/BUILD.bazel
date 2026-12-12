@@ -44,7 +44,6 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
-        "//packages/envoy/internal/dispatch/itemblocks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/outbox/copyrule",
         "//packages/envoy/internal/dispatch/outbox/threadreach",
@@ -71,6 +70,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "answer_parties_test.go",
+        "ask_answer_cases_test.go",
         "ask_opened_test.go",
         "attempt_test.go",
         "claim_test.go",
@@ -152,6 +152,7 @@ go_test(
         # expects_reply_never_false_test.go walks every non-test Go file under internal/dispatch
         # (".."), which the runfiles hold only through this tree.
         "//packages/envoy/internal/dispatch:tree",  # keep
+        "//packages/envoy/internal/dispatch/model:testdata/cases/ask-answer-lines.json",  # keep
     ],
     embed = [":outbox"],
     # Its tests use the Postgres server DISPATCH_TEST_DATABASE_URL names, which the job runs: no

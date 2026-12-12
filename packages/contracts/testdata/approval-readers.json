@@ -49,7 +49,10 @@
       "reads": "the review and approval wrappers that add the reason's tree for Dispatch-Trees: 1",
       "anchors": [
         ["envoy/internal/dispatch/api/display_trees.go", "type artifactReviewRead struct {"],
-        ["envoy/internal/dispatch/api/display_trees.go", "type artifactApprovalRead struct {"],
+        [
+          "envoy/internal/dispatch/displaymodel/approvals.go",
+          "type ArtifactApprovalWithTree struct {"
+        ],
         ["envoy/internal/dispatch/api/display_trees.go", "type artifactRead struct {"],
         ["envoy/internal/dispatch/api/display_trees.go", "func artifactReviewReads("]
       ],
@@ -264,17 +267,14 @@
     },
     {
       "id": "G16",
-      "reads": "the caller's reviews made without an approval ask, GET /api/v1/me/reviews: model.MyReviewRow embeds model.ArtifactReview and model.MyReviewsResponse holds its rows, and readMyReviews reads artifact_reviews with its own select and scan, not docs.ScanReview and ReviewColumns",
+      "reads": "the caller's reviews made without an approval ask, GET /api/v1/me/reviews: myReviewRead embeds artifactReviewRead, which embeds model.ArtifactReview, and myReviewsRead holds its rows, and readMyReviews reads artifact_reviews with its own select and scan, not docs.ScanReview and ReviewColumns",
       "anchors": [
         ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) listMyReviews("],
         ["envoy/internal/dispatch/api/reviews_mine.go", "func (s *server) readMyReviews("],
-        ["envoy/internal/dispatch/model/model.go", "type MyReviewRow struct {"],
-        ["envoy/internal/dispatch/model/model.go", "type MyReviewsResponse struct {"],
+        ["envoy/internal/dispatch/api/reviews_mine.go", "type myReviewRead struct {"],
+        ["envoy/internal/dispatch/api/reviews_mine.go", "type myReviewsRead struct {"],
         ["envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go", "\"/api/v1/me/reviews\""],
-        [
-          "envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go",
-          "Response: model.MyReviewsResponse{}"
-        ],
+        ["envoy/internal/dispatch/api/route_api_v1_me_reviews+get.go", "Response: myReviewsRead{}"],
         [
           "contracts/schemas/dispatch-openapi/paths/%2Fapi%2Fv1%2Fme%2Freviews.json",
           "\"$ref\": \"#/components/schemas/MyReviewsResponse\""

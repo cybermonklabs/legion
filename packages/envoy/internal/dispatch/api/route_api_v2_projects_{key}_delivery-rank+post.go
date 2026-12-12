@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
@@ -155,7 +156,7 @@ func (request deliveryRankRequest) validate() error {
 			seen = held
 		}
 		for _, key := range part {
-			if !issueKeyPattern.MatchString(key) {
+			if !dispatchwire.IsIssueKey(key) {
 				return errorf(apicode.InvalidBody, "%q is not an issue key", key)
 			}
 			if _, twice := seen[key]; twice {

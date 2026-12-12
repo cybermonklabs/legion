@@ -21,6 +21,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -110,7 +111,7 @@ type sessionAnswersV2 struct {
 	SessionID string     `json:"session_id"`
 	From      time.Time  `json:"from"`
 	To        *time.Time `json:"to"`
-	page[model.SessionAnswer]
+	page[displaymodel.SessionAnswerWithTrees]
 }
 
 // listSessionAnswersV2 answers GET /api/v2/agents/{session_id}/answers: the items GET
@@ -146,10 +147,16 @@ func (s *server) listSessionAnswersV2(w http.ResponseWriter, r *http.Request) {
 	if query.To != nil {
 		items = slices.DeleteFunc(items, func(item model.SessionAnswer) bool { return !item.At.Before(*query.To) })
 	}
-	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: pageOf(items, query.pageQuery)}
+	paged := pageOf(items, query.pageQuery)
 	if query.MaxChars != nil {
-		answer.Items = sessionAnswersWithin(answer.Items, *query.MaxChars)
+		paged.Items = sessionAnswersWithin(paged.Items, *query.MaxChars)
 	}
+	answer := sessionAnswersV2{SessionID: session, From: from, To: query.To, page: page[displaymodel.SessionAnswerWithTrees]{
+		Items: displaymodel.SessionAnswersWithTrees(paged.Items), Total: paged.Total, Limit: paged.Limit, Offset: paged.Offset,
+	}}
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	shapeSessionAnswers(reader, answer.Items)
+	reader.resolve()
 	WriteJSON(w, http.StatusOK, answer)
 }
 
@@ -165,13 +172,16 @@ type blockLinksV2Query struct {
 // blockLinksV2 is GET /api/v2/block-links's answer: the links in the envelope, the document
 // nodes beside it.
 type blockLinksV2 struct {
-	From model.GraphNode `json:"from"`
-	To   model.GraphNode `json:"to"`
-	page[model.BlockLink]
+	From graphNodeRead `json:"from"`
+	To   graphNodeRead `json:"to"`
+	page[blockLinkRead]
 }
 
 // getBlockLinksV2 answers GET /api/v2/block-links: one page of the links GET /api/v1/block-links
-// answers whole, a document that does not exist answered with its own 404.
+// answers whole, a document that does not exist answered with its own 404. The page is cut from
+// the links before they are shaped, so a link the page leaves out costs no reading of its
+// blocks' texts; the envelope is the one pageOf writes of the links themselves, and an empty
+// page of them answers `[]` as it does (newPage).
 func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -188,7 +198,15 @@ func (s *server) getBlockLinksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	WriteJSON(w, http.StatusOK, blockLinksV2{From: documents[0], To: documents[1], page: pageOf(links, query.pageQuery)})
+	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
+	cut := pageOf(links, query.pageQuery)
+	answer := blockLinksV2{
+		page: newPage(blockLinkReads(cut.Items, reader), cut.Total, pageQuery{Limit: cut.Limit, Offset: cut.Offset}),
+	}
+	shapeNodeRead(&answer.From, documents[0], reader)
+	shapeNodeRead(&answer.To, documents[1], reader)
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, answer)
 }
 
 // referenceTargetsV2Query is GET /api/v2/reference-targets's query: the references to resolve,
@@ -370,7 +388,7 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchPara
 	var projects []string
 	for _, value := range query.Project {
 		project := strings.TrimSpace(value)
-		if !projectKeyPattern.MatchString(project) {
+		if !dispatchwire.IsProjectKey(project) {
 			return searchParameters{}, errorf(apicode.InvalidProject, "%s", projectKeyProblem("project", project))
 		}
 		if !slices.Contains(projects, project) {
@@ -378,7 +396,7 @@ func searchParametersV2(r *http.Request, query searchResultsV2Query) (searchPara
 		}
 	}
 	numberProject := strings.TrimSpace(query.NumberProject)
-	if numberProject != "" && !projectKeyPattern.MatchString(numberProject) {
+	if numberProject != "" && !dispatchwire.IsProjectKey(numberProject) {
 		return searchParameters{}, errorf(apicode.InvalidNumberProject, "%s", projectKeyProblem("number_project", numberProject))
 	}
 	// The decoder holds each kind to searchIndexedKinds, the enum above, so every value is known.

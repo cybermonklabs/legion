@@ -24,7 +24,7 @@ type MyReplyRow struct {
 	Issue    *model.OpenAskIssue    `json:"issue,omitempty"`
 	Document *model.OpenAskDocument `json:"document,omitempty"`
 	// ApprovalGate is present only for issue threads in the Inbox and Dismissed states.
-	ApprovalGate []model.ApprovalGateLine `json:"approval_gate,omitempty"`
+	ApprovalGate []ApprovalGateLine `json:"approval_gate,omitempty"`
 	// Priority is the owning issue's coarse priority, absent on a row with no issue or none set.
 	Priority *int `json:"priority,omitempty"`
 	// ResolvedPriority and PriorityFrom are the owning issue's (Issue's), null on a row with no
@@ -48,9 +48,9 @@ type MyReplyRow struct {
 	// DeletedAt and DeletedBy mark a thread whose root post its author deleted: Subject is then
 	// empty, and the row says that the post is deleted rather than showing an empty line. An
 	// ask's thread has no such root and never carries them.
-	DeletedAt *time.Time         `json:"deleted_at,omitempty"`
-	DeletedBy *model.Actor       `json:"deleted_by,omitempty"`
-	Reply     model.MyReplyReply `json:"reply"`
+	DeletedAt *time.Time   `json:"deleted_at,omitempty"`
+	DeletedBy *model.Actor `json:"deleted_by,omitempty"`
+	Reply     MyReplyReply `json:"reply"`
 	// RootAuthor is the actor who wrote the thread's root, in the shape of Reply.Author and as it
 	// is stored: an ask's asker, a comment thread's root comment's author or a message thread's
 	// root message's author, so a root the Legion daemon wrote reads as its session,
@@ -84,6 +84,25 @@ type MyReplyRow struct {
 	// still goes out. What a dismissal of an Agent row carries instead is the reply it drew and
 	// the ids it drew as unread (api/inbox_dismiss.go).
 	Version *int64 `json:"version,omitempty"`
+}
+
+// MyReplyReply is the newest write someone else made in a thread on the Replies page: a reply (a
+// comment or a message), or the ask's answer, whose ID is the ask's, whose author is the answerer
+// and whose first line is the answer's options and text. DeletedAt and DeletedBy mark a reply
+// its author deleted, whose FirstLine is then empty.
+//
+// FirstLineTree is that line read as the document a reader is shown, present only for a caller
+// that sent `Dispatch-Trees: 1`: the Inbox draws the line through the one renderer every body is
+// drawn with, as it draws the row's subject (MyReplyRow.SubjectTree).
+type MyReplyReply struct {
+	ID            string       `json:"id"`
+	Kind          string       `json:"kind"`
+	Author        model.Actor  `json:"author"`
+	FirstLine     string       `json:"first_line"`
+	FirstLineTree DisplayTree  `json:"first_line_tree,omitempty"`
+	CreatedAt     time.Time    `json:"created_at"`
+	DeletedAt     *time.Time   `json:"deleted_at,omitempty"`
+	DeletedBy     *model.Actor `json:"deleted_by,omitempty"`
 }
 
 // MyRepliesResponse is the caller's Inbox threads in one state's own order, and how many there are

@@ -431,7 +431,7 @@ func TestAProjectsIssuesAreTheIssuesItsProjectFilterLists(t *testing.T) {
 				t.Fatalf("the project's list answered %s, and the list filtered by project %s", ofProject, byFilter)
 			}
 			listed := map[string]bool{}
-			for _, issue := range decodeAnswer[page[model.IssueSummary]](t, ofProject).Items {
+			for _, issue := range decodeAnswer[page[displaymodel.IssueSummary]](t, ofProject).Items {
 				listed[issue.Key] = true
 			}
 			if listed[elsewhere.Key] {

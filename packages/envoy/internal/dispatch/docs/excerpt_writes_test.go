@@ -1205,7 +1205,7 @@ func TestComputedMentionInsertionPreservesRecordingSemantics(t *testing.T) {
 					return err
 				}
 				return write(ctx, tx, func(b *store.WriteBatch) error {
-					replacement.SettlingForms().Queue(b)
+					replacement.SettlingDrainedQueues().Queue(b)
 					if test.excerpts != nil {
 						refs.QueueRecordExcerpts(b, twin, 2, test.excerpts)
 					} else {
@@ -1459,7 +1459,7 @@ func testQueuedComputedMentions(t *testing.T, deferred bool) {
 					held = replacement.Held()
 					excerpts := cuts[i]
 					if err := write(ctx, tx, func(b *store.WriteBatch) error {
-						replacement.SettlingForms().Queue(b)
+						replacement.SettlingDrainedQueues().Queue(b)
 						if excerpts == nil {
 							refs.OweExcerpts(b, document, version)
 						} else {
