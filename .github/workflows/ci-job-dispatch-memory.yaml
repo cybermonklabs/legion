@@ -46,7 +46,7 @@ env:
 
 jobs:
   dispatch-memory:
-    if: inputs.job == 'dispatch-memory' && github.event_name != 'pull_request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-memory']['dispatch-memory'] != null
+    if: (inputs.job != 'dispatch-memory' || github.event_name != 'pull_request') && inputs.job == 'dispatch-memory' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-memory']['dispatch-memory'] != null
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 75
     services:
