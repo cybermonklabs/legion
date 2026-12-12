@@ -1,6 +1,7 @@
 import {
   buildRoleCopyHeader,
   buildServiceFrame,
+  decodeRoleLeaseReadRequest,
   decodeRoleReceiptRequest,
   ENVOY_MAILBOXES_STREAM,
   encodeRoleLeaseRead,
@@ -38,9 +39,9 @@ import { type RoleGapMarker, roleGapHeaders } from "./frame-builders";
  * Its subjects: a lease read on `envoy.roles.v1.read.session.<sid>.<ctx>`, and a receipt on
  * `envoy.roles.v1.receipt.session.<sid>.<ctx>`, the subject the contracts' receipt request names
  * (`src/envoy-native-roles.ts`); the role service's spec names its read endpoint
- * `envoy.roles.v1.read.<kind>.<caller>` and no receipt subject of its own. The contracts declare
- * no lease read request, so the stand-in answers every lease read with its one role's lease,
- * whatever the request holds, and records the request.
+ * `envoy.roles.v1.read.<kind>.<caller>` and no receipt subject of its own. A lease read whose
+ * request decodes and names the stand-in's project and role is answered with its lease; any other
+ * is recorded and not answered.
  *
  * A receipt at the lease's holder session and epoch pair commits: the position moves to the
  * receipt's sequence when that is above it, and the answer is success with the position. A receipt
@@ -61,7 +62,8 @@ export type RoleLease =
       readonly epoch: bigint;
       /** `live` unless given. */
       readonly holderState?: RoleHolderState;
-      /** The holder's client instance id; a lease read names `instance_missing` without one. */
+      /** The holder's client instance id; empty, as for a connection that names none, unless
+       *  given. */
       readonly clientInstanceId?: string;
       /** `role_service` unless given. */
       readonly servingSide?: RoleServingSide;
@@ -281,28 +283,26 @@ export async function roleStandIn(options: RoleStandInOptions): Promise<RoleStan
 
   function leaseRead(message: Msg, record: RoleRequestRecord): void {
     leaseReads.push(record);
+    const request = decodeRoleLeaseReadRequest(record.body);
+    if (request === undefined || request.project !== project || request.role !== role) return;
     let read: RoleLeaseRead;
     if (lease.kind === "no_lease") {
-      read = { lease: "no_lease", role };
+      read = { result: "no_lease" };
     } else {
-      const pair = {
+      read = {
+        result: "lease",
         holder_generation: lease.generation,
         holder_epoch: lease.epoch,
         serving_side: lease.servingSide ?? "role_service",
+        holder:
+          lease.kind === "vacant"
+            ? null
+            : {
+                session: lease.sid,
+                client_instance_id: lease.clientInstanceId ?? "",
+                holder_state: lease.holderState ?? "live",
+              },
       };
-      read =
-        lease.kind === "vacant"
-          ? { lease: "vacant", role, ...pair }
-          : {
-              lease: "held",
-              role,
-              holder: lease.sid,
-              ...(lease.clientInstanceId === undefined
-                ? { instance_missing: true as const }
-                : { client_instance_id: lease.clientInstanceId }),
-              holder_state: lease.holderState ?? "live",
-              ...pair,
-            };
     }
     message.respond(encodeRoleLeaseRead(read));
   }
