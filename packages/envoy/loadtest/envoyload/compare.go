@@ -1394,7 +1394,7 @@ var minuteReadings = []minuteReadingSpec{
 	{"stored", "counters.minute-stored", "envoy_stream_messages_stored_total{family}", "the independent ordered stream consumer's messages stored in the window, by family"},
 	{"delivered", "counters.minute-delivered", `envoy_session_delivery_outcomes_total{outcome="received"}`, "the harness's ordinary receipts in the window (H10, the split; receipts.go)"},
 	{"refused", "counters.minute-refused", `envoy_session_delivery_outcomes_total{outcome="refused"}`, "the relay refusals the harness made in the window (relay_refusal): each message it stored in the window that a relay refused and no session read a frame of"},
-	{"again", "counters.minute-again", `envoy_session_delivery_outcomes_total{outcome=~"nak|redelivered"}`, "the transcripts' naks and copies sent again in the window"},
+	{"again", "counters.minute-again", `envoy_session_delivery_outcomes_total{outcome=~"nak|redelivered"}`, "the sessions' naks in the window and the frames their own subscriptions received in it with an Envoy-Delivered above 1 (DriverRecord.Arrivals)"},
 	{"deadletter", "counters.minute-deadletter", `envoy_session_delivery_outcomes_total{outcome="dead_letter"}`, "the dead letters the harness made in the window"},
 }
 

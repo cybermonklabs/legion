@@ -387,10 +387,11 @@ func (rs StreamReadings) Bracket(rec BracketRecord) StreamBracket {
 // reading before it, the earliest it can have gone: between two successful readings of one stream
 // identity, each sequence below the later reading's first sequence and each it lists deleted that
 // the earlier reading neither lists deleted nor had already passed. Where the readings cannot name
-// every removal between two readings, that span is a gap of the frame tap's evidence: the later
-// reading lists fewer deleted sequences than it counts, the last sequence moved back, or the
-// stream's identity changed, after which every message the earlier reading held is gone and one
-// stored and removed between the two is unknown.
+// every removal between two readings, that span is a gap of the oldest owed age's evidence
+// (OwedGap, owed_age.go), in which no sample from the span's start on is compared while a relay
+// that ran during it runs: the later reading lists fewer deleted sequences than it counts, the last
+// sequence moved back, or the stream's identity changed, after which every message the earlier
+// reading held is gone and one stored and removed between the two is unknown.
 func (rs StreamReadings) Removals() ([]OwedRemoval, []OwedGap) {
 	readings := slices.DeleteFunc(slices.Clone(rs), func(r StreamReading) bool { return !r.ok() || r.FirstSeq == nil })
 	slices.SortStableFunc(readings, func(a, b StreamReading) int { return a.StartedAt.Compare(b.StartedAt) })

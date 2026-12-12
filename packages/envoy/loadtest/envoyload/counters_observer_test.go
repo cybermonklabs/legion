@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 // countersTestView is a double of side A's driver view as the counters observer reads it
@@ -287,7 +286,9 @@ func TestTheCountersObserverIsRegisteredAndItsRunFilesRender(t *testing.T) {
 // of the run: once the servers serve, before any program, the request, reply and acknowledgement
 // taps, the stream reader and the binding reads start on the run's observer connection, each with
 // a reading of its own, so a program started after it has its first request in the record. A run
-// of a reader case acts once the producers stop too.
+// of a reader case acts once the producers stop too. The observer subscribes no session's relay
+// subject: the send route's probe reads a relay subject no subscription holds as a stopped session
+// (cmd/listener/connection_probe.go), so a request there still gets no responders.
 func TestCountersPrepareStartsTheTapsAndReadersBeforeAnyProgram(t *testing.T) {
 	t.Parallel()
 	url, v := countersTestCluster(t)
@@ -346,6 +347,9 @@ func TestCountersPrepareStartsTheTapsAndReadersBeforeAnyProgram(t *testing.T) {
 		t.Errorf("the binding reads' first read %+v is not a read of machine-0's durable before the program started at %s", reads, programStart)
 	} else if d := reads[0].Durables[0]; d.Error != nil || d.Found {
 		t.Errorf("the first read of machine-0's durable, before any listener, is not an answer that finds none: %+v", d)
+	}
+	if _, err := program.Request(bus.DeliverSubject("ses_closed"), nil, 2*time.Second); !errors.Is(err, nats.ErrNoResponders) {
+		t.Errorf("a request on the relay subject of a session with no subscription answered %v, want no responders: the observer subscribes it", err)
 	}
 }
 
@@ -434,6 +438,9 @@ func TestTheCountersFinalizersRunInOrderOnAFakeRun(t *testing.T) {
 	notExercised, _ := f.Record["relay_refusals_not_exercised"].([]relayRefusalNotExercised)
 	if len(notExercised) == 0 || len(notExercised) != len(RelayRefusalsNotExercised()) || notExercised[0].Cause == "" {
 		t.Errorf("the comparison writer lists the relay refusal reasons no harness input causes as %+v, want each of %v", notExercised, RelayRefusalsNotExercised())
+	}
+	if gaps, ok := f.Record["subscription_gaps"].([]subscriptionGapRecord); !ok || len(gaps) != 0 {
+		t.Errorf("the comparison writer's record lists the gaps of the sessions' subscriptions as %#v, want none in a run that closed no session's connection", f.Record["subscription_gaps"])
 	}
 	if err := comparisonSchemaError(t, "", end.Comparison); err != nil {
 		t.Fatalf("the end record's comparison violates comparison-v1: %v", err)
@@ -1034,54 +1041,102 @@ func TestTwoSourcesOfOneRowAreComparedNotKept(t *testing.T) {
 	}
 }
 
-// The frame tap takes each relay frame a listener sends on a session's relay subject, with its
-// session, reply subject, stream identity, stored sequence, stored time and delivery count, and the
-// time it took it; a connection probe of the relay subject is no frame, and the tap's own markers
-// are none either.
-func TestTheFrameTapKeepsEachRelayFrameAndItsHeaders(t *testing.T) {
+// The oldest owed age's frames are side A's record of each relay frame each session's own
+// subscription received (DriverRecord.Arrivals), in the order they arrived: each with its session,
+// stream identity, stored sequence, stored time, delivery count and arrival, and the reply subject
+// of the session's transcript of that frame, each step's transcripts and the current step's read
+// once. A frame no transcript holds, an absent session's, or one the admission filter rejected
+// before its delivery again, keeps none.
+func TestTheOwedFramesAreEachSessionsOwnArrivals(t *testing.T) {
 	t.Parallel()
-	url, v := countersTestCluster(t)
-	tap, err := StartFrameTap(v.conn)
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	arrival := func(session string, s int, seq uint64, delivered int) RelayFrameArrival {
+		return RelayFrameArrival{SessionID: session, ArrivedAt: at(s), Subject: "notifications.agent." + session, StreamID: "stream-1", StreamSeq: seq, Delivered: delivered, StoredAt: at(0)}
+	}
+	transcript := func(s int, seq uint64, delivered int, reply string) FrameTranscript {
+		return FrameTranscript{SessionID: "ses_a", ReplySubject: reply, StreamID: "stream-1", StreamSeq: seq, Delivered: delivered, StoredAt: at(0), ReceivedAt: at(s),
+			AnswerWord: "done", AnsweredAt: at(s)}
+	}
+	read, again := transcript(2, 7, 1, "_INBOX.m0a.1"), transcript(6, 8, 2, "_INBOX.m0a.3")
+	phases, err := json.Marshal([]map[string]any{{"name": "one", "recipient_transcripts": []FrameTranscript{read, again}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = tap.Close() })
-	listener, err := nats.Connect(url, nats.Name("envoy-listener m0a"))
-	if err != nil {
-		t.Fatal(err)
+	rec := DriverRecord{At: at(60), Frames: []FrameTranscript{again},
+		Arrivals: []RelayFrameArrival{arrival("ses_a", 1, 7, 1), arrival("ses_absent", 2, 9, 1), arrival("ses_a", 4, 8, 1), arrival("ses_a", 5, 8, 2)}}
+	got, problems := countersRecordOf(countersTestRun([]string{"h-v-counters"}, nil), rec, &LoadSections{Phases: phases}, nil)
+	if len(problems) != 0 {
+		t.Fatalf("problems %v", problems)
 	}
-	t.Cleanup(listener.Close)
-	storedAt := time.Date(2026, 12, 12, 9, 0, 0, 123456789, time.UTC)
-	frame := &nats.Msg{Subject: bus.DeliverSubject("ses_owed"), Reply: "_INBOX.m0a.frame", Header: nats.Header{}}
-	frame.Header.Set(listenerclient.HeaderStreamID, "stream-1")
-	frame.Header.Set(listenerclient.HeaderStreamSeq, "42")
-	frame.Header.Set(listenerclient.HeaderStoredAt, storedAt.Format(time.RFC3339Nano))
-	frame.Header.Set(listenerclient.HeaderDelivered, "2")
-	probe := &nats.Msg{Subject: bus.DeliverSubject("ses_owed"), Reply: "_INBOX.m0a.probe", Header: nats.Header{bus.ConnectionProbeHeader: []string{"1"}}}
-	sent := time.Now()
-	for _, m := range []*nats.Msg{probe, frame} {
-		if err := listener.PublishMsg(m); err != nil {
+	frame := func(session, reply string, s int, seq uint64, delivered int) OwedFrame {
+		return OwedFrame{SessionID: session, ReplySubject: reply, StreamID: "stream-1", StreamSeq: seq, StoredAt: at(0), Delivered: delivered, At: at(s)}
+	}
+	want := []OwedFrame{frame("ses_a", "_INBOX.m0a.1", 1, 7, 1), frame("ses_absent", "", 2, 9, 1), frame("ses_a", "", 4, 8, 1), frame("ses_a", "_INBOX.m0a.3", 5, 8, 2)}
+	if !reflect.DeepEqual(got.Arrivals, want) {
+		t.Errorf("the frames\n%+v\nwant\n%+v", got.Arrivals, want)
+	}
+}
+
+// Each gap of a session's own subscription on its deliver subject is read from side A's record,
+// each from a moment its connection was still open or already closed to one its next connection
+// had subscribed by, or to the record's time: a stop (a phase's session_stops) from its delete's
+// answer, or its start where the record holds no answer time, to the session's next registration,
+// a start's; two registrations of a session in a row at two listener generations, a move, from the
+// first to the second; each session reconnect and resume_session acted on, from the event's start
+// to its end; a stored fault's target, from its act to its reconnect; and kill_nats_server, which
+// names no session, a gap of every session's subscription from its start.
+func TestTheSessionGapsAreReadFromSideAsRecord(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	raw := func(v any) json.RawMessage {
+		data, err := json.Marshal(v)
+		if err != nil {
 			t.Fatal(err)
 		}
+		return data
 	}
-	if err := listener.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatal(err)
+	registration := func(session, instance string, s int) RegistrationTranscript {
+		return RegistrationTranscript{SessionID: session, ListenerInstance: instance, At: at(s), Status: 200}
 	}
-	if err := tap.Flush(testwait.Context(t)); err != nil {
-		t.Fatal(err)
+	act := StoreFaultAct{ActedAt: at(42), Target: "ses_p", DisconnectedAt: new(at(43)), ReconnectedAt: new(at(45))}
+	load := &LoadSections{
+		Phases: raw([]map[string]any{{"name": "one",
+			"registration_transcripts": []RegistrationTranscript{registration("ses_churn", "m0a", 5), registration("ses_moved", "m0a", 3), registration("ses_moved", "m0a", 13),
+				registration("ses_churn", "m0a", 12)},
+			"session_stops": []StopTranscript{
+				{SessionID: "ses_churn", ListenerInstance: "m0a", StartedAt: at(10), Delete: StopAnswer{Status: 200, AnsweredAt: at(11)}},
+				{SessionID: "ses_gone", ListenerInstance: "m0a", StartedAt: at(20), Delete: StopAnswer{Err: "the call got no answer"}},
+			}}}),
+		Events: raw(map[string][]EventRecord{
+			"reconnect": {{StartedAt: at(40), EndedAt: new(at(41)), Evidence: []EventEvidence{{Kind: "registration_transcripts",
+				Detail: string(raw([]RegistrationTranscript{registration("ses_r", "m0a", 40)}))}}}},
+			"kill_nats_server": {{StartedAt: at(50), EndedAt: new(at(55)), Fields: map[string]any{"server": "nats-2"}}},
+		}),
+		Faults: raw(map[string][]EventRecord{"paused_former_holder": {{StartedAt: at(30), EndedAt: new(at(58)),
+			Evidence: []EventEvidence{{Kind: "fault_act", Detail: string(raw(act))}}}}}),
 	}
-	frames := tap.Frames()
-	want := OwedFrame{SessionID: "ses_owed", ReplySubject: "_INBOX.m0a.frame", StreamID: "stream-1", StreamSeq: 42, StoredAt: storedAt}
-	if len(frames) != 1 || frames[0].Delivered != 2 || frames[0].At.Before(sent) {
-		t.Fatalf("the tap took %+v, want the one frame, delivered twice, taken after %s", frames, sent)
+	rec := DriverRecord{At: at(60), Registrations: []RegistrationTranscript{registration("ses_moved", "m1a", 30), registration("ses_r", "m0a", 40)}}
+	got, problems := countersRecordOf(countersTestRun([]string{"h-v-counters"}, nil), rec, load, nil)
+	if len(problems) != 0 {
+		t.Fatalf("problems %v", problems)
 	}
-	got := frames[0].OwedFrame
-	got.At = time.Time{}
-	if got != want {
-		t.Errorf("the frame is %+v, want %+v", got, want)
+	type gap struct {
+		session  string
+		from, to int
+		cause    string
 	}
-	if err := tap.Health().Check("frame tap"); err != nil {
-		t.Errorf("a tap that lost nothing: %v", err)
+	want := []gap{{"ses_churn", 11, 12, "stop"}, {"ses_moved", 13, 30, "m1a"}, {"ses_gone", 20, 60, "stop"}, {"ses_r", 40, 41, "reconnect"},
+		{"ses_p", 42, 45, "paused_former_holder"}, {"", 50, 60, "kill_nats_server"}}
+	if len(got.SessionGaps) != len(want) {
+		t.Fatalf("the session gaps %+v, want %+v", got.SessionGaps, want)
+	}
+	for i, w := range want {
+		g := got.SessionGaps[i]
+		if g.Session != w.session || g.Instance != "" || !g.From.Equal(at(w.from)) || !g.To.Equal(at(w.to)) || !strings.Contains(g.Cause, w.cause) {
+			t.Errorf("gap %d is %+v, want %s's from %ds to %ds naming %q", i, g, w.session, w.from, w.to, w.cause)
+		}
 	}
 }
 
@@ -1134,33 +1189,23 @@ func connzReadOf(at time.Time, user string, cid uint64) BindingRead {
 		Connections: []ConnzConnection{{CID: cid, Name: "envoy-listener m0a", AuthorizedUser: user}}}}}}}
 }
 
-// The oldest owed age's input is the run's own: each round's answered listener scrapes; the frame
-// tap's frames; as gaps, the frame tap's losses between two readings of its health, a reconnect of
-// a listener's connection that the binding reads' /connz saw, and the spans the stream readings
-// cannot name each removal of; the stream readings' removals; the driver's registry states; and,
-// with no served-series list in the driver's record, the listener build's commit and why it has
-// none.
+// The oldest owed age's input is the run's own: each round's answered listener scrapes; the frames
+// of side A's record of the sessions' own subscriptions; as gaps, a reconnect of a listener's
+// connection that the binding reads' /connz saw, the spans the stream readings cannot name each
+// removal of, and each gap of a session's subscription the record shows; the stream readings'
+// removals; the driver's registry states; and, with no served-series list in the driver's record,
+// the listener build's commit and why it has none.
 func TestTheOwedAgeInputIsTheRunsOwnRoundsFramesGapsAndRemovals(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
-	_, v := countersTestCluster(t)
-	tap, err := StartFrameTap(v.conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = tap.Close() })
-	frame := &nats.Msg{Subject: bus.DeliverSubject("ses_owed"), Reply: "_INBOX.m0a.frame", Header: nats.Header{}}
-	frame.Header.Set(listenerclient.HeaderStreamSeq, "4")
-	if err := v.conn.PublishMsg(frame); err != nil {
-		t.Fatal(err)
-	}
-	a := &countersAttempt{run: countersTestRun([]string{"h-v-events"}, nil), clock: clock.Real(), harnessCommit: testHarnessCommit, frames: tap,
-		frameHealth: []tapHealthAt{{At: t0, Health: TapHealth{Dropped: map[string]int{"x": 0}}}, {At: t0.Add(10 * time.Second), Health: TapHealth{Dropped: map[string]int{"x": 2}}}}}
+	a := &countersAttempt{run: countersTestRun([]string{"h-v-events"}, nil), clock: clock.Real(), harnessCommit: testHarnessCommit}
 	reading := func(at time.Duration, id string, first, last uint64) StreamReading {
 		return StreamReading{StartedAt: t0.Add(at), CompletedAt: new(t0.Add(at + 100*time.Millisecond)), Purpose: StreamReadPeriodic,
 			StreamID: new(id), FirstSeq: new(first), LastSeq: new(last), NumDeleted: new(uint64(0))}
 	}
 	states := []OwedStateSpan{{SessionID: "ses_owed", State: registryLive, From: t0}}
+	frames := []OwedFrame{{SessionID: "ses_owed", StreamID: "s-1", StreamSeq: 4, Delivered: 1, At: t0}}
+	stopped := OwedGap{Session: "ses_stopped", From: t0, To: t0.Add(10 * time.Second), Cause: "the stop of ses_stopped"}
 	ev := &CountersEvidence{
 		Rounds: []CountersRound{{At: t0, Metrics: []ProgramMetrics{
 			{Program: programListener, InstanceID: "m0a", StartedAt: t0.Add(time.Millisecond), Body: []byte("envoy_x 1\n")},
@@ -1169,19 +1214,16 @@ func TestTheOwedAgeInputIsTheRunsOwnRoundsFramesGapsAndRemovals(t *testing.T) {
 		}}},
 		Readings: StreamReadings{reading(0, "s-1", 3, 5), reading(time.Second, "s-2", 1, 1)},
 		Binding:  BindingReads{connzReadOf(t0, "listener-m0a", 1), connzReadOf(t0.Add(time.Second), "listener-m0a", 2)},
-		Records:  runRecord{States: states},
+		Records:  runRecord{States: states, Arrivals: frames, SessionGaps: []OwedGap{stopped}},
 	}
 	listeners := []OwedListener{{InstanceID: "m0a", StartedAt: t0.Add(-time.Hour)}}
-	in, frames, missing := a.owedAgeInput(testwait.Context(t), ev, ReceiptsInput{Checks: []string{"h-v-events"}}, listeners)
-	if len(missing) != 0 {
-		t.Errorf("missing %v", missing)
-	}
+	in := a.owedAgeInput(ev, ReceiptsInput{Checks: []string{"h-v-events"}}, listeners)
 	if len(in.Rounds) != 1 || !in.Rounds[0].At.Equal(t0) || len(in.Rounds[0].Scrapes) != 1 || in.Rounds[0].Scrapes[0].Instance != "m0a" ||
 		in.Rounds[0].Scrapes[0].Status != 200 || !in.Rounds[0].Scrapes[0].At.Equal(t0.Add(time.Millisecond)) {
 		t.Errorf("the rounds %+v, want the one round with m0a's answered scrape alone", in.Rounds)
 	}
-	if len(in.Frames) != 1 || in.Frames[0].SessionID != "ses_owed" || in.Frames[0].StreamSeq != 4 || len(frames) != 1 {
-		t.Errorf("the frames %+v, want the frame the tap took", in.Frames)
+	if !slices.Equal(in.Frames, frames) {
+		t.Errorf("the frames %+v, want the record's", in.Frames)
 	}
 	if len(in.Removals) != 3 || in.Removals[0] != (OwedRemoval{StreamID: "s-1", StreamSeq: 3, At: t0}) {
 		t.Errorf("the removals %+v, want s-1's 3 to 5 once the stream's identity changed", in.Removals)
@@ -1192,8 +1234,8 @@ func TestTheOwedAgeInputIsTheRunsOwnRoundsFramesGapsAndRemovals(t *testing.T) {
 		})
 	}
 	if len(in.Gaps) != 3 || !gap("", t0, t0.Add(1100*time.Millisecond), "identity changed") || !gap("m0a", t0, t0.Add(time.Second), "cid 1 of m0a") ||
-		!gap("", t0, t0.Add(10*time.Second), "dropped 2 messages") {
-		t.Errorf("the gaps %+v, want the stream's new identity, m0a's reconnect and the frame tap's drop", in.Gaps)
+		!slices.Contains(in.Gaps, stopped) {
+		t.Errorf("the gaps %+v, want the stream's new identity, m0a's reconnect and the stop of ses_stopped", in.Gaps)
 	}
 	if !slices.Equal(in.States, states) || in.Listeners[0].InstanceID != "m0a" {
 		t.Errorf("the states %+v and listeners %+v, want the driver's and the run's", in.States, in.Listeners)
@@ -1225,9 +1267,10 @@ func minuteTestBody(stored map[string]float64, received, refused, nak, redeliver
 // increase summed over the listeners, a generation that started inside the window from 0, against
 // the harness's own count of its events in the window: the stream consumer's stored messages by
 // family, the ordinary first receipts, the messages relay_refusal stored that a relay refused, the
-// sessions' naks and the frames the frame tap took delivered again, and the dead letters a maker
-// stored. A dead letter maker's record across the window's end, or a gap of the frame tap inside
-// it, leaves that reading with no harness value.
+// sessions' naks and the frames their own subscriptions received delivered again, and the dead
+// letters a maker stored. A dead letter maker's record across the window's end, or a gap of a
+// session's subscription inside it that may have missed a frame, leaves that reading with no
+// harness value, the again count's reason naming the gap.
 func TestTheMinuteReadingsCompareEachMinuteOfTheRounds(t *testing.T) {
 	t.Parallel()
 	t0 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
@@ -1261,8 +1304,9 @@ func TestTheMinuteReadingsCompareEachMinuteOfTheRounds(t *testing.T) {
 		firsts = append(firsts, FirstReceipt{Class: receiptOrdinary, At: at(1 + s)})
 	}
 	firsts = append(firsts, FirstReceipt{Class: receiptHandover, At: at(31)}, FirstReceipt{Class: receiptOrdinary, At: at(61)})
-	frames := []TappedFrame{{OwedFrame: OwedFrame{At: at(15)}, Delivered: 2}, {OwedFrame: OwedFrame{At: at(16)}, Delivered: 1}}
-	gaps := []OwedGap{{From: at(100), To: at(101), Cause: "a frame tap loss"}}
+	frames := []OwedFrame{{At: at(15), Delivered: 2}, {At: at(16), Delivered: 1}}
+	gaps := []subscriptionGapRecord{{SessionID: "ses_gap", From: at(100), To: at(101), Cause: "the stop of ses_gap", Relays: []string{"r1"}, Branch: gapPulled,
+		Evidence: "the delivery tap saw a delivery pulled", MissedFrom: new(at(100)), MissedTo: new(at(101))}}
 	listeners := []OwedListener{{InstanceID: "m0a", StartedAt: at(-60)}, {InstanceID: "m1a", StartedAt: at(70)}}
 
 	readings := minuteReadingsOf(ev, firsts, frames, gaps, listeners)
@@ -1306,6 +1350,9 @@ func TestTheMinuteReadingsCompareEachMinuteOfTheRounds(t *testing.T) {
 	if got := byWindow[window{"stored", 0}]; got.Labels["family"] != "agent" {
 		t.Errorf("the stored reading's labels %v, want its family", got.Labels)
 	}
+	if got := byWindow[window{"again", 60}]; !strings.Contains(deref(got.Reason), "ses_gap") || !strings.Contains(deref(got.Reason), "the delivery tap saw a delivery pulled") {
+		t.Errorf("the again count of the gap's window: reason %q, want the gap's session and evidence named", deref(got.Reason))
+	}
 
 	// A listener the window's end does not read leaves its increase unknown.
 	ended := slices.Clone(rounds)
@@ -1313,6 +1360,89 @@ func TestTheMinuteReadingsCompareEachMinuteOfTheRounds(t *testing.T) {
 	for _, r := range minuteReadingsOf(&CountersEvidence{Rounds: ended[:3]}, nil, nil, nil, listeners) {
 		if r.ProgramValue != nil {
 			t.Errorf("%s with m0a unread at the window's end serves %v, want no value", r.Reading, *r.ProgramValue)
+		}
+	}
+}
+
+// A gap of a session's own subscription misses a frame only where a relay of that session that ran
+// during it could have sent one: a relay sends a frame only of a delivery it pulled from the
+// session's consumer, so where every delivery the delivery tap saw pulled from that consumer, by a
+// relay that ran during the gap until it ended or the gap ended first, had its frame arrive before
+// the gap, the gap missed no frame and the minute again count of its window stands. A delivery
+// pulled in the gap, or just before it whose frame never arrived, a tap that gives no record of the
+// deliveries, or a gap that names no session leave that count with no value, its reason naming
+// the gap and the evidence. A relay that ended before the gap, and the relay the session's next
+// registration started from the gap's start on, ran during none of it.
+func TestTheAgainCountKeepsAGapOnlyWhereNoDeliveryWasPulledInIt(t *testing.T) {
+	t.Parallel()
+	w := newRCWorld(t, "h-v-counters")
+	w.start(1, "m0a", "s1", "r1", 0, "none")
+	w.end(100.5, "m0a", "s1", "r1", 0)
+	w.start(100.8, "m0a", "s1", "r1n", 0, "none")
+	w.start(1, "m1a", "s2", "r2", 0, "none")
+	w.end(99, "m1a", "s2", "r2", 0)
+	relays := buildRelays(w.in.Records, w.in.Processes)
+	stop := OwedGap{Session: "s1", From: rcAt(100), To: rcAt(101), Cause: "the stop of s1"}
+	ended := OwedGap{Session: "s2", From: rcAt(100), To: rcAt(101), Cause: "the stop of s2"}
+	every := OwedGap{From: rcAt(100), To: rcAt(101), Cause: "kill_nats_server's kill of nats-2"}
+	// pull is the delivery of the message at seq that instance pulled for session at at, its first,
+	// stored at rcT0.
+	pull := func(at float64, instance, session string, seq uint64) PulledDelivery {
+		w.ack(at, at+0.05, instance, session, seq, AckPositive)
+		return w.in.Deliveries[len(w.in.Deliveries)-1]
+	}
+	// r1n's pull, after r1 ended, and a pull from another session's consumer in the gap.
+	quiet := []PulledDelivery{pull(100.9, "m0a", "s1", 6), pull(100.2, "m1a", "s3", 5)}
+	pulled := append(slices.Clone(quiet), pull(100.2, "m0a", "s1", 5))
+	// A pull 5 ms before the gap whose frame never arrived, and one before it whose frame did.
+	unseen := append(slices.Clone(quiet), pull(99.995, "m0a", "s1", 7))
+	seen := append(slices.Clone(quiet), pull(99.5, "m0a", "s1", 8))
+	arrivals := []OwedFrame{{SessionID: "s1", StreamID: owStream, StreamSeq: 8, StoredAt: rcT0, Delivered: 1, At: rcAt(99.6)}}
+	for _, row := range []struct {
+		name       string
+		gap        OwedGap
+		deliveries []PulledDelivery
+		err        error
+		branch     string
+		relays     []string
+		missed     bool
+		evidence   string
+	}{
+		{"a relay that ran during the gap and pulled nothing in it", stop, quiet, nil, gapNoPull, []string{"r1"}, false, "no delivery pulled from s-s1"},
+		{"a relay that pulled a delivery in the gap", stop, pulled, nil, gapPulled, []string{"r1"}, true, "stream sequence 5 pulled from s-s1 by m0a"},
+		{"a pull 5 ms before the gap whose frame never arrived", stop, unseen, nil, gapPulled, []string{"r1"}, true, "stream sequence 7 pulled from s-s1 by m0a"},
+		{"a pull before the gap whose frame arrived before it", stop, seen, nil, gapNoPull, []string{"r1"}, false, "no delivery pulled from s-s1"},
+		{"no record of the deliveries", stop, nil, errors.New("a consumer-sequence hole"), gapNoDeliveries, []string{"r1"}, true, "a consumer-sequence hole"},
+		{"a relay that ended before the gap", ended, pulled, nil, gapNoRelay, nil, false, "no relay of s2"},
+		{"a gap of every session", every, quiet, nil, gapEverySession, nil, true, "names no session"},
+	} {
+		judged := judgeSubscriptionGaps([]OwedGap{row.gap}, relays, arrivals, row.deliveries, row.err)
+		if len(judged) != 1 {
+			t.Fatalf("%s: %d gaps judged, want 1", row.name, len(judged))
+		}
+		g := judged[0]
+		if g.Branch != row.branch || !slices.Equal(g.Relays, row.relays) || (g.MissedFrom != nil) != row.missed || !strings.Contains(g.Evidence, row.evidence) {
+			t.Errorf("%s: %+v, want the branch %s, the relays %v, missed %v, the evidence naming %q", row.name, g, row.branch, row.relays, row.missed, row.evidence)
+			continue
+		}
+		if row.branch == gapPulled && (!g.MissedFrom.Equal(rcAt(100)) || !g.MissedTo.Equal(rcAt(100.5))) {
+			t.Errorf("%s: missed from %s to %s, want from the gap's start to r1's end", row.name, g.MissedFrom, g.MissedTo)
+		}
+		round := func(s int, again float64) CountersRound {
+			return CountersRound{At: rcAt(float64(s)), Metrics: []ProgramMetrics{{Program: programListener, InstanceID: "m0a", StartedAt: rcAt(float64(s)),
+				Body: minuteTestBody(nil, 0, 0, again, 0, 0)}}}
+		}
+		ev := &CountersEvidence{Rounds: []CountersRound{round(60, 0), round(120, 0)}}
+		for _, r := range minuteReadingsOf(ev, nil, nil, judged, []OwedListener{{InstanceID: "m0a", StartedAt: rcAt(0)}}) {
+			if r.Reading != "again" {
+				continue
+			}
+			switch {
+			case !row.missed && (r.HarnessValue == nil || *r.HarnessValue != 0 || r.Verdict != RowPass):
+				t.Errorf("%s: the again count %v (%s, %s), want the window's count, 0", row.name, deref64(r.HarnessValue), r.Verdict, deref(r.Reason))
+			case row.missed && (r.HarnessValue != nil || r.Verdict != RowIncomplete || !strings.Contains(deref(r.Reason), row.evidence)):
+				t.Errorf("%s: the again count %v (%s, %s), want no value, naming %q", row.name, deref64(r.HarnessValue), r.Verdict, deref(r.Reason), row.evidence)
+			}
 		}
 	}
 }

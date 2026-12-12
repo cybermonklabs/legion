@@ -9,8 +9,9 @@ package envoyload
 // recipient state to that rule, against the maximum across the listener processes that have not
 // ended, the edge listener's value left out: under the framed rule a range of the messages a
 // running relay sent and has not seen completed, from the harness's own subscription on each
-// session's deliver subject, the acknowledgement tap and the stream reader's removals, each frame
-// given its relay by the relay log records as receipts.go gives it; under the full rule the
+// session's deliver subject, which is each simulated session's own (side A's record of its
+// arrivals), the acknowledgement tap and the stream reader's removals, each frame given its relay
+// by the relay log records as receipts.go gives it; under the full rule the
 // harness's oldest owed message, where the read counter and the read deadline the build's docs give
 // show that the read the sample serves lies in a window in which that message did not change. It
 // fills comparison.owed_age, gives compare.go the harness values of the gauge's rows, whose class
@@ -165,16 +166,19 @@ type OwedRound struct {
 	Scrapes []ListenerScrape
 }
 
-// OwedFrame is one frame the harness's own subscription on a session's deliver subject took: the
-// session, the frame's reply subject, the stream identity, stored sequence and stored time its
-// Envoy-Stream-Id, Envoy-Stream-Seq and Envoy-Stored-At headers carry, and when the subscription
-// took it. A frame to an absent session is sent though the session reads nothing.
+// OwedFrame is one frame the harness's own subscription on a session's deliver subject took, which
+// is the session's own (DriverRecord.Arrivals): the session; the frame's reply subject, where the
+// session's transcript of the frame holds it, "" where none does (a frame to an absent session, one
+// the admission filter rejected); the stream identity, stored sequence, stored time and delivery
+// count its Envoy-Stream-Id, Envoy-Stream-Seq, Envoy-Stored-At and Envoy-Delivered headers carry;
+// and when it arrived. A frame to an absent session is sent though the session reads nothing.
 type OwedFrame struct {
 	SessionID    string
 	ReplySubject string
 	StreamID     string
 	StreamSeq    uint64
 	StoredAt     time.Time
+	Delivered    int
 	At           time.Time
 }
 
@@ -197,12 +201,39 @@ type OwedStateSpan struct {
 }
 
 // OwedGap is a span in which the harness's subscription on the deliver subjects may have missed a
-// frame: a gap of the subscription itself (Instance "") or a reconnect of a listener generation's
-// connection (Instance names it), with its cause.
+// frame: a gap of every session's subscription (Instance and Session ""), a gap of one session's
+// own subscription, which the driver's close of its connection makes (Session names it), or a
+// reconnect of a listener generation's connection (Instance names it), with its cause.
 type OwedGap struct {
 	Instance string
+	Session  string
 	From, To time.Time
 	Cause    string
+}
+
+// ranDuring is whether rel ran during g: it started by g's end and had not ended by g's start,
+// at g's listener for a reconnect and of g's session for a gap of one session's subscription. Of
+// such a gap, the relay a registration started from g's start on ran during none of it: the
+// session registers only once its next connection subscribed its deliver subject.
+func (g OwedGap) ranDuring(rel *relayState) bool {
+	switch {
+	case g.Instance != "" && rel.instance() != g.Instance:
+		return false
+	case g.Session != "" && (rel.view.SessionID != g.Session || rel.startRec.Cause == "registration" && !rel.start.Before(g.From)):
+		return false
+	}
+	return !rel.start.After(g.To) && (!rel.ended || !rel.end.Before(g.From))
+}
+
+// where names the subscription or connection g is a gap of.
+func (g OwedGap) where() string {
+	switch {
+	case g.Instance != "":
+		return "the connection of " + g.Instance
+	case g.Session != "":
+		return "the subscription of " + g.Session + " on its deliver subject"
+	}
+	return "the harness's subscription on the deliver subjects"
 }
 
 // OwedInterval is one message the harness owes a session under the full gauge, sent or not: the
@@ -224,9 +255,9 @@ type OwedInterval struct {
 // reply inbox's process, the sessions' replies, and the acknowledgement tap's acknowledgements
 // with the deliveries the listeners pulled; the build's served-series list and docs; each listener
 // generation of the run; the driver's 10-second scrape rounds; the frames of the harness's
-// subscription on the deliver subjects, its gaps and the listeners' reconnects; the stream reader's
-// removals; each session's registry state; and, for the full gauge, the messages the harness owes
-// each session.
+// subscription on the deliver subjects, its gaps, the sessions' own among them, and the listeners'
+// reconnects; the stream reader's removals; each session's registry state; and, for the full
+// gauge, the messages the harness owes each session.
 type OwedAgeInput struct {
 	Receipts  ReceiptsInput
 	Build     OwedAgeBuild
@@ -576,7 +607,13 @@ type framedBook struct {
 	messages map[string][]*framedMessage
 	removals map[streamSeq]time.Time
 	doubts   map[string]owedDoubt
-	gaps     []OwedGap
+	gaps     []gapRelay
+}
+
+// gapRelay is a relay that ran during a gap (OwedGap.ranDuring), with the gap.
+type gapRelay struct {
+	gap   OwedGap
+	relay *relayState
 }
 
 func (b *framedBook) doubt(session string, at time.Time, format string, args ...any) {
@@ -591,13 +628,29 @@ var acknowledgedKinds = []AckKind{AckPositive, AckNext, AckTerminate}
 
 // newFramedBook reads the framed rule's evidence from in: each frame of the harness's subscription
 // given the relay live, at the frame's time, in the process whose connection subscribes its reply
-// inbox; each done given the message whose frame's reply subject it answers; each acknowledgement
-// given the relay live in the process that pulled the delivery it answers. A frame or a done the
-// relays cannot place, or an acknowledgement the tap cannot join, leaves its session in doubt from
-// its time on.
+// inbox, or, for a frame no transcript gives a reply subject, the one relay of its session live
+// then at any listener; each done given the message whose frame's reply subject it answers; each
+// acknowledgement given the relay live in the process that pulled the delivery it answers; and
+// each relay that ran during a gap. A frame or a done the relays cannot place, or an
+// acknowledgement the tap cannot join, leaves its session in doubt from its time on.
 func newFramedBook(in OwedAgeInput) *framedBook {
 	b := &framedBook{relays: buildRelays(in.Receipts.Records, in.Receipts.Processes), messages: map[string][]*framedMessage{},
-		removals: map[streamSeq]time.Time{}, doubts: map[string]owedDoubt{}, gaps: in.Gaps}
+		removals: map[streamSeq]time.Time{}, doubts: map[string]owedDoubt{}}
+	bySession := map[string][]*relayState{}
+	for _, rel := range b.relays.order {
+		bySession[rel.view.SessionID] = append(bySession[rel.view.SessionID], rel)
+	}
+	for _, g := range in.Gaps {
+		relays := b.relays.order
+		if g.Session != "" {
+			relays = bySession[g.Session]
+		}
+		for _, rel := range relays {
+			if g.ranDuring(rel) {
+				b.gaps = append(b.gaps, gapRelay{g, rel})
+			}
+		}
+	}
 	attributor := &replyAttributor{lifetimes: in.Receipts.Lifetimes, reads: in.Receipts.Connz, cache: map[string]attribution{}}
 	frames := slices.Clone(in.Frames)
 	slices.SortStableFunc(frames, func(a, c OwedFrame) int { return a.At.Compare(c.At) })
@@ -605,17 +658,31 @@ func newFramedBook(in OwedAgeInput) *framedBook {
 	bySubject := map[string]*framedMessage{}
 	for _, f := range frames {
 		at := f.At.Format(time.RFC3339Nano)
-		instance, err := attributor.instanceOf(f.SessionID, f.ReplySubject)
-		if err != nil {
-			b.doubt(f.SessionID, f.At, "the frame of %d at %s names a reply inbox no listener process is known to subscribe: %v", f.StreamSeq, at, err)
-			continue
+		var rel *relayState
+		if f.ReplySubject != "" {
+			instance, err := attributor.instanceOf(f.SessionID, f.ReplySubject)
+			if err != nil {
+				b.doubt(f.SessionID, f.At, "the frame of %d at %s names a reply inbox no listener process is known to subscribe: %v", f.StreamSeq, at, err)
+				continue
+			}
+			if rel = b.relays.relayAt(instance, f.SessionID, f.At); rel == nil {
+				b.doubt(f.SessionID, f.At, "the frame of %d at %s from %s joins no relay of the session live there", f.StreamSeq, at, instance)
+				continue
+			}
+		} else {
+			var live []*relayState
+			for _, r := range bySession[f.SessionID] {
+				if r.liveAt(f.At) {
+					live = append(live, r)
+				}
+			}
+			if len(live) != 1 {
+				b.doubt(f.SessionID, f.At, "the frame of %d at %s, which no transcript gives a reply subject, joins %d relays of the session live then", f.StreamSeq, at, len(live))
+				continue
+			}
+			rel = live[0]
 		}
-		rel := b.relays.relayAt(instance, f.SessionID, f.At)
-		switch {
-		case rel == nil:
-			b.doubt(f.SessionID, f.At, "the frame of %d at %s from %s joins no relay of the session live there", f.StreamSeq, at, instance)
-			continue
-		case f.StreamID == "" || f.StoredAt.IsZero():
+		if f.StreamID == "" || f.StoredAt.IsZero() {
 			b.doubt(f.SessionID, f.At, "the frame of %d at %s carries no stream identity or stored time", f.StreamSeq, at)
 			continue
 		}
@@ -626,7 +693,9 @@ func newFramedBook(in OwedAgeInput) *framedBook {
 			byKey[key] = m
 			b.messages[rel.instance()] = append(b.messages[rel.instance()], m)
 		}
-		bySubject[f.ReplySubject] = m
+		if f.ReplySubject != "" {
+			bySubject[f.ReplySubject] = m
+		}
 	}
 	for _, r := range in.Receipts.Replies {
 		if r.Withheld || r.Word != "done" {
@@ -675,22 +744,17 @@ func newFramedBook(in OwedAgeInput) *framedBook {
 }
 
 // gapLeft is why no sample of round is compared: a relay that ran during a gap of the
-// subscription, or during a reconnect of its own listener's connection, and has not ended at its
-// listener's scrape; "" for none.
+// subscriptions, of its own session's subscription, or of its own listener's connection, and has
+// not ended at its listener's scrape at or after the gap's start; "" for none. A scrape before the
+// gap counts no frame the gap missed.
 func (b *framedBook) gapLeft(round owedRound) string {
-	for _, g := range b.gaps {
-		for _, rel := range b.relays.order {
-			ranDuring := !rel.start.After(g.To) && (!rel.ended || !rel.end.Before(g.From))
-			if (g.Instance != "" && rel.instance() != g.Instance) || !ranDuring || !rel.liveAt(round.timeOf(rel.instance())) {
-				continue
-			}
-			where := "the harness's subscription on the deliver subjects"
-			if g.Instance != "" {
-				where = "the connection of " + g.Instance
-			}
-			return fmt.Sprintf("relay %s of %s at %s ran during a gap of %s from %s to %s (%s) and has not ended, so a frame it sent may be missing",
-				rel.id(), rel.view.SessionID, rel.instance(), where, g.From.Format(time.RFC3339Nano), g.To.Format(time.RFC3339Nano), g.Cause)
+	for _, gr := range b.gaps {
+		g, rel := gr.gap, gr.relay
+		if t := round.timeOf(rel.instance()); t.Before(g.From) || !rel.liveAt(t) {
+			continue
 		}
+		return fmt.Sprintf("relay %s of %s at %s ran during a gap of %s from %s to %s (%s) and has not ended, so a frame it sent may be missing",
+			rel.id(), rel.view.SessionID, rel.instance(), g.where(), g.From.Format(time.RFC3339Nano), g.To.Format(time.RFC3339Nano), g.Cause)
 	}
 	return ""
 }

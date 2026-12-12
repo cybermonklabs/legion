@@ -1,15 +1,16 @@
 package envoyload
 
 // counters_observer.go is side B's observer, counters (COUNTERS.md, "Interfaces side B adds
-// through"; "The comparison record"). It starts the taps, the frame tap, the stream reader and the
-// binding reads before any compared program starts; it scrapes each program once the programs run,
-// as each phase starts and every 10 seconds between the programs' start and the end stop, each
-// scrape after a sample of the request tap; it runs the census case, the binding freshness case or
-// the probe stops a knob names at the time "Run rules of side B" gives, the stops on the run's
-// probe control; it reads the run's own settle before the end stop; and its finalizers, in order,
-// admit the never-relayed population (a run of the variant unrelayed_plant), compare every shutdown
-// relay end (ShutdownRelayEndFinalizer) and write the comparison object, every section its run
-// makes.
+// through"; "The comparison record"). It starts the taps, the stream reader and the binding reads
+// before any compared program starts, and opens no subscription on a session's relay subject: the
+// relay frames are side A's record of each session's own subscription (DriverRecord.Arrivals). It
+// scrapes each program once the programs run, as each phase starts and every 10 seconds between
+// the programs' start and the end stop, each scrape after a sample of the request tap; it runs the
+// census case, the binding freshness case or the probe stops a knob names at the time "Run rules
+// of side B" gives, the stops on the run's probe control; it reads the run's own settle before the
+// end stop; and its finalizers, in order, admit the never-relayed population (a run of the variant
+// unrelayed_plant), compare every shutdown relay end (ShutdownRelayEndFinalizer) and write the
+// comparison object, every section its run makes.
 //
 // It acts at the moments of side A's driver (ObserverContext.Driver, LoadDriver.On) and reads the
 // run through the driver's view (DriverView): the observer connection, the servers' monitors, each
@@ -44,7 +45,6 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/loadtest/listenerclient"
 )
 
 // The checks that hold the reader cases: the census cases are h-v-recipients', the binding
@@ -100,6 +100,11 @@ type ProgramMetrics struct {
 // input with its source in the record:
 //   - Frames and Replies: the frames the run's sessions read and their answers, each step's in its
 //     phase's recipient_transcripts and the current step's in DriverRecord.Frames;
+//   - Arrivals: each frame the sessions' own subscriptions received (DriverRecord.Arrivals), with
+//     the reply subject of its session's transcript of it (arrivalFrames);
+//   - SessionGaps: each gap of those subscriptions, from the phases' session_stops, the run's
+//     registrations and the records of the events that close a session's connection
+//     (sessionGapsOf);
 //   - Processes: each listener generation the program map lists, its machine from the run file,
 //     its process id from its own relay log records, or where it wrote none from the lifetime id
 //     its /metrics served (countersAttempt.recordOf), and its kill from kill_delivering_replica's
@@ -124,6 +129,8 @@ type ProgramMetrics struct {
 type runRecord struct {
 	Frames            []ReceiptFrame
 	Replies           []ReceiptReply
+	Arrivals          []OwedFrame
+	SessionGaps       []OwedGap
 	Processes         []RelayProcess
 	Events            []EventRecord
 	Moves             []HarnessMove
@@ -268,6 +275,7 @@ func countersRecordOf(run *EffectiveRun, rec DriverRecord, load *LoadSections, r
 	section("phases", rec.Phases, &phases)
 	frames := slices.Clone(rec.Frames)
 	registrations := slices.Clone(rec.Registrations)
+	var stops []StopTranscript
 	for _, p := range phases {
 		var step []FrameTranscript
 		section("phase "+p.Name+"'s recipient_transcripts", p.Frames, &step)
@@ -275,6 +283,9 @@ func countersRecordOf(run *EffectiveRun, rec DriverRecord, load *LoadSections, r
 		var answers []RegistrationTranscript
 		section("phase "+p.Name+"'s registration_transcripts", p.Registrations, &answers)
 		registrations = append(registrations, answers...)
+		var stopped []StopTranscript
+		section("phase "+p.Name+"'s session_stops", p.Stops, &stopped)
+		stops = append(stops, stopped...)
 		c := countersPhase{Name: p.Name}
 		if v, ok := p.Profile.Axes["live_sessions"]; ok {
 			c.LiveSessions = new(v)
@@ -282,6 +293,8 @@ func countersRecordOf(run *EffectiveRun, rec DriverRecord, load *LoadSections, r
 		out.Phases = append(out.Phases, c)
 	}
 	out.Frames, out.Replies = receiptTranscripts(frames)
+	out.Arrivals = arrivalFrames(rec.Arrivals, frames)
+	out.SessionGaps = sessionGapsOf(stops, registrations, out.Events, rec.At)
 	expected, unread := expectedRecordsOf(out.Events, registrations, relay, run.Settle)
 	out.Expected = expected
 	if len(unread) == 0 {
@@ -389,6 +402,133 @@ func receiptTranscripts(frames []FrameTranscript) ([]ReceiptFrame, []ReceiptRepl
 		}
 	}
 	return out, replies
+}
+
+// arrivalFrames is each frame of arrivals, side A's record of what the sessions' own subscriptions
+// received, as the oldest owed age reads it (OwedFrame), in the order the frames arrived, with the
+// reply subject of its session's transcript of it among transcripts, each read once. A session
+// reads its frames one at a time and records a frame it reads after its arrival, so its
+// transcripts in the order it read them are its arrivals of the same stream identity, stored
+// sequence and delivery count in order, each arrived no later than its transcript. An arrival no
+// transcript holds, an absent session's or one the admission filter rejected, keeps no reply
+// subject.
+func arrivalFrames(arrivals []RelayFrameArrival, transcripts []FrameTranscript) []OwedFrame {
+	type read struct {
+		session, reply string
+		seq            uint64
+		at             time.Time
+	}
+	seen := map[read]bool{}
+	bySession := map[string][]FrameTranscript{}
+	for _, f := range transcripts {
+		k := read{f.SessionID, f.ReplySubject, f.StreamSeq, f.ReceivedAt}
+		if !seen[k] {
+			seen[k] = true
+			bySession[f.SessionID] = append(bySession[f.SessionID], f)
+		}
+	}
+	out := make([]OwedFrame, len(arrivals))
+	positions := map[string][]int{}
+	for i, a := range arrivals {
+		out[i] = OwedFrame{SessionID: a.SessionID, StreamID: a.StreamID, StreamSeq: a.StreamSeq, StoredAt: a.StoredAt, Delivered: a.Delivered, At: a.ArrivedAt}
+		positions[a.SessionID] = append(positions[a.SessionID], i)
+	}
+	for session, reads := range bySession {
+		slices.SortStableFunc(reads, func(a, b FrameTranscript) int { return a.ReceivedAt.Compare(b.ReceivedAt) })
+		indices, from := positions[session], 0
+		for _, f := range reads {
+			for j := from; j < len(indices); j++ {
+				if a := arrivals[indices[j]]; a.StreamID == f.StreamID && a.StreamSeq == f.StreamSeq && a.Delivered == f.Delivered && !a.ArrivedAt.After(f.ReceivedAt) {
+					out[indices[j]].ReplySubject, from = f.ReplySubject, j+1
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+// The events and stored faults whose makers close sessions' connections at the same listener and
+// open others there, and those that close connections of sessions their record does not name.
+var (
+	// reconnectEvents close the connection of each session their record names (ownSessions) and
+	// open another: side A's reconnect and side B's resume_session.
+	reconnectEvents = []string{"reconnect", resumeSessionEvent}
+	// pausingFaults close their act's target's connection and open another later (StoreFaultAct's
+	// target, disconnected_at and reconnected_at, in their fault_act evidence).
+	pausingFaults = []string{"paused_former_holder", "expired_or_restored_stream"}
+	// unnamedCloses close connections of sessions their record does not name: kill_nats_server's
+	// kill of a server the sessions' connections may be to, and role_holder_kill's close of its
+	// holder's.
+	unnamedCloses = []string{"kill_nats_server", "role_holder_kill"}
+)
+
+// sessionGapsOf is each gap of a session's own subscription on its deliver subject that side A's
+// record shows, in time order: each from a moment the session's connection was still open, or
+// already closed, to one by which its next connection had subscribed, or to end, the record's
+// time, where none had by then (OwedGap, Session set):
+//   - each stop of stops (each phase's session_stops): StopSession closes the connection once its
+//     delete is answered, so from that answer, or the stop's start where it holds no answer time,
+//     to the session's next registration answered after it, a start's, which subscribes first;
+//   - each move (MoveSession), two registrations of a session in a row at two listener
+//     generations: from the first's answer, which came while that connection was open, to the
+//     second's, which the next connection subscribed before;
+//   - each session an event of reconnectEvents acted on, from the event's start to its end;
+//   - a stored fault of pausingFaults, its target from its act to its reconnect;
+//   - an event of unnamedCloses, a gap of every session's subscription (Session "") from its start.
+func sessionGapsOf(stops []StopTranscript, registrations []RegistrationTranscript, events []EventRecord, end time.Time) []OwedGap {
+	answered := map[string][]RegistrationTranscript{}
+	for _, g := range registrations {
+		answered[g.SessionID] = append(answered[g.SessionID], g)
+	}
+	var out []OwedGap
+	for session, list := range answered {
+		slices.SortStableFunc(list, func(a, b RegistrationTranscript) int { return a.At.Compare(b.At) })
+		for i := 1; i < len(list); i++ {
+			if prev, next := list[i-1], list[i]; prev.ListenerInstance != next.ListenerInstance {
+				out = append(out, OwedGap{Session: session, From: prev.At, To: next.At,
+					Cause: fmt.Sprintf("the move of %s from %s to %s closed its connection", session, prev.ListenerInstance, next.ListenerInstance)})
+			}
+		}
+	}
+	for _, s := range stops {
+		from, to := s.Delete.AnsweredAt, end
+		if from.IsZero() {
+			from = s.StartedAt
+		}
+		if i := slices.IndexFunc(answered[s.SessionID], func(g RegistrationTranscript) bool { return g.At.After(from) }); i >= 0 {
+			to = answered[s.SessionID][i].At
+		}
+		out = append(out, OwedGap{Session: s.SessionID, From: from, To: to, Cause: fmt.Sprintf("the stop of %s at %s closed its connection", s.SessionID, s.ListenerInstance)})
+	}
+	for _, r := range events {
+		switch {
+		case slices.Contains(reconnectEvents, r.Name):
+			to := end
+			if r.EndedAt != nil {
+				to = *r.EndedAt
+			}
+			for _, session := range ownSessions(r) {
+				out = append(out, OwedGap{Session: session, From: r.StartedAt, To: to, Cause: fmt.Sprintf("%s closed the connection of %s and opened another", r.Name, session)})
+			}
+		case slices.Contains(pausingFaults, r.Name):
+			for _, e := range r.Evidence {
+				var act StoreFaultAct
+				if e.Kind != "fault_act" || json.Unmarshal([]byte(e.Detail), &act) != nil || act.Target == "" || act.DisconnectedAt == nil {
+					continue
+				}
+				to := end
+				if act.ReconnectedAt != nil {
+					to = *act.ReconnectedAt
+				}
+				out = append(out, OwedGap{Session: act.Target, From: act.ActedAt, To: to, Cause: fmt.Sprintf("%s closed the connection of %s", r.Name, act.Target)})
+			}
+		case slices.Contains(unnamedCloses, r.Name):
+			out = append(out, OwedGap{From: r.StartedAt, To: end, Cause: fmt.Sprintf("%s closed connections of sessions its record does not name, from its start", r.Name)})
+		}
+	}
+	slices.SortStableFunc(out, func(a, b OwedGap) int { return cmp.Or(a.From.Compare(b.From), strings.Compare(a.Session, b.Session)) })
+	return out
 }
 
 // relayProcesses is each listener generation programs lists: its machine from run's file, its
@@ -1230,7 +1370,7 @@ func (a *countersAttempt) shutdownEvidence(ctx context.Context, fin *Finalizatio
 		return ReceiptsInput{}, time.Time{}, errors.New("counters: the record holds no workload cut to divide the shutdown relay ends from the others")
 	}
 	ev, _ := a.evidence(ctx, fin)
-	in, _ := a.receiptsInput(ev)
+	in, _, _ := a.receiptsInput(ev)
 	return in, fin.WorkloadCutAt, nil
 }
 
@@ -1263,8 +1403,6 @@ type countersAttempt struct {
 	subscribedAt  time.Time
 	replies       *ReplyTap
 	acks          *AckTap
-	frames        *FrameTap
-	frameHealth   []tapHealthAt
 	stream        *StreamReader
 	binding       *BindingReader
 	stopReaders   context.CancelFunc
@@ -1295,12 +1433,6 @@ type countersAttempt struct {
 	// stableProfileDone closes once C0, which startStableProfile starts once the first generations
 	// answer, has kept its record; nil where the run's census case is another or C0 did not start.
 	stableProfileDone chan struct{}
-}
-
-// tapHealthAt is what a tap had lost by a moment (TapHealth), read at it.
-type tapHealthAt struct {
-	At     time.Time
-	Health TapHealth
 }
 
 // newCountersAttempt reads the knobs of side B's run rules: census_case, gauge_case and
@@ -1337,11 +1469,13 @@ func newCountersAttempt(run *EffectiveRun, clk clock.Clock) (*countersAttempt, e
 	return a, nil
 }
 
-// start starts the taps, the frame tap, the stream reader and the binding reads, in that order, on
-// the run's observer connection, each with one reading taken before it returns, so every compared
-// program's first request, delivery, frame and bind fall inside them; the attempt reads the run
-// through v from then on. The readers run on a lifetime of their own, past the work deadline,
-// through the finalizers.
+// start starts the taps, the stream reader and the binding reads, in that order, on the run's
+// observer connection, each with one reading taken before it returns, so every compared program's
+// first request, delivery and bind fall inside them; the attempt reads the run through v from then
+// on. The readers run on a lifetime of their own, past the work deadline, through the finalizers.
+// No reader subscribes a session's relay subject: the send route's probe reads a relay subject no
+// subscription holds as a stopped session (cmd/listener/connection_probe.go), so the relay frames
+// are side A's record of the sessions' own subscriptions.
 func (a *countersAttempt) start(ctx context.Context, v driverReads) (err error) {
 	conn, err := v.ObserverConn(ctx)
 	if err != nil {
@@ -1375,10 +1509,6 @@ func (a *countersAttempt) start(ctx context.Context, v driverReads) (err error) 
 	if a.acks, err = StartAckTap(conn); err != nil {
 		return fmt.Errorf("counters: the acknowledgement tap: %w", err)
 	}
-	if a.frames, err = StartFrameTap(conn); err != nil {
-		return fmt.Errorf("counters: the frame tap: %w", err)
-	}
-	a.frameHealth = []tapHealthAt{{At: a.clock.Now(), Health: a.frames.Health()}}
 	a.stream = NewStreamReader(StreamInfoOf(conn, bus.Stream), a.clock.Now, a.clock.Sleep)
 	a.binding = &BindingReader{Machines: listenerMachines(a.run), Servers: slices.Clone(servers), Durable: NATSBindingDurable(conn),
 		Connz: viewConnz(v), Varz: viewVarzNow(v), Now: a.clock.Now, Sleep: a.clock.Sleep}
@@ -1444,10 +1574,7 @@ func (a *countersAttempt) closeTaps() {
 	if a.acks != nil {
 		_ = a.acks.Close()
 	}
-	if a.frames != nil {
-		_ = a.frames.Close()
-	}
-	a.requests, a.replies, a.acks, a.frames = nil, nil, nil, nil
+	a.requests, a.replies, a.acks = nil, nil, nil
 }
 
 // stop ends the scrape rounds, the readers and the taps, once the comparison is written.
@@ -1518,8 +1645,7 @@ func (a *countersAttempt) requestSample(ctx context.Context) *APIRecorderSample 
 }
 
 // startRounds takes a scrape round before it returns, so the first is the programs' start's, and
-// then one every countersRoundInterval, each with the frame tap's health once it ended, until
-// endRounds; a scrape endRounds cut short is no round.
+// then one every countersRoundInterval until endRounds; a scrape endRounds cut short is no round.
 func (a *countersAttempt) startRounds(ctx context.Context) {
 	life, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	a.mu.Lock()
@@ -1548,9 +1674,6 @@ func (a *countersAttempt) takeRound(life context.Context, at time.Time) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.rounds = append(a.rounds, round)
-	if a.frames != nil {
-		a.frameHealth = append(a.frameHealth, tapHealthAt{At: a.clock.Now(), Health: a.frames.Health()})
-	}
 }
 
 // endRounds ends the scrape rounds and waits for the one in flight.
@@ -2348,11 +2471,12 @@ func relayRecords(outputs []listenerOutput) ([]LocatedRecord, []string) {
 	return located, problems
 }
 
-// receiptsInput is the receipt comparison's input from ev, the taps and the driver's records, and
-// each of its inputs that is missing: each session acknowledgement at the time the tap took it,
-// and the open sets incomplete where one has no time, as is every comparison the brackets need
-// where no side A event is read around.
-func (a *countersAttempt) receiptsInput(ev *CountersEvidence) (ReceiptsInput, []string) {
+// receiptsInput is the receipt comparison's input from ev, the taps and the driver's records, each
+// of its inputs that is missing, and why the delivery tap gives no pulled delivery, nil where it
+// gives them: each session acknowledgement at the time the tap took it, and the open sets
+// incomplete where one has no time, as is every comparison the brackets need where no side A
+// event is read around.
+func (a *countersAttempt) receiptsInput(ev *CountersEvidence) (ReceiptsInput, []string, error) {
 	a.mu.Lock()
 	lifetimes, replies := a.lifetimes, a.replies
 	a.mu.Unlock()
@@ -2381,7 +2505,13 @@ func (a *countersAttempt) receiptsInput(ev *CountersEvidence) (ReceiptsInput, []
 	if ev.AckErr != nil {
 		problem("the acknowledgement tap: " + ev.AckErr.Error())
 	}
-	if replies != nil && lifetimes != nil && ev.Acks != nil {
+	var deliveriesErr error
+	switch {
+	case replies == nil || lifetimes == nil:
+		deliveriesErr = errors.New("the reply tap did not start")
+	case ev.Acks == nil:
+		deliveriesErr = fmt.Errorf("the acknowledgement tap gives no consumer advisory to place a delivery by: %v", ev.AckErr)
+	default:
 		taken, err := replies.Replies()
 		if err == nil {
 			margin := time.Duration(ev.Binding.Clock().MarginS * float64(time.Second))
@@ -2389,13 +2519,14 @@ func (a *countersAttempt) receiptsInput(ev *CountersEvidence) (ReceiptsInput, []
 		}
 		if err != nil {
 			problem("the delivery tap: " + err.Error())
+			deliveriesErr = err
 		}
 	}
 	if ev.Final != nil {
 		in.FinalScrapeAt = ev.Settle.Cut.Scrape.CompletedAt
 		in.Delivered = servedSum(ev.Served, cmdListener, receivedSeries, map[string]string{"outcome": bus.RelayReplyReceived})
 	}
-	return in, missing
+	return in, missing, deliveriesErr
 }
 
 // connzPages is every /connz page of the binding reads.
@@ -2582,11 +2713,12 @@ func valuesAgree(a, b HarnessValue) bool {
 // restart reasons and their windows, the lifecycle makers' feeds, the relay refusals, the oldest
 // owed age, the probe, the alert rows, the per-minute readings, the role-send log, the binding
 // gauges' harness values, the census, the series counts at two session cardinalities, the API
-// section and every series of the settled scrape. It returns the comparison object as its result's
-// (FinalizerResult.Comparison) once the record validates against comparison-v1, and stops the taps
-// and readers. It passes where the record validates and the settle compared; otherwise it is
-// incomplete with each missing input, each input side A's record gives no source of that the
-// record's checks read, and each refusal.
+// section and every series of the settled scrape; its record lists each gap of the sessions'
+// subscriptions with the branch the again count read it by. It returns the comparison object as
+// its result's (FinalizerResult.Comparison) once the record validates against comparison-v1, and
+// stops the taps and readers. It passes where the record validates and the settle compared;
+// otherwise it is incomplete with each missing input, each input side A's record gives no source
+// of that the record's checks read, and each refusal.
 func (a *countersAttempt) writeComparison(ctx context.Context, fin *FinalizationInput) (FinalizerResult, error) {
 	defer a.stop()
 	ev, missing := a.evidence(ctx, fin)
@@ -2598,7 +2730,7 @@ func (a *countersAttempt) writeComparison(ctx context.Context, fin *Finalization
 	record := map[string]any{}
 	listeners := owedListeners(a.run, fin)
 
-	in, receiptsMissing := a.receiptsInput(ev)
+	in, receiptsMissing, deliveriesErr := a.receiptsInput(ev)
 	missing = append(missing, receiptsMissing...)
 	receipts := BuildReceipts(in)
 	section, err := receipts.Section()
@@ -2636,13 +2768,14 @@ func (a *countersAttempt) writeComparison(ctx context.Context, fin *Finalization
 	harness.add("the relay refusals (relay_refusal)", refusals.values()...)
 	record["relay_refusals_not_exercised"] = relayRefusalsNotExercisedList(RelayRefusalsNotExercised())
 
-	owedIn, frames, owedMissing := a.owedAgeInput(ctx, ev, in, listeners)
-	missing = append(missing, owedMissing...)
+	owedIn := a.owedAgeInput(ev, in, listeners)
 	owedAge := BuildOwedAge(owedIn)
 	if rec.OwedAge, err = owedAge.Section(); err != nil {
 		return FinalizerResult{}, err
 	}
 	harness.add("owed_age.go", owedAge.Harness...)
+	gaps := judgeSubscriptionGaps(ev.Records.SessionGaps, buildRelays(in.Records, in.Processes), ev.Records.Arrivals, in.Deliveries, deliveriesErr)
+	record["subscription_gaps"] = gaps
 
 	if len(a.stopsByPhase) > 0 {
 		var problems []string
@@ -2659,7 +2792,7 @@ func (a *countersAttempt) writeComparison(ctx context.Context, fin *Finalization
 		if receipts.Record != nil {
 			firsts = receipts.Record.Receipts
 		}
-		rec.Minutes = nonNilSlice(minuteReadingsOf(ev, firsts, frames, owedIn.Gaps, listeners))
+		rec.Minutes = nonNilSlice(minuteReadingsOf(ev, firsts, ev.Records.Arrivals, gaps, listeners))
 	}
 	if !rec.BeforeCounters && slices.Contains(run.Checks, trafficCheck) {
 		rec.RoleSends, problems = roleSendLogOf(ev)
@@ -2784,62 +2917,6 @@ func (a *countersAttempt) probeRecord(ctx context.Context, evaluator *EvaluatorR
 	return data, problems, err
 }
 
-// FrameTap is the harness's own subscription on every session's relay subject
-// (bus.DeliverSubject): each relay frame a listener sends, with its session, reply subject, stream
-// identity, stored sequence and stored time (OwedFrame), its delivery count, and when the tap took
-// it on the host clock. A connection probe of a relay subject is no frame and is not kept. Start it
-// before any listener starts. Flush and Close are its liveTap's.
-type FrameTap struct {
-	*liveTap
-	frames []TappedFrame
-}
-
-// TappedFrame is one frame the frame tap took, with its Envoy-Delivered count, 1 the first.
-type TappedFrame struct {
-	OwedFrame
-	Delivered int
-}
-
-// StartFrameTap subscribes conn, a harness connection allowed to subscribe to every relay subject
-// and to publish the tap's markers there, before it returns. The caller owns conn and closes it
-// after Close.
-func StartFrameTap(conn *nats.Conn) (*FrameTap, error) {
-	t := &FrameTap{}
-	root := strings.TrimSuffix(bus.DeliverSubjectPrefix, ".")
-	core, err := startLiveTap("frame tap", conn, []string{root}, func(_ string, msg *nats.Msg) {
-		if listenerclient.IsConnectionProbe(msg) {
-			return
-		}
-		f := listenerclient.ReadRelayFrame(msg)
-		t.frames = append(t.frames, TappedFrame{OwedFrame: OwedFrame{SessionID: strings.TrimPrefix(msg.Subject, bus.DeliverSubjectPrefix), ReplySubject: f.Reply,
-			StreamID: f.StreamID, StreamSeq: f.StreamSeq, StoredAt: f.StoredAt, At: time.Now()}, Delivered: f.Delivered})
-	})
-	if err != nil {
-		return nil, err
-	}
-	t.liveTap = core
-	return t, nil
-}
-
-// Frames is a copy of every frame taken so far, in the order taken, whether or not the tap lost
-// one: Health says what it may have lost.
-func (t *FrameTap) Frames() []TappedFrame {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return slices.Clone(t.frames)
-}
-
-// Health is what the tap had lost by now, or by its Close.
-func (t *FrameTap) Health() TapHealth {
-	t.mu.Lock()
-	frozen := t.frozen
-	t.mu.Unlock()
-	if frozen != nil {
-		return *frozen
-	}
-	return t.health()
-}
-
 // owedListeners is each listener generation of the finalized outputs: its instance, whether it is
 // the edge listener, when the host started it, and when its process ended.
 func owedListeners(run *EffectiveRun, fin *FinalizationInput) []OwedListener {
@@ -2866,15 +2943,15 @@ func owedListeners(run *EffectiveRun, fin *FinalizationInput) []OwedListener {
 	return out
 }
 
-// owedAgeInput is the oldest owed age's input (OwedAgeInput) and the frame tap's frames: the
-// receipt comparison's input; the listener build of the driver's record, or why it has none; each
-// listener generation of the finalized outputs; the observer's own rounds, each with every
-// listener's answered scrape; the frame tap's frames, and as gaps its losses between two readings
-// of its health, each listener connection's reconnects and the spans the stream readings cannot
-// name every removal of; the stream readings' removals; and the driver's registry states and owed
-// messages. It names each input that is missing.
-func (a *countersAttempt) owedAgeInput(ctx context.Context, ev *CountersEvidence, in ReceiptsInput, listeners []OwedListener) (OwedAgeInput, []TappedFrame, []string) {
-	owed := OwedAgeInput{Receipts: in, Listeners: listeners, States: ev.Records.States, Owed: ev.Records.Owed}
+// owedAgeInput is the oldest owed age's input (OwedAgeInput): the receipt comparison's input; the
+// listener build of the driver's record, or why it has none; each listener generation of the
+// finalized outputs; the observer's own rounds, each with every listener's answered scrape; the
+// frames of the sessions' own subscriptions side A's record holds, and as gaps the spans the
+// stream readings cannot name every removal of, each listener connection's reconnects and each
+// gap of the sessions' subscriptions the record shows; the stream readings' removals; and the
+// driver's registry states and owed messages.
+func (a *countersAttempt) owedAgeInput(ev *CountersEvidence, in ReceiptsInput, listeners []OwedListener) OwedAgeInput {
+	owed := OwedAgeInput{Receipts: in, Listeners: listeners, Frames: ev.Records.Arrivals, States: ev.Records.States, Owed: ev.Records.Owed}
 	if b := ev.Records.ListenerBuild; b != nil {
 		owed.Build = *b
 	} else {
@@ -2891,26 +2968,8 @@ func (a *countersAttempt) owedAgeInput(ctx context.Context, ev *CountersEvidence
 	}
 	removals, gaps := ev.Readings.Removals()
 	owed.Removals = removals
-	owed.Gaps = append(gaps, listenerReconnects(ev.Binding, listeners, generationUsers(a.run))...)
-	a.mu.Lock()
-	tap, health := a.frames, slices.Clone(a.frameHealth)
-	a.mu.Unlock()
-	if tap == nil {
-		return owed, nil, []string{"the frame tap: it did not start, so the oldest owed age has no frame of any session"}
-	}
-	var missing []string
-	if err := tap.Flush(ctx); err != nil {
-		missing = append(missing, "the frame tap's last flush: "+err.Error())
-		if n := len(health); n > 0 {
-			owed.Gaps = append(owed.Gaps, OwedGap{From: health[n-1].At, To: a.clock.Now(), Cause: "the frame tap's last flush: " + err.Error()})
-		}
-	}
-	frames := tap.Frames()
-	for _, f := range frames {
-		owed.Frames = append(owed.Frames, f.OwedFrame)
-	}
-	owed.Gaps = append(owed.Gaps, frameTapGaps(append(health, tapHealthAt{At: a.clock.Now(), Health: tap.Health()}))...)
-	return owed, frames, missing
+	owed.Gaps = slices.Concat(gaps, listenerReconnects(ev.Binding, listeners, generationUsers(a.run)), ev.Records.SessionGaps)
+	return owed
 }
 
 // listenerCommit is the commit the run builds its listener from, the harness commit for head.
@@ -2924,29 +2983,6 @@ func (a *countersAttempt) listenerCommit() string {
 		}
 	}
 	return ""
-}
-
-// frameTapGaps is a gap of the frame tap between each two readings of its health between which it
-// may have lost a frame: a subscription that dropped more messages or whose count does not read, a
-// reconnect of its connection, or its close.
-func frameTapGaps(health []tapHealthAt) []OwedGap {
-	var gaps []OwedGap
-	for i := 1; i < len(health); i++ {
-		before, after := health[i-1].Health, health[i].Health
-		lost := after.Reconnects != before.Reconnects || after.Closed && !before.Closed
-		for subject, n := range after.Dropped {
-			lost = lost || n < 0 || n != before.Dropped[subject]
-		}
-		if !lost {
-			continue
-		}
-		cause := "the frame tap may have lost a frame"
-		if err := after.Check("frame tap"); err != nil {
-			cause = err.Error()
-		}
-		gaps = append(gaps, OwedGap{From: health[i-1].At, To: health[i].At, Cause: cause})
-	}
-	return gaps
 }
 
 // generationUsers is each program generation's NATS user, by instance.
@@ -3024,16 +3060,139 @@ func listenerReconnects(reads BindingReads, listeners []OwedListener, users map[
 	return gaps
 }
 
+// The branches of a gap of the sessions' subscriptions as the minute again count reads it
+// (subscriptionGapRecord.Branch).
+const (
+	// gapNoRelay: no relay of the gap's session ran during it, so none sent a frame it missed.
+	gapNoRelay = "no_relay"
+	// gapNoPull: every delivery the delivery tap saw pulled from the session's consumer by a relay
+	// that ran during the gap, until that relay ended or the gap ended, had its frame arrive at the
+	// session's subscription before the gap, so the gap missed none.
+	gapNoPull = "no_pull"
+	// gapPulled: the delivery tap saw such a delivery whose frame had not arrived before the gap.
+	gapPulled = "pulled"
+	// gapNoDeliveries: the delivery tap gives no record of the deliveries.
+	gapNoDeliveries = "no_delivery_record"
+	// gapEverySession: the gap names no session, so any relay may have sent a frame it missed.
+	gapEverySession = "every_session"
+)
+
+// subscriptionGapRecord is one gap of the sessions' own subscriptions on their deliver subjects
+// (OwedGap with no Instance) as the minute again count reads it, which the comparison writer's
+// record lists: the gap, its session ("" for every session), each relay of that session that ran
+// during it (OwedGap.ranDuring), which branch held and on what evidence, and the span in which it
+// may have missed a frame, nil where it missed none.
+type subscriptionGapRecord struct {
+	SessionID  string     `json:"session_id"`
+	From       time.Time  `json:"from"`
+	To         time.Time  `json:"to"`
+	Cause      string     `json:"cause"`
+	Relays     []string   `json:"relays"`
+	Branch     string     `json:"branch"`
+	Evidence   string     `json:"evidence"`
+	MissedFrom *time.Time `json:"missed_from"`
+	MissedTo   *time.Time `json:"missed_to"`
+}
+
+// judgeSubscriptionGaps is each gap of gaps a session's or every session's subscription has, as
+// the minute again count reads it (COUNTERS.md, "The per-minute readings"), with relays, the run's
+// relays, arrivals, the frames the sessions' own subscriptions received (DriverRecord.Arrivals),
+// and deliveries, the delivery tap's pulled deliveries, or deliveriesErr, why the tap gives none.
+// A relay sends a frame only of a delivery it pulled from its session's consumer, so a gap of one
+// session's subscription missed a frame only where a relay of that session that ran during it
+// pulled a delivery, from that relay's start until it ended or the gap ended first, whose frame did
+// not arrive at the session's subscription before the gap's start: the frame of a delivery pulled
+// just before the gap may go out after its connection closed. A frame is the delivery's where its
+// stored sequence, stored time and delivery count are the delivery's; the tap names the stream and
+// not its identity, which the stored time stands for. Where every such delivery's frame arrived
+// before the gap, the gap missed none. A gap of every session's subscription may have missed one
+// over its whole span.
+func judgeSubscriptionGaps(gaps []OwedGap, relays relayIndex, arrivals []OwedFrame, deliveries []PulledDelivery, deliveriesErr error) []subscriptionGapRecord {
+	pulled := map[string][]PulledDelivery{}
+	for _, d := range deliveries {
+		pulled[d.Consumer] = append(pulled[d.Consumer], d)
+	}
+	arrived := map[string][]OwedFrame{}
+	for _, f := range arrivals {
+		arrived[f.SessionID] = append(arrived[f.SessionID], f)
+	}
+	bySession := map[string][]*relayState{}
+	for _, rel := range relays.order {
+		bySession[rel.view.SessionID] = append(bySession[rel.view.SessionID], rel)
+	}
+	out := []subscriptionGapRecord{}
+	stamp := func(t time.Time) string { return t.Format(time.RFC3339Nano) }
+	for _, g := range gaps {
+		rec := subscriptionGapRecord{SessionID: g.Session, From: g.From, To: g.To, Cause: g.Cause, Relays: []string{}}
+		missed := func(to time.Time) { rec.MissedFrom, rec.MissedTo = new(g.From), new(to) }
+		if g.Session == "" {
+			rec.Branch, rec.Evidence = gapEverySession, "the gap names no session, so a relay of any session may have sent a frame it missed"
+			missed(g.To)
+			out = append(out, rec)
+			continue
+		}
+		// spans is each relay that ran during the gap from its start until it ended, or the gap
+		// ended first; until is the latest of their ends.
+		type span struct{ from, to time.Time }
+		var spans []span
+		var until time.Time
+		for _, rel := range bySession[g.Session] {
+			if !g.ranDuring(rel) {
+				continue
+			}
+			rec.Relays = append(rec.Relays, rel.id())
+			end := g.To
+			if rel.ended && rel.end.Before(end) {
+				end = rel.end
+			}
+			spans = append(spans, span{rel.start, end})
+			if end.After(until) {
+				until = end
+			}
+		}
+		consumer := sessionConsumerNamePrefix + g.Session
+		switch {
+		case len(rec.Relays) == 0:
+			rec.Branch, rec.Evidence = gapNoRelay, fmt.Sprintf("no relay of %s ran during the gap, so none sent a frame it missed", g.Session)
+		case deliveriesErr != nil:
+			rec.Branch, rec.Evidence = gapNoDeliveries, "the delivery tap gives no record of the deliveries pulled from "+consumer+": "+deliveriesErr.Error()
+			missed(until)
+		default:
+			// unseen is whether no frame of d arrived at the session's subscription before the gap.
+			unseen := func(d PulledDelivery) bool {
+				return !slices.ContainsFunc(arrived[g.Session], func(f OwedFrame) bool {
+					return f.At.Before(g.From) && f.StreamSeq == d.StreamSeq && f.StoredAt.Equal(d.Stored) && uint64(f.Delivered) == d.Delivered
+				})
+			}
+			i := slices.IndexFunc(pulled[consumer], func(d PulledDelivery) bool {
+				return slices.ContainsFunc(spans, func(s span) bool { return !d.Reply.Taken.Before(s.from) && !d.Reply.Taken.After(s.to) }) && unseen(d)
+			})
+			if i < 0 {
+				rec.Branch, rec.Evidence = gapNoPull, fmt.Sprintf("the delivery tap saw no delivery pulled from %s while %s ran, to %s at the latest, whose frame had not arrived before the gap, so no relay sent a frame the gap missed",
+					consumer, strings.Join(rec.Relays, ", "), stamp(until))
+				break
+			}
+			d := pulled[consumer][i]
+			rec.Branch, rec.Evidence = gapPulled, fmt.Sprintf("the delivery tap saw the delivery of stream sequence %d pulled from %s by %s at %s, and no frame of it had arrived before the gap, so a frame of it may be missed",
+				d.StreamSeq, consumer, d.Listener.InstanceID, stamp(d.Reply.Taken))
+			missed(until)
+		}
+		out = append(out, rec)
+	}
+	return out
+}
+
 // minuteReadingsOf is comparison.minutes: the observer's own rounds in minute windows, from the
 // first round to the first a minute or more after it, and on from that one; in each window each
 // per-minute reading (minuteReadings), the served increase summed over the listeners against the
 // harness's own count of its events in the window: the stream consumer's stored messages by family;
 // the ordinary first receipts; the messages the run's relay refusals stored (relay_refusal), each
-// of which a relay refused and no session read a frame of; the sessions' naks and the frames the
-// frame tap took with a delivery count above 1; and the dead letters its makers stored. A count
-// the evidence cannot place in the window has no value: a dead letter maker's record that spans
-// the window's end, a frame tap gap inside it, or stored messages side A's record gives none of.
-func minuteReadingsOf(ev *CountersEvidence, firsts []FirstReceipt, frames []TappedFrame, gaps []OwedGap, listeners []OwedListener) []MinuteReading {
+// of which a relay refused and no session read a frame of; the sessions' naks and the frames their
+// own subscriptions received with a delivery count above 1; and the dead letters its makers stored.
+// A count the evidence cannot place in the window has no value: a dead letter maker's record that
+// spans the window's end, a gap of gaps that may have missed a frame inside it
+// (judgeSubscriptionGaps), or stored messages side A's record gives none of.
+func minuteReadingsOf(ev *CountersEvidence, firsts []FirstReceipt, frames []OwedFrame, gaps []subscriptionGapRecord, listeners []OwedListener) []MinuteReading {
 	rounds := slices.Clone(ev.Rounds)
 	slices.SortStableFunc(rounds, func(x, y CountersRound) int { return x.At.Compare(y.At) })
 	refusals := relayRefusalsOf(ev.Records.Events)
@@ -3051,7 +3210,7 @@ func minuteReadingsOf(ev *CountersEvidence, firsts []FirstReceipt, frames []Tapp
 }
 
 // minuteWindow is each per-minute reading of the window from round from to round to.
-func minuteWindow(ev *CountersEvidence, from, to CountersRound, firsts []FirstReceipt, frames []TappedFrame, gaps []OwedGap, listeners []OwedListener, refusals relayRefusals) []MinuteReading {
+func minuteWindow(ev *CountersEvidence, from, to CountersRound, firsts []FirstReceipt, frames []OwedFrame, gaps []subscriptionGapRecord, listeners []OwedListener, refusals relayRefusals) []MinuteReading {
 	in := func(t time.Time) bool { return !t.Before(from.At) && t.Before(to.At) }
 	count := func(n int) *float64 { return new(float64(n)) }
 	var out []MinuteReading
@@ -3094,7 +3253,10 @@ func minuteWindow(ev *CountersEvidence, from, to CountersRound, firsts []FirstRe
 	out = append(out, NewMinuteReading("refused", from.At, to.At, nil, outcome("refused"), count(refusals.in(from.At, to.At))))
 
 	var again *float64
-	if !slices.ContainsFunc(gaps, func(g OwedGap) bool { return g.Instance == "" && g.From.Before(to.At) && !g.To.Before(from.At) }) {
+	gap := slices.IndexFunc(gaps, func(g subscriptionGapRecord) bool {
+		return g.MissedFrom != nil && g.MissedFrom.Before(to.At) && !g.MissedTo.Before(from.At)
+	})
+	if gap < 0 {
 		n := 0
 		for _, r := range ev.Records.Replies {
 			if r.Word == bus.RelayReplyNak && !r.Withheld && in(r.At) {
@@ -3108,7 +3270,17 @@ func minuteWindow(ev *CountersEvidence, from, to CountersRound, firsts []FirstRe
 		}
 		again = count(n)
 	}
-	out = append(out, NewMinuteReading("again", from.At, to.At, nil, outcome("nak", "redelivered"), again))
+	reading := NewMinuteReading("again", from.At, to.At, nil, outcome("nak", "redelivered"), again)
+	if gap >= 0 {
+		g := gaps[gap]
+		who := "every session's subscription"
+		if g.SessionID != "" {
+			who = "the subscription of " + g.SessionID
+		}
+		reading.Reason = new(fmt.Sprintf("the harness's count has no value: %s may have missed a frame from %s to %s (%s): %s",
+			who, g.MissedFrom.Format(time.RFC3339Nano), g.MissedTo.Format(time.RFC3339Nano), g.Cause, g.Evidence))
+	}
+	out = append(out, reading)
 
 	letters := new(0.0)
 	for _, r := range ev.Records.Events {

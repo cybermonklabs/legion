@@ -1,14 +1,18 @@
 package envoyload
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // owCommit is the build commit of each fake run the owed-age tests write.
@@ -297,11 +301,15 @@ func TestTheFramedRangeHoldsTheMessagesARunningRelaySentAndDidNotSeeCompleted(t 
 	}
 }
 
-// After a gap in the harness's subscription, or a reconnect of a listener's connection, no sample
-// is compared while a relay that ran during it has not ended, a reconnect reaching only its own
-// listener's relays; a done that answers a frame the subscription did not take, or an
-// acknowledgement the tap cannot join, leaves its session's messages unknown from then on while
-// its relay runs.
+// After a gap in the harness's subscription, a gap of one session's own subscription on its
+// deliver subject, which the driver's close of its connection makes, or a reconnect of a listener's
+// connection, no sample is compared while a relay that ran during it has not ended, a session's gap
+// reaching only its own session's relays and a reconnect only its own listener's; a sample before
+// the gap is, since it counts no frame the gap missed. A done that answers a frame the
+// subscription did not take, or an acknowledgement the tap cannot join, leaves its session's
+// messages unknown from then on while its relay runs. The relay a session's next registration
+// started from its gap's start on ran during none of it: the session registers only once its next
+// connection subscribed.
 func TestNoSampleIsComparedWhileARelayThatRanDuringAGapRuns(t *testing.T) {
 	t.Parallel()
 	setup := func(t *testing.T) *owWorld {
@@ -333,6 +341,9 @@ func TestNoSampleIsComparedWhileARelayThatRanDuringAGapRuns(t *testing.T) {
 			w.ack(4, 5, "m0a", "s1", 10, AckPositive)
 			w.rcWorld.in.Deliveries = nil
 		}, "joins no pulled delivery"},
+		{"a gap of the relay's own session's subscription", func(w *owWorld) {
+			w.in.Gaps = []OwedGap{{Session: "s1", From: rcAt(3), To: rcAt(4), Cause: "the stop of s1"}}
+		}, "the subscription of s1 on its deliver subject"},
 	} {
 		w := setup(t)
 		row.change(w)
@@ -344,6 +355,46 @@ func TestNoSampleIsComparedWhileARelayThatRanDuringAGapRuns(t *testing.T) {
 	w := setup(t)
 	w.in.Gaps = []OwedGap{{Instance: "m1a", From: rcAt(3), To: rcAt(4), Cause: "a reconnect"}}
 	owRange(t, "a reconnect of another listener", owSamples(t, w.owed())["live@6"], 5.5, 5.5, "r1", 10, 10)
+	w = setup(t)
+	w.in.Gaps = []OwedGap{{Session: "s2", From: rcAt(3), To: rcAt(4), Cause: "the stop of s2"}}
+	owRange(t, "a gap of another session's subscription", owSamples(t, w.owed())["live@6"], 5.5, 5.5, "r1", 10, 10)
+
+	// s1 stops at 3, its relay r0 ends at 3.2, and it starts again: its registration starts r1 at
+	// 3.5, before the registration's answer at 4 that ends the gap.
+	restarted := newOWWorld(t)
+	restarted.start(1, "m0a", "s1", "r0", 9, "none")
+	restarted.end(3.2, "m0a", "s1", "r0", 0)
+	restarted.start(3.5, "m0a", "s1", "r1", 9, "none")
+	restarted.state("s1", registryLive, 0)
+	restarted.sent(4.5, "m0a", "s1", 10, 0.5)
+	restarted.in.Gaps = []OwedGap{{Session: "s1", From: rcAt(3), To: rcAt(4), Cause: "the stop of s1"}}
+	restarted.round(2, map[string][2]float64{"m0a": {0, 0}, "m1a": {0, 0}, "m1b": {0, 0}})
+	restarted.round(3.1, map[string][2]float64{"m0a": {0, 0}, "m1a": {0, 0}, "m1b": {0, 0}})
+	restarted.round(6, map[string][2]float64{"m0a": {0, 0}, "m1a": {0, 0}, "m1b": {0, 0}})
+	samples := owSamples(t, restarted.owed())
+	owRange(t, "before the gap", samples["live@2"], 0, 0, "", 0, 0)
+	owNotCompared(t, "while the stopped session's relay runs", samples["live@3.1"], "relay r0 of s1")
+	owRange(t, "the relay the session's next registration started", samples["live@6"], 5.5, 5.5, "r1", 10, 10)
+}
+
+// A frame no transcript of its session gives a reply subject, as an absent session's, is given
+// the one relay of its session live at any listener when it arrived. Where two are, or none, the
+// session's messages are not known whole from then on while its relay runs.
+func TestAFrameWithNoReplySubjectJoinsItsSessionsOneLiveRelay(t *testing.T) {
+	t.Parallel()
+	world := func(t *testing.T, frameAt float64) *owWorld {
+		w := newOWWorld(t)
+		w.start(1, "m0a", "s1", "r1", 9, "none")
+		w.state("s1", registryLive, 0)
+		w.in.Frames = append(w.in.Frames, OwedFrame{SessionID: "s1", StreamID: owStream, StreamSeq: 10, StoredAt: rcAt(0.5), Delivered: 1, At: rcAt(frameAt)})
+		w.round(6, map[string][2]float64{"m0a": {0, 0}, "m1a": {0, 0}, "m1b": {0, 0}})
+		return w
+	}
+	owRange(t, "the session's one live relay", owSamples(t, world(t, 2).owed())["live@6"], 5.5, 5.5, "r1", 10, 10)
+	two := world(t, 2)
+	two.start(1.5, "m1a", "s1", "r2", 9, "none")
+	owNotCompared(t, "two relays of the session live", owSamples(t, two.owed())["live@6"], "2 relays of the session live then")
+	owNotCompared(t, "no relay of the session live", owSamples(t, world(t, 0.5).owed())["live@6"], "0 relays of the session live then")
 }
 
 // The served value is the maximum across the listener processes that have not ended: the edge
@@ -542,6 +593,162 @@ func TestHVCountersNeedsFiveNonzeroSamplesOfEachState(t *testing.T) {
 	for _, r := range rows {
 		if r.Labels[owedStateLabel] == registryLive && (r.Verdict != RowFail || r.ProgramValue == nil || *r.ProgramValue != 9 || deref64(r.HarnessLower) != 4.5) {
 			t.Errorf("the live row: %s (%s), program %v, lower %v; want the failing sample's 9 against 4.5", r.Verdict, deref(r.Reason), deref64(r.ProgramValue), deref64(r.HarnessLower))
+		}
+	}
+}
+
+// The events whose makers close a session's own subscription on its deliver subject, by how long
+// the gap rule may then leave samples out: a stop of the maker's own session leaves them out while
+// that session's relay runs, which the maker's work and the relay's end bound by twice the settle
+// bound; a move, a reconnect, a server's kill and a stored fault that pauses a session leave them
+// out while a relay that ran during the gap runs, which may be to the run's end.
+var (
+	owedScheduleStops    = []string{forgetThenCompleteEvent, "clean_stop", "new_delivery_epoch"}
+	owedScheduleToTheEnd = []string{"kill_delivering_replica", "rolling_restart", "reconnect_all", "reconnect", resumeSessionEvent,
+		plantUnrelayedAtBindEvent, "kill_nats_server", "role_holder_kill", "paused_former_holder", "expired_or_restored_stream"}
+)
+
+// owedScheduleSamples is how many of the observer's 10-second rounds the schedule of rf leaves a
+// sample of each recipient state in that the gap rule lets the oldest owed age compare, by state
+// (COUNTERS.md, "The oldest owed age"). The rounds run from the first phase's start to the last
+// phase's end. A live sample needs the live recipient keep_owed_recipient keeps with messages owed
+// to it, from its event on, and an unresponsive one the recipient it keeps with state unresponsive,
+// from its live window (the build's ENVOY_SESSION_LIVE_WINDOW, 5 minutes by default) and its first
+// owed message on, the first of sends_unresponsive and fanout_unresponsive where it starts with
+// none, until its gone horizon (ENVOY_SESSION_GONE_HORIZON), at which the reaper deletes it; before
+// its live window its own messages count as live. A round is left out from each event that closes
+// a session's subscription for as long as owedScheduleStops and owedScheduleToTheEnd say.
+func owedScheduleSamples(t *testing.T, rf *RunFile) map[string]int {
+	t.Helper()
+	duration := func(what, s string) time.Duration {
+		t.Helper()
+		d, err := time.ParseDuration(cmp.Or(s, "0s"))
+		if err != nil {
+			t.Fatalf("%s %q: %v", what, s, err)
+		}
+		return d
+	}
+	live, horizon := contracts.SessionLiveWindow, time.Duration(0)
+	for _, b := range rf.Builds {
+		if b.Program != programListener {
+			continue
+		}
+		if s, ok := b.Settings["ENVOY_SESSION_LIVE_WINDOW"]; ok {
+			live = duration("ENVOY_SESSION_LIVE_WINDOW", s)
+		}
+		if s, ok := b.Settings["ENVOY_SESSION_GONE_HORIZON"]; ok {
+			horizon = duration("ENVOY_SESSION_GONE_HORIZON", s)
+		}
+	}
+	bound := duration("settle.bound", rf.Settle.Bound)
+	type span struct{ from, to time.Duration }
+	type timed struct {
+		at time.Duration
+		PhaseEvent
+	}
+	var events []timed
+	var start time.Duration
+	for _, p := range rf.Phases {
+		for _, e := range p.Events {
+			events = append(events, timed{start + duration("the event "+e.Event+"'s at", e.At), e})
+		}
+		// A stored fault acts from its phase's measured window on, which the phase's start
+		// precedes.
+		if p.Fault != nil {
+			events = append(events, timed{start, PhaseEvent{Event: p.Fault.Fault}})
+		}
+		start += duration("a ramp", p.Ramp) + duration("a duration", p.Duration)
+	}
+	end := start
+	var excluded []span
+	owes := map[string][]span{}
+	for _, e := range events {
+		switch {
+		case slices.Contains(owedScheduleStops, e.Event):
+			excluded = append(excluded, span{e.at, e.at + 2*bound})
+		case slices.Contains(owedScheduleToTheEnd, e.Event):
+			excluded = append(excluded, span{e.at, end})
+		case e.Event != keepOwedRecipientEvent:
+		case eventString(e.Params, "state") == registryLive:
+			owes[registryLive] = append(owes[registryLive], span{e.at, end})
+		default:
+			messages, err := eventCount(e.Params, "messages", 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gone := end
+			if horizon > 0 {
+				gone = min(end, e.at+horizon)
+			}
+			first := time.Duration(-1)
+			if messages > 0 {
+				first = e.at
+				owes[registryLive] = append(owes[registryLive], span{e.at, e.at + live})
+			}
+			for _, later := range events {
+				if (later.Event == sendsUnresponsiveEvent || later.Event == fanoutUnresponsiveEvent) && later.at > e.at && (first < 0 || later.at < first) {
+					first = later.at
+				}
+			}
+			if first >= 0 {
+				owes[registryUnresponsive] = append(owes[registryUnresponsive], span{max(e.at+live, first), gone})
+			}
+		}
+	}
+	counts := map[string]int{}
+	for _, state := range owedStates {
+		for at := time.Duration(0); at < end; at += countersRoundInterval {
+			inside := func(s span) bool { return at > s.from && at < s.to }
+			if slices.ContainsFunc(owes[state], inside) && !slices.ContainsFunc(excluded, func(s span) bool { return at >= s.from && at <= s.to }) {
+				counts[state]++
+			}
+		}
+	}
+	return counts
+}
+
+// The schedule of h-v-counters, and of each control that repeats it, leaves at least 5 rounds in
+// which the oldest owed age can compare a sample of each of live and unresponsive: the kept
+// recipients owe their messages then, the unresponsive one has not reached its gone horizon, and
+// no event that closes a session's subscription leaves the round out under the gap rule. A
+// schedule that reaps the unresponsive recipient too soon, keeps the live one too late, or moves
+// every session early leaves fewer, and is named.
+func TestEachCountersScheduleLeavesFiveOwedSamplesOfEachState(t *testing.T) {
+	t.Parallel()
+	files, err := filepath.Glob(countersControlBases[0].controls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files = append([]string{countersControlBases[0].base}, files...)
+	for _, file := range files {
+		counts := owedScheduleSamples(t, readCommittedRun(t, file))
+		for _, state := range owedStates {
+			if counts[state] < owedMinimum {
+				t.Errorf("%s leaves %d rounds in which a %s sample can be compared, want at least %d", file, counts[state], state, owedMinimum)
+			}
+		}
+		t.Logf("%s: %v", file, counts)
+	}
+	for name, change := range map[string]func(rf *RunFile){
+		"a gone horizon that reaps the unresponsive recipient 15 seconds after its first owed message": func(rf *RunFile) {
+			rf.Builds[0].Settings = map[string]string{"ENVOY_SESSION_GONE_HORIZON": "5m20s"}
+		},
+		"a live recipient kept 30 seconds before the end": func(rf *RunFile) {
+			for i, e := range rf.Phases[1].Events {
+				if e.Event == keepOwedRecipientEvent {
+					rf.Phases[1].Events[i].At = "10m30s"
+				}
+			}
+		},
+		"every session moved as the second phase starts": func(rf *RunFile) {
+			rf.Phases[1].Events = append(rf.Phases[1].Events, PhaseEvent{Event: "reconnect_all", At: "0s"})
+		},
+	} {
+		rf := readCommittedRun(t, countersControlBases[0].base)
+		change(rf)
+		counts := owedScheduleSamples(t, rf)
+		if counts[registryLive] >= owedMinimum && counts[registryUnresponsive] >= owedMinimum {
+			t.Errorf("%s leaves %v rounds of each state, want fewer than %d of one", name, counts, owedMinimum)
 		}
 	}
 }
