@@ -24,6 +24,7 @@ import {
 
 import { api, isNoIdentity, isUnauthorized } from "./api/client";
 import { useEventFeed } from "./api/event-feed";
+import { githubAccountQuery, useGitHubAccountSharing } from "./api/github-account";
 import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
@@ -63,6 +64,7 @@ import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
+import { setGitHubSnippetReader } from "./features/refs/github-snippets";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import {
   buildPersonPath,
@@ -1293,6 +1295,19 @@ function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
   useEffect(() => {
     writesOf(queryClient).resume(login);
   }, [login, queryClient]);
+  const githubAccount = useQuery(githubAccountQuery(user.principal_key));
+  useGitHubAccountSharing(user.principal_key, githubAccount.data);
+  // Set the partition before child layout effects paint. Source waits for the first account
+  // read where a verified principal exists, rather than drawing under an unknown generation. A
+  // failed account read partitions as unlinked, so public snippets still draw; the server bounds
+  // each answer's authority, and the next account read that succeeds moves the partition.
+  setGitHubSnippetReader(
+    login,
+    user.principal_key ?? "",
+    user.principal_key === undefined || githubAccount.isError
+      ? null
+      : (githubAccount.data ?? "pending")
+  );
   useEventFeed();
   // Every Markdown body the shell renders - routes, the margin, the inbox drawer, previews and
   // dialogs - draws a decision block in its text as the read-only card (`TextAskCard`).
@@ -1388,6 +1403,7 @@ export function AuthGate(): ReactNode {
   const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
   useEffect(() => {
     if (!signedOut) return;
+    setGitHubSnippetReader("");
     queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
   }, [queryClient, signedOut]);
   // A sign-out that lands ends the person's session at this browser, whichever way it lands: this
@@ -1399,6 +1415,7 @@ export function AuthGate(): ReactNode {
   useEffect(
     () =>
       writesOf(queryClient).onSignedOut((person) => {
+        setGitHubSnippetReader("");
         liveViewsSignedOut(queryClient, person);
         draftStoresSignedOut(queryClient, person);
       }),

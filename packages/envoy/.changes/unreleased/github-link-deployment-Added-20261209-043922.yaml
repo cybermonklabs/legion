@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  Dispatch reads `DISPATCH_GITHUB_LINK_CLIENT_SECRET`, the GitHub App's existing OAuth
+  client secret, with whitespace at either end trimmed. Without it, a GitHub account link
+  start answers `503 GITHUB_LINK_UNCONFIGURED` rather than sending a browser to GitHub.
+  The value is never returned to a browser or logged. The `gcp:Dispatch` component takes
+  `githubLinkClientSecretName` and `githubLinkClientSecretKey` together, with the App
+  configured, to reference a Kubernetes Secret supplied by an external sync. It renders
+  the client secret as a `secretKeyRef` and derives the one GitHub callback from Dispatch's
+  canonical server URL. The component never reads or stores the secret value. With the
+  new inputs unset, neither environment variable renders and existing pod templates stay
+  unchanged.
+time: 2026-12-09T04:39:22Z
+custom:
+    Issue: github-link-deployment

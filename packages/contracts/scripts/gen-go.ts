@@ -50,6 +50,8 @@ import {
   DOCUMENT_TOO_LARGE_CLOSE_REASON,
   DOCUMENT_TOO_TANGLED_CLOSE_REASON,
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
+  GITHUB_SNIPPET_REPOSITORY_ID_HEADER,
+  GITHUB_SNIPPET_VALIDITY_MS_HEADER,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
   HISTORICAL_TREE_BOUNDARIES,
@@ -819,6 +821,12 @@ const MarkdownDocumentTooLarge = ${JSON.stringify(MARKDOWN_DOCUMENT_TOO_LARGE)}
 // Generated from TEXT_REFUSAL_HEADER in packages/contracts so the routes and \`dispatch artifact\`,
 // which reads an answer carrying it as the call's own refusal, name it once.
 const TextRefusalHeader = ${JSON.stringify(TEXT_REFUSAL_HEADER)}
+
+// GitHubSnippetRepositoryIDHeader identifies the numeric repository on an answer containing lines.
+const GitHubSnippetRepositoryIDHeader = ${JSON.stringify(GITHUB_SNIPPET_REPOSITORY_ID_HEADER)}
+
+// GitHubSnippetValidityMSHeader gives remaining authority in whole milliseconds from request start.
+const GitHubSnippetValidityMSHeader = ${JSON.stringify(GITHUB_SNIPPET_VALIDITY_MS_HEADER)}
 
 // PlanRatingLeast and PlanRatingMost are the scale of a retro's rating of the plan its issue ran,
 // from the plan cost the work to the plan fit the work, and PlanReasonMax the most characters,

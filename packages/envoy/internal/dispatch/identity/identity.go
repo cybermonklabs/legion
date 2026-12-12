@@ -48,6 +48,10 @@ type CookieIdentity struct {
 	// dev sign-in server, whose people never signed in through an issuer: a cookie server with no
 	// sign-in configured gets NoBrowserIdentity instead, never a CookieIdentity of its own.
 	Membership *Membership
+	// Principals reads the durable browser principals of the people a cookie names (Principal);
+	// nil names no principal for any cookie, as on a server whose people store keeps none.
+	// Login reads nothing of it.
+	Principals auth.PrincipalStore
 }
 
 // Login returns the email of a valid session cookie whose generation is current and whose person

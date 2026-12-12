@@ -239,6 +239,52 @@ A read-only block keeps the keyboard focus it holds, its sideways scroll and the
 Read-only code tokens inside search hits inherit the search mark's foreground colour.
 Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
 
+## GitHub line snippets
+
+A link to lines of a file on GitHub (`https://github.com/OWNER/REPO/blob/REF/PATH#La-Lb`, or one line `#La`) that is all its paragraph holds, alone or under bold, italic or strikethrough, draws those lines under a header, as GitHub draws such a link.
+The header names the repository, the path, the lines and the commit, and it is the link, which still opens GitHub.
+The lines are a code block of the file's language, coloured by the highlighter above.
+A link inside a sentence stays a link, and so does every link in a compact preview, which draws one run of inline text and no paragraph.
+A comment, an ask, a message, an agent turn and every other block body draw the snippet in place of the paragraph; the document editor, a past version's included, draws it under the paragraph, which stays the editable link, and hides it while the paragraph is hidden, as a folded outline hides it.
+A paragraph at any depth draws one, in a quote or a list item, loose or tight, a task item's and one before a nested list among them; in a tight item, whose paragraph a body draws unwrapped into the item, the snippet takes the place of the link and its emphasis, and the item, its box and its list stay as they were.
+
+The lines come from `GET /api/v1/repositories/{owner}/{repo}/snippet` (`web/src/features/refs/github-snippets.ts`).
+The server checks the project filter and GitHub authority before it returns source.
+Private source also needs a verified browser principal, a linked GitHub account and a current reader proof.
+The route resolves branches, including names that contain `/`, and returns the resolved commit.
+Unavailable source stays a plain link without a page error.
+
+The client reads the repository id and remaining authority from the response headers.
+It measures that interval from request start, not response arrival.
+A late answer or missing or invalid metadata draws no source and supplies no reusable authority.
+The cache partitions source by the signed-in person, `principal_key`, GitHub user id and connection generation.
+The person is part of the key because the projects a person sees decide which repositories answer.
+A failed account read partitions as unlinked, so public source still draws.
+Commit answers expire with their authority.
+Branch answers and null answers also expire after one minute.
+Null answers can then recover from a temporary failure or a changed permission.
+
+A reader or connection change withdraws retained and in-flight source.
+Repository invalidation events withdraw matching source.
+An event with no repository ids, or an incomplete event replay, withdraws all source.
+Rendered bodies restore their original links.
+Proof widgets clear their owned contents without changing document nodes or editable DOM.
+Withdrawal does not send another snippet request.
+A later mount or paint can request source again.
+Tabs share account-change hints through `BroadcastChannel` and confirm the account state through Dispatch.
+
+### GitHub account in Settings
+
+Settings shows the linked login and Connect GitHub, Reconnect GitHub or Disconnect GitHub as the account state requires.
+Connect and Reconnect submit an ordinary form to `/auth/github/start` at the page's current origin.
+A browser without `principal_key` receives the verified sign-in link, `/auth/start?next=%2Fsettings`.
+Disconnect uses the keyed `DELETE /api/v2/me/github-account` path.
+It ends only that principal's connection, proofs and link flows in progress, and the server revokes that connection's access token alone at GitHub.
+It does not replace Dispatch sign-in.
+GitHub sends the browser back to the one registered callback, which relays the code in the address's fragment to `/auth/github/complete` at the origin where Connect was pressed.
+That relay page removes the fragment from the address and posts the code to the same origin, which proves the flow cookie, the PKCE verifier and the same verified person before it exchanges the code; a completed link returns the browser to Settings.
+The server refreshes an expired token pair on demand, one replica at a time, and a refresh GitHub refuses or whose answer is lost shows Reconnect GitHub.
+
 ## Development
 
 Run commands from this package:

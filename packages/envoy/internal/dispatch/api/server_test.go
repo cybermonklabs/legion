@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -172,6 +173,9 @@ type testServerOptions struct {
 	// state (every check answers ErrNoAppKey).
 	app           *auth.AppConfig
 	githubAPIBase string
+	// githubOAuth is the GitHub App's OAuth client of the account link (DepsInput.GitHubOAuth); nil
+	// is the deployment with none, which refreshes no linked account's token and revokes none.
+	githubOAuth *githuboauth.Client
 	// settle is the document closer delay. The default keeps settlement-dependent
 	// tests fast; a test that holds an issue row lock across the seeded spec's
 	// settlement passes a delay that cannot fire before it finishes, because that
@@ -618,6 +622,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 		ConflictWorker:   options.conflictWorker,
 		App:              options.app,
 		GitHubAPIBase:    options.githubAPIBase,
+		GitHubTokenKeys:  testSigningKey,
+		GitHubOAuth:      options.githubOAuth,
 		TestHooksEnabled: options.testHooks,
 		StreamHeartbeat:  options.streamHeartbeat,
 		EnvoyURL:         options.envoyURL,

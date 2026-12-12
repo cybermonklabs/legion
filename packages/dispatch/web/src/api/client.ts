@@ -4,6 +4,7 @@ import {
   type AskThreadPage,
   type AskThreadRow,
   type CommentThreadPage,
+  type GitHubSnippetRead,
   type IdempotencyLandedCode,
   type InboxThreadKind,
   type MessageThreadPage,
@@ -35,6 +36,7 @@ import {
   DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_BUILD_HEADER,
+  readGitHubSnippetMetadata,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 
@@ -2483,6 +2485,40 @@ export class DispatchApiClient {
    *  which a document's read otherwise leaves out. */
   getReferences(reference: string, options: { kind?: string } = {}) {
     return this.read("/api/v1/references", {}, { kind: options.kind, to: reference });
+  }
+
+  /** The lines a GitHub line link names, for the snippet drawn under a link alone in its
+   *  paragraph (`features/refs/github-snippets.ts`): `snippet` is null where the link draws alone,
+   *  for a reader who sees no project naming the repository among the rest. */
+  getGitHubSnippet(
+    owner: string,
+    repo: string,
+    query: QueryParams<Op<"/api/v1/repositories/{owner}/{repo}/snippet", "get">>
+  ): Promise<GitHubSnippetRead> {
+    const startedAt = Date.now();
+    return this.exchange(
+      routeUrl("/api/v1/repositories/{owner}/{repo}/snippet", { owner, repo }, query),
+      {},
+      undefined,
+      async (response) => {
+        const answer = (await response.json()) as Json200<
+          Op<"/api/v1/repositories/{owner}/{repo}/snippet", "get">
+        >;
+        return { ...answer, metadata: readGitHubSnippetMetadata(response.headers, startedAt) };
+      }
+    );
+  }
+
+  /** The caller's verified browser account. No token is returned. */
+  getGitHubAccount() {
+    return this.read("/api/v1/me/github-account", {});
+  }
+
+  /** Ends this browser principal's own GitHub connection and answers the new account status,
+   *  with no token. At /api/v2, where a DELETE is a keyed write: a retry under its key is
+   *  answered from the first attempt, so it never ends a connection made since. */
+  disconnectGitHubAccount(bounds: WriteBounds) {
+    return this.remove("/api/v2/me/github-account", {}, bounds);
   }
 
   /** The question map of the document one reference source's text belongs to: every question

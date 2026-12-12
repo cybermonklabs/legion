@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,208 @@
+@@ -21,83 +21,209 @@
   * any app-shell singleton.
   */
  
@@ -202,6 +202,7 @@
 +import { hardBreakHandlers } from "./hard-break-before-html";
 +import { insertMenuPlugin } from "./insert-menu";
 +import { linkBoxPlugin } from "./link-box";
++import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 +import { configureListTab, listTabPlugin } from "./list-tab";
 +import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 +import type { MermaidDrawer } from "./mermaid-svg";
@@ -271,7 +272,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +230,82 @@ export type {
+@@ -105,22 +231,83 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -307,6 +308,7 @@
 +  PendingPicture,
 +  RetryPlace,
 +} from "./file-insertion";
++export type { LinkPreviewDrawer } from "./link-previews";
 +export { createProofDoc } from "./proof-doc";
 +export type {
 +  RemarkOutcome,
@@ -358,7 +360,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,15 +322,27 @@ export interface CreateProofEditorOptions {
+@@ -137,15 +324,27 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -389,7 +391,7 @@
    /** Margin mode: report clicks and hover on mark spans and register neither
     *  the mark popover nor the arrow-comment plugin; the host renders threads
     *  itself. */
-@@ -157,18 +354,94 @@ export interface CreateProofEditorOptions {
+@@ -157,18 +356,97 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -404,6 +406,9 @@
 +  drawMermaid?: MermaidDrawer;
 +  /** The host's syntax highlighter. Without one, code keeps its uncoloured presentation. */
 +  highlightCode?: CodeHighlighter;
++  /** The host's drawing under a paragraph that holds one link and nothing else, such as the lines
++   *  a GitHub line link names. Without one, such a paragraph draws its link alone. */
++  drawLinkPreview?: LinkPreviewDrawer;
 +  /**
 +   * The host's own node views and plugins, installed on the view before the document is built.
 +   *
@@ -487,7 +492,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +450,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +455,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -599,7 +604,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +561,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +566,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -613,7 +618,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +592,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +597,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -630,7 +635,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +606,282 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +611,282 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -932,7 +937,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +891,116 @@ export async function createProofEditor(
+@@ -304,49 +896,117 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -963,6 +968,7 @@
 +    .use(mermaidCodeBlockPlugin(opts.drawMermaid, opts.scrollerLabels))
 +    .use(codeHighlightingPlugin(opts.highlightCode))
 +    .use(scrollerNamesPlugin(opts.scrollerLabels))
++    .use(linkPreviewsPlugin(opts.drawLinkPreview))
      .use(markdownLinkClickPlugin)
      // Register unified marks plugin
      .use(marksPlugins)
@@ -1060,7 +1066,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1008,218 @@ export async function createProofEditor(
+@@ -354,91 +1014,218 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1322,7 +1328,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1229,147 @@ export async function createProofEditor(
+@@ -448,16 +1235,147 @@ export async function createProofEditor(
        }
        return null;
      },

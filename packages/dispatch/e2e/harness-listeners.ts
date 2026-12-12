@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 
 import { usesFakeBroker } from "./harness-broker";
 import { usesFakeEmbedder } from "./harness-embedder";
+import { githubEventsRun } from "./harness-github-events";
 import type { HarnessListenerKey } from "./harness-ports";
 import { binaryB, harnessProcessCount } from "./harness-processes";
 import { usesRealBroker } from "./harness-real-broker";
@@ -76,11 +77,18 @@ const dispatchServer = {
 // servers hands its own to them.
 const clientSecret = randomBytes(32).toString("base64url");
 
+/** The one key both Dispatch processes of a two-process run sign cookies with (the dev sign-in
+ *  shared key, or under DISPATCH_E2E_SIGNIN=oidc DISPATCH_SIGNING_KEY), generated once per
+ *  importer: only the process that starts the servers hands its own to them, and the stack pool
+ *  (e2e/harness-pool.ts) records that process's value in the stack's manifest under OIDC, so a row
+ *  that starts more processes over the stack's database signs and seals with the same key. */
+export const harnessSigningKey = randomBytes(32).toString("base64url");
+
 function dispatchListeners(): HarnessListener[] {
   if (harnessProcessCount === 1) {
     return [{ ...dispatchServer, id: "dispatch", key: "dispatch", name: "the Dispatch server" }];
   }
-  const sharedKey = randomBytes(32).toString("base64url");
+  const sharedKey = harnessSigningKey;
   const webDistB = process.env.DISPATCH_E2E_WEB_DIST_B;
   // Fixture RUM settings only while both servers are this tree's: a release's server named by
   // DISPATCH_E2E_BINARY_B may not take the intake override with dev sign-in, and the OIDC test
@@ -99,19 +107,21 @@ function dispatchListeners(): HarnessListener[] {
           DISPATCH_E2E_SIGNING_KEY: sharedKey,
         }
       : { DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY: sharedKey };
-  // What one server gets of its own: B's web dist and B's prebuilt binary, each left out where
-  // the caller named none, so B runs this checkout's build as A does. A DISPATCH_E2E_SERVER_BIN
-  // in the harness's own environment reaches both, since each row's environment is the
-  // harness's with these on top.
-  const inputs = (webDist: string | undefined, binary: string | undefined) => ({
+  // What one server gets of its own: its name, which e2e/run-server.sh names the copy of its log
+  // after under DISPATCH_E2E_SERVER_LOG_DIR (e2e/harness-pool.ts), B's web dist and B's prebuilt
+  // binary, each of those two left out where the caller named none, so B runs this checkout's
+  // build as A does. A DISPATCH_E2E_SERVER_BIN in the harness's own environment reaches both,
+  // since each row's environment is the harness's with these on top.
+  const inputs = (name: string, webDist: string | undefined, binary: string | undefined) => ({
     ...signInInputs,
     ...rumInputs,
+    DISPATCH_E2E_PROCESS_NAME: name,
     ...(webDist ? { DISPATCH_E2E_SERVER_WEB_DIST: webDist } : {}),
     ...(binary ? { DISPATCH_E2E_SERVER_BIN: binary } : {}),
   });
   const dispatchA = {
     ...dispatchServer,
-    env: inputs(undefined, undefined),
+    env: inputs("a", undefined, undefined),
     heldAhead,
     id: "dispatch-a",
     key: "dispatchA",
@@ -119,7 +129,7 @@ function dispatchListeners(): HarnessListener[] {
   } as const;
   const dispatchB = {
     ...dispatchServer,
-    env: inputs(webDistB, binaryB),
+    env: inputs("b", webDistB, binaryB),
     heldAhead,
     id: "dispatch-b",
     key: "dispatchB",
@@ -172,6 +182,41 @@ function signInIssuerListeners(): HarnessListener[] {
   ];
 }
 
+// Under DISPATCH_E2E_GITHUB_EVENTS=1 (e2e/harness-github-events.ts), the real GitHub webhook
+// listener the signed-event rows post to (e2e/run-github-listener.sh), started after the stack's
+// bus, whose address it takes from the stack's DISPATCH_E2E_NATS_URLS, and before Dispatch A and
+// B, so both servers' intakes bind the stream it publishes to. It writes its log as one JSON
+// object per line (packages/envoy/internal/logging), so its report is the
+// `"msg":"envoy-listener listening"` line and the address it names; its /healthz answers 200 from
+// the start, and a row waits for its `healthy` status before it posts (e2e/github-events.ts).
+function githubListenerListeners(): HarnessListener[] {
+  if (!githubEventsRun) return [];
+  return [
+    // The Postgres notification relay (e2e/pg-notify-relay.ts), which both Dispatch processes
+    // reach Postgres through in such a run (e2e/run-server.sh reads its port), so the
+    // missed-notification row can withhold every notification from both while they still serve.
+    {
+      argv: ["bun", script("pg-notify-relay.ts")],
+      bootMs: listenerBootMs,
+      deployed: false,
+      id: "pg-notify-relay",
+      key: "pgRelay",
+      name: "the Postgres notification relay",
+      report: /^pg notify relay on 127\.0\.0\.1:(\d+)$/,
+    },
+    {
+      argv: ["bash", script("run-github-listener.sh")],
+      bootMs: listenerBootMs,
+      deployed: false,
+      health: "/healthz",
+      id: "github-listener",
+      key: "githubListener",
+      name: "the real GitHub webhook listener",
+      report: /"msg":"envoy-listener listening".*?"addr":"127\.0\.0\.1:(\d+)"/,
+    },
+  ];
+}
+
 // The real secrets broker and the dev OIDC issuer it trusts (e2e/run-broker.sh), which
 // e2e/broker-approval.e2e.ts drives an approval on, started only by a run that can reach that
 // spec (e2e/harness-real-broker.ts). The issuer goes first: it is the broker's ServiceAccount
@@ -212,9 +257,10 @@ function realBrokerListeners(): HarnessListener[] {
 }
 
 // Every listener the harness can start, in the order e2e/harness-start.ts starts them: the fakes,
-// then under DISPATCH_E2E_SIGNIN=oidc the dev OIDC issuer, then the Dispatch server (in
-// two-process mode the round-robin proxy and the two servers behind it), whose environment names
-// the fakes' ports and the issuer's, then the real broker's dev issuer and the real broker, then
+// then under DISPATCH_E2E_SIGNIN=oidc the dev OIDC issuer, then under DISPATCH_E2E_GITHUB_EVENTS=1
+// the real GitHub webhook listener, then the Dispatch server (in two-process mode the round-robin
+// proxy and the two servers behind it), whose environment names the fakes' ports and the
+// issuer's, then the real broker's dev issuer and the real broker, then
 // the plain-HTTP proxy, which forwards to the server's origin. A deployed run starts only those
 // marked `deployed`: its Dispatch server is already up, and the fake GitHub and the stand-in
 // model (e2e/fake-model.ts, which the server's model groups call) serve only a server this run
@@ -280,6 +326,7 @@ export const harnessListeners: readonly HarnessListener[] = [
       ]
     : []),
   ...signInIssuerListeners(),
+  ...githubListenerListeners(),
   ...dispatchListeners(),
   ...realBrokerListeners(),
   {

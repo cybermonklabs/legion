@@ -467,6 +467,7 @@ var DispatchEventTypes = []string{
 	"decision.kept",
 	"deploy.recorded",
 	"document.retired",
+	"github_repository.invalidated",
 	"handoff.recorded",
 	"issue.claimed",
 	"issue.closed",
@@ -548,6 +549,12 @@ const MarkdownDocumentTooLarge = "a markdown document is at most 1 MiB; a larger
 // Generated from TEXT_REFUSAL_HEADER in packages/contracts so the routes and `dispatch artifact`,
 // which reads an answer carrying it as the call's own refusal, name it once.
 const TextRefusalHeader = "Dispatch-Text-Refusal"
+
+// GitHubSnippetRepositoryIDHeader identifies the numeric repository on an answer containing lines.
+const GitHubSnippetRepositoryIDHeader = "X-Dispatch-Snippet-Repository-ID"
+
+// GitHubSnippetValidityMSHeader gives remaining authority in whole milliseconds from request start.
+const GitHubSnippetValidityMSHeader = "X-Dispatch-Snippet-Validity-Ms"
 
 // PlanRatingLeast and PlanRatingMost are the scale of a retro's rating of the plan its issue ran,
 // from the plan cost the work to the plan fit the work, and PlanReasonMax the most characters,

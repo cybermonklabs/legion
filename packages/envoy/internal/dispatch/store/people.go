@@ -101,19 +101,13 @@ func safePersonName(name string) string {
 // SignIn records a sign-in through a Cognito sign-in pool, replacing any membership email held
 // before (auth.PeopleStore.SignIn), confirmed at the database's now(); the stored subject is
 // neither read nor written. A refresh token the row holds in plain text is retired first
-// (retirePlainBeforeSignIn), so the replacement never forgets one the pool still accepts.
+// (retirePlainBeforeSignIn), so the replacement never forgets one the pool still accepts. name is
+// the verified name claim, which an empty name leaves as it was stored. It binds no browser
+// principal (SignInPrincipal does), and its write of signed_in_at moves the address's sign-in
+// epoch, so a principal bound before it binds no browser after it.
 func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name string) error {
-	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
-		return err
-	}
-	if _, err := s.pool.Exec(ctx, `
-		insert into people (email, refresh_token, confirmed_at, name) values ($1, $2, now(), nullif($3, ''))
-		on conflict (email) do update
-		set signed_in_at = now(), refresh_token = excluded.refresh_token, confirmed_at = excluded.confirmed_at, name = coalesce(excluded.name, people.name)
-	`, email, s.seal.seal(email, refreshToken), safePersonName(name)); err != nil {
-		return fmt.Errorf("record a sign-in: %w", err)
-	}
-	return nil
+	_, err := s.signIn(ctx, email, nil, refreshToken, name, nil)
+	return err
 }
 
 // SignInSubject records a sign-in for a Workspace domain in one transaction
@@ -128,45 +122,89 @@ func (s *PgPeopleStore) SignIn(ctx context.Context, email, refreshToken, name st
 // cookie from before a switch to domain mode) it ends every session of email (revokeSessionsSQL)
 // before it records subject with the refresh token. A revoke that fails rolls the sign-in back,
 // leaving the old subject for the next sign-in to revoke again; one that commits is logged at WARN
-// with the address.
+// with the address. It stores name, the verified name claim, keeps the stored name where the
+// subject is unchanged and name is empty, and otherwise clears it. Like SignIn it binds no browser
+// principal and moves the sign-in epoch.
 func (s *PgPeopleStore) SignInSubject(ctx context.Context, email, subject, refreshToken, name string) error {
+	_, err := s.signIn(ctx, email, &subject, refreshToken, name, nil)
+	return err
+}
+
+// signIn records a sign-in of email in one transaction, the write SignIn, SignInSubject and the
+// principal sign-ins (SignInPrincipal, SignInSubjectPrincipal) share: subject is the Workspace
+// account a domain sign-in records (SignInSubject's), nil for a sign-in that neither reads nor
+// writes people.sub; name is the verified name claim, written as SignIn or SignInSubject writes
+// it (safePersonName); principal, where it is not nil, is the verified account the sign-in binds
+// to email's browsers (bindPrincipal), and the answer is that binding's run, "" for none. It
+// retires a refresh token the row holds in plain text first (retirePlainBeforeSignIn). Then it
+// creates email's row when there is none and takes it `for update`, reading its subject and its
+// sign-in epoch, so two sign-ins to one address take turns; ends every session of the address
+// under a domain sign-in whose subject another account held (SignInSubject); binds the principal;
+// and writes the sign-in, whose write of signed_in_at moves the epoch (migration 20261208222018),
+// all in that one transaction, the locks in that order: people, user_sessions, browser_principals.
+func (s *PgPeopleStore) signIn(ctx context.Context, email string, subject *string, refreshToken, name string, principal *auth.Principal) (string, error) {
 	if err := s.retirePlainBeforeSignIn(ctx, email); err != nil {
-		return err
+		return "", err
 	}
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("record a sign-in: %w", err)
+		return "", fmt.Errorf("record a sign-in: %w", err)
 	}
 	defer tx.Rollback(ctx)
 	inserted, err := tx.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, email)
 	if err != nil {
-		return fmt.Errorf("record a sign-in: %w", err)
+		return "", fmt.Errorf("record a sign-in: %w", err)
 	}
 	var stored string
-	if err := tx.QueryRow(ctx, `select coalesce(sub, '') from people where email = $1 for update`, email).Scan(&stored); err != nil {
-		return fmt.Errorf("read the subject a sign-in replaces: %w", err)
+	var epoch int64
+	if err := tx.QueryRow(ctx, `select coalesce(sub, ''), signin_epoch from people where email = $1 for update`, email).Scan(&stored, &epoch); err != nil {
+		return "", fmt.Errorf("read the subject a sign-in replaces: %w", err)
 	}
-	revoked := inserted.RowsAffected() == 0 && stored != subject
+	revoked := subject != nil && inserted.RowsAffected() == 0 && stored != *subject
 	if revoked {
 		if _, err := tx.Exec(ctx, revokeSessionsSQL, email); err != nil {
-			return fmt.Errorf("end the sessions of an address another Google account signs in to now: %w", err)
+			return "", fmt.Errorf("end the sessions of an address another Google account signs in to now: %w", err)
 		}
 	}
-	if _, err := tx.Exec(ctx, `
-		update people
-		set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), sub = $3,
-		    name = case when $5 then coalesce(nullif($4, ''), name) else nullif($4, '') end
-		where email = $1
-	`, email, s.seal.seal(email, refreshToken), subject, safePersonName(name), stored == subject); err != nil {
-		return fmt.Errorf("record a sign-in: %w", err)
+	var run string
+	if principal != nil {
+		if run, err = bindPrincipalRun(ctx, tx, email, epoch, *principal); err != nil {
+			return "", err
+		}
+	}
+	sealed := s.seal.seal(email, refreshToken)
+	var signedIn pgx.Row
+	if subject == nil {
+		signedIn = tx.QueryRow(ctx, `
+			update people
+			set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), name = coalesce(nullif($3, ''), name)
+			where email = $1
+			returning signin_epoch
+		`, email, sealed, safePersonName(name))
+	} else {
+		signedIn = tx.QueryRow(ctx, `
+			update people
+			set signed_in_at = now(), refresh_token = $2, confirmed_at = now(), sub = $3,
+			    name = case when $5 then coalesce(nullif($4, ''), name) else nullif($4, '') end
+			where email = $1
+			returning signin_epoch
+		`, email, sealed, *subject, safePersonName(name), stored == *subject)
+	}
+	if err := signedIn.Scan(&epoch); err != nil {
+		return "", fmt.Errorf("record a sign-in: %w", err)
+	}
+	if principal != nil {
+		if err := writePrincipal(ctx, tx, email, run, epoch, *principal); err != nil {
+			return "", err
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("record a sign-in: %w", err)
+		return "", fmt.Errorf("record a sign-in: %w", err)
 	}
 	if revoked {
 		slog.Warn("dispatch: a sign-in under another Google account ended every session of the address", "email", email)
 	}
-	return nil
+	return run, nil
 }
 
 // Membership reads email's membership; found is false for a person who never signed in. The

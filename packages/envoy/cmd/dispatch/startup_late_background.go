@@ -12,6 +12,9 @@ func (state *startupState) startLateBackgroundLoops() {
 	eventsWake := wakes.events
 	factsEventsWake, factsStateWake, factsChangesWake, factsWorkflow := wakes.factsEvents, wakes.factsState, wakes.factsChanges, wakes.factsWorkflow
 	legionFactsLeases, maintenanceSweepLeases := leases.legionFacts, leases.maintenanceSweep
+	if wakes.gitHubAuthority != nil {
+		go background.RunGitHubSnippetEvictions(ctx, wakes.gitHubAuthority)
+	}
 	// LEGION-550: resolves write_suggestions outcomes off the write path, from the events written
 	// since its last pass, woken by every event commit whichever process made it. It reads the log
 	// only up to the safe horizon of the API server's one events.Horizon, as the live event feed

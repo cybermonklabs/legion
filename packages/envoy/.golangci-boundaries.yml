@@ -410,6 +410,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/delivery/**.go'
             - '**/packages/envoy/internal/dispatch/mergewindow/**.go'
             - '**/packages/envoy/internal/dispatch/prclose/**.go'
+            - '**/packages/envoy/internal/contracts/github_authority_event.go'
             - '!$test'
           deny:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/sessionanswers$
@@ -997,6 +998,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/itemblocks/**.go'
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
+            - '**/packages/envoy/internal/dispatch/githubauthority/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
@@ -1115,6 +1117,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/config$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/dashboard$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/routes$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/githuboauth$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/platform/routing$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/horizontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/testlimits$
@@ -1161,6 +1164,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/itemblocks/**.go'
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
+            - '**/packages/envoy/internal/dispatch/githubauthority/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
@@ -1266,6 +1270,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/itemblocks$
             - github.com/sjawhar/envoy/internal/dispatch/rank$
             - github.com/sjawhar/envoy/internal/dispatch/bytelru$
+            - github.com/sjawhar/envoy/internal/dispatch/githubauthority$
             - github.com/sjawhar/envoy/internal/dispatch/retry$
             - github.com/sjawhar/envoy/internal/dispatch/modelpace$
             - github.com/sjawhar/envoy/internal/dispatch/prompttags$
@@ -1296,6 +1301,7 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/config$
             - github.com/sjawhar/envoy/internal/dispatch/dashboard$
             - github.com/sjawhar/envoy/internal/dispatch/routes$
+            - github.com/sjawhar/envoy/internal/dispatch/githuboauth$
             - github.com/sjawhar/envoy/internal/dispatch/platform/routing$
             - github.com/sjawhar/envoy/internal/dispatch/horizontest$
             - github.com/sjawhar/envoy/internal/dispatch/testlimits$
@@ -1414,6 +1420,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/itemblocks$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/rank$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/bytelru$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/githubauthority$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/retry$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/modelpace$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/prompttags$
@@ -1443,6 +1450,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/config$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/dashboard$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/routes$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/githuboauth$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/platform/routing$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/horizontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/testlimits$
@@ -1630,6 +1638,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/config$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/dashboard$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/routes$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/githuboauth$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/platform/routing$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/horizontest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/testlimits$
@@ -1677,6 +1686,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/config/**.go'
             - '**/packages/envoy/internal/dispatch/dashboard/**.go'
             - '**/packages/envoy/internal/dispatch/routes/**.go'
+            - '**/packages/envoy/internal/dispatch/githuboauth/**.go'
             - '**/packages/envoy/internal/dispatch/platform/routing/**.go'
             - '**/packages/envoy/internal/dispatch/horizontest/**.go'
             - '**/packages/envoy/internal/dispatch/testlimits/**.go'
@@ -2086,6 +2096,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/delivery/**.go'
             - '**/packages/envoy/internal/dispatch/mergewindow/**.go'
             - '**/packages/envoy/internal/dispatch/prclose/**.go'
+            - '**/packages/envoy/internal/contracts/github_authority_event.go'
             - '**/packages/envoy/internal/dispatch/texttrees/**.go'
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'
@@ -2127,6 +2138,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/itemblocks/**.go'
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
+            - '**/packages/envoy/internal/dispatch/githubauthority/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
@@ -2152,6 +2164,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/config/**.go'
             - '**/packages/envoy/internal/dispatch/dashboard/**.go'
             - '**/packages/envoy/internal/dispatch/routes/**.go'
+            - '**/packages/envoy/internal/dispatch/githuboauth/**.go'
             - '**/packages/envoy/internal/dispatch/platform/routing/**.go'
             - '**/packages/envoy/internal/dispatch/horizontest/**.go'
             - '**/packages/envoy/internal/dispatch/testlimits/**.go'
@@ -2235,6 +2248,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/delivery/**.go'
             - '**/packages/envoy/internal/dispatch/mergewindow/**.go'
             - '**/packages/envoy/internal/dispatch/prclose/**.go'
+            - '**/packages/envoy/internal/contracts/github_authority_event.go'
             - '**/packages/envoy/internal/dispatch/texttrees/**.go'
             - '**/packages/envoy/internal/dispatch/texttreefill/**.go'
             - '**/packages/envoy/internal/dispatch/specform/**.go'
@@ -2276,6 +2290,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/itemblocks/**.go'
             - '**/packages/envoy/internal/dispatch/rank/**.go'
             - '**/packages/envoy/internal/dispatch/bytelru/**.go'
+            - '**/packages/envoy/internal/dispatch/githubauthority/**.go'
             - '**/packages/envoy/internal/dispatch/retry/**.go'
             - '**/packages/envoy/internal/dispatch/modelpace/**.go'
             - '**/packages/envoy/internal/dispatch/prompttags/**.go'
@@ -2301,6 +2316,7 @@ linters:
             - '**/packages/envoy/internal/dispatch/config/**.go'
             - '**/packages/envoy/internal/dispatch/dashboard/**.go'
             - '**/packages/envoy/internal/dispatch/routes/**.go'
+            - '**/packages/envoy/internal/dispatch/githuboauth/**.go'
             - '**/packages/envoy/internal/dispatch/platform/routing/**.go'
             - '**/packages/envoy/internal/dispatch/horizontest/**.go'
             - '**/packages/envoy/internal/dispatch/testlimits/**.go'

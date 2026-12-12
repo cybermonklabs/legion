@@ -15,8 +15,9 @@ import { UnfurlRead } from "./Unfurl";
 import { ATTACH_BATCH, type PaintMarkdown, useRenderedMarkdown } from "./useRenderedMarkdown";
 import { useTextReferences } from "./useTextReferences";
 
-/** Draw task checkboxes and unwrap tight list paragraphs, on either paint path. */
-function finishBlock(element: HTMLElement): void {
+/** Draw task checkboxes and unwrap tight list paragraphs, on either paint path; the snippet
+ *  pass's test draws its lists through it too (`github-snippets.test.ts`). */
+export function finishBlock(element: HTMLElement): void {
   drawTaskCheckboxes(element);
   for (const item of element.querySelectorAll("li[data-spread='false']")) {
     const paragraph = item.firstElementChild;

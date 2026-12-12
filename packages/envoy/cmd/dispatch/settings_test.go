@@ -445,16 +445,22 @@ var testSigningKey = auth.SingleSigningKey("signing-key")
 // appContextFor is routes.BuildAppContext as main calls it, with the signing key, the session store
 // and the request identity main builds for boot (requestIdentityFor) filled in, so a request
 // carrying signedIn's cookie is that person's. built.People is a store with no database unless the
-// case's requests record people (dev sign-in, a pool sign-in, header identity). A case that gives no
-// document service (built.Docs) gets one over the router's store, event broker, identity and
-// server URL, which is shut down once t ends.
+// case's requests record people (dev sign-in, a pool sign-in, header identity). The signing key
+// is testSigningKey and the session store holds every session at generation 0 (currentSessions)
+// unless the case gives its own, as a case of a key rotation or of a sign-out's generation does. A
+// case that gives no document service (built.Docs) gets one over the router's store, event broker,
+// identity and server URL, which is shut down once t ends.
 func appContextFor(t testing.TB, boot bootConfig, built routes.AppContextOptions) (*routes.AppContext, error) {
 	t.Helper()
-	built.SigningKey = testSigningKey
+	if built.SigningKey.Empty() {
+		built.SigningKey = testSigningKey
+	}
 	if built.People == nil {
 		built.People = store.NewPgPeopleStore(nil, built.SigningKey, nil)
 	}
-	built.Sessions = currentSessions{}
+	if built.Sessions == nil {
+		built.Sessions = currentSessions{}
+	}
 	built.Identity = requestIdentityFor(boot, built.SigningKey, built.People, built.Sessions, built.SignIn)
 	options := appContextOptions(boot, built)
 	if options.Docs == nil {

@@ -44,6 +44,30 @@ func TestCanonicalAnswersTheNewNameOfAPairInAnyCase(t *testing.T) {
 	}
 }
 
+// The spellings of a name are its canonical name in lower case and then the old name of each pair
+// renamed to it, so a name of either half of a pair, in any case, has both; a name of no pair, or
+// any name with no pairs, has itself in lower case alone.
+func TestSpellingsAnswerTheCanonicalNameAndEachOldName(t *testing.T) {
+	t.Parallel()
+	renamed := NewRenames(legionRenamed)
+	for _, c := range []struct {
+		repo           string
+		renamed, alone []string
+	}{
+		{"sjawhar/legion", []string{"cybermonklabs/legion", "sjawhar/legion"}, []string{"sjawhar/legion"}},
+		{"CybermonkLabs/Legion", []string{"cybermonklabs/legion", "sjawhar/legion"}, []string{"cybermonklabs/legion"}},
+		{"sjawhar/legion-smoke", []string{"sjawhar/legion-smoke"}, []string{"sjawhar/legion-smoke"}},
+		{"Acme/Widgets", []string{"acme/widgets"}, []string{"acme/widgets"}},
+	} {
+		if got := renamed.Spellings(c.repo); !slices.Equal(got, c.renamed) {
+			t.Errorf("Spellings(%q) under the pair = %q, want %q", c.repo, got, c.renamed)
+		}
+		if got := (Renames{}).Spellings(c.repo); !slices.Equal(got, c.alone) {
+			t.Errorf("Spellings(%q) with no pairs = %q, want %q", c.repo, got, c.alone)
+		}
+	}
+}
+
 // The SQL form answers what the Go form answers, for every name above, under one pair and under
 // none, and null for null. With no pairs it is the caller's expression itself, so a statement
 // built with no pairs is the statement that names no rename. A name that holds a quote is

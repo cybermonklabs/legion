@@ -262,6 +262,44 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			}
 		})
 	},
+	// The link's settings reach the router through the boot (readGitHubLink, appContextOptions):
+	// values given are trimmed, unset is GitHub's own origin and no callback or client secret,
+	// and a URL of the wrong shape refuses the start naming the setting alone.
+	"DISPATCH_GITHUB_WEB_ORIGIN": func(t *testing.T) {
+		if link := appContextOptions(resolveWith(t, map[string]string{"DISPATCH_GITHUB_WEB_ORIGIN": " http://127.0.0.1:9023 "}), routes.AppContextOptions{}).GitHubLink; link.WebOrigin != "http://127.0.0.1:9023" {
+			t.Errorf("set: the router's GitHub web origin is %q, want http://127.0.0.1:9023", link.WebOrigin)
+		}
+		if link := appContextOptions(resolveWith(t, nil), routes.AppContextOptions{}).GitHubLink; link.WebOrigin != "https://github.com" {
+			t.Errorf("unset: the router's GitHub web origin is %q, want https://github.com", link.WebOrigin)
+		}
+		for _, refused := range []string{"https://github.com/login", "https://user:secret@github.com", "ftp://github.com", "https://github.com?x=1"} {
+			refusedWith(t, map[string]string{"DISPATCH_GITHUB_WEB_ORIGIN": refused}, "DISPATCH_GITHUB_WEB_ORIGIN")
+		}
+	},
+	"DISPATCH_GITHUB_LINK_CALLBACK_URL": func(t *testing.T) {
+		const callback = "https://dispatch.example/auth/github/callback"
+		if link := appContextOptions(resolveWith(t, map[string]string{"DISPATCH_GITHUB_LINK_CALLBACK_URL": " " + callback + " "}), routes.AppContextOptions{}).GitHubLink; link.CallbackURL != callback {
+			t.Errorf("set: the router's link callback is %q, want %s", link.CallbackURL, callback)
+		}
+		if link := appContextOptions(resolveWith(t, nil), routes.AppContextOptions{}).GitHubLink; link.CallbackURL != "" {
+			t.Errorf("unset: the router's link callback is %q, want none", link.CallbackURL)
+		}
+		for _, refused := range []string{"dispatch.example/auth/github/callback", "https://user:secret@dispatch.example/auth/github/callback", callback + "?next=/", callback + "#x"} {
+			refusedWith(t, map[string]string{"DISPATCH_GITHUB_LINK_CALLBACK_URL": refused}, "DISPATCH_GITHUB_LINK_CALLBACK_URL")
+		}
+	},
+	"DISPATCH_GITHUB_LINK_CLIENT_SECRET": func(t *testing.T) {
+		const setting = "DISPATCH_GITHUB_LINK_CLIENT_SECRET"
+		const secret = "github-link-not-a-secret"
+		if link := appContextOptions(resolveWith(t, map[string]string{setting: " \t" + secret + "\n "}), routes.AppContextOptions{}).GitHubLink; link.ClientSecret != secret {
+			t.Error("set: the router's link client secret does not match the trimmed setting")
+		}
+		for _, values := range []map[string]string{nil, {setting: ""}, {setting: " \t\n "}} {
+			if link := appContextOptions(resolveWith(t, values), routes.AppContextOptions{}).GitHubLink; link.ClientSecret != "" {
+				t.Error("unset or blank: the router holds a link client secret")
+			}
+		}
+	},
 })
 
 func loadApp(t *testing.T, values map[string]string) (string, string, error) {

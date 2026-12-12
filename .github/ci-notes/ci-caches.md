@@ -87,9 +87,9 @@ go-daemon (typecheck, text-checks, daemon-go, step-models-chain and pi-legion), 
 and envoy-refill, the embedder and ask-card jobs of .github/workflows/dispatch-browser.yaml,
 the re-record job of .github/workflows/dispatch-browser-nightly.yaml, and ci-caches.yaml's
 envoy, envoy-darwin-vet and envoy-linux-vet jobs), go-envoy-test
-(envoy-go, the multiprocess and
+(envoy-go, the multiprocess, verified-github and
 visual jobs of .github/workflows/dispatch-browser.yaml, which run on its full lane alone, the
-lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those two
+lane ci.yaml's dispatch-browser job and dispatch-browser-nightly.yaml call it with: those three
 build the Dispatch server with cgo on, whose packages
 the go-envoy entry's build of the listener and natsd alone does not hold, the two jobs of
 .github/workflows/ci-job-dispatch-two-builds.yaml, whose ceiling step and twobuild test step build

@@ -360,7 +360,9 @@ func retirePlainRefreshTokens(ctx context.Context, people *store.PgPeopleStore, 
 // would otherwise go on naming its person for its thirty days, signed by the deployment's own
 // DISPATCH_SIGNING_KEY and confirmed by nobody. Dev sign-in has no issuer either and keeps its
 // cookie: it mints that cookie itself. That case is read from boot, which says what the
-// deployment configured, and not from signIn.
+// deployment configured, and not from signIn. The cookie identity reads browser principals from
+// people where it keeps them (auth.PrincipalStore: store.PgPeopleStore does), so a verified
+// sign-in's principal cookie names its principal (identity.CookieIdentity.Principal).
 func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people auth.PeopleStore, sessions auth.SessionStore, signIn *oidc.CodeFlow) identity.Identity {
 	if boot.IdentityHeader != "" {
 		return identity.HeaderIdentity{People: people}
@@ -376,6 +378,9 @@ func requestIdentityFor(boot bootConfig, signingKey auth.SigningKeys, people aut
 		return identity.NoBrowserIdentity{}
 	}
 	cookieIdentity := identity.CookieIdentity{SigningKey: signingKey, Sessions: sessions}
+	if principals, ok := people.(auth.PrincipalStore); ok {
+		cookieIdentity.Principals = principals
+	}
 	if signIn != nil {
 		cookieIdentity.Membership = &identity.Membership{People: people, Sessions: sessions, SignIn: signIn, Rule: signInRule(boot)}
 	}

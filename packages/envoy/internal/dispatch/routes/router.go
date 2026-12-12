@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -72,6 +73,12 @@ type AppContext struct {
 	// answer 503.
 	SignIn     *oidc.CodeFlow
 	SignInRule identity.SignInRule
+	// GitHubLink is AppContextOptions.GitHubLink: how a link start sends a browser to GitHub.
+	GitHubLink GitHubLink
+	// principals is People's durable browser principals where People keeps them
+	// (auth.PrincipalStore, as store.PgPeopleStore does), and nil otherwise: a verified sign-in then
+	// binds no principal (writeSignIn).
+	principals auth.PrincipalStore
 	// InsecureCookie drops the Secure attribute from every cookie the router sets, for browsers
 	// reaching Dispatch over plain http (cmd/dispatch: DISPATCH_INSECURE_COOKIE).
 	InsecureCookie bool
@@ -137,6 +144,10 @@ type AppContextOptions struct {
 	Identity    identity.Identity
 	SignIn      *oidc.CodeFlow
 	SignInRule  identity.SignInRule
+	// GitHubLink is how a person's browser links their GitHub account (cmd/dispatch:
+	// DISPATCH_APP_CLIENT_ID, DISPATCH_GITHUB_LINK_CLIENT_SECRET, DISPATCH_GITHUB_WEB_ORIGIN and
+	// DISPATCH_GITHUB_LINK_CALLBACK_URL); the zero value starts no link (authGitHubStart).
+	GitHubLink  GitHubLink
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
 	// NewIssueLabel and NewIssueSession configure the issue the search bar files from a person's
@@ -294,6 +305,9 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if opts.People == nil {
 		return nil, fmt.Errorf("BuildAppContext: People store required")
 	}
+	// A people store that keeps browser principals binds one at each verified sign-in; any other,
+	// a test's in-memory store among them, binds none.
+	principals, _ := opts.People.(auth.PrincipalStore)
 	if opts.SignIn != nil && opts.SignInRule == nil {
 		return nil, fmt.Errorf("BuildAppContext: SignIn requires a SignInRule")
 	}
@@ -330,6 +344,12 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 	if opts.AssetStore != nil {
 		dashboardAssets = apiAssets{store: opts.AssetStore}
 	}
+	// The account link's OAuth client, which refreshes and revokes linked tokens too, exists only
+	// where every setting a code exchange needs is set; the callback URL is the router's alone.
+	var githubOAuth *githuboauth.Client
+	if link := opts.GitHubLink; link.ClientID != "" && link.ClientSecret != "" && link.WebOrigin != "" {
+		githubOAuth = githuboauth.New(link.ClientID, link.ClientSecret, link.WebOrigin, opts.GitHubAPIBase)
+	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
 		Store:                    opts.Store,
 		Identity:                 opts.Identity,
@@ -358,6 +378,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		ConflictWorker:           opts.ConflictWorker,
 		App:                      opts.App,
 		GitHubAPIBase:            opts.GitHubAPIBase,
+		GitHubTokenKeys:          opts.SigningKey,
+		GitHubOAuth:              githubOAuth,
 		GitHubRate:               opts.GitHubRate,
 		OIDC:                     opts.OIDC,
 		BrokerTokens:             opts.BrokerTokens,
@@ -421,6 +443,8 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Store:             opts.Store,
 		SignIn:            opts.SignIn,
 		SignInRule:        opts.SignInRule,
+		GitHubLink:        opts.GitHubLink,
+		principals:        principals,
 		InsecureCookie:    opts.InsecureCookie,
 		devSignInHost:     devSignInHost,
 		devSignInOrigin:   devSignInOrigin,
@@ -560,6 +584,10 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	authStartPath.HandleFunc(mux, accesslog.HandlerFunc(authStartPath.Pattern(), r.googleSignInHere(r.authStart)))
 	authCallbackPath.HandleFunc(mux, accesslog.HandlerFunc(authCallbackPath.Pattern(), r.googleSignInHere(r.authCallback)))
 	authLogoutPath.HandleFunc(mux, accesslog.HandlerFunc(authLogoutPath.Pattern(), r.authLogout))
+	githubLinkStartRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkStartRoute.Pattern(), r.authGitHubStart))
+	githubLinkCallbackRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCallbackRoute.Pattern(), r.authGitHubCallback))
+	githubLinkRelayRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkRelayRoute.Pattern(), r.authGitHubRelay))
+	githubLinkCompleteRoute.HandleFunc(mux, accesslog.HandlerFunc(githubLinkCompleteRoute.Pattern(), r.authGitHubComplete))
 	authWhoamiPath.HandleFunc(mux, accesslog.HandlerFunc(authWhoamiPath.Pattern(), r.authWhoami))
 	cspReportsPath.HandleFunc(mux, accesslog.HandlerFunc(cspReportsPath.Pattern(), r.takeCSPReports))
 	rumForwardRoute.HandleFunc(mux, accesslog.HandlerFunc(rumForwardRoute.Pattern(), r.forwardRUM))
@@ -681,21 +709,39 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	subject := r.ctx.SignInRule.Subject(session.Claims)
-	if err := r.ctx.SignInRule.WriteSignIn(req.Context(), r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name); err != nil {
+	run, err := r.writeSignIn(req.Context(), email, subject, session)
+	if err != nil {
 		slog.Error("dispatch: record sign-in failed", "email", email, "error", err)
 		writeCodeError(w, http.StatusInternalServerError, "record sign-in", codeSigninRecordFailed)
 		return
 	}
-	if !r.issueSession(w, req, email, subject) {
+	if !r.issueSession(w, req, email, subject, run) {
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
 	http.Redirect(w, req, sanitizeNext(pending.Next), http.StatusFound)
 }
 
+// writeSignIn records the sign-in session verified under SignInRule for email, with the verified
+// name claim (SignInRule's WriteSignIn), and, where People keeps browser principals, binds the
+// account the verified ID token names (identity.VerifiedPrincipal: its issuer and subject) in the
+// same transaction (SignInRule's WriteVerifiedSignIn), answering the binding's run for the
+// principal cookie. It answers no run where People keeps none, and for a token naming no issuer or
+// subject, so such a sign-in issues a session cookie alone, and the person has no GitHub principal.
+func (r *router) writeSignIn(ctx context.Context, email, subject string, session oidc.Session) (string, error) {
+	principal, verified := identity.VerifiedPrincipal(session.Claims)
+	if r.ctx.principals == nil || !verified {
+		return "", r.ctx.SignInRule.WriteSignIn(ctx, r.ctx.People, email, subject, session.RefreshToken, session.Claims.Name)
+	}
+	return r.ctx.SignInRule.WriteVerifiedSignIn(ctx, r.ctx.principals, email, subject, session.RefreshToken, session.Claims.Name, principal)
+}
+
 // issueSession ensures the person's session generation and sets the session cookie a sign-in
 // issues, answering 500 when the generation cannot be recorded. authCallback and authDevSignIn
 // both mint through it, so a local dev sign-in carries exactly the cookie an issuer sign-in does.
+// run is the browser principal binding the sign-in made (writeSignIn), "" for none: with one, the
+// principal cookie that binds the session cookie's exact value to run is set beside it
+// (auth.IssuePrincipalSession), and the session cookie itself is the shape every build reads.
 //
 // subject is the account a sign-in under SignInRule just recorded, empty for a rule that records
 // none. After the generation is read, SignInRule.ConfirmCookie confirms the address's row still
@@ -704,7 +750,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 // generation past the one the cookie carries. So a cookie is issued only when the read generation
 // predates any such sign-in; otherwise the answer is 409 and no cookie. A nil SignInRule (no
 // sign-in issuer configured at all) has nothing to confirm.
-func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, subject string) bool {
+func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, subject, run string) bool {
 	generation := int64(0)
 	if r.ctx.Sessions != nil {
 		var err error
@@ -727,10 +773,20 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 			return false
 		}
 	}
-	w.Header().Add("Set-Cookie", auth.IssueSessionCookie(email, generation, r.ctx.SigningKey, !r.ctx.InsecureCookie))
+	if run == "" {
+		w.Header().Add("Set-Cookie", auth.IssueSessionCookie(email, generation, r.ctx.SigningKey, !r.ctx.InsecureCookie))
+		return true
+	}
+	session, principal := auth.IssuePrincipalSession(email, generation, run, r.ctx.SigningKey, !r.ctx.InsecureCookie)
+	w.Header().Add("Set-Cookie", session)
+	w.Header().Add("Set-Cookie", principal)
 	return true
 }
 
+// authLogout signs the browser's person out: it advances their session generation, so every
+// session cookie of theirs, and so every principal cookie bound to one, binds nothing, forgets
+// the sign-in's refresh token, and clears both cookies. It keeps the person's durable principal
+// binding and whatever is linked to their account, which their next verified sign-in finds again.
 func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	email, ok := r.login(w, req)
 	if !ok {
@@ -746,7 +802,8 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	if err := r.ctx.People.End(req.Context(), email); err != nil {
 		slog.Warn("dispatch: forget the sign-in's refresh token failed", "email", email, "error", err)
 	}
-	w.Header().Set("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
+	w.Header().Add("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
+	w.Header().Add("Set-Cookie", auth.ClearPrincipalCookie(!r.ctx.InsecureCookie))
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
@@ -762,6 +819,9 @@ type whoamiAnswer struct {
 	Kind      string   `json:"kind"`
 	Login     string   `json:"login"`
 	Origins   []string `json:"origins,omitempty"`
+	// PrincipalKey partitions browser answers without exposing the issuer or subject.
+	// A signing-key rotation changes it, which only discards answers the browser kept.
+	PrincipalKey string `json:"principal_key,omitempty"`
 }
 
 // authWhoami answers the signed-in person and event_head, the decimal id at or below which every
@@ -777,10 +837,12 @@ type whoamiAnswer struct {
 // Every other failure (the database or the horizon's pool not answering) is
 // EVENT_HEAD_READ_FAILED, which the page retries a few times and then shows as an error.
 func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
-	email, ok := r.login(w, req)
-	if !ok {
+	email, principal, verified, err := r.browserPrincipal(req)
+	if err != nil {
+		identity.WriteError(w, err)
 		return
 	}
+	accesslog.Note(req.Context(), accesslog.KindUser, email)
 	head, err := r.eventHead(req.Context())
 	if err != nil {
 		// A read the page's own leaving cut short says nothing of the database.
@@ -794,7 +856,12 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 		writeCodeError(w, http.StatusServiceUnavailable, "the event log's head could not be read", "EVENT_HEAD_READ_FAILED")
 		return
 	}
-	api.WriteJSON(w, http.StatusOK, whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins})
+	answer := whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins}
+	if verified {
+		payload := strconv.Itoa(len(principal.Issuer)) + ":" + principal.Issuer + strconv.Itoa(len(principal.Subject)) + ":" + principal.Subject
+		answer.PrincipalKey = r.ctx.SigningKey.SignFor("dispatch browser answer partition v1", payload)
+	}
+	api.WriteJSON(w, http.StatusOK, answer)
 }
 
 // apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.
@@ -1362,18 +1429,21 @@ func (r *router) googleSignInHere(next http.HandlerFunc) http.HandlerFunc {
 // there writes as no one. A document socket (opensDocumentSocket) is such a write there too, though
 // its upgrade is a GET: it carries the person's edits on the cookie alone, and it reads no
 // Authorization header, so one beside the cookie makes it no agent's. Everywhere else it is left
-// to the socket's own upgrade, which holds it to the page's origin. The RUM forward likewise
-// reads only person identity, so an Authorization header there never skips this guard. A POST
-// /api/csp-reports passes whatever cookie, Origin or Sec-Fetch-Site it carries, at a former
-// address's host too: a browser sends a page's CSP report with or without the reader's cookie and
-// with an Origin of its own choice, and the route reads no credential and writes nothing as anyone
-// (takeCSPReports).
+// to the socket's own upgrade, which holds it to the page's origin. The RUM forward, the GitHub
+// link start (authGitHubStart) and the link's completion (authGitHubComplete) likewise read only
+// person identity, so an Authorization header there never skips this guard, and a link start or
+// completion another site's page, or a page at another of the server's addresses, posts is
+// refused here. A POST /api/csp-reports passes whatever cookie, Origin or Sec-Fetch-Site it
+// carries, at a former address's host too: a browser sends a page's CSP report with or without
+// the reader's cookie and with an Origin of its own choice, and the route reads no credential and
+// writes nothing as anyone (takeCSPReports).
 func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		// The method and the headers are read before any cookie is parsed, as most requests are
 		// safe ones that open no document socket.
 		docSocket := opensDocumentSocket(req)
-		personRoute := docSocket || (req.Method == http.MethodPost && req.URL.Path == rumForwardPath)
+		personRoute := docSocket || (req.Method == http.MethodPost &&
+			(req.URL.Path == rumForwardPath || req.URL.Path == githubLinkStartPath || req.URL.Path == githubLinkCompletePath))
 		if (!personRoute && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "" || takesCSPReport(req))) ||
 			(!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req)) {
 			next.ServeHTTP(w, req)

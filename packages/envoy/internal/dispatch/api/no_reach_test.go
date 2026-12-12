@@ -729,6 +729,10 @@ var routesNoSeedAnswers = map[string]string{
 	// Served at both versions by one row each.
 	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
 	"GET /api/v2/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
+
+	// Served at both versions by one row; every caller of the probe is a header identity.
+	"GET /api/v1/me/github-account": "a verified browser principal, which a header identity never names",
+	"GET /api/v2/me/github-account": "a verified browser principal, which a header identity never names",
 }
 
 // routeProbeQueries are the queries the reads of each version that require one are sent, each
@@ -788,6 +792,13 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		// observation at its own clock, inside the hour on each side of the probe.
 		"GET /api/v1/projects/{key}/legion/observations": searchedWindow,
 		"GET /api/v2/projects/{key}/legion/observations": searchedWindow,
+
+		// A link, the blob and the line the read requires, into the repository of the path
+		// (routeProbePath's owner/repo), which no seeded project names: the read still reads which
+		// projects the caller sees and whether one of them names the repository, and answers no
+		// snippet, asking GitHub nothing.
+		"GET /api/v1/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
+		"GET /api/v2/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
 	}
 }
 
