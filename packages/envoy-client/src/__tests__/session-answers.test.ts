@@ -685,11 +685,13 @@ const page = (status: number, body: string, statusText = "") =>
 /** Each way a read fails that keeps the failure line, with the reason it gives (a pattern for an
  *  answer Dispatch did not write, whose reason names the request's URL) and how long a request
  *  waits on it. A reason a refusal carries a Dispatch code for opens with that code, since that
- *  is the word the person and the agent branch on. */
+ *  is the word the person and the agent branch on. A read of a hang ends only at its deadline
+ *  (`hangs`, see {@link failedRead}). */
 const failedReads: readonly {
   readonly kind: string;
   readonly reason: string | RegExp;
   readonly deadlineMs: number;
+  readonly hangs?: true;
   readonly respond: () => Response | Promise<Response>;
 }[] = [
   {
@@ -714,6 +716,7 @@ const failedReads: readonly {
     kind: "a hang past the deadline",
     reason: "Dispatch did not answer within 50 ms",
     deadlineMs: 50,
+    hangs: true,
     respond: () => new Promise<Response>(() => undefined),
   },
   {
@@ -790,6 +793,34 @@ function expectFailureLine(read: SessionAnswersRead, reason: string | RegExp): v
     source: "failure",
     reason: read.reason,
   });
+}
+
+/**
+ * What `read` answers. The deadline is a real timer in the code under test, so a read of a hang
+ * runs on Bun's fake clock, and the row moves the clock to the deadline: 1 ms short of it the read
+ * still waits, and at it the read answers. Any other read answers as Dispatch does.
+ */
+async function failedRead(
+  hangs: boolean,
+  deadlineMs: number,
+  read: () => Promise<SessionAnswersRead>
+): Promise<SessionAnswersRead> {
+  if (!hangs) return read();
+  jest.useFakeTimers();
+  let answered: SessionAnswersRead | undefined;
+  void read().then((value) => {
+    answered = value;
+  });
+  await turn();
+  jest.advanceTimersByTime(deadlineMs - 1);
+  await turn();
+  expect(answered).toBeUndefined();
+  jest.advanceTimersByTime(1);
+  await turn();
+  if (answered === undefined) {
+    throw new Error(`the read had not answered with the clock at its ${deadlineMs} ms deadline`);
+  }
+  return answered;
 }
 
 describe("readSessionAnswers", () => {
@@ -921,7 +952,7 @@ describe("readSessionAnswers", () => {
     expect(existsSync(cacheFile(root, session))).toBe(false);
   });
 
-  for (const { kind, reason, deadlineMs, respond } of failedReads) {
+  for (const { kind, reason, deadlineMs, hangs = false, respond } of failedReads) {
     test(`after an empty read, a failed read (${kind}) carries the failure line naming why`, async () => {
       let fail = false;
       const { fetchImpl } = fakeDispatchFetch({
@@ -942,7 +973,10 @@ describe("readSessionAnswers", () => {
         since: SINCE,
       });
       fail = true;
-      expectFailureLine(await readSessionAnswers({ ...options, deadlineMs }), reason);
+      expectFailureLine(
+        await failedRead(hangs, deadlineMs, () => readSessionAnswers({ ...options, deadlineMs })),
+        reason
+      );
     });
 
     test(`after a non-empty read, a failed read (${kind}) carries the cached list, its header naming why`, async () => {
@@ -959,7 +993,9 @@ describe("readSessionAnswers", () => {
       await readSessionAnswers({ ...options, now: () => NOW });
       fail = true;
       const later = NOW + 60_000;
-      const read = await readSessionAnswers({ ...options, now: () => later, deadlineMs });
+      const read = await failedRead(hangs, deadlineMs, () =>
+        readSessionAnswers({ ...options, now: () => later, deadlineMs })
+      );
       const readAt = new Date(NOW).toISOString();
       if (typeof reason === "string") expect(read.reason).toBe(reason);
       else expect(read.reason).toMatch(reason);
