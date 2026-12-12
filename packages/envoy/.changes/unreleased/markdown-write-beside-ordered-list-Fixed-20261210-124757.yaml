@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  A Markdown write (an upload of a whole document) that drops the paragraph before an ordered list
+  inside a list item now deletes that paragraph's element alone. Before, the server's port of
+  y-prosemirror's diff compared each list item's `label` and `listType`, which a write parsed from
+  Markdown holds as `•` and `bullet` while a page writes `1.` and `ordered` into an ordered list's
+  items, so the write matched no element of that list, rewrote the dropped paragraph's element to
+  hold the next paragraph's words and block id, and deleted the next paragraph's element with any
+  word a page was typing into it. The diff's match (`pmdoc.Update`) and the block-id carry of an
+  upload (`unchangedAttrs`) now leave a list item's `label` and `listType` out, as the page's
+  patched diff does; a list item's `checked` and `spread`, a heading's `id` and a footnote's
+  `label` still count, and an element the write updates still takes every attribute.
+time: 2026-12-10T12:47:57Z
+custom:
+    Issue: markdown-write-beside-ordered-list

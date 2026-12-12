@@ -358,6 +358,14 @@ func (a ListItemAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[ListItemAttrs](other)
 	return ok && equalAttr(a.Label, b.Label) && equalAttr(a.ListType, b.ListType) && equalAttr(a.Checked, b.Checked) && equalAttr(a.Spread, b.Spread)
 }
+
+// equalOutsideDerived is equal leaving out the label and the list type, the attributes the browser
+// editor derives on a list item (derivedAttrs).
+func (a ListItemAttrs) equalOutsideDerived(other CoreAttrs) bool {
+	b, ok := comparableCore[ListItemAttrs](other)
+	return ok && equalAttr(a.Checked, b.Checked) && equalAttr(a.Spread, b.Spread)
+}
+
 func (a TableCellAttrs) equal(other CoreAttrs) bool {
 	b, ok := comparableCore[TableCellAttrs](other)
 	return ok && equalNumberAttr(a.Colspan, b.Colspan) && equalNumberAttr(a.Rowspan, b.Rowspan) && equalAttr(a.Alignment, b.Alignment) &&
@@ -503,6 +511,8 @@ type attrVisit struct {
 	object       map[string]any
 	decls        []attrDecl
 	change       func(string) string
+	// leftOut is, for matchAttrs, the attributes the match leaves out (derivedAttrs).
+	leftOut map[string]struct{}
 }
 
 func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(any) (T, bool)) {
@@ -522,6 +532,9 @@ func visitAttr[T any](v *attrVisit, decl attrDecl, attr *Attr[T], decode func(an
 		}
 	case matchAttrs:
 		if v.found {
+			return
+		}
+		if _, out := v.leftOut[decl.name]; out {
 			return
 		}
 		raw := v.raw[decl.name]
@@ -782,19 +795,24 @@ func (c attrCodec[I]) decode(raw map[string]any, live, own, node bool) (I, carri
 	return core, v.carried
 }
 
-func (c attrCodec[I]) matches(raw map[string]any, core I, carried carriedAttrs, live, skipID bool) bool {
+// matches reports whether raw, an element's or a mark's attributes, hold what core and carried
+// say, but for leftOut, the attributes the match leaves out (derivedAttrs), whose values on either
+// side, well-formed or carried, decide nothing.
+func (c attrCodec[I]) matches(raw map[string]any, core I, carried carriedAttrs, live, skipID bool, leftOut map[string]struct{}) bool {
 	if any(core) != nil && !c.accepts(core) {
 		return false
 	}
-	_, v := c.visit(core, attrVisit{action: matchAttrs, raw: raw, carried: carried, live: live})
-	return !v.found && matchCarried(raw, carried, c.byName, skipID, v.matched)
+	_, v := c.visit(core, attrVisit{action: matchAttrs, raw: raw, carried: carried, live: live, leftOut: leftOut})
+	return !v.found && matchCarried(raw, carried, c.byName, leftOut, skipID, v.matched)
 }
 
-// matchCarried matches raw attributes outside the codec. matched accounts for
-// malformed declared attributes the codec compared already.
-func matchCarried(raw map[string]any, carried carriedAttrs, declared map[string]struct{}, skipID bool, matched int) bool {
+// matchCarried matches raw attributes outside the codec, leaving out those leftOut names.
+// matched accounts for malformed declared attributes the codec compared already.
+func matchCarried(raw map[string]any, carried carriedAttrs, declared, leftOut map[string]struct{}, skipID bool, matched int) bool {
 	for name, value := range raw {
-		if _, known := declared[name]; known || skipID && name == BlockIDAttr {
+		_, known := declared[name]
+		_, out := leftOut[name]
+		if known || out || skipID && name == BlockIDAttr {
 			continue
 		}
 		if !sameCarriedValue(value, carried[name]) {
@@ -804,8 +822,8 @@ func matchCarried(raw map[string]any, carried carriedAttrs, declared map[string]
 			matched++
 		}
 	}
-	for _, value := range carried {
-		if value != nil {
+	for name, value := range carried {
+		if _, out := leftOut[name]; value != nil && !out {
 			matched--
 		}
 	}

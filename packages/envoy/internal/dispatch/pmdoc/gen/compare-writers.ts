@@ -1,7 +1,9 @@
 // compare-writers.ts - every pmdoc fixture written by each of this repository's Markdown writers
-// at two checkouts, and each block whose writing changed between them, classified.
+// at two checkouts, and each block whose writing changed between them, classified; with --exact,
+// each writing that changed at all.
 //
 //   bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]
+//     [--exact]
 //
 // Run it from pmdoc. Each checkout is the root of a checkout of this repository with its
 // dependencies installed (`bun install`); Go must be on PATH.
@@ -30,14 +32,14 @@
 //             what a person's browser stores.
 // Each checkout's Proof editor is imported by absolute path, so it resolves its own dependencies.
 //
-// How it classifies. The head may change how the words under a span mark are written, and the
-// bytes the writer sizes from their written width, and make no other edit. The span marks are the
-// six marks the Proof editor writes as a `<span>` around their words (SPAN_MARKS: Proof's
-// authorship, flag, approval, comment and suggestion, and Dispatch's ask). The head writes the
-// words of each span, their text and each mark in them, in the bytes it writes them in at the
-// same place with that span's own mark taken off and every other mark kept, with one exception: a
-// backslash that ends them, and so would escape the closing tag's `<`, is written as two
-// (writeSpanMark, packages/proof-editor/src/proof-mark-writer.ts). A Proof mark writes an ask
+// How it classifies, without --exact. The head may change how the words under a span mark are
+// written, and the bytes the writer sizes from their written width, and make no other edit. The
+// span marks are the six marks the Proof editor writes as a `<span>` around their words
+// (SPAN_MARKS: Proof's authorship, flag, approval, comment and suggestion, and Dispatch's ask). The
+// head writes the words of each span, their text and each mark in them, in the bytes it writes them
+// in at the same place with that span's own mark taken off and every other mark kept, with one
+// exception: a backslash that ends them, and so would escape the closing tag's `<`, is written as
+// two (writeSpanMark, packages/proof-editor/src/proof-mark-writer.ts). A Proof mark writes an ask
 // inside it as the ask's words alone (withoutAsks there), so its words may instead take the bytes
 // they take with that ask taken off them too. Every byte outside the spans keeps the base's
 // writing, the text right before a span included: that text sees the span's opening tag after it,
@@ -91,6 +93,15 @@
 // It prints one line per differing block, then a count per writer and class. When any block is
 // other, it then lists each such block and exits 1. Otherwise its last lines list each entry and
 // block whose writing changed as span-content, and it exits 0.
+//
+// With --exact it permits no class, for a change that must leave every writer's bytes as they
+// were. Each writing, of a block alone or of a whole document, fails when its UTF-8 bytes differ
+// between base and head, when one checkout writes it and the other throws, or when both throw
+// with different errors. It prints one line per failure, naming the entry, the block, the writer
+// and the first differing byte: its offset, and its value at each checkout (`end` past the last
+// byte of a writing). Then it prints a count per writer, and exits 1 on any failure and 0 only
+// when no writing differs. It writes no neutralized copy and no copy without one span mark: only
+// the classes read them.
 import {
   copyFileSync,
   existsSync,
@@ -111,9 +122,14 @@ import type * as Yjs from "yjs";
 import { parseScriptArgs } from "./args.ts";
 
 const usage =
-  "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>]";
+  "usage: bun run gen/compare-writers.ts --base <checkout> --head <checkout> [--fixtures <file>] [--exact]";
 const { values } = parseScriptArgs(usage, {
-  options: { base: { type: "string" }, head: { type: "string" }, fixtures: { type: "string" } },
+  options: {
+    base: { type: "string" },
+    head: { type: "string" },
+    fixtures: { type: "string" },
+    exact: { type: "boolean" },
+  },
   allowPositionals: false,
 });
 if (values.base === undefined || values.head === undefined) {
@@ -121,6 +137,7 @@ if (values.base === undefined || values.head === undefined) {
   process.exit(2);
 }
 const checkouts = { base: resolve(values.base), head: resolve(values.head) };
+const exact = values.exact ?? false;
 
 type Rendering = { markdown: string } | { error: string };
 type Writer = "go" | "headless" | "live";
@@ -832,6 +849,30 @@ function classify(
   return eachSpanOwn && spansIn(head.markdown) ? "span-content" : "other";
 }
 
+const utf8 = new TextEncoder();
+/** The byte at `offset` as --exact names it: its value in hex, or `end` past the last byte. */
+const byteAt = (bytes: Uint8Array, offset: number) =>
+  offset < bytes.length ? `0x${bytes[offset].toString(16).padStart(2, "0")}` : "end";
+
+/**
+ * How head's rendering differs from base's, for --exact, or undefined when it does not: where
+ * two writings' UTF-8 bytes first differ, which checkout throws where one writes and the other
+ * throws, or that both throw with different errors.
+ */
+function exactDifference(base: Rendering, head: Rendering): string | undefined {
+  if ("markdown" in base && "markdown" in head) {
+    const want = utf8.encode(base.markdown);
+    const got = utf8.encode(head.markdown);
+    let offset = 0;
+    while (offset < want.length && offset < got.length && want[offset] === got[offset]) offset++;
+    if (offset === want.length && offset === got.length) return undefined;
+    return `first differing byte at offset ${offset}, base ${byteAt(want, offset)} head ${byteAt(got, offset)}`;
+  }
+  if ("error" in base && "error" in head)
+    return base.error === head.error ? undefined : "both throw, with different errors";
+  return "error" in base ? "base throws, head writes" : "base writes, head throws";
+}
+
 // One happy-dom window serves every editor of both checkouts; it is the global one, as
 // tests/dom-window.ts installs it, because the editor draws from `globalThis.document`.
 const window = new Window();
@@ -863,13 +904,13 @@ const fixtures = values.fixtures
     ];
 
 // Every document written, in one list each writer takes whole: per entry its whole document, then
-// each of its blocks alone, then the neutralized copy of each whole document and each block holding
-// a span mark (`neutral`, its index in that list), then each one's copies without one span mark
-// (`ownMarkOff`), which only the head writes. A copy that another unit's copy already is takes that
-// one's index. Every block of every entry is written, not only the blocks of an entry whose whole
-// writing differs: a run writes about 3,000 documents at the base and 3,300 at the head, in under
-// a minute each, most of it in the live editor (a fresh editor for each), and each checkout's
-// `go test` takes 1.5 to 3 s with its build cached (9 s without).
+// each of its blocks alone, then, without --exact, the neutralized copy of each whole document and
+// each block holding a span mark (`neutral`, its index in that list), then each one's copies
+// without one span mark (`ownMarkOff`), which only the head writes. A copy that another unit's copy
+// already is takes that one's index. Every block of every entry is written, not only the blocks of
+// an entry whose whole writing differs: a run writes about 3,000 documents at the base and 3,300 at
+// the head, in under a minute each, most of it in the live editor (a fresh editor for each), and
+// each checkout's `go test` takes 1.5 to 3 s with its build cached (9 s without).
 type Unit = {
   entry: string;
   block: number | "whole";
@@ -894,7 +935,8 @@ const listed = (copy: DocumentJSON) => {
   listedCopies.set(key, index);
   return index;
 };
-const marked = units.filter((unit) => holdsSpanMark(unit.doc));
+// Only the classes read a copy, so --exact writes none.
+const marked = exact ? [] : units.filter((unit) => holdsSpanMark(unit.doc));
 for (const unit of marked) unit.neutral = listed(neutralized(unit.doc));
 // The documents both checkouts write.
 const atBoth = documents.length;
@@ -917,18 +959,59 @@ for (const writer of writers) {
 }
 await window.happyDOM.close();
 
-const counts = Object.fromEntries(
-  writers.map((writer) => [writer, Object.fromEntries(classes.map((name) => [name, 0]))])
-) as Record<Writer, Record<Class, number>>;
+const blocks = units.length - fixtures.length;
 // Blocks a writer refuses at both checkouts alike: no difference, but nothing compared either.
 const refusedByBoth: Record<Writer, number> = { go: 0, headless: 0, live: 0 };
-const failures: string[] = [];
-// Each block written as span-content, with the writers that write it so, in the order listed.
-const edits = new Map<string, Writer[]>();
 // Each writer's blocks are listed first, then its whole documents, as their units stand in order.
 const blocksFirst = [...units.entries()].sort(
   ([, left], [, right]) => Number(left.block === "whole") - Number(right.block === "whole")
 );
+
+if (exact) {
+  // No class: every writing that differs fails, a whole document's as well as a block's.
+  const differing = Object.fromEntries(
+    writers.map((writer) => [writer, { blocks: 0, whole: 0 }])
+  ) as Record<Writer, { blocks: number; whole: number }>;
+  const differences: string[] = [];
+  for (const writer of writers) {
+    const { base, head } = renderings[writer];
+    for (const [index, unit] of blocksFirst) {
+      const difference = exactDifference(base[index], head[index]);
+      if (difference === undefined) {
+        if ("error" in base[index] && unit.block !== "whole") refusedByBoth[writer]++;
+        continue;
+      }
+      differing[writer][unit.block === "whole" ? "whole" : "blocks"]++;
+      const failure = `${unit.entry} block ${unit.block} (${writer}): ${difference}`;
+      console.log(`${failure}; base ${show(base[index])} head ${show(head[index])}`);
+      differences.push(failure);
+    }
+  }
+  console.log(
+    `\nsummary (--exact): ${blocks} blocks of ${fixtures.length} entries and each entry's whole document, compared byte for byte`
+  );
+  console.log(`  base ${checkouts.base}\n  head ${checkouts.head}`);
+  for (const writer of writers) {
+    const { blocks: changed, whole } = differing[writer];
+    console.log(
+      `  ${writer}: ${changed} blocks and ${whole} whole documents differ; refused at both: ${refusedByBoth[writer]}`
+    );
+  }
+  if (differences.length > 0) {
+    console.log(`\nFAIL: ${differences.length} writings differ between base and head:`);
+    for (const difference of differences) console.log(`  ${difference}`);
+    process.exit(1);
+  }
+  console.log("\nOK: every writing is the same at base and head, byte for byte");
+  process.exit(0);
+}
+
+const counts = Object.fromEntries(
+  writers.map((writer) => [writer, Object.fromEntries(classes.map((name) => [name, 0]))])
+) as Record<Writer, Record<Class, number>>;
+const failures: string[] = [];
+// Each block written as span-content, with the writers that write it so, in the order listed.
+const edits = new Map<string, Writer[]>();
 for (const writer of writers) {
   const { base, head } = renderings[writer];
   for (const [index, unit] of blocksFirst) {
@@ -975,7 +1058,6 @@ for (const writer of writers) {
   }
 }
 
-const blocks = units.length - fixtures.length;
 const markedBlocks = units.filter((unit) => unit.block !== "whole" && unit.neutral !== undefined);
 console.log(
   `\nsummary: ${blocks} blocks of ${fixtures.length} entries, ${markedBlocks.length} of them holding ${spanMarked}`

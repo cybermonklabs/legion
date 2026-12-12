@@ -81,7 +81,7 @@ index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..c9635eb276f4c8e0b1fa3b4f57b6b100
       * View is ready to listen to changes. Register observers.
       * @param {any} prosemirrorView
 diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
-index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273c8df454b 100644
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..0cec965be1d9e55e0a0083381d3dfbf802b6b73a 100644
 --- a/dist/y-prosemirror.cjs
 +++ b/dist/y-prosemirror.cjs
 @@ -297,10 +297,14 @@ const ySyncPlugin = (yXmlFragment, {
@@ -100,7 +100,25 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
                  }, ySyncPluginKey);
                });
              }
-@@ -354,23 +358,67 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
+@@ -331,7 +335,16 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
+         relSel.anchor,
+         binding.mapping
+       );
+-      tr.setSelection(prosemirrorState.NodeSelection.create(tr.doc, anchor));
++      // A node selection where a node still starts at the anchor. Where a remote change removed
++      // the selected node and no node starts at its place, or the place lies past the new
++      // document, `NodeSelection` would throw before `_typeChanged` dispatches its replace, and the
++      // editor would keep its old document and write it back: select near the place instead.
++      const $anchor = anchor === null ? null : tr.doc.resolve(math__namespace.min(math__namespace.max(anchor, 0), tr.doc.content.size));
++      tr.setSelection(
++        $anchor === null || ($anchor.pos === anchor && $anchor.nodeAfter !== null)
++          ? prosemirrorState.NodeSelection.create(tr.doc, anchor)
++          : prosemirrorState.Selection.near($anchor)
++      );
+     } else {
+       const anchor = relativePositionToAbsolutePosition(
+         binding.doc,
+@@ -354,23 +367,67 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
  };
  
  /**
@@ -171,7 +189,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
  /**
   * Binding for prosemirror.
   *
-@@ -408,9 +456,14 @@ class ProsemirrorBinding {
+@@ -408,9 +465,14 @@ class ProsemirrorBinding {
      this.beforeTransactionSelection = null;
      this.beforeAllTransactions = () => {
        if (this.beforeTransactionSelection === null && this.prosemirrorView != null) {
@@ -187,7 +205,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
          );
        }
      };
-@@ -418,6 +471,75 @@ class ProsemirrorBinding {
+@@ -418,6 +480,75 @@ class ProsemirrorBinding {
        this.beforeTransactionSelection = null;
      };
      this._domSelectionInView = null;
@@ -263,7 +281,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
    }
  
    /**
-@@ -441,33 +563,71 @@ class ProsemirrorBinding {
+@@ -441,33 +572,71 @@ class ProsemirrorBinding {
      return this._domSelectionInView
    }
  
@@ -351,7 +369,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
    }
  
    /**
-@@ -484,6 +644,7 @@ class ProsemirrorBinding {
+@@ -484,6 +653,7 @@ class ProsemirrorBinding {
    }
  
    unrenderSnapshot () {
@@ -359,7 +377,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.mapping.clear();
      this.mux(() => {
        const fragmentContent = this.type.toArray().map((t) =>
-@@ -505,6 +666,7 @@ class ProsemirrorBinding {
+@@ -505,6 +675,7 @@ class ProsemirrorBinding {
    }
  
    _forceRerender () {
@@ -367,7 +385,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.mapping.clear();
      this.mux(() => {
        // If this is a forced rerender, this might neither happen as a pm change nor within a Yjs
-@@ -591,6 +753,7 @@ class ProsemirrorBinding {
+@@ -591,6 +762,7 @@ class ProsemirrorBinding {
        }
      }
      // clear mapping because we are going to rerender
@@ -375,7 +393,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.mapping.clear();
      this.mux(() => {
        historyDoc.transact((transaction) => {
-@@ -675,6 +838,8 @@ class ProsemirrorBinding {
+@@ -675,6 +847,8 @@ class ProsemirrorBinding {
        return
      }
      this.mux(() => {
@@ -384,7 +402,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
        /**
         * @param {any} _
         * @param {Y.AbstractType<any>} type
-@@ -712,19 +877,38 @@ class ProsemirrorBinding {
+@@ -712,19 +886,38 @@ class ProsemirrorBinding {
        ) {
          tr.scrollIntoView();
        }
@@ -425,7 +443,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
        );
      }, ySyncPluginKey);
    }
-@@ -737,6 +921,7 @@ class ProsemirrorBinding {
+@@ -737,6 +930,7 @@ class ProsemirrorBinding {
      if (this.prosemirrorView != null) this.destroy();
      this.prosemirrorView = prosemirrorView;
      this.doc.on('beforeAllTransactions', this.beforeAllTransactions);
@@ -433,7 +451,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.doc.on('afterAllTransactions', this.afterAllTransactions);
      this.type.observeDeep(this._observeFunction);
    }
-@@ -744,8 +929,10 @@ class ProsemirrorBinding {
+@@ -744,8 +938,10 @@ class ProsemirrorBinding {
    destroy () {
      if (this.prosemirrorView == null) return
      this.prosemirrorView = null;
@@ -444,7 +462,109 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
      this.doc.off('afterAllTransactions', this.afterAllTransactions);
    }
  }
-@@ -1418,12 +1605,24 @@ const setMeta = (view, key, value) => {
+@@ -982,12 +1178,13 @@ const isObject = (val) => typeof val === 'object' && val !== null;
+ /**
+  * @param {any} pattrs
+  * @param {any} yattrs
++ * @param {ReadonlyArray<string>} [leftOut] the names of attributes neither side's keys hold
+  */
+-const equalAttrs = (pattrs, yattrs) => {
+-  const keys = Object.keys(pattrs).filter((key) => pattrs[key] !== null);
++const equalAttrs = (pattrs, yattrs, leftOut = []) => {
++  const keys = Object.keys(pattrs).filter((key) => pattrs[key] !== null && !leftOut.includes(key));
+   let eq =
+     keys.length ===
+-      (yattrs == null ? 0 : Object.keys(yattrs).filter((key) => yattrs[key] !== null).length);
++      (yattrs == null ? 0 : Object.keys(yattrs).filter((key) => yattrs[key] !== null && !leftOut.includes(key)).length);
+   for (let i = 0; i < keys.length && eq; i++) {
+     const key = keys[i];
+     const l = pattrs[key];
+@@ -1053,8 +1250,12 @@ const equalYTypePNode = (ytype, pnode) => {
+     matchNodeName(ytype, pnode)
+   ) {
+     const normalizedContent = normalizePNodeContent(pnode);
++    // A node spec's `derivedAttrs` names the attributes the editor derives from the document, such
++    // as an ordered list item's label, which may differ from the stored ones: they stay out of the
++    // match, so the scans still match the child and the diff writes no other child in its place.
++    // `updateDerivedAttrs` still writes them on the child matched.
+     return ytype._length === normalizedContent.length &&
+-      equalAttrs(ytype.getAttributes(), pnode.attrs) &&
++      equalAttrs(ytype.getAttributes(), pnode.attrs, pnode.type.spec.derivedAttrs) &&
+       ytype.toArray().every((ychild, i) =>
+         equalYTypePNode(ychild, normalizedContent[i])
+       )
+@@ -1063,6 +1264,38 @@ const equalYTypePNode = (ytype, pnode) => {
+     equalYTextPText(ytype, pnode)
+ };
+ 
++/**
++ * Writes each attribute a node's spec lists as `derivedAttrs` that differs, down a subtree
++ * `equalYTypePNode` matched with those attributes left out, as an update writes every attribute
++ * of an element: the derived attributes decide no match, but they still reach Yjs. It maps each
++ * descendant to its node, as the diff maps every child it matches: a later remote change rebuilds
++ * the elements it changed and reuses the mapped node of every other one, which would otherwise be
++ * the node from before the editor derived its attributes.
++ *
++ * @param {Y.XmlElement|Y.XmlText|Y.XmlHook} ytype
++ * @param {any|Array<any>} pnode
++ * @param {BindingMetadata} meta
++ */
++const updateDerivedAttrs = (ytype, pnode, meta) => {
++  if (ytype instanceof Y__namespace.XmlElement && !(pnode instanceof Array)) {
++    for (const key of pnode.type.spec.derivedAttrs || []) {
++      const value = pnode.attrs[key];
++      if (value !== null && value !== undefined) {
++        if (ytype.getAttribute(key) !== value) {
++          ytype.setAttribute(key, value);
++        }
++      } else if (ytype.getAttribute(key) !== undefined) {
++        ytype.removeAttribute(key);
++      }
++    }
++    const normalizedContent = normalizePNodeContent(pnode);
++    ytype.toArray().forEach((ychild, i) => {
++      meta.mapping.set(ychild, normalizedContent[i]);
++      updateDerivedAttrs(ychild, normalizedContent[i], meta);
++    });
++  }
++};
++
+ /**
+  * @param {PModel.Node | Array<PModel.Node> | undefined} mapped
+  * @param {PModel.Node | Array<PModel.Node>} pcontent
+@@ -1252,6 +1485,8 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   const minCnt = math__namespace.min(pChildCnt, yChildCnt);
+   let left = 0;
+   let right = 0;
++  // The children the scans match through `equalYTypePNode`, whose derived attributes may differ.
++  const matchedByEquality = [];
+   // find number of matching elements from left
+   for (; left < minCnt; left++) {
+     const leftY = yChildren[left];
+@@ -1260,6 +1495,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       if (equalYTypePNode(leftY, leftP)) {
+         // update mapping
+         meta.mapping.set(leftY, leftP);
++        matchedByEquality.push([leftY, leftP]);
+       } else {
+         break
+       }
+@@ -1273,12 +1509,14 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       if (equalYTypePNode(rightY, rightP)) {
+         // update mapping
+         meta.mapping.set(rightY, rightP);
++        matchedByEquality.push([rightY, rightP]);
+       } else {
+         break
+       }
+     }
+   }
+   y.transact(() => {
++    matchedByEquality.forEach(([ytype, pnode]) => updateDerivedAttrs(ytype, pnode, meta));
+     // try to compare and update
+     while (yChildCnt - left - right > 0 && pChildCnt - left - right > 0) {
+       const leftY = yChildren[left];
+@@ -1418,12 +1656,24 @@ const setMeta = (view, key, value) => {
  /**
   * Transforms a Prosemirror based absolute position to a Yjs Cursor (relative position in the Yjs model).
   *
@@ -470,7 +590,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
    if (pos === 0) {
      // if the type is later populated, we want to retain the 0 position (hence assoc=-1)
      return Y__namespace.createRelativePositionFromTypeIndex(type, 0, type.length === 0 ? -1 : 0)
-@@ -1432,6 +1631,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
+@@ -1432,6 +1682,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
     * @type {any}
     */
    let n = type._first === null ? null : /** @type {Y.ContentType} */ (type._first.content).type;
@@ -497,7 +617,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
    while (n !== null && type !== n) {
      if (n instanceof Y__namespace.XmlText) {
        if (n._length >= pos) {
-@@ -2006,13 +2225,20 @@ const yCursorPlugin = (
+@@ -2006,13 +2276,20 @@ const yCursorPlugin = (
          const current = awareness.getLocalState() || {};
          if (view.hasFocus()) {
            const selection = getSelection(view.state);
@@ -519,7 +639,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
            );
            /**
             * @type {Y.RelativePosition}
-@@ -2020,7 +2246,8 @@ const yCursorPlugin = (
+@@ -2020,7 +2297,8 @@ const yCursorPlugin = (
            const head = absolutePositionToRelativePosition(
              selection.head,
              ystate.type,
@@ -529,7 +649,7 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..5c94f6fe30f9352ec7eb3d3774d32273
            );
            if (
              current.cursor == null ||
-@@ -2145,9 +2372,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+@@ -2145,9 +2423,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
        const hasUndoOps = undoManager.undoStack.length > 0;
        const hasRedoOps = undoManager.redoStack.length > 0;
        if (binding) {
@@ -642,9 +762,18 @@ index fde71ca21d91fa5abb6c345db1991df1fc32865f..998408829ea8221c987c00ad71e6eb6f
            if (
              current.cursor == null ||
 diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
-index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d5e53a390 100644
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..139850d53920e479828429e3398ac6626b4a303c 100644
 --- a/src/plugins/sync-plugin.js
 +++ b/src/plugins/sync-plugin.js
+@@ -4,7 +4,7 @@
+ 
+ import { createMutex } from 'lib0/mutex'
+ import * as PModel from 'prosemirror-model'
+-import { AllSelection, Plugin, TextSelection, NodeSelection } from "prosemirror-state"; // eslint-disable-line
++import { AllSelection, Plugin, Selection, TextSelection, NodeSelection } from "prosemirror-state"; // eslint-disable-line
+ import * as math from 'lib0/math'
+ import * as object from 'lib0/object'
+ import * as set from 'lib0/set'
 @@ -223,10 +223,14 @@ export const ySyncPlugin = (yXmlFragment, {
                    um.stopCapturing()
                  }
@@ -661,7 +790,25 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
                  }, ySyncPluginKey)
                })
              }
-@@ -280,23 +284,67 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
+@@ -257,7 +261,16 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
+         relSel.anchor,
+         binding.mapping
+       )
+-      tr.setSelection(NodeSelection.create(tr.doc, anchor))
++      // A node selection where a node still starts at the anchor. Where a remote change removed
++      // the selected node and no node starts at its place, or the place lies past the new
++      // document, `NodeSelection` would throw before `_typeChanged` dispatches its replace, and the
++      // editor would keep its old document and write it back: select near the place instead.
++      const $anchor = anchor === null ? null : tr.doc.resolve(math.min(math.max(anchor, 0), tr.doc.content.size))
++      tr.setSelection(
++        $anchor === null || ($anchor.pos === anchor && $anchor.nodeAfter !== null)
++          ? NodeSelection.create(tr.doc, anchor)
++          : Selection.near($anchor)
++      )
+     } else {
+       const anchor = relativePositionToAbsolutePosition(
+         binding.doc,
+@@ -280,23 +293,67 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
  }
  
  /**
@@ -732,7 +879,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
  /**
   * Binding for prosemirror.
   *
-@@ -334,9 +382,14 @@ export class ProsemirrorBinding {
+@@ -334,9 +391,14 @@ export class ProsemirrorBinding {
      this.beforeTransactionSelection = null
      this.beforeAllTransactions = () => {
        if (this.beforeTransactionSelection === null && this.prosemirrorView != null) {
@@ -748,7 +895,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
          )
        }
      }
-@@ -344,6 +397,75 @@ export class ProsemirrorBinding {
+@@ -344,6 +406,75 @@ export class ProsemirrorBinding {
        this.beforeTransactionSelection = null
      }
      this._domSelectionInView = null
@@ -824,7 +971,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
    }
  
    /**
-@@ -367,33 +489,71 @@ export class ProsemirrorBinding {
+@@ -367,33 +498,71 @@ export class ProsemirrorBinding {
      return this._domSelectionInView
    }
  
@@ -912,7 +1059,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
    }
  
    /**
-@@ -410,6 +570,7 @@ export class ProsemirrorBinding {
+@@ -410,6 +579,7 @@ export class ProsemirrorBinding {
    }
  
    unrenderSnapshot () {
@@ -920,7 +1067,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.mapping.clear()
      this.mux(() => {
        const fragmentContent = this.type.toArray().map((t) =>
-@@ -431,6 +592,7 @@ export class ProsemirrorBinding {
+@@ -431,6 +601,7 @@ export class ProsemirrorBinding {
    }
  
    _forceRerender () {
@@ -928,7 +1075,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.mapping.clear()
      this.mux(() => {
        // If this is a forced rerender, this might neither happen as a pm change nor within a Yjs
-@@ -517,6 +679,7 @@ export class ProsemirrorBinding {
+@@ -517,6 +688,7 @@ export class ProsemirrorBinding {
        }
      }
      // clear mapping because we are going to rerender
@@ -936,7 +1083,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.mapping.clear()
      this.mux(() => {
        historyDoc.transact((transaction) => {
-@@ -601,6 +764,8 @@ export class ProsemirrorBinding {
+@@ -601,6 +773,8 @@ export class ProsemirrorBinding {
        return
      }
      this.mux(() => {
@@ -945,7 +1092,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
        /**
         * @param {any} _
         * @param {Y.AbstractType<any>} type
-@@ -638,19 +803,38 @@ export class ProsemirrorBinding {
+@@ -638,19 +812,38 @@ export class ProsemirrorBinding {
        ) {
          tr.scrollIntoView()
        }
@@ -986,7 +1133,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
        )
      }, ySyncPluginKey)
    }
-@@ -663,6 +847,7 @@ export class ProsemirrorBinding {
+@@ -663,6 +856,7 @@ export class ProsemirrorBinding {
      if (this.prosemirrorView != null) this.destroy()
      this.prosemirrorView = prosemirrorView
      this.doc.on('beforeAllTransactions', this.beforeAllTransactions)
@@ -994,7 +1141,7 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.doc.on('afterAllTransactions', this.afterAllTransactions)
      this.type.observeDeep(this._observeFunction)
    }
-@@ -670,8 +855,10 @@ export class ProsemirrorBinding {
+@@ -670,8 +864,10 @@ export class ProsemirrorBinding {
    destroy () {
      if (this.prosemirrorView == null) return
      this.prosemirrorView = null
@@ -1005,6 +1152,108 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..a8ee5e5e4767d3e0aa60639e0aad102d
      this.doc.off('afterAllTransactions', this.afterAllTransactions)
    }
  }
+@@ -908,12 +1104,13 @@ const isObject = (val) => typeof val === 'object' && val !== null
+ /**
+  * @param {any} pattrs
+  * @param {any} yattrs
++ * @param {ReadonlyArray<string>} [leftOut] the names of attributes neither side's keys hold
+  */
+-const equalAttrs = (pattrs, yattrs) => {
+-  const keys = Object.keys(pattrs).filter((key) => pattrs[key] !== null)
++const equalAttrs = (pattrs, yattrs, leftOut = []) => {
++  const keys = Object.keys(pattrs).filter((key) => pattrs[key] !== null && !leftOut.includes(key))
+   let eq =
+     keys.length ===
+-      (yattrs == null ? 0 : Object.keys(yattrs).filter((key) => yattrs[key] !== null).length)
++      (yattrs == null ? 0 : Object.keys(yattrs).filter((key) => yattrs[key] !== null && !leftOut.includes(key)).length)
+   for (let i = 0; i < keys.length && eq; i++) {
+     const key = keys[i]
+     const l = pattrs[key]
+@@ -979,8 +1176,12 @@ const equalYTypePNode = (ytype, pnode) => {
+     matchNodeName(ytype, pnode)
+   ) {
+     const normalizedContent = normalizePNodeContent(pnode)
++    // A node spec's `derivedAttrs` names the attributes the editor derives from the document, such
++    // as an ordered list item's label, which may differ from the stored ones: they stay out of the
++    // match, so the scans still match the child and the diff writes no other child in its place.
++    // `updateDerivedAttrs` still writes them on the child matched.
+     return ytype._length === normalizedContent.length &&
+-      equalAttrs(ytype.getAttributes(), pnode.attrs) &&
++      equalAttrs(ytype.getAttributes(), pnode.attrs, pnode.type.spec.derivedAttrs) &&
+       ytype.toArray().every((ychild, i) =>
+         equalYTypePNode(ychild, normalizedContent[i])
+       )
+@@ -989,6 +1190,38 @@ const equalYTypePNode = (ytype, pnode) => {
+     equalYTextPText(ytype, pnode)
+ }
+ 
++/**
++ * Writes each attribute a node's spec lists as `derivedAttrs` that differs, down a subtree
++ * `equalYTypePNode` matched with those attributes left out, as an update writes every attribute
++ * of an element: the derived attributes decide no match, but they still reach Yjs. It maps each
++ * descendant to its node, as the diff maps every child it matches: a later remote change rebuilds
++ * the elements it changed and reuses the mapped node of every other one, which would otherwise be
++ * the node from before the editor derived its attributes.
++ *
++ * @param {Y.XmlElement|Y.XmlText|Y.XmlHook} ytype
++ * @param {any|Array<any>} pnode
++ * @param {BindingMetadata} meta
++ */
++const updateDerivedAttrs = (ytype, pnode, meta) => {
++  if (ytype instanceof Y.XmlElement && !(pnode instanceof Array)) {
++    for (const key of pnode.type.spec.derivedAttrs || []) {
++      const value = pnode.attrs[key]
++      if (value !== null && value !== undefined) {
++        if (ytype.getAttribute(key) !== value) {
++          ytype.setAttribute(key, value)
++        }
++      } else if (ytype.getAttribute(key) !== undefined) {
++        ytype.removeAttribute(key)
++      }
++    }
++    const normalizedContent = normalizePNodeContent(pnode)
++    ytype.toArray().forEach((ychild, i) => {
++      meta.mapping.set(ychild, normalizedContent[i])
++      updateDerivedAttrs(ychild, normalizedContent[i], meta)
++    })
++  }
++}
++
+ /**
+  * @param {PModel.Node | Array<PModel.Node> | undefined} mapped
+  * @param {PModel.Node | Array<PModel.Node>} pcontent
+@@ -1178,6 +1411,8 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   const minCnt = math.min(pChildCnt, yChildCnt)
+   let left = 0
+   let right = 0
++  // The children the scans match through `equalYTypePNode`, whose derived attributes may differ.
++  const matchedByEquality = []
+   // find number of matching elements from left
+   for (; left < minCnt; left++) {
+     const leftY = yChildren[left]
+@@ -1186,6 +1421,7 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       if (equalYTypePNode(leftY, leftP)) {
+         // update mapping
+         meta.mapping.set(leftY, leftP)
++        matchedByEquality.push([leftY, leftP])
+       } else {
+         break
+       }
+@@ -1199,12 +1435,14 @@ export const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       if (equalYTypePNode(rightY, rightP)) {
+         // update mapping
+         meta.mapping.set(rightY, rightP)
++        matchedByEquality.push([rightY, rightP])
+       } else {
+         break
+       }
+     }
+   }
+   y.transact(() => {
++    matchedByEquality.forEach(([ytype, pnode]) => updateDerivedAttrs(ytype, pnode, meta))
+     // try to compare and update
+     while (yChildCnt - left - right > 0 && pChildCnt - left - right > 0) {
+       const leftY = yChildren[left]
 diff --git a/src/plugins/undo-plugin.js b/src/plugins/undo-plugin.js
 index 7c9448ba4215a9904390468d8d22d5d7b6656435..4f75aacee0d610779da61fa4c67560ff2787431a 100644
 --- a/src/plugins/undo-plugin.js

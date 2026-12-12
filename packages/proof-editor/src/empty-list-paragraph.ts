@@ -2,6 +2,7 @@ import { extendListItemSchemaForTask } from "@milkdown/preset-gfm";
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 
+import { DERIVED_ATTRIBUTES } from "./derived-attributes";
 import { withBlockIdSpec } from "./editor/schema/block-ids";
 
 /** Whether `item` opens with a paragraph that holds nothing, which the preset's paragraph writer
@@ -179,6 +180,9 @@ function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode 
  * A spread first sub-item that opens with another block after the item's words is handed to
  * remark without its empty paragraph (`withSpreadSubItemsOnMarkerLine`).
  * It keeps block ids, as `blockIdSchemas` does for every other block.
+ * It lists the attributes the editor derives on a list item as `derivedAttrs`, which
+ * y-prosemirror's patched diff leaves out of its match (`./derived-attributes.mjs` says why); as
+ * the last extension of the list item, its spec is the one the schema holds.
  * `./lib` installs it right after the block-id plugins, and `./proof-schema`, which builds
  * `./lib-headless`'s schema, right after the block-id schemas.
  */
@@ -187,6 +191,7 @@ export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchem
     const spec = withBlockIdSpec(previous(ctx));
     return {
       ...spec,
+      derivedAttrs: DERIVED_ATTRIBUTES.list_item,
       toMarkdown: {
         ...spec.toMarkdown,
         runner(state, node) {

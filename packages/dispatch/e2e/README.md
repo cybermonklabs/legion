@@ -14,6 +14,9 @@ plain-HTTP proxy) unless `PLAYWRIGHT_BASE_URL` selects a deployed server, and
 showed that it passed. A run of one stack writes none, since that stack's
 servers write to the run's own stderr.
 
+The crossing rows of `e2e/list-delete-stays.e2e.ts` and `e2e/list-delete-stays.multiprocess.e2e.ts` read all surfaces after the writers' updates cross.
+Each surface waits until one reading holds the kept content, lacks the deleted content and matches any requested rule state.
+
 Playwright runs under Node, which reads `@legion/contracts` from that package's
 built `dist/`, and a fresh checkout has no `dist/`: `bun install` makes none.
 The hook does not build it and cannot. Playwright loads

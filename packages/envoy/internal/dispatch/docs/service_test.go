@@ -3054,10 +3054,11 @@ func markAsTyped(node *pmdoc.Node, id string) {
 func TestAskOptionsEditDropsAnItemTheEditorMarked(t *testing.T) {
 	t.Parallel()
 	service, artifactID := seedIndexedShipAsk(t, "ask-lists")
-	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-		markAsTyped(firstAsk(tree).Children[1], "typed")
-		return tree
-	})
+	// The editor writes its mark into the room as a format over each option's text, as a person's
+	// typing leaves it there; a tree write of the same words would keep the text as it stands.
+	for _, line := range []string{"Ship: Release it", "Hold: Wait for review"} {
+		browserMarkWithAttrs(t, service, artifactID, "proofAuthored", line, typedMark("typed").Attrs)
+	}
 	list := askOptionList(t, service, artifactID)
 	if _, _, found := pmdoc.FindMark(liveTree(t, service, artifactID), "proofAuthored", "typed"); !found {
 		t.Fatalf("the fixture's options carry no mark of the editor's")
@@ -4164,17 +4165,23 @@ func TestSettleRendersTreeAndWritesVersion(t *testing.T) {
 // bullet. A version records the rendered markdown alone, so such an update changes nothing a
 // version records: it credits no connected reader and settles without a version, which would
 // otherwise be a version and, over an approved document, a carried approval no change explains.
+// The list labels reach the room as a page's y-prosemirror writes them, attribute sets on the
+// items (labelOrderedListItemsAsAPage), and the case fails unless they changed the document:
+// pmdoc.Update leaves those attributes out of its match, so a change of them alone written
+// through it writes nothing and would settle without a version whatever the settlement did.
 func TestAttributesTheEditorDerivesSettleWithoutAVersion(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
 		name     string
 		markdown string
-		edit     func(*pmdoc.Node) *pmdoc.Node
+		write    func(t *testing.T, service *Service, artifactID string)
 	}{
-		{name: "heading ids", markdown: "## Database\n\nUse SQLite", edit: setHeadingID("database")},
-		{name: "ordered list labels", markdown: "## Plan\n\n1. First step.\n2. Second step.", edit: labelOrderedListItems},
-		{name: "ordered list starting at 3", markdown: "3. Third step.\n4. Fourth step.", edit: labelOrderedListItems},
-		{name: "ordered list inside bullets", markdown: "- Outer\n  1. Inner one.\n  2. Inner two.", edit: labelOrderedListItems},
+		{name: "heading ids", markdown: "## Database\n\nUse SQLite", write: func(t *testing.T, service *Service, artifactID string) {
+			editLiveTree(t, service, artifactID, setHeadingID("database"))
+		}},
+		{name: "ordered list labels", markdown: "## Plan\n\n1. First step.\n2. Second step.", write: labelOrderedListItemsAsAPage},
+		{name: "ordered list starting at 3", markdown: "3. Third step.\n4. Fourth step.", write: labelOrderedListItemsAsAPage},
+		{name: "ordered list inside bullets", markdown: "- Outer\n  1. Inner one.\n  2. Inner two.", write: labelOrderedListItemsAsAPage},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID := newTestService(t)
@@ -4184,7 +4191,7 @@ func TestAttributesTheEditorDerivesSettleWithoutAVersion(t *testing.T) {
 			reader := model.Actor{Kind: "user", ID: "bob"}
 			service.addConnection(artifactID, service.nextConnection.Add(1), reader)
 
-			editLiveTree(t, service, artifactID, test.edit)
+			test.write(t, service, artifactID)
 			settleCurrentGeneration(t, service, artifactID)
 
 			assertTableCellPipeVersionAndEventCounts(t, service.store, artifactID, 1, 0)
@@ -4378,23 +4385,29 @@ func setHeadingID(id string) func(*pmdoc.Node) *pmdoc.Node {
 	}
 }
 
-// labelOrderedListItems is the live edit the editor's list plugin makes on the first keyboard caret
-// move or edit: every item of an ordered list is labelled with its number and typed as ordered.
-func labelOrderedListItems(node *pmdoc.Node) *pmdoc.Node {
-	if node.Type == "ordered_list" {
-		list, _ := node.Attrs.Core.(pmdoc.OrderedListAttrs)
-		start := pmdoc.IntOr(list.Order, 1)
-		for index, item := range node.Children {
-			attrs, _ := item.Attrs.Core.(pmdoc.ListItemAttrs)
-			attrs.Label = pmdoc.Some(fmt.Sprintf("%d.", start+index))
-			attrs.ListType = pmdoc.Some("ordered")
-			item.Attrs.Core = attrs
+// labelOrderedListItemsAsAPage writes into the room, in one transaction of its own, the labels
+// the editor's list plugin derives on the first keyboard caret move or edit, as a page's
+// y-prosemirror writes them (setPageListLabels). It fails the test unless that transaction changed
+// the document, which the room answers with ygo's ErrNoChanges.
+func labelOrderedListItemsAsAPage(t *testing.T, service *Service, artifactID string) {
+	t.Helper()
+	set := 0
+	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
+		fragment := doc.GetXmlFragment(fragmentName)
+		tree, err := pmdoc.Read(fragment)
+		if err != nil {
+			t.Fatalf("read live tree: %v", err)
 		}
+		transact(func(txn *crdt.Transaction) {
+			set = setPageListLabels(t, txn, fragment, tree)
+		})
+	})
+	if set == 0 || errors.Is(err, ygws.ErrNoChanges) {
+		t.Fatalf("labelling the ordered list items as a page does set %d attributes and changed the document by no update (%v), want each item's labels written", set, err)
 	}
-	for _, child := range node.Children {
-		labelOrderedListItems(child)
+	if err != nil {
+		t.Fatalf("label the ordered list items as a page does: %v", err)
 	}
-	return node
 }
 
 func TestSettleStampsPersistedLegacyProofDocument(t *testing.T) {
