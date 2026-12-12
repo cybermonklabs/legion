@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # packages/daemon/worker-image.sh: what //packages/daemon:worker_image runs before its build. The
-# Dockerfile's go stage refuses to build without two build arguments. This script sets both, as
-# worker-image.yaml's build job computes them for its build step. Then it runs the command it is
-# given: the target's `docker buildx build`, whose `--build-arg NAME` takes each value from this
-# environment. The two variables:
+# Dockerfile's go stage refuses to build without two build arguments, and two more name the plugin
+# pair a release links. This script sets all four, as worker-image.yaml's build job gives them to
+# its build step. Then it runs the command it is given: the target's `docker buildx build`, whose
+# `--build-arg NAME` takes each value from this environment. The four variables:
 #   LEGION_REVISION        the commit the build builds: the checkout's HEAD.
 #   LEGION_CONTRACT_ORDER  that commit's daemon API contract entries in main's merge order: the
 #                          stamp that `scripts/daemon-contract-order.sh --stamp <HEAD>` prints. That
@@ -14,6 +14,12 @@
 #                          whole history before any test runs, where the leg's part holds this
 #                          target. This script fetches nothing, so the checkout does not change
 #                          while other tests run in it.
+#   PI_LEGION_VERSION      the @sjawhar/pi-legion and @sjawhar/pi-envoy versions a release resolved
+#   PI_ENVOY_VERSION       for this commit: each the value this environment holds, which a person
+#                          sets only to reproduce a release's build, else the empty string. Empty is
+#                          what worker-image.yaml's build gets outside a release (its two version
+#                          inputs default to it), and with it the build keeps each plugin manifest's
+#                          own version and links no plugin pair into `legion`.
 # When this script cannot set a variable, it stops before the command, naming the variable and the
 # reason.
 #
@@ -43,6 +49,9 @@ order=$(bash scripts/daemon-contract-order.sh --stamp "$revision") ||
   fail "LEGION_CONTRACT_ORDER cannot be set: scripts/daemon-contract-order.sh --stamp $revision printed no stamp"
 
 export LEGION_REVISION=$revision LEGION_CONTRACT_ORDER=$order
+export PI_LEGION_VERSION=${PI_LEGION_VERSION-} PI_ENVOY_VERSION=${PI_ENVOY_VERSION-}
 echo "$name: LEGION_REVISION=$LEGION_REVISION"
 echo "$name: LEGION_CONTRACT_ORDER=$LEGION_CONTRACT_ORDER"
+echo "$name: PI_LEGION_VERSION=$PI_LEGION_VERSION"
+echo "$name: PI_ENVOY_VERSION=$PI_ENVOY_VERSION"
 exec "$@"

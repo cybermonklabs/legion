@@ -8,9 +8,11 @@
 #
 # It builds natsd (packages/envoy/internal/testnats/cmd/natsd) and the listener
 # (packages/envoy/cmd/listener) from this checkout with `go build`, or starts them from the
-# directory `LEGION_ENVOY_STACK_BIN` names, which the envoy-session-stall job sets (`--base-rev`
-# and `--listener-bin` still choose the listener), and runs both on loopback ports of its own,
-# exactly as packages/envoy-client/test/envoy-stack.ts does; natsd listens on a loopback address
+# directory `LEGION_ENVOY_STACK_BIN` names, which in CI the test-arm64 leg's prepare step
+# (.github/scripts/ci-leg.sh prepare) builds both into and sets for its Bazel target
+# smoke_role_takeover (`--base-rev` and `--listener-bin` still choose the listener), and runs
+# both on loopback ports of its own, exactly as
+# packages/envoy-client/test/envoy-stack.ts does; natsd listens on a loopback address
 # it claims for itself (127.0.0.1 off Linux), which the smoke reads from its log. It then drives
 # each row with real client processes:
 #

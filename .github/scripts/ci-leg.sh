@@ -17,9 +17,10 @@
 #                          the runner sets in every step, reaches them the same way.
 # What it writes: everything under $RUNNER_TEMP/leg/, which the job uploads whole, with hidden
 # files, as the artifact bazel-bep-<job>-<leg>, in place of the one an earlier attempt of the run
-# uploaded for the leg where a re-run runs the leg again; and $RUNNER_TEMP/runtime.bazelrc, whose
-# SHA-256 it keeps in leg/runtime.bazelrc.sha256. It runs from the checkout's root, whatever
-# directory it is called from.
+# uploaded for the leg where a re-run runs the leg again; $RUNNER_TEMP/runtime.bazelrc, whose
+# SHA-256 it keeps in leg/runtime.bazelrc.sha256; and, where prepare builds them, natsd and the
+# listener in $RUNNER_TEMP/envoy-stack-bin. It runs from the checkout's root, whatever directory it
+# is called from.
 #
 # The job's steps call the subcommands in this order (no step condition reads the manifest or the
 # part: the script decides, so every condition of ci.yaml reads only the event):
@@ -69,7 +70,16 @@
 #             the leg by name when a build fails, and recorded with the tests it is built for in
 #             leg/images, one `<variable>=<tag> <label>...` line each; every later subcommand
 #             exports each variable leg/images records, so the ordinary and daily runs pass it to
-#             the tests that inherit it; where the part holds
+#             the tests that inherit it; where a test of the part inherits LEGION_ENVOY_STACK_BIN
+#             (the same query), natsd and the listener the Envoy stacks start, built once into
+#             $RUNNER_TEMP/envoy-stack-bin, before any test runs, with the command
+#             packages/envoy-client/test/envoy-stack.ts names (`go build -o <dir>/
+#             ./internal/testnats/cmd/natsd ./cmd/listener` in packages/envoy), so no stack builds
+#             them beside rows that read real clocks; failing the leg by name when the build fails,
+#             and recorded with those tests in leg/envoy-stack, one
+#             `LEGION_ENVOY_STACK_BIN=<dir> <label>...` line, which every later subcommand exports
+#             as it exports leg/images, so the ordinary and daily runs pass the directory to the
+#             tests that inherit it and to no other; where the part holds
 #             //packages/envoy/internal/dispatch/api:api_group2_test, whose restore test dumps the
 #             PostgreSQL 18 service, the PostgreSQL 18 client (install-postgresql-client.sh),
 #             failing the leg by name when the install fails; where a target of the part, or the
@@ -134,10 +144,10 @@
 #
 # Every subcommand but evidence validates the manifest first, so each acts on the same validated
 # entry, and none acts on a manifest validate refused; on a validated empty part, prepare,
-# service, ordinary and daily do nothing. Then each exports the image variables leg/images records
-# (export_images), which a subcommand before prepare finds none of. Bazel records its client's
-# environment in its build events, so the script unsets the token-request variables before any
-# Bazel command.
+# service, ordinary and daily do nothing. Then each exports the variables leg/images and
+# leg/envoy-stack record (export_prepared), which a subcommand before prepare finds none of. Bazel
+# records its client's environment in its build events, so the script unsets the token-request
+# variables before any Bazel command.
 #
 # Exit codes: 0 done, 1 a failure (each reason a GitHub error annotation on stderr), 2 a usage
 # error.
@@ -356,6 +366,14 @@ cmd_prepare() {
       --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE \
       //packages/envoy/infra/host/heldportwrapper:heldport_image
   fi
+  # The tests that start an Envoy stack (packages/envoy-client/test/envoy-stack.ts) and the role
+  # takeover smoke start natsd and the listener from the directory LEGION_ENVOY_STACK_BIN names and
+  # build neither, so no build runs beside their rows that read real clocks.
+  local stack
+  stack=$(inheritors LEGION_ENVOY_STACK_BIN)
+  if [ -n "$stack" ]; then
+    build_envoy_stack "$stack"
+  fi
   # The API's restore test (TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce, which
   # api_group2_test's group of packages/envoy/internal/dispatch/api/test_groups.bzl holds) dumps the
   # PostgreSQL 18 service, which takes the PostgreSQL 18 client the runner image lacks.
@@ -477,7 +495,7 @@ stamp_leg() {
 # build_image <variable> <tag> <labels, one a line> <bazel test argument>...: builds the image the
 # labels read through the variable, by a run of its image target (the last argument), and fails
 # the leg by name when the build fails. It exports the variable to the builds after it, and records
-# it with the labels in leg/images, from which each later subcommand exports it (export_images).
+# it with the labels in leg/images, from which each later subcommand exports it (export_prepared).
 build_image() {
   local variable=$1 tag=$2 readers=$3
   shift 3
@@ -492,14 +510,35 @@ build_image() {
   printf '%s=%s %s\n' "$variable" "$tag" "$named" >> "$legdir/images"
 }
 
-# export_images: exports each variable leg/images records, so this subcommand's Bazel commands
-# pass the image prepare built to the tests that inherit its variable.
-export_images() {
-  [ -f "$legdir/images" ] || return 0
-  local assignment
-  while read -r assignment _; do
-    export "${assignment?}"
-  done < "$legdir/images"
+# build_envoy_stack <tests, one a line>: builds natsd and the listener once into
+# $RUNNER_TEMP/envoy-stack-bin, by the command packages/envoy-client/test/envoy-stack.ts names, in
+# packages/envoy, and fails the leg by name when the build fails. It exports LEGION_ENVOY_STACK_BIN
+# to the builds after it, and records it with the tests in leg/envoy-stack, from which each later
+# subcommand exports it (export_prepared), so only the tests that inherit it see it.
+build_envoy_stack() {
+  local readers=$1 dir=$RUNNER_TEMP/envoy-stack-bin named
+  named=$(paste -sd ' ' - <<<"$readers")
+  echo "ci-leg: $job leg $leg: building natsd and the listener once into $dir (LEGION_ENVOY_STACK_BIN), for:"
+  sed 's/^/  /' <<<"$readers"
+  mkdir -p "$dir"
+  (cd packages/envoy && go build -o "$dir/" ./internal/testnats/cmd/natsd ./cmd/listener) ||
+    fail "building natsd and the listener (go build -o $dir/ ./internal/testnats/cmd/natsd ./cmd/listener in packages/envoy) failed, so the tests that start them cannot run: $named"
+  export "LEGION_ENVOY_STACK_BIN=$dir"
+  mkdir -p "$legdir"
+  printf 'LEGION_ENVOY_STACK_BIN=%s %s\n' "$dir" "$named" > "$legdir/envoy-stack"
+}
+
+# export_prepared: exports each variable leg/images and leg/envoy-stack record, so this
+# subcommand's Bazel commands pass what prepare readied, an image's tag or the Envoy stack's
+# directory, to the tests that inherit its variable.
+export_prepared() {
+  local record assignment
+  for record in "$legdir/images" "$legdir/envoy-stack"; do
+    [ -f "$record" ] || continue
+    while read -r assignment _; do
+      export "${assignment?}"
+    done < "$record"
+  done
 }
 
 # start_pg_stat: the second Postgres on port 5433, from the pgvector-textsearch row of
@@ -698,7 +737,7 @@ cmd_verdict() {
 }
 
 validate_selection
-export_images
+export_prepared
 case "$command" in
   validate) cmd_validate ;;
   verdict) cmd_verdict ;;

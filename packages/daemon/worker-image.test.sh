@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
 # packages/daemon/worker-image.test.sh
 #
-# Tests worker-image.sh, which sets the two build arguments of //packages/daemon:worker_image and
+# Tests worker-image.sh, which sets the four build arguments of //packages/daemon:worker_image and
 # then runs the target's build. A stand-in `docker` first on PATH records its arguments, its working
-# directory and the LEGION_REVISION and LEGION_CONTRACT_ORDER it was given, and exits with
-# DOCKER_STATUS, so no image is built. The contract order comes from the real
+# directory and the LEGION_REVISION, LEGION_CONTRACT_ORDER, PI_LEGION_VERSION and PI_ENVOY_VERSION
+# it was given (the word `unset` for one it was not given), and exits with DOCKER_STATUS, so no
+# image is built. The contract order comes from the real
 # scripts/daemon-contract-order.sh, over the history of a scratch origin of this test's own. Its main
 # adds entry B, then entry A, whose id is earlier. Its branch `change` adds entry C. So the merge
 # order of `change` is B, A, C, which no order by id gives. Each case runs the script in a clone of
 # that origin, at the branch, started from another directory:
 #
 #   1. in a whole clone, it exports LEGION_REVISION=<HEAD> and
-#      LEGION_CONTRACT_ORDER=v1:<B>,<A>,<C>, the stamp of HEAD, and runs the command it is given,
+#      LEGION_CONTRACT_ORDER=v1:<B>,<A>,<C>, the stamp of HEAD, and PI_LEGION_VERSION and
+#      PI_ENVOY_VERSION each empty, since its environment holds neither, as worker-image.yaml's
+#      build gets them outside a release; it prints all four, runs the command it is given,
 #      unchanged, from the clone's root, and exits 0;
 #   2. the command's failure is its failure: the stand-in exits 4, and so does the script;
 #   3. in a shallow clone, as actions/checkout leaves a leg's checkout, it fetches nothing: it exits
@@ -23,7 +26,8 @@
 #      naming LEGION_CONTRACT_ORDER;
 #   6. where the order script prints no stamp, it exits 1 naming LEGION_CONTRACT_ORDER;
 #   7. in a directory that is no checkout, it exits 1 naming LEGION_REVISION;
-#   8. with no command, it exits 2.
+#   8. with no command, it exits 2;
+#   9. where its environment holds the plugin pair a release resolved, it passes each on unchanged.
 # In each failing case the command does not run.
 #
 # It prints a PASS: or FAIL: line per property and then `worker-image.test.sh: passed` or
@@ -42,7 +46,7 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME='Image test' GIT_AUTHOR_EMAIL=image-test@example.invalid
 export GIT_COMMITTER_NAME='Image test' GIT_COMMITTER_EMAIL=image-test@example.invalid
 export GIT_CEILING_DIRECTORIES="$work"
-unset LEGION_REVISION LEGION_CONTRACT_ORDER
+unset LEGION_REVISION LEGION_CONTRACT_ORDER PI_LEGION_VERSION PI_ENVOY_VERSION
 
 passed=0
 failed=0
@@ -62,8 +66,9 @@ mkdir -p "$work/bin"
 cat >"$work/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"$DOCKER_LOG"
-printf 'dir=%s\nLEGION_REVISION=%s\nLEGION_CONTRACT_ORDER=%s\n' \
-  "$PWD" "${LEGION_REVISION-unset}" "${LEGION_CONTRACT_ORDER-unset}" >"$DOCKER_ENV"
+printf 'dir=%s\nLEGION_REVISION=%s\nLEGION_CONTRACT_ORDER=%s\nPI_LEGION_VERSION=%s\nPI_ENVOY_VERSION=%s\n' \
+  "$PWD" "${LEGION_REVISION-unset}" "${LEGION_CONTRACT_ORDER-unset}" \
+  "${PI_LEGION_VERSION-unset}" "${PI_ENVOY_VERSION-unset}" >"$DOCKER_ENV"
 exit "${DOCKER_STATUS:-0}"
 EOF
 chmod +x "$work/bin/docker"
@@ -126,8 +131,14 @@ run() {
 }
 ran() { [ -e "$work/$1.log" ] && echo true || echo false; }
 given() { sed -n "s/^$2=//p" "$work/$1.env" 2>/dev/null; }
+# gave <case> <line>: true when the stand-in recorded exactly that line, so `NAME=` is an empty
+# value it was given, not one it was not given (`NAME=unset`) or a missing record.
+gave() { grep -qxF -- "$2" "$work/$1.env" 2>/dev/null && echo true || echo false; }
+# printed <case> <line>: true when the script's output holds exactly that line.
+printed() { grep -qxF -- "$2" "$work/$1.out" && echo true || echo false; }
 
-build=(docker buildx build --build-arg LEGION_REVISION --build-arg LEGION_CONTRACT_ORDER .)
+build=(docker buildx build --build-arg LEGION_REVISION --build-arg LEGION_CONTRACT_ORDER
+  --build-arg PI_LEGION_VERSION --build-arg PI_ENVOY_VERSION .)
 
 echo "case 1: a whole clone sets the commit and its contract order"
 dir=$(clone whole)
@@ -143,6 +154,12 @@ check "the command runs from the clone's root, though the script was started els
   "$(is "$(given whole dir)" "$(cd "$dir" && pwd)")" "got $(given whole dir)"
 check "it prints both values" \
   "$(is "$(holds "$out" "LEGION_REVISION=$change") $(holds "$out" "LEGION_CONTRACT_ORDER=$stamp")" "true true")" "stdout $out"
+check "PI_LEGION_VERSION and PI_ENVOY_VERSION are each given, empty" \
+  "$(is "$(gave whole PI_LEGION_VERSION=) $(gave whole PI_ENVOY_VERSION=)" "true true")" \
+  "docker got $(grep '^PI_' "$work/whole.env" 2>/dev/null | tr '\n' ' ')"
+check "it prints both plugin versions, empty" \
+  "$(is "$(printed whole 'worker-image.sh: PI_LEGION_VERSION=') $(printed whole 'worker-image.sh: PI_ENVOY_VERSION=')" "true true")" \
+  "stdout $out"
 
 echo "case 2: the command's failure is the script's"
 run failing "$dir" DOCKER_STATUS=4 -- "${build[@]}"
@@ -201,6 +218,20 @@ echo "case 8: no command"
 run bare "$work/whole" --
 check "exits 2" "$(is "$status" 2)" "exit $status"
 check "prints its usage" "$(holds "$err" "usage: worker-image.sh")" "stderr $err"
+
+echo "case 9: an environment that holds the plugin pair a release resolved"
+run pair "$work/whole" PI_LEGION_VERSION=0.4.0 PI_ENVOY_VERSION=0.5.0 -- "${build[@]}"
+check "exits 0" "$(is "$status" 0)" "exit $status, stderr $err"
+check "PI_LEGION_VERSION is the run's 0.4.0" "$(is "$(given pair PI_LEGION_VERSION)" 0.4.0)" \
+  "got $(given pair PI_LEGION_VERSION)"
+check "PI_ENVOY_VERSION is the run's 0.5.0" "$(is "$(given pair PI_ENVOY_VERSION)" 0.5.0)" \
+  "got $(given pair PI_ENVOY_VERSION)"
+check "it prints both plugin versions" \
+  "$(is "$(printed pair 'worker-image.sh: PI_LEGION_VERSION=0.4.0') $(printed pair 'worker-image.sh: PI_ENVOY_VERSION=0.5.0')" "true true")" \
+  "stdout $out"
+check "LEGION_REVISION and LEGION_CONTRACT_ORDER are still HEAD and its stamp" \
+  "$(is "$(given pair LEGION_REVISION) $(given pair LEGION_CONTRACT_ORDER)" "$change $stamp")" \
+  "got $(given pair LEGION_REVISION) $(given pair LEGION_CONTRACT_ORDER)"
 
 if [ "$failed" -eq 0 ]; then
   echo "worker-image.test.sh: passed"
