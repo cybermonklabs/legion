@@ -38,7 +38,7 @@ const localRun = "From the repository root, build the listener image, then the h
 	"go test -count=1 -tags pulumilive -v -timeout 15m ./host/\n" +
 	"-count=1 because go's test cache cannot see the image behind a fixed tag, and would " +
 	"replay a cached PASS against an image that had since changed. In CI each is a step of the " +
-	"envoy-smoke job; see .github/workflows/ci-job-envoy-smoke.yaml."
+	"envoy-smoke job; see .github/workflows/ci-job-envoy-smoke.yaml"
 
 // DockerPluginVersion is the docker provider plugin the live programs pin, and so the version of
 // the tarball DockerPluginEnv names. The `pulumi-docker` row of .github/ci-tools.yaml carries that
@@ -164,8 +164,8 @@ func Plugin(t testing.TB) string {
 
 // buildPlugin builds the plugin into a temporary directory. It returns the directory even when
 // the build fails, so Main removes it. The build runs in the checkout's directory of the test's
-// package (testcheckout): under Bazel the working directory is the runfiles tree, whose links
-// go:embed refuses.
+// package (testcheckout): under Bazel the working directory is the runfiles tree, whose
+// links a go:embed directive refuses.
 func buildPlugin() (string, error) {
 	dir, err := os.MkdirTemp("", "envoy-infra-plugin-")
 	if err != nil {

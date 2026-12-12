@@ -33,7 +33,7 @@ import (
 // (dispatch://INFRA-1599). A meta group that elects that member in the meantime refuses the step.
 func (c *Cluster) AwaitStatistics(t testing.TB) {
 	t.Helper()
-	until(t, boundOf(t), "every running member to hold every running member's JetStream statistics", func() (error, bool) {
+	untilErr(t, boundOf(t), "every running member to hold every running member's JetStream statistics", func() (error, bool) {
 		err := c.statisticsHeld()
 		return err, err == nil
 	})

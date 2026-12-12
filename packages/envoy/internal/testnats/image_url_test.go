@@ -14,9 +14,9 @@ import (
 type publishedAt struct{ hostIP, host string }
 
 func (p publishedAt) Inspect(context.Context) (*container.InspectResponse, error) {
-	return &container.InspectResponse{NetworkSettings: &container.NetworkSettings{NetworkSettingsBase: container.NetworkSettingsBase{
-		Ports: nat.PortMap{imageClientPort: {{HostIP: p.hostIP, HostPort: "32801"}}},
-	}}}, nil
+	settings := &container.NetworkSettings{}
+	settings.Ports = nat.PortMap{imageClientPort: {{HostIP: p.hostIP, HostPort: "32801"}}}
+	return &container.InspectResponse{NetworkSettings: settings}, nil
 }
 
 func (p publishedAt) Host(context.Context) (string, error) { return p.host, nil }

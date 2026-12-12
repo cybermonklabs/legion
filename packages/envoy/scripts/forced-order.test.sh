@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# packages/envoy/scripts/forced-order.test.sh: eleven cases for refusals, events and verdicts.
+# packages/envoy/scripts/forced-order.test.sh: thirteen cases for refusals, events and verdicts.
 # Each refusal case requires a non-zero exit and its own message, with nothing printed past the
 # refusal. A stand-in that fails earlier must fail each refusal case. The summary and
 # interleaved cases use a temporary Go module. Needs internal/testnats/hooktest/skiponly/.
@@ -99,6 +99,26 @@ printf 'go 1.21\n\nuse .\n\nreplace example.com/fork => ./fork\n' >"$out/replaci
 GOWORK="$out/replacing-workspace/go.work" refused workspace-directory-replace \
   'replaces 1 module(s) with a directory, which the copy of it cannot carry' \
   '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-workspace" .
+
+refused prepare-missing-dir "forced-order.sh: -prepare '$out/no-prepare-dir' names no directory" \
+  '^GOWORK=' -prepare "$out/no-prepare-dir"
+
+mkdir "$out/prepared"
+status=0
+(cd "$envoy" && scripts/forced-order.sh -prepare "$out/prepared") >"$out/prepare.out" 2>"$out/prepare.err" || status=$?
+gowork="$(sed -n 's/^GOWORK=//p' "$out/prepare.out")"
+resolved=""
+[ -z "$gowork" ] ||
+  resolved="$(cd "$envoy" && GOWORK="$gowork" go list -m -f '{{with .Replace}}{{.Dir}}{{end}}' github.com/nats-io/nats-server/v2 2>"$out/prepare-list.err")"
+if [ "$status" -eq 0 ] && [ "$(wc -l <"$out/prepare.out")" -eq 1 ] && [ "$gowork" = "$out/prepared/go.work" ] &&
+  [ "$resolved" = "$out/prepared/nats-server" ] && [ -f "$resolved/server/zz_measure.go" ] &&
+  ! grep -q '^=== RUN' "$out/prepare.err"; then
+  echo "PASS prepare: GOWORK=$gowork, in which nats-server resolves to the hooked copy $resolved"
+else
+  echo "FAIL prepare: exit $status, GOWORK '$gowork', nats-server resolves to '$resolved'"
+  cat "$out/prepare.out" "$out/prepare.err" "$out/prepare-list.err" 2>/dev/null
+  failed=$((failed + 1))
+fi
 
 # The failing fixture prints a line shaped like a package's `ok` line.
 # The log must show it once, alongside Go's verdict lines and without an appended summary.
@@ -247,5 +267,5 @@ else
   failed=$((failed + 1))
 fi
 
-echo "forced-order.test.sh: $failed failed of 11"
+echo "forced-order.test.sh: $failed failed of 13"
 [ "$failed" -eq 0 ]

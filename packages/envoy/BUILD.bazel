@@ -42,11 +42,13 @@ exports_files(
     ],
 )
 
-# The configuration of lint's boundary step, for its step target (//.github/ci/jobs:lint_boundary_steps).
+# The configurations of lint's boundary step and its sleep pass, for their step targets
+# (//.github/ci/jobs:lint_boundary_steps, //.github/ci/jobs:lint_test_sleep_steps).
 # keep
 exports_files(
     [
         ".golangci-boundaries.yml",
+        ".golangci-test-sleep.yml",
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",

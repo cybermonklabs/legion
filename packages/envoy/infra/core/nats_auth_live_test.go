@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The tests in this file start nats-server containers through testnats, so they run only under the
@@ -86,14 +87,10 @@ func connect(t *testing.T, uri, seed string, opts ...natsgo.Option) (*natsgo.Con
 // makes comes before the refused one, so a violation for it would arrive first and fail here.
 func requireViolation(t *testing.T, conn *natsgo.Conn, errs <-chan error, want string) {
 	t.Helper()
-	require.NoError(t, conn.Flush())
-	select {
-	case err := <-errs:
-		require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
-		require.EqualError(t, err, "nats: permissions violation: Permissions Violation for "+want)
-	case <-time.After(5 * time.Second):
-		t.Fatalf("the server reported no permissions violation within 5s, want one for %s", want)
-	}
+	require.NoError(t, conn.FlushWithContext(testnats.Context(t)))
+	err := testwait.Receive(t, "the server's permissions violation for "+want, errs)
+	require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
+	require.EqualError(t, err, "nats: permissions violation: Permissions Violation for "+want)
 }
 
 // The rendered block, as a server's whole configuration, on both the plain image and the hub's.
@@ -203,9 +200,14 @@ func TestSubscribeDenyOnRealServers(t *testing.T) {
 			msg, err := allowed.NextMsg(5 * time.Second)
 			require.NoError(t, err, "the allowed subscription receives what the publisher sent")
 			require.Equal(t, "allowed", string(msg.Data))
+			// The server refused both subscribes (requireViolation above), so it holds neither and
+			// delivers them nothing. The read needs no wait: secret.x was published before
+			// public.x on one connection, so a delivery of it would have reached the subscriber's
+			// connection, and nats.go's one reader, before the message allowed returned.
 			for _, sub := range []*natsgo.Subscription{queued, plain} {
-				_, err := sub.NextMsg(500 * time.Millisecond)
-				require.ErrorIs(t, err, natsgo.ErrTimeout, "a denied subscription to %q receives nothing", sub.Subject)
+				pending, _, err := sub.Pending()
+				require.NoError(t, err)
+				require.Zero(t, pending, "a denied subscription to %q receives nothing", sub.Subject)
 			}
 		})
 	}

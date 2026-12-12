@@ -70,14 +70,14 @@ func fixed(major, minor, patch int, prerelease bool) bool {
 		return major > 2
 	}
 	at := func(first int) bool { return patch > first || (patch == first && !prerelease) }
-	switch {
-	case minor == 11:
+	switch minor {
+	case 11:
 		return at(12)
-	case minor == 12:
+	case 12:
 		return at(4)
-	case minor == 13:
+	case 13:
 		return true
-	case minor == 14:
+	case 14:
 		return at(0)
 	default:
 		return minor > 14

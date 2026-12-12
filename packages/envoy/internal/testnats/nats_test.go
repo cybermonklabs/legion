@@ -505,7 +505,11 @@ func TestAHandOutLetsAClientPartWayThroughItsHandshakeFinishIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial the server: %v", err)
 	}
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the raw client: %v", err)
+		}
+	}()
 	if end.bounded {
 		if err := conn.SetDeadline(end.end); err != nil {
 			t.Fatal(err)
@@ -799,7 +803,8 @@ func TestTerminateEndsTheServerAndGivesUpItsPort(t *testing.T) {
 		t.Fatalf("parse %s: %v", uri, err)
 	}
 	if conn, err := net.Dial("tcp", u.Host); err == nil {
-		conn.Close()
+		// The answered dial already fails this row, regardless of its close.
+		_ = conn.Close()
 		t.Fatalf("%s still answers after the server was terminated", u.Host)
 	}
 }
@@ -813,7 +818,11 @@ func TestTheMonitorURLAnswersVarz(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GET %s/varz: %v", server.MonitorURL(), err)
 	}
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			t.Errorf("close the /varz response: %v", err)
+		}
+	}()
 	if response.StatusCode != http.StatusOK {
 		t.Errorf("GET %s/varz: %s, want 200 OK", server.MonitorURL(), response.Status)
 	}
@@ -945,7 +954,7 @@ func TestAReloadUnderJetStreamRequestsAnswersEveryOne(t *testing.T) {
 		t.Cleanup(conn.Close)
 		conns[c] = conn
 	}
-	until(t, end, "the first request, whose answer shows nats-server subscribed to the replies of its JetStream API", func() (error, bool) {
+	untilErr(t, end, "the first request, whose answer shows nats-server subscribed to the replies of its JetStream API", func() (error, bool) {
 		_, err := conns[0].Request("$JS.API.INFO", nil, min(readWait, end.left()))
 		if err != nil && !errors.Is(err, natsgo.ErrTimeout) {
 			t.Fatalf("the first request, whose answer shows nats-server subscribed to the replies of its JetStream API: %v", err)
@@ -1114,6 +1123,49 @@ func TestAReloadLetsItsClientsSendWhileAnotherReloadHoldsTheFlagsLock(t *testing
 	}
 	if reloads := strings.Count(server.Log(), "Reloaded server configuration"); reloads != 1 {
 		t.Fatalf("the server reloaded %d times, want once", reloads)
+	}
+}
+
+func TestAReloadThatFailsAfterTakingTheFlagsLockLetsItGo(t *testing.T) {
+	// Not parallel: it holds flagsMu, which every server start and reload in the process waits for.
+	server, uri := Start(t)
+	conn := Connect(t, uri)
+	defer conn.Close()
+	flagsMu.Lock()
+	unlock := sync.OnceFunc(flagsMu.Unlock)
+	t.Cleanup(unlock)
+	failed := &fatalRecorder{TB: t}
+	returned := false
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = server.reloadHeld(failed, server.natsServer(), nil, boundOf(t))
+		returned = true
+	}()
+	relay := server.relay
+	testwait.Until(t, "the Reload to release its first hold while the flags lock is taken", func() (bool, bool) {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		for join := range relay.joins {
+			if join.injected > 0 {
+				return relay.holds == 0, relay.holds == 0
+			}
+		}
+		return false, false
+	})
+	// Frozen while the Reload waits for flagsMu, the relay fails the Reload's next hold once it has
+	// the lock, before it reads the nil options.
+	thaw := server.Freeze(t)
+	defer thaw()
+	unlock()
+	testwait.Receive(t, "the Reload's next hold to fail on the frozen relay", done)
+	if !flagsMu.TryLock() {
+		flagsMu.Unlock()
+		t.Fatal("the failed Reload kept the flags lock")
+	}
+	flagsMu.Unlock()
+	if returned || !strings.Contains(failed.message, "the relay is frozen or holds the server's replies") {
+		t.Fatalf("the Reload returned (%t) with failure %q, want its next hold to fail on the frozen relay", returned, failed.message)
 	}
 }
 

@@ -39,7 +39,8 @@ func Client(t testing.TB, uri string, options ...bus.ConnectOption) *bus.Client 
 	if err != nil {
 		t.Fatalf("open JetStream on the bus client's connection: %v", err)
 	}
-	testwait.Until(t, "JetStream to answer an account info on the bus client's connection", func() (error, bool) {
+	// Until reports the last error itself if JetStream never answers.
+	_ = testwait.Until(t, "JetStream to answer an account info on the bus client's connection", func() (error, bool) {
 		_, err := js.AccountInfo()
 		return err, err == nil
 	})

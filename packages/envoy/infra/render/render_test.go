@@ -3,6 +3,7 @@ package render_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -787,6 +788,26 @@ func TestMetricFiltersRefusals(t *testing.T) {
 		{name: "no --json", usage: true, args: with("--json"), want: "envoy-infra render metric-filters: --json is required"},
 		{name: "an argument after the flags", usage: true, args: with("", "extra"), want: "envoy-infra render metric-filters: unexpected arguments after the flags"},
 	})
+}
+
+type brokenStdout struct{}
+
+func (brokenStdout) Write([]byte) (int, error) {
+	return 0, errors.New("write /dev/stdout: no space left on device")
+}
+
+func TestRenderReportsARenderingItCannotPrint(t *testing.T) {
+	for _, args := range [][]string{
+		{"nats-start-script", "--authorization-file", writeFile(t, authorizationJSON), "--config-path", "/tmp/nats-server.conf"},
+		listenerFlags(nil),
+		{"metric-filters", "--component", "nats-service", "--metric-namespace", "example/NATS", "--logical-name-prefix", "example-bus", "--json"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			var stderr bytes.Buffer
+			require.Equal(t, 1, render.Command(args, brokenStdout{}, &stderr), stderr.String())
+			require.Contains(t, stderr.String(), "no space left on device")
+		})
+	}
 }
 
 // testSeed is nats-io's vector user seed (nkeys v0.4.15 README.md line 45). nearSeed is it with one

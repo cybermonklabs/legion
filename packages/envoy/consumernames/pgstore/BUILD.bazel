@@ -25,6 +25,7 @@ go_test(
     tags = ["external"],  # keep
     deps = [
         "//packages/envoy/consumernames",
+        "//packages/envoy/consumernames/consumernamestest",
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",

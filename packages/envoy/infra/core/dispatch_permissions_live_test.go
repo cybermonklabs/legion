@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -37,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -133,6 +133,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				require.Len(t, grant.Publish.Allow, before-1, "the grant does not hold %s", deliveryCreate)
 				live := startLiveDispatch(t, dispatch, image.Ref, grant)
 
+				awaitDeliveryCreateGivenUp(t, live.process)
 				requireConsumerMissing(t, live.js, bus.DispatchDeliveryDurable)
 				requireConsumerPushBound(t, live.js, bus.DispatchJobDurable)
 				requireConsumerPushBound(t, live.js, bus.DispatchLegionStateDurable)
@@ -140,7 +141,6 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 				for _, violation := range violationsOnceLogged(t, live.server, want) {
 					require.Equal(t, []string{"Publish", want}, violation[1:], "the server refused something else: %s", violation[0])
 				}
-				require.Contains(t, live.process.Output.String(), "dispatch delivery: create NATS consumer")
 			})
 		})
 	}
@@ -317,15 +317,29 @@ func requireConsumerPushBound(t *testing.T, js natsgo.JetStreamContext, durable 
 	}, 20*time.Second, 100*time.Millisecond, "consumer %s was not push-bound within 20s", durable)
 }
 
-// requireConsumerMissing watches the durable for 20 s: every read must keep answering that no
-// such consumer exists.
+// awaitDeliveryCreateGivenUp waits for Dispatch to log, at ERROR, that it gave up the delivery
+// durable's create: a try the grant refuses ends the take-over at once (internal/dispatch/delivery,
+// retryHeld). Once that line is written no create of the take-over is in flight, so one read of
+// the durable after it says whether a create made it.
+func awaitDeliveryCreateGivenUp(t *testing.T, process *cmdtest.Process) {
+	t.Helper()
+	testwait.Until(t, "Dispatch to log that it gave up the delivery durable's create", func() (string, bool) {
+		select {
+		case <-process.Exited:
+			t.Fatalf("Dispatch exited before it gave up the delivery durable's create:\n%s", process.Output.String())
+		default:
+		}
+		out := process.Output.String()
+		return out, slices.ContainsFunc(strings.Split(out, "\n"), func(line string) bool {
+			return strings.Contains(line, "dispatch delivery: create NATS consumer") && strings.Contains(line, bus.DispatchDeliveryDurable)
+		})
+	})
+}
+
 func requireConsumerMissing(t *testing.T, js natsgo.JetStreamContext, durable string) {
 	t.Helper()
-	require.Neverf(t, func() bool {
-		_, err := js.ConsumerInfo(bus.Stream, durable)
-		return !errors.Is(err, natsgo.ErrConsumerNotFound)
-	}, 20*time.Second, 100*time.Millisecond,
-		"consumer %s was created despite its missing permission, or its read failed", durable)
+	_, err := js.ConsumerInfo(bus.Stream, durable)
+	require.ErrorIs(t, err, natsgo.ErrConsumerNotFound, "consumer %s was created despite its missing permission, or its read failed", durable)
 }
 
 // requireDurablesAcknowledge publishes one message that both delivery durables' filters match,
@@ -544,7 +558,11 @@ func postDispatchJSON(t *testing.T, client *http.Client, port int, path, body st
 	request.Header.Set("Authorization", "Bearer "+dispatchToken)
 	response, err := client.Do(request)
 	require.NoError(t, err)
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			t.Errorf("close Dispatch's response: %v", err)
+		}
+	}()
 	answer, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	require.Equal(t, http.StatusCreated, response.StatusCode, "POST %s: %s", path, answer)

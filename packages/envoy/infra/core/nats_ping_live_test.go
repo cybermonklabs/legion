@@ -166,7 +166,11 @@ func connection(t *testing.T, monitor, state, name string) (reason string, liste
 	t.Helper()
 	response, err := monitorHTTP.Get(monitor + "/connz?limit=1024&state=" + state)
 	require.NoError(t, err)
-	defer response.Body.Close()
+	defer func() {
+		if err := response.Body.Close(); err != nil {
+			t.Errorf("close the monitoring response: %v", err)
+		}
+	}()
 	body, err := io.ReadAll(response.Body)
 	require.NoError(t, err)
 	var page struct {

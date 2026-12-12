@@ -57,6 +57,7 @@ func TestAnUpdateSentWhileTheStreamElectsItsLeaderIsFoundByARead(t *testing.T) {
 		took = time.Since(began)
 	}()
 	returnedBeforeRecovery := false
+	// The span, past any helper that waits jetStreamWait out, is the row's subject.
 	select {
 	case <-returned:
 		returnedBeforeRecovery = true

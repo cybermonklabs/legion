@@ -4561,8 +4561,9 @@ Pulumi, such as a check that runs a real NATS server on the start script or one 
 filters' patterns against log lines. Each subcommand builds its output with the function the
 component builds it with, and a flag sets the component's input its `--help` names. A value the
 component refuses is refused, naming the flag, as `refused: --<flag>: <reason>` with exit 2; a usage
-error prints the usage and exits 2. It reads only its flags and the file `--authorization-file`
-names, and calls no API.
+error prints the usage and exits 2. A rendering stdout refuses, as a full disk does, is reported as
+`<command>: could not print the rendering: <reason>` with exit 1. It reads only its flags and the
+file `--authorization-file` names, and calls no API.
 
 An nkey seed of any type is never echoed. A flag value that holds one (`bus.HoldsSeed`: whole or
 inside it, in either case, split over `.`, `-`, `_` or whitespace, percent-encoded or not) is
@@ -4722,6 +4723,7 @@ On an authorization refusal, the command logs the refusal and its time.
 With a positive wait, it retries every 10 seconds until admission or the wait expires.
 At the bound it exits with the last refusal.
 Any other connection error ends the command immediately, and cancellation ends an admission wait.
+If stdout cannot write an output line, the command reports the failure on stderr and keeps the exit status below.
 Exit `0` means apply succeeded or check found no difference.
 Exit `1` means drift, a refused change, a failed request or failed admission.
 Exit `2` means a usage error, including both credential flags, neither credential flag or an

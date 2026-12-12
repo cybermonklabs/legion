@@ -1284,6 +1284,7 @@ exports_files(
         "check-legion-release-paths.sh",
         "check-pr-text.sh",
         "check-private-names.sh",
+        "check-test-sleeps-since-base.sh",
         "check-workflow-files.sh",
         "ci-fault-proxy.py",
         "ci-ok-classes.jq",

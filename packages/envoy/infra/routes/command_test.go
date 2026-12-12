@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -171,6 +172,80 @@ func TestRecordRefusesAnUnfinishedRoll(t *testing.T) {
 	require.Equal(t, 2, code)
 	require.Contains(t, stderr, "not recorded: authorization is already in force on envoy-nats-0, envoy-nats-1, envoy-nats-2")
 	require.NoFileExists(t, out)
+}
+
+type brokenStdout struct{}
+
+func (brokenStdout) Write([]byte) (int, error) {
+	return 0, errors.New("write /dev/stdout: no space left on device")
+}
+
+func recorded(t *testing.T, h *fakeHub) string {
+	t.Helper()
+	back := h.atEnv()
+	defer back()
+	out := filepath.Join(t.TempDir(), "routes.json")
+	code, _, stderr, _ := runRoutes(h, "record", "--namespace", "envoy", "--statefulset", "envoy-nats", "--out", out)
+	require.Equal(t, 0, code, stderr)
+	return out
+}
+
+func TestRecordReportsASummaryItCannotPrint(t *testing.T) {
+	h := cleanHub()
+	h.atEnv()
+	out := filepath.Join(t.TempDir(), "routes.json")
+	var stderr bytes.Buffer
+	var opened routes.Target
+	code := routes.Command(context.Background(), []string{"record", "--namespace", "envoy", "--statefulset", "envoy-nats", "--out", out},
+		brokenStdout{}, &stderr, opener(h, &opened))
+	require.Equal(t, 0, code, "stderr %q", stderr.String())
+	require.FileExists(t, out)
+	require.Contains(t, stderr.String(), out)
+	require.Contains(t, stderr.String(), "no space left on device")
+}
+
+func TestCheckReportsAVerdictItCannotPrint(t *testing.T) {
+	out := recorded(t, cleanHub())
+	impostor := cleanHub()
+	impostor.routes["envoy-nats-1"] = append(impostor.routes["envoy-nats-1"], routes.Route{RemoteID: "NIMPOSTOR", RemoteName: "envoy-nats-2", IP: "10.0.0.12"})
+	for _, row := range []struct {
+		name string
+		hub  *fakeHub
+		code int
+	}{
+		{"clean", cleanHub(), 0},
+		{"password read", impostor, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			var opened routes.Target
+			code := routes.Command(context.Background(), []string{"check", "--namespace", "envoy", "--statefulset", "envoy-nats", "--record", out},
+				brokenStdout{}, &stderr, opener(row.hub, &opened))
+			require.Equal(t, row.code, code, "stderr %q", stderr.String())
+			require.Contains(t, stderr.String(), row.name)
+			require.Contains(t, stderr.String(), fmt.Sprint(row.code))
+			require.Contains(t, stderr.String(), "no space left on device")
+		})
+	}
+}
+
+func TestRecordAndCheckReportAHubTheyCannotClose(t *testing.T) {
+	stuck := errors.New("stop the port-forward to envoy-nats-0/6222: operation not permitted")
+	h := cleanHub()
+	h.atEnv()
+	h.closeErr = stuck
+	out := filepath.Join(t.TempDir(), "routes.json")
+	code, stdout, stderr, _ := runRoutes(h, "record", "--namespace", "envoy", "--statefulset", "envoy-nats", "--out", out)
+	require.Equal(t, 0, code, "stderr %q", stderr)
+	require.Contains(t, stdout, "recorded the 3 pods of envoy/envoy-nats")
+	require.Contains(t, stderr, stuck.Error())
+
+	h = cleanHub()
+	h.closeErr = stuck
+	code, stdout, stderr, _ = runRoutes(h, "check", "--namespace", "envoy", "--statefulset", "envoy-nats", "--record", out)
+	require.Equal(t, 0, code, "stdout %q stderr %q", stdout, stderr)
+	require.Contains(t, stdout, "clean: authorization is in force")
+	require.Contains(t, stderr, stuck.Error())
 }
 
 // The command's usage: a missing subcommand or flag is a usage error, exit 2, and so is a word or

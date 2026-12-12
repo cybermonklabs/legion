@@ -53,6 +53,9 @@ func TestServiceProbeRacesNoHandlerSet(t *testing.T) {
 			}
 			nc.SetClosedHandler(nil)
 			nc.SetDisconnectErrHandler(nil)
+			// A pace, not a wait for a fact: the writes go on beside every probe until the test
+			// stops them, and the pause keeps the loop from holding a CPU and nc's lock while it
+			// races the probe.
 			time.Sleep(time.Millisecond)
 		}
 	}()
