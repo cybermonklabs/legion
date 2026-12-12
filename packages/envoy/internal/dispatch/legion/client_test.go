@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // capSizedReads lets one read of a body of ResponseLimit or more run at a time: each such read
@@ -223,13 +224,8 @@ func TestABodyOverTheCapIsAFailedRead(t *testing.T) {
 			if over.sentBelow == 0 {
 				return
 			}
-			select {
-			case sent := <-written:
-				if sent >= over.sentBelow {
-					t.Errorf("the daemon wrote %d bytes before the client hung up, want fewer than %d: the read stops at the cap", sent, over.sentBelow)
-				}
-			case <-time.After(30 * time.Second):
-				t.Fatal("the daemon was still writing 30s after the read ended: the client did not hang up")
+			if sent := testwait.Receive(t, "the daemon to stop writing after the read ended and the client hung up", written); sent >= over.sentBelow {
+				t.Errorf("the daemon wrote %d bytes before the client hung up, want fewer than %d: the read stops at the cap", sent, over.sentBelow)
 			}
 		})
 	}
