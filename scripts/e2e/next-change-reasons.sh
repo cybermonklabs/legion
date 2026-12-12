@@ -9,6 +9,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
+# shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/exec-env.sh
+. "$root/packages/envoy/scripts/lib/exec-env.sh"
 
 usage() {
   echo 'Usage: next-change-reasons.sh (--daemon-bin ABSOLUTE_FILE | --external-daemon-dir ABSOLUTE_DIR) --expect joined|missed --cases all|CASE[,CASE...] --evidence ABSOLUTE_DIR'
@@ -133,23 +135,20 @@ mkdir -p "$work/home"
 argv=("$driver" -test.count=1 -test.timeout=20m -test.v -test.run '^TestANewCheckJoinsTheSameChangeProcessLive$')
 printf '%q ' "${argv[@]}" | tee "$evidence/driver-argv.txt"
 printf '\n'
-path=$PATH gopath=${GOPATH:-$work/go}
-gocache=${GOCACHE:-$work/go-build} gomodcache=${GOMODCACHE:-$gopath/pkg/mod}
-# The driver's whole environment is the assignments below: the subshell first unsets every
-# exported variable and function. They are assignments, not arguments, so the database DSN is in
-# no process's argument vector (docs/lib/source-scan.md, "The start scan").
+gopath=${GOPATH:-$work/go}
+# exec_with_env gives the driver exactly these settings through its environment, never as env's
+# arguments, so the database DSN is in no process's argument vector (docs/lib/source-scan.md,
+# "The start scan"); it takes every export off first, readonly ones included.
 (
-  mapfile -t exported < <(compgen -e)
-  unset "${exported[@]}"
-  while read -r _ _ name; do unset -f "$name"; done < <(declare -Fx)
-  PATH="$path" HOME="$work/home" TMPDIR="$work" \
+  exec_with_env PATH="$PATH" HOME="$work/home" TMPDIR="$work" \
     XDG_CONFIG_HOME="$work/home/config" XDG_STATE_HOME="$work/home/state" XDG_CACHE_HOME="$work/home/cache" \
-    GOPATH="$gopath" GOCACHE="$gocache" GOMODCACHE="$gomodcache" GOPROXY='https://proxy.golang.org|direct' \
+    GOPATH="$gopath" GOCACHE="${GOCACHE:-$work/go-build}" GOMODCACHE="${GOMODCACHE:-$gopath/pkg/mod}" \
+    GOPROXY='https://proxy.golang.org|direct' \
     LEGION_TEST_PG_DSN="$pg_dsn" LEGION_TEST_NATS_URL="$nats_url" LEGION_TEST_NATS_MONITOR_URL="$nats_monitor" \
     LEGION_E2E_REPO_ROOT="$root" NEXT_CHANGE_REASONS_EXTERNAL=1 \
     NEXT_CHANGE_REASONS_DAEMON_BIN="$daemon_bin" NEXT_CHANGE_REASONS_EXTERNAL_DAEMON_DIR="$external_dir" \
     NEXT_CHANGE_REASONS_EXPECT="$expect" NEXT_CHANGE_REASONS_CASES="$cases" NEXT_CHANGE_REASONS_EVIDENCE="$evidence" \
-    exec "${argv[@]}"
+    -- "${argv[@]}"
 ) 2>&1 | tee "$evidence/proof.log"
 missing=$(go_tests_passed "$evidence/proof.log" TestANewCheckJoinsTheSameChangeProcessLive) || fail "no PASS for $missing"
 if grep -Eq '^[[:space:]]*--- SKIP:|no tests to run' "$evidence/proof.log"; then fail 'the driver skipped a test or matched no test'; fi
