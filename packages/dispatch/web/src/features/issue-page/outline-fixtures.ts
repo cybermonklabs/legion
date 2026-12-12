@@ -29,16 +29,18 @@ export interface HeldFrames {
   readonly run: (frames?: readonly number[]) => Promise<void>;
 }
 
+// A cancellation can outlive its gate, so a later gate must not reuse that frame's handle.
+let lastFrame = 0;
+
 /** Holds every frame asked for from here on until `run` runs them - the ones named, or every one
  *  still asked for - as the next frame would; a frame cancelled first is not run. `asked` names
  *  the frames asked for and not run yet, and `restore` gives the frames back to happy-dom. */
 export function framesByHand(): HeldFrames {
   const asked = new Map<number, FrameRequestCallback>();
-  let last = 0;
   const request = spyOn(window, "requestAnimationFrame").mockImplementation((callback) => {
-    last += 1;
-    asked.set(last, callback);
-    return last;
+    lastFrame += 1;
+    asked.set(lastFrame, callback);
+    return lastFrame;
   });
   const cancel = spyOn(window, "cancelAnimationFrame").mockImplementation((frame) => {
     asked.delete(frame);
