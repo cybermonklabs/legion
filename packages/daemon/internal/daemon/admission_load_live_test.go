@@ -643,8 +643,8 @@ func retryOf(passes []loadPass, failedAt time.Time) *loadPass {
 // launchesSettled is whether nothing the daemon's own launches bring will pay an owe before the
 // timer: no claim of the project is mid-launch (queued, launching, launch uncertain, its shim
 // connected or its agent registered but not yet ready); every claim the seed starts, each
-// completion root's planner, has had the task confirmation of its launch (TaskConfirmed, a listed
-// fact, event id task-confirmed:<claim>:...) since the last boot either commit, in
+// completion root's planner, has had the task confirmation of its launch (TaskConfirmed, a fact
+// that owes a pass, event id task-confirmed:<claim>:...) since the last boot either commit, in
 // processed_events, or fail, in the daemon's log (confirmationsSettled); and no task confirmation
 // of any claim, such as the architect of a root a step admitted, committed or failed in the last
 // 5 s. A failed confirmation is dropped for the next tick to decide (workflow.go's
