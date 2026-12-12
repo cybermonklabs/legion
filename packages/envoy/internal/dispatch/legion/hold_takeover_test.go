@@ -1211,7 +1211,7 @@ func TestEventsPastTheCapDuringTheReadThatFindsAForgottenStoreAreApplied(t *test
 				return fmt.Sprintf("control: INFRA holds %+v, want %d messages waiting on its runner", rig.consumerInfo(), stateMaxWaiting)
 			})
 			// Near the end of the read's minute on the intake's clock, as in
-			// TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute, so that a
+			// TestAProjectPastTheCapDuringAGoodReadThatGoesQuietTakesItsMovesFromTheStream, so that a
 			// message past the cap that holds a read goes back for the few seconds left.
 			rig.clock.advance(ReadRetryAfter - 5*time.Second)
 			last := seq + 2

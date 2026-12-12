@@ -20,24 +20,26 @@ package legion
 // read), 70 s, at the most, and is judged against the cursor that read leaves. A message of a
 // store the project's cursor drops runs on the runner too, and applies nothing (cursor.drops). A
 // project keeps at most stateMaxWaiting messages waiting on its runner: a message past that runs
-// on a key of its own beside the runner and makes no read (judgeCrowded), and what the read in
-// flight then leaves owed is cursor.afterRead's rule. A read made where no sequence gap stands,
-// which keeps the cursor where it stands, is cut short and owed again once stateKeepWaiting of its
-// project's messages are keyed to its runner and unfinished, the message that made the read among
-// them (cutCrowded), and its answer is taken and recorded once it comes (awaitLate), so its
-// messages run in their order rather than past the cap. A project has at most one whole read in
-// flight, since its reads run on its runner, and at most one owed (cursor.readReasons), and the
-// intake has at most stateMaxReads in flight, every project's together. One rule decides whether a
-// call for a read makes it now or owes it, and which message holds an owed read (cursor.readFor),
-// and a project's whole reads start ReadRetryAfter apart at the least, whatever their reasons, the
-// starting read included. legion_event_cursors says how far the project's observations have
-// followed its daemon (cursor), and legion_event_parts holds the messages of a transaction the
-// daemon split over several until the last one arrives (part).
+// on a key of its own beside the runner and makes no read (judgeCrowded), and the fill it queues on
+// the runner takes it from the stream in its order (Intake.fill). A message whose first sequence is
+// past the cursor's next one, and a read a gap is among the reasons of, have the cursor filled from
+// the stream first, so a whole read records its snapshot over moves only where the stream no
+// longer holds them. A read made where no sequence gap stands, which keeps the cursor where it
+// stands, is cut short and owed again once stateKeepWaiting of its project's messages are keyed to
+// its runner and unfinished, the message that made the read among them (cutCrowded), and its answer
+// is taken and recorded once it comes (awaitLate), so its messages run in their order meanwhile. A
+// project has at most one whole read in flight, since its reads run on its runner, and at most one
+// owed (cursor.readReasons), and the intake has at most stateMaxReads in flight, every project's
+// together. One rule decides whether a call for a read makes it now or owes it, and which message
+// holds an owed read (cursor.readFor), and a project's whole reads start ReadRetryAfter apart at
+// the least, whatever their reasons, the starting read included. legion_event_cursors says how far
+// the project's observations have followed its daemon (cursor), and legion_event_parts holds the
+// messages of a transaction the daemon split over several until the last one arrives (part).
 //
 // This file holds the intake's lifecycle and wiring: the durable and its policy, the intake's run,
 // its take-over and its starting points, each message's key and delivery and what an attempt at it
 // comes to (outcome), the retry of a database step, the log lines and the hourly prune of
-// legion_reads. Each message's apply path is in apply.go.
+// legion_reads. Each message's apply path is in apply.go, and the fill from the stream in fill.go.
 
 import (
 	"context"
@@ -159,7 +161,9 @@ const (
 	// read it called for: the read holds every event the daemon published before it.
 	beyondLine = "legion intake: a state message past the sequence of the whole read it called for is dropped"
 	// crowdedLine is a message that arrived while its project's runner had stateMaxWaiting messages
-	// waiting, and that joined the whole read it owes (judgeCrowded): the read holds its events.
+	// waiting, and that joined the whole read it owes (judgeCrowded): the fill it queued takes its
+	// events from the stream in their order (Intake.fill), and the read holds them only where the
+	// stream does not.
 	crowdedLine = "legion intake: a state message is dropped while its project's runner has the most messages waiting and a whole read is owed"
 	// earlierBuildLine is a starting point not taken while a Dispatch process of an earlier build
 	// is in the fleet, and a message of such a project, which is dropped.
@@ -234,6 +238,11 @@ type Intake struct {
 	// delivers the durable on (busRequests). nil in ReadWhole's intake, whose read reads the
 	// address alone (fetchWhole).
 	requests requestPublisher
+	// stored reads the state messages the notification stream holds and its last sequence on the
+	// state lanes (Intake.fill, Intake.streamFloor): the bus client NewIntake delivers the durable
+	// on. nil in ReadWhole's intake, whose fill answers fillUnavailable and whose reads read no
+	// stream sequence.
+	stored storedMessages
 	// settingsWake is signalled on each write of a Legion setting (SettingsChannel); nil reads the
 	// settings only at each take-over.
 	settingsWake <-chan struct{}
@@ -299,6 +308,10 @@ type Intake struct {
 	// (awaitLate), and readsInFlight how many whole reads are in flight (takeRead).
 	snapshots     map[string]*snapshotWait
 	readsInFlight int
+	// gapAt is, for each project whose last fill stopped at a gap the stream does not hold, the
+	// cursor's position where it stopped (fillPosition): a fill finds the gap again with no scan
+	// while the cursor stands there (Intake.fill).
+	gapAt map[string]fillPosition
 }
 
 // reportKey is one line of reportEvery for one project.
@@ -308,12 +321,13 @@ type reportKey struct {
 
 // NewIntake builds the intake on natsClient, a client opened for it alone (a bus.Client holds one
 // JetStream subscription), holding its durable under a hold and a consumer lease it takes on leases
-// (ReserveLeases), publishing each whole read's snapshot request on it, and reading the settings
-// again on each signal of settingsWake: in the server, the shared listener's wake on
-// SettingsChannel.
+// (ReserveLeases), publishing each whole read's snapshot request on it, reading back on it the
+// state messages the stream holds past a cursor (Intake.fill), and reading the settings again on
+// each signal of settingsWake: in the server, the shared listener's wake on SettingsChannel.
 func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.DurableLeases, settingsWake <-chan struct{}) *Intake {
 	in := newIntake(pool, settingsWake)
 	in.requests = busRequests{client: natsClient}
+	in.stored = natsClient
 	in.durable = delivery.NewHeldDurable(natsClient, leases, consumerConfig, in.messageKey, in.deliver, in.subscribing, in.takenOver)
 	return in
 }
@@ -337,14 +351,14 @@ func (b busRequests) publish(ctx context.Context, topic string, envelope contrac
 // newIntake is an intake on pool, reading the settings again on each signal of settingsWake, with
 // every field NewIntake makes but the durable and its bus client: the wall clock, the hand-back,
 // the retry waits, the snapshot's bounds and every map. NewIntake completes it with the durable and
-// the client, and ReadWhole uses it as it is: its read runs on no runner of a durable, and reads
-// the address alone.
+// the client, and ReadWhole uses it as it is: its read runs on no runner of a durable, reads the
+// address alone, and reads no stream sequence.
 func newIntake(pool *store.Pool, settingsWake <-chan struct{}) *Intake {
 	return &Intake{pool: pool, settingsWake: settingsWake, clock: clock.Real(),
 		handBackAfter: delivery.HeldMessage.HandBackAfter, firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
 		acceptBound: contracts.LegionStateSnapshotAccept, transferBound: RequestTimeout, maxReads: stateMaxReads,
 		reported: map[reportKey]time.Time{}, waiting: newWaitingCounts(), reading: map[string]readInFlight{},
-		snapshots: map[string]*snapshotWait{}}
+		snapshots: map[string]*snapshotWait{}, gapAt: map[string]fillPosition{}}
 }
 
 // timeSource is the part of clock.Clock the intake reads (Intake.clock): Now, and AfterFunc for the
@@ -503,8 +517,20 @@ func (in *Intake) takenOver() {
 // only where no message holds it (cursor.readFor). The deferred call and a message's call
 // (callRead) pass wake false: each wake and each take-over defers one call at the most, and no
 // timer recurs.
+//
+// A take-over's call for the read of a typed address that joins a message's hold records the
+// address read owed (owe, no holder of its own): a fill that takes every message the stream holds
+// can take the gap read the holder held out of what is owed, and the holder's redelivery then makes
+// the address read rather than no read at all.
+//
+// A read that a gap is among the reasons of, a gap read a stop left owed, say, has the cursor
+// filled from the stream first, once in the call (Intake.fill), on the lane the cursor's messages
+// came on (cursor.streamSubject), or on every state lane where it names none, and the read rule
+// then decides again on the cursor the fill left: where the stream holds every message past the
+// cursor the gap is no longer owed, and the read is made only for the reasons left, if any.
 func (in *Intake) startingPoint(ctx context.Context, project string, wake, address bool) {
 	var pending *wholeRead
+	filled := false
 	in.untilDone(ctx, nil, project, func(ctx context.Context) (outcome, error) {
 		source, current, found, err := in.position(ctx, project)
 		if err != nil || !found {
@@ -519,6 +545,11 @@ func (in *Intake) startingPoint(ctx context.Context, project string, wake, addre
 		}
 		answer := current.readFor(reason, in.clock.Now(), 0, false, nil)
 		if !answer.read {
+			if answer.owe == ReadReasonAddress && current.readHolder != nil {
+				if err := owe(ctx, in.pool, project, readAnswer{owe: answer.owe}, 0); err != nil {
+					return outcomeDone, err
+				}
+			}
 			if wake && answer.later > 0 {
 				in.startLater(project, answer.later, address)
 			}
@@ -530,7 +561,16 @@ func (in *Intake) startingPoint(ctx context.Context, project string, wake, addre
 			}
 			return outcomeDone, err
 		}
-		recorded, err := in.readWhole(ctx, answer.of(source), &pending)
+		read := answer.of(source)
+		if read.forGap() && !filled {
+			filled = true
+			subject := stateSubject
+			if current.streamSubject != nil {
+				subject = *current.streamSubject
+			}
+			return outcomeAgain, in.fillInPlace(ctx, nil, project, subject)
+		}
+		recorded, err := in.readWhole(ctx, read, &pending)
 		if err != nil {
 			return outcomeDone, err
 		}
@@ -574,43 +614,57 @@ func (in *Intake) startBlocked(ctx context.Context, reason string) (bool, error)
 // project's messages one at a time, and counts it among the messages that wait on that runner
 // (waiting). A message that arrives while stateMaxWaiting of its project's messages wait is keyed
 // by the project's crowded key instead (crowdedKey), and is not counted: it waits on no read of the
-// project (judgeCrowded). A message keyed to the runner that brings the messages keyed there and
-// unfinished to stateKeepWaiting or more, the message that made the read among them, while a whole
-// read made where no sequence gap stands holds the runner, cuts that read short (cutCrowded): the
-// read is owed again and the messages behind it run in their order, so none of them reaches the
-// crowded key while such a read is in flight, unless more than stateKeepWaiting more arrive between
-// the cut and the moment the runner has drained below stateMaxWaiting (Intake.readWhole). A
-// message of a snapshot answer, one that carries a snapshot, is keyed by its project's snapshot key
-// (snapshotKey) and is not counted either: it goes to the read that waits for it, which waits on
-// the project's runner (deliverPart). A message whose envelope or payload does not decode, or that
-// names no project, is keyed by its subject, and deliver reports it.
+// project (judgeCrowded), and the fill it queues takes it from the stream in its order once the
+// runner gets there (Intake.fill). A message keyed to the runner that brings the messages keyed
+// there and unfinished to stateKeepWaiting or more, the message that made the read among them,
+// while a whole read made where no sequence gap stands holds the runner, cuts that read short
+// (cutCrowded): the read is owed again and the messages behind it run in their order
+// (Intake.readWhole). A message of a snapshot answer, one that carries a snapshot, is keyed by its
+// project's snapshot key (snapshotKey) and is not counted either: it goes to the read that waits
+// for it, which waits on the project's runner (deliverPart). A message whose envelope or payload
+// does not decode, or that names no project, is keyed by its subject, and deliver reports it.
+// payloadHead tells them apart, as it does for a fill.
 func (in *Intake) messageKey(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
-	var envelope contracts.Envelope
-	if err := json.Unmarshal(msg.Data, &envelope); err != nil {
-		return msg.Subject, nil, true
+	envelope, project, snapshot := payloadHead(msg.Data)
+	switch {
+	case project == "":
+		return msg.Subject, envelope, true
+	case snapshot:
+		return snapshotKey(project), envelope, true
+	}
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	if in.waiting.projects[project] >= stateMaxWaiting {
+		return crowdedKey(project), envelope, true
+	}
+	in.waiting.projects[project]++
+	in.waiting.keyed[msg] = project
+	in.cutCrowded(project)
+	return project, envelope, true
+}
+
+// payloadHead decodes data, a message of a state lane, as far as the intake tells its messages
+// apart: its envelope, nil where it does not decode, and the project its payload names, "" where
+// the payload does not decode or names none, and whether the payload carries a snapshot, which a
+// message of a snapshot answer does and a state message does not (presence). messageKey keys a
+// message by it, and a fill skips by it each message of the stream that is no state message of its
+// project (Intake.fill).
+func payloadHead(data []byte) (envelope *contracts.Envelope, project string, snapshot bool) {
+	var decoded contracts.Envelope
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return nil, "", false
 	}
 	var head struct {
 		Project  string   `json:"project"`
 		Snapshot presence `json:"snapshot"`
 	}
-	if err := json.Unmarshal([]byte(envelope.Payload), &head); err != nil || head.Project == "" {
-		return msg.Subject, &envelope, true
+	if err := json.Unmarshal([]byte(decoded.Payload), &head); err != nil {
+		return &decoded, "", false
 	}
-	if head.Snapshot {
-		return snapshotKey(head.Project), &envelope, true
-	}
-	in.mu.Lock()
-	defer in.mu.Unlock()
-	if in.waiting.projects[head.Project] >= stateMaxWaiting {
-		return crowdedKey(head.Project), &envelope, true
-	}
-	in.waiting.projects[head.Project]++
-	in.waiting.keyed[msg] = head.Project
-	in.cutCrowded(head.Project)
-	return head.Project, &envelope, true
+	return &decoded, head.Project, bool(head.Snapshot)
 }
 
-// presence is whether a payload names a key at all, with a value other than null: messageKey
+// presence is whether a payload names a key at all, with a value other than null: payloadHead
 // reads a message's snapshot by it, to tell an answer's message from a state message whatever the
 // value holds, and copies none of it.
 type presence bool
@@ -654,8 +708,13 @@ const (
 	// process of an earlier build is in the fleet (startBlocked).
 	outcomeEarlierBuild
 	// outcomeAgain is an attempt to make again at once: a whole read the project's setting moved
-	// under, or a message whose whole read was just made (applyMessage).
+	// under, a message whose whole read was just made, or one whose cursor a fill from the stream
+	// just filled (applyMessage).
 	outcomeAgain
+	// outcomeFill is a batch that found its message past the next sequence of the position before
+	// the attempt had the cursor filled from the stream (applyBatch): applyMessage fills it
+	// (fillFirst) and makes the attempt again. No attempt ends with it.
+	outcomeFill
 )
 
 // deliver applies one state message on its project's runner and acknowledges it (applyMessage),

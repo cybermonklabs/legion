@@ -26,29 +26,25 @@ func lastSeqOf(t *testing.T, rig *intakeRig, project string) int64 {
 	return last
 }
 
-// TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute: R3 keeps a project that
-// goes quiet at most one minute behind while its reads succeed. INFRA's gap read at 12 is in flight,
-// held by its daemon, which serves 30. Near the end of that read's minute on the intake's clock,
-// INFRA publishes 15 messages at or below 30, 13 to 27, which wait on INFRA's runner behind the
-// read, and then 31 to 33, past the read's snapshot and past the cap of 16 messages waiting
-// (stateMaxWaiting, read-rule-cases row 8.1): each owes a gap read, which the read in flight does
-// not clear (recordWhole), the first of them holds it and goes back to the stream until the minute
-// ends, and the other two join it and are acknowledged. So while 31 holds the read, gone back
-// once, INFRA holds 17 messages of the window: 16 waiting on its runner, 12 to 27, and 31. The
-// read succeeds at 30, and INFRA goes quiet. Within the time left of the minute and a few seconds,
-// a gap read is made, and INFRA-1's phase reaches 33's reviewing.
-//
-// 31 goes back for no more than the time left of the minute, on the intake's clock. Its hand-back
-// is armed on the rig's clock, which moves to its end once INFRA has gone quiet (runUntil), by no
-// more than that time left: the read 31's redelivery makes begins no sooner than a minute after
-// the gap read at 30 began. Once every message is acknowledged and INFRA's runner has run what was
-// queued on it, INFRA's daemon has served three reads.
+// TestAProjectPastTheCapDuringAGoodReadThatGoesQuietTakesItsMovesFromTheStream: messages past the
+// cap during a good read are taken from the stream in their order once the runner reaches the fill
+// they queue, with no read beyond it. INFRA's gap read at 12 is in flight, held by its daemon, which
+// serves 30. Near the end of that read's minute on the intake's clock, INFRA publishes 15 messages
+// at or below 30, 13 to 27, which wait on INFRA's runner behind the read, and then 31 to 33, past
+// the read's snapshot and past the cap of 16 messages waiting (stateMaxWaiting, read-rule-cases
+// row 8.1): each owes a gap read, the first of them holds it and goes back to the stream until the
+// minute ends, and the other two join it, are acknowledged and queue a fill of the cursor. So while
+// 31 holds the read, gone back once, INFRA holds 17 messages of the window: 16 waiting on its
+// runner, 12 to 27, and 31. The read succeeds at 30, and INFRA goes quiet. The fill then takes 31
+// to 33 from the stream, each as its own change, and takes the gap read out of what is owed; 31
+// comes back once the minute ends and finds nothing owed. INFRA-1's phase history is the starting
+// read's planning, the read's implementing, then testing, merging and reviewing, the cursor stands
+// at 33 owing nothing, and INFRA's daemon has served the starting read and the gap read at 30
+// alone. A read made for the messages past the cap would have recorded their last value alone.
 //
 // The test catches a cap other than 16. It reads the window while the first message past the cap
-// has gone back once: that message goes back again each holdAtLeast once the minute is over, and
-// is let go after stateMaxHolds hand-backs, after which INFRA holds one message fewer. With a cap
-// of 15 INFRA holds 16 messages while that message has gone back once, and with a cap of 17, 18.
-func TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute(t *testing.T) {
+// has gone back once. With a cap of 15 INFRA holds 16 messages then, and with a cap of 17, 18.
+func TestAProjectPastTheCapDuringAGoodReadThatGoesQuietTakesItsMovesFromTheStream(t *testing.T) {
 	t.Parallel()
 	// left is what is left of the read's minute when the messages past the cap arrive.
 	const left = 5 * time.Second
@@ -67,9 +63,6 @@ func TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute(t *
 	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 2 }, func() string {
 		return "INFRA's gap read never began"
 	})
-	// The gap read at 30 began as the daemon was called: the read after it is due a minute on, on
-	// the intake's clock.
-	minuteEnds := lastReadStartedAt(t, rig, "INFRA").Add(ReadRetryAfter)
 	// The read in flight serves the state at 30, which it took as it began; any later read serves 33.
 	daemon.serves(daemonState("INFRA", 33, phase("reviewing")))
 	rig.clock.advance(ReadRetryAfter - left)
@@ -103,44 +96,44 @@ func TestAProjectPastTheCapDuringAGoodReadThatGoesQuietIsReadWithinTheMinute(t *
 	// 31's hand-back is armed on the rig's clock for what is left of the minute: runUntil moves the
 	// clock to it once INFRA has gone quiet, by no more than left.
 	if !rig.runUntil(func() bool {
-		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"`
+		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"` && rig.acknowledgedAll()
 	}, left, left+15*time.Second) {
-		t.Fatalf("%s after the read at 30, with INFRA quiet, INFRA-1's phase is %s and INFRA's cursor is %s: the events past the cap were never read",
+		t.Fatalf("%s after the read at 30, with INFRA quiet, INFRA-1's phase is %s and INFRA's cursor is %s: the events past the cap were never taken",
 			time.Since(read).Round(time.Second), currentValues(t, rig.database, "INFRA")["INFRA-1/phase"], cursorOf(t, rig.database, "INFRA"))
 	}
-	rig.awaitWholeReads(3)
+	// A barrier on INFRA's runner runs after whatever was queued there: the counts are final.
+	rig.drained("INFRA")
+	if got, want := history(t, rig.database, "INFRA", "INFRA-1", "phase"),
+		[]string{`"planning"`, `"implementing"`, `"testing"`, `"merging"`, `"reviewing"`}; !slices.Equal(got, want) {
+		t.Errorf("INFRA-1's phase history is %v, want %v: each move past the cap its own change", got, want)
+	}
 	reads := wholeReadsOf(t, rig.database, "INFRA")
-	if len(reads) != 3 {
-		t.Fatalf("INFRA's whole reads are %v, want the starting read, the gap read at 30 and one more", reads)
+	if len(reads) != 2 {
+		t.Fatalf("INFRA's whole reads are %v, want the starting read and the gap read at 30 alone", reads)
 	}
 	requireWholeRead(t, reads[1], ReadReasonGap, true)
-	requireWholeRead(t, reads[2], ReadReasonGap, true)
-	if started := lastReadStartedAt(t, rig, "INFRA"); started.Before(minuteEnds) {
-		t.Errorf("the read after the gap read at 30 began at %s, want it once that read's minute ended, at %s",
-			started.Format(time.RFC3339Nano), minuteEnds.Format(time.RFC3339Nano))
+	if served := daemon.served(); served != 2 {
+		t.Errorf("INFRA's daemon served %d reads, want the starting read and the gap read at 30", served)
 	}
-	// Each message is acknowledged once its read has landed (settled), and a barrier on INFRA's
-	// runner runs after whatever was queued there: the count of reads is final.
-	rig.settled()
-	rig.drained("INFRA")
-	if served := daemon.served(); served != 3 {
-		t.Errorf("INFRA's daemon served %d reads, want the starting read and two gap reads", served)
+	if c := cursorOf(t, rig.database, "INFRA"); c.readOwed || c.readHolder != nil || c.lastSeq == nil || *c.lastSeq != 33 {
+		t.Errorf("INFRA's cursor is %s, want it at 33 with nothing owed and no holder", c)
 	}
 }
 
-// TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRunner: row 8.1 for a
+// TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreTakenOnTheRunner: row 8.1 for a
 // project whose setting was written while no settings wake reached the intake, so it has no cursor
 // yet. Its first message makes the starting read on the project's runner, and INFRA's daemon holds
 // the answer, a state at 30. While that read is held, near the end of its minute on the intake's
 // clock, INFRA publishes 15 more messages at or below 30, which wait on the runner behind it, and
 // then 31 to 33, past the read's snapshot and past the cap of stateMaxWaiting. Those make no read
 // beside the runner: the project is given a cursor that follows no daemon, which records the gap
-// read they owe, the first of them holds that read and the other two are acknowledged, so INFRA
-// holds stateMaxWaiting+1 messages of the window. Once the starting read lands, the gap read is
-// made on the runner too, and INFRA-1's phase reaches 33's reviewing; once every message is
-// acknowledged and INFRA's runner has run what was queued on it, INFRA's daemon has served those
-// two reads alone.
-func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRunner(t *testing.T) {
+// read they owe, the first of them holds that read and the other two are acknowledged and queue a
+// fill of the cursor, so INFRA holds stateMaxWaiting+1 messages of the window. Once the starting
+// read lands, the fill takes 31 to 33 from the stream on the runner, each as its own change, and
+// takes the gap read out of what is owed: INFRA-1's phase history is the read's implementing, then
+// testing, merging and reviewing, and once every message is acknowledged and INFRA's runner has run
+// what was queued on it, INFRA's daemon has served the starting read alone.
+func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreTakenOnTheRunner(t *testing.T) {
 	t.Parallel()
 	// left is what is left of the starting read's minute when the messages past the cap arrive.
 	const left = 5 * time.Second
@@ -199,26 +192,27 @@ func TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRu
 	// 31's hand-back is armed on the rig's clock for left: runUntil moves the clock to it once the
 	// rig is quiet.
 	if !rig.runUntil(func() bool {
-		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"`
+		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"` && rig.acknowledgedAll()
 	}, left, left+15*time.Second) {
-		t.Fatalf("after the starting read at 30 INFRA-1's phase is %s and INFRA's cursor is %s: the events past the cap were never read",
+		t.Fatalf("after the starting read at 30 INFRA-1's phase is %s and INFRA's cursor is %s: the events past the cap were never taken",
 			currentValues(t, rig.database, "INFRA")["INFRA-1/phase"], cursorOf(t, rig.database, "INFRA"))
 	}
-	rig.settled()
+	// A barrier on INFRA's runner runs after whatever was queued there: the counts are final.
+	rig.drained("INFRA")
+	if got, want := history(t, rig.database, "INFRA", "INFRA-1", "phase"),
+		[]string{`"implementing"`, `"testing"`, `"merging"`, `"reviewing"`}; !slices.Equal(got, want) {
+		t.Errorf("INFRA-1's phase history is %v, want %v: each move past the cap its own change", got, want)
+	}
 	reads := wholeReadsOf(t, rig.database, "INFRA")
-	if len(reads) != 2 {
-		t.Fatalf("INFRA's whole reads are %v, want the starting read and the gap read", reads)
+	if len(reads) != 1 {
+		t.Fatalf("INFRA's whole reads are %v, want the starting read alone", reads)
 	}
 	requireWholeRead(t, reads[0], ReadReasonStart, true)
-	requireWholeRead(t, reads[1], ReadReasonGap, true)
-	// Every message is acknowledged once its read has landed (settled), and a barrier on INFRA's
-	// runner runs after whatever was queued there: the count of reads is final.
-	rig.drained("INFRA")
-	if served := daemon.served(); served != 2 {
-		t.Errorf("INFRA's daemon served %d reads, want the starting read and the gap read", served)
+	if served := daemon.served(); served != 1 {
+		t.Errorf("INFRA's daemon served %d reads, want the starting read alone", served)
 	}
 	if c := cursorOf(t, rig.database, "INFRA"); c.readOwed || c.readHolder != nil || c.lastSeq == nil || *c.lastSeq != 33 {
-		t.Errorf("INFRA's cursor is %s, want it at the gap read's 33 with nothing owed and no holder", c)
+		t.Errorf("INFRA's cursor is %s, want it at 33 with nothing owed and no holder", c)
 	}
 }
 
@@ -480,7 +474,7 @@ func cursorWaitersBehindARecord(t *testing.T, rig *intakeRig) int {
 	return waiters
 }
 
-// TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApplied: R3-h and the
+// TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreTaken: R3-h and the
 // second invariant of read-rule-cases. A project with no cursor row is given one that follows no
 // daemon by its starting read, before the read calls the daemon (Intake.readWhole, read-rule-cases
 // row 7.6). Messages past the cap of stateMaxWaiting that judgeCrowded judges while that read's
@@ -490,22 +484,21 @@ func cursorWaitersBehindARecord(t *testing.T, rig *intakeRig) int {
 //
 // INFRA has a setting and no cursor. Its first message makes the starting read, which serves 30,
 // and the test holds the read's record in the database: a lock on legion_reads keeps the insert of
-// the read's row waiting, after the record has read INFRA's position. Meanwhile 15 more messages
-// at or below 30 wait on INFRA's runner, and 31 to 33 arrive past the cap, past the read's
-// snapshot, near the end of the read's minute. The first of them is judged while the record is
-// held: its lockCursor waits on INFRA's cursor row, blocked by the record, which holds the row. The
-// lock is let go. INFRA then goes quiet: within the time left of the minute and 15 s, INFRA-1's
-// phase reaches 33's reviewing.
-//
-// 31 goes back for no more than the time left of the minute, on the intake's clock. Its hand-back
-// is armed on the rig's clock, which moves to its end once INFRA has gone quiet (runUntil), by no
-// more than that time left: the gap read 31's redelivery makes begins no sooner than a minute
-// after the starting read began.
+// the read's row waiting, after the record has read INFRA's position. Work the test queues holds
+// INFRA's runner behind the read (holdRunner). Meanwhile 15 more messages at or below 30 wait on
+// INFRA's runner, and 31 to 33 arrive past the cap, past the read's snapshot, near the end of the
+// read's minute. The first of them is judged while the record is held: its lockCursor waits on
+// INFRA's cursor row, blocked by the record, which holds the row. The lock is let go, and the
+// record lands at 30 with the gap read owed, held by 31: the messages past the cap were judged on
+// the row the record wrote. The runner is let go, and the fill 32 queued takes 31 to 33 from the
+// stream, each as its own change, and takes the gap read out of what is owed: INFRA-1's phase
+// history is the read's implementing, then testing, merging and reviewing, with no read beyond the
+// starting read, and 31 comes back once the minute ends and finds nothing owed.
 //
 // A record that read no cursor and upserted one computed from none would clear the gap read, its
-// holder and the skipped sequences that judgeCrowded recorded meanwhile: the holder at 31 would
-// then be applied at its redelivery, and 32 and 33 would never be read.
-func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApplied(t *testing.T) {
+// holder and the skipped sequences that judgeCrowded recorded meanwhile, which the test reads as
+// the record lands.
+func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreTaken(t *testing.T) {
 	t.Parallel()
 	// left is what is left of the starting read's minute when the messages past the cap arrive.
 	const left = 5 * time.Second
@@ -530,18 +523,17 @@ func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApp
 	rig.waitFor(20*time.Second, func() bool { return daemon.served() >= 1 && readsLockWaiters(t, rig) > 0 }, func() string {
 		return fmt.Sprintf("control: the starting read's record does not wait on legion_reads: INFRA's daemon served %d reads", daemon.served())
 	})
-	// The starting read began as the daemon was called: the read after it is due a minute on, on the
-	// intake's clock.
-	minuteEnds := lastReadStartedAt(t, rig, "INFRA").Add(ReadRetryAfter)
+	letRunner := rig.holdRunner("INFRA")
 	// Any later read serves 33.
 	daemon.serves(daemonState("INFRA", 33, inPhase("reviewing")))
 	rig.clock.advance(ReadRetryAfter - left)
 	for seq := 12; seq < 12+stateMaxWaiting-1; seq++ {
 		rig.publish("INFRA", change(seq, "INFRA-1", moved("phase", "implementing")))
 	}
-	for seq, past := range []string{"testing", "merging", "reviewing"} {
-		rig.publish("INFRA", change(31+seq, "INFRA-1", moved("phase", past)))
-	}
+	rig.publish("INFRA", change(31, "INFRA-1", moved("phase", "testing")))
+	holder := rig.lastStreamSeq()
+	rig.publish("INFRA", change(32, "INFRA-1", moved("phase", "merging")))
+	rig.publish("INFRA", change(33, "INFRA-1", moved("phase", "reviewing")))
 	rig.waitFor(20*time.Second, func() bool {
 		info := rig.consumerInfo()
 		return info.NumPending == 0 && info.NumAckPending > stateMaxWaiting
@@ -557,22 +549,39 @@ func TestEventsPastTheCapWhileTheFirstReadOfAProjectWithNoCursorIsRecordedAreApp
 	if err := lock.Rollback(t.Context()); err != nil {
 		t.Fatalf("let the read's record go: %v", err)
 	}
+	rig.awaitWholeReadsOf("INFRA", 1)
+	rig.waitFor(20*time.Second, func() bool { return len(rig.logRecords(crowdedLine)) >= 1 }, func() string {
+		return "control: no message past the cap was acknowledged beside INFRA's runner"
+	})
+	if c := cursorOf(t, rig.database, "INFRA"); c.lastSeq == nil || *c.lastSeq != 30 || !slices.Equal(c.readReasons, []string{ReadReasonGap}) ||
+		c.readHolder == nil || uint64(*c.readHolder) != holder {
+		t.Errorf("INFRA's cursor once the starting read is recorded is %s, want it at 30 owing the gap read the messages past the cap owe, held by 31 (stream sequence %d)",
+			c, holder)
+	}
+	letRunner()
 	// 31's hand-back is armed on the rig's clock for what is left of the minute: runUntil moves the
 	// clock to it once INFRA has gone quiet, by no more than left.
 	if !rig.runUntil(func() bool {
-		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"`
+		return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"reviewing"` && rig.acknowledgedAll()
 	}, left, left+15*time.Second) {
-		t.Fatalf("after the starting read at 30, INFRA-1's phase is %s, INFRA's cursor is %s and its daemon served %d reads: the events past the cap were never read",
+		t.Fatalf("after the starting read at 30, INFRA-1's phase is %s, INFRA's cursor is %s and its daemon served %d reads: the events past the cap were never taken",
 			currentValues(t, rig.database, "INFRA")["INFRA-1/phase"], cursorOf(t, rig.database, "INFRA"), daemon.served())
 	}
+	rig.drained("INFRA")
 	if holds := rig.logRecords(heldLine); len(holds) != 1 || holds[0]["seq"] != float64(31) || holds[0]["reason"] != ReadReasonGap {
 		t.Errorf("the messages sent back = %v, want 31, the first message past the cap, once, holding the gap read", holds)
 	} else if delay, _ := holds[0]["delay"].(float64); time.Duration(delay) < holdAtLeast || time.Duration(delay) > left {
 		t.Errorf("31 went back for %s, want the %s or less left of the starting read's minute on the intake's clock", time.Duration(delay), left)
 	}
-	if started := lastReadStartedAt(t, rig, "INFRA"); started.Before(minuteEnds) {
-		t.Errorf("the gap read 31 held began at %s, want it once the starting read's minute ended, at %s",
-			started.Format(time.RFC3339Nano), minuteEnds.Format(time.RFC3339Nano))
+	if got, want := history(t, rig.database, "INFRA", "INFRA-1", "phase"),
+		[]string{`"implementing"`, `"testing"`, `"merging"`, `"reviewing"`}; !slices.Equal(got, want) {
+		t.Errorf("INFRA-1's phase history is %v, want %v: each move past the cap its own change", got, want)
+	}
+	if reads := wholeReadsOf(t, rig.database, "INFRA"); len(reads) != 1 || daemon.served() != 1 {
+		t.Errorf("INFRA's whole reads are %v and its daemon served %d, want the starting read alone", reads, daemon.served())
+	}
+	if c := cursorOf(t, rig.database, "INFRA"); c.readOwed || c.readHolder != nil || c.lastSeq == nil || *c.lastSeq != 33 {
+		t.Errorf("INFRA's cursor is %s, want it at 33 with nothing owed and no holder", c)
 	}
 }
 
@@ -678,7 +687,7 @@ func holdTwoMessages(t *testing.T, rig *intakeRig) (letFirst, letSecond func()) 
 //
 // At a869784c takenOver started the counts again at 0, so the first message was counted in none:
 // 31 waited on the runner as its 17th message and 32 was the first past the cap, as one CI run of
-// TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreReadOnTheRunner found
+// TestMessagesPastTheCapOfAProjectWithNoCursorHoldOneMessageAndAreTakenOnTheRunner found
 // (dispatch://INFRA-3904/comment/47d7a6b4-9f56-485d-98fc-d2434980b987).
 func TestAMessageKeyedBeforeTheTakeOversCallbackRanCountsTowardTheCap(t *testing.T) {
 	t.Parallel()

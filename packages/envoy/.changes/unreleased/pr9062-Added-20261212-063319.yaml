@@ -22,21 +22,34 @@ body: |-
   stays, the project's next state message makes a starting read over the bus, and its daemon's
   first good snapshot answer records it again, while a daemon whose release answers no snapshot
   request is read no more until an address is named again. `DELETE` answers `404 NOT_FOUND` where
-  there is nothing to forget. A read made for `address` or `schema` alone whose snapshot is past
-  the project's cursor keeps the cursor and holds its observations in the new table
-  `legion_pending_observations` until the stream's events reach the snapshot's sequence, so each
-  move between them is recorded as its own change. A read made for `address` or `schema` alone is
-  cut short once 8 of its project's messages are keyed to its runner and unfinished, the message
-  that made the read among them, as it starts where they wait already, with no snapshot request
-  published, or as they arrive: its reasons stay owed, and the messages behind it run in their
-  order, so none reaches the cap of 16 unless more than 8 more arrive before the runner drains.
-  The answer to a cut read's request, which the daemon serves and charges to its budget all the
-  same, is still taken and recorded as a late read once it comes, under the read's bounds: a good
-  one retires a typed address, keeps its snapshot pending where it is still past the cursor and
-  owes `address` and `schema` no more. A cut read for `address` alone whose request no daemon
-  answers within 10 s owes `address` no more until the next boot or take-over. Both migrations,
-  `20261212014541_legion_settings_retired_at` and `20261212023325_legion_pending_observations`,
-  only expand.
+  there is nothing to forget. A read made for `address`, `schema` or `store` alone whose snapshot is
+  past the project's cursor, in the store the cursor holds, keeps the cursor and holds its
+  observations in the new table `legion_pending_observations` until the stream's events reach the
+  snapshot's sequence, so each move between them is recorded as its own change. A read made for
+  `address` or `schema` alone is cut short once 8 of its project's messages are keyed to its runner
+  and unfinished, the message that made the read among them, as it starts where they wait already,
+  with no snapshot request published, or as they arrive: its reasons stay owed, and the messages
+  behind it run in their order. The answer to a cut read's request, which the daemon serves and
+  charges to its budget all the same, is still taken and recorded as a late read once it comes,
+  under the read's bounds: a good one retires a typed address, keeps its snapshot pending where it
+  is still past the cursor and owes `address` and `schema` no more. A cut read for `address` alone
+  whose request no daemon answers within 10 s owes `address` no more until the next boot or
+  take-over.
+
+  No whole read records its snapshot over state messages the notification stream still holds past
+  the project's cursor. The cursor keeps a stream position (the new columns
+  `legion_event_cursors.stream_seq` and `stream_subject`), and the intake reads the project's
+  messages back from the stream with a stored-message read, which needs no new grant and takes no
+  message of the durable's window, and takes them in their order, each as its delivery would: before
+  a message past the cursor's next sequence goes to the read rule, when a message past the cap of 16
+  has been acknowledged unapplied, and before any whole read a gap is among the reasons of. Where it
+  reaches the stream's end the gap read is owed no more, so a gap read records its snapshot only
+  where the stream no longer holds the messages; a message past the cap is no longer lost to the
+  record. A boot past the cap above the cursor owes the gap read, and a message at or below the
+  cursor past the cap owes nothing. A trigger clears the stream position where a write of an earlier
+  build takes the cursor back or to another store. The migrations
+  `20261212014541_legion_settings_retired_at`, `20261212023325_legion_pending_observations` and
+  `20261212184321_legion_event_cursors_stream_seq` only expand.
 
   The whole read's line, `legion intake: whole read`, names its `transport` (`snapshot` or
   `address`), its `request`, for an address read after a request no daemon accepted,
@@ -48,7 +61,10 @@ body: |-
   `legion intake: no daemon answered the snapshot request of a whole read cut short, so the project's address read is owed no more`,
   `legion intake: publish a snapshot request; no daemon can accept it`,
   `legion intake: a snapshot part no whole read waits for is acknowledged`,
-  `legion intake: decode a snapshot part; acknowledging it`, and
+  `legion intake: decode a snapshot part; acknowledging it`,
+  `legion intake: the cursor took the state messages the stream holds past it` (with the project,
+  the `subject`, `from`, `through`, `taken`, `skipped` and its `result`: `filled`, `gap` or
+  `unavailable`), and
   `legion intake: a state message for a key that is no Dispatch project is dropped`, in place of
   the line of a project with no Legion setting. A Dispatch of an earlier release that meets a
   snapshot part logs `legion intake: decode a state message; acknowledging it` for it,
