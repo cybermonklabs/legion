@@ -1,6 +1,7 @@
 import type { SpecSource } from "@legion/contracts";
 import { type CommandContext, type DispatchToolResult, stringArg } from "./context";
 import { refusalWithCode } from "./failures";
+import { withWriteRecipients } from "./results";
 
 /** One spec source as `dispatch spec-source` prints it. A source stays on until it is removed,
  *  so the line names no state. */
@@ -33,17 +34,23 @@ export async function specSourceCommand(context: CommandContext): Promise<Dispat
     }
     const repo = stringArg(args, "repo");
     if (action === "remove") {
-      await client.deleteSpecSource(project, repo);
-      return {
-        text: `Removed ${repo} from the spec sources of ${project}.`,
-        details: { project, repo, removed: true },
-      };
+      const answer = await client.deleteSpecSource(project, repo);
+      return withWriteRecipients(
+        {
+          text: `Removed ${repo} from the spec sources of ${project}.`,
+          details: { project, repo, removed: true },
+        },
+        answer
+      );
     }
     const source = await client.putSpecSource(project, repo, stringArg(args, "branch"), actor);
-    return {
-      text: `${project} names ${sourceLine(source)} a spec source: a repository whose approved spec it holds.`,
-      details: { project, repo: source.repo, branch: source.branch, enabled: source.enabled },
-    };
+    return withWriteRecipients(
+      {
+        text: `${project} names ${sourceLine(source)} a spec source: a repository whose approved spec it holds.`,
+        details: { project, repo: source.repo, branch: source.branch, enabled: source.enabled },
+      },
+      source
+    );
   } catch (error) {
     throw refusalWithCode(error);
   }
