@@ -457,6 +457,10 @@ func deliveryExpectsReply(delivery string, wanted contracts.ExpectsReply) contra
 // finds no holder settles failed with the no-holder answer and no session, as a role whose read
 // names no Legion daemon fails (unheldRoleTarget). Nothing is published or sent while the send
 // waits, so no publish or send of it raises the role's wake.
+//
+// No route creates a role post on no issue today, so a role publish is always of a post with a
+// project. If a later route creates one, sightMayRefuse still admits a post of no project and
+// judges a message by the project whose text it carries (messages.source_project).
 func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOutcome {
 	kept := d.target.redirect
 	if d.connectedOnly {
@@ -495,11 +499,14 @@ func (s *server) publishForRole(ctx context.Context, d resolvedDelivery) sendOut
 // project is closing or private (privateProjectOf), or d is of a project and a person is a limited
 // member, whose sessions see only the projects they are listed on (access.SightMayWithholdSQL). A
 // post of no project - d.project "", the post having neither an issue's or document's project
-// nor, as a message on no issue, a project whose text it carries (sendResolvedDelivery) - is no
-// project's item, which no sight rule judges for any session (withheldFromProject), so it answers
-// false, with no statement. The pair this try's claim read (d.limits) answers the limited member
-// where it can, with no statement: Hides is false with no private project and no limited member,
-// and true with no private project only for a limited member. With another project private, Hides
+// nor, as a message on no issue, a project whose text it carries (messages.source_project,
+// sendResolvedDelivery) - is no project's item, which no sight rule judges for any session
+// (withheldFromProject), so it answers false, with no statement. No route creates a role post on
+// no issue today, so a role publish is always of a post with a project. The no-project and
+// source_project rules also cover a later route that creates one. The pair this try's claim read
+// (d.limits) answers the limited member where it can, with no statement: Hides is false with no
+// private project and no limited member, and true with no private project only for a limited
+// member. With another project private, Hides
 // says nothing of limited members, so the post's own project is read (postSightMayWithholdQuery),
 // which for a project that is not private answers whether a person is a limited member. A read
 // that fails answers true, so nothing is published on a sight Dispatch could not read. A pair the

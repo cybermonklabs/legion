@@ -208,6 +208,61 @@ func TestAPublishForARoleReportsTheSessionTheListenersAnswerNames(t *testing.T) 
 	}
 }
 
+// No route creates a role post on no issue today, so these rows call publishForRole directly,
+// with no stored message. A delivery of no project is no project's item and no sight rule judges
+// it, even with a limited member present: it is published once on the role's topic, kept and
+// naming its post, and the outcome is queued with an envelope and no session reached. The empty
+// frame testDelivery carries names no session, so encoding it needs no store or frame reader.
+func TestARolePublishOfNoProjectIsPublishedBesideALimitedMember(t *testing.T) {
+	t.Parallel()
+	listener := newStoppedAgentListener(t)
+	s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
+	d := testDelivery(keptForPlanner(), "role:planner")
+	d.limits = deliverymask.Limits{Hides: true}
+
+	outcome := s.publishForRole(t.Context(), d)
+	published := listener.published()
+	if len(published) != 1 {
+		t.Fatalf("listener publishes = %#v, want the delivery's post published once", published)
+	}
+	post, _ := published[0]["dispatch_post"].(map[string]any)
+	if published[0]["topic"] != contracts.RoleTopicPrefix+d.target.redirect.keepForRole || published[0]["keep"] != true ||
+		post["kind"] != d.post.Kind || post["id"] != d.post.ID {
+		t.Fatalf("publish = %#v, want it on the role's topic, kept, naming the post %+v", published[0], d.post)
+	}
+	if outcome.failure != "" || outcome.refused != nil || outcome.roleNotKept || outcome.envelopeID == nil ||
+		!outcome.queued || outcome.reached != "" {
+		t.Fatalf("publishForRole = %+v, want an envelope, queued with no session reached", outcome)
+	}
+	if sent := listener.sent(); len(sent) != 0 {
+		t.Fatalf("listener sends = %v, want none", sent)
+	}
+}
+
+// A delivery of TEST's post beside a limited member, with no project private, is withheld: no
+// session's sight judges a publish for the role, and the limited member may not see TEST. Nothing
+// is published or sent, and the outcome refuses the listener's no-holder answer with roleNotKept.
+func TestARolePublishOfAProjectIsWithheldBesideALimitedMember(t *testing.T) {
+	t.Parallel()
+	listener := newStoppedAgentListener(t)
+	s := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithTimeout(pastTheRun), envoy.WithAccountTokenFile(testEnvoyAccountTokenFile(t, listener.URL)))}}
+	kept := keptForPlanner()
+	d := testDelivery(kept, "role:planner")
+	d.project, d.limits = "TEST", deliverymask.Limits{Hides: true}
+
+	outcome := s.publishForRole(t.Context(), d)
+	if published := listener.published(); len(published) != 0 {
+		t.Fatalf("listener publishes = %#v, want none: no session's sight judges a publish of TEST's post for the role", published)
+	}
+	if outcome.failure != kept.redirect.listenerAnswer.ResolveError || outcome.refused != &kept.redirect.listenerAnswer ||
+		!outcome.roleNotKept || outcome.envelopeID != nil || outcome.queued || outcome.reached != "" {
+		t.Fatalf("publishForRole = %+v, want the listener's no-holder answer refused with roleNotKept and nothing kept", outcome)
+	}
+	if sent := listener.sent(); len(sent) != 0 {
+		t.Fatalf("listener sends = %v, want none", sent)
+	}
+}
+
 // testDeliveredPost is the post these tests' deliveries are of, which a publish for a role names
 // (publishForRole).
 var testDeliveredPost = listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: "8f14e45f-ceea-467a-9c1e-000000000001"}

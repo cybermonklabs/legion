@@ -458,9 +458,8 @@ func TestAnUnresponsiveHolderOfARoleMayNotReplyToWhatWasKeptForIt(t *testing.T) 
 // refuse a session the post - its project closing or private, or, for a post of a project, a
 // person a limited member - Dispatch publishes nothing for the role, and the attempt waits for a
 // holder of the role, whose sight then judges it as every send to a session is judged
-// (publishForRole, sightMayRefuse). A post's project is its issue's, else the project whose text a
-// message on no issue carries (messages.source_project); a post with neither is published as main
-// publishes it.
+// (publishForRole, sightMayRefuse). No route creates a role post on no issue, so a role publish is
+// always of a post with a project.
 
 // rolePublishWorld is the world of the rows that judge whether a post is published for a role no
 // session holds: a server pointed at the stand-in listener of stopped agents
@@ -552,30 +551,6 @@ func (w *rolePublishWorld) runSweep(t *testing.T) {
 	if err := w.served.resumeOwedDeliveries(store.WithSystemWork(t.Context())); err != nil {
 		t.Fatalf("the delivery sweep: %v", err)
 	}
-}
-
-// storedRoleMessage is a message of alice's on no issue to role, written straight to the table as
-// the sends rows write theirs (sendsWorld.storedMessage), carrying the text of the project source
-// (messages.source_project, as a Rewrite's side question and every reply in its thread do), "" for
-// none, and its first attempt in aside, pending, pinned to no session and stranded ten minutes
-// ago, so the delivery sweep owes it (runSweep).
-func (w *rolePublishWorld) storedRoleMessage(t *testing.T, role, source string) string {
-	t.Helper()
-	var id string
-	if err := w.database.Pool.QueryRow(t.Context(), `
-		insert into messages (author, body, target, source_project)
-		values ('{"kind":"user","id":"alice"}', 'A note for whoever holds the role.', $1, nullif($2::text, ''))
-		returning id::text
-	`, "role:"+role, source).Scan(&id); err != nil {
-		t.Fatalf("store a message on no issue to role %s: %v", role, err)
-	}
-	if _, err := w.database.Pool.Exec(t.Context(), `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state, claimed_at, created_at, requested_by)
-		values ($1, 1, 'aside', '', 'pending', now() - interval '10 minutes', now() - interval '10 minutes', '{"kind":"user","id":"alice"}')
-	`, id); err != nil {
-		t.Fatalf("store attempt 1 of message %s: %v", id, err)
-	}
-	return id
 }
 
 // attemptOne is attempt 1 of a message or a comment's mention: its state, its error and its
@@ -754,57 +729,5 @@ func TestAPostNoSightRuleCouldRefuseIsPublishedForARoleNoSessionHolds(t *testing
 				t.Fatalf("listener sends = %v, want none", sent)
 			}
 		})
-	}
-}
-
-// A post of no project - a message on no issue that carries no project's text
-// (messages.source_project) - is no project's item, which no sight rule judges for any session
-// (withheldFromProject), so beside a limited member, with no project private, a message of that
-// kind to a role no session holds, whose role read says its project answers, is published for the
-// role's next holder as main publishes it: on the role's topic, kept and naming the message, and
-// its attempt queued with no session. Nothing is sent.
-func TestAPostOfNoProjectIsPublishedForARoleNoSessionHoldsBesideALimitedMember(t *testing.T) {
-	t.Parallel()
-	w := newRolePublishWorld(t)
-	w.limitedMember(t)
-	message := w.storedRoleMessage(t, unstartedRole, "")
-	w.runSweep(t)
-	published := w.listener.published()
-	if len(published) != 1 {
-		t.Fatalf("listener publishes = %#v, want the message's alone", published)
-	}
-	post, _ := published[0]["dispatch_post"].(map[string]any)
-	if published[0]["topic"] != contracts.RoleTopicPrefix+unstartedRole || published[0]["keep"] != true || post["kind"] != "message" || post["id"] != message {
-		t.Fatalf("publish = %#v, want it on the role's topic, kept, naming the message %s", published[0], message)
-	}
-	if attempt := readAttemptOne(t, w.database, "message_deliveries", "message_id", message); attempt.state != model.DeliveryStateQueued ||
-		attempt.failure != "" || attempt.session != "" {
-		t.Fatalf("the message's attempt = %+v, want it queued with no session, kept for the role", attempt)
-	}
-	if sent := w.listener.sent(); len(sent) != 0 {
-		t.Fatalf("listener sends = %v, want none", sent)
-	}
-}
-
-// A message on no issue that carries a project's text (messages.source_project) is that project's
-// item, which the read rule admits only through the project (dispatch_message_source_visible), so
-// beside a limited member, with no project private, a message of that kind to a role no session
-// holds, whose role read says its project answers, is published for nobody: the listener takes no
-// publish and no send, and its attempt waits for a holder of the role, pending and unclaimed with
-// no error and no session.
-func TestAMessageOnNoIssueCarryingAProjectsTextIsNotPublishedForARoleNoSessionHoldsBesideALimitedMember(t *testing.T) {
-	t.Parallel()
-	w := newRolePublishWorld(t)
-	w.limitedMember(t)
-	message := w.storedRoleMessage(t, unstartedRole, "TEST")
-	w.runSweep(t)
-	if published := w.listener.published(); len(published) != 0 {
-		t.Fatalf("listener publishes = %#v, want none: the message carries TEST's text, and no session's sight judges a publish for the role", published)
-	}
-	if attempt := readAttemptOne(t, w.database, "message_deliveries", "message_id", message); attempt != (attemptOne{state: model.DeliveryStatePending}) {
-		t.Fatalf("the message's attempt = %+v, want it pending and unclaimed with no error and no session, waiting for the role's holder", attempt)
-	}
-	if sent := w.listener.sent(); len(sent) != 0 {
-		t.Fatalf("listener sends = %v, want none", sent)
 	}
 }
