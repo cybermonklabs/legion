@@ -819,8 +819,12 @@ func TestTheWorstSearchRecordRowFitsNineThousandBytes(t *testing.T) {
 	// once, so the measure bounds every row: each step a search records, the embedding's with the
 	// longest fallback reason and its time, the longest shape, a vector set beside it, a route's
 	// status and the whole time.
-	for _, step := range []string{searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepStatement, searchStepKeywordFallback,
+	for _, step := range []string{searchStepIndexes, searchStepKeys, searchStepNumnode, searchStepMeaningSlot, searchStepEmbed, searchStepStatement, searchStepKeywordFallback,
 		searchStepPostMarks, searchStepAsksAtCut, searchStepDisplay} {
+		if step == searchStepIndexes {
+			trace.start(step).end(contracts.SearchDegradedIndexesBuilding)
+			continue
+		}
 		if step == searchStepEmbed {
 			trace.start(step).endEmbedding(searchFallbackEmbedCancelled)
 			continue
