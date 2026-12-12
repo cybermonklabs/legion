@@ -141,13 +141,9 @@ func TestTheClaudePluginLayoutProofsFilesLoad(t *testing.T) {
 	}
 }
 
-// layoutCaptureSetup runs after the generation's pinned real Claude Code is installed. It moves
-// only that executable aside, never an image or plugin file, and puts a wrapper at its path. The
-// wrapper records the words it was given (NUL-delimited) and an allowlist of effective environment
-// values, then execs the real executable with --debug added. Only a generation's first exec owns
-// its argv, metadata and debug boundary; any later exec is recorded beside them. Before that first
-// exec, the session's previous debug log is moved aside, so the debug log read for a generation
-// starts at that generation even when it resumes the same session.
+// A generation-local explicit debug file keeps startup and resumed-session logging together
+// without changing the session or its configuration. Only the generation's first exec owns the
+// captured argv, metadata and debug log; later execs keep separate evidence.
 const layoutCaptureSetup = `
 # Only a Claude launch is told CLAUDE_CONFIG_DIR; any other role's start is left unchanged.
 [ -n "${CLAUDE_CONFIG_DIR:-}" ] || exit 0
@@ -164,7 +160,7 @@ capture="$root/g$LEGION_GENERATION"
 mkdir -p "$root"
 if ! mkdir "$capture" 2>/dev/null; then
   printf '%s\000' "$@" >"$capture/extra-$$.argv.nul"
-  exec "$0.real" --debug "$@"
+  exec "$0.real" --debug --debug-file "$capture/extra-$$.debug.log" "$@"
 fi
 printf '%s\000' "$@" >"$capture/argv.nul"
 node - "$capture" "$0.real" <<'NODE'
@@ -177,27 +173,16 @@ for (const name of ['LEGION_GENERATION', 'LEGION_CLAUDE_SESSION_ID', 'CLAUDE_CON
   'ANTHROPIC_BASE_URL', 'ANTHROPIC_MODEL', 'DISABLE_AUTOUPDATER', 'DISABLE_TELEMETRY', 'DISABLE_ERROR_REPORTING']) {
   if (process.env[name] !== undefined) env[name] = process.env[name];
 }
-const debugLog = path.join(env.CLAUDE_CONFIG_DIR, 'debug', env.LEGION_CLAUDE_SESSION_ID + '.txt');
-let debugBoundary = 'absent';
-let previous = false;
-try {
-  fs.lstatSync(debugLog);
-  previous = true;
-} catch (error) {
-  if (error.code !== 'ENOENT') throw error;
-}
-if (previous) {
-  fs.renameSync(debugLog, path.join(capture, 'previous-session-debug.txt'));
-  debugBoundary = 'rotated-previous-session-log';
-}
+const debugLog = path.join(capture, 'debug.log');
+const debugBoundary = 'generation-local-explicit-file';
 const stat = fs.statSync(realClaude);
 fs.writeFileSync(path.join(capture, 'metadata.json'), JSON.stringify({
   generation: env.LEGION_GENERATION, session: env.LEGION_CLAUDE_SESSION_ID, env,
-  realClaude, realClaudeBytes: stat.size, realClaudeMode: stat.mode, addedArgv: ['--debug'],
+  realClaude, realClaudeBytes: stat.size, realClaudeMode: stat.mode, addedArgv: ['--debug', '--debug-file', debugLog],
   debugLog, debugBoundary, startedAt: new Date().toISOString()
 }, null, 2) + '\n', {mode: 0o600});
 NODE
-exec "$0.real" --debug "$@"
+exec "$0.real" --debug --debug-file "$capture/debug.log" "$@"
 WRAPPER
 chmod 700 "$bin"
 `
