@@ -108,7 +108,9 @@ func command(ctx context.Context, args []string) (int, error) {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	manifest := flags.String("manifest", "", "local submitted manifest (diagnose only)")
 	capturesPath := flags.String("captures", "", "JSON map of source key to captured archive/log path (diagnose and record only)")
-	session := flags.String("session", "", "new file for the recorded gh session of a reading (record only)")
+	session := flags.String("session", "", "the recorded gh session of a reading, appended to when it exists (record only)")
+	cacheDir := flags.String("cache-dir", "", "a reading's persistent cache directory, from which a stopped recording resumes (record only)")
+	limit := flags.Duration("reading-limit", 0, "how long a window reading may run before it keeps its cache (a window reading in proof needs it; no other profile takes it)")
 	digest := flags.String("manifest-sha256", "", "exact submitted manifest SHA256")
 	output := flags.String("output", "", "retained report directory, separate from input captures")
 	commit := flags.String("source-commit", "", "exact same-repository manifest commit (proof only)")
@@ -155,10 +157,15 @@ func command(ctx context.Context, args []string) (int, error) {
 			return 1, err
 		}
 	}
-	return execute(ctx, args[0], *manifest, *capturesPath, *session, *digest, r)
+	if *cacheDir != "" {
+		if *cacheDir, err = filepath.Abs(*cacheDir); err != nil {
+			return 2, err
+		}
+	}
+	return execute(ctx, args[0], *manifest, *capturesPath, *session, *digest, readingOptions{limit: *limit, cacheDir: *cacheDir}, r)
 }
 
-func execute(ctx context.Context, mode, manifestPath, capturesPath, sessionPath, expectedDigest string, r *invocation) (status int, err error) {
+func execute(ctx context.Context, mode, manifestPath, capturesPath, sessionPath, expectedDigest string, o readingOptions, r *invocation) (status int, err error) {
 	status = 1
 	var scratch string
 	defer func() {
@@ -241,8 +248,12 @@ func execute(ctx context.Context, mode, manifestPath, capturesPath, sessionPath,
 		return 2, err
 	}
 	switch {
+	case mode == "proof" && isReadingProfile(m.Profile) != (o.limit > 0):
+		return 2, fmt.Errorf("a window reading in proof needs --reading-limit, the dispatch's reading input, and no other profile takes it")
+	case mode != "record" && o.cacheDir != "":
+		return 2, fmt.Errorf("only record takes --cache-dir")
 	case isReadingProfile(m.Profile):
-		status, err = runReading(ctx, mode, &m, capturesPath, sessionPath, scratch, r)
+		status, err = runReading(ctx, mode, &m, capturesPath, sessionPath, scratch, o, r)
 	case mode == "record":
 		return 2, fmt.Errorf("record runs only a reading profile")
 	default:

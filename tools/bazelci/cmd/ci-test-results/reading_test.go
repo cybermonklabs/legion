@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -172,5 +174,62 @@ func TestValidateReadingTakesOneMergeRelativeWindow(t *testing.T) {
 	m.Binding.Seeds = []int{1}
 	if err := m.validate(); err == nil {
 		t.Error("a reading with another binding declaration is accepted")
+	}
+}
+
+func TestRestoreCacheRefusesAnotherChain(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	cache := filepath.Join(dir, "cache")
+	if err := os.MkdirAll(filepath.Join(cache, "logs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string]string{"a.json": `{"kept": true}`, "half.json": `{"cut`, "logs/1.log.gz": "not gzip"} {
+		if err := os.WriteFile(filepath.Join(cache, name), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chain := readingChain{Workflow: "diagnose", Profile: "ci-reading-v23", Copy: readingPins["ci-reading-v23"].SHA256, Arguments: []string{"--start", "2026-12-08T15:08:03Z", "--merges", "100"},
+		Links: []readingLink{{Attempt: 1}}}
+	archive := filepath.Join(dir, cacheArchive)
+	digest, size, err := packCache(cache, archive, chain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := readingLink{Attempt: 1, CacheSHA256: digest, CacheBytes: size}
+	restored := filepath.Join(dir, "restored")
+	links, err := restoreCache(archive, link, chain, restored)
+	if err != nil || len(links) != 1 || links[0] != link {
+		t.Fatalf("restored links %v (%v)", links, err)
+	}
+	if _, err := os.Stat(filepath.Join(restored, "a.json")); err != nil {
+		t.Errorf("the whole file was not kept: %v", err)
+	}
+	for _, name := range []string{"half.json", "logs/1.log.gz"} {
+		if _, err := os.Stat(filepath.Join(restored, name)); err == nil {
+			t.Errorf("the half-written %s was kept", name)
+		}
+	}
+	other := func(change func(*readingChain)) readingChain {
+		c := chain
+		change(&c)
+		return c
+	}
+	for _, c := range []struct {
+		name  string
+		link  readingLink
+		chain readingChain
+		want  string
+	}{
+		{"a wrong digest", readingLink{Attempt: 1, CacheSHA256: strings.Repeat("0", 64), CacheBytes: size}, chain, "not the"},
+		{"another window", link, other(func(c *readingChain) { c.Arguments = []string{"--start", "2026-12-05T00:04:25Z", "--merges", "100"} }), "window"},
+		{"another copy", link, other(func(c *readingChain) { c.Profile, c.Copy = "ci-reading-v18", readingPins["ci-reading-v18"].SHA256 }), "ci-reading-v23 at"},
+		{"another workflow", link, other(func(c *readingChain) { c.Workflow = chainWorkflow("proof") }), "workflow"},
+		{"another keeper", readingLink{Attempt: 2, CacheSHA256: digest, CacheBytes: size}, chain, "not kept by"},
+	} {
+		_, err := restoreCache(archive, c.link, c.chain, filepath.Join(dir, "r-"+strings.ReplaceAll(c.name, " ", "-")))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: %v, want a refusal naming %q", c.name, err, c.want)
+		}
 	}
 }

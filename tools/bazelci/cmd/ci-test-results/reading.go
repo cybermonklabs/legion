@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha1"
 	"crypto/sha256"
@@ -12,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -55,13 +57,15 @@ func isReadingProfile(profile string) bool {
 }
 
 // readingInput is a reading's window, in one of the two merge-relative forms the consumers'
-// checks name, and for version 23 the reduced train lines the private adapter wrote.
+// checks name, for version 23 the reduced train lines the private adapter wrote, and the earlier
+// invocation whose kept cache this one resumes.
 type readingInput struct {
-	End        string     `json:"end,omitempty"`
-	Days       int        `json:"days,omitempty"`
-	Start      string     `json:"start,omitempty"`
-	Merges     int        `json:"merges,omitempty"`
-	TrainLines *boundFile `json:"train_lines,omitempty"`
+	End        string       `json:"end,omitempty"`
+	Days       int          `json:"days,omitempty"`
+	Start      string       `json:"start,omitempty"`
+	Merges     int          `json:"merges,omitempty"`
+	TrainLines *boundFile   `json:"train_lines,omitempty"`
+	Resume     *readingLink `json:"resume,omitempty"`
 }
 
 // boundFile is a file of this repository at the manifest's commit, bound by its digest and length.
@@ -112,6 +116,9 @@ func (m *proofManifest) validateReading() error {
 		if !validMember(t.Path) || !digestPattern.MatchString(t.SHA256) || t.Bytes < 1 {
 			return fmt.Errorf("train_lines needs a repository path, its sha256 and its positive length")
 		}
+	}
+	if l := w.Resume; l != nil && (l.RunID < 0 || l.Attempt < 1 || !digestPattern.MatchString(l.CacheSHA256) || l.CacheBytes < 1) {
+		return fmt.Errorf("resume needs the earlier run, attempt, cache sha256 and positive cache length")
 	}
 	return nil
 }
@@ -263,11 +270,12 @@ func projectsOf(back map[string]string) []string {
 	return projects
 }
 
-// dispatchProjects lists this deployment's Dispatch projects, which only the issue pod can read.
-func dispatchProjects(ctx context.Context) ([]string, error) {
-	out, err := exec.CommandContext(ctx, "dispatch", "api", "--path", "/api/v1/projects").Output()
+// readProjects lists this deployment's Dispatch projects from the answer of `dispatch api --path
+// /api/v1/projects`, which only the issue pod can read, taken before the recording starts.
+func readProjects(name string) ([]string, error) {
+	out, err := os.ReadFile(name)
 	if err != nil {
-		return nil, fmt.Errorf("dispatch api --path /api/v1/projects: %w", err)
+		return nil, err
 	}
 	type project struct {
 		Key string `json:"key"`
@@ -357,6 +365,8 @@ type readingSummary struct {
 	Python         string        `json:"python"`
 	Seconds        float64       `json:"seconds"`
 	Differential   string        `json:"differential,omitempty"`
+	Links          []readingLink `json:"chain,omitempty"`
+	Kept           *readingLink  `json:"kept_cache,omitempty"`
 }
 
 // readingHeader is the reader's own first line, which names the window it computed.
@@ -384,7 +394,7 @@ const refuseDispatch = "#!/bin/sh\necho 'the public reading reads no Dispatch' >
 // embedded copy, records every gh call, and the Dispatch read when no train lines are bound, into
 // sessionPath, and writes the keys to map back. A diagnose given that version and those keys also
 // replays the version and requires its report to equal the copy's with the keys mapped back.
-func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath, sessionPath, scratch string, r *invocation) (int, error) {
+func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath, sessionPath, scratch string, o readingOptions, r *invocation) (int, error) {
 	pin := readingPins[m.Profile]
 	source := readingSources[m.Profile]
 	if err := validateReader(pin, source); err != nil {
@@ -399,6 +409,17 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 		return 2, err
 	}
 	summary := readingSummary{Profile: m.Profile, Reader: pin, Arguments: m.Reading.arguments(), Merges: []windowMerge{}}
+	chain := readingChain{Workflow: chainWorkflow(mode), Profile: m.Profile, Copy: pin.SHA256, Arguments: summary.Arguments}
+	cache := filepath.Join(scratch, "reading-cache")
+	if mode == "record" {
+		if m.Reading.Resume != nil || o.cacheDir == "" {
+			return 2, fmt.Errorf("record resumes from its own --cache-dir, never from a kept cache")
+		}
+		cache = o.cacheDir
+	}
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		return 1, err
+	}
 	var trainLines []byte
 	if t := m.Reading.TrainLines; t != nil {
 		if mode == "proof" {
@@ -425,7 +446,7 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 		}
 		var projects []string
 		if mode == "record" {
-			projects, err = dispatchProjects(ctx)
+			projects, err = readProjects(captures["projects"])
 		} else if back, err = readKeys(captures["keys"]); err == nil {
 			projects = projectsOf(back)
 		}
@@ -450,11 +471,31 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	replayShim := fmt.Sprintf("#!/bin/sh\nexec '%s' replay-call gh \"$@\"\n", self)
 	shims := map[string]string{"dispatch": refuseDispatch}
 	script, gh := source, "gh"
+	arguments := summary.Arguments
 	var env []string
+	if l := m.Reading.Resume; l != nil {
+		if !l.valid(mode) {
+			return 2, fmt.Errorf("resume names run %d attempt %d, which is no %s link", l.RunID, l.Attempt, mode)
+		}
+		archive := captures["cache"]
+		if mode == "proof" {
+			if archive, err = downloadCache(ctx, append(childEnv(), "GH_TOKEN="+os.Getenv("GITHUB_TOKEN")), *l, scratch); err != nil {
+				return 1, err
+			}
+		}
+		if summary.Links, err = restoreCache(archive, *l, chain, cache); err != nil {
+			return 1, err
+		}
+	}
 	switch mode {
 	case "proof":
 		// The reading's gh calls are the job's own: its token goes to gh alone.
 		env = append(childEnv(), "GH_TOKEN="+os.Getenv("GITHUB_TOKEN"))
+		floor, err := coreFloor(ctx, env)
+		if err != nil {
+			return 1, err
+		}
+		arguments = append(slices.Clone(arguments), "--floor", fmt.Sprint(floor))
 	case "diagnose":
 		index := filepath.Join(scratch, "session")
 		frozen, identity, err := indexSession(captures["gh-session"], index)
@@ -468,48 +509,90 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	case "record":
 		script = original
 		frozen := time.Now().UTC().Format("2006-01-02T15:04:05Z")
+		if _, err := os.Stat(sessionPath); err == nil {
+			// A resumed recording keeps the clock it froze first, so its calls stay one session.
+			if frozen, err = sessionClock(sessionPath); err != nil {
+				return 1, err
+			}
+		}
 		summary.Clock = frozen
 		// The pod's gh runs only as the first gh on PATH, so the recorded call gets the pod's PATH back.
-		env = append(os.Environ(), "CI_READING_NOW="+frozen, "CI_READING_RECORDING="+sessionPath, "CI_READING_RECORD_STATE="+filepath.Join(scratch, "record"), "CI_READING_REAL_PATH="+os.Getenv("PATH"))
-		tools := []string{"gh"}
-		if trainLines == nil {
-			tools = append(tools, "dispatch")
-		}
-		for _, tool := range tools {
-			real, err := exec.LookPath(tool)
+		env = append(os.Environ(), "CI_READING_NOW="+frozen, "CI_READING_RECORDING="+sessionPath, "CI_READING_RECORD_STATE="+cache+"-record", "CI_READING_REAL_PATH="+os.Getenv("PATH"))
+		// The recording reads no Dispatch: the run that holds the GitHub credential cannot. A full
+		// train read, taken before it, is seeded where the Dispatch version keeps its Dispatch cache.
+		if name, ok := captures["train-comments"]; ok {
+			if trainLines != nil {
+				return 2, fmt.Errorf("a recording takes the full train read or reduced train lines, not both")
+			}
+			path, err := trainCommentsPath(original)
+			if err != nil {
+				return 2, err
+			}
+			full, err := os.ReadFile(name)
+			if err == nil && !json.Valid(full) {
+				err = fmt.Errorf("the full train read is no JSON")
+			}
+			if err == nil {
+				err = writePrivate(filepath.Join(cache, fmt.Sprintf("%x.json", sha1.Sum([]byte("dispatch\n"+path)))), full)
+			}
 			if err != nil {
 				return 1, err
 			}
-			shims[tool] = fmt.Sprintf("#!/bin/sh\nexec '%s' record-call %s \"$@\"\n", self, tool)
-			env = append(env, "CI_READING_REAL_"+strings.ToUpper(tool)+"="+real)
 		}
+		real, err := exec.LookPath("gh")
+		if err != nil {
+			return 1, err
+		}
+		shims["gh"] = fmt.Sprintf("#!/bin/sh\nexec '%s' record-call gh \"$@\"\n", self)
+		env = append(env, "CI_READING_REAL_GH="+real)
 		gh = filepath.Join(work, "bin", "gh")
-		line, err := json.Marshal(sessionCall{Tool: "clock", Now: frozen})
-		if err != nil {
-			return 1, err
-		}
-		f, err := os.OpenFile(sessionPath, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-		if err != nil {
-			return 2, fmt.Errorf("record needs a new session file: %w", err)
-		}
-		_, err = f.Write(append(line, '\n'))
-		if err := errors.Join(err, f.Close()); err != nil {
-			return 1, err
+		if _, err := os.Stat(sessionPath); errors.Is(err, os.ErrNotExist) {
+			line, err := json.Marshal(sessionCall{Tool: "clock", Now: frozen})
+			if err != nil {
+				return 1, err
+			}
+			if err := writeNew(sessionPath, append(line, '\n')); err != nil {
+				return 1, err
+			}
 		}
 	}
-	r.Readers, r.Arguments = []readerPin{pin}, append(append([]string{"python3", "-I", "reading-clock.py", pin.Filename}, summary.Arguments...), "--cache-dir", "<private scratch>")
+	r.Readers, r.Arguments = []readerPin{pin}, append(append([]string{"python3", "-I", "reading-clock.py", pin.Filename}, arguments...), "--cache-dir", "<private scratch>")
 	if err := r.save(); err != nil {
 		return 1, err
 	}
 	started := time.Now()
-	run, env, err := runScript(ctx, work, script, summary.Arguments, shims, env, trainLines)
-	if err != nil {
+	readCtx, cancel := ctx, context.CancelFunc(func() {})
+	if o.limit > 0 {
+		readCtx, cancel = context.WithTimeout(ctx, o.limit)
+	}
+	run, env, err := runScript(readCtx, work, cache, script, arguments, shims, env, trainLines)
+	limited := readCtx.Err() == context.DeadlineExceeded
+	cancel()
+	if err != nil && !limited {
 		return -1, err
 	}
 	summary.Seconds = time.Since(started).Seconds()
 	status := run.status
 	summary.ExitCode, summary.State = status, readingState(status)
+	if limited {
+		status, summary.ExitCode, summary.State = 3, -1, "stopped at the time limit"
+	}
 	summary.Report, summary.Stderr = printedLines(run.stdout), printedLines(run.stderr)
+	if status == 3 && mode != "record" {
+		// A stopped reading publishes no report: it keeps its cache for the next link.
+		summary.Report = []string{}
+		run.stdout = ""
+		link := readingLink{Attempt: len(summary.Links) + 1}
+		if mode == "proof" {
+			fmt.Sscan(r.RunID, &link.RunID)
+			fmt.Sscan(r.Attempt, &link.Attempt)
+		}
+		chain.Links = append(slices.Clone(summary.Links), link)
+		if link.CacheSHA256, link.CacheBytes, err = packCache(cache, filepath.Join(r.output, cacheArchive), chain); err != nil {
+			return status, err
+		}
+		summary.Kept = &link
+	}
 	if mode != "record" {
 		for name, lines := range map[string][]string{"report": summary.Report, "stderr": summary.Stderr} {
 			for i, line := range lines {
@@ -526,18 +609,18 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 			return status, fmt.Errorf("the reading's first line names no window")
 		}
 	}
-	if status == 0 {
+	if status == 0 && !limited {
 		if summary.Merges, err = windowMerges(ctx, gh, env, summary.WindowStart, summary.WindowEnd); err != nil {
 			return status, fmt.Errorf("the window's merges into main: %w", err)
 		}
 	}
-	if mode == "diagnose" && original != nil {
+	if mode == "diagnose" && original != nil && m.Reading.Resume == nil {
 		index := filepath.Join(scratch, "session-original")
 		if _, _, err := indexSession(captures["gh-session"], index); err != nil {
 			return status, err
 		}
 		env := append(childEnv(), "CI_READING_NOW="+summary.Clock, "CI_READING_SESSION="+index)
-		was, _, err := runScript(ctx, filepath.Join(scratch, "reading-original"), original, summary.Arguments, map[string]string{"dispatch": refuseDispatch, "gh": replayShim}, env, trainLines)
+		was, _, err := runScript(ctx, filepath.Join(scratch, "reading-original"), filepath.Join(scratch, "reading-original", "cache"), original, summary.Arguments, map[string]string{"dispatch": refuseDispatch, "gh": replayShim}, env, trainLines)
 		if err != nil {
 			return status, err
 		}
@@ -569,6 +652,11 @@ func runReading(ctx context.Context, mode string, m *proofManifest, capturesPath
 	if err := r.inventory("reading-summary", "", "reading.json", filepath.Join(r.output, "reading.json")); err != nil {
 		return status, err
 	}
+	if summary.Kept != nil {
+		if err := r.inventory("reading-cache", "", cacheArchive, filepath.Join(r.output, cacheArchive)); err != nil {
+			return status, err
+		}
+	}
 	if summary.Differential != "" && summary.Differential != "equal" {
 		return 1, fmt.Errorf("differential: %s", summary.Differential)
 	}
@@ -599,8 +687,8 @@ type readingRun struct {
 // runScript runs a reader's bytes once over the window in dir, with its own cache, the shims
 // first on its PATH, and the train lines seeded at the Dispatch path its source names. It returns
 // the environment the run had, which the window's merges read with too.
-func runScript(ctx context.Context, dir string, script []byte, arguments []string, shims map[string]string, env []string, trainLines []byte) (readingRun, []string, error) {
-	bin, cache := filepath.Join(dir, "bin"), filepath.Join(dir, "cache")
+func runScript(ctx context.Context, dir, cache string, script []byte, arguments []string, shims map[string]string, env []string, trainLines []byte) (readingRun, []string, error) {
+	bin := filepath.Join(dir, "bin")
 	for _, d := range []string{dir, bin, cache} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return readingRun{}, nil, err
@@ -634,6 +722,10 @@ func runScript(ctx context.Context, dir string, script []byte, arguments []strin
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "python3", args...)
 	cmd.Dir, cmd.Env, cmd.Stdout, cmd.Stderr = dir, env, &stdout, &stderr
+	// At the time limit the reading gets SIGTERM; the cache files it leaves half written are
+	// scrubbed before the cache is kept.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 30 * time.Second
 	run := readingRun{}
 	var exit *exec.ExitError
 	switch err := cmd.Run(); {
@@ -641,6 +733,7 @@ func runScript(ctx context.Context, dir string, script []byte, arguments []strin
 	case errors.As(err, &exit) && exit.ExitCode() >= 0:
 		run.status = exit.ExitCode()
 	default:
+		run.stdout, run.stderr = stdout.String(), stderr.String()
 		return run, env, fmt.Errorf("reading did not run: %w", err)
 	}
 	run.stdout, run.stderr = stdout.String(), stderr.String()
@@ -654,7 +747,7 @@ func readingCaptures(mode string, m *proofManifest, capturesPath, output string)
 	if mode == "proof" {
 		return nil, nil
 	}
-	want := []string{"original"}
+	want := []string{"original", "projects"}
 	if mode == "diagnose" {
 		want = []string{"gh-session"}
 	}
@@ -677,6 +770,12 @@ func readingCaptures(mode string, m *proofManifest, capturesPath, output string)
 	}
 	if _, ok := captures["original"]; ok && mode == "diagnose" {
 		want = append(want, "original", "keys")
+	}
+	if _, ok := captures["train-comments"]; ok && mode == "record" {
+		want = append(want, "train-comments")
+	}
+	if m.Reading.Resume != nil && mode == "diagnose" {
+		want = append(want, "cache")
 	}
 	if len(captures) != len(want) {
 		return nil, fmt.Errorf("captures must name exactly %v", want)
@@ -715,6 +814,8 @@ type sessionCall struct {
 	Exit       int      `json:"exit"`
 	Stdout     string   `json:"stdout,omitempty"`
 	Stderr     string   `json:"stderr,omitempty"`
+	// Gzip says Stdout and Stderr are gzipped before base64: a run listing page is about 1.4 MB.
+	Gzip bool `json:"gzip,omitempty"`
 }
 
 func callKey(tool string, argv []string) string {
@@ -811,11 +912,6 @@ func record(tool string, argv []string) int {
 		fmt.Fprintln(os.Stderr, "record:", err)
 		return 1
 	}
-	n, err := nextOccurrence(state, callKey(tool, argv))
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "record:", err)
-		return 1
-	}
 	var stdout, stderr bytes.Buffer
 	cmd := exec.Command(real, argv...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, &stdout, &stderr
@@ -830,18 +926,33 @@ func record(tool string, argv []string) int {
 		fmt.Fprintln(os.Stderr, "record:", err)
 		return 1
 	}
-	line, err := json.Marshal(sessionCall{Tool: tool, Argv: argv, Occurrence: n, Exit: exit,
-		Stdout: base64.StdEncoding.EncodeToString(stdout.Bytes()), Stderr: base64.StdEncoding.EncodeToString(stderr.Bytes())})
-	if err == nil {
-		err = withLock(state, func() error {
-			f, err := os.OpenFile(session, os.O_APPEND|os.O_WRONLY, 0o600)
-			if err != nil {
-				return err
-			}
-			_, err = f.Write(append(line, '\n'))
-			return errors.Join(err, f.Close())
-		})
+	// A call the pod's own hourly REST budget refused is the pod's, not GitHub's answer: it is not
+	// recorded, so the resumed recording asks it again and records the answer.
+	if exit != 0 && strings.Contains(stderr.String(), "LEGION_GH_SESSION_REST_BUDGET") {
+		os.Stderr.Write(stderr.Bytes())
+		return exit
 	}
+	err := withLock(state, func() error {
+		counter := filepath.Join(state, callKey(tool, argv)+".next")
+		n := 0
+		if b, err := os.ReadFile(counter); err == nil {
+			fmt.Sscan(string(b), &n)
+		}
+		line, err := json.Marshal(sessionCall{Tool: tool, Argv: argv, Occurrence: n, Exit: exit, Gzip: true,
+			Stdout: gzip64(stdout.Bytes()), Stderr: gzip64(stderr.Bytes())})
+		if err != nil {
+			return err
+		}
+		f, err := os.OpenFile(session, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(append(line, '\n'))
+		if err := errors.Join(err, f.Close()); err != nil {
+			return err
+		}
+		return os.WriteFile(counter, []byte(fmt.Sprint(n+1)), 0o600)
+	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "record:", err)
 		return 1
@@ -880,6 +991,12 @@ func replay(tool string, argv []string) int {
 		to   *os.File
 	}{{c.Stdout, os.Stdout}, {c.Stderr, os.Stderr}} {
 		b, err := base64.StdEncoding.DecodeString(out.text)
+		if err == nil && c.Gzip {
+			var z *gzip.Reader
+			if z, err = gzip.NewReader(bytes.NewReader(b)); err == nil {
+				b, err = io.ReadAll(z)
+			}
+		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "replay:", err)
 			return 1
@@ -887,6 +1004,15 @@ func replay(tool string, argv []string) int {
 		out.to.Write(b)
 	}
 	return c.Exit
+}
+
+// gzip64 is a recorded answer as the session keeps it: gzipped, then base64.
+func gzip64(b []byte) string {
+	var out bytes.Buffer
+	z := gzip.NewWriter(&out)
+	z.Write(b)
+	z.Close()
+	return base64.StdEncoding.EncodeToString(out.Bytes())
 }
 
 // windowMerge is one pull request merged into main inside the reading's window.
