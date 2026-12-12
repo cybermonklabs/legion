@@ -90,7 +90,7 @@ func TestAMessageIsDeliveredOnceAcrossACrashBeforeTheWake(t *testing.T) {
 	stop = pump(t, messageEngine(t, st, nil))
 	time.Sleep(300 * time.Millisecond)
 	stop()
-	if got := count(t, st, `select count(*) from handled where v = 'tree/B {"n": 1}'`); got != 1 {
+	if got := count(t, st, `select count(*) from handled where v = 'tree/B {"n":1}'`); got != 1 {
 		t.Fatalf("the message was handled %d times across three engines, want once", got)
 	}
 	if got := count(t, st, `select count(*) from messages`); got != 0 {

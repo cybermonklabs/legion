@@ -7,8 +7,7 @@
 -- message is delivered once, also when the daemon stopped between the send's commit and the
 -- delivery. The table is apart from the outbox, so a stalled outbox delays no message.
 --
--- The engine accepts at most 64 KiB of JSON input; jsonb adds spaces to its text representation,
--- so the table permits up to twice that size. A failed delivery waits its backoff.
+-- The engine and table both bound the exact JSON input to 64 KiB. A failed delivery waits its backoff.
 --
 -- It carries no way back: a release before this one reads and writes no messages table, so a
 -- rollback leaves the table standing.
@@ -17,11 +16,12 @@ create table messages (
   project text not null,
   key text not null,
   kind text not null,
-  payload jsonb not null,
+  payload text not null,
   due_at timestamptz not null default now(),
   attempts integer not null default 0,
   sent_at timestamptz not null default now(),
-  constraint messages_payload_bound check (octet_length(payload::text) <= 131072)
+  constraint messages_payload_bound check (octet_length(payload) <= 65536),
+  constraint messages_payload_json check (payload is json)
 );
 create index messages_due on messages (project, due_at, id);
 create index messages_retry_key on messages (project, key, id) where attempts > 0;

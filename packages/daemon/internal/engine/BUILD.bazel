@@ -39,6 +39,7 @@ go_test(
         "opening_test.go",
         "owners_test.go",
         "payload_bound_test.go",
+        "payload_exponent_test.go",
         "policy_test.go",
         "protocol_test.go",
         "pump_failure_test.go",
