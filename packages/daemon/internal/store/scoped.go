@@ -24,9 +24,11 @@ type factGated interface {
 // an attempt that does not commit releases it too. An attempt refused for a reason treelock.Next
 // names is tried again under the scope Next picks, at most treelock.MaxAttempts times in all, and
 // asks for its gate only after the failed attempt released its own; each such retry is counted and
-// logged (treelock.NoteFallback). A write whose commit's outcome the store cannot say is not
-// retried. On a context whose transaction is open, write joins it under a savepoint and takes the
-// barrier there, with no gate and no retry of its own: the open transaction's runner retries it.
+// logged (treelock.NoteFallback, which names the write by what). Every other error returns as the
+// attempt answered it, so a caller sees the error its write returned. A write whose commit's
+// outcome the store cannot say is not retried. On a context whose transaction is open, write joins
+// it under a savepoint and takes the barrier there, with no gate and no retry of its own: the open
+// transaction's runner retries it.
 func TransactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
 	if pg.CommitScoped(ctx) {
 		return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
@@ -46,7 +48,7 @@ func TransactScoped(ctx context.Context, pool TxPool, what string, scope treeloc
 		}
 		next, reason, retry := treelock.Next(scope, err, attempt)
 		if !retry {
-			return fmt.Errorf("%s: %w", what, err)
+			return err
 		}
 		treelock.NoteFallback(what, reason)
 		scope = next
