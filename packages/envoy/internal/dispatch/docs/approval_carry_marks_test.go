@@ -62,7 +62,8 @@ func seededChecksDocument(t *testing.T, markdown string) (*store.Store, *Service
 // the carried review records version 1, the one she approved (carries_version). It does not carry
 // where a mark she approved changes or goes, where the check's words or another attribute change
 // beside the marks, or where another block's words change. Each version is held to the row's text
-// byte for byte, so each row decides on the edit it names.
+// byte for byte, so each row decides on the edit it names. A mark is held where the block holds
+// the attribute, an empty program included, as the daemon reads it.
 func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 	t.Parallel()
 	const reworded = "The first check passes twice."
@@ -76,6 +77,8 @@ func TestAnApprovalCarriesOverAnEditThatOnlyAddsTheMarks(t *testing.T) {
 		{"a check approved with neither mark gains both", approved, checksDocument(firstCheck+gainedMarks, firstWords, secondCheck), true},
 		{"a check approved with neither mark gains subject alone", approved, checksDocument(firstCheck+` subject="production"`, firstWords, secondCheck), true},
 		{"a check approved with neither mark gains program alone", approved, checksDocument(firstCheck+` program="dispatch"`, firstWords, secondCheck), true},
+		{"a check approved with neither mark gains subject production and an empty program", approved, checksDocument(firstCheck+` subject="production" program=""`, firstWords, secondCheck), true},
+		{"a check approved with neither mark gains an empty program alone", approved, checksDocument(firstCheck+` program=""`, firstWords, secondCheck), true},
 		{"a check approved with subject alone gains program", checksDocument(firstCheck+` subject="production"`, firstWords, secondCheck), checksDocument(firstCheck+gainedMarks, firstWords, secondCheck), true},
 		{"a check approved with program alone gains subject", checksDocument(firstCheck+` program="dispatch"`, firstWords, secondCheck), checksDocument(firstCheck+gainedMarks, firstWords, secondCheck), true},
 		{"a check approved with subject alone loses it and gains program", checksDocument(firstCheck+` subject="production"`, firstWords, secondCheck), checksDocument(firstCheck+` program="dispatch"`, firstWords, secondCheck), false},

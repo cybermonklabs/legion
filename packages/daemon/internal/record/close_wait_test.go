@@ -585,6 +585,11 @@ func TestUnapprovedChecksNamesEachRemovedOrRewordedCheck(t *testing.T) {
 			want: []string{"c-reworded"}},
 		{name: "one check that only gained subject and program, where the approved block held neither",
 			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-live", nil)}, []dispatch.DocumentBlock{cwBlock("c-live", marked)})},
+		{name: "one check that only gained subject production and an empty program, where the approved block held neither",
+			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-live", nil)},
+				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"subject": dispatch.CheckSubjectProduction, "program": ""})})},
+		{name: "one check that only gained an empty program, where the approved block held neither",
+			approval: cwApproval([]dispatch.DocumentBlock{cwBlock("c-live", nil)}, []dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"program": ""})})},
 		{name: "the approved check keeps subject production and only gains program dispatch",
 			approval: cwApproval(
 				[]dispatch.DocumentBlock{cwBlock("c-live", map[string]string{"subject": dispatch.CheckSubjectProduction})},

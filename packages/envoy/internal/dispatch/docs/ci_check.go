@@ -208,10 +208,11 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // written: its id, `ci_check`, `ci_repo`, run, `when`, negative control, surface, subject and
 // program, of which `ci_repo`, subject and program are "" where the block names none, and
 // `serves`, the references it names in its order (the parse splits the attribute's text at each
-// space, pmdoc.ParseBlockPointerValue). Every reader of a check block's attributes comes here: the
-// rules through CheckAttributesOf, settlement and the results routes, which serve the block, and
-// the carry of an approval, which reads its id and each mark it holds (approvedCheckMarks,
-// checkBlockMarked). The rules read it through CheckAttributesOfBlock.
+// space, pmdoc.ParseBlockPointerValue). The carry of an approval reads whether a block holds each
+// mark by the attribute's presence (checkMarksOf), since CheckBlockOf reads an absent mark and an
+// empty one alike. Every other reader of a check block's attributes comes here: the rules through
+// CheckAttributesOf, and settlement and the results routes, which serve the block. The rules read
+// it through CheckAttributesOfBlock.
 func CheckBlockOf(node *pmdoc.Node) displaymodel.CheckBlock {
 	var check displaymodel.CheckBlock
 	check.BlockID = node.ID()

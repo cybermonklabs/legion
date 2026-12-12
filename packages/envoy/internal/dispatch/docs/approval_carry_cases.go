@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -286,10 +285,12 @@ func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
 
 // withoutGainedCheckMarks is checkMarksCase's neutral of version, N's tree: a copy of it with each
 // check block's subject or program taken off only where the block of the same id in approved,
-// A's tree, lacked that mark (approvedCheckMarks), and whether it took any off. A block with no
-// approved check block of the same id stays as it is, and each mark A held stays in the comparison.
-// Each container on the way and each such block is a fresh node; every other node is the tree's
-// own, which nothing here changes (withBlocksOfTypeChanged).
+// A's tree, lacked that mark (approvedCheckMarks), and whether it took any off. A block holds a
+// mark where it holds the attribute, an empty program included (checkMarksOf). A block with no
+// approved check block of the same id, or whose approved block held both marks, stays as it is,
+// and each mark A held stays in the comparison. Each container on the way and each block it took
+// a mark off is a fresh node; every other node is the tree's own, which nothing here changes
+// (withBlocksOfTypeChanged).
 func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
 	blocks := approvedCheckMarks(approved)
 	if len(blocks) == 0 {
@@ -300,9 +301,9 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 		if !exists {
 			return node, false
 		}
-		check := CheckBlockOf(node)
-		gainedSubject := !earlier.subject && check.Subject != ""
-		gainedProgram := !earlier.program && check.Program != ""
+		now := checkMarksOf(node)
+		gainedSubject := !earlier.subject && now.subject
+		gainedProgram := !earlier.program && now.program
 		if !gainedSubject && !gainedProgram {
 			return node, false
 		}
@@ -319,48 +320,63 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 	})
 }
 
-// checkMarks records whether a check block names a subject and a program.
+// checkMarks records whether a check block holds each mark, subject and program (checkMarksOf).
 type checkMarks struct {
 	subject bool
 	program bool
 }
 
-// approvedCheckMarks reads which marks each check block of tree holds through CheckBlockOf, by id,
-// so withoutGainedCheckMarks takes off only marks that block lacked.
-// It returns nil where tree holds no check block.
+// checkMarksOf reads which marks node, a check block, holds: a mark is held where the block holds
+// the attribute, whatever its value, an empty program included. A mark the node holds as null is
+// none, as the renderer writes no null mark (pmdoc's nullReadsAbsent). This is how the daemon's
+// sameCheckBlock reads a mark, so Dispatch and Legion read a check that gains a mark the same way.
+func checkMarksOf(node *pmdoc.Node) checkMarks {
+	view := pmdoc.CheckOf(node)
+	_, subject := view.Subject()
+	_, program := view.Program()
+	return checkMarks{subject: subject, program: program}
+}
+
+// approvedCheckMarks reads which marks each check block of tree holds (checkMarksOf), by id, so
+// withoutGainedCheckMarks takes off only marks that block lacked. It leaves out a block that holds
+// both marks, which can gain neither. It returns nil where no check block of tree lacks a mark,
+// and withoutGainedCheckMarks returns version as it is.
 func approvedCheckMarks(tree *pmdoc.Node) map[string]checkMarks {
 	var blocks map[string]checkMarks
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type != "check" {
 			return true
 		}
-		check := CheckBlockOf(node)
+		marks := checkMarksOf(node)
+		if marks.subject && marks.program {
+			return true
+		}
 		if blocks == nil {
 			blocks = map[string]checkMarks{}
 		}
-		blocks[check.BlockID] = checkMarks{subject: check.Subject != "", program: check.Program != ""}
+		blocks[node.ID()] = marks
 		return true
 	})
 	return blocks
 }
 
-// holdsCheckMark reports whether tree holds a check block that holds a mark (checkBlockMarked),
-// as every mark checkMarksCase takes out of N must be one its check block holds.
+// holdsCheckMark reports whether tree holds a check block that holds a mark, an empty program
+// included (checkBlockMarked), as every mark checkMarksCase takes out of N must be one its check
+// block holds.
 func holdsCheckMark(tree *pmdoc.Node) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		held = node.Type == "check" && checkBlockMarked(CheckBlockOf(node))
+		held = node.Type == "check" && checkBlockMarked(node)
 		return !held
 	})
 	return held
 }
 
-// checkBlockMarked reports whether check, a check block as every reader of its attributes reads
-// it (CheckBlockOf), holds either mark: a subject or a program it names. A mark its node holds as
-// null names none, as the renderer writes no null mark (pmdoc's nullReadsAbsent), so a stored
-// version holds none.
-func checkBlockMarked(check displaymodel.CheckBlock) bool {
-	return check.Subject != "" || check.Program != ""
+// checkBlockMarked reports whether node, a check block, holds either mark, subject or program, as
+// checkMarksOf reads a mark.
+func checkBlockMarked(node *pmdoc.Node) bool {
+	marks := checkMarksOf(node)
+	return marks.subject || marks.program
 }
 
 // withoutReadings is readingCase's neutral: a copy of tree with the readings left out that each
