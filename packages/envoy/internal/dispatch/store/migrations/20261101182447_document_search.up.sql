@@ -26,8 +26,8 @@
 --
 -- The table is `document_search (artifact_id, number, created_at, search)` and its GIN index is
 -- `document_search_vector`. Before the release the related-item check and the related-terms probe
--- also tested each latest version from a lateral join, for example `v.search @@ q.tsq`. Its
--- readers are the statements of `internal/dispatch` that name `document_search`.
+-- also tested each latest version from a lateral join, for example `v.search @@ q.tsq`. Every
+-- statement that reads this table is in `internal/dispatch`.
 --
 -- When written, the migration preflight did not exempt CREATE TABLE; this explains the
 -- historical separation, not a current admission rule.

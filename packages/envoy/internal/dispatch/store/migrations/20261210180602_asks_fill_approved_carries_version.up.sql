@@ -31,7 +31,8 @@
 --      key. A request whose key is set over an unreadable identity is no refusal either.
 -- The update takes ROW EXCLUSIVE on asks. artifact_reviews is only read (ACCESS SHARE),
 -- using its artifact_id-leading index. No other ask column is named, so triggers on
--- other columns do not run. The runner bounds each lock wait at pgmigrate.LockTimeout
+-- other columns do not run. The runner takes its first lock on asks under
+-- pgmigrate.FirstLockTimeout and bounds the statements' lock waits at pgmigrate.LockTimeout
 -- (pgmigrate/doc.go). Rolling back the image needs no schema rollback; older builds read the
 -- added member and the trigger fills what they omit. The .down.sql drops the trigger and both
 -- functions and keeps every filled key.

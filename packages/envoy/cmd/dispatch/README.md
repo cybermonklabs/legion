@@ -97,15 +97,15 @@ Each heading below keeps the anchor of a section this README held, so an old lin
 
 ### Input errors
 
-[Input errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md): each code's meaning is its doc comment in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go).
+[Input errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md): every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
 
 ### Document errors
 
-[Document errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md): each code's meaning is its doc comment in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go).
+[Document errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md): every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
 
 ### Comment errors
 
-[Comment errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md): each code's meaning is its doc comment in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go).
+[Comment errors](../../../../docs/site/src/content/docs/dispatch/server/api-errors.md): every code is declared in [`apicode/codes.go`](../../internal/dispatch/api/apicode/codes.go), and a code that needs more than its name has a doc comment there.
 
 ### The `merge-window` check run
 
