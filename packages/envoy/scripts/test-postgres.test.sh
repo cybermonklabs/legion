@@ -20,6 +20,20 @@ cat >"${temporary_dir}/bin/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${FAKE_CALLS:?}"
 state=${FAKE_STATE:?}
+# hold <gate>: a Docker call that does not answer until <gate> exists. It marks itself held by
+# writing its PID to <gate>.ready and, like the Docker client, takes INT and TERM at their default
+# action.
+hold() {
+  python3 - "$1" <<'PY'
+import os, pathlib, signal, sys, time
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+gate = pathlib.Path(sys.argv[1])
+gate.with_suffix(".ready").write_text(str(os.getpid()))
+while not gate.exists():
+    time.sleep(0.05)
+PY
+}
 case $1 in
   run)
     printf '%s\n' "$@" >"$state/run"
@@ -102,18 +116,17 @@ case $1 in
       filter=${2#label=}
     fi
     # FAKE_PS_GATE holds each lookup until the gate exists, as a daemon that does not answer would,
-    # or only the reaper's lookups with FAKE_PS_GATE_FOR=reaper; FAKE_PS_DELAY slows each lookup;
-    # FAKE_PS_FAIL_AFTER fails every lookup after that many.
+    # or with FAKE_PS_GATE_FOR=reaper or launcher only that one's lookups; FAKE_PS_DELAY slows each
+    # lookup; FAKE_PS_FAIL_AFTER fails every lookup after that many; FAKE_PS_UNREADABLE=yes removes
+    # the file a lookup's output went to, when it went to one, so it cannot be read back.
+    reaper=$(cat "$state/reaper" 2>/dev/null || true)
     if [ -n "${FAKE_PS_GATE:-}" ] && [ ! -e "$FAKE_PS_GATE" ] \
-      && { [ "${FAKE_PS_GATE_FOR:-all}" = all ] || [ "$PPID" = "$(cat "$state/reaper")" ]; }; then
-      : >"$state/ps-held"
-      python3 - "$FAKE_PS_GATE" <<'PY' || exit $?
-import pathlib, signal, sys, time
-signal.signal(signal.SIGINT, signal.SIG_DFL)
-signal.signal(signal.SIGTERM, signal.SIG_DFL)
-while not pathlib.Path(sys.argv[1]).exists():
-    time.sleep(0.05)
-PY
+      && case ${FAKE_PS_GATE_FOR:-all} in
+        reaper) [ "$PPID" = "$reaper" ] ;;
+        launcher) [ "$PPID" != "$reaper" ] ;;
+        *) true ;;
+      esac; then
+      hold "$FAKE_PS_GATE" || exit $?
     fi
     [ -z "${FAKE_PS_DELAY:-}" ] || sleep "$FAKE_PS_DELAY"
     lookups=$(($(cat "$state/ps-count" 2>/dev/null || echo 0) + 1))
@@ -128,6 +141,9 @@ PY
         basename "$container"
       fi
     done
+    if [ "${FAKE_PS_UNREADABLE:-no}" = yes ] && [ -f "/proc/$$/fd/1" ]; then
+      rm -f -- "$(readlink "/proc/$$/fd/1")"
+    fi
     ;;
   logs) echo "fake server: its last log line" ;;
   rm)
@@ -141,18 +157,15 @@ PY
         exit 1
       fi
     done
-    if [ -n "${FAKE_RM_GATE:-}" ]; then
+    # FAKE_RM_GATE holds each removal until the gate exists, or only the first FAKE_RM_GATE_FIRST.
+    # A held removal that its client's time limit cuts off leaves no removal in flight.
+    held=$(($(cat "$state/rm-held" 2>/dev/null || echo 0) + 1))
+    if [ -n "${FAKE_RM_GATE:-}" ] && [ "$held" -le "${FAKE_RM_GATE_FIRST:-$held}" ]; then
+      echo "$held" >"$state/rm-held"
       for id in "$@"; do : >"$state/removing-$id"; done
       gate_status=0
-      python3 - "$FAKE_RM_GATE" <<'PY' || gate_status=$?
-import pathlib, signal, sys, time
-signal.signal(signal.SIGINT, signal.SIG_DFL)
-signal.signal(signal.SIGTERM, signal.SIG_DFL)
-gate = pathlib.Path(sys.argv[1])
-gate.with_suffix(".ready").touch()
-while not gate.exists():
-    time.sleep(0.05)
-PY
+      trap : TERM
+      hold "$FAKE_RM_GATE" || gate_status=$?
       for id in "$@"; do rm -f "$state/removing-$id"; done
       [ "$gate_status" -eq 0 ] || exit "$gate_status"
     fi
@@ -462,96 +475,13 @@ fi
 run_case "$script" FAKE_RM_STATUS=1 -- bash -c "$record"
 name=$(started_name)
 if [ "$status" -ne 1 ] || [ -z "$(call_at "command ran")" ] || [ -z "$(call_at "rm -f -v $name")" ] \
-  || ! grep -qF "test-postgres: could not remove $name; inspect with: docker ps -a --filter label=legion.test-postgres.pid=" "$err"; then
+  || ! grep -qF "test-postgres: could not remove $name (Docker may still finish a removal already sent; an empty listing means it has); inspect with: docker ps -a --filter label=legion.test-postgres.pid=" "$err"; then
   fail "a removal that fails: the launcher's own report, and the launcher fails"
 else
   pass "a removal that fails: the launcher's own report, and the launcher fails"
 fi
-# The fake removal resets signals, like the Docker client. Signal the launcher's group while the
-# removal is paused; the no-signal control must also see a completed removal.
-if python3 - "$script" "$temporary_dir" <<'PY'
-import os, pathlib, signal, subprocess, sys, time
-script, root = sys.argv[1:]
-root = pathlib.Path(root)
-def assert_foreign(state):
-    for name in ("sentinel-labelled", "sentinel-unlabelled"):
-        if not (state / "containers" / name).is_file():
-            raise RuntimeError("removed foreign container " + name)
-
-for mode in ("control", "SIGINT", "SIGTERM"):
-    case = root / ("signal-" + mode)
-    case.mkdir()
-    state = case / "state"
-    state.mkdir()
-    calls = case / "calls"
-    gate = case / "gate"
-    env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
-               FAKE_STATE=str(state), FAKE_CALLS=str(calls), FAKE_RM_GATE=str(gate))
-    proc = subprocess.Popen(["bash", script, "--", "true"], env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            start_new_session=True)
-    try:
-        deadline = time.monotonic() + 30
-        while not gate.with_suffix(".ready").exists():
-            if proc.poll() is not None or time.monotonic() > deadline:
-                raise RuntimeError(mode + ": removal did not start")
-            time.sleep(0.05)
-        if mode != "control":
-            os.killpg(proc.pid, getattr(signal, mode))
-        gate.touch()
-        if proc.wait(timeout=30) != 0 or (state / "exists").exists():
-            raise RuntimeError(mode + ": removal did not complete")
-        assert_foreign(state)
-    finally:
-        gate.touch()
-        if proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-case = root / "signal-kill"
-case.mkdir()
-state = case / "state"
-state.mkdir()
-calls = case / "calls"
-child = case / "child"
-env = dict(os.environ, PATH=str(root / "bin") + os.pathsep + os.environ["PATH"],
-           FAKE_STATE=str(state), FAKE_CALLS=str(calls))
-command = 'import os,sys,time; open(sys.argv[1],"w").write(str(os.getpid())); time.sleep(300)'
-proc = subprocess.Popen(["bash", script, "--", "python3", "-c", command, str(child)],
-                        env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                        start_new_session=True)
-child_pid = None
-try:
-    deadline = time.monotonic() + 30
-    while not child.exists() or not child.read_text() or not (state / "exists").exists():
-        if proc.poll() is not None or time.monotonic() > deadline:
-            raise RuntimeError("kill: container and command did not start")
-        time.sleep(0.05)
-    child_pid = int(child.read_text())
-    os.kill(proc.pid, signal.SIGKILL)
-    proc.wait(timeout=30)
-    while (state / "exists").exists():
-        if time.monotonic() > deadline:
-            raise RuntimeError("kill: reaper did not remove the container")
-        time.sleep(0.05)
-    os.kill(child_pid, 0)  # The command is still alive when removal completes.
-    if "rm -f -v " not in calls.read_text():
-        raise RuntimeError("kill: no removal recorded")
-    assert_foreign(state)
-finally:
-    if proc.poll() is None:
-        os.kill(proc.pid, signal.SIGKILL)
-        proc.wait()
-    if child_pid is not None:
-        os.kill(child_pid, signal.SIGKILL)
-PY
-then
-  pass "group signals and launcher SIGKILL cannot bypass cleanup"
-else
-  fail "group signals and launcher SIGKILL cannot bypass cleanup"
-fi
-
-# Lifecycle cases that kill the reaper, close the launcher's error output or signal it at a held
-# point, each in its own directory under $temporary_dir.
+# Lifecycle cases that kill the reaper or the launcher, close the launcher's error output, or hold
+# a Docker call and signal the launcher meanwhile, each in its own directory under $temporary_dir.
 cat >"${temporary_dir}/lifecycle.py" <<'PY'
 import argparse, os, pathlib, select, signal, subprocess, time
 
@@ -561,22 +491,36 @@ parser.add_argument("root", type=pathlib.Path)
 parser.add_argument("case")
 parser.add_argument("--signal", choices=["SIGINT", "SIGTERM"])
 parser.add_argument("--sigpipe", choices=["default", "ignored"], default="default")
+parser.add_argument("--to", choices=["client", "timeout"])
+parser.add_argument("--runs", type=int, default=1)
 args = parser.parse_args()
-case = " ".join([args.case] + ([args.signal] if args.signal else []) + [f"sigpipe {args.sigpipe}"])
-where = args.root / case.replace(" ", "-")
-where.mkdir()
-state = where / "state"
-state.mkdir()
-command_gate = where / "command-gate"
-gated_command = ["python3", "-c", "import pathlib, sys, time\n"
-                 "pathlib.Path(sys.argv[1]).touch()\n"
-                 "while not pathlib.Path(sys.argv[2]).exists():\n"
-                 "    time.sleep(0.05)\n", str(where / "command-started"), str(command_gate)]
+case = " ".join([args.case] + ([args.signal] if args.signal else []) + ([f"to {args.to}"] if args.to else [])
+                + [f"sigpipe {args.sigpipe}"])
+
+
+def prepare(directory):
+    """Makes the directory of one run: the fake's state, the launcher's TMPDIR, which holds its
+    scratch directory while it runs, and the gated command, which writes its PID to
+    command-started, then waits for command-gate."""
+    global where, state, tmp, command_gate, gated_command
+    where = directory
+    state = where / "state"
+    tmp = where / "tmp"
+    command_gate = where / "command-gate"
+    for path in (where, state, tmp):
+        path.mkdir()
+    gated_command = ["python3", "-c", "import os, pathlib, sys, time\n"
+                     "pathlib.Path(sys.argv[1]).write_text(str(os.getpid()))\n"
+                     "while not pathlib.Path(sys.argv[2]).exists():\n"
+                     "    time.sleep(0.05)\n", str(where / "command-started"), str(command_gate)]
+
+
+prepare(args.root / case.replace(" ", "-"))
 
 
 def start(command, stderr=None, **env):
     env = dict(os.environ, PATH=str(args.root / "bin") + os.pathsep + os.environ["PATH"],
-               FAKE_STATE=str(state), FAKE_CALLS=str(where / "calls"), **env)
+               FAKE_STATE=str(state), FAKE_CALLS=str(where / "calls"), TMPDIR=str(tmp), **env)
     ignore_sigpipe = args.sigpipe == "ignored"
     return subprocess.Popen(["bash", args.script, "--", *command], env=env, stdout=subprocess.DEVNULL,
                             stderr=stderr or open(where / "stderr", "wb"), start_new_session=True,
@@ -585,17 +529,17 @@ def start(command, stderr=None, **env):
 
 
 def start_then_close_stderr(command):
-    """Starts the launcher and stops reading its error output once it serves."""
+    """Starts the launcher and stops reading its error output once its command runs. The command
+    starts only after the launcher's last message before it, so no write of that message, which
+    can take more than one, is still pending then."""
     proc = start(command, stderr=subprocess.PIPE)
-    seen, deadline = b"", time.monotonic() + 30
-    while b" serves " not in seen:
-        if time.monotonic() > deadline:
-            raise RuntimeError(f"{case}: the launcher never said it serves: {seen.decode()}")
-        if select.select([proc.stderr], [], [], 0.1)[0]:
-            chunk = os.read(proc.stderr.fileno(), 65536)
-            if not chunk:
-                raise RuntimeError(f"{case}: the launcher ended: {seen.decode()}")
-            seen += chunk
+
+    def started():
+        while select.select([proc.stderr], [], [], 0)[0] and os.read(proc.stderr.fileno(), 65536):
+            pass
+        return (where / "command-started").exists()
+
+    until("the command", started, proc)
     proc.stderr.close()
     return proc
 
@@ -633,17 +577,23 @@ def owner():
     return lines[lines.index("--label") + 1]
 
 
+def foreign_kept():
+    for name in ("sentinel-labelled", "sentinel-unlabelled"):
+        if not (state / "containers" / name).is_file():
+            raise RuntimeError(f"{case}: removed foreign container {name}")
+
+
 def finish(proc, want, removed=True, seconds=30):
-    """The launcher's exact status, its container gone (or kept, where the fake refuses every
-    removal) and both foreign containers kept; returns the launcher's error output."""
+    """The launcher's exact status, its container gone (or kept, where removed is False), both
+    foreign containers kept and its scratch directory gone; returns the launcher's error output."""
     status = proc.wait(timeout=seconds)
     stderr = (where / "stderr").read_bytes() if (where / "stderr").exists() else b""
     if status != want or (state / "exists").exists() == removed:
         raise RuntimeError(f"{case}: status {status}, want {want}; container remains: "
                            f"{(state / 'exists').exists()}; stderr: {stderr.decode()}")
-    for name in ("sentinel-labelled", "sentinel-unlabelled"):
-        if not (state / "containers" / name).is_file():
-            raise RuntimeError(f"{case}: removed foreign container {name}")
+    foreign_kept()
+    if any(tmp.iterdir()):
+        raise RuntimeError(f"{case}: the launcher left {[p.name for p in tmp.iterdir()]} in its TMPDIR")
     return stderr
 
 
@@ -656,9 +606,37 @@ def require(stderr, *present, absent=()):
             raise RuntimeError(f"{case}: stderr holds {text!r}: {stderr.decode()}")
 
 
+def parent(pid):
+    return int(pathlib.Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+
+
 proc = None
 try:
-    if args.case == "reaper-killed-during-command":
+    if args.case == "reaper-removal-held":
+        # The reaper's removal is held; a group signal, when given, lands meanwhile and cancels
+        # nothing.
+        rm_gate = where / "rm-gate"
+        proc = start(["true"], FAKE_RM_GATE=str(rm_gate))
+        until("the reaper's removal", lambda: rm_gate.with_suffix(".ready").exists(), proc)
+        if args.signal:
+            os.killpg(proc.pid, getattr(signal, args.signal))
+            time.sleep(0.3)
+        rm_gate.touch()
+        finish(proc, 0)
+    elif args.case == "launcher-killed-during-command":
+        # SIGKILL to the launcher alone: the reaper removes the container and the launcher's
+        # scratch directory while the command still runs.
+        proc = start(gated_command)
+        until("the command", lambda: (where / "command-started").exists(), proc)
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=30)
+        until("the removal of the container and the scratch directory",
+              lambda: not (state / "exists").exists() and not any(tmp.iterdir()), None)
+        os.kill(int((where / "command-started").read_text()), 0)
+        if removals() != 1:
+            raise RuntimeError(f"{case}: {removals()} removals sent")
+        foreign_kept()
+    elif args.case == "reaper-killed-during-command":
         # The launcher says the reaper failed; Bash's job notice, which quotes the reaper, stays out.
         proc = start(gated_command)
         until("the command", lambda: (where / "command-started").exists(), proc)
@@ -703,20 +681,17 @@ try:
     elif args.case == "broken-stderr-reaper-dead":
         # Nobody reads the launcher's error output once its command runs; then the reaper dies.
         proc = start_then_close_stderr(gated_command)
-        until("the command", lambda: (where / "command-started").exists(), proc)
         kill_reaper()
         command_gate.touch()
         finish(proc, 1)
     elif args.case == "broken-stderr-healthy":
         # Nobody reads the launcher's error output once its command runs; the command passes.
         proc = start_then_close_stderr(gated_command)
-        until("the command", lambda: (where / "command-started").exists(), proc)
         command_gate.touch()
         finish(proc, 0)
     elif args.case == "broken-stderr-interrupt":
         # Nobody reads the launcher's error output once its command runs; then Ctrl-C.
         proc = start_then_close_stderr(gated_command)
-        until("the command", lambda: (where / "command-started").exists(), proc)
         os.killpg(proc.pid, signal.SIGINT)
         finish(proc, 130)
     elif args.case == "removal-races-dead-reaper":
@@ -744,7 +719,8 @@ try:
                 absent=["could not remove"])
     elif args.case == "relist-deadline":
         # Every removal fails and each lookup takes two seconds: the launcher sends the removal
-        # again on each pass and gives up after ten seconds, not after a number of lookups.
+        # again on each pass and gives up ten seconds after the first one answered, not after a
+        # number of lookups.
         proc = start(gated_command, FAKE_RM_STATUS="1", FAKE_PS_DELAY="2")
         until("the command", lambda: (where / "command-started").exists(), proc)
         kill_reaper()
@@ -755,6 +731,28 @@ try:
         require(stderr, "; inspect with: docker ps -a --filter label=", "could not remove")
         if took > 16 or removals() < 2:
             raise RuntimeError(f"{case}: cleanup took {took:.1f} s with {removals()} removals sent")
+    elif args.case == "removal-gets-no-answer":
+        # The reaper dies; the launcher's first removal gets no answer within its call's limit.
+        # The launcher sends it again, and the second one removes the container.
+        proc = start(gated_command, FAKE_RM_GATE=str(where / "rm-gate"), FAKE_RM_GATE_FIRST="1")
+        until("the command", lambda: (where / "command-started").exists(), proc)
+        kill_reaper()
+        command_gate.touch()
+        require(finish(proc, 1), "the Docker reaper did not complete", absent=["could not remove"])
+        if removals() != 2:
+            raise RuntimeError(f"{case}: {removals()} removals sent")
+    elif args.case == "interrupt-during-relist":
+        # The reaper dies and every removal is refused, so the launcher pauses half a second
+        # between passes. One interrupt in a pause neither ends cleanup nor changes its report.
+        proc = start(gated_command, FAKE_RM_STATUS="1")
+        until("the command", lambda: (where / "command-started").exists(), proc)
+        kill_reaper()
+        command_gate.touch()
+        until("a refused removal", lambda: removals() >= 1, proc)
+        time.sleep(0.2)
+        os.killpg(proc.pid, signal.SIGINT)
+        stderr = finish(proc, 1, removed=False)
+        require(stderr, "cleanup is waiting for Docker", "could not remove ", absent=["stopped waiting"])
     elif args.case == "lookup-gets-no-answer":
         # The launcher's own lookup never answers: its time limit ends it, reported as a failed lookup.
         proc = start(gated_command, FAKE_PS_GATE=str(where / "ps-gate"))
@@ -767,30 +765,94 @@ try:
         require(stderr, f"test-postgres: cannot list {owner()}; inspect with:", absent=["could not remove"])
         if took > 16:
             raise RuntimeError(f"{case}: an unanswered lookup held cleanup for {took:.1f} s")
+    elif args.case == "confirming-lookup-gets-no-answer":
+        # The reaper removes the container and reports it; the lookup by which the launcher
+        # confirms that then gets no answer within its limit, as from a slow daemon. The run keeps
+        # the command's status and says the removal is unconfirmed.
+        proc = start(gated_command, FAKE_PS_GATE=str(where / "ps-gate"), FAKE_PS_GATE_FOR="launcher")
+        until("the command", lambda: (where / "command-started").exists(), proc)
+        command_gate.touch()
+        stderr = finish(proc, 0)
+        require(stderr, "test-postgres: docker ps gave no answer within 10 seconds",
+                f" removed, and the lookup that confirms it failed; inspect with: docker ps -a --filter label={owner()}",
+                absent=["cannot list", "the Docker reaper did not complete"])
+    elif args.case == "interrupt-to-cleanup-docker":
+        # A SIGINT sent straight to cleanup's held lookup, or to the timeout that runs it, ends
+        # that call with status 130: a failed lookup, not an interrupt of cleanup to wait out.
+        ps_gate = where / "ps-gate"
+        proc = start(gated_command, FAKE_PS_GATE=str(ps_gate))
+        until("the command", lambda: (where / "command-started").exists(), proc)
+        kill_reaper()
+        command_gate.touch()
+        held = ps_gate.with_suffix(".ready")
+        until("the held lookup", lambda: held.exists() and held.read_text(), proc)
+        target = int(held.read_text())
+        if args.to == "timeout":
+            target = parent(parent(target))
+        comm = pathlib.Path(f"/proc/{target}/comm").read_text().strip()
+        if comm != {"client": "python3", "timeout": "timeout"}[args.to]:
+            raise RuntimeError(f"{case}: the signal would reach {comm}, PID {target}")
+        os.kill(target, signal.SIGINT)
+        stderr = finish(proc, 1, removed=False, seconds=5)
+        require(stderr, f"test-postgres: cannot list {owner()}; inspect with:", absent=["cleanup is waiting"])
+    elif args.case == "interrupt-burst":
+        # The reaper dies and the launcher's lookup is held, so cleanup waits; then a SIGINT to the
+        # launcher's group every millisecond, from the command on. Each run abandons cleanup
+        # exactly once and exits 130 within seconds, with no message from Bash itself.
+        first = where
+        for run in range(args.runs):
+            if run:
+                prepare(first.parent / f"{first.name}-{run}")
+            proc = start(gated_command, FAKE_PS_GATE=str(where / "ps-gate"))
+            until("the command", lambda: (where / "command-started").exists(), proc)
+            kill_reaper()
+            began = time.monotonic()
+            while proc.poll() is None and time.monotonic() - began < 2:
+                try:
+                    os.killpg(proc.pid, signal.SIGINT)
+                except ProcessLookupError:
+                    break
+                time.sleep(0.001)
+            stderr = finish(proc, 130, removed=False, seconds=5)
+            if stderr.count(b"test-postgres: stopped waiting for cleanup") != 1 or b"test-postgres.sh:" in stderr:
+                raise RuntimeError(f"{case}: run {run}: {stderr.decode()}")
+            (where / "ps-gate").touch()
+    elif args.case == "lookup-output-unreadable":
+        # The launcher cannot read back what its own lookup printed: a failed lookup, not an
+        # empty one.
+        proc = start(gated_command, FAKE_PS_UNREADABLE="yes")
+        until("the command", lambda: (where / "command-started").exists(), proc)
+        kill_reaper()
+        command_gate.touch()
+        stderr = finish(proc, 1, removed=False)
+        require(stderr, f"test-postgres: cannot list {owner()}; inspect with:")
     elif args.case == "second-interrupt-abandons-cleanup":
         # Only the reaper's lookup never answers, so cleanup waits for the reaper; one interrupt
-        # does not stop it, a second one does and names the label to inspect. The reaper then
-        # finishes on its own.
+        # does not stop it, a second one does and names the label to inspect, with the container
+        # still there, and stops the drain of the reaper's output, the one process of the
+        # launcher's group still running. The reaper then finishes on its own.
         ps_gate = where / "ps-gate"
         proc = start(gated_command, FAKE_PS_GATE=str(ps_gate), FAKE_PS_GATE_FOR="reaper")
         until("the command", lambda: (where / "command-started").exists(), proc)
         command_gate.touch()
-        until("the held lookup", lambda: (state / "ps-held").exists(), proc)
+        until("the held lookup", lambda: ps_gate.with_suffix(".ready").exists(), proc)
         os.killpg(proc.pid, signal.SIGINT)
         still_running_after(proc, 1, "a second interrupt")
         os.killpg(proc.pid, signal.SIGINT)
-        status = proc.wait(timeout=5)
-        stderr = (where / "stderr").read_bytes()
-        if status != 130:
-            raise RuntimeError(f"{case}: status {status} after a second interrupt; stderr: {stderr.decode()}")
+        stderr = finish(proc, 130, removed=False, seconds=5)
         require(stderr, f"inspect with: docker ps -a --filter label={owner()}")
-        if not (state / "exists").exists():
-            raise RuntimeError(f"{case}: the container was gone, so cleanup was not waiting for the reaper")
+
+        def group_gone():
+            try:
+                os.killpg(proc.pid, 0)
+            except ProcessLookupError:
+                return True
+            return False
+
+        until("the drain's end", group_gone, None, seconds=2)
         ps_gate.touch()
         until("the reaper's own removal", lambda: not (state / "exists").exists(), None)
-        for name in ("sentinel-labelled", "sentinel-unlabelled"):
-            if not (state / "containers" / name).is_file():
-                raise RuntimeError(f"{case}: removed foreign container {name}")
+        foreign_kept()
     else:
         raise RuntimeError("unknown case " + args.case)
 finally:
@@ -812,6 +874,10 @@ while read -ra lifecycle; do
     pass "lifecycle: ${lifecycle[*]}"
   fi
 done <<'CASES'
+reaper-removal-held
+reaper-removal-held --signal SIGINT
+reaper-removal-held --signal SIGTERM
+launcher-killed-during-command
 reaper-killed-during-command
 reaper-killed-during-start
 interrupt-after-reaper-death
@@ -826,7 +892,14 @@ broken-stderr-interrupt --sigpipe default
 removal-races-dead-reaper
 relist-lookup-fails
 relist-deadline
+removal-gets-no-answer
+interrupt-during-relist
 lookup-gets-no-answer
+confirming-lookup-gets-no-answer
+interrupt-to-cleanup-docker --to client
+interrupt-to-cleanup-docker --to timeout
+interrupt-burst --runs 10
+lookup-output-unreadable
 second-interrupt-abandons-cleanup
 CASES
 
