@@ -133,6 +133,10 @@ const packages = [
     sources: [{ file: "lib/syntax.js", marker: "_gfmFootnoteCallStop" }],
   },
   {
+    name: "micromark-extension-gfm-strikethrough",
+    sources: [{ file: "lib/syntax.js", marker: "inlineSourceFact" }],
+  },
+  {
     name: "mdast-util-gfm-autolink-literal",
     sources: [{ file: "lib/index.js", marker: "value.indexOf('@', this.lastIndex)" }],
   },
@@ -175,6 +179,7 @@ function locate(from: string): Tree {
   resolve("micromark-extension-gfm-autolink-literal", gfm);
   resolve("micromark-extension-gfm-table", gfm);
   resolve("micromark-extension-gfm-footnote", gfm);
+  resolve("micromark-extension-gfm-strikethrough", gfm);
   const mdastGfm = resolve("mdast-util-gfm", remarkGfm);
   // GFM's email and URL literals are found again in the tree, by these two. The oracle takes
   // the workspace's versions of them too: an install left to choose takes newer ones, which read

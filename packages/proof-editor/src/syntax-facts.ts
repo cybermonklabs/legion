@@ -7,16 +7,20 @@ import { recordExtensionContentStarts } from "./container-content-starts.js";
  * destination stands, whether a code fence was closed and where its fence lines stand, where a
  * code span's backticks stand, where a list item's marker stands, where each line's block quote
  * markers end, where a container directive's fence lines stand and where each of its lines'
- * content starts past its indentation, where a footnote's label stands, and where a table row's
- * cell delimiters stand. A caller that needs one of them reads it from the syntax tree
- * `parseSyntax` answers (./lib-headless.ts), so no code beside the engine reads Markdown grammar
- * to find it. Each fact sits in the node's `data`, mdast's place for what a tool adds, under the
- * names `SyntaxFacts` gives; the parse into a document reads none of them.
+ * content starts past its indentation, the column the spaces and tabs at each container's content
+ * start reach, where a footnote's label stands, where a table row's cell delimiters stand, and how
+ * each line of a code block's code and of a code span's characters starts. A caller that needs one
+ * of them reads it from the syntax tree `parseSyntax` answers (./lib-headless.ts), so no code
+ * beside the engine reads Markdown grammar to find it. Each fact sits in the node's `data`,
+ * mdast's place for what a tool adds, under the names `SyntaxFacts` gives; the parse into a
+ * document reads none of them.
  *
  * The handlers are mdast-util-from-markdown's, keyed by token types its own compiler handles none
- * of on that side (enter or exit), so they add to what it builds and change nothing of it. A
- * token's end is known on its enter, since the compiler walks the events of a whole parse. Every
- * offset is a UTF-16 offset into the parsed text, as a node's `position` is.
+ * of on that side (enter or exit), so they add to what it builds and change nothing of it; the
+ * exceptions, the exits of `codeFlowValue` and `codeTextData`, end their text as the compiler's
+ * own handler does (valueLead). A token's end is known on its enter, since the compiler walks the
+ * events of a whole parse. Every offset is a UTF-16 offset into the parsed text, as a node's
+ * `position` is.
  */
 
 /** Where an inline link's or picture's syntax stands (`[words](destination "title")`): the offset
@@ -80,6 +84,18 @@ export interface SpanFacts {
   readonly end: number;
 }
 
+export interface InlineSourceFact extends SpanFacts {
+  readonly type: string;
+  readonly marker?: string;
+  readonly open?: boolean;
+  readonly close?: boolean;
+  readonly kind?: string;
+  readonly image?: boolean;
+  readonly labelEnd?: number;
+  readonly closed?: boolean;
+  readonly defined?: boolean;
+}
+
 /** Where a container directive's fence lines stand: each from its first colon to the end of its
  *  line's content (the opening line's name, label, attributes and the whitespace after them
  *  included, the line ending not); `closing` where a fence of its own closes it. `contentStarts`
@@ -120,8 +136,11 @@ export interface DirectiveAttributesFacts extends SpanFacts {
  *  `contentStarts` on a `blockquote`, a `list` and a `footnoteDefinition`, where each line the
  *  container goes on to starts its content past the container's own prefix, in line order
  *  (./container-content-starts.ts), `contentColumns` beside them and beside a
- *  `containerDirective`'s own starts, and on the `root` `quotePrefixes`, every block quote prefix
- *  of the text in order. */
+ *  `containerDirective`'s own starts, `valueStarts` and `valueLeads` on a `code` and an
+ *  `inlineCode`, where each run of its characters that micromark reads as one token (a line of a
+ *  code block's code, a code span's characters up to a line ending or backticks) and that starts
+ *  with spaces or tabs starts, in order, and how, and on the `root` `quotePrefixes`, every block
+ *  quote prefix of the text in order, and `escapes`, the backslash of every character escape. */
 export interface SyntaxFacts {
   readonly resource?: ResourceFacts;
   readonly fence?: FenceFacts;
@@ -140,12 +159,17 @@ export interface SyntaxFacts {
   readonly quotePrefixes?: readonly QuotePrefixFacts[];
   readonly valueStarts?: readonly number[];
   readonly valueLeads?: readonly ValueLeadFacts[];
+  /** Where each character escape's backslash stands, on the root, in parse order. */
+  readonly escapes?: readonly number[];
+  readonly inlineSource?: readonly InlineSourceFact[];
 }
 
-/** How a line of a code block's code starts, beside its place in valueStarts: `lead`, the columns
- *  of spaces and tabs it starts with as the parse counts them, and `rest`, how many of those are
- *  the virtual spaces left of a tab the code's indentation took only part of, which the code
- *  holds as spaces. */
+/** How a run of a code block's or a code span's characters starts, beside its place in
+ *  valueStarts: `lead`, the columns the run of spaces and tabs it starts with reaches in the text,
+ *  as the parse counts them, the space a code span's closing padding takes after characters of
+ *  spaces and tabs alone among them, and `rest`, how many of those are the virtual spaces left of
+ *  a tab the containers or the code's indentation took only part of, which the code holds as
+ *  spaces. */
 export interface ValueLeadFacts {
   readonly lead: number;
   readonly rest: number;
@@ -156,9 +180,16 @@ interface FactNode {
   data?: object;
 }
 
+/** A place of the parsed text as micromark's points give it. */
+interface FactPoint {
+  readonly line: number;
+  readonly column: number;
+  readonly offset: number;
+}
+
 interface FactToken {
-  readonly start: { readonly offset: number };
-  readonly end: { readonly offset: number };
+  readonly start: FactPoint;
+  readonly end: FactPoint;
 }
 
 /** What one parse's handlers hold between two tokens of one construct, and the root's list of
@@ -170,6 +201,7 @@ interface Pending {
   markerEnd?: number;
   quoteMarkerEnd?: number;
   quotePrefixes?: QuotePrefixFacts[];
+  escapes?: number[];
   codeSpanOpenerEnd?: number;
   fenceLine?: SpanFacts;
   footnoteCallStart?: number;
@@ -179,17 +211,21 @@ interface Pending {
   };
   directiveAttributes?: DirectiveAttributeFacts[];
   directiveAttributesStart?: number;
+  /** The lead of the last characters of the code span being read, where they are spaces and tabs
+   *  alone, and where they end (codeTextData). */
+  blankSpanLead?: { readonly fact: { lead: number }; readonly end: FactPoint };
 }
 
 /** The part of mdast-util-from-markdown's compile context the handlers read: the stack of the
  *  nodes being built, the root first, the data one parse's handlers share, where its own
- *  `flowCodeInside` says a fence's code has begun, and the text a token spans. */
+ *  `flowCodeInside` says a fence's code has begun, and the text a token spans, with each tab as
+ *  the parse keeps it or, given `expandTabs`, as the spaces it reaches. */
 interface FactContext {
   readonly stack: readonly FactNode[];
   readonly data: { flowCodeInside?: boolean; syntaxFacts?: Pending };
   /** The token each node on the stack was entered with, in the stack's order. */
   readonly tokenStack: readonly (readonly [ContainerOpener, unknown])[];
-  sliceSerialize(token: FactToken): string;
+  sliceSerialize(token: FactToken, expandTabs?: boolean): string;
 }
 
 /** A token on the compile context's token stack, as the tokenizers leave the token a container
@@ -289,6 +325,50 @@ function factsOf(node: FactNode | undefined): SyntaxFacts {
   return (node?.data ?? {}) as SyntaxFacts;
 }
 
+/**
+ * Records, where the characters `token` spans start with spaces or tabs, on the node of `type`
+ * nearest the top of the stack where (valueStarts) and how (valueLeads) they start, so a reader
+ * that writes them past fewer columns of indentation writes the same value: the parse keeps the
+ * rest of a tab its containers or the code's indentation took only part of as spaces, and every
+ * later tab as a tab. It answers the fact it recorded, and whether the characters are spaces and
+ * tabs alone. mdast-util-from-markdown's compiler handles the token's exit itself, and its handler
+ * gives way to this one, so this one ends the text node as that one (onexitdata) does.
+ */
+function valueLead(
+  context: FactContext,
+  token: FactToken,
+  type: string
+): { fact: { lead: number; rest: number }; blank: boolean } | undefined {
+  const value = context.sliceSerialize(token);
+  const expanded = context.sliceSerialize(token, true);
+  const lead = /^ */.exec(expanded)?.[0].length ?? 0;
+  let recorded: { fact: { lead: number; rest: number }; blank: boolean } | undefined;
+  if (lead > 0) {
+    const node = nearest(context, type);
+    const fact = { lead, rest: value.length - (token.end.offset - token.start.offset) };
+    const starts = factsOf(node).valueStarts as number[] | undefined;
+    const leads = factsOf(node).valueLeads as ValueLeadFacts[] | undefined;
+    if (starts === undefined || leads === undefined) {
+      record(node, { valueLeads: [fact], valueStarts: [token.start.offset] });
+    } else {
+      starts.push(token.start.offset);
+      leads.push(fact);
+    }
+    recorded = { blank: lead === expanded.length, fact };
+  }
+  const text = (context.stack as FactNode[]).pop() as FactNode & {
+    value: string;
+    position: { end: FactPoint };
+  };
+  text.value += value;
+  text.position.end = {
+    line: token.end.line,
+    column: token.end.column,
+    offset: token.end.offset,
+  };
+  return recorded;
+}
+
 /** The handlers that record the facts, by the token type each one enters. */
 const enter: Record<string, FactHandler> = {
   // A fence line of a fenced code block, from its run to the end of the line's content: the
@@ -312,6 +392,16 @@ const enter: Record<string, FactHandler> = {
 
 /** The handlers that record the facts, by the token type each one exits. */
 const exit: Record<string, FactHandler> = {
+  // A character escape's backslash, onto the root, so a reader of a text's source tells an
+  // escaped delimiter from one the parse left as text.
+  characterEscape(token) {
+    const held = pending(this);
+    if (held.escapes === undefined) {
+      held.escapes = [];
+      record(this.stack[0], { escapes: held.escapes });
+    }
+    held.escapes.push(token.start.offset);
+  },
   // A label's `[` and its `]`, the last before the resource that follows being the `]`.
   labelMarker(token) {
     pending(this).labelEnd = token.start.offset;
@@ -356,39 +446,31 @@ const exit: Record<string, FactHandler> = {
     if (!closing) record(node, { fenceLines: { opening: fenceLine } });
     else if (opening !== undefined) record(node, { fenceLines: { closing: fenceLine, opening } });
   },
-  // A line of a code block's code, past the code's own indentation. Where it starts with spaces or
-  // tabs, the code block records where (valueStarts) and how (valueLeads), so a reader that writes
-  // the code past fewer columns of indentation writes the same code: the parse keeps the rest of a
-  // tab the indentation took only part of as spaces, and every later tab as a tab. This handler
-  // replaces mdast-util-from-markdown's own one for the token, so it also ends the text node as
-  // that one (onexitdata) does.
+  // A line of a code block's code, past the code's own indentation (valueLead).
   codeFlowValue(token) {
-    const value = this.sliceSerialize(token);
-    const lead = /^ */.exec(this.sliceSerialize(token, true))?.[0].length ?? 0;
-    if (lead > 0) {
-      const code = nearest(this, "code");
-      const rest = value.length - (token.end.offset - token.start.offset);
-      const starts = factsOf(code).valueStarts as number[] | undefined;
-      const leads = factsOf(code).valueLeads as ValueLeadFacts[] | undefined;
-      if (starts === undefined || leads === undefined) {
-        record(code, { valueLeads: [{ lead, rest }], valueStarts: [token.start.offset] });
-      } else {
-        starts.push(token.start.offset);
-        leads.push({ lead, rest });
-      }
-    }
-    const text = (this.stack as FactNode[]).pop() as FactNode & {
-      value: string;
-      position: { end: FactToken["end"] };
-    };
-    text.value += value;
-    text.position.end = { column: token.end.column, line: token.end.line, offset: token.end.offset };
+    valueLead(this, token, "code");
   },
+  // A code span's characters up to a line ending or its closing backticks, a line of them past its
+  // containers' prefixes after a line ending (valueLead).
+  codeTextData(token) {
+    const recorded = valueLead(this, token, "inlineCode");
+    pending(this).blankSpanLead = recorded?.blank
+      ? { end: token.end, fact: recorded.fact }
+      : undefined;
+  },
+  // A code span's opening and closing backticks. Characters of spaces and tabs alone that the
+  // closing backticks end on their line stop before the space the span's padding takes there,
+  // which the run of spaces they start with reaches too, so their lead takes it in.
   codeTextSequence(token) {
     const held = pending(this);
+    const blank = held.blankSpanLead;
+    held.blankSpanLead = undefined;
     if (held.codeSpanOpenerEnd === undefined) {
       held.codeSpanOpenerEnd = token.end.offset;
       return;
+    }
+    if (blank !== undefined && blank.end.line === token.start.line) {
+      blank.fact.lead += token.start.offset - blank.end.offset;
     }
     record(nearest(this, "inlineCode"), {
       codeSpan: { closerStart: token.start.offset, openerEnd: held.codeSpanOpenerEnd },
@@ -517,8 +599,38 @@ const exit: Record<string, FactHandler> = {
 export function remarkSyntaxFacts(this: Processor): void {
   const data = this.data();
   recordExtensionContentStarts(data.micromarkExtensions ?? []);
-  if (!data.fromMarkdownExtensions) data.fromMarkdownExtensions = [];
-  data.fromMarkdownExtensions.push({ enter, exit } as NonNullable<
-    typeof data.fromMarkdownExtensions
-  >[number]);
+  let inlineSource: InlineSourceFact[] | undefined;
+  const parser = this.parser;
+  if (parser === undefined) throw new Error("syntax facts require the Markdown parser");
+  this.parser = (document, file) => {
+    const previous = inlineSource;
+    inlineSource = [];
+    try {
+      return parser(document, file);
+    } finally {
+      inlineSource = previous;
+    }
+  };
+  data.micromarkExtensions ??= [];
+  data.micromarkExtensions.push({
+    inlineSourceFact: {
+      null: [
+        (type: string, fact: Omit<InlineSourceFact, "type">) => {
+          inlineSource?.push({ type, ...fact });
+        },
+      ],
+    },
+  } as NonNullable<typeof data.micromarkExtensions>[number]);
+  data.fromMarkdownExtensions ??= [];
+  data.fromMarkdownExtensions.push({
+    enter,
+    exit,
+    transforms: [
+      (tree: FactNode) => {
+        if (inlineSource !== undefined && inlineSource.length > 0) {
+          record(tree, { inlineSource });
+        }
+      },
+    ],
+  } as NonNullable<typeof data.fromMarkdownExtensions>[number]);
 }
