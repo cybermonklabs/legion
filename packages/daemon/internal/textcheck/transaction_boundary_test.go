@@ -44,7 +44,7 @@ var connectionTakers = []string{"Begin", "BeginTx", "BeginRaw", "Acquire", "Acqu
 // included.
 var statementRunners = []string{"Exec", "ExecParams", "ExecPrepared", "ExecBatch", "SendBatch", "CopyFrom", "CopyTo",
 	"Prepare", "Deallocate", "DeallocateAll", "Query", "QueryRow", "QueryFunc",
-	"QueryText", "QueryRowText", "ExecText", "ExecContext", "QueryContext", "QueryRowContext", "PrepareContext"}
+	"QueryText", "ExecText", "ExecContext", "QueryContext", "QueryRowContext", "PrepareContext"}
 
 // allowance is one function's calls the guard admits, by rule, with their exact count.
 type allowance struct {
@@ -71,7 +71,6 @@ var allowances = []allowance{
 	{"internal/store", "(*Pool).acquire", "R2", 1},
 	{"internal/store", "(*Pool).BeginTx", "R2", 1},
 	{"internal/store", "(*Pool).Query", "R3", 1},
-	{"internal/store", "(*Pool).QueryRow", "R3", 1},
 	{"internal/store", "(*Pool).Exec", "R3", 1},
 	// A migration commits with its schema_version row on the connection acquire took. A lost reply
 	// fails the boot, and the next boot reads the row (versionRecorded) and applies nothing twice.
