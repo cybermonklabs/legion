@@ -925,6 +925,7 @@ var goingPostlessReads = map[string]goingPostlessRead{
 	"GET /api/v1/asks/open": {reason: "the open asks that wait on the caller: their questions, never their replies", tool: "dispatch_open_asks",
 		arguments: func(withdrawnRouteFixture) map[string]any { return map[string]any{} }},
 	"GET /api/v1/asks/{id}/followers":                    {reason: "the sessions that follow an ask"},
+	"GET /api/v1/comments/{id}/followers":                {reason: "the sessions a comment thread's later reply reaches: ids, how each follows and titles"},
 	"GET /api/v1/block-links":                            {reason: "the links between two documents' blocks"},
 	"GET /api/v1/broadcasts":                             {reason: goingNoIssuePost},
 	"GET /api/v1/broadcasts/{id}":                        {reason: goingNoIssuePost},
@@ -981,6 +982,7 @@ var goingPostlessReads = map[string]goingPostlessRead{
 			return map[string]any{"project": "DEMO", "artifact": f.projectSlug}
 		}},
 	"GET /api/v1/projects/{key}/legion/board":        {reason: "a project's Legion board"},
+	"GET /api/v1/projects/{key}/legion/observations": {reason: "a project's recorded Legion field changes: issue keys, fields, the daemon's values and times"},
 	"GET /api/v1/projects/{key}/legion/daemon":       {reason: "a project's Legion daemon setting"},
 	"GET /api/v1/projects/{key}/controller":          {reason: "a project's Legion controller record: a session id, a revision and a time"},
 	"GET /api/v1/search-records":                     {reason: "each search's words, filters, caller, steps and times, and its results and opened hits by kind, id, address and title"},

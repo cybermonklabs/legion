@@ -1029,6 +1029,63 @@ export const dispatchRouteToolSpecs = [
     routes: get("/api/v1/projects/{key}/legion/board", { params: { key: "project" } }),
   },
   {
+    name: "dispatch_read_legion_observations",
+    label: {
+      kind: "read",
+      verb: "read",
+      present: "Reading the recorded Legion changes of {project}",
+      past: "Read the recorded Legion changes of {project}",
+      count: "change",
+    },
+    example: { project: "DSP", from: "2026-12-01T00:00:00Z", to: "2026-12-02T00:00:00Z" },
+    description:
+      "Read the Legion field changes Dispatch recorded for a project from from up to to, oldest first, each with its issue (empty for the project's own fields), its field, its JSON value and when Dispatch recorded it. It calls no daemon. " +
+      "compare_from and compare_to, given together, add a second window, and a change both windows hold is listed once. " +
+      "issue and field keep the changes of that exact issue or field. The answer is {items, total, limit, offset}.",
+    arguments: (z) => ({
+      project: z.string().describe(PROJECT_KEY),
+      from: z.string().describe("The window's first instant, in RFC 3339, which the window holds."),
+      to: z
+        .string()
+        .describe(
+          "The window's end, in RFC 3339, which the window does not hold; not before from (400 INVALID_QUERY)."
+        ),
+      compare_from: z
+        .string()
+        .describe("A second window's first instant, in RFC 3339; given with compare_to.")
+        .optional(),
+      compare_to: z
+        .string()
+        .describe("A second window's end, in RFC 3339; given with compare_from, and not before it.")
+        .optional(),
+      issue: z
+        .string()
+        .describe(
+          "Keep the changes of this issue key alone, matched exactly; an empty one keeps the project's own fields."
+        )
+        .optional(),
+      field: z
+        .string()
+        .describe("Keep the changes of this field alone, matched exactly.")
+        .optional(),
+      limit: z
+        .number({ int: true, min: 1, max: 1000 })
+        .describe("How many changes to answer; 1000 when left out.")
+        .optional(),
+      offset: z.number({ int: true, min: 0 }).describe("How many changes to skip.").optional(),
+    }),
+    narrows: { issue: "filter", field: "filter", limit: "page", offset: "page" },
+    validation: crossFieldRule(
+      "compare_from and compare_to come together.",
+      (input) => (input["compare_from"] === undefined) === (input["compare_to"] === undefined)
+    ),
+    strict: true,
+    routes: get("/api/v1/projects/{key}/legion/observations", {
+      params: { key: "project" },
+      query: ["from", "to", "compare_from", "compare_to", "issue", "field", "limit", "offset"],
+    }),
+  },
+  {
     name: "dispatch_read_issue_legion",
     label: {
       kind: "read",
@@ -2136,6 +2193,24 @@ export const dispatchRouteToolSpecs = [
     arguments: (z) => ({ ask: z.string().describe(ASK_ID) }),
     strict: true,
     routes: get("/api/v1/asks/{id}/followers", { params: { id: "ask" } }),
+  },
+  {
+    name: "dispatch_list_comment_followers",
+    label: {
+      kind: "read",
+      verb: "list",
+      present: "Listing who follows the thread of the comment {comment}",
+      past: "Listed who follows the thread of the comment {comment}",
+      count: "follower",
+    },
+    example: { comment: "0190c7d2-1111-7222-8333-444444444444" },
+    description:
+      "List the sessions a person's later reply in a comment's thread reaches, each with how: explicit for one that follows the thread, writer for one that wrote in it, document for one the thread's document credits, and spec for one the issue's spec credits while the issue has no route and no session claimant. " +
+      "On an issue a session claims, a person's comment does not reach a session the document alone credits, which the list still names. " +
+      "A comment in an ask's thread is refused (409 ASK_THREAD): dispatch list-ask-followers lists an ask's followers.",
+    arguments: (z) => ({ comment: z.string().describe(COMMENT_ID) }),
+    strict: true,
+    routes: get("/api/v1/comments/{id}/followers", { params: { id: "comment" } }),
   },
   {
     name: "dispatch_decline_ask",
