@@ -350,6 +350,7 @@ packages/envoy:
       - natsconn
       - natsurl
       - natsdial
+      - publish
       - pgdsn
       - internal/dispatch/answerswindow
       - internal/dpopproof/dpopprooftest

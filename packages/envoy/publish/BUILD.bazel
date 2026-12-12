@@ -1,0 +1,44 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "publish",
+    srcs = [
+        "id.go",
+        "publish.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/publish",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "publish_test",
+    srcs = [
+        "parallel_rule_test.go",
+        "stored_live_test.go",
+    ],
+    deps = [
+        ":publish",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/testparallel",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_stretchr_testify//require",
+    ],
+)

@@ -1,0 +1,604 @@
+//go:build natslive
+
+package publish_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/publish"
+)
+
+// start is where every test's fake clock begins. No test but the lost acknowledgement's moves its
+// fake, so every other publish's acknowledgement wait never ends on its own, and the test's own
+// bound (testnats.Context) is what ends a publish that is never answered.
+var start = time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
+
+const (
+	// token is the daemon's Legion project token, INFRA's, whose state lane and agent-input family
+	// its grant publishes, and otherToken another project's, whose lanes that grant leaves out.
+	token      = "infra"
+	otherToken = "acme"
+	// session is the session the agent-input family's subjects address.
+	session = "ses_publish"
+	// leaderlessReadWait bounds each read holdWithoutLeader makes of the copy it leaves running,
+	// which it sends again when it draws no answer: a copy that cannot yet say it has no leader
+	// answers nothing.
+	leaderlessReadWait = 2 * time.Second
+	// streamMessageSize is the largest message the stream of the size test takes, well below the
+	// server's max payload, so a message between the two reaches the stream and is refused there.
+	streamMessageSize = 4 << 10
+)
+
+// rig is a three-server cluster in this process whose global account stands for the store
+// account: it holds the notification stream, and the daemon's user is one of its users. An admin
+// user holds every permission and is the account's no_auth_user, so the cluster's own readiness
+// checks and the test's reads connect with no credential; the daemon's user holds daemonGrant
+// alone. ctx is the test's own bound, testnats.Context, under which every call of a test is made.
+type rig struct {
+	cluster *testnats.Cluster
+	seed    string
+	admin   jetstream.JetStream
+	ctx     context.Context
+}
+
+// daemonGrant is the daemon's grant as the store account renders it for its publishes: Daemon(),
+// whose STREAM.INFO of the notification stream is the read a "no responders" answer's confirmation
+// makes, with the daemon's two publish rows beside it, its own project's state lane and its own
+// agent-input family. These two rows stand in for the rows the auth service's grant table adds to
+// the daemon's grant for its native publishes; Daemon() holds no publish on either yet.
+func daemonGrant() natsgrant.Permissions {
+	grant := natsgrant.Daemon()
+	grant.Publish = append(slices.Clone(grant.Publish),
+		contracts.LegionStateSubject(token),
+		"notifications.legion."+token+"."+native.AgentInputSegment+"."+native.AgentInputVersion+".>",
+	)
+	return grant
+}
+
+// userEntry is one nkey user of a server's configuration, holding exactly grant.
+func userEntry(nkey string, grant natsgrant.Permissions) string {
+	rules := func(allow, deny []string) string {
+		quoted := func(subjects []string) string {
+			out := make([]string, len(subjects))
+			for i, subject := range subjects {
+				out[i] = fmt.Sprintf("%q", subject)
+			}
+			return strings.Join(out, ", ")
+		}
+		if len(deny) == 0 {
+			return fmt.Sprintf("{ allow: [%s] }", quoted(allow))
+		}
+		return fmt.Sprintf("{ allow: [%s], deny: [%s] }", quoted(allow), quoted(deny))
+	}
+	return fmt.Sprintf("{ nkey: %q, permissions: { publish: %s, subscribe: %s } }",
+		nkey, rules(grant.Publish, grant.PublishDeny), rules(grant.Subscribe, grant.SubscribeDeny))
+}
+
+// startRig starts the rig's cluster with no stream in it, and connects the admin to member n2.
+func startRig(t *testing.T) *rig {
+	t.Helper()
+	_, adminKey := testnats.User(t)
+	daemonSeed, daemonKey := testnats.User(t)
+	everything := natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{">"}}
+	config := fmt.Sprintf("authorization {\n  users = [\n    %s\n    %s\n  ]\n}\nno_auth_user: %q\n",
+		userEntry(adminKey, everything), userEntry(daemonKey, daemonGrant()), adminKey)
+	cluster := testnats.StartClusterConfig(t, 3, config)
+	conn := testnats.Connect(t, cluster.Servers[1].URL())
+	t.Cleanup(conn.Close)
+	admin, err := jetstream.New(conn, testnats.RequestTimeout(t))
+	require.NoError(t, err)
+	return &rig{cluster: cluster, seed: daemonSeed, admin: admin, ctx: testnats.Context(t)}
+}
+
+// createStream creates the notification stream with three copies, as a deployment holds it
+// (bustest.DeployedThreeCopyStream), refusing a new message when full, as the stream the bus
+// creates does, changed by change when it is not nil. It returns once every member answers for the
+// stream and routes each of routed, the subjects the test publishes on that the stream captures.
+func (r *rig) createStream(t *testing.T, change func(*natsgo.StreamConfig), routed ...string) {
+	t.Helper()
+	r.cluster.CreateStream(t, bustest.DeployedThreeCopyStream(func(config *natsgo.StreamConfig) {
+		config.Discard = natsgo.DiscardNew
+		if change != nil {
+			change(config)
+		}
+	}))
+	for _, subject := range routed {
+		r.cluster.AwaitStream(t, bus.Stream, subject)
+	}
+}
+
+// daemon is a connection of the daemon's user to member alone, with options.
+func (r *rig) daemon(t *testing.T, member int, options ...natsgo.Option) *natsgo.Conn {
+	t.Helper()
+	conn, err := testnats.AwaitConnectSeed(t, r.cluster.Servers[member].URL(), r.seed, append([]natsgo.Option{natsgo.Name(t.Name())}, options...)...)
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	return conn
+}
+
+// publisher is a Publisher on conn whose acknowledgement wait, the default, runs on the fake it
+// returns.
+func publisher(t *testing.T, conn *natsgo.Conn) (*publish.Publisher, *clocktest.Fake) {
+	t.Helper()
+	fake := clocktest.New(start)
+	p, err := publish.New(conn, publish.Options{Clock: fake})
+	require.NoError(t, err)
+	return p, fake
+}
+
+// messages is how many messages the notification stream holds, read by the admin.
+func (r *rig) messages(t *testing.T) uint64 {
+	t.Helper()
+	stream, err := r.admin.Stream(r.ctx, bus.Stream)
+	require.NoError(t, err)
+	return stream.CachedInfo().State.Msgs
+}
+
+// row is one outbox row's publication: its subject, its id under a nonce of its own, and its
+// envelope.
+type row struct {
+	subject string
+	id      publish.PublicationID
+	env     listenerwire.Envelope
+}
+
+// newRow is the row whose dedupe key is dedupeKey, published to subject.
+func newRow(t *testing.T, subject, dedupeKey string) row {
+	t.Helper()
+	nonce, err := publish.NewNonce()
+	require.NoError(t, err)
+	id, err := publish.NewPublicationID(dedupeKey, subject, nonce)
+	require.NoError(t, err)
+	return row{subject: subject, id: id, env: envelope(subject, dedupeKey)}
+}
+
+// envelope is a valid envelope to subject under dedupeKey.
+func envelope(subject, dedupeKey string) listenerwire.Envelope {
+	return listenerwire.Envelope{
+		EventID:        "evt-" + dedupeKey,
+		Source:         "envoy",
+		SourceEventID:  dedupeKey,
+		Topic:          subject,
+		DedupeKey:      dedupeKey,
+		IssuedAt:       start.UnixMilli(),
+		PayloadSummary: "the daemon's message",
+		TraceID:        "trace-" + dedupeKey,
+	}
+}
+
+// stored publishes r through p.
+func (row row) stored(ctx context.Context, p *publish.Publisher) (publish.Stored, error) {
+	return p.Stored(ctx, row.subject, row.id, row.env)
+}
+
+// requireRefused fails the test unless err is a *publish.Refused for reason.
+func requireRefused(t *testing.T, err error, reason publish.Reason) {
+	t.Helper()
+	var refused *publish.Refused
+	require.ErrorAs(t, err, &refused, "the publish's error is no refusal")
+	require.Equal(t, reason, refused.Reason, "the refusal's reason, of %v", err)
+}
+
+// requireOutage fails the test unless err is a *publish.Outage for reason.
+func requireOutage(t *testing.T, err error, reason publish.Reason) {
+	t.Helper()
+	var outage *publish.Outage
+	require.ErrorAs(t, err, &outage, "the publish's error is no outage")
+	require.Equal(t, reason, outage.Reason, "the outage's reason, of %v", err)
+}
+
+// A state row's first publish is stored at a sequence of its own, as the envelope's JSON under the
+// row's publication id as its Nats-Msg-Id, and the outbox's retry of the row under the same id
+// answers duplicate with that first sequence while the stream keeps one copy. It catches a
+// Publisher that publishes under no id or another one, whose retry the stream stores again as a
+// second copy, one that answers a duplicate as a failure or with a sequence of its own, and one that
+// stores a body readers cannot decode as the envelope.
+func TestAStateRowIsStoredOnceAndItsRetryAnswersDuplicateWithTheFirstSequence(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	subject := contracts.LegionStateSubject(token)
+	r.createStream(t, nil, subject)
+	p, _ := publisher(t, r.daemon(t, 0))
+	state := newRow(t, subject, "state:INFRA:1")
+
+	first, err := state.stored(r.ctx, p)
+	require.NoError(t, err)
+	require.Equal(t, publish.ResultStored, first.Result)
+	require.NotZero(t, first.Sequence)
+
+	again, err := state.stored(r.ctx, p)
+	require.NoError(t, err)
+	require.Equal(t, publish.Stored{Result: publish.ResultDuplicate, Sequence: first.Sequence}, again)
+	require.Equal(t, uint64(1), r.messages(t))
+
+	stream, err := r.admin.Stream(r.ctx, bus.Stream)
+	require.NoError(t, err)
+	held, err := stream.GetMsg(r.ctx, first.Sequence)
+	require.NoError(t, err)
+	require.Equal(t, subject, held.Subject)
+	require.Equal(t, string(state.id), held.Header.Get(jetstream.MsgIDHeader))
+	var body listenerwire.Envelope
+	require.NoError(t, json.Unmarshal(held.Data, &body))
+	require.Equal(t, state.env, body)
+}
+
+// Each kind of the daemon's agent-input family, an instruction and a control to one session, is
+// stored under its own id, and the retry of each answers duplicate with its own first sequence,
+// the stream keeping one copy of each. It catches a Publisher that refuses the family as a subject
+// no builder made, or that reads one kind's subject as another's.
+func TestAnInstructionAndAControlAreStoredOnceAndTheirRetriesAnswerDuplicate(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	var rows []row
+	for _, kind := range []string{native.AgentInputInstruction, native.AgentInputControl} {
+		subject, err := native.AgentInputSubject(token, session, kind)
+		require.NoError(t, err)
+		rows = append(rows, newRow(t, subject, "input:INFRA:"+kind))
+	}
+	r.createStream(t, nil, rows[0].subject, rows[1].subject)
+	p, _ := publisher(t, r.daemon(t, 0))
+
+	for _, input := range rows {
+		first, err := input.stored(r.ctx, p)
+		require.NoError(t, err, input.subject)
+		require.Equal(t, publish.ResultStored, first.Result, input.subject)
+		require.NotZero(t, first.Sequence, input.subject)
+		again, err := input.stored(r.ctx, p)
+		require.NoError(t, err, input.subject)
+		require.Equal(t, publish.Stored{Result: publish.ResultDuplicate, Sequence: first.Sequence}, again, input.subject)
+	}
+	require.Equal(t, uint64(2), r.messages(t))
+}
+
+// A session that can name a row's dedupe key and destination publishes first, into the stream,
+// under the bus's forward id of the two (bus.ForwardMsgID), which carries no nonce. The row's own
+// publish is still stored, at a new sequence, under its own id. It catches a publication id built
+// without the row's nonce: the stream would answer the row's publish as a duplicate of the
+// session's message, and the outbox would finish the row with nothing of the daemon's stored.
+func TestAMessageUnderTheRowsKeyAndSubjectWithoutTheNonceDoesNotTakeTheRowsID(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	subject := contracts.LegionStateSubject(token)
+	r.createStream(t, nil, subject)
+	p, _ := publisher(t, r.daemon(t, 0))
+	const dedupeKey = "state:INFRA:taken"
+	state := newRow(t, subject, dedupeKey)
+
+	body, err := json.Marshal(envelope(subject, dedupeKey))
+	require.NoError(t, err)
+	taken, err := r.admin.PublishMsg(r.ctx, &natsgo.Msg{Subject: subject, Data: body},
+		jetstream.WithMsgID(bus.ForwardMsgID(dedupeKey, subject)))
+	require.NoError(t, err)
+	require.False(t, taken.Duplicate)
+
+	own, err := state.stored(r.ctx, p)
+	require.NoError(t, err)
+	require.Equal(t, publish.ResultStored, own.Result)
+	require.Greater(t, own.Sequence, taken.Sequence)
+	require.Equal(t, uint64(2), r.messages(t))
+}
+
+// A message past the server's max payload is refused by nats.go before it is sent, and one below
+// it that is past the stream's largest message is refused by the stream; each is a refusal for its
+// size, and the stream holds neither. It catches a Publisher that reads either as an outage, which
+// the outbox would send again for as long as the row lives.
+func TestAPayloadTooLargeForTheServerOrTheStreamIsRefused(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	subject := contracts.LegionStateSubject(token)
+	r.createStream(t, func(config *natsgo.StreamConfig) { config.MaxMsgSize = streamMessageSize }, subject)
+	conn := r.daemon(t, 0)
+	p, _ := publisher(t, conn)
+
+	server := newRow(t, subject, "state:INFRA:past-the-server")
+	server.env.Payload = strings.Repeat("x", int(conn.MaxPayload())+1)
+	_, err := server.stored(r.ctx, p)
+	requireRefused(t, err, publish.ReasonTooLarge)
+	require.ErrorIs(t, err, natsgo.ErrMaxPayload)
+
+	stream := newRow(t, subject, "state:INFRA:past-the-stream")
+	stream.env.Payload = strings.Repeat("x", 2*streamMessageSize)
+	_, err = stream.stored(r.ctx, p)
+	requireRefused(t, err, publish.ReasonTooLarge)
+	var answered *jetstream.APIError
+	require.ErrorAs(t, err, &answered)
+	require.Equal(t, jetstream.JSErrCodeStreamMessageExceedsMaximum, answered.ErrorCode)
+
+	require.Zero(t, r.messages(t))
+}
+
+// A publish to another project's state lane, a subject the daemon's grant leaves out, is refused
+// for the grant: the server's permissions violation of the subject, which reaches the connection's
+// error handler and never the publish, ends the publish at once, with its acknowledgement wait on a
+// fake that nothing moves, and the stream holds nothing. The handler the connection had before the
+// Publisher still hears the violation. It catches a Publisher that waits out the acknowledgement
+// wait and answers an outage, which the outbox would send again for as long as the row lives, one
+// that installs no handler and so never hears the violation, and one that replaces the caller's
+// handler rather than calling it.
+func TestASubjectOutsideTheGrantIsRefusedAtTheServersPermissionsViolation(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	subject := contracts.LegionStateSubject(otherToken)
+	r.createStream(t, nil, subject)
+	heard := make(chan error, 1)
+	p, _ := publisher(t, r.daemon(t, 0, natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
+		select {
+		case heard <- err:
+		default:
+		}
+	})))
+
+	_, err := newRow(t, subject, "state:ACME:1").stored(r.ctx, p)
+	requireRefused(t, err, publish.ReasonOutsideGrant)
+	require.ErrorIs(t, err, natsgo.ErrPermissionViolation)
+	callers := testwait.Receive(t, "the connection's own error handler to hear the violation", heard)
+	require.ErrorIs(t, callers, natsgo.ErrPermissionViolation)
+	require.Contains(t, callers.Error(), `Publish to "`+subject+`"`)
+	require.Zero(t, r.messages(t))
+}
+
+// A publish to the state lane of a stream configured without the subject draws "no responders",
+// and the read of the stream's configuration confirms the stream does not capture the subject: a
+// refusal, with nothing stored. It catches a Publisher that reads every "no responders" answer as
+// an outage, which the outbox would send again for as long as the row lives.
+func TestASubjectTheStreamsConfigurationConfirmsItDoesNotCaptureIsRefused(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	subject := contracts.LegionStateSubject(token)
+	r.createStream(t, func(config *natsgo.StreamConfig) {
+		config.Subjects = slices.DeleteFunc(config.Subjects, func(pattern string) bool { return bus.SubjectContains(pattern, subject) })
+	}, contracts.AgentSubject("INFRA", session))
+	p, _ := publisher(t, r.daemon(t, 0))
+
+	_, err := newRow(t, subject, "state:INFRA:uncaptured").stored(r.ctx, p)
+	requireRefused(t, err, publish.ReasonUncaptured)
+	require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
+	require.Zero(t, r.messages(t))
+}
+
+// A publish while the cluster holds no notification stream draws "no responders", and the read of
+// the stream's configuration that would confirm the subject uncaptured finds no stream: an outage,
+// since a stream created again takes the same publish. It catches a Publisher that reads a "no
+// responders" answer as a refusal without the confirmation, which would drop every row sent while
+// the stream is away.
+func TestANoRespondersAnswerNoReadOfTheStreamConfirmsIsAnOutage(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	p, _ := publisher(t, r.daemon(t, 0))
+
+	_, err := newRow(t, contracts.LegionStateSubject(token), "state:INFRA:no-stream").stored(r.ctx, p)
+	requireOutage(t, err, publish.ReasonUnconfirmed)
+	require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
+	require.ErrorIs(t, err, jetstream.ErrStreamNotFound)
+}
+
+// A stream at its one-message limit under its discard-new rule refuses the next row's publish: an
+// outage, since the same publish is taken once age has made room, and the stream keeps the one
+// message it held. It catches a Publisher that reads the stream's store failure as a refusal,
+// which would drop the row.
+func TestAFullStreamUnderItsDiscardNewRuleIsAnOutage(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	subject := contracts.LegionStateSubject(token)
+	r.createStream(t, func(config *natsgo.StreamConfig) { config.MaxMsgs = 1 }, subject)
+	p, _ := publisher(t, r.daemon(t, 0))
+
+	first, err := newRow(t, subject, "state:INFRA:fills").stored(r.ctx, p)
+	require.NoError(t, err)
+	require.Equal(t, publish.ResultStored, first.Result)
+
+	_, err = newRow(t, subject, "state:INFRA:past-the-limit").stored(r.ctx, p)
+	requireOutage(t, err, publish.ReasonStreamFull)
+	require.Equal(t, uint64(1), r.messages(t))
+}
+
+// With the stream's leader and one peer stopped, the copy left running leads nothing, so a publish
+// through its member draws "no responders", and the read of the stream's configuration that copy
+// answers captures the subject: an outage, no leader. Once the stopped members are back and the
+// stream has a leader, the same row is stored. It catches a Publisher that reads a leaderless
+// stream as a refusal, which would drop every row sent during an election.
+func TestAStreamWithNoLeaderIsAnOutageThatTheSameRowOutlives(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	subject := contracts.LegionStateSubject(token)
+	r.createStream(t, nil, subject)
+	kept, stopped := r.holdWithoutLeader(t, subject)
+	p, _ := publisher(t, r.daemon(t, kept))
+	state := newRow(t, subject, "state:INFRA:leaderless")
+
+	_, err := state.stored(r.ctx, p)
+	requireOutage(t, err, publish.ReasonNoLeader)
+	require.ErrorIs(t, err, jetstream.ErrNoStreamResponse)
+
+	for _, member := range stopped {
+		r.cluster.Servers[member].Start(t)
+	}
+	r.cluster.AwaitReady(t)
+	r.cluster.AwaitStream(t, bus.Stream, subject)
+	again, err := state.stored(r.ctx, p)
+	require.NoError(t, err)
+	require.Equal(t, publish.ResultStored, again.Result)
+}
+
+// holdWithoutLeader stops the stream's leader and one of its peers, and returns the member left
+// running and the two it stopped once the copy left running answers a read naming no leader and
+// its member holds no interest in subject, so a publish to subject through it draws "no responders".
+// A copy answers such a read only once it has gone without a leader long enough to say so
+// (nats-server's isGroupLeaderless), and a copy that took the lead as the others stopped holds the
+// subject's interest until it steps down for want of a quorum, so the wait lasts until both hold.
+// testnats.HoldStreamWithoutLeader would read that copy through testnats.Connect, which waits for
+// an account info that only the meta group's leader answers, and with two of the three members
+// stopped that leader is gone unless it is the member left running; so the reads here go over a
+// connection that waits for no JetStream answer, each bounded by leaderlessReadWait.
+func (r *rig) holdWithoutLeader(t *testing.T, subject string) (kept int, stopped []int) {
+	t.Helper()
+	info := testnats.AwaitSettledStream(t, r.cluster.JetStream(t), bus.Stream)
+	members := []int{r.cluster.Member(info.Cluster.Leader)}
+	for _, peer := range info.Cluster.Replicas {
+		members = append(members, r.cluster.Member(peer.Name))
+	}
+	require.Len(t, members, 3, "the stream's copies")
+	require.NotContains(t, members, -1, "the stream's copies %v", members)
+	stopped, kept = members[:2], members[2]
+	for _, member := range stopped {
+		r.cluster.Servers[member].Stop(t)
+	}
+	conn, err := testnats.ConnectSeed(t, r.cluster.Servers[kept].URL(), "")
+	require.NoError(t, err)
+	t.Cleanup(conn.Close)
+	js, err := jetstream.New(conn)
+	require.NoError(t, err)
+	name := r.cluster.Name(kept)
+	testwait.Until(t, "the copy of the stream on member "+name+" to answer a read naming no leader, with no interest in "+subject, func() (string, bool) {
+		read, cancel := context.WithTimeout(r.ctx, leaderlessReadWait)
+		defer cancel()
+		stream, err := js.Stream(read, bus.Stream)
+		if err != nil {
+			return err.Error(), false
+		}
+		cluster := stream.CachedInfo().Cluster
+		if cluster == nil {
+			return "a read naming no cluster", false
+		}
+		routed := !slices.Contains(r.cluster.WithoutInterest(subject), name)
+		return fmt.Sprintf("leader %q, interest in the subject %t", cluster.Leader, routed), cluster.Leader == "" && !routed
+	})
+	return kept, stopped
+}
+
+// The stream stores a row's publish whose acknowledgement member n1 holds back from the daemon's
+// connection, which stays connected: the publish ends at its acknowledgement wait, on the fake, as
+// an outage, and the retry of the same id once the acknowledgements pass again answers duplicate
+// with the sequence of the copy the first publish stored, the stream keeping that one copy. It
+// catches a Publisher whose wait does not run on its clock, one that reads a lost acknowledgement
+// as a refusal, which would drop a row the stream holds, and one whose retry takes a new id and
+// stores a second copy.
+func TestALostAcknowledgementIsAnOutageAndTheRetryKeepsOneCopy(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	subject := contracts.LegionStateSubject(token)
+	r.createStream(t, nil, subject)
+	p, fake := publisher(t, r.daemon(t, 0))
+	state := newRow(t, subject, "state:INFRA:lost-acknowledgement")
+
+	thaw := r.cluster.Servers[0].FreezeReplies(t)
+	t.Cleanup(thaw)
+	answered := make(chan error, 1)
+	go func() {
+		_, err := state.stored(r.ctx, p)
+		answered <- err
+	}()
+	fake.AwaitArmed(t, "the publish's acknowledgement wait", 1)
+	testwait.Until(t, "the stream to store the publish whose acknowledgement member n1 holds", func() (uint64, bool) {
+		held := r.messages(t)
+		return held, held == 1
+	})
+	fake.Advance(publish.DefaultAcknowledgementWait)
+	err := testwait.Receive(t, "the publish to end at its acknowledgement wait", answered)
+	requireOutage(t, err, publish.ReasonNoAcknowledgement)
+
+	thaw()
+	again, err := state.stored(r.ctx, p)
+	require.NoError(t, err)
+	require.Equal(t, publish.ResultDuplicate, again.Result)
+	stream, err := r.admin.Stream(r.ctx, bus.Stream)
+	require.NoError(t, err)
+	info := stream.CachedInfo()
+	require.Equal(t, uint64(1), info.State.Msgs)
+	require.Equal(t, info.State.LastSeq, again.Sequence)
+}
+
+// A subject neither builder made, an id NewPublicationID did not make for the subject and an
+// envelope that does not validate or names another topic are each refused before anything is
+// published, and the stream holds nothing. It catches a Publisher that publishes any subject the
+// stream captures under notifications.legion., one that takes an id without its nonce or for
+// another destination, which a session could take first, and one that stores an envelope its
+// readers would refuse.
+func TestASubjectNoBuilderMadeOrAMalformedIDIsRefusedWithNothingPublished(t *testing.T) {
+	t.Parallel()
+	r := startRig(t)
+	state := contracts.LegionStateSubject(token)
+	r.createStream(t, nil, state)
+	p, _ := publisher(t, r.daemon(t, 0))
+	const dedupeKey = "state:INFRA:refused"
+	good := newRow(t, state, dedupeKey)
+	// A nonce of letters and digits both, so its upper case is not a nonce.
+	nonce, err := publish.ParseNonce("00112233445566778899aabbccddeeff")
+	require.NoError(t, err)
+
+	for _, subject := range []string{
+		contracts.LegionWakeSubject(token),
+		"notifications.legion.INFRA.state",
+		"notifications.legion." + token + ".state.more",
+		"notifications.legion." + token + ".input.v2." + session + "." + native.AgentInputInstruction,
+		"notifications.legion." + token + ".input.v1." + session + ".note",
+		"notifications.legion._.input.v1." + session + "." + native.AgentInputControl,
+		contracts.AgentSubject("INFRA", session),
+		"",
+	} {
+		_, err := p.Stored(r.ctx, subject, good.id, envelope(subject, dedupeKey))
+		requireRefused(t, err, publish.ReasonSubject)
+		_, err = publish.NewPublicationID(dedupeKey, subject, nonce)
+		require.Error(t, err, "NewPublicationID made an id for %q", subject)
+	}
+
+	other, err := publish.NewPublicationID(dedupeKey, contracts.LegionStateSubject(otherToken), nonce)
+	require.NoError(t, err)
+	for _, id := range []publish.PublicationID{
+		"",
+		publish.PublicationID(bus.ForwardMsgID(dedupeKey, state)),
+		publish.PublicationID(bus.ForwardMsgID(dedupeKey, state) + ":" + strings.ToUpper(string(nonce))),
+		publish.PublicationID(bus.ForwardMsgID(dedupeKey, state) + ":" + string(nonce)[1:]),
+		publish.PublicationID(":" + state + ":" + string(nonce)),
+		other,
+	} {
+		_, err := p.Stored(r.ctx, state, id, good.env)
+		requireRefused(t, err, publish.ReasonPublicationID)
+	}
+
+	retopic := good.env
+	retopic.Topic = contracts.LegionStateSubject(otherToken)
+	unnamed := good.env
+	unnamed.EventID = ""
+	for _, env := range []listenerwire.Envelope{retopic, unnamed} {
+		_, err := p.Stored(r.ctx, state, good.id, env)
+		requireRefused(t, err, publish.ReasonEnvelope)
+	}
+
+	for _, refused := range []struct {
+		dedupeKey string
+		nonce     publish.Nonce
+	}{{"", nonce}, {"state:INFRA:\nline", nonce}, {dedupeKey, ""}, {dedupeKey, nonce[:30]}} {
+		_, err := publish.NewPublicationID(refused.dedupeKey, state, refused.nonce)
+		require.Error(t, err, "NewPublicationID made an id of dedupe key %q and nonce %q", refused.dedupeKey, refused.nonce)
+	}
+	dedupe, split, err := good.id.Split(state)
+	require.NoError(t, err)
+	require.Equal(t, dedupeKey, dedupe)
+	parsed, err := publish.ParseNonce(string(split))
+	require.NoError(t, err)
+	require.Equal(t, split, parsed)
+	_, err = publish.ParseNonce(strings.ToUpper(string(nonce)))
+	require.Error(t, err)
+
+	require.Zero(t, r.messages(t))
+}
