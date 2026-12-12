@@ -46,7 +46,17 @@ var _ = declareRow(func(s *server) routeRow {
 			"the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and "+
 			"the progress of a keyed attempt. A dry run returns the plan without writing. "+
 			"A refusal of the status change carries the changes that committed before it, but one "+
-			"answered before the options are read carries no changed. Closing with include_children "+
+			"answered before the options are read carries no changed. After every step commits, a write-slot wait, "+
+			"caller's write-request bound, keyed run's limit or shutdown can still end the finish. The answer "+
+			"remains 200 with the stored issue and steps; unwritten names only the finish parts still owed: "+
+			"comment, recovery_mark or both, with recovery_mark only for a keyed call. An uncut answer omits "+
+			"unwritten. An eligible repeat under the same key writes only missing finish work, not committed "+
+			"issue steps, and returns the original issue and changed snapshots. Later events beyond "+
+			"expected_sequence and newly added children under include_children do not change that result. "+
+			"Completion records the answer as answered in the recovery point; later eligible repeats retain it "+
+			"even after an intervening completion attempt died or returned 5xx. A success with a finished point "+
+			"or no point follows the existing replay path. A refused Dispatch-Going-Run permits key-only answers, "+
+			"not handler execution or recovery writes. Closing with include_children "+
 			"requires a browser sign-in. On an issue Legion runs, a close, a reopen and a labels or parent write that "+
 			"takes the issue out of Legion (unlink_children among them) are 403 DOCUMENT_WRITER_NOT_ARCHITECT from a "+
 			"session that is no person, no architect of the issue or of an issue above it, and not the session of the "+

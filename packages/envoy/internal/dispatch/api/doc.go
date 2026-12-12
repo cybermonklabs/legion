@@ -162,6 +162,222 @@
 // Browser identity can use a signed session cookie from a Cognito sign-in pool or direct Google
 // sign-in. An IAP deployment can use the browser’s IAP identity.
 //
+// # Write admission and pool slots
+//
+// The serving API limits its callers to 48 concurrent write slots from the shared pool's
+// 64 connections. The remaining capacity serves reads and work that takes a connection without
+// a caller's write transaction, including document-room appends.
+//
+// A write is a request whose method is not GET. Dispatch resolves its caller before probing
+// admission. When no slot is free, a resolved caller's write is refused 503 SERVICE_BUSY
+// before reading its body or starting its write. A request whose caller does not resolve
+// takes no slot and receives its own refusal. The entry probe holds no slot during body reads.
+//
+// The pool is the limit's one door. Every transaction that can write under a write request's
+// or WebSocket's limited context holds a slot until it ends, regardless of which code opens it,
+// including an issue close's document settlement.
+// A connection acquired through Acquire holds its slot until release; a transaction begun on
+// that connection counts once. The request's hold mark keeps it to one slot at a time, so
+// sequential transactions do not wait for a second slot while holding one.
+//
+// A read-only transaction takes no slot on any route, including a search scan used by a write's
+// related-item check. A transaction opened by a GET outside server.begin also takes none.
+// server.begin installs its server's limiter for every transaction it opens, including a GET
+// handler's, subject to the read-only exception.
+//
+// The server's own work removes the caller's mark and limiter where it starts through
+// store.WithoutCallerWriteDeadline. This includes shared bookkeeping for related-item checks,
+// refreshing a person's lapsed sign-in and recording a GitHub rate limit. Its transactions
+// take no serving slot unless opened through server.begin. A pass running on its own server,
+// such as ask repair or the boot parent-status fix, has its own 48 slots, not the serving API's.
+//
+// A transaction that finds every slot held waits only until docs.WriteWaitBound, 15 seconds
+// after the request arrived. A free slot is taken without waiting even after that time.
+// A handler's earlier deadline retains its own refusal, such as 503 REFERENCES_TIMEOUT.
+// The caller's mark preserves this wait bound in keyed runs and after a client disconnect;
+// the server's own work instead waits under its own bounds. A client that closes while
+// waiting is also answered SERVICE_BUSY, with its request line logged as 499.
+//
+// Entry refusal writes nothing of the requested operation. Refusing a later transaction
+// does not undo earlier commits. A status-change refusal lists already committed steps in changed.
+// A stored message whose send cannot acquire a slot is answered with the stored message instead,
+// as described under Committed writes and recovery below. Retry SERVICE_BUSY under the same key.
+//
+// # Caller write bounds
+//
+// docs.WithCallerRequest records the request's arrival. The caller's document operations,
+// including waits for owner locks and the project's document lock before Join, end no later
+// than docs.WriteRequestBound, 45 seconds after that arrival. A retry has its own arrival.
+// Ending such a wait before its write takes effect returns 503 DOC_SERVICE_UNAVAILABLE and
+// commits none of that transaction. It does not undo a transaction that already committed.
+//
+// This is not a universal deadline on a transaction's write phase, commit or post-commit publish.
+// In particular, the bound never cuts a commit.
+//
+// Work is classified by its role, not the shape of its context. A claimed keyed handler
+// runs independently of its client's cancellation for at most its ten-minute run, but
+// retains the caller's document and owner-lock bounds. So does an unkeyed caller's work
+// continued with context.WithoutCancel, including a status change's final issue comment.
+//
+// Work handed to the server or shared with other callers removes the caller's mark at its
+// start through store.WithoutCallerWriteDeadline. Broadcast delivery, a question's answering
+// run, display-tree storage, an interrupted delivery's settlement continuation, architecture
+// synchronization, related-item bookkeeping, sign-in refresh and GitHub rate-limit records
+// then use their own contexts and bounds. A close's ask sweep is server work too.
+// Each ask-repair or close-sweep transaction has its own 45-second bound from its start;
+// if it rolls back, the next repair pass can repair the issue.
+//
+// # Body deadlines and keyed retries
+//
+// For a caller Dispatch resolves, the keyed layer's spool of a first body, its read of a
+// repeat's body, a decoder and a handler wait at most 20 seconds for the body's next bytes.
+// They also end no later than the caller's 45-second write-request bound.
+//
+// A read cut by the idle limit is 503 BODY_STALLED. A body still arriving at the whole-write
+// bound is 503 BODY_TOO_SLOW. If a body stops in that bound's last 20 seconds, the ceiling
+// comes first and the refusal is BODY_TOO_SLOW too. These replace the 400 caused by an
+// incomplete read, including a multipart parser's input error, and the requested write does
+// not run. The answer carries Connection: close and the connection closes after it.
+//
+// A held-key repeat whose body discard ends early retains the keyed layer's refusal,
+// 409 KEY_IN_FLIGHT. An early answer's drain has a separate limit: at most one minute from
+// when the drain begins, with bytes discarded rather than spooled, up to the route's body cap.
+// The route's size refusal remains 413 and an authentication refusal remains 401.
+// Keyed-body caps remain 26 MiB for issue, project and agent uploads in both API versions,
+// 1,576,960 bytes for handoff writes, and 1 MiB otherwise. Exceeding the cap is refused before
+// the handler runs: 413 CAP_EXCEEDED for uploads and handoffs, 413 REQUEST_TOO_LARGE otherwise.
+// An Expect: 100-continue request answered before its body is read receives no 100 Continue;
+// Dispatch sends the answer and closes the connection without asking for the body.
+//
+// A body that breaks off for another reason remains 400 REQUEST_BODY_UNREADABLE in the
+// pre-handler keyed spool: the handler did not run and no key was claimed, so the same key may retry.
+// Inability to spool to the temporary directory is instead a server failure, a 5xx with
+// the key echoed, which the client retries.
+//
+// The dashboard mints one Idempotency-Key per press and the CLI one per command's write;
+// each keeps its key for retries. The CLI's retriesUnderKey retries a failed fetch, a silent
+// attempt, 5xx, 408, 429 or 409 KEY_IN_FLIGHT. The dashboard uses pageRetriesUnderKey, which stops
+// on BODY_TOO_SLOW: the page has no overall write deadline and would otherwise resend indefinitely
+// over the same slow link. Retry BODY_STALLED with the whole body.
+// Send BODY_TOO_SLOW over a faster link or in smaller writes.
+//
+// # Committed writes and recovery
+//
+// A server bound ending a send after its message was stored does not turn that stored
+// message into a 503. Dispatch answers 201 with the message as stored. Such bounds include
+// the write-slot wait, the caller's write-request bound, a keyed run's limit and shutdown.
+// An attempt stopped before its frame went out remains pending for the delivery sweep.
+// If the frame went out but settlement was interrupted, finishCutSettle completes settlement
+// in the background once it can take the owner's lock. It records the send's outcome and
+// its one receipt even if the session replied in the meantime.
+//
+// A Retry of a message or comment delivery follows the same commit boundary: before its
+// attempt commits, a call ending under the document-service bound returns 503
+// DOC_SERVICE_UNAVAILABLE without storing an attempt; after commit it answers 201 with the
+// stored attempt. Pending sends and interrupted settlement continue as above.
+// This server work uses detachedFrom, so its database time does not add to the request's db_ms.
+//
+// A status change writes its steps in separate transactions. After every step commits,
+// a bound can still end its finish: the comment on the named issue and, when keyed, the
+// recovery point's completion mark. The response is then 200 with the stored issue and steps.
+// Its unwritten list names only the finish parts still owed: comment, recovery_mark or both;
+// recovery_mark applies only to a keyed call. An uncut answer carries no unwritten.
+//
+// An eligible repeat under the same key takes over a successful answer beside an unfinished
+// point and writes only the missing finish work. It does not re-plan or repeat committed steps.
+// A newer issue event beyond expected_sequence or a newly added child under include_children
+// changes neither the recovered writes nor the stored issue and changed it returns.
+// The point records that answer as answered, so subsequent repeats finish consistently,
+// including after a completing repeat died or answered 5xx. A successful answer beside a
+// finished point, or without a recovery point, replays as before.
+// An unfinished point without an already-answered success resumes only the steps the point lacks,
+// with its previously stored entries first in changed.
+//
+// An ended going run authorizes no handler execution or recovery writes. Its repeat
+// bypasses the run's refusal only when the keyed layer can answer from the key alone.
+// The CLI and dashboard repeat a keyed status change with unwritten once under the same key;
+// for an unkeyed call they tell the person which parts were not written.
+//
+// # Call endings and request logs
+//
+// A request's own context ending is answered 503 DOC_SERVICE_UNAVAILABLE rather than
+// a server fault. The same code covers an unavailable document room or store.
+// A retry meets the document again after eviction; the caller retries, never rebuilds it.
+// The stored-message and completed-status-step exceptions above return what was stored instead.
+//
+// An otherwise unclassified cancellation local to a handler while the call is still live
+// remains 500 with "dispatch: API handler failed". A bound a handler puts on the whole context
+// it hands on, as Define's 150 s bound is, is such a cancellation also once the caller's
+// whole-write bound has passed. Shutdown, the keyed run's limit and the caller's
+// whole-write bound instead log one WARN, "dispatch: API call ended by a bound of the server's",
+// with bound set to "the shutdown", "the keyed run's limit" or "the whole-write bound".
+// A deadline error on a request the client also ended uses "the request's end".
+// A request that failed because its client closed is logged as 499, not a server fault.
+// A keyed write's request line retains the status it actually answered.
+//
+// # Where the write limit is enforced
+//
+// The write limit is writeLimiter (write_limit.go): 48 slots of the serving server, so at most
+// 48 of the shared pool's 64 connections carry its callers' write transactions and the rest stay
+// free for the room workers' appends and the pooled reads. Its one door is store.Pool: routeContext
+// puts the serving server's limiter on the request context of every route that is not a GET,
+// beside the caller's mark, and trackTransactions puts it on the sockets' (store.WithWriteLimiter).
+// The pool's begin takes a slot for each transaction that may write on such a context before it
+// takes a connection, and gives it back at the transaction's commit or rollback; Acquire and
+// AcquireFunc hold one until the connection is released. So the transaction holds a slot whatever
+// code opens it: server.begin, s.deps.Store.Pool directly (Pool.Begin, Pool.BeginTx,
+// pgx.BeginFunc), or a package handed the pool such as delivery or docs, among them a deploy's
+// record (delivery.RecordDeploy) and an unkeyed close's settlement of its issue's documents
+// (settleIssueBeforeClose, through docs.SettleIssueDocuments), which waits on the issue's owner
+// lock holding it. A request holds one slot at a time: its hold mark records the slot
+// (store.WithTransactionTracking), and a begin or an acquire under a mark that holds one takes
+// none. server.begin opens each transaction on its own server's limiter, whoever's work it is,
+// and the pool gives the slot back as the transaction ends (trackedTx).
+//
+// A GET carries no limiter, so a transaction its handler opens outside server.begin holds no slot.
+// A read-only transaction holds no slot on any route, such as the reads of an issue's Legion state
+// (readLegionIssue) and of the Legion board (readRecorded) and the search's scan (beginSearchScan),
+// which a write's related-item check opens as a search does. Nor does a transaction the server's
+// own work opens outside server.begin, since that work takes the limiter off with the caller's
+// mark (store.WithoutCallerWriteDeadline): an architecture source's sync (Architecture.Sync, whose
+// flight takes the mark off for every caller it serves, Importer.flight), the record of a write's
+// related-item checks (insertRelatedChecks), a person's sign-in refresh (identity.Membership.Confirm,
+// whose flight takes the mark off for every request it serves) and the record of a GitHub rate
+// limit (ratelimit.Store.Record, and the GitHub lookups githubapp shares between its callers,
+// ttlCache.get). A server built apart from the serving one (&server{deps: deps}, as RepairIssueAsks,
+// RunIssueAskRepair and RunParentStatusFixAtBoot build) takes slots of its own limiter, 48 apart
+// from the serving server's. A wait for a slot that ends at its context's own end, its caller's
+// close or a deadline of its handler's such as inClosureRead's, carries that error beside the
+// refusal (writeLimiter.Take), so a caller's close is logged 499.
+//
+// Every route that is not a GET passes holdWriteLimit, directly inside the drain. It resolves the
+// caller first and carries the result, a refusal included, for every layer after it
+// (withResolvedCaller); a caller that does not resolve takes nothing. For one that resolves it
+// probes the limit without holding a slot, and it reads the body under a deadline of its own
+// (deadlinedBody): 20 s after the body's last bytes (bodyIdleLimit) under a ceiling that is the
+// earlier of a minute from its first read (bodyDrainLimit) and the caller's write-request bound
+// (store.CallerWriteDeadline). The drain's writer answers a read that deadline cut 503 BODY_STALLED
+// or 503 BODY_TOO_SLOW, in place of the 400 the decode, the multipart parser or a relay's read
+// (readRelayBody) would make of a body it never had whole.
+//
+// writeHandlerError answers 503 DOC_SERVICE_UNAVAILABLE, not 500 INTERNAL, for a handler's error
+// that endedWithACancelledContext reads as the end of its own call; a request its own client closed is logged 499
+// with no ERROR line (accesslog.ClosedByClient), and any other such end writes one WARN line naming
+// what ended it (callEnd). Each read-phase owner lock of a caller's write, and its wait for the project
+// documents' lock (docs.LockProjectArtifacts), waits under the write-request bound from the same
+// start (store.WithCallerWriteDeadline, which docs.WithCallerRequest sets), so a write queued on
+// its owner's lock before Docs.Join, as an edit is in requireOpenOwnerStatus, is answered 503 at the
+// bound. A message whose send such a bound ended after it was stored (cutByABound, read as
+// endedWithACancelledContext reads those ends) is answered 201 with the message as stored
+// (storedMessageSendCut, in createStoredMessage and sendHeldMessageOn), and a Retry of a delivery
+// cut after its attempt committed is answered 201 with the stored attempt (retryMessageDelivery,
+// retryCommentMention), while one cut before that is still refused 503. A settle such a bound ended
+// is handed by finishCutSettle, which completeMessageDelivery and completeCommentDelivery call, to
+// the server's background work (s.detached.Go, on detachedFrom). statusChangeRun.answer answers a
+// status change whose finish was cut, and its key is taken over by the next repeat (resumedState).
+// A caller's work keeps the mark wherever it runs (outlivingTheClient), and the close's ask sweep
+// takes off the mark of the close it follows (sweepClosedIssueAsksTx).
+//
 // # WebSocket routes
 //
 // GET /ws/live admits browser identity, a trusted harness header or a bearer credential.

@@ -29,6 +29,7 @@ go_library(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
+        "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/githubappjwt",
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/internal/serverwait",

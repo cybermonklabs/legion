@@ -437,7 +437,6 @@
   - TestTheMarkingRuleNamesTheStatementsItMarksWith  # 0.0 s
   - TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock
   - TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes  # 0.5 s
-  - TestTheReadBudgetFollowsTheGoMemoryLimit  # 0.0 s
   - TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRecord
   - TestTheRenderShadowReadsClassesForAParkedOnlyCommit  # 0.0 s
   - TestTheRestoresFinderListsNoWorkOfARetiredSpec

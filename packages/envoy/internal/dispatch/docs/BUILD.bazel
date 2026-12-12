@@ -457,6 +457,7 @@ go_test(
         "write_corpus_test.go",
         "write_hold_test.go",
         "write_queue_test.go",
+        "write_wait_bound_test.go",
         "xid_window_idleps_linux_test.go",
         "xid_window_load_linux_test.go",
         "xid_window_ownps_linux_test.go",

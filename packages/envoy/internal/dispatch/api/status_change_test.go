@@ -2241,7 +2241,7 @@ type statusChangeKeyRow struct {
 	point    *statusChangeRecovery
 }
 
-func (rig repeatRig) keyRow(t *testing.T, key string) statusChangeKeyRow {
+func (rig statusChangeRig) keyRow(t *testing.T, key string) statusChangeKeyRow {
 	t.Helper()
 	var row statusChangeKeyRow
 	var recovery []byte
@@ -2313,7 +2313,7 @@ func TestEachFieldOfAStatusChangesRecoveryPointIsTaggedWithItsMember(t *testing.
 	t.Parallel()
 	members := map[string]string{
 		"Changed": pointChanged, "Events": pointEvents, "Withdrawn": pointWithdrawn, "Moved": pointMoved, "Finished": pointFinished,
-		"Issue": pointIssue,
+		"Issue": pointIssue, "Answered": pointAnswered,
 	}
 	fields := reflect.VisibleFields(reflect.TypeFor[statusChangeRecovery]())
 	if len(fields) != len(members) {

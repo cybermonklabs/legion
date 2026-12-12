@@ -56,6 +56,21 @@ type serverWriteState struct {
 	// renewal lands between its aging and the read it makes, and one whose key must stay inside its
 	// lease however long the machine takes sets the lease to the run's time left or past it.
 	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
+	// readIdleLimit replaces bodyIdleLimit, how long a handler's read of a request's body waits
+	// for the body's next bytes (idleBound; 20 s). It leaves the ceiling over that read as it is:
+	// the earlier of bodyDrainLimit from the first read and the caller's write-request bound
+	// (deadlinedBody). A drain's own wait is bodyDrainLimit on Deps.BodyDrainClock (readFor), which
+	// this leaves alone. Zero, which every server the deployment builds leaves it, keeps
+	// bodyIdleLimit. Only a test sets it, so a body that stalls is the test's choice rather than
+	// seconds of wall clock.
+	readIdleLimit time.Duration
+	// issueAskWriteLimit replaces docs.WriteRequestBound as the bound on the two transactions of
+	// the server's own that write an issue's asks on a context Join puts no bound on: each issue's
+	// transaction of the ask repair's pass (repairIssueAsksOf) and a closed issue's sweep
+	// (sweepClosedIssueAsksTx). Zero, which every server the deployment builds leaves it, keeps
+	// docs.WriteRequestBound (issueAskWriteBound). Only a test sets it, so a transaction the bound
+	// ends is the test's choice rather than 45 s of wall clock.
+	issueAskWriteLimit time.Duration
 	// repeatFoundInFlight is called when the keyed layer finds a repeat's key held by a first
 	// request still running, before it reads a byte of the repeat's body; nil, which every server
 	// the deployment builds leaves it, calls nothing. Only a test sets it, to send the rest of a

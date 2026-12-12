@@ -1266,11 +1266,14 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 	return append(settings, scan...)
 }
 
-// beginSearchScan opens a read transaction with scan applied to it after the bound
+// beginSearchScan opens a read-only transaction with scan applied to it after the bound
 // (searchScanSettings): `set local` holds every setting to this transaction, so a pooled
 // connection carries none of them - the bound included - back to the next request. The caller
 // ends the transaction, a rollback deferred, since no search statement writes; a transaction a
-// setting failed on is rolled back here and never handed back.
+// setting failed on is rolled back here and never handed back. Read-only, it takes no slot of the
+// API's write limit on any route (store.WithWriteLimiter), so a write's related-item check
+// (relatedMeaningSearch, relatedOtherProjects) scans from the connections the limit leaves for the
+// reads, as a search does.
 //
 // The settings go in one Exec, joined with "; ", rather than one Exec each: they carry no
 // argument, so pgx sends them over the simple protocol, which takes a statement list and drains
@@ -1297,7 +1300,7 @@ func searchScanSettings(scan []string, bound time.Duration) []string {
 func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration) (pgx.Tx, error) {
 	settings := searchScanSettings(scan, bound)
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		tx, err := s.deps.Store.Pool.Begin(ctx)
+		tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 		if err != nil {
 			return nil, err
 		}
@@ -1309,7 +1312,7 @@ func (s *server) beginSearchScan(ctx context.Context, scan []string, bound time.
 		}
 		return tx, nil
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, err
 	}

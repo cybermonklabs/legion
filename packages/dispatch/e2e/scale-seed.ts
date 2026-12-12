@@ -267,6 +267,13 @@ export async function tenAtATime<T>(
   return answered;
 }
 
+/** `count` requests, each sent once the one before it is answered, in the order of its index. */
+async function oneAtATime<T>(count: number, send: (index: number) => Promise<T>): Promise<T[]> {
+  const answered: T[] = [];
+  for (let index = 0; index < count; index += 1) answered.push(await send(index));
+  return answered;
+}
+
 /**
  * The blocks of each document the copy writes beyond its role documents: the census's first, its
  * largest at their head where the census names one, the rest sharing what is left of its blocks
@@ -495,13 +502,19 @@ async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
   const sizes = documentSizes(shape, roleBlocks);
   // INFRA-3149's copy's largest, of 5,600 blocks, is above that bound, so its blocks reach the
   // index through the block index's reconciliation, which `awaitBlockIndexDrained` waits for.
-  const documents = await tenAtATime(sizes.length, (index) =>
+  // A create of a document or a file of this issue holds the issue's owner lock until it commits
+  // (`requireOpenOwnerStatus`, packages/envoy/internal/dispatch/api/artifacts.go), so the server
+  // runs them one after another however many are sent. Sent ten at once, the last waits behind
+  // nine and, on a busy runner, past the 45 s a caller's write has for its locks and its document
+  // work (`docs.WriteRequestBound`), which answers it 503 DOC_SERVICE_UNAVAILABLE. So each is sent
+  // once the one before it is answered.
+  const documents = await oneAtATime(sizes.length, (index) =>
     createIssueArtifact(key, {
       content: generatedDocument(index + 1, sizes[index] ?? SMALL_DOCUMENT_BLOCKS),
       name: `record-${String(index + 1).padStart(2, "0")}.md`,
     })
   );
-  await tenAtATime(shape.files, (index) =>
+  await oneAtATime(shape.files, (index) =>
     uploadIssueFile(key, {
       bytes: FIGURE_BYTES,
       contentType: "image/png",

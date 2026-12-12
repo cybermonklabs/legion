@@ -1,8 +1,9 @@
-import type {
-  ISSUE_STATUS_OPTIONS,
-  IssueDetails,
-  StatusChangeAnswer,
-  StatusChangeEntry,
+import {
+  type ISSUE_STATUS_OPTIONS,
+  type IssueDetails,
+  type StatusChangeAnswer,
+  type StatusChangeEntry,
+  unwrittenPartsText,
 } from "@legion/contracts";
 import {
   type DispatchClient,
@@ -75,6 +76,8 @@ export async function issuesBeforeStatusChange(
  * from P` for a child the call removed from the issue. The issue the call names carries the
  * reason's line too, and is printed last when the call left its status as it was. A refusal keeps
  * what the steps before it changed, and the closing reason's account where one landed.
+ * When the answer still names `unwritten` parts after the client's repeat, one trailing line names
+ * each part not written and `details.unwritten` carries the list.
  */
 export async function statusChangeCommand(
   context: CommandContext,
@@ -134,6 +137,11 @@ export async function statusChangeCommand(
   );
   if (!changed.some((entry) => entry.key === before.key))
     lines.push(namedLine(answer.issue.status));
+  const unwritten = answer.unwritten ?? [];
+  const missing = unwrittenPartsText(before.key, unwritten);
+  if (missing !== undefined) {
+    lines.push(`The status changes above were saved, but Dispatch did not ${missing}.`);
+  }
   return withWriteRecipients(
     {
       text: lines.join("\n"),
@@ -143,6 +151,7 @@ export async function statusChangeCommand(
         external_links: (answer.issue.external_links ?? []).map((link) => link.url),
         changed: changed.map(({ key, status, parent }) => ({ key, status, parent })),
         ...(closingNote === undefined ? {} : { message: closingNote.id }),
+        ...(unwritten.length === 0 ? {} : { unwritten: [...unwritten] }),
       },
     },
     answer,

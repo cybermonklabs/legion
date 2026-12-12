@@ -788,6 +788,8 @@ func commentDeliveryReceipt(
 // names the session it reached (deliverResolvedCommentMention). A failed settle changes nothing
 // of the comment's comment.created event: a copy the outbox held back for this mention is the
 // outbox's fallback pass's (publishFallbackCopies in internal/dispatch/outbox).
+// A settle that a bound of the server's on the caller's wait ended is run again by the server's
+// background work (finishCutSettle).
 //
 // A send that reported the copy the listener kept for a role queued settles failed instead when
 // the outbox has read the listener's notice that the copy ended before this settle
@@ -803,7 +805,7 @@ func (s *server) completeCommentDelivery(
 	sent := recorded
 	sent.State, sent.Error = deliveryOutcome(outcome.failure, outcome.queued)
 	sent.Duplicate, sent.EnvelopeID = outcome.duplicate, outcome.envelopeID
-	return settleDeliveryAttempt(ctx, s, sent,
+	settled, err := settleDeliveryAttempt(ctx, s, sent,
 		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, error) {
 			post := listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: comment.ID}
 			state, failure, envelopeID, err := keptDeliveryExpired(ctx, tx, post, sent.Target, sent.State, sent.Error, sent.EnvelopeID)
@@ -850,6 +852,14 @@ func (s *server) completeCommentDelivery(
 			return graphstore.QueueReached(b, settled.State, session, actor, settled.CreatedAt, graphstore.LatestEvent)
 		},
 	)
+	if err != nil {
+		comment, recorded, actor, claim, outcome := comment, recorded, actor, claim, outcome
+		s.finishCutSettle(ctx, err, func(finishing context.Context) error {
+			_, err := s.completeCommentDelivery(finishing, comment, recorded, actor, claim, outcome)
+			return err
+		}, "comment", comment.ID, "target", recorded.Target, "attempt", claim.attempt)
+	}
+	return settled, err
 }
 
 // mentionSupersededError is the cause an attempt is settled with when a later attempt of the same
@@ -1122,7 +1132,8 @@ func (s *server) deliverResolvedCommentMention(
 	target, resolveError := s.mentionResolutionFor(ctx, target, claimed.pending)
 	recorded, held, mine, err := s.recordCommentDeliveryResolution(ctx, stored, target, claimed.attemptClaim, resolveError)
 	if err != nil {
-		return model.CommentDelivery{}, nil, err
+		s.finishCutCommentGiveBack(ctx, err, stored, target.Target, actor, held)
+		return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, err)
 	}
 	// The statement that recorded the resolution is scoped to this sender's claim, and it is the
 	// last word on that claim before the copy rule; the re-check of the claim after the copy rule
@@ -1136,7 +1147,7 @@ func (s *server) deliverResolvedCommentMention(
 	// to wait for.
 	if !mine {
 		settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, sendOutcome{})
-		return settled, nil, err
+		return settled, nil, afterAttemptCommitted(claimed.attempt, err)
 	}
 	frame, err := json.Marshal(struct {
 		Event    model.Event `json:"event"`
@@ -1151,7 +1162,7 @@ func (s *server) deliverResolvedCommentMention(
 		},
 	})
 	if err != nil {
-		return model.CommentDelivery{}, nil, fmt.Errorf("encode comment mention delivery frame: %w", err)
+		return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, fmt.Errorf("encode comment mention delivery frame: %w", err))
 	}
 	// The key is the mention's: its target and the mode the comment recorded on it, never the
 	// mode of this attempt (model.CommentMentionIdempotencyKey), so a second frame of this
@@ -1215,17 +1226,19 @@ func (s *server) deliverResolvedCommentMention(
 			return renewed, err
 		})
 		if err != nil {
-			return model.CommentDelivery{}, nil, err
+			s.finishCutCommentGiveBack(ctx, err, stored, target.Target, actor, held)
+			return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, err)
 		}
 	}
 	if claimErr != nil {
-		return model.CommentDelivery{}, nil, claimErr
+		s.finishCutCommentGiveBack(ctx, claimErr, stored, target.Target, actor, held)
+		return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, claimErr)
 	}
 	if !mine {
 		// The re-check after the copy rule found the claim no longer this sender's, and no try was
 		// made on it: the settle reads the row as it stands, as the arm above does.
 		settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, sendOutcome{})
-		return settled, nil, err
+		return settled, nil, afterAttemptCommitted(claimed.attempt, err)
 	}
 	if orderErr != nil {
 		// Nothing was sent, and whether the recipient must take an earlier event first is not
@@ -1255,13 +1268,17 @@ func (s *server) deliverResolvedCommentMention(
 	// the role's holder (awaitMentionRoleHolder).
 	if outcome.roleNotKept {
 		waiting, released, err := s.awaitMentionRoleHolder(ctx, recorded, held)
-		if err != nil || released {
-			return waiting, nil, err
+		if err != nil {
+			s.finishCutCommentGiveBack(ctx, err, stored, target.Target, actor, held)
+			return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, err)
+		}
+		if released {
+			return waiting, nil, nil
 		}
 	}
 	settled, err := s.completeCommentDelivery(ctx, stored, recorded, actor, held, outcome)
 	if err != nil {
-		return model.CommentDelivery{}, nil, err
+		return model.CommentDelivery{}, nil, afterAttemptCommitted(claimed.attempt, err)
 	}
 	if err := s.supersedeOvertakenAttempts(ctx, stored, settled, actor); err != nil {
 		// The attempt stays pending, claim-free and sent by nobody: a later attempt of its mention
@@ -1277,6 +1294,16 @@ func (s *server) deliverResolvedCommentMention(
 // awaitMentionRoleHolder gives back this sender's claim on a refused role mention. The sweep
 // retries the same attempt under the mention's original key, with no extra receipt or copy.
 func (s *server) awaitMentionRoleHolder(ctx context.Context, attempt model.CommentDelivery, claim attemptClaim) (model.CommentDelivery, bool, error) {
+	return s.releaseCommentDeliveryClaim(ctx, attempt.CommentID, attempt.Target, claim, roleHolderWait)
+}
+
+// releaseCommentDeliveryClaim gives up only the claim this sender holds on a pending attempt of
+// comment's mention of target, the comment twin of releaseMessageDeliveryClaim. maxAge bounds the
+// role-holder wait; zero leaves age to the sweep's own predicate. If the claim or age no longer
+// matches, it returns released=false and no error.
+func (s *server) releaseCommentDeliveryClaim(
+	ctx context.Context, comment, target string, claim attemptClaim, maxAge time.Duration,
+) (model.CommentDelivery, bool, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
 		return model.CommentDelivery{}, false, err
@@ -1286,9 +1313,9 @@ func (s *server) awaitMentionRoleHolder(ctx context.Context, attempt model.Comme
 		update comment_deliveries set claimed_at = null
 		where comment_id = $1 and target = $2 and attempt = $3
 		  and state = 'pending' and claimed_at = $4
-		  and created_at > now() - make_interval(secs => $5)
+		  and ($5::float8 = 0 or created_at > now() - make_interval(secs => $5))
 		returning `+commentDeliveryColumns,
-		attempt.CommentID, attempt.Target, claim.attempt, claim.claimedAt, roleHolderWait.Seconds(),
+		comment, target, claim.attempt, claim.claimedAt, maxAge.Seconds(),
 	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.CommentDelivery{}, false, nil
@@ -1300,6 +1327,60 @@ func (s *server) awaitMentionRoleHolder(ctx context.Context, attempt model.Comme
 		return model.CommentDelivery{}, false, err
 	}
 	return waiting, true, nil
+}
+
+// giveBackCommentDelivery is the comment twin of giveBackMessageDelivery, for an attempt of
+// comment's mention of target whose sender's step after the attempt committed a bound of the
+// server's on the caller's wait ended (finishCutCommentGiveBack): the record of its resolution,
+// the re-check of its claim before a try, the renew after a try a listener take-over failed, or
+// the release of a role no session holds live. It gives back claim where the row is still pending
+// under it (releaseCommentDeliveryClaim), so the delivery sweep owes the attempt. A row that
+// changed meanwhile is read under the comment owner's lock with no outcome to settle
+// (settleDeliveryAttempt with no settle), which appends the receipt a reply under this claim left
+// owed and changes nothing on a row another sender holds or a delete settled; the settle of an
+// empty outcome (completeCommentDelivery with sendOutcome{}) would instead record a row still
+// pending under this claim sent, though nothing was sent.
+func (s *server) giveBackCommentDelivery(
+	ctx context.Context, comment model.Comment, target string, actor model.Actor, claim attemptClaim,
+) (model.CommentDelivery, error) {
+	given, released, err := s.releaseCommentDeliveryClaim(ctx, comment.ID, target, claim, 0)
+	if err != nil || released {
+		return given, err
+	}
+	// The row as this sender left it supplies only the owner to lock (its receipt's): a receipt is
+	// owed only where the row carries a reply, and it is built from that row.
+	reported := model.CommentDelivery{
+		CommentID: comment.ID, Target: target, Attempt: claim.attempt, State: model.DeliveryStatePending,
+	}
+	return settleDeliveryAttempt(ctx, s, reported, nil,
+		func(ctx context.Context, tx pgx.Tx) (model.CommentDelivery, bool, *string, error) {
+			var mine bool
+			answered, err := scanCommentDelivery(tx.QueryRow(ctx, `
+				select `+commentDeliveryColumns+`, claimed_at is not distinct from $4
+				from comment_deliveries
+				where comment_id = $1 and target = $2 and attempt = $3
+			`, comment.ID, target, claim.attempt, claim.claimedAt), &mine)
+			return answered, mine, answered.ReplyID, err
+		},
+		func(answered model.CommentDelivery) model.Event {
+			return commentDeliveryReceipt(comment, actor, answered)
+		},
+		nil,
+	)
+}
+
+// finishCutCommentGiveBack hands giveBackCommentDelivery of claim to the server's background work
+// where err, the error of a step this sender took after its attempt committed, is a bound of the
+// server's on the caller's wait (finishCutSettle). Its callers call it only on that error, and its
+// parameters are the copies the finish runs on, so a step that succeeds moves none of them to the
+// heap.
+func (s *server) finishCutCommentGiveBack(
+	ctx context.Context, err error, comment model.Comment, target string, actor model.Actor, claim attemptClaim,
+) {
+	s.finishCutSettle(ctx, err, func(finishing context.Context) error {
+		_, err := s.giveBackCommentDelivery(finishing, comment, target, actor, claim)
+		return err
+	}, "comment", comment.ID, "target", target, "attempt", claim.attempt)
 }
 
 // mentionWaitsFailure is what a try that waited for an earlier event answers the take-over loop:
@@ -1677,7 +1758,19 @@ func (s *server) createCommentDelivery(w http.ResponseWriter, r *http.Request) {
 // retryCommentMention opens a new delivery attempt of one mention of the comment the path's {id}
 // names, in the mode input asks, for actor, once the route has read its body and resolved who
 // acts: the work of POST /api/v1/comments/{id}/deliveries and POST /api/v2/comments/{id}/deliveries.
-// It answers the attempt as it settled, or the refusal.
+// It answers 201 the attempt as it settled, or the refusal. A bound of the server's that ends the
+// Retry before its attempt commits (claimCommentDeliveryAttempt) refuses it 503
+// DOC_SERVICE_UNAVAILABLE with nothing of it stored. A bound of the server's that ends a step
+// after the attempt committed - recording its resolution, re-holding its claim, awaiting a role
+// holder, or waiting for the owner lock in completeCommentDelivery - answers 201 with the attempt
+// as the store holds it, and logs one WARN line naming the comment and the attempt and nothing of
+// the error, as storedMessageSendCut does (answerCommittedAttemptCut). A settle the bound ended
+// is finished by the server's background work once it can take the owner lock
+// (finishCutSettle); after any other step it ended, that work gives back the claim of an attempt
+// still pending under it, which the delivery sweep (delivery_sweep.go, resumeOwedDeliveries,
+// owedCommentAttempt / model.OwedMentionAttemptSQL) then sends within model.MentionSweepWindow, or
+// settles superseded if a later attempt delivers the comment first, and otherwise appends the
+// receipt a reply left owed (giveBackCommentDelivery).
 func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, actor model.Actor, input createCommentDeliveryInput) {
 	if !validDelivery(input.Delivery) {
 		writeError(w, r, apicode.MentionInput, "delivery must be one of btw, aside, steer")
@@ -1749,11 +1842,17 @@ func (s *server) retryCommentMention(w http.ResponseWriter, r *http.Request, act
 	// The send outlives the request's connection, as createStoredMessage's does: the attempt is
 	// committed before the listener call, a cut connection must not strand it, and one a process
 	// death strands the delivery sweep resumes.
+	sending := context.WithoutCancel(r.Context())
 	attempt, held, err := s.deliverResolvedCommentMention(
-		context.WithoutCancel(r.Context()), comment, created, resolved, actor, attemptClaim{}, s.newTakeoverRetry(),
+		sending, comment, created, resolved, actor, attemptClaim{}, s.newTakeoverRetry(),
 	)
 	if err != nil {
-		s.writeHandlerError(w, r, err)
+		load := func(number int) (model.CommentDelivery, error) {
+			return loadCommentDelivery(sending, s.deps.Store.Pool, comment.ID, target, number)
+		}
+		if !answerCommittedAttemptCut(s, w, r, err, "a comment mention retry", slog.String("comment", comment.ID), load) {
+			s.writeHandlerError(w, r, err)
+		}
 		return
 	}
 	if held != nil {

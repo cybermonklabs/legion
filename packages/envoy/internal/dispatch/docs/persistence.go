@@ -968,8 +968,12 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 // returned to its pool, where the next writer could take a lock the session already holds and
 // unlock it twice over. A connection a cancelled statement already closed cannot run an unlock:
 // Postgres drops its locks when the session ends, which is why ErrSessionClosed says nothing here
-// - that statement's caller has its error. A failure goes to logger, the store's (logTo).
+// - that statement's caller has its error. A failure goes to logger, the store's (logTo). The
+// connection's write slot, where a caller's write acquired it (store.Pool.Acquire), is given back
+// first, while this writer still owns the connection, since the connection closed is hijacked and
+// never released (store.ReleaseWriteSlot).
 func freeRoomLock(logger *slog.Logger, conn *pgxpool.Conn, room string) {
+	store.ReleaseWriteSlot(conn.Conn())
 	if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock(hashtext($1))`, room); err != nil && !errors.Is(err, duty.ErrSessionClosed) {
 		logTo(logger).Error("dispatch: free the document room lock", "room", room, "error", err)
 	}

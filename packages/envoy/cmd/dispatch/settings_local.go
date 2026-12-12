@@ -27,6 +27,16 @@ var _ = declareSettingGroup(settingGroup{
 				"router refuses every v1 path, including unknown paths and test hooks. It returns `410 API_V1_ENDED`, " +
 				"gives the cutoff in `error`, and points to `GET /api/v2` in `hint` and the successor `Link`. Set the " +
 				"cutoff only after all deployment clients stop calling v1."},
+		{Name: "DISPATCH_MEMORY_TRACE", Required: "no",
+			Description: "Path of a file to write timestamped `key=value` memory samples every 50 ms. " +
+				"Samples contain the Go memory classes, memory limit and heap goal, GC cycles and limiter cycle, " +
+				"goroutine count, the process's resident-memory figures from `/proc/self/status`, and the " +
+				"container's `cgroup_memory_current`. Missing process-memory fields are `-1`. " +
+				"The Go soft limit applies to `total - heap_released`, not `vmrss`; resident memory above it " +
+				"can include pages Go returned that the kernel still counts. " +
+				"Each sample costs two small file reads and one `runtime/metrics` read; an hour is about " +
+				"70,000 lines and 35 MB. Unset, nothing is sampled and no file is written. " +
+				"`cmd/dispatch/doc.go` lists the fields and explains the limit and resident-memory comparison."},
 		{Name: "DISPATCH_DEV_SIGNIN", Required: "no",
 			Description: "Set to `1` on a loopback-only local server to sign anyone in by email at `/auth/_dev/signin` without the sign-in issuer; refused alongside any `DISPATCH_SIGNIN_*` setting, `DISPATCH_SIGNIN_DOMAIN` included." +
 				" The local sign-in route is `GET /auth/_dev/signin`. The `login` parameter gives the email. The " +

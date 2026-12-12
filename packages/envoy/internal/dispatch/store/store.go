@@ -1,4 +1,42 @@
 // Package store owns Dispatch's Postgres connection and schema migrations.
+//
+// # Request identity errors
+//
+// The errors of PgPeopleStore and PgSessionStore say which step failed and never whose row or
+// login it was, the steps a request's identity runs among them (PgPeopleStore's Record,
+// Membership, Confirm, ConfirmSubject, End and EndSubject, and PgSessionStore's
+// CurrentSessionGeneration and RevokeSessions). The identity layer hands such an error on as its
+// own, and the API logs an error it cannot classify whole, so an email in it would put the
+// caller's identity header in the operator's log. A caller that logs one and means to name the
+// person names the address beside it, as the sign-in routes' lines do.
+//
+// # Write slots
+//
+// The shared pool has 64 connections (sharedPoolSize), and the serving API's write limiter has 48
+// slots. Pool enforces that limit through write_slot.go whenever the context carries a limiter
+// (WithWriteLimiter): the API puts one on its write requests and sockets, and server.begin puts its
+// server's on every transaction it opens. Before it takes a connection, a transaction that may
+// write takes a slot, whichever package opens it, and gives it back at its commit or rollback;
+// Acquire and AcquireFunc hold one until the connection is released, and writeSlotReleaser, the
+// release tracer Open installs last, gives that one back. A hijacked connection never returns to
+// the pool, so a path that may hijack a limited connection first gives its slot back with
+// ReleaseWriteSlot, as docs' freeRoomLock does before duty.FreeSessionLock. A read-only
+// transaction takes no slot, and WithTransactionTracking records the slot a request already holds,
+// so another begin or acquire under that mark takes no second one. WithoutCallerWriteDeadline
+// takes off both the caller's deadline mark and the limiter, so the server's own work takes no
+// slot except where it opens a transaction through server.begin, and work that builds a server of
+// its own takes slots of that server's limiter, not the serving one's.
+//
+// # Owner locks under a caller's bound
+//
+// lockOwnersAt bounds every read-phase owner-lock wait of a caller's write by CallerWriteDeadline,
+// which docs.WithCallerRequest sets through WithCallerWriteDeadline to the request's start plus
+// docs.WriteRequestBound (45 s), whether or not the context has a Done channel. A lock not granted
+// by then fails the wait with that deadline, and the transaction rolls back having written
+// nothing. The bound leaves the write phase's retake of a lock (QueueLockOwner) and the commit
+// alone. The caller's mark survives a keyed run's context and context.WithoutCancel, and the
+// server's own work clears it with WithoutCallerWriteDeadline and waits only on its own context,
+// a deadline of its own included.
 package store
 
 import (
@@ -145,14 +183,15 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 // string that names its database, unless WithPoolBudget scales a test process's pools. Its pool is
 // PoolConfig's, so every connection it opens scans timestamptz in UTC and carries sessionSettings,
 // as every connection opened from Pool.Config does; each also adds each statement and each wait
-// for a connection a request makes to that request's access-log line (requestTimer), and gives
-// back a large statement's encoded arguments when it returns to its pool (argumentReleaser). The
-// pools Pool.separate copies from its configuration do all four, and inherit MaxConnIdleTime and
-// HealthCheckPeriod when WithMaxConnIdleTime sets them. A URL holding an "@" after its user part,
-// where a password holding an "@" or a "/" leaves part of itself, is refused by DSNSetting alone
-// before anything connects (pgdsn.Refusal), and every failure to parse, open or reach the database
-// is named without the URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's
-// parse answers too), since Dispatch logs it.
+// for a connection a request makes to that request's access-log line (requestTimer), gives back a
+// large statement's encoded arguments when it returns to its pool (argumentReleaser), and then
+// gives back the write slot it was acquired with (writeSlotReleaser). The pools Pool.separate
+// copies from its configuration do all five, and inherit MaxConnIdleTime and HealthCheckPeriod
+// when WithMaxConnIdleTime sets them. A URL holding an "@" after its user part, where a password
+// holding an "@" or a "/" leaves part of itself, is refused by DSNSetting alone before anything
+// connects (pgdsn.Refusal), and every failure to parse, open or reach the database is named
+// without the URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse
+// answers too), since Dispatch logs it.
 func Open(ctx context.Context, databaseURL string, opts ...OpenOption) (*Store, error) {
 	var options openOptions
 	for _, opt := range opts {
@@ -198,7 +237,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		config.MaxConnIdleTime = maxConnIdleTime
 		config.HealthCheckPeriod = max(maxConnIdleTime/5, time.Second)
 	}
-	config.ConnConfig.Tracer = withArgumentRelease(withRequestTime(config.ConnConfig.Tracer))
+	config.ConnConfig.Tracer = withWriteSlotRelease(withArgumentRelease(withRequestTime(config.ConnConfig.Tracer)))
 	pool, err := pgxpool.NewWithConfig(ctx, config)
 	if err != nil {
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
@@ -207,7 +246,7 @@ func open(ctx context.Context, databaseURL string, sizes PoolSizes, maxConnIdleT
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: &Pool{pool: pool, sizes: sizes}}, nil
+	return &Store{Pool: &Pool{pool: pool, sizes: sizes, releasesWriteSlots: releasesWriteSlots(config.ConnConfig.Tracer)}}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in

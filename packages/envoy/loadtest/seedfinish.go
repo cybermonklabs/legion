@@ -60,7 +60,8 @@ const (
 	sqlBlockIndexTables  = "select to_regclass('public.document_block_versions') is not null and to_regclass('public.block_grammar_owed') is not null"
 	sqlBlockIndexOwed    = "select (select count(*) from public.document_block_versions where version is null) + (select count(*) from public.block_grammar_owed)"
 	sqlVacuumAnalyze     = "vacuum analyze"
-	// seed-refs writes under idempotency keys, so Dispatch keeps one request_keys row per write.
+	// seed and seed-refs write under idempotency keys, so Dispatch keeps one request_keys row per
+	// write.
 	// They protect retries during the seed only. Left in the template, Dispatch's sweep of keys
 	// older than a day would delete them inside the window of every step on a seed older than
 	// that, and not on a younger one. A build older than migration 0137 has no such table.

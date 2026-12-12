@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"runtime/debug"
 	"strconv"
 	"sync"
@@ -59,25 +58,10 @@ func readDocumentStamp(ctx context.Context, q store.Queryer, room string) (Docum
 	return stamp, nil
 }
 
-const (
-	// ColdReadBudgetDefault is the cache budget in bytes without a Go memory limit.
-	ColdReadBudgetDefault = 256 << 20
-	// ColdReadBudgetDivisor is the divisor applied to the Go memory limit.
-	ColdReadBudgetDivisor = 16
-	// ColdReadBudgetMin is the floor in bytes. It lets the cache hold an 8 MiB document.
-	ColdReadBudgetMin = 64 << 20
-	// ColdReadBudgetMax is the ceiling in bytes.
-	ColdReadBudgetMax = 1 << 30
-)
-
-// readBudgetFor returns the cold-read cache budget in bytes for a process with this
-// Go memory limit. math.MaxInt64 means no limit is configured.
-func readBudgetFor(memoryLimit int64) int64 {
-	if memoryLimit == math.MaxInt64 {
-		return ColdReadBudgetDefault
-	}
-	return min(max(memoryLimit/ColdReadBudgetDivisor, ColdReadBudgetMin), ColdReadBudgetMax)
-}
+// ColdReadBudgetDefault is the most weight (documentRead.weight) the cold reads' cache holds:
+// 256 MiB in every process, whatever its Go memory limit, logged at boot as read_budget_bytes.
+// An entry heavier than an eighth of the budget is never stored.
+const ColdReadBudgetDefault = 256 << 20
 
 // coldReadTimeout bounds a cold read's fold of the stored history (LoadDocument), which belongs to
 // the document rather than to the request that started it, so no request's end cancels it. It runs

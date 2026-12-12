@@ -669,6 +669,64 @@ func TestLoopSeedWriteRefusedIssue(t *testing.T) {
 	}
 }
 
+// TestALoopSeedProjectCreateStillInFlightIsARefusal drives the loop writer's project create
+// against a stand-in Dispatch that answers every request of it 409 with one code, since under a
+// key a 409 is not always the project there already. KEY_IN_FLIGHT, still the answer once
+// callRetryKeyed's tries run out, is a create that has not finished: it is counted as a refusal
+// of the route under that code, and the project is not recorded as written. KEY_COMMITTED (the
+// create landed) and PROJECT_EXISTS are the project made.
+func TestALoopSeedProjectCreateStillInFlightIsARefusal(t *testing.T) {
+	t.Parallel()
+	const route = "POST /api/v1/projects"
+	for _, tc := range []struct {
+		name, code string
+		// made says the writer takes the answer as the project made; otherwise it is a refusal.
+		made bool
+	}{
+		{"the project create still in flight", contracts.IdempotencyKeyInFlight, false},
+		{"the project create already committed", contracts.IdempotencyKeyCommitted, true},
+		{"the project already there", "PROJECT_EXISTS", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			p := loopTestPlanOf(t, 2, loopTestRows()[:1], map[int]int{0: 1})
+			stub := newLoopStub(t)
+			stub.refuse = func(r, _ string) (int, string) {
+				if r == route {
+					return http.StatusConflict, tc.code
+				}
+				return 0, ""
+			}
+			ids := newLoopMemIDs()
+			w := loopTestWriter(t, p, stub, ids)
+			if err := w.createProject(context.Background()); err != nil {
+				t.Fatalf("the project create stopped the run: %v", err)
+			}
+			meta := w.meta()
+			local, recorded := ids.get(loopKindProject)
+			if !tc.made {
+				want := loopRefusal{Route: route, Status: http.StatusConflict, Code: tc.code, Count: 1, Example: loopKindProject}
+				if len(meta.Refusals) != 1 || meta.Refusals[0] != want {
+					t.Errorf("refusals %+v, want only %+v", meta.Refusals, want)
+				}
+				if recorded || len(meta.Written) != 0 {
+					t.Errorf("a project create that had not finished is recorded as %q and counted as written %+v", local, meta.Written)
+				}
+				return
+			}
+			if len(meta.Refusals) != 0 {
+				t.Errorf("a project create answered 409 %s is counted as refused: %+v", tc.code, meta.Refusals)
+			}
+			if !recorded || local != "LOOP" {
+				t.Errorf("the project is recorded as %q (held: %v), want LOOP", local, recorded)
+			}
+			if len(meta.Written) != 1 || meta.Written[0].Kind != loopKindProject || meta.Written[0].Objects != 1 {
+				t.Errorf("written %+v, want the one project", meta.Written)
+			}
+		})
+	}
+}
+
 // TestLoopSeedWriteSkipsOnlyWhatTheMapLacks: a refusal counts the objects it left unwritable,
 // and an object an earlier run already wrote is not one of them. The map holds a part of
 // proposal 0 - its first part document, its first thread with the replies and the resolve under
