@@ -53,6 +53,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -256,6 +257,11 @@ func (m *Meter) MeasureWriteTwice(ctx context.Context, statement *Statement, for
 	result.Second, err = m.measureOn(ctx, tx, true, statement.SQL, statement.Args, form, nil)
 	if err != nil {
 		return result, fmt.Errorf("measure the second write: %w", err)
+	}
+	if os.Getenv("LEGION_WAKE_IO_DIAG") == "1" {
+		if err := m.ioProbe(ctx, pool, statement, form); err != nil {
+			return result, fmt.Errorf("relation I/O probe: %w", err)
+		}
 	}
 	return result, nil
 }
