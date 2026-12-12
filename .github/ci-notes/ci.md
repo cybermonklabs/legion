@@ -150,10 +150,6 @@ Two runs of the job that restored neither Bazel cache (the repository cache and 
 They took 363 s and 373 s: the Bazel step 318 s and 348 s of that, nearly all of it the `bun_test` target's 301 s and 322 s, and every other step 19 s or less.
 The 12-minute limit, 720 s, rests on those two runs alone: it holds the slower of them nearly twice over.
 
-On a pull request the job does not run: `.github/ci/pull-request-held-back.json` holds it back, and the merge group runs it.
-Its pull-request runs outgrew the limit: 47 that ran to an end between 05:05 and 08:17 UTC on 2026-12-12, on 43 branches, took 715 s at the median and 738 s at the 90th percentile, and 19 of them reached the limit and were cut off.
-A job over 10 minutes at its pull-request 90th percentile runs in the merge group only; there its `bun_test` target took 380 to 487 s on 2026-12-11.
-
 The sections from here on are `.github/workflows/ci.yaml`'s own, the router's, in the order
 their comment blocks stood in it.
 
