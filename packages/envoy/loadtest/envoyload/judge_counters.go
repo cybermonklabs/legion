@@ -70,9 +70,6 @@ var alertClauses = []string{
 // whose reader of a section of the record gives its verdict, or why comparison-v1 holds no field
 // for it yet. Its detail is the incomplete verdict until that reader is registered.
 var countersClauseOwners = map[string]string{
-	"events.records":              "receipts.go, from comparison.receipts (missing records and relay ids)",
-	"events.excess":               "receipts.go, from comparison.receipts.excess",
-	"counters.forget-case":        "receipts.go, from comparison.receipts (the forget case's relay)",
 	"counters.api-source-proof":   "api_proof.go, from comparison.api.proof",
 	"recipients.eligibility":      "census_compare.go, from comparison.census",
 	"recipients.full-erasure":     "census_compare.go, from comparison.census",
