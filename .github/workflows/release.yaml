@@ -156,7 +156,7 @@ jobs:
     # Only main releases, as .github/ci-notes/release.md#what-legion_build-releases-and-why-it-holds-no-credential
     # says; a workflow_dispatch on main runs it as a push does.
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 15
     # contents: read is for the checkout; nothing here writes to the repository, a registry or a
     # release.
     permissions:
